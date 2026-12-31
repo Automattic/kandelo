@@ -842,7 +842,8 @@ pub trait Backend {
     /// (`tex::TEXTURE_2D` or a cube face) of texture `texture` of
     /// `context`, an image of `size`, as texels of the format and type
     /// `texels` (a pair of `tex::PIXEL_FORMATS` of unsigned normalized red,
-    /// green, blue or alpha), in the order a `TextureImage` takes them, to
+    /// green, blue or alpha, or of half floats), in the order a
+    /// `TextureImage` takes them, to
     /// the snapshot bytes the shell keeps: where they begin there.
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
     -> Result<u32, i32>;

@@ -18,6 +18,7 @@ const SHORT_4_4_4_4 = 0x8033, SHORT_5_5_5_1 = 0x8034, SHORT_5_6_5 = 0x8363;
 const TEXTURE = 0x1702, DEPTH_BIT = 0x100, STENCIL_BIT = 0x400, DEPTH_ATTACHMENT = 0x8d00, STENCIL_ATTACHMENT = 0x8d20, NEAREST = 0x2600;
 const DEPTH_COMPONENT = 0x1902, DEPTH_COMPONENT16 = 0x81a5, DEPTH_COMPONENT24 = 0x81a6, UNSIGNED_SHORT = 0x1403;
 const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, UNSIGNED_INT_24_8 = 0x84fa;
+const RGBA16F = 0x881a, HALF_FLOAT = 0x140b, HALF_FLOAT_OES = 0x8d61;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -422,6 +423,20 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 2, 1, format, type, new Uint8Array(texels))).toBe(0);
     expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, format, type)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('reads the texels of an image of RGBA half floats into snapshot bytes as it took them', () => {
+    const { b, gl } = renderer(3, false);
+    const texels = new Uint8Array(16), view = new DataView(texels.buffer);
+    [0.2, 0.4, 0.6, 1, -1, 0.5, 65504, 0].forEach((value, at) => view.setFloat16(at * 2, value, true));
+    // The executor enables the extension when it starts: WebGL 2 reads an
+    // image of floats only with it.
+    expect(b.extension('EXT_color_buffer_float')).toBe(true);
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 2, TEXTURE_2D, 0, RGBA16F, 2, 1, RGBA, HALF_FLOAT, texels)).toBe(0);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, RGBA, HALF_FLOAT_OES)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
     expect(gl.getError()).toBe(0);
   });
 

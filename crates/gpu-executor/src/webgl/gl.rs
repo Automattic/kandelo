@@ -342,6 +342,9 @@ pub fn invalidate_sub_framebuffer(target: u32, attachments: &[u32], x: i32, y: i
 pub fn read_pixels_here(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: &mut [u8]) {
     readPixelsHere(x, y, w, h, format, type_, out.as_mut_ptr(), out.len());
 }
+pub fn read_floats_here(x: i32, y: i32, w: i32, h: i32, out: &mut [f32]) {
+    readPixelsHere(x, y, w, h, super::consts::RGBA, super::consts::FLOAT, out.as_mut_ptr().cast(), size_of_val(out));
+}
 pub fn snapshot_keep(bytes: &[u8]) -> Result<u32, i32> {
     let at = snapshotKeep(bytes.as_ptr(), bytes.len());
     u32::try_from(at).map_err(|_| at)

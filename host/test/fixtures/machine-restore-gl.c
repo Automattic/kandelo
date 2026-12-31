@@ -13,14 +13,14 @@
  * renderbuffer of 16 bits of depth to the depth 0.25, clears the depth of
  * its pbuffer to 0.25 and the stencil to 0xa5, gives a
  * texture, each face of a cube map texture, a texture of RGB bytes, a
- * texture of RGB 5-6-5 shorts and a texture of luminance-alpha bytes one
- * texel. It makes an ES3 context with a framebuffer object of 4 samples
+ * texture of RGB 5-6-5 shorts, a texture of luminance-alpha bytes and a
+ * texture of RGBA half floats one texel. It makes an ES3 context with a framebuffer object of 4 samples
  * for each pixel, clears its color with that clear color, its depth to
  * 0.25 and its stencil to 0xa5, and makes the first context current again.
  * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
- * argument "half-float" the first context also holds a texture of half
- * floats, which a machine checkpoint does not carry.
+ * argument "stencil" the first context also holds a renderbuffer of
+ * stencil alone, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -46,6 +46,8 @@
  * "same r g b a": the color of the uniform. No framebuffer object takes a luminance-alpha
  * texture, so it draws the triangle into the first texture with a program
  * that samples the luminance-alpha texture, and prints "sampled r g b a".
+ * It draws again with the texture of half floats and prints
+ * "half-float r g b a".
  * The program then makes the ES3 context current, resolves its
  * multisampled framebuffer object, reads a pixel of the resolve and prints
  * "multisample-status 0x...", the error of that read. A context that is
@@ -290,11 +292,17 @@ int main(int argc, char **argv) {
   glBindTexture(GL_TEXTURE_2D, gray);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, 1, 1, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, gray_texel);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  if (argc > 1 && strcmp(argv[1], "half-float") == 0) {
-    GLuint half_float;
-    glGenTextures(1, &half_float);
-    glBindTexture(GL_TEXTURE_2D, half_float);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, NULL);
+  const unsigned short half_float_texel[4] = {0x3266, 0x3666, 0x38cd, 0x3c00};
+  GLuint half_float;
+  glGenTextures(1, &half_float);
+  glBindTexture(GL_TEXTURE_2D, half_float);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, half_float_texel);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  if (argc > 1 && strcmp(argv[1], "stencil") == 0) {
+    GLuint stencil;
+    glGenRenderbuffers(1, &stencil);
+    glBindRenderbuffer(GL_RENDERBUFFER, stencil);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, 1, 1);
   }
   glFinish();
   EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
@@ -364,6 +372,9 @@ int main(int argc, char **argv) {
     glBindTexture(GL_TEXTURE_2D, gray);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("sampled")) return 1;
+    glBindTexture(GL_TEXTURE_2D, half_float);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("half-float")) return 1;
   }
   if (!eglMakeCurrent(dpy, sampled_surface, sampled_surface, sampled_context)) return fail("eglMakeCurrent", eglGetError());
   GLuint resolved_image, resolved;

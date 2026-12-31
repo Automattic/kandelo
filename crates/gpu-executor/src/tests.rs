@@ -5663,7 +5663,7 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
 }
 
 #[test]
-fn a_restored_context_gets_its_images_of_each_format_of_bytes_and_packed_shorts() {
+fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_half_floats() {
     let (short_565, short_4444, short_5551) =
         (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
     let mut frozen = frozen_with(&[
@@ -5691,6 +5691,16 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_and_packed_shorts(
         Command::TextureImage(image_of(18, tex::ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
         texture_2d(19),
         Command::TextureImage(image_of(19, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(20),
+        Command::TextureImage(image_of(20, tex::RGBA, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(21),
+        Command::TextureImage(image_of(21, tex::RED, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(22),
+        Command::TextureImage(image_of(22, tex::RG, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(23),
+        Command::TexImage(tex_image(23, tex::TEXTURE_2D, tex::RGBA16F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER)),
+        texture_2d(24),
+        Command::TexStorage(storage_2d(24, 1, tex::R16F, 1)),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
     // The texture, the internal format (0 for a storage), the format, the
@@ -5719,10 +5729,17 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_and_packed_shorts(
         (17, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, 2),
         (18, tex::ALPHA, tex::ALPHA, tex::UNSIGNED_BYTE, 2),
         (19, tex::LUMINANCE_ALPHA, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 4),
+        // The executor gives the renderer a sized format for half floats,
+        // and the type that WebGL 2 has for them.
+        (20, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 16),
+        (21, tex::R16F, tex::RED, tex::HALF_FLOAT, 4),
+        (22, tex::RG16F, tex::RG, tex::HALF_FLOAT, 8),
+        (23, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 32),
+        (24, 0, tex::RED, tex::HALF_FLOAT, 2),
     ];
     let mut exec = restored_from(&mut frozen);
     let read = |call: &Call| match *call {
-        Call::TextureRead { texture, texels, .. } => Some((texture, texels)),
+        Call::TextureRead { texture, texels: (format, type_), .. } => Some((texture, (format, tex::webgl_type(type_)))),
         _ => None,
     };
     let reads: Vec<(u32, (u32, u32))> = frozen.backend().calls.iter().filter_map(read).collect();
@@ -6170,10 +6187,9 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
     let copy = copied(9);
-    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, tex::NO_BUFFER);
-    let storage = storage_2d(9, 1, tex::RGBA16F, 1);
+    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGBA32F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER);
+    let storage = storage_2d(9, 1, tex::RGBA32F, 1);
     for unwritten in [
-        Command::TextureImage(image_of(9, tex::RGBA, tex::HALF_FLOAT_OES, 1, 1)),
         Command::TexImage(floats),
         Command::TexStorage(storage),
         Command::TextureCopy(copy),

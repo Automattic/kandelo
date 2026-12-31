@@ -108,22 +108,22 @@ for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a
   });
 }
 
-// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a texture of half floats,
+// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a renderbuffer of stencil alone,
 // which a checkpoint does not carry: the program makes a new context. Its
 // ES3 context, with a multisampled framebuffer object, is not lost.
 for (const painted of [
   {
     name: "keep the GL context of a copy, and the pixels that it drew in a GPU buffer object",
     args: ["probe"],
-    runs: 32,
-    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nsampled 77 77 77 99\n"
+    runs: 33,
+    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nsampled 77 77 77 99\nhalf-float 51 102 153 255\n"
       + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\n"
       + "kept 204 153 102 255\n",
     stderr: "",
   },
   {
     name: "lose a GL context that holds what the checkpoint does not carry, and keep the GPU buffer object",
-    args: ["probe", "half-float"],
+    args: ["probe", "stencil"],
     runs: 12,
     second: "status 0x507\n"
       + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\n"
@@ -203,7 +203,7 @@ for (const painted of [
     // stream, and the record that names it. The ES3 context of the program
     // is carried in both cases, with ten runs.
     expect(result.device).toHaveLength(painted.runs);
-    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 32 ? 24 : 12), 64 * 64 * 4]);
+    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 33 ? 24 : 12), 64 * 64 * 4]);
     expect(result.second).toBe(painted.second);
     expect(result.status).toBe(0);
   } finally {

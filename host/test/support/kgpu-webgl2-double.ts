@@ -2105,8 +2105,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * gl_Position from one vec4 input, and a fragment shader that writes
      * one vec4 uniform, one vec4 varying the vertex shader copies from
      * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
-     * which reads texel (0, 0) of level 0 of an image of bytes or packed
-     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test, a stencil
+     * which reads texel (0, 0) of level 0 of an image of bytes, packed
+     * shorts or half floats ((0, 0, 0, 1) for no texture). Only the scissor test, a stencil
      * test that keeps the stencil, the depth test and the color and depth masks apply; with
      * blending, a stencil operation other than KEEP or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
@@ -2221,8 +2221,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       let colorAt: number | null = null, uniform: number[] | null = null;
       if (sampler) {
         const image = textures.get(sampler[1]!)?.images.get(`${TEXTURE_2D}:0`);
-        uniform = image && image.type !== HALF_FLOAT
-          ? unpackPixel(image.data, image.format, image.type).map(b => b / 255) : [0, 0, 0, 1];
+        const texel = image?.data.subarray(0, PIXEL_FORMATS[`${image.format}/${image.type}`]);
+        uniform = !image || !texel ? [0, 0, 0, 1]
+          : image.type === HALF_FLOAT ? unpackHalf(texel, image.format)
+          : unpackPixel(texel, image.format, image.type).map(b => b / 255);
       } else if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
         uniform = program.values.get(out[1]!) ?? [0, 0, 0, 0];
       } else {

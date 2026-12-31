@@ -1833,10 +1833,23 @@ impl Backend for WebglBackend {
         let texel = kgpu_stream::tex::bytes_per_pixel(format, type_).ok_or(EINVAL)? as usize;
         self.alive()?;
         // WebGL 2 reads every image of unsigned normalized values as RGBA
-        // bytes, from which each texel of the image is exact.
+        // bytes, and every image of floats as RGBA floats
+        // (`EXT_color_buffer_float`), from which each texel of the image is
+        // exact.
         let packed = || {
-            let mut read = alloc::vec![0; (width * height * 4) as usize];
             gl::pixelStorei(PACK_ALIGNMENT, 4);
+            if type_ == kgpu_stream::tex::HALF_FLOAT_OES {
+                let mut read = alloc::vec![0.0; (width * height * 4) as usize];
+                gl::read_floats_here(0, 0, width, height, &mut read);
+                let mut rows = alloc::vec![0; read.len() / 4 * texel];
+                for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                    for (&float, half) in rgba.iter().zip(out.as_chunks_mut::<2>().0) {
+                        *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
+                    }
+                }
+                return gl::snapshot_keep(&rows);
+            }
+            let mut read = alloc::vec![0; (width * height * 4) as usize];
             gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut read);
             let mut rows = alloc::vec![0; read.len() / 4 * texel];
             for (rgba, out) in read.as_chunks().0.iter().zip(rows.chunks_exact_mut(texel)) {

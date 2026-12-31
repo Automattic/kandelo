@@ -2294,7 +2294,9 @@ struct Run {
 /// `getBufferSubDataToSnapshot`.
 /// 21: a checkpoint carries the programs of a context:
 /// `getShaderSourceToSnapshot` and `getUniform`, and no `detachShader`.
-pub const GE_INTERFACE_VERSION: u32 = 21;
+/// 22: a checkpoint carries the textures of half floats of a context:
+/// `readPixelsHere` reads floats into aligned bytes.
+pub const GE_INTERFACE_VERSION: u32 = 22;
 
 /// The bytes of the largest submission record that names a stream of a
 /// checkpoint (`carry`): its header, one stream extent, and

@@ -410,7 +410,7 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
       bytes.stage(owner, seqno, entry, at, out);
     },
     readPixelsHere: (x: number, y: number, w: number, h: number, format: number, type: number, ptr: number,
-      len: number) => gl.readPixels(x, y, w, h, format, type, own(ptr, len)),
+      len: number) => gl.readPixels(x, y, w, h, format, type, pixelView(own(ptr, len), type)),
     readPixelsToSnapshot: (x: number, y: number, w: number, h: number) => {
       const out = new Uint8Array(w * h * 4);
       gl.readPixels(x, y, w, h, RGBA, UNSIGNED_BYTE, out);

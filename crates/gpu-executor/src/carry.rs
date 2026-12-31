@@ -215,8 +215,9 @@ struct Attrib {
 }
 
 /// An image of a texture that holds unsigned normalized red, green, blue,
-/// alpha or luminance: its width and height, its internal format, and the
-/// format and the type of its texels in the snapshot bytes.
+/// alpha or luminance, or half floats of red, of red and green or of all
+/// four: its width and height, its internal format, and the format and the
+/// type of its texels in the snapshot bytes, a pair of `tex::PIXEL_FORMATS`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Image {
     pub size: [i32; 2],
@@ -238,7 +239,10 @@ impl Image {
             tex::RGB565 => (tex::RGB, tex::UNSIGNED_SHORT_5_6_5),
             tex::R8 => (tex::RED, tex::UNSIGNED_BYTE),
             tex::RG8 => (tex::RG, tex::UNSIGNED_BYTE),
-            _ if tex::FORMATS.contains(&internalformat) && type_ != tex::HALF_FLOAT_OES => (internalformat, type_),
+            tex::R16F => (tex::RED, tex::HALF_FLOAT_OES),
+            tex::RG16F => (tex::RG, tex::HALF_FLOAT_OES),
+            tex::RGBA16F => (tex::RGBA, tex::HALF_FLOAT_OES),
+            _ if tex::FORMATS.contains(&internalformat) => (internalformat, type_),
             _ => return None,
         };
         Some(Image { size, internalformat, format, type_ })
@@ -944,16 +948,20 @@ impl Carried {
                     None => tex::NO_BUFFER,
                 };
                 let (buffer_offset, depth) = (0, 1);
+                // An upload into a sized image names half floats as OpenGL
+                // ES 3.0 does.
+                let sized = tex::webgl_type(type_);
                 out.command(if levels != 0 {
                     let (x, y, z) = (0, 0, 0);
                     let target = face;
                     Command::TexSubImage(TexSubImage {
-                        texture, target, level, x, y, z, width, height, depth, format, type_, buffer, buffer_offset,
+                        texture, target, level, x, y, z, width, height, depth, format, type_: sized, buffer,
+                        buffer_offset,
                     })
                 } else if internalformat != format {
                     let target = face;
                     Command::TexImage(TexImage {
-                        texture, target, level, internalformat, width, height, depth, format, type_, buffer,
+                        texture, target, level, internalformat, width, height, depth, format, type_: sized, buffer,
                         buffer_offset,
                     })
                 } else {
