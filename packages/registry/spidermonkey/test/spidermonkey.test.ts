@@ -249,7 +249,8 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
         "var view = new Int32Array(sab)",
         "setSharedObject(sab)",
         "evalInWorker(`var view = new Int32Array(getSharedObject()); Atomics.store(view, 0, 1); Atomics.notify(view, 0);`)",
-        "if (Atomics.wait(view, 0, 0, 10000) !== 'ok') throw new Error('worker wait failed')",
+        // It is 'not-equal' if the worker was faster.
+        "if (Atomics.wait(view, 0, 0, 10000) === 'timed-out') throw new Error('worker wait failed')",
         "var garbage = []",
         "for (var j = 0; j < 1000; j++) garbage.push({ j, text: 'gc-pressure-' + j })",
         "if (typeof gc === 'function') gc()",
