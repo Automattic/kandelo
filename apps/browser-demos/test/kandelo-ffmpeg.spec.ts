@@ -269,10 +269,12 @@ async function installPlaybackProbe(page: Page): Promise<() => Promise<PlaybackP
         lastPicture = hash;
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-kms-geometry"] });
-    const connect = AudioWorkletNode.prototype.connect;
-    Object.defineProperty(AudioWorkletNode.prototype, "connect", {
+    // The machine's PCM node reaches the output through a volume node, so
+    // listen to whichever node is connected to the output.
+    const connect = AudioNode.prototype.connect;
+    Object.defineProperty(AudioNode.prototype, "connect", {
       configurable: true,
-      value: function (this: AudioWorkletNode, ...args: unknown[]) {
+      value: function (this: AudioNode, ...args: unknown[]) {
         const result = Reflect.apply(connect, this, args);
         if (args[0] instanceof AudioDestinationNode) {
           const analyser = this.context.createAnalyser();

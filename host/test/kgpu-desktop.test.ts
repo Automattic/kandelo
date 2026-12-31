@@ -337,7 +337,8 @@ const footUploads = (m: Machine) => m.uploads.filter(u => u.format === RGBA && u
   && u.first[0] === 0x10 && u.first[1] === 0x20 && u.first[2] === 0x30);
 const unswizzled = (m: Machine) => m.uploads.filter(u => u.first[0] === 0x30 && u.first[1] === 0x20 && u.first[2] === 0x10);
 
-beforeAll(() => assertFreshGpuExecutor(root));
+// The check builds xtask first if that is not there yet.
+beforeAll(() => assertFreshGpuExecutor(root), 120_000);
 
 describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
   it('cage_gles2_presents_on_kgpu_display', async () => {
