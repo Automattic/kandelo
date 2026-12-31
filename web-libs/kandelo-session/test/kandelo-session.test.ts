@@ -127,7 +127,6 @@ const DUMMY_DESCRIPTOR: BootDescriptor = {
   runtime: {
     arch: "wasm32",
     kernel: "kernel@sha256:0123456789abcdef",
-    memoryPages: 1024,
     features: ["pty"],
     time: "real",
   },

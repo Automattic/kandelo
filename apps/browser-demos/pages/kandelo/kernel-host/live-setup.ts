@@ -92,6 +92,7 @@ import {
   resolveDemoExchange,
   resolveDemoInit,
   resolveDemoPresentation,
+  memorySizeBytes,
   validateKandeloDemoConfig,
   type DemoInitConfig,
   type DemoWebConfig,
@@ -422,9 +423,8 @@ function maxVfsByteLengthForProduct(
  * this deployment is willing to hand out.
  */
 const HOST_MAX_WORKERS = 24;
-const HOST_MAX_MEMORY_PAGES = 16384;
+const HOST_MAX_PROGRAM_MEMORY_BYTES = 1024 ** 3;
 const HOST_DEFAULT_WORKERS = 4;
-const HOST_DEFAULT_DESCRIPTOR_MEMORY_PAGES = 2048;
 
 function clampRequest(
   requested: number | undefined,
@@ -1313,7 +1313,6 @@ function provisionalDescriptor(vfsImageUrl: string): BootDescriptor {
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      memoryPages: HOST_DEFAULT_DESCRIPTOR_MEMORY_PAGES,
       features: ["shared-array-buffer", "pty"],
       time: "real",
     },
@@ -1581,10 +1580,9 @@ class RepeatDiskInstall extends Error {}
  * itself a worker flood or a gigabyte ceiling.
  */
 function machineProcessLimits({ requests }: Pick<DemoRuntimeConfig, "requests">) {
-  const pages = clampRequest(requests.memoryPages, HOST_MAX_MEMORY_PAGES);
   return {
     maxWorkers: clampRequest(requests.maxWorkers, HOST_MAX_WORKERS) ?? HOST_DEFAULT_WORKERS,
-    maxProgramMemoryBytes: pages && pages * 64 * 1024,
+    maxProgramMemoryBytes: clampRequest(memorySizeBytes(requests.maxProgramMemory), HOST_MAX_PROGRAM_MEMORY_BYTES),
   };
 }
 
@@ -2977,8 +2975,6 @@ function descriptorForMachine(
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      memoryPages: machine.runtime.requests.memoryPages
-        ?? HOST_DEFAULT_DESCRIPTOR_MEMORY_PAGES,
       features: ["shared-array-buffer", "pty", ...machine.runtime.features],
       time: "real",
     },

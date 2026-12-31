@@ -238,13 +238,13 @@ export function RETIRED_RUNTIME_FEATURE(name: string): string {
  * declare, so a hostile `?vfs=` image cannot request unbounded allocation.
  */
 export interface DemoResourceRequests {
-  memoryPages?: number;
+  /** How large one program may become: a size as in `memoryGroup.memory`. */
+  maxProgramMemory?: string;
   maxWorkers?: number;
 }
 
-/** 16384 pages = 1 GiB, matching the largest legitimate machine today
- *  (wordpress-mariadb). */
-export const MAX_REQUESTED_MEMORY_PAGES = 16384;
+/** 1 GiB, matching the largest legitimate machine today (wordpress-mariadb). */
+export const MAX_REQUESTED_PROGRAM_MEMORY_BYTES = 1024 ** 3;
 /** Comfortably above wordpress-mariadb's 24 without permitting worker floods. */
 export const MAX_REQUESTED_WORKERS = 64;
 
@@ -653,7 +653,13 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
 // and the size grammar of `kandelo-memgroup --memory`. A profile that breaks
 // either would only fail when its first grouped program starts.
 const MEMORY_GROUP_NAME = /^(?![.-])(?![0-9]+$)[A-Za-z0-9._-]{1,31}$/;
-const MEMORY_GROUP_MEMORY = /^[1-9][0-9]*[KMG]?$/;
+const MEMORY_SIZE = /^([1-9][0-9]*)([KMG]?)$/;
+
+/** The bytes in a size such as `512M`, or undefined if `text` is none. */
+export function memorySizeBytes(text: unknown): number | undefined {
+  const match = typeof text === "string" ? MEMORY_SIZE.exec(text) : null;
+  return match === null ? undefined : Number(match[1]) * 1024 ** ["", "K", "M", "G"].indexOf(match[2]!);
+}
 
 function normalizeMemoryGroup(value: unknown, field: string): DemoMemoryGroupConfig {
   if (!isRecord(value)) {
@@ -670,7 +676,7 @@ function normalizeMemoryGroup(value: unknown, field: string): DemoMemoryGroupCon
       `${field}.name must be 1 to 31 of A-Z a-z 0-9 . _ -, not starting with . or -, and not only digits`,
     );
   }
-  if (typeof value.memory !== "string" || !MEMORY_GROUP_MEMORY.test(value.memory)) {
+  if (typeof value.memory !== "string" || memorySizeBytes(value.memory) === undefined) {
     throw new Error(`${field}.memory must be a size such as 512M: a number of bytes, or a number with K, M or G`);
   }
   if (value.gpu !== undefined && typeof value.gpu !== "boolean") {
@@ -692,13 +698,12 @@ function normalizeResourceRequests(
     throw new Error(`${field} must be an object`);
   }
   const requests: DemoResourceRequests = {};
-  if (value.memoryPages !== undefined) {
-    requests.memoryPages = boundedCount(
-      value.memoryPages,
-      `${field}.memoryPages`,
-      MAX_REQUESTED_MEMORY_PAGES,
-      "page",
-    );
+  if (value.maxProgramMemory !== undefined) {
+    const bytes = memorySizeBytes(value.maxProgramMemory);
+    if (bytes === undefined || bytes < 1024 ** 2 || bytes > MAX_REQUESTED_PROGRAM_MEMORY_BYTES) {
+      throw new Error(`${field}.maxProgramMemory must be a size from 1M to 1G, such as 256M`);
+    }
+    requests.maxProgramMemory = value.maxProgramMemory as string;
   }
   if (value.maxWorkers !== undefined) {
     requests.maxWorkers = boundedCount(

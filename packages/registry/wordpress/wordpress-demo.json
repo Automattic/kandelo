@@ -20,7 +20,7 @@
       },
       "runtime": {
         "requests": {
-          "memoryPages": 4096,
+          "maxProgramMemory": "256M",
           "maxWorkers": 12
         }
       },
@@ -79,7 +79,7 @@
       },
       "runtime": {
         "requests": {
-          "memoryPages": 4096,
+          "maxProgramMemory": "256M",
           "maxWorkers": 12
         }
       },

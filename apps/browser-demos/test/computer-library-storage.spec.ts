@@ -124,7 +124,7 @@ test("computer directories, retention changes, ownership and interrupted deletio
     const store = new BrowserComputerStore();
     const descriptor = {
       version: 1, id: "shell", title: "Shell", base: "kandelo:shell@local",
-      runtime: { arch: "wasm32", kernel: "kernel@local", memoryPages: 2048, features: [] },
+      runtime: { arch: "wasm32", kernel: "kernel@local", features: [] },
       packages: [], mounts: [{ path: "/", source: "image", ref: "https://example.com/shell.vfs" }],
       boot: { argv: ["/bin/login"], cwd: "/root", env: {} },
     };

@@ -104,7 +104,6 @@ function descriptorFixture(): BootDescriptor {
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      memoryPages: 2048,
       features: ["shared-array-buffer", "pty"],
       time: "real",
     },

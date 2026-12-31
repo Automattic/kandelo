@@ -29,7 +29,6 @@ async function scriptFragment(text: string, extraInputs: BootInput[] = []): Prom
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      memoryPages: 2048,
       features: [],
       time: "real",
     },

@@ -1054,23 +1054,6 @@ without device storage is `EGL_BAD_MATCH`. Direct YUV scanout, as used by
 
 ## Browser
 
-### Give an image's memory request in bytes
-
-An image says in `/etc/kandelo/demo.json` how much memory one of its programs may
-need, as `runtime.requests.memoryPages`. Links that start a computer have the same
-number as `runtime.memoryPages`. A page of 64 KiB is a detail of WebAssembly. The
-option of `NodeComputer` and `BrowserComputer` is in bytes (`maxProgramMemoryBytes`),
-and the memory of a memory group is a size such as `512M`.
-
-Take a size in both places too. Links and saved computers that people have contain
-the old form, so go on reading it, and refuse a file that has both. New images and
-links get only the new form.
-
-**Files:** `web-libs/kandelo-session/src/demo-config.ts`,
-`web-libs/kandelo-session/src/kernel-host.ts` (`BootDescriptor`),
-`apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`,
-`packages/registry/*/*demo.json`, `docs-site/guide/vfs-images.md`
-
 ### Qualify the desktop shortcut presets
 
 Qualify the Alt/Option desktop presets on real Windows as well as macOS,
