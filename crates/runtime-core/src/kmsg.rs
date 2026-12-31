@@ -637,14 +637,16 @@ pub enum KlogSite {
     /// A program that was built for another version of Kandelo, or needs what
     /// this one lacks, did not start.
     ProgramOfOtherVersion,
+    /// A program tried to open a named pipe or socket of a host directory.
+    HostSpecialFileRefused,
 }
 
-const _: () = assert!((KlogSite::ProgramOfOtherVersion as u32) < KMSG_EVENT_CALLSITES);
+const _: () = assert!((KlogSite::HostSpecialFileRefused as u32) < KMSG_EVENT_CALLSITES);
 
 impl KlogSite {
     /// Every site, for tests that must hold for all of them.
     #[cfg(test)]
-    pub(crate) const ALL: [KlogSite; 13] = [
+    pub(crate) const ALL: [KlogSite; 14] = [
         KlogSite::BootIdentity,
         KlogSite::RootImageMounted,
         KlogSite::DeviceFirstOpen,
@@ -658,6 +660,7 @@ impl KlogSite {
         KlogSite::ProtectionNotEnforced,
         KlogSite::WasmIndirectCallTrap,
         KlogSite::ProgramOfOtherVersion,
+        KlogSite::HostSpecialFileRefused,
     ];
 
     /// The limiter slot this site owns.
@@ -680,7 +683,8 @@ impl KlogSite {
             | KlogSite::HostCapabilityUnavailable
             | KlogSite::ProtectionNotEnforced
             | KlogSite::WasmIndirectCallTrap
-            | KlogSite::ProgramOfOtherVersion => LOG_WARNING,
+            | KlogSite::ProgramOfOtherVersion
+            | KlogSite::HostSpecialFileRefused => LOG_WARNING,
         }
     }
 }
