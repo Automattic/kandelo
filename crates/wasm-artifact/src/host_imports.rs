@@ -60,12 +60,11 @@ pub fn refusal(facts: &ArtifactFacts) -> Option<String> {
     }
     let imports = |module: &str| facts.import_descriptors.iter().any(|import| import.module == module);
     if imports(WASI_MODULE) {
-        let imported = facts.import_descriptors.iter().filter(|import| import.kind == DescriptorKind::Memory);
         return if imports(memory_group::MODULE) {
             Some("is a WASI program, which cannot be in a memory group.".into())
-        } else if facts.memory_pointer_widths.len() > imported.count() {
-            Some("is a WASI program with a memory of its own, which the kernel cannot reach. Build it \
-                  again with --import-memory.".into())
+        } else if facts.memory_pointer_widths.len() > facts.shared_memory_imports {
+            Some("is a WASI program whose memory the kernel cannot reach. Build it again with \
+                  --import-memory and --shared-memory.".into())
         } else {
             None
         };

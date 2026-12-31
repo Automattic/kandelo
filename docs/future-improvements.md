@@ -1791,6 +1791,47 @@ Future cleanup:
 
 ## User-space programs
 
+### Run WASI programs as their compilers make them
+
+Kandelo runs a WASI Preview 1 program only if it imports a shared memory as
+`env.memory`. Compilers make a memory inside the program, which is not shared, unless
+they are told otherwise, and a libc that was built without atomics cannot be linked
+with `--shared-memory` at all. So a WASI program from elsewhere is refused, with
+advice to build it again.
+
+The kernel should change such a program when it starts it: turn the program's own
+memory, or an imported one that is not shared, into the import that Kandelo needs,
+with the same minimum and with a maximum. The code of the program stays as it is,
+because loads, stores and `memory.grow` do the same on a shared memory. The WASI module
+(`crates/wasi`) needs no change, and the kernel, `ps` and the memory limits then see
+the memory as they see any other.
+
+The WASI module could instead copy between the program's memory and that of the
+process. That needs an engine with several memories in one module, or copying in
+JavaScript, and costs a copy for each call, so it is not the way to go.
+
+To settle: which maximum a program gets that declares none, and where its syscall
+channel goes if its memory has no room to grow. Test with ordinary programs from
+wasi-sdk, Rust (`wasm32-wasip1`), TinyGo and Zig, on Node and in the three browsers.
+
+**Files:** `crates/wasm-artifact/src/host_imports.rs` (the refusal),
+`crates/runtime-core/src/exec_request/resolve.rs`, `crates/wasi`,
+`host/src/program/wasi.ts`
+
+### Leave out the Linux calls that always fail
+
+musl brings functions that only Linux has, and some of them can never work here:
+`clone()` as programs call it, `unshare()`, `setns()`, `inotify_init()`, `fanotify_init()`
+and others that `docs/posix-status.md` lists as stubs. They are in the headers and in
+libc, so a program's build finds them and may choose a way that fails when it runs. On
+macOS and the BSDs it does not find them and takes another way.
+
+Take those functions out of the headers and out of libc. Go through the list one by
+one: some have a use that works, or programs that handle the failure well and expect
+the function to exist. Check which packages refer to each, and what their builds choose
+without it. `pthread_create()` keeps the kernel's `clone` call, which only libc makes.
+All packages are rebuilt, so do it together with another change of libc, after ABI 57.
+
 ### Limit a program's arguments only by their total size
 
 `execve()` and `posix_spawn()` fail with `E2BIG` when one argument or
