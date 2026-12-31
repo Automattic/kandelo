@@ -19,6 +19,7 @@ use wasm_posix_shared::platform_limits::{
     ARG_MAX_BYTES, PATH_MAX_BYTES, PROCESS_STARTUP_MAX_ARGV_COUNT, PROCESS_STARTUP_MAX_ENVP_COUNT,
 };
 
+use crate::credentials::{Credentials, ID_UNCHANGED, NGROUPS_MAX, SupplementaryGroups};
 use crate::device_notice::push_once;
 use crate::exec_request::StartupBudget;
 use crate::memory_group::MemoryGroupAttributes;
@@ -28,11 +29,12 @@ use crate::process_table::ProcessTable;
 /// The bytes of a `MemgroupCreate`, whose fields have no gaps between them.
 const CREATE_BYTES: usize = size_of::<MemgroupCreate>();
 /// The longest body: all that a program can be given, a length before each
-/// text, a group and a directory.
+/// text, a memory group, the supplementary groups and a directory.
 pub const MAX_BODY: u64 = (wire::TEXTS_OFFSET
     + ARG_MAX_BYTES
-    + 4 * (PROCESS_STARTUP_MAX_ARGV_COUNT + PROCESS_STARTUP_MAX_ENVP_COUNT + 2)
+    + 4 * (PROCESS_STARTUP_MAX_ARGV_COUNT + PROCESS_STARTUP_MAX_ENVP_COUNT + 3)
     + CREATE_BYTES
+    + 4 * NGROUPS_MAX
     + PATH_MAX_BYTES) as u64;
 
 #[derive(Debug, PartialEq)]
@@ -70,8 +72,7 @@ fn shown(name: &[u8]) -> String {
 
 /// How a program is to run.
 pub struct Order {
-    user: u32,
-    group: u32,
+    credentials: Credentials,
     /// The most pages and threads, each 0 for what the machine gives.
     limits: [u32; 2],
     pub streams: Streams,
@@ -138,6 +139,7 @@ impl Order {
             wire::MEMORY_GROUP_CREATE => Group::Create(read_create(named)?),
             _ => return Err(Errno::EINVAL),
         };
+        let credentials = read_credentials(word(wire::USER_OFFSET), word(wire::GROUP_OFFSET), reader.blob()?)?;
         let directory = reader.text()?;
         if directory.len() >= PATH_MAX_BYTES {
             return Err(Errno::ENAMETOOLONG);
@@ -151,8 +153,7 @@ impl Order {
             return Err(Errno::EINVAL);
         }
         Ok(Self {
-            user: word(wire::USER_OFFSET),
-            group: word(wire::GROUP_OFFSET),
+            credentials,
             limits: [word(wire::MAXIMUM_PAGES_OFFSET), word(wire::THREADS_OFFSET)],
             streams,
             memory_group,
@@ -195,7 +196,7 @@ impl Order {
             return Ok(());
         }
         let process = table.get_mut(pid).ok_or((Errno::ESRCH, String::new()))?;
-        process.configure_ids(Some(self.user), Some(self.group));
+        process.install_credentials(self.credentials.clone());
         process.first_limits = self.limits;
         // Its own rights decide where it can go, and which group it can join.
         if !self.directory.is_empty() {
@@ -238,6 +239,20 @@ impl Order {
             }
         }
     }
+}
+
+/// Who the program is. The highest number means "leave it" to the calls that
+/// change credentials, and is nobody's.
+fn read_credentials(user: u32, group: u32, supplementary: &[u8]) -> Result<Credentials, Errno> {
+    let (numbers, []) = supplementary.as_chunks::<4>() else { return Err(Errno::EINVAL) };
+    let mut groups = SupplementaryGroups::new();
+    for &number in numbers {
+        groups.try_push(u32::from_le_bytes(number))?;
+    }
+    if [user, group].iter().chain(&groups).any(|&id| id == ID_UNCHANGED) {
+        return Err(Errno::EINVAL);
+    }
+    Ok(Credentials { supplementary_groups: groups, ..Credentials::from_ids(user, group) })
 }
 
 fn read_create(record: &[u8]) -> Result<MemgroupCreate, Errno> {
@@ -424,8 +439,15 @@ mod tests {
     use crate::syscalls::tests::MockHostIO;
 
     fn body(streams: u32, size: [u16; 2], group: (u32, &[u8]), directory: &[u8], texts: [&[&[u8]]; 2]) -> Vec<u8> {
+        body_of([1000, 100], b"", streams, size, group, directory, texts)
+    }
+
+    fn body_of(
+        ids: [u32; 2], groups: &[u8], streams: u32, size: [u16; 2], group: (u32, &[u8]), directory: &[u8],
+        texts: [&[&[u8]]; 2],
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
-        for word in [1000u32, 100, 512, 4] {
+        for word in [ids[0], ids[1], 512, 4] {
             bytes.extend(word.to_le_bytes());
         }
         bytes.extend(streams.to_le_bytes());
@@ -433,7 +455,7 @@ mod tests {
         bytes.extend(group.0.to_le_bytes());
         bytes.extend(texts.iter().flat_map(|list| (list.len() as u32).to_le_bytes()));
         assert_eq!(bytes.len(), wire::TEXTS_OFFSET);
-        for text in [group.1, directory].iter().chain(texts[0]).chain(texts[1]) {
+        for text in [group.1, groups, directory].iter().chain(texts[0]).chain(texts[1]) {
             bytes.extend((text.len() as u32).to_le_bytes());
             bytes.extend(*text);
         }
@@ -456,11 +478,37 @@ mod tests {
         order.equip(&mut table, &mut host, pid).unwrap();
         order.choose_memory_group(&mut table, &mut host, pid).unwrap();
         let process = table.get(pid).unwrap();
-        assert_eq!((process.effective_uid(), process.effective_gid()), (1000, 100));
+        assert_eq!(process.credentials(), &Credentials::from_ids(1000, 100));
         assert_eq!(process.argv, [b"ls".to_vec(), Vec::new()].to_vec());
         assert_eq!(process.environ, [b"A=b".to_vec()].to_vec());
         assert_eq!(process.cwd, b"/");
         assert_eq!(process.first_limits, [512, 4]);
+    }
+
+    #[test]
+    fn a_process_gets_its_supplementary_groups() {
+        let read = |ids, groups: &[u8]| {
+            Order::read(&body_of(ids, groups, wire::STREAMS_PIPES, [0, 0], (wire::MEMORY_GROUP_NONE, b""), b"", [&[b"ls"], &[]]))
+        };
+        let bytes = |groups: &[u32]| groups.iter().flat_map(|group| group.to_le_bytes()).collect::<Vec<u8>>();
+        let mut order = read([1000, 100], &bytes(&[23, 44])).unwrap();
+        let (mut table, mut host) = (ProcessTable::new(), MockHostIO::new());
+        let pid = order.make_process(&mut table, &mut host).unwrap();
+        order.equip(&mut table, &mut host, pid).unwrap();
+        let process = table.get(pid).unwrap();
+        assert_eq!(process.supplementary_groups(), &[23, 44]);
+        assert_eq!((process.effective_uid(), process.effective_gid()), (1000, 100));
+
+        assert!(read([1000, 100], &bytes(&[7; NGROUPS_MAX])).is_ok());
+        for (ids, groups) in [
+            ([1000, 100], bytes(&[7; NGROUPS_MAX + 1])),
+            ([1000, 100], bytes(&[23, u32::MAX])),
+            ([1000, 100], b"\x17\0\0".to_vec()),
+            ([u32::MAX, 100], Vec::new()),
+            ([1000, u32::MAX], Vec::new()),
+        ] {
+            assert_eq!(read(ids, &groups).err(), Some(Errno::EINVAL), "{ids:?} {groups:?}");
+        }
     }
 
     #[test]

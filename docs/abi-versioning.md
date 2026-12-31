@@ -6048,3 +6048,13 @@ memory back, as after `ENDED`. Only a number that no process has had is still
 waits for the threads of the old program to leave.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 208
+
+The request that starts a program (`KIND_RUN_PROGRAM`) carries its supplementary
+groups, between the memory group and the working directory. A host that gives a
+program none sends an empty list. The kernel refuses more than 32, and it
+refuses 4294967295 as a user or group ID, because the calls that change
+credentials take that number as "leave it".
+
+Programs keep ABI 56. Rebuild the kernel and host together.

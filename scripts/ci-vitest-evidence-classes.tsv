@@ -570,6 +570,7 @@ host/test/socket-timeout-options.test.ts	prepared-product
 host/test/socket-timeout.test.ts	prepared-product
 host/test/source-checkout.test.ts	source-only
 host/test/spare-worker-pool.test.ts	source-only
+host/test/spawn-groups.test.ts	prepared-product
 host/test/spawn-host-parity.test.ts	source-only
 host/test/spawn-pid-authority.test.ts	prepared-product
 host/test/spawn-worker-start-refusal.test.ts	prepared-product

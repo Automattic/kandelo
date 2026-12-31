@@ -274,6 +274,8 @@ export interface KernelOwnedJobOptions {
   cwd?: string;
   uid?: number;
   gid?: number;
+  /** Supplementary groups. Without them the command has only `gid`. */
+  groups?: readonly number[];
   /** Bytes the root reads on stdin. Without them it reads EOF at once. */
   stdin?: Uint8Array;
 }
@@ -421,6 +423,7 @@ export interface KernelLike {
       cwd?: string;
       uid?: number;
       gid?: number;
+      groups?: readonly number[];
       pty?: boolean;
       stdin?: Uint8Array;
       ptyCols?: number;
@@ -633,6 +636,8 @@ export interface TerminalProgram {
   cwd?: string;
   uid?: number;
   gid?: number;
+  /** Supplementary groups. `login` takes those of its user from `/etc/group`. */
+  groups?: readonly number[];
 }
 
 export interface TerminalSessionPolicy {
@@ -1228,6 +1233,7 @@ export interface ActiveComputerOptions {
     cwd?: string;
     uid?: number;
     gid?: number;
+    groups?: readonly number[];
   };
   /** Initial status. Defaults to "idle". */
   status?: MachineStatus;
@@ -2451,6 +2457,7 @@ export class ActiveComputer {
       cwd: program.cwd,
       uid: program.uid,
       gid: program.gid,
+      groups: program.groups,
       ptyCols: session.cols,
       ptyRows: session.rows,
     }).catch((error: unknown) => {
@@ -2821,7 +2828,7 @@ export class ActiveComputer {
         check();
         const spawned = await kernel.spawn(program, argv, {
           ownedJob: { id, timeoutMs: options.timeoutMs }, cwd: options.cwd,
-          env: options.env, uid: options.uid, gid: options.gid,
+          env: options.env, uid: options.uid, gid: options.gid, groups: options.groups,
           stdin: options.stdin ?? new Uint8Array(0),
         });
         void spawned.exit.catch(() => {});
@@ -2853,6 +2860,7 @@ export class ActiveComputer {
       env: options.env,
       uid: options.uid,
       gid: options.gid,
+      groups: options.groups,
       // An owned job has no interactive input: it reads the bytes it is given, then EOF.
       stdin: options.stdin ?? new Uint8Array(0),
     });

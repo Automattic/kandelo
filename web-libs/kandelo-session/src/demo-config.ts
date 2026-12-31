@@ -262,7 +262,7 @@ export const MAX_REQUESTED_WORKERS = 64;
  *   /etc/dinit.d), and this only selects which dinit target to bring up.
  *   This is the shape the dinit-based WordPress and LAMP images use — they
  *   share one launcher (`dinit --container <target>`).
- * - `{ program, args, cwd?, uid, gid }` — exec a program from the image
+ * - `{ program, args, cwd?, uid, gid, groups? }` — exec a program from the image
  *   directly as pid 1, no service manager involved. Booting a program
  *   directly as init is a legitimate POSIX shape; not every machine needs or
  *   wants a service manager, and the image families boot the
@@ -278,7 +278,9 @@ export const MAX_REQUESTED_WORKERS = 64;
  *   root to any third-party image that picks this shape; a default of 1000
  *   would invent an account convention the image may not share. Requiring
  *   them puts the privilege pid 1 runs with in the reviewed file, where a
- *   reader can see it.
+ *   reader can see it. `groups` are its supplementary groups, and none if they
+ *   are missing: a program that draws on the screen or reads `/dev/input` as a
+ *   user other than root needs the groups of those devices.
  * - `{ shellCommand }` — a command line for the machine's interactive shell,
  *   run after the image's default login session comes up. This is the shape
  *   for a machine that IS one program over an ordinary shell (fbDOOM, the
@@ -288,7 +290,7 @@ export const MAX_REQUESTED_WORKERS = 64;
  */
 export type DemoInitConfig =
   | { target: string }
-  | { program: string; args: string[]; cwd?: string; uid: number; gid: number }
+  | { program: string; args: string[]; cwd?: string; uid: number; gid: number; groups?: number[] }
   | { shellCommand: string };
 
 /**
@@ -798,6 +800,10 @@ function normalizeInit(value: unknown, field: string): DemoInitConfig {
       uid: accountId(value.uid, `${field}.uid`),
       gid: accountId(value.gid, `${field}.gid`),
     };
+    if (value.groups !== undefined) {
+      if (!Array.isArray(value.groups)) throw new Error(`${field}.groups must be an array`);
+      init.groups = value.groups.map((group, index) => accountId(group, `${field}.groups[${index}]`));
+    }
     if (value.cwd !== undefined) {
       const cwd = requiredString(value.cwd, `${field}.cwd`);
       validateAbsoluteNormalizedPath(cwd, `${field}.cwd`);

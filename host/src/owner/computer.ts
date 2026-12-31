@@ -40,6 +40,11 @@ export interface SpawnOptions {
   /** Initial real/effective group ID for the process. */
   gid?: number;
   /**
+   * The process's other groups, at most 32. It has none without this: the
+   * computer's `/etc/group` is for programs such as `login`, which read it.
+   */
+  groups?: readonly number[];
+  /**
    * All of the program's input, or `"open"` if `appendStdinData` and
    * `setStdinData` will give it. Without it, the program finds the end of its
    * input at once. Not for a program with a terminal, which reads that.
@@ -62,7 +67,7 @@ export const COMPUTER_OPTIONS: Names<ComputerOptions> = {
   maxWorkers: true, maxPages: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
 };
 export const SPAWN_OPTIONS: Names<SpawnOptions> = {
-  env: true, cwd: true, uid: true, gid: true, stdin: true, pty: true, ptyCols: true, ptyRows: true,
+  env: true, cwd: true, uid: true, gid: true, groups: true, stdin: true, pty: true, ptyCols: true, ptyRows: true,
 };
 export const START_OPTIONS: Names<StartOptions<unknown>> = {
   from: true, kernel: true, lazyFiles: true, nosuid: true, savedComputer: true,

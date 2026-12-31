@@ -739,6 +739,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `cwd` | both | The working directory |
 | `uid` | both | The user ID |
 | `gid` | both | The group ID |
+| `groups` | both | The IDs of its other groups, at most 32. None if it is missing: `spawn` does not read `/etc/group`, as `login` does |
 | `stdin` | both | The program's input, or `"open"` to give it later |
 | `pty` | both | Run on a terminal, and listen to it with `onPtyOutput` |
 | `ptyCols` | both | The terminal's first width |

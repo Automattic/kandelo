@@ -15,6 +15,7 @@ export interface OwnerProgram {
   readonly cwd?: string;
   readonly uid?: number;
   readonly gid?: number;
+  readonly groups?: readonly number[];
   /** Most pages of memory. Without it the program gets what the machine gives. */
   readonly maxPages?: number;
   /** Descriptors 0 to 2 are a terminal of this size, or of the usual one. */
@@ -25,14 +26,17 @@ export interface OwnerProgram {
 /** The body of the request. */
 export function encodeOwnerProgram(program: OwnerProgram): Uint8Array<ArrayBuffer> {
   const { argv, env, terminal, memoryGroup } = program;
-  const texts: Uint8Array[] = [groupBytes(memoryGroup), new TextEncoder().encode(program.cwd ?? ""),
+  const uid = id(program.uid ?? 0), gid = id(program.gid ?? 0);
+  const groups = new Uint8Array((program.groups?.length ?? 0) * 4);
+  program.groups?.forEach((group, index) => new DataView(groups.buffer).setUint32(index * 4, id(group), true));
+  const texts: Uint8Array[] = [groupBytes(memoryGroup), groups, new TextEncoder().encode(program.cwd ?? ""),
     ...argv.map(processMetadataBytes), ...env.map(processMetadataBytes)];
   const { fields } = WIRE;
   const body = new Uint8Array(texts.reduce<number>((sum, text) => sum + 4 + text.byteLength, fields.texts));
   const view = new DataView(body.buffer);
   const word = (at: number, value: number): void => view.setUint32(at, value, true);
-  word(fields.user, program.uid ?? 0);
-  word(fields.group, program.gid ?? 0);
+  word(fields.user, uid);
+  word(fields.group, gid);
   word(fields.maximumPages, program.maxPages ?? 0);
   word(fields.streams, terminal ? WIRE.streams.terminal : WIRE.streams.pipes);
   if (terminal?.rows != null && terminal.columns != null) {
@@ -50,6 +54,13 @@ export function encodeOwnerProgram(program: OwnerProgram): Uint8Array<ArrayBuffe
     at += 4 + text.byteLength;
   }
   return body;
+}
+
+/** A user or group ID that the request can carry. WHY: `setUint32` makes 0, and
+ * so root, of what is no number. The kernel decides which numbers are good. */
+function id(value: number): number {
+  if (value >>> 0 !== value) throw new MachineRequestError(`${value} is no user or group ID`, ERRNO.EINVAL);
+  return value;
 }
 
 function groupBytes(launch: MemoryGroupLaunch | undefined): Uint8Array {

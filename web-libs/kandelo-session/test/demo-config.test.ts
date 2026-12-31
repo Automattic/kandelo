@@ -286,6 +286,15 @@ describe("init and web blocks", () => {
     },
   );
 
+  it("takes the supplementary groups of a direct-program init", () => {
+    const init = { program: "/usr/bin/ruby", args: [], uid: 1000, gid: 1000, groups: [23, 44] };
+    expect(resolveDemoInit(withProfile({ init }), "m")).toEqual(init);
+    for (const groups of [23, [-1], ["input"]]) {
+      expect(() => validateKandeloDemoConfig(withProfile({ init: { ...init, groups } })))
+        .toThrow(/profiles\.m\.init\.groups/);
+    }
+  });
+
   it("accepts uid 0 when the image says so explicitly", () => {
     expect(resolveDemoInit(withProfile({
       init: { program: "/sbin/myinit", uid: 0, gid: 0 },

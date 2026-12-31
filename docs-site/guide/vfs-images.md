@@ -293,9 +293,10 @@ A profile may also declare:
   that names the retired feature.
 - `init` — what this machine runs, in exactly one of three shapes:
   `{ "target": "<dinit service>" }` for a bare service name matching
-  `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid" }` to
-  exec a program in the image directly as pid 1 (`uid` and `gid` are
-  required, so the privilege pid 1 gets is stated, not defaulted); or
+  `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid",
+  "groups"? }` to exec a program in the image directly as pid 1 (`uid` and
+  `gid` are required, so the privilege pid 1 gets is stated, not defaulted;
+  `groups` lists its other group IDs); or
   `{ "shellCommand": "..." }` for a command run in the machine's login
   shell after boot.
 - `web` — `requiredPorts`, `probeHttp` (defaults to true), and an optional

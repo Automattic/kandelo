@@ -336,7 +336,7 @@ test("runs the substituted command as an owned job of the agent and announces it
   const result = await runVfsTool(host, { name: "foo", ...foo }, { bar: "echo hi" }, TERMINAL);
 
   assert.deepEqual(result, { stdout: "3.14\n", stderr: "", exitCode: 0, status: "completed", terminationObserved: true, truncated: false });
-  assert.deepEqual(runs, [["/bin/bash", ["bash", "-c", "echo hi"], { cwd: "/home/maker", env: ["PATH=/bin", "HOME=/home/maker"], uid: 1000, gid: 1000, timeoutMs: 30_000 }]]);
+  assert.deepEqual(runs, [["/bin/bash", ["bash", "-c", "echo hi"], { cwd: "/home/maker", env: ["PATH=/bin", "HOME=/home/maker"], uid: 1000, gid: 1000, groups: [], timeoutMs: 30_000 }]]);
   assert.deepEqual(announced, [[TERMINAL, "\r\n\x1b[2m[agent] echo hi\x1b[0m\r\n"]]);
 });
 

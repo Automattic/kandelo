@@ -30,6 +30,7 @@ const encoder = new TextEncoder();
 
 const IDENTITY: WebMcpIdentity = { uid: 1000, gid: 1000, env: ["PATH=/bin", "TERM=xterm"] };
 const PASSWD = "root:x:0:0:root:/root:/bin/sh\nmaker:x:1000:1000::/home/maker:/bin/bash\n";
+const GROUP = "root:x:0:\ninput:x:23:maker\nmaker:x:1000:\nvideo:x:44:other,maker\nmakers:x:50:makers\n";
 
 const completed: KernelOwnedJobRead = {
   expired: false,
@@ -55,6 +56,7 @@ function fakeHost(overrides: Partial<ActiveComputer> = {}) {
     },
     readVfsFile: async (path: string) => {
       if (path === "/etc/passwd") return encoder.encode(PASSWD);
+      if (path === "/etc/group") return encoder.encode(GROUP);
       calls.reads.push(path);
       return encoder.encode("foo\n");
     },
@@ -144,6 +146,7 @@ test("a write runs as the agent's account and hands the bytes to the guest on st
     env: ["PATH=/bin", "TERM=xterm", "HOME=/home/maker"],
     uid: 1000,
     gid: 1000,
+    groups: [23, 44],
     timeoutMs: 30000,
     stdin: bytes,
   });
@@ -180,10 +183,10 @@ for (const [exitCode, stderr, code] of [
 }
 
 test("passwdAccount reads the home and login shell of one uid", () => {
-  assert.deepEqual(passwdAccount(PASSWD, 1000), { home: "/home/maker", shell: "/bin/bash" });
-  assert.deepEqual(passwdAccount(PASSWD, 0), { home: "/root", shell: "/bin/sh" });
+  assert.deepEqual(passwdAccount(PASSWD, 1000), { name: "maker", home: "/home/maker", shell: "/bin/bash" });
+  assert.deepEqual(passwdAccount(PASSWD, 0), { name: "root", home: "/root", shell: "/bin/sh" });
   assert.equal(passwdAccount(PASSWD, 1001), null);
-  assert.deepEqual(passwdAccount("qux:x:7:7:::\n", 7), { home: "/", shell: "/bin/sh" });
+  assert.deepEqual(passwdAccount("qux:x:7:7:::\n", 7), { name: "qux", home: "/", shell: "/bin/sh" });
 });
 
 test("a job runs the script through the account's login shell as the agent, at home, with the baseline environment", async () => {
@@ -193,7 +196,7 @@ test("a job runs the script through the account's login shell as the agent, at h
     "job-1",
     "/bin/bash",
     ["bash", "-c", "echo hi"],
-    { cwd: "/home/maker", env: ["PATH=/bin", "TERM=xterm", "HOME=/home/maker", "FOO=bar"], uid: 1000, gid: 1000, timeoutMs: 1000 },
+    { cwd: "/home/maker", env: ["PATH=/bin", "TERM=xterm", "HOME=/home/maker", "FOO=bar"], uid: 1000, gid: 1000, groups: [23, 44], timeoutMs: 1000 },
   ]]);
 });
 
@@ -205,6 +208,7 @@ test("the caller's cwd and environment override the account's", async () => {
     env: ["PATH=/usr/bin", "TERM=xterm", "HOME=/tmp"],
     uid: 1000,
     gid: 1000,
+    groups: [23, 44],
     timeoutMs: 30000,
   });
 });
@@ -214,7 +218,7 @@ test("an image that lists no account for the agent gets /bin/sh at /", async () 
   await startGuestJob(host, "job-1", { script: "true" });
   assert.equal(calls.jobs[0]?.[1], "/bin/sh");
   assert.deepEqual(calls.jobs[0]?.[2], ["sh", "-c", "true"]);
-  assert.deepEqual(calls.jobs[0]?.[3], { cwd: "/", env: ["PATH=/bin", "TERM=xterm", "HOME=/"], uid: 1000, gid: 1000, timeoutMs: 30000 });
+  assert.deepEqual(calls.jobs[0]?.[3], { cwd: "/", env: ["PATH=/bin", "TERM=xterm", "HOME=/"], uid: 1000, gid: 1000, groups: [], timeoutMs: 30000 });
 });
 
 test("a login shell the image does not hold falls back to /bin/sh at the account's home", async () => {
@@ -232,7 +236,7 @@ test("a program runs its argv with no shell as the agent, at home, with the base
     "job-1",
     "/usr/bin/id",
     ["/usr/bin/id", "-u"],
-    { cwd: "/home/maker", env: ["PATH=/bin", "TERM=xterm", "HOME=/home/maker"], uid: 1000, gid: 1000, timeoutMs: 1000 },
+    { cwd: "/home/maker", env: ["PATH=/bin", "TERM=xterm", "HOME=/home/maker"], uid: 1000, gid: 1000, groups: [23, 44], timeoutMs: 1000 },
   ]]);
 });
 
