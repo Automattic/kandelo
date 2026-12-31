@@ -533,11 +533,8 @@ unrelated padding into the high half of a count.
 the raw guest address; the kernel takes the caller's pointer width from the
 process's registration, and `crates/runtime-core/`
 `src/msghdr.rs` walks the header, the `msg_iov` table and the CMSG chain
-through `host_proc_read_bytes` / `host_proc_write_bytes`. The fixed
-kernel-scratch `KernelIovecWire` / `KernelMsghdrWire` / `KernelCmsghdrWire`
-records that the host used to stage are retired and no longer appear in
-`abi/snapshot.json`; the scatter/gather syscalls walk the caller's own iovec
-table the same way.
+through `host_proc_read_bytes` / `host_proc_write_bytes`. The scatter/gather
+syscalls walk the caller's own iovec table the same way.
 Socket-address sizing is likewise generated as two distinct contracts.
 The 128-byte `sockaddr_storage` bounds every generic input and output staging
 region; the 110-byte `sockaddr_un` bounds family-specific AF_UNIX parsing.
@@ -909,10 +906,7 @@ reason is unchanged: a process may have permission to write a semaphore set
 without permission to read its metadata, so sizing the array through IPC_STAT
 would impose a read permission POSIX does not require. The kernel
 sizes the array from the set's own `nsems` under the requested command's own
-permission check instead. The four ABI 43 sizing exports
-(`kernel_msqid_ds_bytes`, `kernel_semid_ds_bytes`, `kernel_shmid_ds_bytes`,
-`kernel_semctl_array_bytes`) answered a question the host no longer asks and
-are gone, as is `kernel_mq_descriptor_msgsize`.
+permission check instead.
 
 Other caller-native records use the generated
 `SyscallArgSize::ProcessLayout` descriptor. The guest's record encoder copies
@@ -1044,12 +1038,8 @@ and connected same-process AF_UNIX datagram sends use this same ownership
 path. Cross-process AF_UNIX datagram routing remains unsupported as documented
 in the networking section.
 
-ABI 40 removes the required `host_fcntl_lock` import and the public
-`SharedLockTable` host-package export. This is an intentional host API break:
-embedders must not register or manipulate lock storage. The unchanged guest
-`fcntl`, OFD-lock, and `flock` syscall surfaces now reach the Rust manager
-directly, which also lets a native Wasm host use the same implementation
-without a lock-specific JavaScript binding.
+`fcntl`, OFD locks and `flock` reach the Rust manager directly. A host keeps no
+locks and has no part in them, so every host has the same implementation.
 
 Host advisory-lock marshalling retains an owned 32-byte request snapshot:
 blocking retries must not observe later guest writes or memory growth. Only
@@ -2204,14 +2194,9 @@ completed top-level process after consuming its exit status.
 * `BrowserKernel.spawn(...)` accepts an `onStarted(pid)` option for
   capturing the spawned pid before awaiting exit (same shape as
   `NodeKernelHost.spawn`).
-* End-to-end Playwright coverage lives in
-  `apps/browser-demos/test/demos.spec.ts` ("simple: spawn-smoke uses
-  non-forking SYS_SPAWN on browser host"). The simple browser page
-  registers `/usr/bin/hello` as a lazy file pointing at `hello.wasm`
-  via `BrowserKernel.registerLazyFiles`, then spawns spawn-smoke. The
-  test asserts stdout contains `OK` + `Hello from`, exit code 0, and
-  `data-fork-count=0` on the page (guardrail mirroring the Node
-  vitest assertion).
+* `apps/browser-demos/test/host-owned-process-reap.spec.ts` and
+  `program-compatibility.spec.ts` run the same `spawn-smoke` program in
+  browsers.
 
 ### Host-owned top-level process lifecycle
 
@@ -2712,7 +2697,7 @@ mmap_base         First automatic mmap address; normally equals brk_base
 MAX_PAGES         End of memory (1GB default)
 ```
 
-The kernel decides this layout (`runtime_core::process_layout`). It reads what a program needs in one pass over its file: the size of the memory it imports, its `__heap_base`, how many threads it may have, and the size and alignment of its TLS. `control_base` is page-aligned from the larger of the imported-memory minimum and `__heap_base`. `__heap_base` is therefore "first byte available to the kernel's layout" rather than the value that guest `brk(0)` returns. The host asks for the layout before it makes the memory (`kernel_exec_target_layout`), and learns four things: the pointer width, the memory's initial and maximum size, and the address of the main syscall channel. The kernel installs the layout itself when the program is committed. For a program that the host holds as bytes, `kernel_host_program_layout` does both. Memory groups place the control area with the same code.
+The kernel decides this layout (`runtime_core::process_layout`). It reads what a program needs in one pass over its file: the size of the memory it imports, its `__heap_base`, how many threads it may have, and the size and alignment of its TLS. The control area begins on a page boundary, after the larger of the imported-memory minimum and `__heap_base`. `__heap_base` is therefore "first byte available to the kernel's layout" rather than the value that guest `brk(0)` returns. The host asks for the layout before it makes the memory (`kernel_exec_target_layout`), and learns four things: the pointer width, the memory's initial and maximum size, and the address of the main syscall channel. The kernel installs the layout itself when the program is committed. For a program that the host holds as bytes, `kernel_host_program_layout` does both. Memory groups place the control area with the same code.
 
 The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
 
@@ -6311,9 +6296,7 @@ motion, warp, and shape changes. This keeps nonzero-hotspot cursors aligned
 without changing DRM semantics for other clients.
 
 The GPU worker's presenter composes the cursor from `Cursor` display
-records. The Rust GPU switch removed the host cursor record transport
-(`kernel_kms_cursor_configure`, `kernel_kms_cursor_read`) with the kernel
-worker's presenter.
+records.
 
 The CRTC color stage is the legacy gamma LUT, which Linux applies to the
 CRTC output after the planes are blended. The kernel sends it as a
@@ -7973,8 +7956,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   site. Executor: `bo_create_destroy_device_table`,
   `duplicate_bo_create_faults_device`, `bo_create_oom_fails_only_its_users`,
   `bo_create_out_of_range_is_a_protocol_violation`. Node: `restart_replays_live_bos`
-  (a program keeps listing its BO across a killed GPU worker) and
-  `attach_kms_canvas_throws_on_display_machine`.
+  (a program keeps listing its BO across a killed GPU worker).
 
 ### Windows, EGLImages and zero on fault
 
@@ -8421,7 +8403,7 @@ and `ImageBitmap` effects only.
   the four 32-bit RGB orders as `RGBA8UI`, `RGB565` as `R16UI`, `R8` as
   `R8`, `GR88` as `RG8`, the four 2101010 orders as `R32UI` and the two
   16161616F formats as their bits in `RGBA16UI`. One fragment shader
-  unpacks each exactly as `host/src/dri/scanout-format.ts` does: integer
+  unpacks each exactly (`crates/gpu-executor/src/scanout.rs`): integer
   formats, 10-bit channels and half floats in integer arithmetic (a half
   is decoded from its bits, so NaN shows as 0 without relying on `isnan`
   or on a float texture keeping NaN and Inf; `reduce_half_bits` is checked
@@ -8432,7 +8414,7 @@ and `ImageBitmap` effects only.
   texture as `drm_color_lut_extract` to 8 bits does. A kgpu cursor (a
   GL-rendered GBM cursor, Task 8a review C1) is sampled from its BO.
 - **The display.** The frame is the GPU worker's canvas's default
-  framebuffer, resized to the display size `setKmsDisplaySize` reported
+  framebuffer, resized to the display size that the page reported
   (forwarded by `KgpuHost` as `display-size`), else the mode's size. The
   mode is letterboxed into it with its aspect (`backend::letterbox`,
   computed in Rust), black around it, each pixel mapped nearest; every

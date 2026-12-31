@@ -595,6 +595,7 @@ host/test/sudo-lite.test.ts	prepared-product
 host/test/suite-health-reporter.test.ts	source-only
 host/test/supported-program-baseline.test.ts	prepared-product
 host/test/sway-smoke.test.ts	prepared-product
+host/test/sync-host-mapping.test.ts	prepared-product
 host/test/syscall-cp-offset.test.ts	prepared-product
 host/test/syscall-submit-modules.test.ts	source-only
 host/test/syscall-submit.test.ts	prepared-product
