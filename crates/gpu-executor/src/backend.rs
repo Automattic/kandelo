@@ -844,7 +844,8 @@ pub trait Backend {
     /// the target of a 3D or 2D array texture) of texture `texture` of
     /// `context`, a layer of `size`, as texels of the format and type
     /// `texels` (a pair of `tex::PIXEL_FORMATS` of unsigned normalized red,
-    /// green, blue or alpha, or of half floats), in the order a
+    /// green, blue or alpha, or of half floats, or `tex::RED`, `tex::RG` or
+    /// `tex::RGBA` of `tex::FLOAT`), in the order a
     /// `TextureImage` takes them, to
     /// the snapshot bytes the shell keeps: where they begin there.
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, layer: i32, size: [u32; 2],
@@ -2307,7 +2308,9 @@ impl Backend for RecordingBackend {
         texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size;
         self.record(Call::TextureRead { context, texture, face, level, layer, width, height, texels })?;
-        let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
+        let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1)
+            .or_else(|| kgpu_stream::tex::es3_pair_bytes(texels.0, texels.1))
+            .ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
     fn texture_depth_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2],

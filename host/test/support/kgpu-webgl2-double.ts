@@ -921,9 +921,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         const image = a.texture.images.get(`${a.face}:${a.level}`);
         if (!image || a.texture.deleted) return { width: 0, height: 0, ok: false };
         // A half-float image renders only sized (RGBA16F) and only with
-        // EXT_color_buffer_float.
+        // EXT_color_buffer_float, as an image of R32F, RG32F or RGBA32F
+        // does.
         const renderable = RENDERABLE_TEXTURE.has(`${image.format}/${image.type}`)
           || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat)
+          || (image.type === FLOAT && [0x822e, 0x8230, 0x8814].includes(image.sized!) && colorBufferFloat)
           || (image.format === RGBAI && image.type === UNSIGNED_BYTE);
         // A depth texture (DEPTH_COMPONENT) holds depth, a depth-stencil
         // one (DEPTH_STENCIL) depth and stencil, as WebGL 2 attaches them.
@@ -968,6 +970,20 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         if (layer >= (image.depth ?? 1)) return null;
         const texels = image.data.subarray(layer * plane, (layer + 1) * plane);
         if (image.format === RGBAI) return integers(image.width, image.height, texels);
+        if (image.type === FLOAT) {
+          // 32-bit floats: the components that the format has, and
+          // (0, 0, 1) for the others.
+          const count = texels.length / (image.width * image.height) / 4;
+          const floats = new DataView(texels.buffer, texels.byteOffset, texels.byteLength);
+          const at = (x: number, y: number, c: number) => ((y * image.width + x) * count + c) * 4;
+          return {
+            width: image.width, height: image.height, float: true,
+            get: (x, y) => [0, 0, 0, 1].map((unset, c) => (c < count ? floats.getFloat32(at(x, y, c), true) : unset)),
+            set(x, y, rgba, mask) {
+              for (let c = 0; c < count; c++) if (mask[c]) floats.setFloat32(at(x, y, c), rgba[c]!, true);
+            },
+          };
+        }
         const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.

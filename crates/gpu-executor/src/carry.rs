@@ -225,8 +225,8 @@ struct Attrib {
 }
 
 /// An image of a texture that holds unsigned normalized red, green, blue,
-/// alpha or luminance, half floats of red, of red and green or of all
-/// four, or depth with or without stencil: its width, its height and its
+/// alpha or luminance, half floats or floats of red, of red and green or
+/// of all four, or depth with or without stencil: its width, its height and its
 /// depth (1 but for an image of a 3D or 2D array texture), its internal
 /// format, and the format and the type of its texels in the snapshot
 /// bytes, a pair of `tex::PIXEL_FORMATS`, or for depth the pair that
@@ -260,6 +260,9 @@ impl Image {
             tex::R16F => (tex::RED, tex::HALF_FLOAT_OES),
             tex::RG16F => (tex::RG, tex::HALF_FLOAT_OES),
             tex::RGBA16F => (tex::RGBA, tex::HALF_FLOAT_OES),
+            tex::R32F => (tex::RED, tex::FLOAT),
+            tex::RG32F => (tex::RG, tex::FLOAT),
+            tex::RGBA32F => (tex::RGBA, tex::FLOAT),
             depth if fb::has_depth(depth) => {
                 let &(_, format, type_, _) = tex::SIZED_PAIRS.iter().find(|pair| pair.0 == depth)?;
                 (format, type_)

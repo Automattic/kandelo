@@ -1838,7 +1838,9 @@ impl Backend for WebglBackend {
         texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
         let (format, type_) = texels;
-        let texel = kgpu_stream::tex::bytes_per_pixel(format, type_).ok_or(EINVAL)? as usize;
+        let texel = kgpu_stream::tex::bytes_per_pixel(format, type_)
+            .or_else(|| kgpu_stream::tex::es3_pair_bytes(format, type_))
+            .ok_or(EINVAL)? as usize;
         self.alive()?;
         // WebGL 2 reads every image of unsigned normalized values as RGBA
         // bytes, and every image of floats as RGBA floats
@@ -1846,11 +1848,15 @@ impl Backend for WebglBackend {
         // exact.
         let packed = || {
             gl::pixelStorei(PACK_ALIGNMENT, 4);
-            if type_ == kgpu_stream::tex::HALF_FLOAT_OES {
+            if matches!(type_, kgpu_stream::tex::HALF_FLOAT_OES | FLOAT) {
                 let mut read = alloc::vec![0.0; (width * height * 4) as usize];
                 gl::read_floats_here(0, 0, width, height, &mut read);
                 let mut rows = alloc::vec![0; read.len() / 4 * texel];
                 for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                    if type_ == FLOAT {
+                        rgba.iter().zip(out.as_chunks_mut().0).for_each(|(float, out)| *out = float.to_le_bytes());
+                        continue;
+                    }
                     for (&float, half) in rgba.iter().zip(out.as_chunks_mut::<2>().0) {
                         *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
                     }

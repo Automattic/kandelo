@@ -573,14 +573,14 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 4))
     .toEqual([16 + 20 + 12 + 12, 64 * 64 * 4, 64 * 64 * 4, 64 * 64 * 4]);
   expect(Array.from(new Float32Array(checkpoint.device![4]!.slice().buffer))).toEqual([-1, -1, 3, -1, -1, 3]);
-  expect(checkpoint.device).toHaveLength(39);
+  expect(checkpoint.device).toHaveLength(40);
   // The context reads the pixel it drew, and clears with the color it set
   // before the freeze. It then draws the triangle of its buffer with its
   // program, in the color of the uniform it set before the freeze, and
   // reads the texel it gave its texture.
   expect(await paintedCopyPrints(checkpoint, pid)).toBe(
     "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfloats 0.400 0.600 0.800 1.000\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nstencil-other 102 153 204 255\nstencil-same 204 153 102 255\nsampled 77 77 77 99\nhalf-float 51 102 153 255\n"
-      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\nfloat-texel 0.250 100000.500 -3.000 1.000\n"
       + "kept 204 153 102 255\n",
   );
 
@@ -597,12 +597,12 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
 it("loses a GL context that holds what the checkpoint does not carry, and keeps the GPU buffer object", async () => {
   const { checkpoint, pid } = await paintedCheckpoint(["image"]);
   // The index names the BO and the stream of the ES3 context, which is
-  // carried: its fourteen runs follow the BO.
+  // carried: its fifteen runs follow the BO.
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 2)).toEqual([16 + 20 + 12, 64 * 64 * 4]);
-  expect(checkpoint.device).toHaveLength(16);
+  expect(checkpoint.device).toHaveLength(17);
   expect(await paintedCopyPrints(checkpoint, pid)).toBe(
     "status 0x507\n"
-      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\nfloat-texel 0.250 100000.500 -3.000 1.000\n"
       + "kept 51 102 153 255\n",
   );
 }, 120_000);

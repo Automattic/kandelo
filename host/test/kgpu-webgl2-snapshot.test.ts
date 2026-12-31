@@ -20,7 +20,7 @@ const TEXTURE = 0x1702, DEPTH_BIT = 0x100, STENCIL_BIT = 0x400, DEPTH_ATTACHMENT
 const DEPTH_COMPONENT = 0x1902, DEPTH_COMPONENT16 = 0x81a5, DEPTH_COMPONENT24 = 0x81a6, UNSIGNED_SHORT = 0x1403;
 const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, UNSIGNED_INT_24_8 = 0x84fa;
 const RGBA16F = 0x881a, HALF_FLOAT = 0x140b, HALF_FLOAT_OES = 0x8d61;
-const STENCIL_INDEX = 0x1901, STENCIL_INDEX8 = 0x8d48;
+const STENCIL_INDEX = 0x1901, STENCIL_INDEX8 = 0x8d48, FLOAT = 0x1406, R32F = 0x822e, RGBA32F = 0x8814;
 const RGBA8UI = 0x8d7c, RGBA_INTEGER = 0x8d99, COLOR = 0x1800, CLEAR_UINT = 2;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
@@ -611,6 +611,20 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
     expect(b.textureImage(1, 2, TEXTURE_2D, 0, RGBA16F, 2, 1, RGBA, HALF_FLOAT, texels)).toBe(0);
     expect(b.textureRead(1, 2, TEXTURE_2D, 0, 0, 2, 1, RGBA, HALF_FLOAT_OES)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['RGBA', RGBA32F, RGBA, [0.25, 100000.5, -3, 1, 0, 0.5, 1e30, 0]],
+    ['red', R32F, RED, [100000.5, -3]],
+  ])('reads the texels of an image of %s floats into snapshot bytes as it took them', (_name, internal, format, floats) => {
+    const { b, gl } = renderer(3, false);
+    const texels = new Uint8Array(Float32Array.from(floats).buffer);
+    expect(b.extension('EXT_color_buffer_float')).toBe(true);
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 2, 1, format, FLOAT, texels)).toBe(0);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 0, 2, 1, format, FLOAT)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
     expect(gl.getError()).toBe(0);
   });

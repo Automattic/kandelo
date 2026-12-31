@@ -1745,13 +1745,13 @@ that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
 are bound. A texture is carried when it is a sibling of a buffer object,
 or when each of its images holds unsigned normalized red, green, blue,
-alpha or luminance, half floats, or depth with or without stencil. Such an
+alpha or luminance, half floats, 32-bit floats, or depth with or without stencil. Such an
 image has the internal format
 RGBA, RGB, red, red-green, luminance, alpha or luminance-alpha with texels
 of bytes or of packed shorts (5-6-5, 4-4-4-4, 5-5-5-1), the internal
 format RGBA, red or red-green with texels of half floats, or the sized
 format RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, R8, RG8, R16F, RG16F,
-RGBA16F, DEPTH_COMPONENT16, DEPTH_COMPONENT24, DEPTH_COMPONENT32F,
+RGBA16F, R32F, RG32F, RGBA32F, DEPTH_COMPONENT16, DEPTH_COMPONENT24, DEPTH_COMPONENT32F,
 DEPTH24_STENCIL8 or DEPTH32F_STENCIL8. A
 `TextureImage`, `TexImage`, `TexStorage` or `TextureCopy` record makes
 it. A copy into an image of RGB or RGBA from a framebuffer object gives
@@ -1761,7 +1761,9 @@ packed shorts give 5-6-5 texels for RGB and texels of the type of the
 source for RGBA. The executor reads each image back from the renderer as
 RGBA bytes and packs them into texels of the type of the image, which is
 exact. It reads an image of half floats back as RGBA floats, and each
-float is the value of one half float. It reads the depth and the stencil
+float is the value of one half float. It reads an image of R32F, RG32F or
+RGBA32F the same way and keeps the floats of the components that the
+format has. It reads the depth and the stencil
 of a depth texture with the read that a depth renderbuffer has, and the
 streams upload them as texels of the format of the texture. WebGL 2 attaches no luminance or alpha image to a framebuffer
 object, so the WebGL backend first draws such an image into an RGBA8

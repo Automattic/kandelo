@@ -5682,7 +5682,7 @@ fn written(exec: &Executor<RecordingBackend>) -> Vec<(u32, u32, u32, u32, u32)> 
 }
 
 #[test]
-fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_half_floats() {
+fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_half_floats_and_floats() {
     let (short_565, short_4444, short_5551) =
         (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
     let mut frozen = frozen_with(&[
@@ -5720,6 +5720,12 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_
         Command::TexImage(tex_image(23, tex::TEXTURE_2D, tex::RGBA16F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER)),
         texture_2d(24),
         Command::TexStorage(storage_2d(24, 1, tex::R16F, 1)),
+        texture_2d(25),
+        Command::TexImage(tex_image(25, tex::TEXTURE_2D, tex::RGBA32F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER)),
+        texture_2d(26),
+        Command::TexStorage(storage_2d(26, 1, tex::R32F, 1)),
+        texture_2d(27),
+        Command::TexImage(tex_image(27, tex::TEXTURE_2D, tex::RG32F, tex::RG, tex::FLOAT, tex::NO_BUFFER)),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
     let state = [
@@ -5743,6 +5749,9 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_
         (22, tex::RG16F, tex::RG, tex::HALF_FLOAT, 8),
         (23, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 32),
         (24, 0, tex::RED, tex::HALF_FLOAT, 2),
+        (25, tex::RGBA32F, tex::RGBA, tex::FLOAT, 64),
+        (26, 0, tex::RED, tex::FLOAT, 4),
+        (27, tex::RG32F, tex::RG, tex::FLOAT, 32),
     ];
     let mut exec = restored_from(&mut frozen);
     let read = |call: &Call| match *call {
@@ -6479,8 +6488,8 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
-    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGBA32F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER);
-    let storage = storage_2d(9, 1, tex::RGBA32F, 1);
+    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGB16F, tex::RGB, tex::HALF_FLOAT, tex::NO_BUFFER);
+    let storage = storage_2d(9, 1, tex::RGB16F, 1);
     for unwritten in [
         Command::TexImage(floats),
         Command::TexStorage(storage),
