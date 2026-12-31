@@ -128,11 +128,9 @@ export function deferredFetches(
     signal.addEventListener("abort", () => { void reader?.cancel().catch(() => {}); });
     try {
       if (!response.ok) throw new HttpFailure(response.status, response.headers.get("retry-after"));
-      const advertised = Number.parseInt(response.headers.get("content-length") ?? "", 10);
-      const totalBytes = Number.isSafeInteger(advertised) ? advertised : size;
-      if (totalBytes > size) {
-        throw Object.assign(new Error(`${totalBytes} bytes, but the image names ${size}`), { code: "EFBIG" });
-      }
+      // The size that the image names, for people. The header can count
+      // compressed bytes. The kernel refuses more bytes than that.
+      const totalBytes = size;
       let loadedBytes = 0;
       for (;;) {
         const next = await reader?.read();
@@ -172,8 +170,7 @@ export function deferredFetches(
     }, async (error: unknown) => {
       if (signal.aborted) return;
       reasons.set(uri, error instanceof Error ? error.message : String(error));
-      const errno = (error as { code?: string } | null)?.code === "EFBIG" ? ERRNO.EFBIG : fetchErrno(error);
-      await end(-errno, error instanceof HttpFailure ? error.retryAfterMs : undefined);
+      await end(-fetchErrno(error), error instanceof HttpFailure ? error.retryAfterMs : undefined);
     }).catch((error: unknown) => {
       console.error("Deferred fetch could not be ended", error);
     });
