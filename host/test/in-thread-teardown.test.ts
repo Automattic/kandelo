@@ -2,10 +2,11 @@
  * Ending a program whose threads are all asleep in calls that run in their
  * own Workers, on Node. Such a thread has no request on its channel for the
  * host to answer, so the kernel must end its sleep: otherwise the host waits
- * out its limit and ends each Worker by force.
+ * out its limit and ends each Worker by force. A stopped program ends like
+ * any other: nobody continues it any more.
  * apps/browser-demos/test/in-thread-teardown.spec.ts is the browser half.
  */
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
@@ -18,8 +19,11 @@ beforeAll(() => {
 }, 600_000);
 afterAll(() => probe?.cleanup());
 
-it.each(["sleep", "threads"].flatMap((mode) => [true, false].map((direct) => [mode, direct] as const)))(
-  "destroy ends a program asleep in %s at once, with direct syscalls %s", async (mode, directSyscalls) => {
+const SIGSTOP = 19;
+
+it.each(["sleep", "threads"].flatMap((mode) => ["runs", "is stopped"].flatMap((state) =>
+  [true, false].map((direct) => [mode, state, direct] as const))))(
+  "destroy ends a program asleep in %s at once, which %s, with direct syscalls %s", async (mode, state, directSyscalls) => {
     const fs = KandeloImageFs.create();
     let image: Uint8Array;
     try {
@@ -42,12 +46,19 @@ it.each(["sleep", "threads"].flatMap((mode) => [true, false].map((direct) => [mo
         from: image,
         kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
       });
-      void (await host.spawn("/bin/probe", ["probe", mode])).exit.catch(() => {});
+      const { pid, exit } = await host.spawn("/bin/probe", ["probe", mode]);
+      void exit.catch(() => {});
       while (!stdout.includes("asleep")) await new Promise((done) => setTimeout(done, 5));
       await new Promise((done) => setTimeout(done, 100));
       if (directSyscalls) {
         const counts = await host.getDirectSyscallCounts();
         expect(counts?.some(({ direct }) => direct > 0)).toBe(true);
+      }
+      if (state === "is stopped") {
+        expect(await host.signalProcess(pid, SIGSTOP)).toBe(true);
+        await vi.waitFor(async () => {
+          expect((await host.enumProcs()).find((process) => process.pid === pid)?.state).toBe("T");
+        });
       }
     } finally {
       const start = performance.now();

@@ -180,17 +180,20 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
         retire(pid, channel, nr, left::IMAGE_REPLACED);
         return Ok(if asks_again(nr) { left::ANSWERED } else { 0 });
     }
-    if leaves(pid) && !exits(nr) {
+    let leaves = leaves(pid);
+    if leaves && !exits(nr) {
         crate::wait_park::retire_task(pid, tid);
         retire(pid, channel, nr, left::HOST_STOPS);
         return Ok(left::ANSWERED);
     }
+    // One that is to leave is not continued any more, and may exit all the same.
+    let stopped = is_stopped(pid) && !leaves;
     let kept = crate::wait_park::request(pid, tid);
     // The host may look at a channel whose request waits.
-    if kept.is_some_and(|kept| kept.state != RequestState::New) || kept.is_some() && is_stopped(pid) {
+    if kept.is_some_and(|kept| kept.state != RequestState::New) || kept.is_some() && stopped {
         return Ok(left::WAITS);
     }
-    if is_stopped(pid) {
+    if stopped {
         crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New, group: None });
         hold_if_stopped(pid, tid);
         return Ok(left::WAITS);
