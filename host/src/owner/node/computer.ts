@@ -266,7 +266,11 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
   }
 
   /** Start the computer. Programs can run once this resolves (`spawn`). */
-  async start(options: NodeMachineStartOptions): Promise<void> {
+  start(options: NodeMachineStartOptions): Promise<void> {
+    return this.starting((begin, canceled) => this.startFrom(options, begin, canceled));
+  }
+
+  private async startFrom(options: NodeMachineStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.ownedJobLifetime.token.closed) throw new Error("Previous kernel worker namespace is still active");
     const { from, savedComputer, lazyFiles = {}, nosuid } = options;
@@ -296,7 +300,8 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     const wasmBytes = options.kernel ?? loadKernelWasm();
     const closedAssets = lazyFiles.closedAssets && copyClosedLazyAssets(lazyFiles.closedAssets);
 
-    await this.seedMountsFromImage({ ...options, kernel: wasmBytes });
+    await this.seedMountsFromImage({ ...options, kernel: wasmBytes }, canceled);
+    begin();
     this.saved = savedComputer !== undefined;
 
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
@@ -446,7 +451,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
    * image, read through a machine of its own that starts from the same image
    * with no mounts and is gone before this machine starts.
    */
-  private async seedMountsFromImage(start: NodeMachineStartOptions): Promise<void> {
+  private async seedMountsFromImage(start: NodeMachineStartOptions, canceled: AbortSignal): Promise<void> {
     const missing = (this.options.extraMounts ?? []).filter(
       (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
     );
@@ -462,6 +467,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     try {
       await reader.start(start);
       for (const mount of missing) {
+        canceled.throwIfAborted();
         await projectGuestTree(reader, mount.mountPoint, mount.hostPath, { uid: mount.uid ?? 0, gid: mount.gid ?? 0 });
       }
     } finally {
@@ -478,7 +484,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
   /** Destroy the kernel and release all resources */
   async destroy(): Promise<void> {
     this.stopObserving();
-    if (!this.workerStarted) return;
+    if (!this.workerStarted) return this.cancelStart();
     this.shuttingDown = true;
     await this.closeLinuxService();
     // Native tools still running for guests end with the machine.
