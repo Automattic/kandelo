@@ -1800,6 +1800,45 @@ failure tests. Do not hide the problem by globally raising I/O limits or
 adding a guessed reserve. This is broader socket hardening, not another
 requirement for the OPFS byte adapter or permission to lose accepted ownership.
 
+### End threads under Wasmtime that never call the kernel
+
+The Wasmtime host ends a thread only through its syscall channel. One that
+computes, or waits in `memory.atomic.wait` on the program's own memory, stays,
+with the program's memory. `exec` beside it never starts the new program, and at
+the end of the first program the runner waits a minute and fails.
+
+Turn on `Config::epoch_interruption`. Call `Engine::increment_epoch` when a
+program is over, and let a callback in each store decide whether its thread
+leaves. Epochs reach only code that runs, so a wait on the program's own memory
+needs an answer of its own. Then replace the case `saved-busy-guest` in
+`scripts/test-wasmtime-smoke.sh`, which expects the failure of today. Tests: a
+child that computes is killed and the run ends at once; a program execs beside
+a thread that computes; the same with a thread in `memory.atomic.wait`.
+
+**Files:** `crates/host-native/src/machine.rs`, `crates/host-native/src/tasks.rs`
+
+### Let the Wasmtime host outlive a thread that fails to start or panics
+
+- When the system refuses a thread for a new program, the runner ends with all
+  its programs. Only that program should fail. If just the second thread of the
+  two that each guest thread needs is refused, the first runs unknown to the
+  host. Make the listener first. Test: refuse the first, then the second thread
+  through a hook, and see that `fork` fails and the parent goes on.
+- A panic in the host's code of a guest thread is never reported, so everybody
+  waits for that thread. Report it from a guard. Test: a hook that panics in one
+  import, and a parent that sees its child die.
+
+**Files:** `crates/host-native/src/tasks.rs`, `crates/host-native/src/machine.rs`
+
+### Give programs process-shared locks under Wasmtime
+
+The Wasmtime host does not define the import `kandelo.psync.v1`. The first use of
+a process-shared mutex, condition or semaphore ends the program with signal 11.
+Define it, or refuse the program at its start and name the import. Test: the
+program `examples/psync_semantics_test.c` runs there too.
+
+**Files:** `crates/host-native/src/main.rs`
+
 ### Runtime tuning for the default pthread limit
 Kernel worker creation currently accepts `defaultThreadSlots`, and processes
 that declare `__wasm_posix_thread_slots = -1` use that boot-time default.

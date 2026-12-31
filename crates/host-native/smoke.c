@@ -6,6 +6,8 @@
 #include <kandelo/clipboard.h>
 #include <linux/input.h>
 #include <netdb.h>
+#include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
@@ -263,6 +265,12 @@ static int session_client(void)
     return strtoul(answer, 0, 10) == sum ? 0 : 65;
 }
 
+static void *compute(void *started)
+{
+    for (;;)
+        __atomic_store_n((int *)started, 1, __ATOMIC_SEQ_CST);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 1 && !strcmp(argv[0], "session-server"))
@@ -311,6 +319,16 @@ int main(int argc, char **argv)
         if (count < 0)
             return errno == EIO ? 41 : 42;
         return write(STDOUT_FILENO, text, count) == count ? 0 : 43;
+    }
+    if (argc == 2 && !strcmp(argv[0], "saved-busy-guest")) {
+        /* As the next one, but a thread that never calls the kernel is left. */
+        static int started;
+        pthread_t thread;
+        if (pthread_create(&thread, 0, compute, &started) != 0)
+            return 53;
+        while (!__atomic_load_n(&started, __ATOMIC_SEQ_CST))
+            sched_yield();
+        argv[0] = "saved-guest";
     }
     if (argc == 2 && !strcmp(argv[0], "saved-guest")) {
         /* Print what earlier guests added, then add a line. */

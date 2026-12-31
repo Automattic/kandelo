@@ -1,0 +1,1 @@
+**The Wasmtime runner keeps a saved computer's last changes when a program leaves a busy thread behind.** The run still ends with an error after a minute, but what the program had written was lost. It is saved now, also when a run takes longer than the runner allows.

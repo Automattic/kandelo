@@ -577,21 +577,22 @@ impl Machine {
             {
                 let status = self.call("kernel_get_process_exit_status", root)?;
                 ensure!(self.user.is_done(), "the guest exited before the user was done");
-                self.stop()?;
-                if self.saved {
-                    self.checked("kernel_rootfs_sync_persistence", ())?;
-                    disk::pump(&mut self.store, &self.kernel, self.scratch)?;
-                    if self.compact {
-                        disk::compact(&mut self.store, &self.kernel, self.scratch)?;
-                    }
+                // First, because a thread that computes never leaves.
+                self.save()?;
+                if self.saved && self.compact {
+                    disk::compact(&mut self.store, &self.kernel, self.scratch)?;
                 }
+                self.stop()?;
                 return Ok(GuestExit { status, parked: self.parked });
             }
             if self.store.data().deferred.pending() {
                 continue;
             }
             let left = self.deadline.saturating_duration_since(Instant::now());
-            ensure!(!left.is_zero(), "guest did not finish in time; {}", self.tasks.describe());
+            if left.is_zero() {
+                self.save()?;
+                bail!("guest did not finish in time; {}", self.tasks.describe());
+            }
             let due: i64 = self.call("kernel_wait_next_timeout_ns", ())?;
             let timeout =
                 u64::try_from(due).map_or(left, |due| left.min(Duration::from_nanos(due)));
@@ -605,6 +606,15 @@ impl Machine {
                 Err(RecvTimeoutError::Disconnected) => bail!("every guest thread is gone"),
             }
         }
+    }
+
+    /// Write what the programs changed to the saved computer, if this is one.
+    fn save(&mut self) -> Result<()> {
+        if self.saved {
+            self.checked("kernel_rootfs_sync_persistence", ())?;
+            disk::pump(&mut self.store, &self.kernel, self.scratch)?;
+        }
+        Ok(())
     }
 
     /// Process `pid` ended. Make its threads leave the guest.
