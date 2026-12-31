@@ -177,15 +177,16 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
         });
         try {
           const image = KandeloImageFs.create(new Uint8Array(imageModuleBytes));
-          await kernel.initFromImage({ vfsImage: await image.saveImage() });
+          await kernel.start({ from: await image.saveImage() });
           const exitCode = await kernel.spawn(
             new Uint8Array(bytes).buffer,
             ["select_signal_test", "--browser-gate"],
-            { onStarted: (startedPid: number) => {
-              pid = startedPid;
-              resolvePid();
-            } },
-          );
+            { stdin: "open" },
+          ).then(({ pid: startedPid, exit }) => {
+            pid = startedPid;
+            resolvePid();
+            return exit;
+          });
           console.info(`select-signal ${arch}: exit ${exitCode}`);
           await injectionChain;
           stdout += decoder.decode();

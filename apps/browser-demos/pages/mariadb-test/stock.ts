@@ -33,18 +33,16 @@ export async function runMariadbStock(
     // The long-running suite writes server data and temporary tables. Match
     // the browser SQLite runner's private, file-backed test storage.
     const name = "mariadb-stock-" + crypto.randomUUID();
-    await kernel.initFromOpfsImage({
-      kernelWasm,
-      vfsImageFile: staged.file,
-      integrity: staged.integrity,
-      persistentComputerName: name,
-      experimentalResizablePersistenceName: name,
+    await kernel.start({
+      from: { file: staged.file, integrity: staged.integrity },
+      kernel: kernelWasm,
+      savedComputer: { name },
     });
     if (kernel.getRootfsFormatVersion() !== 3) {
       throw new Error("The stock MariaDB suite requires a file-backed KIFS v3 test volume");
     }
 
-    const runner = await kernel.spawnFromVfs(command.executable, command.argv, command.options);
+    const runner = await kernel.spawn(command.executable, command.argv, command.options);
     const code = await runner.exit;
     if (code !== 0) {
       const log = await kernel.readFileFromVfs(MARIADB_STOCK_VARDIR + "/log/mysqld.1.err");

@@ -99,8 +99,8 @@ async function run(page: import('@playwright/test').Page, args: string[], sample
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
-            const child = await host.spawnFromVfs('/bin/kgpu-kms-dumb', ['/bin/kgpu-kms-dumb', ...args],
+            await host.start({ from: image, kernel, transferImage: true });
+            const child = await host.spawn('/bin/kgpu-kms-dumb', ['/bin/kgpu-kms-dumb', ...args],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             await Promise.all(pending);

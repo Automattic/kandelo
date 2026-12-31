@@ -87,14 +87,14 @@ describe.skip("wlcompositor — wl_shm pools are mapped, not imported as DRM buf
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {});
+        const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         const clientExit = host.spawn(loadBytes(clientBin!), ["wlclient-test"], {
           env: ["WLC_MEMFD=1"],
-        });
+        }).then(({ exit }) => exit);
 
         await waitFor(out, "CLIENT_READY\n", 20_000, dump);
         expect(out.value).toContain("BUFFER memfd offset=12352 stride=800");

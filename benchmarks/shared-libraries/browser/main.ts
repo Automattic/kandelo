@@ -19,9 +19,7 @@ Object.assign(window, {
         onStderr: (data: Uint8Array) => { output += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => { output += JSON.stringify(diagnostic); },
       });
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelWasmUrl)).arrayBuffer(), vfsImage,
-      });
+      await kernel.start({ from: vfsImage, kernel: await (await fetch(kernelWasmUrl)).arrayBuffer() });
     },
     run: (argv: string[]) => machine.run(argv),
     hold: (path: string) => machine.hold(path),

@@ -128,12 +128,12 @@ async function runSession(
       onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await host.initFromImage({ kernelWasm, vfsImage: new Uint8Array(image) });
+      await host.start({ from: new Uint8Array(image), kernel: kernelWasm });
       const results = [];
       for (const argv of steps) {
         stdout = "";
         stderr = "";
-        const process = await host.spawnFromVfs(program, argv, { env });
+        const process = await host.spawn(program, argv, { env });
         results.push({ argv, status: await process.exit, stdout, stderr });
       }
       const read: Record<string, number[] | null> = {};

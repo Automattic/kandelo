@@ -136,20 +136,6 @@ async function startSway(config: string) {
   checkpoint("rootfs-start");
   const host = new NodeKernelHost({
     onProcessEvent: event => events.push({time:Date.now(),...event}),
-    // Sway and everything it execs run grouped: a kgpu display machine
-    // gives dumb buffers only to memory-group processes, and a grouped
-    // process execs grouped images.
-    rootfsImage: await sessionRootfs("sway", [
-      ...compositorFiles("sway"),
-      ...groupedProgram("/bin/sh", bytes(dashBin!)),
-      ...groupedProgram("/usr/bin/wlclient-test", bytes(clientBin!)),
-      ...packageProgram("/usr/bin/swaymsg", "programs/sway/swaymsg"),
-      ...packageProgram("/usr/bin/swaybar", "programs/sway/swaybar"),
-      ...packageProgram("/usr/bin/swaynag", "programs/sway/swaynag"),
-      { path: `${FONT_DIR}/Inconsolata-Regular.ttf`, bytes: bytes(INCONSOLATA), mode: 0o644 },
-      { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
-      { path: "/etc/sway/config", bytes: new TextEncoder().encode(config), mode: 0o644 },
-    ]),
     onStdout: (pid, data) => {
       const text = new TextDecoder().decode(data);
       out.value += text;
@@ -162,7 +148,7 @@ async function startSway(config: string) {
   const swaymsg = async (...args: string[]) => {
     checkpoint(`swaymsg-start:${args.join(" ")}`);
     const before = new Set(stdoutByPid.keys());
-    const code = await host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", ...args], { env });
+    const code = await (await host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", ...args], { env })).exit;
     checkpoint(`swaymsg-finished:${args.join(" ")}`);
     expect(code, `swaymsg ${args.join(" ")}.\n${dump()}`).toBe(0);
     return [...stdoutByPid].filter(([pid]) => !before.has(pid)).map(([, text]) => text).join("");
@@ -194,14 +180,26 @@ async function startSway(config: string) {
   };
 
   checkpoint("host-init-start");
-  await host.init();
+  await host.start({
+    from: await sessionRootfs("sway", [
+      ...compositorFiles("sway"),
+      ...groupedProgram("/bin/sh", bytes(dashBin!)),
+      ...groupedProgram("/usr/bin/wlclient-test", bytes(clientBin!)),
+      ...packageProgram("/usr/bin/swaymsg", "programs/sway/swaymsg"),
+      ...packageProgram("/usr/bin/swaybar", "programs/sway/swaybar"),
+      ...packageProgram("/usr/bin/swaynag", "programs/sway/swaynag"),
+      { path: `${FONT_DIR}/Inconsolata-Regular.ttf`, bytes: bytes(INCONSOLATA), mode: 0o644 },
+      { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
+      { path: "/etc/sway/config", bytes: new TextEncoder().encode(config), mode: 0o644 },
+    ]),
+  });
   checkpoint("host-init-finished");
   const offSyscalls = process.env.KANDELO_SWAY_TRACE === "1" ? host.subscribeSyscalls(event => {
     syscalls.push(event); if (syscalls.length > 256) syscalls.shift();
   }) : undefined;
   host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
   checkpoint("sway-spawn-start");
-  const { exit: exited } = await host.spawnFromVfs("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
+  const { exit: exited } = await host.spawn("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
   const exitCode = () => {
     checkpoint("sway-exit-wait");
     return Promise.race([
@@ -275,7 +273,7 @@ describe("sway — a wlroots tiling compositor runs a client session", () => {
 
         // sway queues each IPC reply until its loop next polls the socket,
         // and `exit` stops the loop first, so swaymsg reports no reply.
-        await sway.host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", "exit"], { env: sway.env });
+        await (await sway.host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", "exit"], { env: sway.env })).exit;
         expect(await sway.exitCode(), `sway exit.\n${dump()}`).toBe(0);
       } finally {
         await sway.close();
@@ -306,7 +304,7 @@ exec wlclient-test
           "swaybar's status_command", 30_000, sway.dump);
 
         sway.checkpoint("bar-exit-command-start");
-        await sway.host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", "exit"], { env: sway.env });
+        await (await sway.host.spawn(arrayBuffer(swaymsgBin!), ["swaymsg", "exit"], { env: sway.env })).exit;
         sway.checkpoint("bar-exit-command-finished");
         expect(await sway.exitCode(), `sway exit.\n${sway.dump()}`).toBe(0);
       } finally {

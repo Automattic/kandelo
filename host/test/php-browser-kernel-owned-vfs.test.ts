@@ -18,8 +18,8 @@ describe("PHP browser worker-owned VFS contract", () => {
   it("boots from an image and stages scripts through the owning worker", () => {
     const source = readFileSync(phpBrowserRunner, "utf8");
 
-    expect(source).toContain("initFromImage({");
-    expect(source).toContain("spawnFromVfs(");
+    expect(source).toContain(".start({");
+    expect(source).toContain("runtime.spawn(");
     expect(source).toContain("readFileSnapshotFromVfs(");
     expect(source).toContain("writeFileToVfs(");
     expect(source).toContain("unlinkFileFromVfs(");

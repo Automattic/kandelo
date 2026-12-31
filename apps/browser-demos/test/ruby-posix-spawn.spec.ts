@@ -141,7 +141,7 @@ async function runRubyCases(
         });
 
         try {
-          await kernel.initFromImage({ vfsImage: vfsImage.slice(0) });
+          await kernel.start({ from: vfsImage.slice(0) });
           const exitCode = await kernel.spawn(
             rubyBytes.slice(0),
             ["ruby", "--disable-gems", "-e", rubyCase.program],
@@ -149,11 +149,12 @@ async function runRubyCases(
               env: ["HOME=/tmp", "TMPDIR=/tmp", ...(rubyCase.env ?? [])],
               uid: rubyCase.uid,
               gid: rubyCase.gid,
-              onStarted: (pid: number) => {
-                parentPid = pid;
-              },
+              stdin: "open",
             },
-          );
+          ).then(({ pid, exit }) => {
+            parentPid = pid;
+            return exit;
+          });
           results.push({
             marker: rubyCase.marker,
             exitCode,

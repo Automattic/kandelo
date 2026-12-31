@@ -169,8 +169,7 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
     });
     channel.port2.unref();
   }
-  const host = new NodeKernelHost({
-    rootfsImage, maxPages: 16384, ...options,
+  const host = new NodeKernelHost({ maxPages: 16384, ...options,
     memoryGroups: TEST_MEMORY_GROUPS,
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts${trace ? `?trace=${trace}` : ''}`, import.meta.url).href,
     ...(port ? { displayPort: port as unknown as MessagePort } : {}),
@@ -178,7 +177,10 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event.message),
   });
-  await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+  await host.start({
+    from: rootfsImage,
+    kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+  });
   const sab = new SharedArrayBuffer(64);
   host.kmsSetDisplaySize(1, 640, 480);
   host.kmsAttachStats(1, sab);
@@ -200,7 +202,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
   it('modeset_presents_on_kgpu_display', async () => {
     const m = await machine(true);
     try {
-      const { pid, exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { memoryGroup: DISPLAY_GROUP });
+      const { pid, exit } = await m.host.spawn('/usr/bin/modeset', ['modeset'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], frames: m.sinkFrames.length, stderr: m.stderr(), diagnostics: m.diagnostics });
       // A group member: the launch is the grouped output, not a fallback.
       expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
@@ -231,7 +233,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
   it('sdl2_first_swap_and_escape', async () => {
     const m = await machine(true);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/sdl2', ['sdl2'], { memoryGroup: DISPLAY_GROUP });
+      const { exit } = await m.host.spawn('/usr/bin/sdl2', ['sdl2'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
       // SDL's KMSDRM video driver, its EGL window on kandelo-gl, and its
       // swaps: SDL commits each swapped frame to KMS (the first with a
@@ -259,7 +261,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
     // no frame.
     const m = await machine(true);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset']);
+      const { exit } = await m.host.spawn('/usr/bin/modeset', ['modeset']);
       const code = await within(exit, 60_000, 'ordinary modeset exit');
       expect(code, m.stderr()).not.toBe(0);
       // One diagnostic from the driver naming the boundary, then the
@@ -303,7 +305,7 @@ describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
   it('love_first_swap_on_kgpu_display', async () => {
     const m = await machine(true);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/love', ['love', '/usr/share/love-keygame'], {
+      const { exit } = await m.host.spawn('/usr/bin/love', ['love', '/usr/share/love-keygame'], {
         memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
       // A group member, drawing through SDL's KMSDRM EGL window on
@@ -365,7 +367,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
     const trace = storageTrace(`raylib-gallery-${process.pid}`);
     const m = await machine(true, undefined, `raylib-gallery-${process.pid}`);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery'], {
+      const { exit } = await m.host.spawn('/usr/bin/raylib-gallery', ['raylib-gallery'], {
         memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -430,7 +432,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       // where it opens resources/shaders/glsl100/lighting.vs and
       // lighting.fs. It sets FLAG_MSAA_4X_HINT, so SDL asks eglChooseConfig
       // for EGL_SAMPLE_BUFFERS 1 and EGL_SAMPLES 4.
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery', 'shaders_basic_lighting'], {
+      const { exit } = await m.host.spawn('/usr/bin/raylib-gallery', ['raylib-gallery', 'shaders_basic_lighting'], {
         memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -491,7 +493,7 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
     };
     const m = await machine(true, {}, traceName);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
+      const { exit } = await m.host.spawn('/usr/bin/ffplay',
         ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10,format=yuv420p'],
         { memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
@@ -539,7 +541,7 @@ describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
     it(name, async () => {
       const m = await machine(true, {});
       try {
-        const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
+        const { exit } = await m.host.spawn('/usr/bin/ffplay',
           ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
           { memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp', ...extra] });
         const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
@@ -560,8 +562,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+    const host = new NodeKernelHost({ maxWorkers: 16,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
@@ -570,12 +571,15 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
     });
     try {
       expect(sha256(new Uint8Array(readFileSync(join(partialDir, partial!.file)))), 'partial image digest').toBe(partial!.sha256);
-      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      await host.start({
+        from: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
+        kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+      });
       const sab = new SharedArrayBuffer(64), stats = new Int32Array(sab);
       host.kmsSetDisplaySize(1, 640, 480);
       host.kmsAttachStats(1, sab);
       // The image's ordinary account (Freeciv refuses to run as root).
-      const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', `exec ${command}`], {
+      const { exit } = await host.spawn('/bin/bash', ['bash', '-c', `exec ${command}`], {
         memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
         stdin: new Uint8Array() });
       let exited: number | null = null;
@@ -623,26 +627,28 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
   it.skipIf(without('freeciv-browser-bundle') || without('sway'))(`sdl2_wayland_client_reports_failed_egl_without_abort${
     without('freeciv-browser-bundle') || without('sway') ? ' (needs ./run.sh partial shell sway freeciv-browser-bundle ...)' : ''}`, async () => {
     let stderr = '';
-    const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+    const host = new NodeKernelHost({ maxWorkers: 16,
       memoryGroups: TEST_MEMORY_GROUPS,
       // No kgpuWebGL2Factory: the GPU worker runs the null backend.
       onStdout: () => {},
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      await host.start({
+        from: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
+        kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+      });
       const sab = new SharedArrayBuffer(64);
       host.kmsSetDisplaySize(1, 640, 480);
       host.kmsAttachStats(1, sab);
       const swayEnv = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/home/maker', 'PATH=/usr/bin:/bin',
         'XDG_CONFIG_HOME=/usr/share/kandelo', 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf', 'WLR_RENDERER=pixman'];
       // The compositor creates the display group and its client joins it.
-      await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/sway -c /usr/share/kandelo/sway/config'],
+      await host.spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/sway -c /usr/share/kandelo/sway/config'],
         { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: swayEnv, stdin: new Uint8Array() });
       // Foot's start-up line: Sway's socket is up and serving clients.
       await until(() => /dead keys will not work/.test(stderr), 180_000, () => stderr.slice(-4000));
-      const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/freeciv'], {
+      const { exit } = await host.spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/freeciv'], {
         memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000,
         env: ['HOME=/tmp', 'PATH=/usr/bin:/bin', 'XDG_RUNTIME_DIR=/tmp', 'WAYLAND_DISPLAY=wayland-1'],
         stdin: new Uint8Array() });
@@ -681,16 +687,18 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
       const diagnostics: string[] = [];
       const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
       expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
-      const host = new NodeKernelHost({
-        rootfsImage: image, maxWorkers: 16, kernelMaxPages,
+      const host = new NodeKernelHost({ maxWorkers: 16, kernelMaxPages,
         memoryGroups: TEST_MEMORY_GROUPS,
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
         onHostDiagnostic: event => diagnostics.push(event.message),
       });
       try {
-        await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
-        const spawn = (command: string) => host.spawnFromVfs('/bin/bash', ['bash', '-c', command], {
+        await host.start({
+          from: image,
+          kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+        });
+        const spawn = (command: string) => host.spawn('/bin/bash', ['bash', '-c', command], {
           // Each launch gets a group of its own: the first one's ends when
           // its program does.
           memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],

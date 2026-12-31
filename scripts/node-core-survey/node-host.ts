@@ -25,9 +25,14 @@ try {
     harnessSha256: { ...identity.harnessSha256, "node-host.ts": fileDigest("node-host.ts"),
       ...(peer && { "peer-https.ts": fileDigest("peer-https.ts") }) },
   }, null, 2) + "\n");
-  const createHost = (options: NodeKernelHostOptions) => new NodeKernelHost({
-    ...options, rootfsLazyAssetDirectory: lazyAssetDirectory, rootfsLazyAssets: assets,
-  });
+  const createHost = (options: NodeKernelHostOptions) => {
+    const host = new NodeKernelHost(options);
+    return Object.assign(Object.create(host) as Omit<NodeKernelHost, "start">, {
+      start: (from: Uint8Array, kernelWasm: ArrayBuffer) => host.start({
+        from, kernel: kernelWasm, lazyFiles: { assetDirectory: lazyAssetDirectory, closedAssets: assets },
+      }),
+    });
+  };
   if (peer) {
     const result = await runPeerHttps(createHost, image, kernel.bytes, peer.fixtures, readinessStartedAt);
     writeFileSync(join(report, "peer-https.json"), JSON.stringify(result, null, 2) + "\n");

@@ -32,14 +32,13 @@ it.each(["fsync", "range"])("%s writes the changes made through a mapping", asyn
     if (output.includes("done\n")) done();
   };
   const host = new NodeKernelHost({
-    rootfsImage: image,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 0, gid: 0 }],
     onStdout: show,
     onStderr: show,
   });
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", how, "/mnt/work/file"], { uid: 0, gid: 0 });
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/probe", ["probe", how, "/mnt/work/file"], { uid: 0, gid: 0 });
     // It either gets there or ends with its reason in the output.
     await Promise.race([synchronized, exit]);
     expect(output).toBe("done\n");

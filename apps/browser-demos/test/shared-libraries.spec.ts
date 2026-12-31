@@ -79,10 +79,10 @@ test("programs in a memory group share them", async ({ page }) => {
       onStdout: append, onStderr: append, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {
-      await host.initFromOwnedImage({ kernelWasm, vfsImage });
+      await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
       const codes: number[] = [];
       for (const name of ["program-a", "program-b"]) {
-        const { exit } = await host.spawnFromVfs(`/bin/${name}`, [name], {
+        const { exit } = await host.spawn(`/bin/${name}`, [name], {
           memoryGroup: { create: { name: "test", memoryBytes: 4096 * 65536 }, joinExisting: true },
         });
         codes.push(await exit);

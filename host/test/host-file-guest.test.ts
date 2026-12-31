@@ -178,15 +178,14 @@ async function run(args: string[] = [], during: (work: string) => Promise<void> 
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const host = new NodeKernelHost({
-    rootfsImage,
     extraMounts: [{ mountPoint: "/work", hostPath: work }],
     onStdout: collect,
     onStderr: collect,
   });
   try {
-    await host.init();
+    await host.start({ from: rootfsImage });
     const program = new Uint8Array(readFileSync(programPath)).buffer;
-    const [status] = await Promise.all([host.spawn(program, ["host-file-position", ...args]), during(work)]);
+    const [status] = await Promise.all([host.spawn(program, ["host-file-position", ...args]).then(({ exit }) => exit), during(work)]);
     expect(status, output).toBe(0);
     return {
       lines: output.trimEnd().split("\n"),

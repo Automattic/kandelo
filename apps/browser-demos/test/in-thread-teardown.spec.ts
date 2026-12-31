@@ -50,11 +50,11 @@ for (const directSyscalls of [true, false]) {
         .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length;
       let destroyed = false;
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__end_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__end_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__end_image")).arrayBuffer()),
+          kernel: await (await fetch("/__end_kernel")).arrayBuffer(),
         });
-        const program = await kernel.spawnFromVfs("/bin/probe", ["probe", "threads"]);
+        const program = await kernel.spawn("/bin/probe", ["probe", "threads"]);
         void program.exit.catch(() => {});
         while (!stdout.includes("asleep")) await new Promise(done => setTimeout(done, 5));
         await new Promise(done => setTimeout(done, 200));

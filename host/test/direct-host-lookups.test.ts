@@ -37,15 +37,14 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   symlinkSync("loop", join(hostPath, "loop"));
   let output = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
     const status = await exit;
     return { status, output, counts: await host.getDirectSyscallCounts() };
   } finally {

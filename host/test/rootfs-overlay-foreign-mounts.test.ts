@@ -6,7 +6,7 @@
  * *any* non-tmpfs absolute path as overlay-owned,
  * so it shadowed host-backed sibling mounts such as the `/var/lib/kandelo-tests/runner`
  * session-seed tree the isolated-fixture harness uses to stage test programs.
- * The concrete symptom was `spawnFromVfs("/var/lib/kandelo-tests/runner/...") -> ENOENT`,
+ * The concrete symptom was `spawn("/var/lib/kandelo-tests/runner/...") -> ENOENT`,
  * which broke the entire POSIX + sortix conformance runners (they exec every
  * test program from that seeded tree).
  *
@@ -38,7 +38,7 @@ function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
 // The default rootfs as the resolver finds it -- the same image the host
-// boots for `rootfsImage: "default"`, not a path of this file's own.
+// boots for `from: "default"`, not a path of this file's own.
 const rootfsImagePath = tryResolveRootfsArtifact()?.selectedPath;
 const helloWasmPath = join(repoRoot, "examples/hello.wasm");
 
@@ -60,7 +60,6 @@ describe.runIf(havePrereqs)(
 
         let stdout = "";
         const host = new NodeKernelHost({
-          rootfsImage: new Uint8Array(readFileSync(rootfsImagePath!)),
           sessionSeedTrees: [
             { destinationPath: "/var/lib/kandelo-tests/runner", sourcePath: seedRoot },
           ],
@@ -70,10 +69,11 @@ describe.runIf(havePrereqs)(
         });
 
         try {
-          await host.init(
-            asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
-          );
-          const { exit } = await host.spawnFromVfs(
+          await host.start({
+            from: new Uint8Array(readFileSync(rootfsImagePath!)),
+            kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+          });
+          const { exit } = await host.spawn(
             "/var/lib/kandelo-tests/runner/prog.wasm",
             ["prog"],
           );

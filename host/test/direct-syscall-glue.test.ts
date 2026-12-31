@@ -374,14 +374,13 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
       extraMounts: [{ mountPoint: "/tmp", hostPath }],
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });
     try {
-      await host.init();
-      const { exit } = await host.spawnFromVfs("/bin/direct-syscall-locks", ["direct-syscall-locks", "/tmp"]);
+      await host.start({ from: await fs.saveImage() });
+      const { exit } = await host.spawn("/bin/direct-syscall-locks", ["direct-syscall-locks", "/tmp"]);
       expect(await exit, stderr).toBe(0);
       expect(stdout, stderr).toBe("ok\n");
       const counts = await host.getDirectSyscallCounts();
@@ -573,9 +572,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       });
       try {
-        await host.init();
+        await host.start({ from: "host" });
         const port = 18_641, requests = 8;
-        const exit = host.spawn(Uint8Array.from(readFileSync(program.programPath)).buffer, ["outside", `${port}`, `${requests}`]);
+        const exit = host.spawn(Uint8Array.from(readFileSync(program.programPath)).buffer, ["outside", `${port}`, `${requests}`]).then(({ exit }) => exit);
         for (let served = 0, attempts = 0; served < requests; attempts++) {
           const request = { method: "GET", url: "/", headers: { Host: "guest" }, body: null };
           const response = await host.fetchInKernel(port, request, { timeoutMs: 20_000 }).catch((error: unknown) => {

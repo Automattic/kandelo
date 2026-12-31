@@ -109,9 +109,6 @@ async function main(): Promise<void> {
   const daemon = new GuestExecDaemon({ uid: config.uid, gid: config.gid, log });
   const delegation = config.sdkToolDelegation;
   const host = new NodeKernelHost({
-    // Read the image as the guest needs it. Loading it would keep three
-    // copies in memory for as long as the machine runs.
-    rootfsImageFile: config.image,
     enableTcpNetwork: true,
     enableUdpNetwork: config.udpNetwork === true,
     maxWorkers: config.maxWorkers,
@@ -137,7 +134,10 @@ async function main(): Promise<void> {
     ...daemon.hostCallbacks,
   });
   const kernel = readFileSync(config.kernel);
-  await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength));
+  await host.start({
+    from: { file: config.image },
+    kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength),
+  });
   log(`booted in ${Date.now() - began} ms`);
 
   if (seedOnly) {

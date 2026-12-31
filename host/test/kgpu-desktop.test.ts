@@ -250,8 +250,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   const channel = new MessageChannel();
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
-  const host = new NodeKernelHost({
-    rootfsImage: image ?? await sessionRootfs(compositor, files), maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
+  const host = new NodeKernelHost({ maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
     memoryGroups: TEST_MEMORY_GROUPS,
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}${doubleParams ? `&${doubleParams}` : ''}`,
       import.meta.url).href,
@@ -260,7 +259,10 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
     onStderr: (_pid, bytes) => { err += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event.message),
   });
-  await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+  await host.start({
+    from: image ?? await sessionRootfs(compositor, files),
+    kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+  });
   const sab = new SharedArrayBuffer(64);
   host.kmsSetDisplaySize(1, 640, 480);
   host.kmsAttachStats(1, sab);
@@ -344,7 +346,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
   it('cage_gles2_presents_on_kgpu_display', async () => {
     const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
-      const { pid, exit } = await m.host.spawnFromVfs('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
+      const { pid, exit } = await m.host.spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -414,7 +416,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
     // the ring, so the flip latches only after the rendering it shows.
     const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
-      const { pid } = await m.host.spawnFromVfs('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
+      const { pid } = await m.host.spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       await typeUntilFrames(m, 3);
@@ -441,7 +443,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
   it('sway_gles2_composites_foot', async () => {
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
     try {
-      const { pid: sway } = await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
+      const { pid: sway } = await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       expect(m.err(), m.detail()).toContain('Using OpenGL ES 2.0 kandelo-gl');
       expect(unswizzled(m), m.detail()).toEqual([]);
@@ -467,7 +469,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     // (slice 7 Task 2 blocker B1, `kgpu_queue_noted_display`).
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
     try {
-      await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
+      await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
       expect(m.err(), m.detail()).toContain('Creating pixman renderer');
@@ -489,7 +491,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     // display machine's ordinary terminal does: no frame reaches the CRTC.
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
     try {
-      await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
+      await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
       // wlroots' drm_dumb allocator reports the ioctl's errno (musl's
       // strerror(EOPNOTSUPP) is "Not supported").
       await until(() => m.err().includes('Failed to create DRM dumb buffer: Not supported'), 120_000, m.detail);
@@ -512,12 +514,12 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`, waylandClientFiles()), undefined, 'fences=hold40');
     try {
       const env = WLROOTS_KGPU_ENV;
-      const { pid: sway } = await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env });
+      const { pid: sway } = await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
         180_000, m.detail);
       await sleep(2_000);
       const clientStart = Date.now();
-      const client = await m.host.spawnFromVfs('/usr/bin/kgpu-wayland-client', ['kgpu-wayland-client'],
+      const client = await m.host.spawn('/usr/bin/kgpu-wayland-client', ['kgpu-wayland-client'],
         { memoryGroup: DISPLAY_GROUP, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -697,7 +699,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // profiles name them (images/vfs/scripts/build-source-rootfs-shell-image.ts).
       const env = [...WLROOTS_KGPU_ENV, 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf'];
       const user = { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, stdin: new Uint8Array() };
-      const { pid: sway } = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c',
+      const { pid: sway } = await m.host.spawn('/bin/bash', ['bash', '-c',
         `printf 'swaybg_command -\\nexec ${FOOT}\\n' > /tmp/sway.conf && exec sway -V -c /tmp/sway.conf`], { ...user, env });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
         180_000, m.detail);
@@ -706,7 +708,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       const clientStart = Date.now();
       const commitsBefore = Atomics.load(m.stats, COMMITS);
       const importsBefore = ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE);
-      const client = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm'],
+      const client = await m.host.spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm'],
         { ...user, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });

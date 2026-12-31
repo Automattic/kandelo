@@ -24,15 +24,15 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       const kernel = state.kernel = new BrowserKernel({
         onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
       });
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__dos_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__dos_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__dos_image")).arrayBuffer()),
+        kernel: await (await fetch("/__dos_kernel")).arrayBuffer(),
       });
       const canvas = document.createElement("canvas");
       canvas.id = "dos-video";
       canvas.tabIndex = 0;
       document.body.replaceChildren(canvas);
-      const child = state.child = await kernel.spawnFromVfs("/usr/bin/dosbox-pure",
+      const child = state.child = await kernel.spawn("/usr/bin/dosbox-pure",
         ["dosbox-pure", "/games/dosbox.conf"], {
           pty: true, uid: 1000, gid: 1000,
           env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"],

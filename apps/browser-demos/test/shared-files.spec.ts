@@ -30,11 +30,11 @@ test("a shared mapping of a file agrees with descriptors and other processes", a
     const add = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
     const kernel = new BrowserKernel({ onStdout: add, onStderr: add });
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__shared_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__shared_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__shared_image")).arrayBuffer()),
+        kernel: await (await fetch("/__shared_kernel")).arrayBuffer(),
       });
-      const { exit } = await kernel.spawnFromVfs("/program", ["shared-files", "/tmp", "/program"], { uid: 0, gid: 0 });
+      const { exit } = await kernel.spawn("/program", ["shared-files", "/tmp", "/program"], { uid: 0, gid: 0 });
       return { status: await exit, output };
     } finally {
       await kernel.destroy();

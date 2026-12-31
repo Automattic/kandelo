@@ -30,6 +30,6 @@ test("default rootfs preserves policy and I/O refusal without trying a stale ali
 
 test("default rootfs reports both missing locations without pretending initialization succeeded", () => {
   const resolver = vi.fn((request: string): string => { throw new BinaryNotFoundError(`absent ${request}`); });
-  expect(() => resolveRootfsArtifact(resolver)).toThrow('rootfsImage:"default" requested but no rootfs image was available');
+  expect(() => resolveRootfsArtifact(resolver)).toThrow('from: "default" needs the rootfs image, which is not there');
   expect(resolver.mock.calls.map(([request]) => request)).toEqual([...ROOTFS_ARTIFACT_REQUESTS]);
 });

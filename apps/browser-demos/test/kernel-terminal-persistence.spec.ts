@@ -60,9 +60,11 @@ for (const { stopped, resume } of [
               },
             });
             try {
-              await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: imageFile,
-                experimentalResizablePersistenceName: name, persistentComputerName: name,
-                requireExistingRootfsPersistence: requireExisting });
+              await kernel.start({
+                from: { file: imageFile },
+                kernel: kernelWasm,
+                savedComputer: { name, mustExist: requireExisting },
+              });
               return kernel;
             } catch (error) {
               await kernel.destroy();
@@ -95,8 +97,8 @@ for (const { stopped, resume } of [
             if (sleepingSyscalls.includes(event.nr)) sleeping = true;
           });
           void kernel.spawn(await (await fetch(programUrl)).arrayBuffer(), ["sleep", "1000000"], {
-            onStarted: (value: number) => { pid = value; },
-          }).catch((error: Error) => diagnostics.push(error.message));
+            stdin: "open",
+          }).then(({ pid: value, exit }) => { pid = value; return exit; }).catch((error: Error) => diagnostics.push(error.message));
         }, {
           hostUrl: new URL(`/@fs/${hostPath}`, baseURL).href,
           kernelUrl, programUrl, imageUrl,

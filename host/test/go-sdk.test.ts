@@ -28,12 +28,11 @@ async function runProbe(procs: ProbeProcs, kernelBytes?: ArrayBuffer): Promise<D
   let stderr = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    rootfsImage: image,
     onStdout: (_, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_, bytes) => { stderr += decoder.decode(bytes); },
   });
   try {
-    await host.init(kernelBytes);
+    await host.start({ from: image, kernel: kernelBytes });
     const hostHint = availableParallelism();
     // runtime.NumCPU is the processors the kernel reports: the host's, up to
     // the 32 its affinity mask can name. GOMAXPROCS still defaults to 1.
@@ -43,7 +42,7 @@ async function runProbe(procs: ProbeProcs, kernelBytes?: ArrayBuffer): Promise<D
       hostHint,
       budget: procs === "auto" ? 2 : 1,
     });
-    const process = await host.spawnFromVfs(goSdkProbePath, [goSdkProbePath, String(desired), String(cpus)], { env });
+    const process = await host.spawn(goSdkProbePath, [goSdkProbePath, String(desired), String(cpus)], { env });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const deadline = new Promise<never>((_, reject) => {

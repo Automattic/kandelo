@@ -26,14 +26,14 @@ function loadWasm(path: string): ArrayBuffer {
 describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   it("sends a request to an in-kernel server and parses the response", async () => {
     const host = new NodeKernelHost({ maxWorkers: 4 });
-    await host.init();
+    await host.start({ from: "host" });
 
     const programBytes = loadWasm(tinyServerPath!);
     const PORT = 8085;
 
     // Spawn the server. We don't await its exit — it accepts one request
     // then exits. The fetchInKernel call is what drives that one request.
-    const exitPromise = host.spawn(programBytes, ["tiny-http-server", String(PORT)]);
+    const exitPromise = host.spawn(programBytes, ["tiny-http-server", String(PORT)]).then(({ exit }) => exit);
 
     try {
       await host.whenListening(PORT);
@@ -67,7 +67,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
     const server = new NodeKernelHost({ maxWorkers: 4 });
     const client = new NodeKernelHost({ maxWorkers: 4 });
     try {
-      await Promise.all([server.init(), client.init()]);
+      await Promise.all([server.start({ from: "host" }), client.start({ from: "host" })]);
       await server.hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
       await Promise.all([
@@ -75,7 +75,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
         client.joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
       ]);
       for (const [destination, hostname, path] of [[server, "host", "/remote-peer"], [client, undefined, "/local-listener"]] as const) {
-        const exit = destination.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]);
+        const { exit } = await destination.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]);
         await destination.whenListening(8086);
         const response = await client.fetchInKernel(8086, { method: "GET", url: path, headers: { Host: "host" }, body: null }, { hostname, timeoutMs: 10_000 });
         expect(response.status).toBe(200);
@@ -89,7 +89,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
 
   it("rejects with a clear error when no listener is bound on the port", async () => {
     const host = new NodeKernelHost({ maxWorkers: 4 });
-    await host.init();
+    await host.start({ from: "host" });
     try {
       await expect(
         host.fetchInKernel(
@@ -111,9 +111,9 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
         if (new TextDecoder().decode(bytes).includes("tiny-http-server: listening")) listening();
       },
     });
-    await host.init();
+    await host.start({ from: "host" });
     try {
-      const exited = host.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]);
+      const exited = host.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]).then(({ exit }) => exit);
       await ready;
       const response = await host.fetchInKernel(8086, {
         method: "POST", url: "/large", headers: { Host: "kernel.local" },
@@ -141,8 +141,8 @@ describe("requests to a server that answers many", () => {
     let listening!: () => void;
     const ready = new Promise<void>((resolve) => { listening = resolve; });
     host = new NodeKernelHost({ maxWorkers: 4, onStdout: () => listening() });
-    await host.init();
-    exited = host.spawn(loadWasm(fixture.programPath), ["http-echo-server", String(PORT)]);
+    await host.start({ from: "host" });
+    exited = host.spawn(loadWasm(fixture.programPath), ["http-echo-server", String(PORT)]).then(({ exit }) => exit);
     await ready;
   }, 600_000);
   afterAll(async () => {

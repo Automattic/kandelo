@@ -74,13 +74,13 @@ test("ordinary startup receives the kernel-owned non-secure marker", async ({
         hostDiagnostics.push(diagnostic);
       },
     });
-    await kernel.initFromImage({ vfsImage: await image.saveImage() });
+    await kernel.start({ from: await image.saveImage() });
     try {
-      const exitCode = await kernel.spawn(
+      const exitCode = await (await kernel.spawn(
         new Uint8Array(probeBytes).buffer,
         ["secure-exec-probe", "startup-target", "0", "0"],
         { env: ["KANDELO_UNTRUSTED=ordinary-browser-startup"] },
-      );
+      )).exit;
       return { exitCode, stdout, stderr, hostDiagnostics };
     } finally {
       await kernel.destroy();
@@ -175,20 +175,13 @@ test("browser worker preserves postcommit secure-exec state", async ({
           hostDiagnostics.push(diagnostic);
         },
       });
-      await kernel.initFromImage({
-        vfsImage,
-        ...(nosuid
-          ? {
-              rootfsNosuid: true,
-            }
-          : {}),
-      });
+      await kernel.start({ from: vfsImage, nosuid });
       try {
-        const exitCode = await kernel.spawn(
+        const exitCode = await (await kernel.spawn(
           probe.buffer,
           argv,
           { uid: 1000, gid: 1000 },
-        );
+        )).exit;
         return { exitCode, stdout, stderr, hostDiagnostics };
       } finally {
         await kernel.destroy();

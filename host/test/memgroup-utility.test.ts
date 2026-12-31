@@ -1,6 +1,6 @@
 // The kandelo-memgroup package's own program, run in a guest: it creates or
 // joins a group, makes it the exec memory group and execs its target. Every
-// launch here is an ordinary `spawnFromVfs` of the utility, as a terminal
+// launch here is an ordinary `spawn` of the utility, as a terminal
 // command is; nothing tells the host which group to use.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -63,22 +63,24 @@ interface Output { stdout: string; stderr: string; diagnostics: unknown[] }
 
 async function machine(run: (host: NodeKernelHost, output: Output) => Promise<void>) {
   const output: Output = { stdout: '', stderr: '', diagnostics: [] };
-  const host = new NodeKernelHost({
-    rootfsImage, maxPages: 2048, kernelMaxPages: 1024,
+  const host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
     memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+    await host.start({
+      from: rootfsImage,
+      kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+    });
     await run(host, output);
   } finally { await host.destroy(); }
 }
 
 /** Run the utility as a terminal would: an ordinary process, by path. */
 const memgroup = async (host: NodeKernelHost, ...argv: string[]) =>
-  (await host.spawnFromVfs(UTILITY, ['kandelo-memgroup', ...argv], { stdin: new Uint8Array(), env: ['PATH=/usr/bin:/bin'] })).exit;
+  (await host.spawn(UTILITY, ['kandelo-memgroup', ...argv], { stdin: new Uint8Array(), env: ['PATH=/usr/bin:/bin'] })).exit;
 
 describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
   it('creates a group and starts a program in it', async () => {
@@ -185,8 +187,8 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
 
   it('stops a group by name', async () => {
     await machine(async (host, output) => {
-      const held = await host.spawnFromVfs(UTILITY, ['kandelo-memgroup', '--new', '--name', 'desktop', '--memory', '32M',
-        '--', '/bin/member', 'hold'], { onStarted: () => {} });
+      const held = await host.spawn(UTILITY, ['kandelo-memgroup', '--new', '--name', 'desktop', '--memory', '32M',
+        '--', '/bin/member', 'hold'], { stdin: "open" }).then(({ pid, exit }) => { return { pid, exit }; });
       await expect.poll(() => output.stdout, { timeout: 60_000 }).toContain('holding\n');
       expect(await memgroup(host, '--kill', 'desktop'), output.stderr).toBe(0);
       expect(await held.exit).toBe(128 + 9);

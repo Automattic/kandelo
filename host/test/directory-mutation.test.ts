@@ -10,11 +10,14 @@ describe.skipIf(!directoryMutationKernel)("Directory cookies during mutation", (
   it.each(["a saved computer", "a boot image"])("moves and deletes every entry and seeks after unlink on %s and tmpfs", async (root) => {
     const fixture = await createDirectoryMutationFixture();
     const directory = mkdtempSync(join(tmpdir(), "kandelo-directory-mutation-"));
-    const host = new NodeKernelHost({ rootfsImage: fixture.image,
-      ...(root === "a saved computer" ? { experimentalResizablePersistencePath: join(directory, "computer") } : {}) });
+    const host = new NodeKernelHost();
     try {
-      await host.init(Uint8Array.from(readFileSync(directoryMutationKernel!)).buffer);
-      const command = await host.spawnFromVfs("/usr/bin/directory-mutation", ["directory-mutation"], {
+      await host.start({
+        from: fixture.image,
+        kernel: Uint8Array.from(readFileSync(directoryMutationKernel!)).buffer,
+        savedComputer: root === "a saved computer" ? { name: join(directory, "computer") } : undefined,
+      });
+      const command = await host.spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
         uid: 1000, gid: 1000, ownedJob: { id: "directory-mutation", timeoutMs: 300_000 },
       });
       void command.exit.catch(() => {});

@@ -80,10 +80,10 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
         };
         const runs: Run[] = [];
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             for (let i = 0; i < count; i++) {
                 stdout = ''; stderr = '';
-                const child = await host.spawnFromVfs(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
+                const child = await host.spawn(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 const code = await child.exit;
                 runs.push({ code, stdout, stderr, pinned: await pinned() });
             }

@@ -137,14 +137,14 @@ describe("Kandelo FHS image layout", () => {
         let output = "";
         const append = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
         const host = new NodeKernelHost({
-          rootfsImage: image,
-          experimentalResizablePersistencePath: join(directory, "journal"),
-          requireExistingRootfsPersistence: recovered,
           onStdout: append, onStderr: append,
         });
         closed = false;
         try {
-          await host.init();
+          await host.start({
+            from: image,
+            savedComputer: { name: join(directory, "journal"), mustExist: recovered },
+          });
           const runtime = await host.statVfsPath("/run/user/1000");
           expect(runtime).toMatchObject({ uid: 1000, gid: 1000 });
           expect(runtime!.mode & 0o7777).toBe(0o700);
@@ -152,7 +152,7 @@ describe("Kandelo FHS image layout", () => {
           const source = recovered
             ? '[[ $(</var/tmp/fhs-marker) == retained && ! -e /run/user/1000/fhs-marker && ! -e /tmp/fhs-marker ]]'
             : '[[ -L /var/run ]] && printf retained > /var/tmp/fhs-marker && printf transient > /var/run/user/1000/fhs-marker && printf transient > /tmp/fhs-marker';
-          const process = await host.spawnFromVfs("/bin/bash", ["bash", "-c", source], {
+          const process = await host.spawn("/bin/bash", ["bash", "-c", source], {
             uid: 1000, gid: 1000, cwd: "/home/maker",
             env: ["HOME=/home/maker", "PATH=/usr/bin:/bin"],
           });

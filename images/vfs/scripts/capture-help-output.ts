@@ -131,8 +131,6 @@ async function capture(
   const decoder = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   const output = { stdout: "", stderr: "" };
   const host = new NodeKernelHost({
-    rootfsImage: image,
-    rootfsLazyAssets: [],
     onStdout: (_pid, bytes) => {
       output.stdout += decoder.stdout.decode(bytes, { stream: true });
     },
@@ -141,10 +139,12 @@ async function capture(
     },
   });
   try {
-    await host.init(
-      kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer,
-    );
-    const { exit } = await host.spawnFromVfs(path, argv, { env, ...user });
+    await host.start({
+      from: image,
+      kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer,
+      lazyFiles: { closedAssets: [] },
+    });
+    const { exit } = await host.spawn(path, argv, { env, ...user });
     await exit;
     return output[stream];
   } finally {

@@ -21,14 +21,16 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     const [kernel, bundle] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCargoImage(bundle!);
     const work = mkdtempSync(join(tmpdir(), "kandelo-cargo-"));
-    const options = { rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
-      experimentalResizablePersistencePath: join(work, "journal") };
+    const start = {
+      from: image, kernel: Uint8Array.from(kernel!).buffer, lazyFiles: { closedAssets: assets },
+      savedComputer: { name: join(work, "journal"), mustExist: false },
+    };
     let host: NodeKernelHost | undefined;
     let sequence = 0;
     async function run(path: string, argv: string[], expectedExit = 0, timeoutMs = 300_000) {
       const id = `cargo-acceptance-${++sequence}`;
       console.info("[cargo acceptance]", argv.join(" "));
-      const { exit } = await host!.spawnFromVfs(path, argv, {
+      const { exit } = await host!.spawn(path, argv, {
         uid: 1000, gid: 1000, cwd: "/home/maker/project", env: rustCompilerEnv,
         ownedJob: { id, timeoutMs },
       });
@@ -40,8 +42,8 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     }
     const cargo = (...args: string[]) => run("/usr/bin/cargo", ["cargo", ...args]);
     try {
-      host = new NodeKernelHost(options);
-      await host.init(Uint8Array.from(kernel!).buffer);
+      host = new NodeKernelHost({ maxWorkers: 8 });
+      await host.start(start);
       expect((await cargo("-vV")).stdout).toContain("cargo 1.102.0-nightly");
       expect((await cargo("metadata", "--offline", "--format-version=1")).stdout).toContain('"name":"message"');
       await cargo("check", "--offline");
@@ -60,8 +62,9 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
       expect((await run("/usr/bin/cargo", ["cargo", ...cargoWrongPanicArgs], 101)).stdout)
         .toContain("panic did not contain expected string");
       await host.destroy(); host = undefined;
-      host = new NodeKernelHost({ ...options, requireExistingRootfsPersistence: true });
-      await host.init(Uint8Array.from(kernel!).buffer);
+      host = new NodeKernelHost({ maxWorkers: 8 });
+      start.savedComputer.mustExist = true;
+      await host.start(start);
       const resumed = await cargo("run", "--offline", "-j1", "-vv", "-p", "cargo-hello");
       expect(resumed.stdout).toBe(cargoProjectOutput);
       expect(resumed.stderr).not.toContain("Compiling");

@@ -72,21 +72,21 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
       const paste = async (label: string): Promise<string> => {
         let pid = -1;
         const exit = host.spawn(clipBytes, ["wlclip-test", "paste"], {
-          onStarted: (p) => { pid = p; },
-        });
+          stdin: "open",
+        }).then(({ pid: p, exit }) => { pid = p; return exit; });
         await waitFor(() => byPid.get(pid) ?? "", "CLIP_PASTED", 20_000, dump);
         expect(await exit, `${label}\n${dump()}`).toBe(0);
         return byPid.get(pid)!;
       };
 
       try {
-        await host.init();
-        host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).catch(() => {});
+        await host.start({ from: "host" });
+        host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit).catch(() => {});
         await waitFor(() => all, "COMPOSITOR_UP", 20_000, dump);
         // kclipd finds the compositor the way the desktop's clients do.
         host.spawn(loadBytes(kclipdBin!), ["kclipd"], {
           env: ["XDG_RUNTIME_DIR=/tmp"],
-        }).catch(() => {});
+        }).then(({ exit }) => exit).catch(() => {});
         await waitFor(() => all, "KCLIPD_READY", 20_000, dump);
 
         const hostText = "pasted from the host ✓";
@@ -116,7 +116,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
         // the copy chord's keydown).
         const guestText = "copied in the guest ✓";
         const copiedOut = host.waitForGuestClipboardText({ timeoutMs: 20_000 });
-        host.spawn(clipBytes, ["wlclip-test", "copy", guestText], {})
+        host.spawn(clipBytes, ["wlclip-test", "copy", guestText], {}).then(({ exit }) => exit)
           .catch(() => {});
         await waitFor(() => all, "CLIP_COPY_SET", 20_000, dump);
         expect(await copiedOut, dump()).toEqual({ ok: true, text: guestText });

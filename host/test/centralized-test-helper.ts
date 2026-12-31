@@ -271,14 +271,8 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   const rootfsImage = await prepareExecTargetTestRootfs(options, display);
 
   // Prepare stdin
-  let stdinData: Uint8Array | undefined;
-  if (options.stdinBytes != null) {
-    stdinData = options.stdinBytes;
-  } else if (options.stdin != null) {
-    stdinData = new TextEncoder().encode(options.stdin);
-  } else if (!options.onStarted) {
-    stdinData = new Uint8Array();
-  }
+  const stdinData = options.stdinBytes
+    ?? (options.stdin != null ? new TextEncoder().encode(options.stdin) : options.onStarted ? "open" : undefined);
 
   // Default to mount-based VFS (rootfs.vfs at /, scratch dirs at /tmp etc.).
   // Tests that need raw host filesystem access opt out by passing
@@ -293,8 +287,6 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
     imageBuildDeterminism: options.imageBuildDeterminism,
-    rootfsImage,
-    rootfsNosuid: options.rootfsNosuid,
     enableTcpNetwork: options.enableTcpNetwork,
     publishTcpListeners: options.publishTcpListeners,
     // Every machine is a kgpu display machine. A grouped run adds a memory
@@ -343,7 +335,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
       kernelInitBytes = src;
     }
   }
-  await host.init(kernelInitBytes);
+  await host.start({ from: rootfsImage ?? "host", kernel: kernelInitBytes, nosuid: options.rootfsNosuid });
   const syscallTrace: SyscallTraceEvent[] = [];
   const unsubscribeTrace = options.captureSyscallTrace
     ? host.subscribeSyscalls(event => { syscallTrace.push(event); })
@@ -373,8 +365,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     ...(display
       ? { memoryGroup: { create: { memoryBytes: KGPU_DISPLAY_GROUP_PAGES * 65536, gpu: true, name: 'display', mode: 0o777 }, joinExisting: true } }
       : options.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
-    onStarted: onStartedWrapper,
-  });
+  }).then(async ({ pid, exit }) => { await onStartedWrapper(pid); return exit; });
 
   // Race spawn exit against timeout
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

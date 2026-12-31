@@ -84,18 +84,18 @@ describe.skip("wlcompositor — global shortcuts, idle notify, session lock", ()
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value).toContain("BINDS_LOADED n=1");
 
         const clientExit = host.spawn(loadBytes(clientBin!), ["wlclient-test"], {
           env: ["WLC_SHELL=1"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "SHORTCUT_REGISTERED app=wlclient-test id=foo", 20_000, dump);
         await waitFor(out, "IDLE_NOTIFICATION timeout=300", 20_000, dump);
         await waitFor(out, "CLIENT_READY\n", 20_000, dump);

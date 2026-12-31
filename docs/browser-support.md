@@ -225,7 +225,7 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
-- **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
+- **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
@@ -334,7 +334,7 @@ Native Safari has not been checked for this reproduction.
   callbacks, then starts driving the demo over kernel-loopback TCP or the HTTP
   bridge. The corresponding Node demo commands resolve and authenticate the
   same VFS artifacts, apply only per-run configuration such as a listen port,
-  and start image-owned dinit through `NodeKernelHost.spawnFromVfs()`.
+  and start image-owned dinit through `NodeKernelHost.spawn()`.
 - **Requests to servers in the machine**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserKernel.fetchInKernel()`, and the kernel connects to the server like any client in the machine.
 - **App clients on main thread**: MySQL and Redis wire protocol clients stay on the main thread and use async pipe operations via the message protocol.
 - **Rust-owned advisory locks**: the browser host does not hold advisory-lock
@@ -1007,7 +1007,7 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
-- **`kernel.boot`** — exec the language interpreter as the first user process.
+- **program** — the language interpreter is the first user process.
 - **dinit** — exec dinit as the first user process (PID 100), which brings up the per-demo service tree; PID 1 remains synthetic.
 - **dinit + spawn** — dinit boots the supervised services; the page spawns transient binaries (e.g. mysqltest) via `kernel.spawn()`.
 - **spawn** — the page calls `kernel.spawn(programBytes, argv)` for each binary on a booted machine, and the Rust kernel allocates the PID before the worker launches it.
@@ -2699,7 +2699,7 @@ response bytes, so an external response must grant CORS. A CORP header can
 satisfy a COEP embedding check, but it does not make an opaque no-CORS response
 body readable to JavaScript. Public release assets do not necessarily grant
 CORS even though an ordinary command-line client can read them. An explicit
-`closedLazyAssets` set remains exhaustive and takes precedence over the network
+`lazyFiles.closedAssets` set remains exhaustive and takes precedence over the network
 proxy. A deployment-configured same-origin proxy uses `credentials: "same-origin"`
 to admit requests on authenticated hosting, including private Spacefast Spaces.
 VFS metadata chooses the artifact target, never this trusted proxy URL. An
@@ -3131,8 +3131,8 @@ use the composer, and it changes no file of the image.
    use at runtime is recorded as a number, so capacity never ships as download
    bytes.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
-   `BrowserKernel.boot()` / `initFromImage()` (or `initFromOwnedImage()`,
-   which takes the caller's buffer without a copy). The main thread
+   `BrowserKernel.start({ from })`; with `transferImage`, that takes the
+   caller's buffer without a copy. The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
    loads it with `kernel_start`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only
@@ -3141,9 +3141,9 @@ use the composer, and it changes no file of the image.
    image is never rewritten: an
    address in the image-owned grammar (`binaries/programs/...` or
    `kandelo-lazy:programs/...`, each naming its package-mirror path)
-   resolves to its package member under `lazyAssetDirectory`, `lazyUrlMap` can still pin an
+   resolves to its package member under `lazyFiles.assetDirectory`, `lazyFiles.urlMap` can still pin an
    individual address, and any other relative address resolves against
-   `lazyUrlBase`.
+   `lazyFiles.urlBase`.
 
 A deployment serves exactly what its images reference, and the browser app
 keeps no list of lazy files. Each address an image records names its
@@ -3185,9 +3185,9 @@ resolves it under the lazy-asset directory the page passes
   it does not serve fails as an I/O error on the read that needs it. Use
   `./run.sh build-browser`, which builds the group.
 - The Node host resolves lazy assets through the binary resolver, which
-  applies the same rule. `NodeKernelHost` also accepts the directory as
-  `rootfsLazyAssetDirectory`, the peer of the browser option, for
-  transports keyed by URL such as `rootfsLazyAssets`.
+  applies the same rule. `NodeKernelHost` also accepts
+  `lazyFiles.assetDirectory`, for transports keyed by URL such as
+  `lazyFiles.closedAssets`.
 
 The image records each body's size and digest, and the kernel checks them
 on fetch, so where the deployment serves a body from is transport, not
@@ -3340,11 +3340,8 @@ const [kernelBuf, vfsImageBuf] = await Promise.all([
 const kernel = new BrowserKernel({ onStdout, onStderr });
 // The image is decoded on the main thread and handed to the kernel, which
 // owns `/` from here on; the page keeps no filesystem.
-const { exit } = await kernel.boot({
-  kernelWasm: kernelBuf,
-  vfsImage: new Uint8Array(vfsImageBuf),
-  argv: ["/bin/sh", "-l"],
-});
+await kernel.start({ from: vfsImageBuf, kernel: kernelBuf });
+const { exit } = await kernel.spawn("/bin/sh", ["sh", "-l"]);
 ```
 
 ### Script-carrying share links

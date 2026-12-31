@@ -29,16 +29,18 @@ it("runs Linux commands from the installed package and stops the instance on hos
   let stderr = "";
   const host = new NodeKernelHost({
     maxWorkers: 16,
-    rootfsImage: readFileSync(join(partialDir, manifest.file)),
     linux: true,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
   });
-  await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+  await host.start({
+    from: readFileSync(join(partialDir, manifest.file)),
+    kernel: new Uint8Array(readFileSync(kernel)).buffer,
+  });
   const instances = async () => (await host.getLinuxMemoryUsage())!.instances;
   const run = async (script: string, uid = 1000) => {
     const home = uid === 0 ? "/root" : "/home/maker";
-    const process = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+    const process = await host.spawn("/bin/bash", ["bash", "-c", script], {
       cwd: home, uid, gid: uid,
       env: ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home],
       stdin: new Uint8Array(),

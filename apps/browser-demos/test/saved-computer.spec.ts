@@ -37,7 +37,7 @@ test("keeps sparse, linked, renamed and special files across restarts", async ({
       "verify-symlink", "verify-symlink-moved", "create-tree", "verify-tree", "verify-tree-moved",
       "verify-tree-removed", "set-metadata", "verify-metadata", "replace-open", "verify-replacement", "create-fifo",
       "verify-fifo", "create-socket", "verify-socket",
-    ]) results.push([mode, await use(name, kernel => guest(kernel, mode), { requireExistingRootfsPersistence: mode !== "resize" })]);
+    ]) results.push([mode, await use(name, kernel => guest(kernel, mode), { mustExist: mode !== "resize" })]);
     return results;
   }, tools);
   expect(results.filter(([, status]) => status !== 0)).toEqual([]);
@@ -58,7 +58,7 @@ for (const [mode, expected] of [["synced", "XYcdefgh"], ["unsynced", "abcdefgh"]
     await page.reload();
     expect(await page.evaluate(async ({ url, name }) => {
       const { text, use } = await import(url) as Tools;
-      return use(name, async kernel => text(await kernel.readFileFromVfs("/state")), { requireExistingRootfsPersistence: true });
+      return use(name, async kernel => text(await kernel.readFileFromVfs("/state")), { mustExist: true });
     }, { url: tools, name })).toBe(expected);
   });
 }
@@ -81,7 +81,7 @@ for (const guestMode of ["quota-write", "quota-mmap-fsync", "quota-mmap-fdatasyn
       await page.reload();
       const state = await page.evaluate(async ({ url, name }) => {
         const { text, use } = await import(url) as Tools;
-        return use(name, async kernel => text(await kernel.readFileFromVfs("/state")), { requireExistingRootfsPersistence: true });
+        return use(name, async kernel => text(await kernel.readFileFromVfs("/state")), { mustExist: true });
       }, { url: tools, name });
       expect(["abcdefgh", "XYcdefgh"]).toContain(state);
     });
@@ -156,11 +156,11 @@ test("stays locked after a shutdown that nobody confirmed, until the tab closes"
     const name = await newComputer("locked");
     const lease = await acquireBrowserPersistenceComputerLease(name);
     const kernel = new BrowserKernel();
-    await start(kernel, name, { persistenceComputerLease: lease }, { fault: "destroy" });
+    await start(kernel, name, { savedComputer: { name, lock: lease } }, { fault: "destroy" });
     await kernel.destroy();
     return { name, unconfirmed: kernel.hasUnconfirmedKernelQuiescence(), release: await failure(lease()),
       same: await failure(start(kernel, name)), other: await failure(use(name, async () => {})),
-      disk: await failure(use(name, async () => {}, { persistentComputerName: `${name}-different` })) };
+      disk: await failure(use(name, async () => {}, { savedComputer: { name, lock: `${name}-different` } })) };
   }, { url: tools, leases });
   expect(result).toMatchObject({ unconfirmed: true, release: expect.stringContaining("still owned by a kernel"),
     same: expect.stringContaining("already running"), other: expect.stringContaining("already running"),
@@ -188,12 +188,12 @@ test("exports a file that boots without the computer", async ({ page }) => {
       await kernel.writeFileToVfs("/created", new TextEncoder().encode("created"));
       return statuses;
     });
-    const integrity = await use(name, kernel => kernel.exportRootfsImageToFile(file), { requireExistingRootfsPersistence: true });
+    const integrity = await use(name, kernel => kernel.exportRootfsImageToFile(file), { mustExist: true });
     const kernelWasm = await (await fetch("/saved-computer-kernel.wasm")).arrayBuffer();
     const boot = async (withIntegrity: boolean) => {
       const kernel = new BrowserKernel({ memoryProfile: "constrained" });
       try {
-        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: file, ...(withIntegrity ? { integrity } : {}) });
+        await kernel.start({ from: { file, integrity: withIntegrity ? integrity : undefined }, kernel: kernelWasm });
         const verified = [];
         for (const mode of ["verify-fifo", "verify-socket", "verify-snapshot-sparse", "verify-snapshot-dense-reextend"]) verified.push(await guest(kernel, mode));
         return { verified, created: text(await kernel.readFileFromVfs("/created")) };

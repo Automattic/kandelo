@@ -388,23 +388,13 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       let stderr = "";
       const lazyBase = "https://kandelo.invalid/";
       const host = new NodeKernelHost({
-        rootfsImage: shell!,
-        rootfsLazyUrlBase: lazyBase,
-        rootfsLazyAssetDirectory: lazyBase,
-        rootfsLazyAssets: [{
-          url: resolveImageOwnedLazyAsset(lazyBase, sdkSpec.archiveUrl)!,
-          bytes: sdk!,
-        }, ...utilities.map((bytes, index) => ({
-          url: resolveImageOwnedLazyAsset(lazyBase, shellLazyPlaceholderUrl(utilitySpecs[index]!))!,
-          bytes,
-        }))],
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       });
       async function run(command: string) {
         stdout = "";
         stderr = "";
-        const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", command], {
+        const { exit } = await host.spawn("/bin/bash", ["bash", "-lc", command], {
           env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "USER=maker", "TMPDIR=/tmp"],
           cwd: "/tmp",
           uid: 1000,
@@ -415,7 +405,17 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       }
 
       try {
-        await host.init(arrayBuffer(kernel!));
+        await host.start({
+          from: shell!,
+          kernel: arrayBuffer(kernel!),
+          lazyFiles: { urlBase: lazyBase, assetDirectory: lazyBase, closedAssets: [{
+          url: resolveImageOwnedLazyAsset(lazyBase, sdkSpec.archiveUrl)!,
+          bytes: sdk!,
+        }, ...utilities.map((bytes, index) => ({
+          url: resolveImageOwnedLazyAsset(lazyBase, shellLazyPlaceholderUrl(utilitySpecs[index]!))!,
+          bytes,
+        }))] },
+        });
         const mismatches: string[] = [];
         for (const sample of cases) {
           const dir = `/tmp/equivalence/${sample.name}`;

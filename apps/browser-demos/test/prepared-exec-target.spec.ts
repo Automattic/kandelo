@@ -83,12 +83,12 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
         message: string;
       }) => diagnostics.push(diagnostic),
     });
-    await kernel.initFromImage({ vfsImage: await image.saveImage() });
+    await kernel.start({ from: await image.saveImage() });
     try {
-      const exitCode = await kernel.spawn(
+      const exitCode = await (await kernel.spawn(
         new Uint8Array(lifecycleBytes).buffer,
         ["prepared-exec-postcommit-failure"],
-      );
+      )).exit;
       return { exitCode, stdout, diagnostics };
     } finally {
       await kernel.destroy();

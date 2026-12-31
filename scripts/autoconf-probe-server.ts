@@ -56,11 +56,13 @@ let stdout: Buffer[] = [];
 let stderr: Buffer[] = [];
 const host = new NodeKernelHost({
   maxWorkers: 4,
-  rootfsImage: rootfs.rootfsImage,
   onStdout: (_pid, data) => { stdout.push(Buffer.from(data)); },
   onStderr: (_pid, data) => { stderr.push(Buffer.from(data)); },
 });
-await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer);
+await host.start({
+  from: rootfs.rootfsImage,
+  kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer,
+});
 await host.writeFileToVfs(WRAPPER_IN_VFS, new Uint8Array(readFileSync(wrapperPath)), 0o755);
 
 let nextId = 0;
@@ -90,7 +92,7 @@ async function runProbe(request: ProbeRequest) {
   const manifestPath = `/tmp/.probe-${id}-manifest`;
   await host.writeFileToVfs(manifestPath, new TextEncoder().encode(manifest.join("\n") + "\n"));
 
-  const { pid, exit } = await host.spawnFromVfs(
+  const { pid, exit } = await host.spawn(
     WRAPPER_IN_VFS,
     ["probe-wrap", dir, manifestPath, "./conftest", ...request.args],
     {

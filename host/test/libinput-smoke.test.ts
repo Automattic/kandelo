@@ -76,14 +76,15 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
       });
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["libinput_smoke"], {
-          onStarted: (p) => {
-            pid = p;
-          },
+          stdin: "open",
+        }).then(({ pid: p, exit }) => {
+          pid = p;
+          return exit;
         });
 
         // The device is accepted (add_device returned non-NULL) and the

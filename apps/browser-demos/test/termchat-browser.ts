@@ -50,7 +50,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     destroy: async () => { await Promise.all(kernels.map(k => k.destroy())); terminals.forEach(t => t.dispose()); },
   };
   (window as any).__termchatHarness = harness;
-  await Promise.all(kernels.map(k => k.initFromImage({ vfsImage: new Uint8Array(imageBytes) })));
+  await Promise.all(kernels.map(k => k.start({ from: new Uint8Array(imageBytes) })));
   await kernels[0].hostRemoteNetwork();
   const { port1, port2 } = new MessageChannel();
   await Promise.all([
@@ -58,7 +58,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     kernels[1].joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
   ]);
   for (const [i, kernel] of kernels.entries()) {
-    const process = await kernel.spawnFromVfs("/usr/bin/termchat", ["termchat", "-u", names[i]], {
+    const process = await kernel.spawn("/usr/bin/termchat", ["termchat", "-u", names[i]], {
       env: ["HOME=/root", "TERM=xterm-256color", "LANG=C.UTF-8"], pty: true, ptyCols: 90, ptyRows: 30,
     });
     processes.push(process);

@@ -2,8 +2,7 @@ import type { NodeWorkerCode } from "./node-worker-code-cache";
 
 // WHY: `undefined` cannot distinguish the built-in one-shot transport from a
 // malformed direct worker launch. This small workerData value contains no
-// process memory but lets the public entry fail loudly when initialization is
-// absent.
+// process memory but lets the entry fail loudly when initialization is absent.
 export const NODE_WORKER_INIT_BY_MESSAGE = {
   kind: "kandelo-node-worker-init-by-message",
   schema: 1,

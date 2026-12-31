@@ -28,13 +28,12 @@ async function image(): Promise<Uint8Array> {
 async function run(hostPath: string, script: string): Promise<string> {
   let out = "";
   const host = new NodeKernelHost({
-    rootfsImage: await image(),
     extraMounts: [{ mountPoint: "/tmp", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
   });
   hosts.push(host);
-  await host.init();
-  const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+  await host.start({ from: await image() });
+  const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script], {
     uid: 1000, gid: 1000, env: ["PATH=/bin"],
   });
   expect(await exit).toBe(0);

@@ -112,7 +112,6 @@ describe.skipIf(!available)(
         let stdout = "";
         let stderr = "";
         const host = new NodeKernelHost({
-          rootfsImage: image,
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },
@@ -122,13 +121,13 @@ describe.skipIf(!available)(
         });
 
         try {
-          await host.init(arrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+          await host.start({ from: image, kernel: arrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
 
           // /bin/environment-lifecycle exists ONLY as a lazy-archive member —
           // it is absent from the (empty) base rootfs image. A successful
           // exec proves the overlay resolved and read it through the
           // archive provider, not some other mount or fallback.
-          const { exit } = await host.spawnFromVfs(
+          const { exit } = await host.spawn(
             "/bin/environment-lifecycle",
             ["environment-lifecycle"],
             { env: ["INITIAL=parent", "REMOVE=before-fork"] },

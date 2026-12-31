@@ -71,8 +71,8 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
-            const child = await host.spawnFromVfs('/bin/kgpu-egl-image', ['/bin/kgpu-egl-image'],
+            await host.start({ from: image, kernel, transferImage: true });
+            const child = await host.spawn('/bin/kgpu-egl-image', ['/bin/kgpu-egl-image'],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             return { code, stdout, stderr, diagnostics };

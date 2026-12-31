@@ -39,9 +39,9 @@ describe("a machine's session", () => {
 
   it("is one at a time, and only its host takes members", async () => {
     const { hosts: [host, joiner] } = await room(2);
-    const outside = new NodeKernelHost({ rootfsImage: await smallImage(), maxPages: 4096 });
+    const outside = new NodeKernelHost({ maxPages: 4096 });
     owned.push({ close: () => outside.destroy() });
-    await outside.init();
+    await outside.start({ from: await smallImage() });
     const peer = () => ({ port: new MessageChannel().port1, maxPayload: 1200, maxControlBytes: 65536 });
     await expect(host!.hostRemoteNetwork()).rejects.toThrow(/already in a network session/);
     await expect(host!.joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);

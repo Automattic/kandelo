@@ -71,8 +71,11 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         active = new BrowserKernel({ kernelMaxPages: 3072, maxMemoryPages: 1024, memoryProfile: "constrained",
           onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); } });
         closed = false;
-        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-          experimentalResizablePersistenceName: name, persistentComputerName: name, requireExistingRootfsPersistence: existing });
+        await active.start({
+          from: { file: base },
+          kernel: kernelWasm,
+          savedComputer: { name, mustExist: existing },
+        });
         return active;
       };
       const close = async () => {

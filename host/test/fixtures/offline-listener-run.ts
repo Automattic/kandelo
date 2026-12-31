@@ -36,10 +36,10 @@ try {
       },
     });
     machines.push(host);
-    await host.init();
+    await host.start({ from: "host" });
     const exit = host.spawn(bytes.slice(0), ["offline-listener", String(port)], {
-      onStarted: pid => { pids[index] = pid; },
-    });
+      stdin: "open",
+    }).then(({ pid, exit }) => { pids[index] = pid; return exit; });
     exits.push(exit);
     await Promise.race([listening, exit.then(code => { throw new Error(`exited before listen: ${code}`); })]);
   }

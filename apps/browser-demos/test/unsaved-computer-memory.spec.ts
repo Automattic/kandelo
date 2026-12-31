@@ -22,8 +22,8 @@ test("keeps open and mapped files while the memory of deleted ones is gathered",
     const add = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
     const kernel = new BrowserKernel({ onStdout: add, onStderr: add });
     try {
-      await kernel.initFromImage({ kernelWasm: await get("kernel"), vfsImage: new Uint8Array(await get("image")) });
-      return { code: await kernel.spawn(await get("program"), [path]), output };
+      await kernel.start({ from: new Uint8Array(await get("image")), kernel: await get("kernel") });
+      return { code: await (await kernel.spawn(await get("program"), [path])).exit, output };
     } finally {
       await kernel.destroy();
     }

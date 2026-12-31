@@ -105,15 +105,15 @@ for (const kind of ["on", "off"] as const) {
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
         });
         (globalThis as any).__directProbe = { kernel, state };
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__direct_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__direct_image")).arrayBuffer()),
+          kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
         });
         const trace: { pid: number; nr: number; decoded?: string }[] = [];
         const unsubscribe = kernel.subscribeSyscalls((event: { pid: number; nr: number; decoded?: string }) => {
           trace.push({ pid: event.pid, nr: event.nr, decoded: event.decoded });
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", argv, { uid: 1000, gid: 1000 });
+        const child = await kernel.spawn("/bin/probe", argv, { uid: 1000, gid: 1000 });
         const status = await child.exit;
         const counts = await kernel.getDirectSyscallCounts();
         // The trace is FIFO and exit_group is the probe's last call: once it
@@ -303,11 +303,12 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
         });
         try {
-          await kernel.initFromOwnedImage({
-            kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
-            vfsImage: await (await fetch("/__direct_image")).arrayBuffer(),
+          await kernel.start({
+            from: await (await fetch("/__direct_image")).arrayBuffer(),
+            kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
+            transferImage: true,
           });
-          const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], {
+          const child = await kernel.spawn("/bin/probe", ["probe"], {
             memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } },
           });
           const status = await child.exit;
@@ -361,12 +362,13 @@ for (const kind of ["on", "off"] as const) {
           onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         });
         try {
-          await kernel.initFromOwnedImage({
-            kernelWasm: await (await fetch("/__direct_kernel")).arrayBuffer(),
-            vfsImage: await (await fetch("/__direct_image")).arrayBuffer(),
+          await kernel.start({
+            from: await (await fetch("/__direct_image")).arrayBuffer(),
+            kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
+            transferImage: true,
           });
           const port = 18_641, requests = 8;
-          const child = await kernel.spawnFromVfs("/bin/probe", ["probe", `${port}`, `${requests}`]);
+          const child = await kernel.spawn("/bin/probe", ["probe", `${port}`, `${requests}`]);
           for (let attempts = 0; state.sizes.length < requests; attempts++) {
             const request = { method: "GET", url: "/", headers: { Host: "guest" }, body: null };
             const response = await kernel.fetchInKernel(port, request, { timeoutMs: 20_000 }).catch((error: unknown) => {

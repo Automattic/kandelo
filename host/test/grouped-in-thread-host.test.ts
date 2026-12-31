@@ -31,16 +31,15 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
     const rootfsImage = await image.saveImage();
     image.reset();
     let stdout = "", stderr = "";
-    host = new NodeKernelHost({
-      rootfsImage, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS, directSyscalls,
+    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS, directSyscalls,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
-    await host.init();
-    const status = await host.spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
+    await host.start({ from: rootfsImage });
+    const status = await (await host.spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
       memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 4, maximumTasks: 8 }),
       stdin: new Uint8Array(),
-    });
+    })).exit;
     const counts = await host.getDirectSyscallCounts();
     const count = (nr: number) => counts?.find((entry) => entry.nr === nr);
     return { status, stdout, stderr,

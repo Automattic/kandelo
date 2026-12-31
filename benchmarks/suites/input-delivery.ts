@@ -25,8 +25,8 @@ const suite: BenchmarkSuite = {
     const run = inputDeliveryRun();
     const host = new NodeKernelHost({ onStdout: (_pid, data) => run.onStdout(data) });
     try {
-      await host.init();
-      return await run.measure((records) => host.reportInput(records), host.spawn(program.buffer, INPUT_DELIVERY_ARGV));
+      await host.start({ from: "host" });
+      return await run.measure((records) => host.reportInput(records), host.spawn(program.buffer, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
     } finally {
       await host.destroy();
     }

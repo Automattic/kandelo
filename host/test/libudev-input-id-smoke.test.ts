@@ -41,10 +41,10 @@ describe("libudev-zero — input_id classification", () => {
       });
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
 
         const exitCode = await Promise.race([
-          host.spawn(programBytes, ["libudev_input_id_smoke"], {}),
+          host.spawn(programBytes, ["libudev_input_id_smoke"], {}).then(({ exit }) => exit),
           new Promise<number>((_, reject) =>
             setTimeout(
               () =>

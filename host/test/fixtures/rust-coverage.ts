@@ -3,7 +3,7 @@ import { readRustCompilerJob } from './rust-guest-job';
 import { rustCoverageSource } from './rust-coverage-project';
 
 interface GuestHost {
-  spawnFromVfs(path:string,argv:string[],options:{uid:number;gid:number;cwd:string;env:string[];ownedJob:{id:string;timeoutMs:number}}):Promise<{exit:Promise<unknown>}>;
+  spawn(path:string,argv:string[],options:{uid:number;gid:number;cwd:string;env:string[];ownedJob:{id:string;timeoutMs:number}}):Promise<{exit:Promise<unknown>}>;
   readOwnedJob(id:string,offset?:number,limit?:number):Promise<OwnedJobRead>;
   releaseOwnedJob(id:string):Promise<void>;
   readFileFromVfs(path:string):Promise<Uint8Array|null>;
@@ -39,7 +39,7 @@ export async function exerciseRustCoverage(host:GuestHost,baseEnv:string[]){
   let sequence=0;
   async function run(name:string,path:string,args:string[],profile='utility',expectedExit=0,timeoutMs=180000){
     const id=`rust-coverage-${++sequence}`;
-    const {exit}=await host.spawnFromVfs(path,[path,...args],{uid:1000,gid:1000,cwd,
+    const {exit}=await host.spawn(path,[path,...args],{uid:1000,gid:1000,cwd,
       env:[...baseEnv,'RUSTFLAGS=-C instrument-coverage',`LLVM_PROFILE_FILE=${cwd}/coverage-data/${profile}-%p.profraw`],ownedJob:{id,timeoutMs}});
     void exit.catch(()=>{});
     const result=await readRustCompilerJob(host,id,timeoutMs+30000);results[name]=result;

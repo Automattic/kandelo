@@ -1,12 +1,12 @@
 import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/src/node-kernel-host";
 import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
-import { before } from "./guest-shard";
+import { before, type Startable } from "./guest-shard";
 
 export type PeerHost = Pick<NodeKernelHost,
-  "init" | "destroy" | "spawnFromVfs" | "enumProcs" | "writeFileToVfs" |
+  "destroy" | "spawn" | "enumProcs" | "writeFileToVfs" |
   "hostRemoteNetwork" | "joinRemoteNetwork" | "attachRemotePeer" | "remoteNetworkSnapshot" |
   "readOwnedJob" | "releaseOwnedJob"
->;
+> & Startable;
 export type PeerFixtures = Record<"program" | "certificate" | "key", Uint8Array>;
 type Event = ProcessGenerationEvent;
 
@@ -38,7 +38,6 @@ export async function runPeerHttps(
   function machine(role: string) {
     const events: Event[] = [];
     const host = createHost({
-      rootfsImage: new Uint8Array(image),
       onHostDiagnostic: diagnostic => diagnostics.push({ role, diagnostic }),
       onProcessGenerationEvent: event => events.push(event),
     });
@@ -53,7 +52,7 @@ export async function runPeerHttps(
     const readyBy = readinessStartedAt + 180_000;
     await before(readyBy, "peer preparation", async () => {
       await Promise.all(peers.map(async ({ role, host }) => {
-        await host.init(new Uint8Array(kernel).buffer);
+        await host.start(new Uint8Array(image), new Uint8Array(kernel).buffer);
         await host.writeFileToVfs(fixture, new Uint8Array(fixtures.program));
         await host.writeFileToVfs("/tmp/peer-cert.pem", new Uint8Array(fixtures.certificate));
         if (role === "server") await host.writeFileToVfs("/tmp/peer-key.pem", new Uint8Array(fixtures.key), 0o600);
@@ -80,7 +79,7 @@ export async function runPeerHttps(
     async function launch({ role, host }: typeof server, extra: string[]) {
       const argv = [node, "--no-use-system-ca", fixture, role, serverAddress, String(port), ...extra];
       receipts[role + "Argv"] = argv;
-      return before(deadline, `${role} start`, () => host.spawnFromVfs(node, argv, {
+      return before(deadline, `${role} start`, () => host.spawn(node, argv, {
         cwd: "/tmp", env: environment, uid: 0, gid: 0, stdin: new Uint8Array(),
         ownedJob: { id: role, timeoutMs: Math.max(1, Math.floor(deadline - performance.now())) },
       }));

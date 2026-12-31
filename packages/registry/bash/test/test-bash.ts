@@ -26,12 +26,12 @@ async function runCase(script: string): Promise<{ code: number; out: string; err
     onStdout: (_pid, data) => { out += Buffer.from(data).toString("utf8"); },
     onStderr: (_pid, data) => { err += Buffer.from(data).toString("utf8"); },
   });
-  await host.init();
-  const code = await host.spawn(loadBytes(bashBin), ["bash", "-c", script], {
+  await host.start({ from: "host" });
+  const code = await (await host.spawn(loadBytes(bashBin), ["bash", "-c", script], {
     env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "TERM=dumb"],
     cwd: "/",
     stdin: new Uint8Array(0),
-  });
+  })).exit;
   await host.destroy().catch(() => {});
   return { code, out, err };
 }

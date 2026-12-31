@@ -211,7 +211,7 @@ const env = goRuntimeEnv(guestEnv, {
   hostHint: navigator.hardwareConcurrency,
   budget: 2,
 });
-await kernel.spawnFromVfs(programPath, [programPath], { env });
+await kernel.spawn(programPath, [programPath], { env });
 ```
 
 On Node.js, use `availableParallelism()` from `node:os` as the hint. CPU

@@ -20,7 +20,7 @@ describe("normal-package guest preparation", () => {
 
   async function run(argv: string[], path = "/bin/wasm-fork-instrument", uid = 1000) {
     const id = `guest-preparation-${++sequence}`;
-    const process = await host.spawnFromVfs(path, argv, {
+    const process = await host.spawn(path, argv, {
       uid, gid: uid, cwd: "/work",
       env: ["HOME=/work", "PATH=/bin", "TMPDIR=/work/temporary", "SQLITE_TMPDIR=/work/temporary", "WASM_OPT=/bin/wasm-opt", "BINARYEN_CORES=1"],
       ownedJob: { id, timeoutMs: 120_000 },
@@ -61,8 +61,11 @@ describe("normal-package guest preparation", () => {
   }, 180_000);
 
   beforeEach(async () => {
-    host = new NodeKernelHost({ rootfsImage: image });
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
+    host = new NodeKernelHost();
+    await host.start({
+      from: image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
     const result = await run(["wasm-fork-instrument", "/work/input.wasm", ...options]);
     expect(result, result.output).toMatchObject({ status: "completed", exitCode: 0 });
     expect(await read("/work/output.wasm")).toEqual(expected);

@@ -31,8 +31,8 @@ test("absolute futex deadlines expire in production browser workers", async ({ p
       });
       let cancelWatchdog: (() => void) | undefined;
       try {
-        await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["futex-deadlines"]);
+        await kernel.start({ from: new Uint8Array(imageBytes) });
+        const child = await kernel.spawn("/bin/probe", ["futex-deadlines"]);
         const exitCode = await new Promise<number>((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error("futex deadline did not expire")), 15_000);
           cancelWatchdog = () => clearTimeout(timer);

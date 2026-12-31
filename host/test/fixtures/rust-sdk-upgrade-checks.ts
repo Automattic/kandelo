@@ -4,7 +4,7 @@ import { readRustCompilerJob } from "./rust-guest-job";
 
 type Host = Pick<
   NodeKernelHost,
-  "spawnFromVfs" | "readOwnedJob" | "releaseOwnedJob"
+  "spawn" | "readOwnedJob" | "releaseOwnedJob"
 >;
 export type UpgradeResult = {
   phase: string;
@@ -35,7 +35,7 @@ export async function checkRustSdkUpgrade(
     console.info("[Rust SDK upgrade]", phase, argv.join(" "));
     const host = getHost();
     const id = `sdk-upgrade-${++sequence}`;
-    const command = await host.spawnFromVfs(path, argv, {
+    const command = await host.spawn(path, argv, {
       uid: root ? 0 : 1000,
       gid: root ? 0 : 1000,
       cwd: "/home/maker/project/sdk-upgrade",

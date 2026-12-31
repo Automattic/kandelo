@@ -28,12 +28,14 @@ it("refuses a bad request with its errno and passes a good one on unchanged", as
   }
   let stdout = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-    const program = await host.spawnFromVfs("/bin/probe", ["probe"]);
+    await host.start({
+      from: image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
+    const program = await host.spawn("/bin/probe", ["probe"]);
     const status = await program.exit;
     expect(stdout).toBe("refusals ok\nfrom a directory\nfrom a descriptor\nfrom here\nfrom a script\n");
     expect(status).toBe(0);

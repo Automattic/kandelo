@@ -63,7 +63,6 @@ describe("Kandelo exchange (Node host)", () => {
       // The agent file mounts the exchange. Activation is off, so the kernel
       // never starts it and the test program is the only consumer.
       const host = new NodeKernelHost({
-        rootfsImage: await imageWithAgent(helloWasm),
         exchange: { activation: "off" },
         onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
@@ -71,7 +70,7 @@ describe("Kandelo exchange (Node host)", () => {
       const log = () => `${out}\n--- stderr ---\n${err}`;
       const listening = new AbortController();
       try {
-        await host.init();
+        await host.start({ from: await imageWithAgent(helloWasm) });
         expect(await host.exchange.consumerPresent()).toBe(false);
         expect(await host.exchange.consumerState()).toEqual({ state: "idle", activation: "off" });
 
@@ -113,7 +112,7 @@ describe("Kandelo exchange (Node host)", () => {
           ],
           { source: "drop" },
         );
-        const exit = host.spawn(loadBytes(consumer!), ["exchange-consumer"], {});
+        const exit = host.spawn(loadBytes(consumer!), ["exchange-consumer"], {}).then(({ exit }) => exit);
         const batch = await offered.catch((error: Error) => {
           throw new Error(`${error.message}\n${log()}`);
         });
@@ -167,9 +166,9 @@ describe("Kandelo exchange (Node host)", () => {
   );
 
   it("refuses an offer at once when no agent exists and nothing consumes", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent() });
+    const host = new NodeKernelHost();
     try {
-      await host.init();
+      await host.start({ from: await imageWithAgent() });
       await expect(
         host.exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }]),
       ).rejects.toSatisfy(
@@ -183,9 +182,9 @@ describe("Kandelo exchange (Node host)", () => {
   }, 60_000);
 
   it("refuses an offer at once on an image without the agent, with activation off too", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(), exchange: { activation: "off" } });
+    const host = new NodeKernelHost({ exchange: { activation: "off" } });
     try {
-      await host.init();
+      await host.start({ from: await imageWithAgent() });
       await expect(
         host.exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }]),
       ).rejects.toSatisfy(
@@ -197,9 +196,9 @@ describe("Kandelo exchange (Node host)", () => {
   }, 60_000);
 
   it("refuses a malformed offer without harming the machine", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(), exchange: { activation: "off" } });
+    const host = new NodeKernelHost({ exchange: { activation: "off" } });
     try {
-      await host.init();
+      await host.start({ from: await imageWithAgent() });
       await expect(
         host.exchange.offer([{ name: "x".repeat(70_000), source: new Blob(["a"]) }]),
       ).rejects.toSatisfy((error) => error instanceof ExchangeOfferError && error.reason === "invalid-name");
@@ -216,10 +215,10 @@ describe("Kandelo exchange (Node host)", () => {
   it.skipIf(!consumer)(
     "starts the image's agent on demand to take an offer",
     async () => {
-      const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(consumer!) });
+      const host = new NodeKernelHost();
       const listening = new AbortController();
       try {
-        await host.init();
+        await host.start({ from: await imageWithAgent(consumer!) });
         expect(await host.exchange.consumerState()).toEqual({ state: "idle", activation: "on-demand" });
         const states: string[] = [];
         const unsubscribe = host.exchange.onConsumer((state) => states.push(state.state));
@@ -258,9 +257,9 @@ describe("Kandelo exchange (Node host)", () => {
   );
 
   it("reports an agent that exits without consuming as a failure and backs off", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(helloWasm) });
+    const host = new NodeKernelHost();
     try {
-      await host.init();
+      await host.start({ from: await imageWithAgent(helloWasm) });
       const states: { state: string; lastFailure?: unknown }[] = [];
       const unsubscribe = host.exchange.onConsumer((state) => states.push(state));
       await expect(

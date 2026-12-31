@@ -172,7 +172,7 @@ describe.skip("wlcompositor — theme system", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
@@ -181,22 +181,22 @@ describe.skip("wlcompositor — theme system", () => {
             `WLC_CONFIG=${confPath}`,
             `WLC_THEME_DIR=${themeDir}`,
           ],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // 1) The configured theme is live, and its gaps drive the layout.
         expect(out.value, `config theme not loaded.\n${dump()}`)
           .toMatch(/THEME aaa-wide/);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=2 i=1 /, 20_000, dump);
         expect(parseTiles(out.value, 2), `wide-gap tiling mismatch.\n${dump()}`)
           .toEqual(computeTiling({ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H }, 2,
             THEMES["aaa-wide"].gapsOut, THEMES["aaa-wide"].gapsIn));
 
         // A shell client subscribes to the stream before the switch.
-        host.spawn(kbarBytes, ["kbar"], { env: [`KANDELO_THEME_DIR=${themeDir}`] });
+        host.spawn(kbarBytes, ["kbar"], { env: [`KANDELO_THEME_DIR=${themeDir}`] }).then(({ exit }) => exit);
         await waitFor(out, /KBAR_THEME name=aaa-wide/, 20_000, dump);
         // The initial palette must follow the acknowledged subscription;
         // otherwise an immediate theme switch can disappear before listening.
@@ -212,7 +212,7 @@ describe.skip("wlcompositor — theme system", () => {
 
         // 2) Cycle to the next installed theme without a restart.
         out.value = "";
-        await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "next"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "next"], {})).exit;
         await waitFor(out, /THEME bbb-tight/, 10_000, dump);
         await waitFor(out, /TILE n=2 i=1 /, 10_000, dump);
         // The bar is up by now, so the new gaps apply to the work area left
@@ -225,16 +225,16 @@ describe.skip("wlcompositor — theme system", () => {
         await waitFor(out, /KBAR_THEME name=bbb-tight/, 10_000, dump);
 
         // Cycling wraps back around the installed set, in both directions.
-        await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "next"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "next"], {})).exit;
         await waitFor(out, /THEME aaa-wide/, 10_000, dump);
         out.value = "";
-        await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "prev"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "prev"], {})).exit;
         await waitFor(out, /THEME bbb-tight/, 10_000, dump);
 
         // An unknown theme is refused and leaves the live one alone. Anchored:
         // kbar's KBAR_THEME marker from the prev-switch may straggle in.
         out.value = "";
-        await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "nope"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "dispatch", "theme", "nope"], {})).exit;
         await waitFor(out, "err no such theme", 10_000, dump);
         expect(out.value, `a failed switch changed the theme.\n${dump()}`)
           .not.toMatch(/^THEME /m);
@@ -261,7 +261,7 @@ describe.skip("wlcompositor — theme system", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
@@ -270,11 +270,11 @@ describe.skip("wlcompositor — theme system", () => {
             `WLC_CONFIG=${confPath}`,
             `WLC_THEME_DIR=${themeDir}`,
           ],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         out.value = "";
-        await host.spawn(kwlctlBytes, ["kwlctl", "theme"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "theme"], {})).exit;
         await waitFor(out, /\{"name":/, 10_000, dump);
         const json = out.value.match(/\{"name":[^\n]*\}/);
         expect(json, `no theme JSON.\n${dump()}`).not.toBeNull();
@@ -325,12 +325,12 @@ describe.skip("wlcompositor — theme system", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${root}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         // The 16x16 source is square and the output is 16:9, so the crop takes
         // the full width and a centred 9-row band — the stager cannot know the
@@ -338,15 +338,15 @@ describe.skip("wlcompositor — theme system", () => {
         await waitFor(out, "WALLPAPER image w=16 h=16 crop=16x9+0+3", 10_000, dump);
 
         out.value = "";
-        await host.spawn(kwlctlBytes,
-          ["kwlctl", "dispatch", "theme", "bbb-gradient"], {});
+        await (await host.spawn(kwlctlBytes,
+          ["kwlctl", "dispatch", "theme", "bbb-gradient"], {})).exit;
         await waitFor(out, "WALLPAPER gradient", 10_000, dump);
 
         // A wallpaper file that fails to load degrades to the gradient
         // instead of keeping the previous theme's image.
         out.value = "";
-        await host.spawn(kwlctlBytes,
-          ["kwlctl", "dispatch", "theme", "ccc-broken"], {});
+        await (await host.spawn(kwlctlBytes,
+          ["kwlctl", "dispatch", "theme", "ccc-broken"], {})).exit;
         await waitFor(out, "WALLPAPER gradient", 10_000, dump);
       } finally {
         await host.destroy().catch(() => {});
@@ -388,7 +388,7 @@ describe.skip("wlcompositor — theme system", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
@@ -397,21 +397,21 @@ describe.skip("wlcompositor — theme system", () => {
             `WLC_CONFIG=${confPath}`,
             `WLC_THEME_DIR=${root}`,
           ],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         host.spawn(
           wltermBytes,
           ["wlterm", dashBin!, "-c", "printf 'READY\\n'; read x"],
           { env: ["PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"] },
-        );
+        ).then(({ exit }) => exit);
         await waitFor(out, "WLTERM_READY", 20_000, dump);
         await waitFor(out, /WLTERM_RESIZE cols=\d+ rows=\d+/, 20_000, dump);
 
         for (const out_ of gapsOut.slice(1)) {
           out.value = "";
-          await host.spawn(kwlctlBytes,
-            ["kwlctl", "dispatch", "theme", `g${out_}`], {});
+          await (await host.spawn(kwlctlBytes,
+            ["kwlctl", "dispatch", "theme", `g${out_}`], {})).exit;
           await waitFor(out, /WLTERM_RESIZE cols=\d+ rows=\d+/, 10_000, dump);
         }
       } finally {
@@ -438,19 +438,19 @@ describe.skip("wlcompositor — theme system", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${themeDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // The switch spawns `<notify> Theme <name>`. This VFS stages no
         // knotify binary, so what is asserted is that the hook fired with
         // the right program — the launch itself is the browser gate's job.
-        await host.spawn(kwlctlBytes,
-          ["kwlctl", "dispatch", "theme", "bbb-tight"], {});
+        await (await host.spawn(kwlctlBytes,
+          ["kwlctl", "dispatch", "theme", "bbb-tight"], {})).exit;
         await waitFor(out, "THEME bbb-tight", 10_000, dump);
         await waitFor(out, /KWLCTL_EXEC(_FAILED)? "\/usr\/bin\/knotify"/,
           10_000, dump);
@@ -483,19 +483,19 @@ describe.skip("wlcompositor — theme system", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${themeDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // --menu opens at the root (Apps, Theme) with the keyboard held
         // exclusively, so the taps below go to the menu, not a window.
         host.spawn(launcherBytes, ["klauncher", "--menu"], {
           env: [`KANDELO_THEME_DIR=${themeDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "KLAUNCHER_LEVEL root", 20_000, dump);
         await waitFor(out, "KLAUNCHER_READY n=2", 20_000, dump);
 

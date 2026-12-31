@@ -411,23 +411,9 @@ export interface KernelLike {
    * Worker-owned hosts forward events only while a prefix is watched.
    */
   subscribeVfsChanges?(prefix: string, cb: (event: VfsChangeEvent) => void): () => void;
+  /** Run a file of the computer, or a program that it need not have. */
   spawn(
-    programBytes: ArrayBuffer,
-    argv: string[],
-    options?: {
-      env?: string[];
-      cwd?: string;
-      uid?: number;
-      gid?: number;
-      pty?: boolean;
-      stdin?: Uint8Array;
-      ptyCols?: number;
-      ptyRows?: number;
-      onStarted?: (pid: number) => void | Promise<void>;
-    },
-  ): Promise<number>;
-  spawnFromVfs?(
-    programPath: string,
+    program: string | ArrayBuffer,
     argv: string[],
     options?: {
       ownedJob?: { id: string; timeoutMs: number };
@@ -1169,7 +1155,7 @@ export interface KernelHost {
    * once the command's program has exited and the after-exit program prints
    * its prompt, as `runShellCommand` does, and resolves with the program's
    * exit status: the status the kernel reported when that process exited
-   * (its exit code, or 128 + the signal number), the value `spawnFromVfs`'s
+   * (its exit code, or 128 + the signal number), the value `spawn`'s
    * `exit` carries. The shell execs the utility and the utility execs the
    * program, all in the terminal's one login process, so its pid, and this
    * status, are the program's own. A shell's `$?` cannot report it: the
@@ -2551,7 +2537,7 @@ export class LiveKernelHost implements KernelHost {
       );
     }
     const kernel = this.kernel;
-    if (ownedJob && (!kernel.spawnFromVfs || !kernel.readOwnedJob || !kernel.releaseOwnedJob)) throw new Error("The attached kernel cannot own a terminal family");
+    if (ownedJob && (!kernel.readOwnedJob || !kernel.releaseOwnedJob)) throw new Error("The attached kernel cannot own a terminal family");
     const sessionKey = path || "/dev/pts/0";
     const session = await this.withPtyAttachLock(sessionKey, () =>
       this.ensurePtySession(
@@ -2726,52 +2712,20 @@ export class LiveKernelHost implements KernelHost {
   ): Promise<{ pid: number; exit: Promise<number> }> {
     const logicalGeneration = session.logicalGeneration;
     const processGeneration = ++session.processGeneration;
-    let pid: number;
-    let exitPromise: Promise<number>;
-    if (program.programPath && kernel.spawnFromVfs) {
-      const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
-        pty: true,
-        ...(ownedJob ? { ownedJob } : {}),
-        env: program.env,
-        cwd: program.cwd,
-        uid: program.uid,
-        gid: program.gid,
-        ptyCols: session.cols,
-        ptyRows: session.rows,
-      }).catch((error: unknown) => {
-        // The program of an owned terminal is not one the computer starts with.
-        if (!ownedJob && this.kernel === kernel) this.noteFailedStart(error);
-        throw error;
-      });
-      pid = spawned.pid;
-      exitPromise = spawned.exit;
-    } else {
-      if (ownedJob) throw new Error("Owned terminals require VFS process-family support");
-      if (!program.programBytes) {
-        throw new Error(
-          "LiveKernelHost.attachPty: the configured terminal program is VFS-only, " +
-          "but this kernel does not support spawnFromVfs().",
-        );
-      }
-      let resolveStarted!: (pid: number) => void;
-      let rejectStarted!: (reason?: unknown) => void;
-      const started = new Promise<number>((resolve, reject) => {
-        resolveStarted = resolve;
-        rejectStarted = reject;
-      });
-      exitPromise = kernel.spawn(program.programBytes, program.argv, {
-        pty: true,
-        env: program.env,
-        cwd: program.cwd,
-        uid: program.uid,
-        gid: program.gid,
-        ptyCols: session.cols,
-        ptyRows: session.rows,
-        onStarted: resolveStarted,
-      });
-      void exitPromise.catch(rejectStarted);
-      pid = await started;
-    }
+    const { pid, exit: exitPromise } = await kernel.spawn(program.programPath ?? program.programBytes!, program.argv, {
+      pty: true,
+      ...(ownedJob ? { ownedJob } : {}),
+      env: program.env,
+      cwd: program.cwd,
+      uid: program.uid,
+      gid: program.gid,
+      ptyCols: session.cols,
+      ptyRows: session.rows,
+    }).catch((error: unknown) => {
+      // The program of an owned terminal is not one the computer starts with.
+      if (!ownedJob && this.kernel === kernel) this.noteFailedStart(error);
+      throw error;
+    });
 
     if (
       !this.isCurrentPtySession(sessionKey, session) ||
@@ -3120,7 +3074,7 @@ export class LiveKernelHost implements KernelHost {
   captureOwnedJobs(): KernelOwnedJobScope {
     const kernel = this.kernel;
     const owner = kernel?.getOwnedJobLifetime?.();
-    if (!kernel?.spawnFromVfs || !kernel.readOwnedJob || !kernel.releaseOwnedJob || !owner) throw new Error("The attached kernel cannot bind owned command lifetimes");
+    if (!kernel?.readOwnedJob || !kernel.releaseOwnedJob || !owner) throw new Error("The attached kernel cannot bind owned command lifetimes");
     const check = () => {
       if (owner.closed) throw new Error("OWNED_JOB_OWNER_CLOSED");
       if (kernel.getOwnedJobLifetime?.() !== owner) throw new Error("OWNED_JOB_OWNER_CHANGED");
@@ -3129,7 +3083,7 @@ export class LiveKernelHost implements KernelHost {
       closed: () => owner.closed,
       start: async (id, program, argv, options) => {
         check();
-        const spawned = await kernel.spawnFromVfs!(program, argv, {
+        const spawned = await kernel.spawn(program, argv, {
           ownedJob: { id, timeoutMs: options.timeoutMs }, cwd: options.cwd,
           env: options.env, uid: options.uid, gid: options.gid,
           stdin: options.stdin ?? new Uint8Array(0),
@@ -3147,12 +3101,12 @@ export class LiveKernelHost implements KernelHost {
     argv: string[],
     options: KernelOwnedJobOptions,
   ): Promise<void> {
-    if (!this.kernel?.spawnFromVfs || !this.kernel.readOwnedJob) {
+    if (!this.kernel?.readOwnedJob) {
       throw new Error(
         "LiveKernelHost.startOwnedJob: the attached kernel cannot own a command family.",
       );
     }
-    const spawned = await this.kernel.spawnFromVfs(program, argv, {
+    const spawned = await this.kernel.spawn(program, argv, {
       ownedJob: { id, timeoutMs: options.timeoutMs },
       cwd: options.cwd,
       env: options.env,

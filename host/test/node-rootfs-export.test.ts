@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeImageSource } from "../src/node-kernel-host";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
@@ -144,9 +144,12 @@ async function createExecutableRootfs(
 
 describe("NodeKernelHost rootfs export contract", () => {
   it.skipIf(!haveKernel)("reads generated procfs through namespace inspection", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await createRootfs() });
+    const host = new NodeKernelHost();
     try {
-      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+      await host.start({
+        from: await createRootfs(),
+        kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+      });
       const report = await host.readFileFromVfs("/proc/kandelo/fs_memory");
       const text = new TextDecoder().decode(report!);
       expect(text).toMatch(/^version 1\nunits admission_credits\nlifetime kernel\n/);
@@ -165,29 +168,29 @@ describe("NodeKernelHost rootfs export contract", () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-export-digest-"));
     const path = join(directory, "snapshot.kandelo-disk");
     const kernel = asArrayBuffer(new Uint8Array(readFileSync(kernelPath!)));
-    const use = async <T>(options: ConstructorParameters<typeof NodeKernelHost>[0], run: (host: NodeKernelHost) => Promise<T>) => {
-      const host = new NodeKernelHost(options);
+    const use = async <T>(from: NodeImageSource, run: (host: NodeKernelHost) => Promise<T>) => {
+      const host = new NodeKernelHost();
       try {
-        await host.init(kernel);
+        await host.start({ from, kernel });
         return await run(host);
       } finally { await host.destroy(); }
     };
     try {
-      const rootfsImageIntegrity = await use({ rootfsImage: await createRootfs() }, host => host.exportRootfsImageToFile(path));
-      const options = { rootfsImageFile: path, rootfsImageIntegrity };
-      const state = await use(options, host => host.readFileFromVfs("/var/lib/persisted-state"));
+      const integrity = await use(await createRootfs(), host => host.exportRootfsImageToFile(path));
+      const checked = { file: path, integrity };
+      const state = await use(checked, host => host.readFileFromVfs("/var/lib/persisted-state"));
       expect(new TextDecoder().decode(state!)).toBe("survives reboot\n");
       const file = openSync(path, "r+");
-      try { writeSync(file, Uint8Array.of(0xff), 0, 1, rootfsImageIntegrity.length - 1); }
+      try { writeSync(file, Uint8Array.of(0xff), 0, 1, integrity.length - 1); }
       finally { closeSync(file); }
-      await expect(use(options, async () => {})).rejects.toThrow("rootfs image is damaged");
+      await expect(use(checked, async () => {})).rejects.toThrow("rootfs image is damaged");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   it("rejects export before initialization without starting a worker", async () => {
-    const host = new NodeKernelHost({ rootfsImage: new Uint8Array() });
+    const host = new NodeKernelHost();
     await expect(host.readFileFromVfs("/missing")).rejects.toThrow(
       "rootfs read requires an initialized kernel",
     );
@@ -205,7 +208,7 @@ describe("NodeKernelHost rootfs export contract", () => {
     async () => {
       const host = new NodeKernelHost();
       try {
-        await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+        await host.start({ from: "host", kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
         await expect(host.readFileFromVfs("/missing")).resolves.toBeNull();
         await expect(
           host.writeFileToVfs("/tmp/file", new Uint8Array([1])),
@@ -220,9 +223,12 @@ describe("NodeKernelHost rootfs export contract", () => {
   );
 
   it.skipIf(!haveKernel)("has all or nothing of a file that is written meanwhile", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await createRootfs() });
+    const host = new NodeKernelHost();
     try {
-      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+      await host.start({
+        from: await createRootfs(),
+        kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+      });
       // More than the kernel takes in one piece.
       const files = [11, 22, 33].map((byte) => ({ path: `/var/lib/${byte}`, bytes: new Uint8Array(3_000_001).fill(byte) }));
       const [before, during, after] = files.map(({ path, bytes }) => () => host.writeFileToVfs(path, bytes));
@@ -246,10 +252,10 @@ describe("NodeKernelHost rootfs export contract", () => {
     async () => {
       const kernel = new Uint8Array(readFileSync(kernelPath!));
       const initialImage = await createRootfs();
-      const first = new NodeKernelHost({ rootfsImage: initialImage });
+      const first = new NodeKernelHost();
       let exported: Uint8Array;
       try {
-        await first.init(asArrayBuffer(kernel));
+        await first.start({ from: initialImage, kernel: asArrayBuffer(kernel) });
         const source = Buffer.from([0, 9, 8, 7, 6, 0]);
         await first.writeFileToVfs("/var/lib/ingested", source.subarray(1, -1), 0o620);
         await expect(
@@ -277,9 +283,9 @@ describe("NodeKernelHost rootfs export contract", () => {
         size: 123_456,
       }]);
 
-      const rebooted = new NodeKernelHost({ rootfsImage: exported });
+      const rebooted = new NodeKernelHost();
       try {
-        await rebooted.init(asArrayBuffer(kernel));
+        await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
         const afterReboot = await rebooted.exportRootfsImage();
         const afterRebootFs = readBack(afterReboot);
         expect(new TextDecoder().decode(
@@ -335,18 +341,13 @@ describe("NodeKernelHost rootfs export contract", () => {
       const path = join(directory, "relocated.kandelo-disk");
       const kernel = asArrayBuffer(readFileSync(kernelPath!));
       const program = asArrayBuffer(readFileSync(blockForeverPath));
-      const host = new NodeKernelHost({
-        rootfsImage: await source.saveImage(),
-        rootfsLazyUrlBase: `${origin}/original/`,
-      });
+      const host = new NodeKernelHost();
       let restored: NodeKernelHost | undefined;
       try {
-        await host.init(kernel);
-        const started = Promise.withResolvers<number>();
-        const exit = host.spawn(program, ["block-forever"], { onStarted: started.resolve });
+        await host.start({ from: await source.saveImage(), kernel, lazyFiles: { urlBase: `${origin}/original/` } });
+        const { pid, exit } = await host.spawn(program, ["block-forever"], { stdin: "open" });
         let exited = false;
         void exit.then(() => { exited = true; });
-        const pid = await Promise.race([started.promise, exit.then(() => { throw new Error("guest exited before start"); })]);
         await host.writeFileToVfs("/state/live", new Uint8Array([1]));
         const result = await host.exportBootableImage(path);
         expect(result).toEqual({ length: statSync(path).size });
@@ -356,12 +357,10 @@ describe("NodeKernelHost rootfs export contract", () => {
         await expect(host.exportBootableImage(path)).rejects.toThrow(/EEXIST/);
         let restoredOutput = "";
         restored = new NodeKernelHost({
-          rootfsImageFile: path,
-          rootfsLazyUrlBase: `${origin}/new/`,
           onStdout: (_pid, bytes) => { restoredOutput += new TextDecoder().decode(bytes); },
         });
-        await restored.init(kernel);
-        const guest = await restored.spawnFromVfs("/bin/wasi-hello", ["wasi-hello"]);
+        await restored.start({ from: { file: path }, kernel, lazyFiles: { urlBase: `${origin}/new/` } });
+        const guest = await restored.spawn("/bin/wasi-hello", ["wasi-hello"]);
         await expect(guest.exit).resolves.toBe(0);
         expect(restoredOutput).toBe("Hello from WASI\n");
         await expect(restored.readFileFromVfs("/state/live")).resolves.toEqual(new Uint8Array([1]));
@@ -385,14 +384,15 @@ describe("NodeKernelHost rootfs export contract", () => {
     async () => {
       const kernel = new Uint8Array(readFileSync(kernelPath!));
       const program = new Uint8Array(readFileSync(blockForeverPath));
-      const host = new NodeKernelHost({ rootfsImage: await createRootfs() });
+      const host = new NodeKernelHost();
       try {
-        await host.init(asArrayBuffer(kernel));
+        await host.start({ from: await createRootfs(), kernel: asArrayBuffer(kernel) });
         let startedPid = -1;
         const exit = host.spawn(asArrayBuffer(program), ["block-forever"], {
-          onStarted: (pid) => {
-            startedPid = pid;
-          },
+          stdin: "open",
+        }).then(({ pid, exit }) => {
+          startedPid = pid;
+          return exit;
         });
         for (let tries = 0; startedPid < 0 && tries < 100; tries += 1) {
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -429,7 +429,6 @@ describe("NodeKernelHost rootfs export contract", () => {
       let stdout = "";
       let lazyDownloads = 0;
       const host = new NodeKernelHost({
-        rootfsImage: rootfs,
         onLazyDownload: () => {
           lazyDownloads += 1;
         },
@@ -438,7 +437,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         },
       });
       try {
-        await host.init(asArrayBuffer(kernel));
+        await host.start({ from: rootfs, kernel: asArrayBuffer(kernel) });
         // The host copied the exact generation during init. Later caller
         // replacement must not affect sequential reuse, and each overlapping
         // launch must receive an independently transferable copy.
@@ -447,17 +446,17 @@ describe("NodeKernelHost rootfs export contract", () => {
           await expect(host.spawn(
             asArrayBuffer(spawnSmoke),
             ["spawn-smoke", "/bin/exact-tool"],
-          )).resolves.toBe(0);
+          ).then(({ exit }) => exit)).resolves.toBe(0);
         }
         await expect(Promise.all([
           host.spawn(
             asArrayBuffer(spawnSmoke),
             ["spawn-smoke", "/bin/exact-tool"],
-          ),
+          ).then(({ exit }) => exit),
           host.spawn(
             asArrayBuffer(spawnSmoke),
             ["spawn-smoke", "/bin/exact-tool"],
-          ),
+          ).then(({ exit }) => exit),
         ])).resolves.toEqual([0, 0]);
         expect(stdout.match(/Hello from WASI\n/g)).toHaveLength(4);
         expect(stdout.match(/OK\n/g)).toHaveLength(4);
@@ -501,9 +500,9 @@ describe("NodeKernelHost rootfs export contract", () => {
 
       const created = new Uint8Array([9, 8, 7, 6]);
       let exported: Uint8Array;
-      const host = new NodeKernelHost({ rootfsImage: baseImage });
+      const host = new NodeKernelHost();
       try {
-        await host.init(asArrayBuffer(kernel));
+        await host.start({ from: baseImage, kernel: asArrayBuffer(kernel) });
 
         await host.writeFileToVfs("/var/lib/ingested", created, 0o620);
         await host.writeFileToVfs(
@@ -548,9 +547,9 @@ describe("NodeKernelHost rootfs export contract", () => {
       }]);
 
       // Rebooting from the exported image and re-exporting is idempotent.
-      const rebooted = new NodeKernelHost({ rootfsImage: exported });
+      const rebooted = new NodeKernelHost();
       try {
-        await rebooted.init(asArrayBuffer(kernel));
+        await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
         const again = await rebooted.exportRootfsImage();
         const againFs = readBack(again);
         expect(new TextDecoder().decode(
@@ -579,13 +578,12 @@ describe("NodeKernelHost rootfs export contract", () => {
       );
       let stdout = "";
       const host = new NodeKernelHost({
-        rootfsImage: rootfs,
         onStdout: (_pid, bytes) => {
           stdout += new TextDecoder().decode(bytes);
         },
       });
       try {
-        await host.init(asArrayBuffer(kernel));
+        await host.start({ from: rootfs, kernel: asArrayBuffer(kernel) });
         const terminalConfig = await host.readFileFromVfs(
           "/etc/kandelo/experimental-terminal-session.json",
         );
@@ -601,7 +599,7 @@ describe("NodeKernelHost rootfs export contract", () => {
           },
         });
         await expect(host.readFileFromVfs("/missing")).resolves.toBeNull();
-        const { pid, exit } = await host.spawnFromVfs(
+        const { pid, exit } = await host.spawn(
           "/bin/wasi-hello",
           ["wasi-hello"],
         );
@@ -609,7 +607,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         await expect(exit).resolves.toBe(0);
         expect(stdout).toBe("Hello from WASI\n");
         await expect(
-          host.spawnFromVfs("/bin/missing", ["missing"]),
+          host.spawn("/bin/missing", ["missing"]),
         ).rejects.toThrow("ENOENT: /bin/missing");
       } finally {
         await host.destroy();

@@ -259,11 +259,11 @@ describe("Node TCP guest socket integration", () => {
     // the program it was started for. runCentralizedProgram's does not.
     const machine = new NodeKernelHost({ publishTcpListeners: true, onStdout: print, onStderr: print });
     try {
-      await machine.init(Uint8Array.from(kernelWasmBytes).buffer);
+      await machine.start({ from: "host", kernel: Uint8Array.from(kernelWasmBytes).buffer });
       const parent = machine.spawn(
         Uint8Array.from(readFileSync(programPath("virtual-tcp-echo-server"))).buffer,
         ["virtual-tcp-echo-server", String(port), "fork-bulk", String(bulkBytes)],
-      );
+      ).then(({ exit }) => exit);
       const socket = await connectLoopbackWithRetry(port);
       expect(await parent, output).toBe(0);
       const response = await readReplyAfterRequest(socket, "ping");

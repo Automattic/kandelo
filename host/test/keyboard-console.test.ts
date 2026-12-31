@@ -38,12 +38,12 @@ describe("the keyboard of a framebuffer program", () => {
       },
     });
     try {
-      await host.init();
+      await host.start({ from: "host" });
       const exit = host.spawn(
         program.buffer.slice(program.byteOffset, program.byteOffset + program.byteLength) as ArrayBuffer,
         ["keyboard-console", String(mode), String(count)],
         { pty: true },
-      );
+      ).then(({ exit }) => exit);
       await Promise.race([isReady, exit]);
       expect(out).toContain("READY");
       host.reportInput(hostKeyPress("ArrowUp", true));

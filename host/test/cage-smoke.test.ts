@@ -69,20 +69,21 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
-        rootfsImage: await sessionRootfs("cage", [
-          ...compositorFiles("cage"),
-          ...groupedProgram(CLIENT_PATH, new Uint8Array(readFileSync(clientBin!))),
-        ]),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({
+          from: await sessionRootfs("cage", [
+          ...compositorFiles("cage"),
+          ...groupedProgram(CLIENT_PATH, new Uint8Array(readFileSync(clientBin!))),
+        ]),
+        });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
+        const { exit: cageExit } = await host.spawn("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
           memoryGroup: SESSION_MEMORY_GROUP,
           env: [...WLROOTS_ENV, "PATH=/usr/bin"],
         });

@@ -91,14 +91,14 @@ async function machine(page: import('@playwright/test').Page, arms: Array<{ path
         };
         const runs: Run[] = [];
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             for (const { path, group } of arms) {
                 stdout = ''; stderr = '';
                 // An arm that starts in a group creates it, and it ends with
                 // the arm's program.
                 const memoryGroup = group === 'none' ? undefined
                     : { create: { name: group, memoryBytes: 512 * 65536, gpu: group === 'gpu' } };
-                const child = await host.spawnFromVfs(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
+                const child = await host.spawn(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
                 const code = await child.exit;
                 runs.push({ arm: `${path} ${group}`, code, stdout, stderr, pinned: await pinned() });
             }

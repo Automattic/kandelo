@@ -455,23 +455,17 @@ async function main() {
             }
             throw error;
         }
-        let persistentImage: { rootfsImageFile: string } | undefined;
+        let persistentImage: { file: string } | undefined;
         if (runnerFilesystem.persistentFixtureRoot !== undefined) {
-            const rootfsImageFile = runnerFilesystem.experimentalResizablePersistencePath! + ".base";
-            writeFileSync(rootfsImageFile, await preparePersistentRunExampleRootfs(
+            const file = runnerFilesystem.experimentalResizablePersistencePath! + ".base";
+            writeFileSync(file, await preparePersistentRunExampleRootfs(
                 rootfs!.rootfsImage,
                 runnerFilesystem.persistentFixtureRoot,
             ));
-            persistentImage = { rootfsImageFile };
+            persistentImage = { file };
         }
         host = new NodeKernelHost({
             maxWorkers: 4,
-            // Exec authority stays in the image; local bytes only supply
-            // its declared lazy transport.
-            ...(persistentImage ?? { rootfsImage: rootfs?.rootfsImage ?? runnerFilesystem.rootfsImage }),
-            experimentalResizablePersistencePath: runnerFilesystem.experimentalResizablePersistencePath,
-            rootfsLazyUrlBase: persistentImage === undefined ? undefined : rootfs?.rootfsLazyUrlBase,
-            rootfsLazyAssets: persistentImage === undefined ? undefined : rootfs?.rootfsLazyAssets,
             sessionSeedTrees: runnerFilesystem.sessionSeedTrees,
             ...(runnerNetwork() === "offline-egress"
                 ? { offlineEgressLink: true }
@@ -480,7 +474,16 @@ async function main() {
             onStderr: (_pid, data) => writeGuestOutput(process.stderr, data),
         });
 
-        await host.init(kernelWasm);
+        // Exec authority stays in the image; local bytes only supply its
+        // declared lazy transport.
+        const saved = runnerFilesystem.experimentalResizablePersistencePath;
+        const lazyFiles = { urlBase: rootfs?.rootfsLazyUrlBase, closedAssets: rootfs?.rootfsLazyAssets };
+        await host.start({
+            from: persistentImage ?? rootfs?.rootfsImage ?? runnerFilesystem.rootfsImage ?? "host",
+            kernel: kernelWasm,
+            lazyFiles: persistentImage && lazyFiles,
+            savedComputer: saved === undefined ? undefined : { name: saved },
+        });
 
         const processArgv = [
             runnerFilesystem.guestProgram ?? programPath,
@@ -507,8 +510,8 @@ async function main() {
             stdin: stdinData,
         };
         const exitPromise = runnerFilesystem.guestProgram === undefined
-            ? host.spawn(initialProgramBytes!, processArgv, spawnOptions)
-            : host.spawnFromVfs(
+            ? host.spawn(initialProgramBytes!, processArgv, spawnOptions).then(({ exit }) => exit)
+            : host.spawn(
                 runnerFilesystem.guestProgram,
                 processArgv,
                 spawnOptions,
@@ -543,14 +546,9 @@ async function main() {
                 }
                 const reopened = new NodeKernelHost({
                     maxWorkers: 4,
-                    ...persistentImage,
-                    rootfsLazyUrlBase: rootfs?.rootfsLazyUrlBase,
-                    rootfsLazyAssets: rootfs?.rootfsLazyAssets,
-                    experimentalResizablePersistencePath: runnerFilesystem.experimentalResizablePersistencePath,
-                    requireExistingRootfsPersistence: true,
                 });
                 try {
-                    await reopened.init();
+                    await reopened.start({ from: persistentImage, lazyFiles, savedComputer: { name: saved!, mustExist: true } });
                     assertPersistentFixtureUnchanged(fixtureBeforeReboot, await inspectPersistentFixture(reopened));
                 } finally {
                     await reopened.destroy();

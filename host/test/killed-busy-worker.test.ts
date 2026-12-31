@@ -47,13 +47,15 @@ it.each([
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", mode]);
+    await host.start({
+      from: image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
+    const { exit } = await host.spawn("/bin/probe", ["probe", mode]);
     const status = await exit;
     expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: "gone\n", stderr: "" });
   } finally {

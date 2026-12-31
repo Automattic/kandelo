@@ -4,7 +4,7 @@ import type { VfsDirEntrySnapshot } from "../../src/vfs/vfs";
 export async function virtualInspection(
   host: {
     readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null>;
-    spawnFromVfs(path: string, args: string[], options: { pty: boolean }): Promise<{ pid: number; exit: Promise<number> }>;
+    spawn(path: string, args: string[], options: { pty: boolean }): Promise<{ pid: number; exit: Promise<number> }>;
     ptyWrite(pid: number, data: Uint8Array): void;
   },
   observeOutput: (pid: number, listener: (data: Uint8Array) => void) => void,
@@ -16,7 +16,7 @@ export async function virtualInspection(
   let output = "";
   const root = await host.readDirFromVfs("/");
   const initialPts = await host.readDirFromVfs("/dev/pts");
-  const { pid: parentPid, exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", [
+  const { pid: parentPid, exit } = await host.spawn("/bin/bash", ["bash", "-c", [
     "set -e",
     "(",
     "exec 9>/tmp/inspection-open-fd",

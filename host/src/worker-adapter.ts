@@ -268,9 +268,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   ) {
     avoidWasmCodeCollectorCrash();
     // WHY: arbitrary custom entries may read workerData directly and do not
-    // understand Kandelo's marker/message protocol. Only the built-in entry can
-    // safely select the new transport without changing the public custom-entry
-    // contract.
+    // understand the marker and the message. Only the built-in entry does.
     this.initializeByMessage = entryUrl === undefined;
     this.entryUrl =
       entryUrl ?? new URL("./worker-entry.ts", currentModuleUrl());

@@ -226,7 +226,7 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     },
   });
 
-  await host.init();
+  await host.start({ from: "host" });
 
   const commonArgs = [
     "mariadbd", "--no-defaults",
@@ -247,20 +247,12 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
   const stdinData = bootstrap ? programs.bootstrapSql : undefined;
 
   let livePid: number | undefined;
-  let resolveStarted: ((pid: number) => void) | undefined;
-  const startedPromise = bootstrap
-    ? undefined
-    : new Promise<number>((resolveStartedPromise) => {
-      resolveStarted = resolveStartedPromise;
-    });
-  const exitPromise = host.spawn(mysqldBytes, serverArgs, {
+  const startedPromise = host.spawn(mysqldBytes, serverArgs, {
     env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp"],
     cwd: dataDir,
-    // Supplying onStarted keeps stdin open by default. The live benchmark
-    // server instead needs the same immediate EOF it had before pid tracking.
-    stdin: bootstrap ? stdinData : new Uint8Array(0),
-    onStarted: bootstrap ? undefined : (pid) => resolveStarted?.(pid),
+    stdin: stdinData,
   });
+  const exitPromise = startedPromise.then(({ exit }) => exit);
 
   if (bootstrap) {
     try {
@@ -283,7 +275,7 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     try {
       livePid = await withRejectingTimeout(
         Promise.race([
-          startedPromise!,
+          startedPromise.then(({ pid }) => pid),
           exitPromise.then((exitCode) => {
             throw new Error(
               `MariaDB ${arch} server exited with status ${exitCode} before startup completed` +
@@ -402,9 +394,8 @@ async function runMysqlTest(
       env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp"],
       cwd: instance.dataDir,
       stdin: new TextEncoder().encode(sql),
-      onStarted: (startedPid) => { pid = startedPid; },
     },
-  );
+  ).then(({ pid: startedPid, exit }) => { pid = startedPid; return exit; });
   const exitCode = await withRejectingTimeout(
     instance.raceLiveServer(
       exitPromise,

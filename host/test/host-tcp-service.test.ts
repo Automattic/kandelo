@@ -186,16 +186,15 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     let stderr = "";
     const decoder = new TextDecoder();
     const host = new NodeKernelHost({
-      rootfsImage: await image(),
       maxPages: 4096,
       enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: await image() });
       const bytes = new Uint8Array(readFileSync(fixture)).buffer;
-      expect(await host.spawn(bytes, ["host-tcp-service-client", "192.0.2.1", "7022", "0"])).toBe(0);
+      expect(await (await host.spawn(bytes, ["host-tcp-service-client", "192.0.2.1", "7022", "0"])).exit).toBe(0);
       expect(stdout).toBe("connect: Connection refused (111)\n");
       expect(stderr).toBe("");
       stdout = "";
@@ -206,7 +205,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
         peers.push(connection.peer);
         echo = echoUppercase(connection);
       });
-      const status = await host.spawn(bytes, [...serviceArgs, "300000"], { uid: 1000, gid: 1001 });
+      const status = await (await host.spawn(bytes, [...serviceArgs, "300000"], { uid: 1000, gid: 1001 })).exit;
       await echo;
       expect(stderr).toBe("");
       expect(status).toBe(0);
@@ -217,7 +216,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       expect(stdout).toMatch(/sent 300000 received 300000 sum \d+ upper-cased/);
 
       stdout = "";
-      expect(await host.spawn(bytes, [...serviceArgs, "1", "bound-effective"])).toBe(0);
+      expect(await (await host.spawn(bytes, [...serviceArgs, "1", "bound-effective"])).exit).toBe(0);
       await echo;
       expect(stderr).toBe("");
       expect(peers).toHaveLength(2);
@@ -232,12 +231,12 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
 
   it("connects the embedder to a server in the machine", async () => {
     const server = compileSdkFixture(new URL("./fixtures/host-tcp-echo.c", import.meta.url));
-    const host = new NodeKernelHost({ rootfsImage: await image(), maxPages: 4096 });
+    const host = new NodeKernelHost({ maxPages: 4096 });
     try {
-      await host.init();
+      await host.start({ from: await image() });
       await expect(host.connectToGuest(7100)).rejects.toThrow("No program listens on port 7100");
       const listening = host.whenListening(7100);
-      const exit = host.spawn(new Uint8Array(readFileSync(server.programPath)).buffer, ["host-tcp-echo", "7100"]);
+      const exit = host.spawn(new Uint8Array(readFileSync(server.programPath)).buffer, ["host-tcp-echo", "7100"]).then(({ exit }) => exit);
       await listening;
       const data = new Uint8Array(1_000_000).map((_, at) => (at * 7) & 255);
       for (let turn = 0; turn < 2; turn++) {
@@ -265,12 +264,11 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     const peers: HostTcpConnection["peer"][] = [];
     const echoes: Promise<void>[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: "default",
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: "default" });
       await host.writeFileToVfs(program, readFileSync(fixture), 0o755);
       await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
         peers.push(connection.peer);
@@ -278,7 +276,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       });
 
       const command = 'exec /usr/bin/sudo -S -p "" -- "$@"';
-      const sudo = await host.spawnFromVfs("/bin/bash", [
+      const sudo = await host.spawn("/bin/bash", [
         "bash", "--noprofile", "--norc", "-c", command, "sudo-test", program, "192.0.2.1", "7022", "1",
       ], {
         uid: 1000,

@@ -211,11 +211,12 @@ async function installWordPressIntoMariaDb(
     {
       env: BASE_ENV,
       cwd: "/var/lib/mysql",
-      onStarted: (pid) => {
-        mariadbPid = pid;
-      },
+      stdin: "open",
     },
-  );
+  ).then(({ pid, exit }) => {
+    mariadbPid = pid;
+    return exit;
+  });
   serverExit.then(() => { serverDone = true; }, () => { serverDone = true; });
   try {
     // A separate process waits for the socket, so that however long that
@@ -263,7 +264,6 @@ async function withKernelSession(
       ...(nodeHostOptions.extraMounts ?? []),
       { mountPoint: "/host-dump", hostPath: hostDumpDir },
     ],
-    rootfsImage: imageBytes,
     onStdout: (_pid, data) => {
       activeStdoutSink?.(new Uint8Array(data));
     },
@@ -275,9 +275,12 @@ async function withKernelSession(
   });
 
   try {
-    await host.init(programs === undefined
+    await host.start({
+      from: imageBytes,
+      kernel: programs === undefined
       ? undefined
-      : exactProgramBuffer(programs.kernel, "WordPress kernel"));
+      : exactProgramBuffer(programs.kernel, "WordPress kernel"),
+    });
     const phpBytes = programs === undefined
       ? loadProgram("programs/php/php.wasm")
       : exactProgramBuffer(programs.php, "WordPress PHP");
@@ -298,7 +301,7 @@ async function withKernelSession(
                 uid: opts.uid,
                 gid: opts.gid,
               },
-            ),
+            ).then(({ exit }) => exit),
             opts.timeoutMs ?? 120_000,
             `php ${phase} timed out`,
           );
@@ -326,7 +329,7 @@ async function withKernelSession(
             host.spawn(bytes, argv, {
               env: BASE_ENV,
               cwd: opts.cwd,
-            }),
+            }).then(({ exit }) => exit),
             opts.timeoutMs ?? 120_000,
             `${phase} timed out`,
           );
@@ -468,7 +471,7 @@ async function bootstrapMariaDbSystemTables(
       mariadbBytes,
       ["mariadbd", ...mariadbBootstrapArgs()],
       { env: BASE_ENV, cwd: "/var/lib/mysql", stdin: bootstrapSql },
-    ),
+    ).then(({ exit }) => exit),
     300_000,
     "mariadbd --bootstrap did not exit",
   );

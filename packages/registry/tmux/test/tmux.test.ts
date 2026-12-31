@@ -40,15 +40,14 @@ describe("tmux on Kandelo", () => {
     const diagnostics: unknown[] = [];
     const text = new TextDecoder();
     const host = new NodeKernelHost({
-      rootfsImage: await tmuxTestImage(),
       onPtyOutput: (pid, data) => output.set(pid, (output.get(pid) ?? "") + text.decode(data)),
       onHostDiagnostic: value => diagnostics.push(value),
     });
     const env = ["TERM=vt100", "HOME=/tmp", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "LC_ALL=C.UTF-8"];
     const common = ["tmux", "-L", "attached-test", "-f", "/dev/null"];
     try {
-      await host.init();
-      const first = await host.spawnFromVfs("/usr/bin/tmux", [...common, "new-session", "-s", "attached"], {
+      await host.start({ from: await tmuxTestImage() });
+      const first = await host.spawn("/usr/bin/tmux", [...common, "new-session", "-s", "attached"], {
         env, uid: 1000, gid: 1000, pty: true, ptyRows: 24, ptyCols: 80,
       });
       await expect.poll(() => output.get(first.pid) ?? "", { timeout: 30_000 }).toContain("attached");
@@ -57,7 +56,7 @@ describe("tmux on Kandelo", () => {
       host.ptyWrite(first.pid, new Uint8Array([2, 100]));
       expect(await first.exit).toBe(0);
 
-      const second = await host.spawnFromVfs("/usr/bin/tmux", [...common, "attach-session", "-t", "attached"], {
+      const second = await host.spawn("/usr/bin/tmux", [...common, "attach-session", "-t", "attached"], {
         env, uid: 1000, gid: 1000, pty: true, ptyRows: 32, ptyCols: 100,
       });
       await expect.poll(() => output.get(second.pid) ?? "", { timeout: 20_000 }).toContain("TMUX_ATTACHED_READY");
@@ -65,7 +64,7 @@ describe("tmux on Kandelo", () => {
       await expect.poll(() => output.get(second.pid) ?? "", { timeout: 20_000 }).toContain("TMUX_REATTACHED_READY\r\n");
       host.ptyWrite(second.pid, new Uint8Array([2, 100]));
       expect(await second.exit).toBe(0);
-      const stop = await host.spawnFromVfs("/usr/bin/tmux", [...common, "kill-server"], { env, uid: 1000, gid: 1000 });
+      const stop = await host.spawn("/usr/bin/tmux", [...common, "kill-server"], { env, uid: 1000, gid: 1000 });
       expect(await stop.exit).toBe(0);
       await expect.poll(async () => (await host.enumProcs()).filter(proc => proc.pid !== 1), { timeout: 10_000 }).toEqual([]);
       expect(diagnostics).toEqual([]);

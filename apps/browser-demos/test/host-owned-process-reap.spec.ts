@@ -64,7 +64,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
       });
 
       try {
-        await kernel.initFromImage({ vfsImage });
+        await kernel.start({ from: vfsImage });
         const launches: Array<{
           exitCode: number;
           pids: number[];
@@ -74,10 +74,10 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
 
         for (let launch = 0; launch < 2; launch += 1) {
           const eventStart = processEvents.length;
-          const exitCode = await kernel.spawn(
+          const exitCode = await (await kernel.spawn(
             new Uint8Array(spawnSmokeBytes).buffer,
             ["spawn-smoke", "/usr/bin/hello"],
-          );
+          )).exit;
           const launchEvents = processEvents.slice(eventStart);
           const pids = Array.from(new Set(
             launchEvents

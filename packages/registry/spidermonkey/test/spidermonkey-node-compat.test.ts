@@ -525,7 +525,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       ];
       const host = new NodeKernelHost({
         maxWorkers: 4,
-        rootfsImage: "default",
         extraMounts: [
           { mountPoint: "/tmp", hostPath: tmpMountDir, readonly: false },
           {
@@ -553,7 +552,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       });
 
       try {
-        await withCiProgress("init npm cowsay kernel", host.init());
+        await withCiProgress("init npm cowsay kernel", host.start({ from: "default" }));
         const installExitCode = await withCiProgress(
           "npm install cowsay",
           host.spawn(
@@ -574,7 +573,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
               ptyCols: 100,
               ptyRows: 30,
             },
-          ),
+          ).then(({ exit }) => exit),
         );
 
         expect(stderr).not.toContain("Exit handler never called");
@@ -597,7 +596,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
             nodeBytes,
             ["node", "/home/maker/node_modules/.bin/cowsay", "Kandelo"],
             { cwd: "/home/maker", env },
-          ),
+          ).then(({ exit }) => exit),
         );
 
         expect(cowsayExitCode, `stdout:\n${stdout}\nstderr:\n${stderr}`).toBe(0);
@@ -930,7 +929,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -941,12 +939,12 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     try {
-      await host.init();
-      const exitCode = await host.spawn(
+      await host.start({ from: "default" });
+      const exitCode = await (await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/entry.js", "alpha", "beta"],
         {},
-      );
+      )).exit;
 
       expect(exitCode).toBe(0);
       expect(stderr).toBe("");
@@ -980,7 +978,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -991,12 +988,12 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     try {
-      await host.init();
-      const exitCode = await host.spawn(
+      await host.start({ from: "default" });
+      const exitCode = await (await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/.bin/tool"],
         {},
-      );
+      )).exit;
 
       expect(exitCode).toBe(0);
       expect(stderr).toBe("");
@@ -1027,7 +1024,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -1038,12 +1034,12 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     try {
-      await host.init();
-      const exitCode = await host.spawn(
+      await host.start({ from: "default" });
+      const exitCode = await (await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/tool.js", "alpha", "beta"],
         {},
-      );
+      )).exit;
 
       expect(exitCode).toBe(0);
       expect(stderr).toBe("");
@@ -1079,7 +1075,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -1090,12 +1085,12 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     try {
-      await host.init();
-      const exitCode = await host.spawn(
+      await host.start({ from: "default" });
+      const exitCode = await (await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/pkg/bin/tool.js", "alpha", "beta"],
         {},
-      );
+      )).exit;
 
       expect(exitCode).toBe(0);
       expect(stderr).toBe("");
@@ -1506,7 +1501,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -1517,12 +1511,12 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     try {
-      await host.init();
-      const exitCode = await host.spawn(
+      await host.start({ from: "default" });
+      const exitCode = await (await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/pkg/fail.js"],
         {},
-      );
+      )).exit;
 
       expect(exitCode).toBe(1);
       expect(stdout).toBe("");

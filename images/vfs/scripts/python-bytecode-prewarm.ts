@@ -85,7 +85,6 @@ export async function prewarmPythonBytecode(
 
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
     const host = new NodeKernelHost({
-      rootfsImage: imageBytes,
       onStdout: (_pid, data) => {
         activeStdoutSink?.(new Uint8Array(data));
       },
@@ -96,7 +95,10 @@ export async function prewarmPythonBytecode(
 
     let dumpBytes: Uint8Array;
     try {
-      await host.init(exactProgramBuffer(options.programs.kernel, "prewarm kernel"));
+      await host.start({
+        from: imageBytes,
+        kernel: exactProgramBuffer(options.programs.kernel, "prewarm kernel"),
+      });
       const pythonBytes = exactProgramBuffer(options.programs.python, "prewarm python");
 
       const runPhase = async (
@@ -106,7 +108,7 @@ export async function prewarmPythonBytecode(
         const chunks: Uint8Array[] = [];
         activeStdoutSink = (data) => chunks.push(data);
         try {
-          const exitCode = await host.spawn(pythonBytes, argv, { env: PY_ENV });
+          const exitCode = await (await host.spawn(pythonBytes, argv, { env: PY_ENV })).exit;
           return { exitCode, stdout: concatChunks(chunks) };
         } finally {
           activeStdoutSink = null;

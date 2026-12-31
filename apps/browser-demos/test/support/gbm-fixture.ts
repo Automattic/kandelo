@@ -44,11 +44,11 @@ export async function runGbmFixture(
     let status: number;
     let gpu: { state: string; workersStarted: number } | null;
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+        kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe", ...args], {
+      const child = await kernel.spawn("/bin/probe", ["probe", ...args], {
         uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       status = await child.exit;

@@ -185,11 +185,11 @@ async function runInBrowser(
       onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
     });
-    await kernel.initFromImage({
-      kernelWasm: await (await fetch("/__fork_kernel")).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
+    await kernel.start({
+      from: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
+      kernel: await (await fetch("/__fork_kernel")).arrayBuffer(),
     });
-    const child = await kernel.spawnFromVfs("/bin/probe", argv, { uid: 1000, gid: 1000 });
+    const child = await kernel.spawn("/bin/probe", argv, { uid: 1000, gid: 1000 });
     const status = await child.exit;
     await kernel.terminateProcess(child.pid, 0);
     return { ...state, status };

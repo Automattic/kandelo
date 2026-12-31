@@ -19,12 +19,15 @@ describe.skipIf(!available)("Rust native compatibility inside Kandelo", () => {
     const [kernel, bundle] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCargoImage(bundle!, rustCompatibilityFiles);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-compatibility-"));
-    const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
-      experimentalResizablePersistencePath: join(work, "journal"),
+    const host = new NodeKernelHost({ maxWorkers: 8,
     });
     try {
-      await host.init(Uint8Array.from(kernel!).buffer);
+      await host.start({
+        from: image,
+        kernel: Uint8Array.from(kernel!).buffer,
+        lazyFiles: { closedAssets: assets },
+        savedComputer: { name: join(work, "journal") },
+      });
       const results = await exerciseRustNativeCompatibility(host, rustCompilerEnv);
       expect(results["native-process-and-thread-tests"]!.stdout).toContain("synchronization ... ok");
     } finally {

@@ -68,8 +68,11 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
         return response.arrayBuffer();
       };
       try {
-        await host.initFromImage({ kernelWasm: await fetchBytes("/kernel.wasm"), vfsImage: new Uint8Array(await fetchBytes("/image.vfs")) });
-        const command = await host.spawnFromVfs(guest, [guest, mode], {
+        await host.start({
+          from: new Uint8Array(await fetchBytes("/image.vfs")),
+          kernel: await fetchBytes("/kernel.wasm"),
+        });
+        const command = await host.spawn(guest, [guest, mode], {
           env: [`RUST_BACKTRACE=${mode === "panic" ? "1" : "0"}`],
           ownedJob: { id: `backtrace-${mode}`, timeoutMs: 30_000 },
         });

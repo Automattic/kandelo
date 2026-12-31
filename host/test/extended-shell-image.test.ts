@@ -97,7 +97,6 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     const lazy: string[] = [];
     const host = new NodeKernelHost({
       maxWorkers: 10,
-      rootfsImage: imageBytes(),
       // DUB fetches its dependency from code.dlang.org.
       enableTcpNetwork: true,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
@@ -107,7 +106,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
       },
     });
     const kernel = new Uint8Array(readFileSync(kernelPath!));
-    await host.init(arrayBuffer(kernel));
+    await host.start({ from: imageBytes(), kernel: arrayBuffer(kernel) });
     try {
       for (const { archive } of Object.values(COMPILERS)) {
         expect(lazy.some((event) => event.includes(archive)), `${archive} before first use`).toBe(false);
@@ -122,7 +121,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
         stdout = "";
         stderr = "";
         const started = Date.now();
-        const run = await host.spawnFromVfs("/bin/bash", ["bash", "-c", `set -eu\n${probe}`], {
+        const run = await host.spawn("/bin/bash", ["bash", "-c", `set -eu\n${probe}`], {
           env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "TERM=xterm", "TMPDIR=/tmp"],
           cwd: "/home/maker",
           uid: 1000,

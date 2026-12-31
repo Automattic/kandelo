@@ -36,10 +36,10 @@ describe("mtdev — links and is not needed for our devices", () => {
       });
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
 
         const exitCode = await Promise.race([
-          host.spawn(programBytes, ["mtdev_smoke"], {}),
+          host.spawn(programBytes, ["mtdev_smoke"], {}).then(({ exit }) => exit),
           new Promise<number>((_, reject) =>
             setTimeout(
               () =>

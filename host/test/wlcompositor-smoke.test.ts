@@ -100,15 +100,15 @@ describe.skip("wlcompositor — server composites + routes input to a client", (
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // --- compositor (server) ---
-        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
+        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // --- client ---
-        const clientExit = host.spawn(clientBytes, ["wlclient-test"], {});
+        const clientExit = host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
 
         // Client bound all globals, uploaded a buffer, and the compositor
         // flipped it (frame callback fired) before printing CLIENT_READY.

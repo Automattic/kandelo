@@ -138,22 +138,22 @@ describe.skip("wlcompositor — dwindle tiling partitions the output", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // Compositor in dwindle mode.
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `layout not dwindle.\n${dump()}`).toMatch(/WLC_LAYOUT dwindle/);
 
         // Three clients. Each maps a fixed-size window and then blocks waiting
         // for input, so all three stay mapped simultaneously. We inject no
         // input, so none exits before we read the layout.
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
 
         // The retile at the third map emits the full three-window partition.
         await waitFor(out, /TILE n=3 i=2 /, 20_000, dump);
@@ -204,17 +204,17 @@ describe.skip("wlcompositor — dwindle tiling partitions the output", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=3 i=2 /, 20_000, dump);
 
         // The last-mapped client holds keyboard focus. Send it to workspace 2

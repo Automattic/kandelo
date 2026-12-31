@@ -8,13 +8,12 @@ it("preserves the old exec image and allows a later spawn after ENOMEM", async (
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
     ...EXEC_MEMORY_REFUSAL_LIMITS,
-    rootfsImage: await createExecMemoryRefusalImage(),
     onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
   });
   try {
-    await host.init();
-    const process = await host.spawnFromVfs("/bin/parent", ["/bin/parent"]);
+    await host.start({ from: await createExecMemoryRefusalImage() });
+    const process = await host.spawn("/bin/parent", ["/bin/parent"]);
     expect(await process.exit, stderr).toBe(0);
     expect(stdout).toContain("EXEC_REFUSAL_ERRNO=12");
     expect(stdout).toContain("EXEC_REFUSAL_OLD_IMAGE_AND_NEXT_LAUNCH_OK");

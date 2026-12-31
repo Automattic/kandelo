@@ -42,9 +42,11 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
           const marker = "/etc/ssl/certs/guest-owned-marker";
           for (let phase = 0; phase < 3; phase++) {
             active = new BrowserKernel({ kernelMaxPages: 3072, maxMemoryPages: 1024, memoryProfile: "constrained" });
-            await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-              experimentalResizablePersistenceName: name, persistentComputerName: name,
-              requireExistingRootfsPersistence: phase !== 0 });
+            await active.start({
+              from: { file: base },
+              kernel: kernelWasm,
+              savedComputer: { name, mustExist: phase !== 0 },
+            });
             const certificate = new TextDecoder().decode((await active.readFileFromVfs(parameters.caPath)) ?? new Uint8Array());
             if (!certificate.startsWith("-----BEGIN CERTIFICATE-----")) throw new Error("boot certificate is missing");
             lengths.push(certificate.length);

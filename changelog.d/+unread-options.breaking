@@ -1,1 +1,1 @@
-**Options without an effect are gone:** `dataBufferSize` of `NodeKernelHost`, and `extraMounts` and `threadModule` of `BrowserKernel`. Remove them; the kernel compiles a program's threads by itself. Instead of `bootFromOwnedImage(options)`, call `initFromOwnedImage(options)` and then `spawnFromVfs(path, argv)`.
+**Options without an effect are gone:** `dataBufferSize` of `NodeKernelHost`, and `extraMounts` and `threadModule` of `BrowserKernel`. Remove them; the kernel compiles a program's threads by itself.

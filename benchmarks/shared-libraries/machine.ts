@@ -5,7 +5,7 @@
  * WHY TypeScript: it drives the hosts' own APIs, in the page and in Node.
  */
 export interface MachineHost {
-  spawnFromVfs(path: string, argv: string[], options?: object): Promise<{ pid: number; exit: Promise<number> }>;
+  spawn(path: string, argv: string[], options?: object): Promise<{ pid: number; exit: Promise<number> }>;
   getWasmModuleCacheStats(): Promise<unknown>;
   getMemoryGroupUsage(): Promise<readonly { backing: { allocatedBytes: number } | null }[]>;
   destroy(): Promise<void>;
@@ -47,7 +47,7 @@ export class MeasuredMachine {
     const start = performance.now();
     let ready = NaN;
     this.#onReady = () => { ready = performance.now() - start; };
-    const { exit } = await this.host().spawnFromVfs(argv[0]!, argv, this.launch);
+    const { exit } = await this.host().spawn(argv[0]!, argv, this.launch);
     const code = await exit;
     return { ready, exit: performance.now() - start, code, output: this.#output };
   }
@@ -62,7 +62,7 @@ export class MeasuredMachine {
   async hold(path: string): Promise<void> {
     this.#output = "";
     const running = new Promise<void>((resolve) => { this.#onReady = resolve; });
-    const { exit } = await this.host().spawnFromVfs(path, [path, "hold"], this.launch);
+    const { exit } = await this.host().spawn(path, [path, "hold"], this.launch);
     await Promise.race([running, exit.then((code) => { throw new Error(`${path} ended with ${code}: ${this.#output}`); })]);
   }
 }

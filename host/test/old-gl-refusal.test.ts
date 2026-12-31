@@ -71,7 +71,6 @@ describe("old-stack GL after the Rust GPU switch", () => {
       streams.set(pid, (streams.get(pid) ?? "") + decoder.decode(bytes));
     };
     const host = new NodeKernelHost({
-      rootfsImage,
       maxPages: 2048,
       kernelMaxPages: 1024,
       memoryGroups: TEST_MEMORY_GROUPS,
@@ -79,11 +78,11 @@ describe("old-stack GL after the Rust GPU switch", () => {
       onStderr: append(stderr),
     });
     try {
-      await host.init();
+      await host.start({ from: rootfsImage });
       const pids: number[] = [];
       for (const backend of ["ordinary", "memory-group"] as const) {
         const started = Date.now();
-        const run = await host.spawnFromVfs(PROGRAM, [PROGRAM],
+        const run = await host.spawn(PROGRAM, [PROGRAM],
           backend === "memory-group" ? { memoryGroup: DISPLAY_GROUP } : {});
         const status = await run.exit;
         expect(Date.now() - started, backend).toBeLessThan(30_000);
@@ -96,7 +95,7 @@ describe("old-stack GL after the Rust GPU switch", () => {
       }
       // The kernel still serves processes, and its log holds one refusal
       // per process and no fault.
-      const dmesg = await host.spawnFromVfs("/bin/dmesg", ["dmesg", "-r"]);
+      const dmesg = await host.spawn("/bin/dmesg", ["dmesg", "-r"]);
       expect(await dmesg.exit).toBe(0);
       const log = stdout.get(dmesg.pid) ?? "";
       for (const pid of pids) {

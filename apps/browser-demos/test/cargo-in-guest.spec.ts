@@ -71,7 +71,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         console.info("[cargo acceptance] starting", path, argv.join(" "));
         let stdout = "", stderr = "";
         const id = `cargo-browser-${++sequence}`;
-        const { exit } = await host.spawnFromVfs(path, argv, {
+        const { exit } = await host.spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker/project", env,
           ownedJob: { id, timeoutMs },
         });
@@ -112,13 +112,13 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
       // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
       // archive members in kernel memory, up to a quarter of it.
       const bootOptions = {
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,
-        experimentalResizablePersistenceName: name, persistentComputerName: name,
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+        lazyFiles: { urlMap: lazyUrlMap }, savedComputer: { name },
       };
       try {
         console.info("[cargo acceptance] booting persistent image");
-        await host.initFromImage(bootOptions);
+        await host.start(bootOptions);
         console.info("[cargo acceptance] image ready");
         await run("/usr/bin/cargo", ["cargo", "-vV"]);
         await run("/usr/bin/cargo", ["cargo", "metadata", "--offline", "--format-version=1"]);
@@ -126,7 +126,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         await run("/usr/bin/cargo", ["cargo", "run", "--offline", "-j1", "-p", "cargo-hello"]);
         const compiled = await host.readFileFromVfs("/home/maker/project/target/debug/cargo-hello.wasm");
         if (compiled === null) throw new Error("Cargo did not produce its executable");
-        assertRustProgramAbi(compiled, bootOptions.kernelWasm);
+        assertRustProgramAbi(compiled, bootOptions.kernel);
         await run("/usr/bin/cargo", ["cargo", "build", "--offline", "-j1"]);
         // This cold command links and prepares three separate libtest binaries.
         await run("/usr/bin/cargo", ["cargo", ...testArgs], 0, 600_000);
@@ -134,7 +134,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         await run("/usr/bin/cargo", ["cargo", ...wrongPanicArgs], 101);
         await host.destroy();
         host = createHost();
-        await host.initFromImage({ ...bootOptions, requireExistingRootfsPersistence: true });
+        await host.start({ ...bootOptions, savedComputer: { name, mustExist: true } });
         await run("/usr/bin/cargo", ["cargo", "run", "--offline", "-j1", "-vv", "-p", "cargo-hello"]);
         await run("/home/maker/project/target/debug/cargo-hello.wasm", ["cargo-hello"]);
         await run("/usr/bin/cargo", ["cargo", ...testArgs]);

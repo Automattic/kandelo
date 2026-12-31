@@ -41,12 +41,11 @@ async function runChurn(
   let stdout = "";
   let stderr = "";
   const diagnostics: string[] = [];
-  const rootfsImage = mode === "spawn" ? await spawnChurnRootfs() : undefined;
+  const rootfsImage = mode === "spawn" ? await spawnChurnRootfs() : "host";
   const host = new NodeKernelHost({
     execPrograms: mode === "spawn"
       ? { "/bin/kernel_allocator_churn_test": churnProgram }
       : undefined,
-    rootfsImage,
     onStdout: (_pid, bytes) => {
       stdout += new TextDecoder().decode(bytes);
     },
@@ -58,12 +57,12 @@ async function runChurn(
     },
   });
 
-  await host.init(readArrayBuffer(resolveBinary("kernel.wasm")));
+  await host.start({ from: rootfsImage, kernel: readArrayBuffer(resolveBinary("kernel.wasm")) });
   try {
-    const exitCode = await host.spawn(
+    const exitCode = await (await host.spawn(
       readArrayBuffer(churnProgram),
       ["kernel_allocator_churn_test", mode, String(count)],
-    );
+    )).exit;
     expect(
       exitCode,
       `${mode} churn stderr: ${stderr}\nhost diagnostics: ${diagnostics.join("\n")}`,

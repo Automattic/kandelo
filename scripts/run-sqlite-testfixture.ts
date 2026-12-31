@@ -16,7 +16,6 @@ async function main(): Promise<number> {
   // disk-backed temporary directory while test DBs stay in guest /tmp.
   const spill = mkdtempSync(join(tmpdir(), "kandelo-sqlite-"));
   const host = new NodeKernelHost({
-    rootfsImage: "default",
     offlineEgressLink: true,
     extraMounts: [
       { mountPoint: "/sqlite", hostPath: source, readonly: true },
@@ -27,12 +26,12 @@ async function main(): Promise<number> {
     onStderr: (_pid, bytes) => { process.stderr.write(bytes); },
   });
   try {
-    await host.init();
+    await host.start({ from: "default" });
     // Tcl uses its executable path to launch more testfixture processes.
     const guestExecutable = "/tmp/testfixture";
     await host.writeFileToVfs(guestExecutable, new Uint8Array(readFileSync(testfixture)), 0o555);
     // Keep the test databases and journals on the fresh guest filesystem.
-    const { exit } = await host.spawnFromVfs(guestExecutable, [guestExecutable, `/sqlite/test/${test}`], {
+    const { exit } = await host.spawn(guestExecutable, [guestExecutable, `/sqlite/test/${test}`], {
       cwd: "/tmp",
       uid: sqliteUid,
       gid: sqliteGid,

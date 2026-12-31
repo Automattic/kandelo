@@ -266,13 +266,12 @@ describe("CPython POSIX modules on Kandelo", () => {
 
   beforeAll(async () => {
     host = new NodeKernelHost({
-      rootfsImage: await pythonImage(),
       onStdout: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
       onStderr: (pid, data) => stderr.set(pid, (stderr.get(pid) ?? "") + text.decode(data)),
       onPtyOutput: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
       onHostDiagnostic: (value) => diagnostics.push(value),
     });
-    await host.init();
+    await host.start({ from: await pythonImage() });
   }, 300_000);
 
   afterAll(async () => {
@@ -280,7 +279,7 @@ describe("CPython POSIX modules on Kandelo", () => {
   });
 
   async function python(script: string, options: { pty?: boolean; env?: string[] } = {}) {
-    const { pid, exit } = await host.spawnFromVfs("/usr/bin/python3", ["python3", "-c", script], {
+    const { pid, exit } = await host.spawn("/usr/bin/python3", ["python3", "-c", script], {
       env: options.env ?? ENV,
       cwd: "/tmp",
       uid: 0,

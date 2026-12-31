@@ -268,17 +268,16 @@ catch_workers_output = yes
     const owner = { uid: 65534, gid: 65534 };
     const read = (path: string) => new Uint8Array(readFileSync(path)).buffer;
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
       maxWorkers: 8,
       onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
       onStderr: (_pid, bytes) => errors.push(Buffer.from(bytes)),
     });
     try {
-      await host.init(read(tryResolveBinary("kernel.wasm")!));
+      await host.start({ from: await fs.saveImage(), kernel: read(tryResolveBinary("kernel.wasm")!) });
       void host.spawn(read(phpFpmPath!), ["/usr/sbin/php-fpm", "-F", "-y", "/etc/fpm.conf"],
-        { ...owner, cwd: "/tmp", env: ["HOME=/tmp", "TMPDIR=/tmp"] });
+        { ...owner, cwd: "/tmp", env: ["HOME=/tmp", "TMPDIR=/tmp"] }).then(({ exit }) => exit);
       // A FastCGI client for three requests, one connection each.
-      const exitCode = await host.spawn(read(phpPath!), ["php", "-n", "-r", `
+      const exitCode = await (await host.spawn(read(phpPath!), ["php", "-n", "-r", `
         $frame = fn ($type, $body = "") => pack("CCnnCC", 1, $type, 1, strlen($body), 0, 0) . $body;
         $params = "";
         foreach (["SCRIPT_FILENAME" => "/srv/www/fiber.php", "REQUEST_METHOD" => "GET"] as $k => $v)
@@ -297,7 +296,7 @@ catch_workers_output = yes
             }
             echo explode("\\r\\n\\r\\n", $out, 2)[1], "\\n";
         }
-      `], { ...owner, env: ["HOME=/tmp"] });
+      `], { ...owner, env: ["HOME=/tmp"] })).exit;
       expect(Buffer.concat(errors).toString()).toBe("");
       expect(exitCode).toBe(0);
     } finally {

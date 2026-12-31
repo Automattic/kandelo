@@ -63,13 +63,13 @@ describe("dos-play in Kandelo", () => {
 
   async function boot(image: Uint8Array) {
     let log = "";
-    const host = new NodeKernelHost({ rootfsImage: image,
+    const host = new NodeKernelHost({
       onStderr: (_pid, data) => { log += text.decode(data); },
       onStdout: (_pid, data) => { log += text.decode(data); },
     });
-    await host.init(kernel);
+    await host.start({ from: image, kernel });
     const run = async (...args: string[]) => {
-      const child = await host.spawnFromVfs("/usr/bin/dos-play", ["dos-play", ...args], { env, uid: 1000, gid: 1000 });
+      const child = await host.spawn("/usr/bin/dos-play", ["dos-play", ...args], { env, uid: 1000, gid: 1000 });
       return child.exit;
     };
     return { host, run, log: () => log };
@@ -85,7 +85,7 @@ describe("dos-play in Kandelo", () => {
       expect(Array.from(await host.readFileFromVfs(`${game}/RESULT.TXT`) ?? [])).toEqual([0x61]);
       expect(text.decode((await host.readFileFromVfs(`${game}/LICENSE`))!)).toBe("fixture notice");
       // Removing the source proves the second launch uses the installed game.
-      const remove = await host.spawnFromVfs("/bin/rm", ["rm", "/fixtures/game.zip"], { env });
+      const remove = await host.spawn("/bin/rm", ["rm", "/fixtures/game.zip"], { env });
       expect(await remove.exit).toBe(0);
       expect(await run("smoke", "--frames", "60"), log()).toBe(0);
       expect(log().match(/Downloading DOS smoke fixture/g)).toHaveLength(1);

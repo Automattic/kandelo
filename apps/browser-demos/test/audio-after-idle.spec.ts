@@ -39,9 +39,9 @@ test("sounds play at their real length after a machine has been silent", async (
     const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[] } as any;
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
     const kernel = state.kernel = new BrowserKernel({ onStdout: append, onStderr: append });
-    await kernel.initFromImage({
-      kernelWasm: await (await fetch("/__idle_kernel")).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
+    await kernel.start({
+      from: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
+      kernel: await (await fetch("/__idle_kernel")).arrayBuffer(),
     });
     kernel.onAudioActivityChange((active: boolean) => state.activity.push(active));
     await kernel.prepareAudio();
@@ -61,7 +61,7 @@ test("sounds play at their real length after a machine has been silent", async (
       const silentActivity = [...state.activity];
       for (let sound = 0; sound < sounds; sound += 1) {
         await new Promise(resolve => setTimeout(resolve, 1_500));
-        const child = await kernel.spawnFromVfs("/bin/tone", ["tone", "tone", "8000", String(frames)], { uid: 1000, gid: 1000 });
+        const child = await kernel.spawn("/bin/tone", ["tone", "tone", "8000", String(frames)], { uid: 1000, gid: 1000 });
         statuses.push(await child.exit);
       }
       const { producer, consumer } = await kernel.getAudioTransportSnapshot();

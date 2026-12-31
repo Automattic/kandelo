@@ -80,7 +80,6 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
       const stdoutDecoder = new TextDecoder();
       const stderrDecoder = new TextDecoder();
       const host = new NodeKernelHost({
-        rootfsImage: image,
         onStdout: (_pid, data) => {
           stdout += stdoutDecoder.decode(data, { stream: true });
         },
@@ -91,7 +90,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
         onProcessEvent: (event) => events.push(event),
       });
 
-      await host.init();
+      await host.start({ from: image });
       let dinitPid = -1;
       let dinitExit: Promise<number> | undefined;
       try {
@@ -105,11 +104,11 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
           {
             cwd: "/",
             stdin: new Uint8Array(),
-            onStarted: (pid) => {
-              dinitPid = pid;
-            },
           },
-        );
+        ).then(({ pid, exit }) => {
+          dinitPid = pid;
+          return exit;
+        });
 
         await expect.poll(
           () => stdout,

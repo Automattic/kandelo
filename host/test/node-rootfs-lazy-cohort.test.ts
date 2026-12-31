@@ -42,9 +42,9 @@ describe("Node native rootfs lazy cohort", () => {
     fs.registerLazyFile("/bin/unused", "binaries/programs/wasm32/no-such-cohort-program.wasm", 4, 0o755);
     const previous = process.env.WASM_POSIX_XTASK_BIN;
     process.env.WASM_POSIX_XTASK_BIN = wrapper;
-    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage() });
+    const host = new NodeKernelHost();
     try {
-      await host.init();
+      await host.start({ from: await fs.saveImage() });
       // Artifact admission may use the checker during boot. Count only the
       // lazy cohort phase, after the image has been validated by Rust.
       writeFileSync(marker, "");
@@ -98,12 +98,11 @@ describe("Node native rootfs lazy cohort", () => {
       let stdout = "";
       let stderr = "";
       const host = new NodeKernelHost({
-        rootfsImage: await fs.saveImage(),
         onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       });
       try {
-        await host.init();
+        await host.start({ from: await fs.saveImage() });
         writeFileSync(slow, "");
         const started = performance.now();
         if (kind === "inspection") {
@@ -111,11 +110,11 @@ describe("Node native rootfs lazy cohort", () => {
           expect(bytes).not.toBeNull();
           expect(Buffer.compare(bytes!, bash)).toBe(0);
         } else {
-          const status = await host.spawn(
+          const status = await (await host.spawn(
             dash.buffer.slice(dash.byteOffset, dash.byteOffset + dash.byteLength) as ArrayBuffer,
             ["dash", "-c", "exec /bin/bash -c 'echo slow-exec-ok'"],
             { env: ["PATH=/bin"], stdin: new Uint8Array() },
-          );
+          )).exit;
           expect(status, `stdout=${stdout}\nstderr=${stderr}`).toBe(0);
           expect(stdout).toContain("slow-exec-ok");
         }

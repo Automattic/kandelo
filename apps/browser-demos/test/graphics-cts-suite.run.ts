@@ -98,10 +98,12 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
       if (state.diagnostics.length < 64) state.diagnostics.push(diagnostic);
     } });
   scope.__ctsSuiteKernel = kernel;
-  await kernel.initFromImage({ kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-    vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()) });
+  await kernel.start({
+    from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+    kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+  });
   if (caselist) await kernel.writeFileToVfs(caselistPath, new Uint8Array(caselist), 0o644);
-  const child = await kernel.spawnFromVfs(path, args, { env: [], uid: 1000, gid: 1000,
+  const child = await kernel.spawn(path, args, { env: [], uid: 1000, gid: 1000,
     memoryGroup: { create: { memoryBytes: groupPages * 65536, gpu: true } } });
   child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
   // The group's admission right after the launch, while dEQP starts:

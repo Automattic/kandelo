@@ -113,12 +113,12 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
           buildFs.registerLazyFile(spawnChildPath, programUrl, size, 0o755);
           vfsImage = await finalizeKernelOwnedImage(buildFs);
         }
-        await kernel.initFromImage({ vfsImage });
-        const exitCode = await kernel.spawn(await response.arrayBuffer(), [
+        await kernel.start({ from: vfsImage });
+        const exitCode = await (await kernel.spawn(await response.arrayBuffer(), [
           "kernel_allocator_churn_test",
           mode,
           String(count),
-        ]);
+        ])).exit;
         return {
           exitCode,
           stdout,

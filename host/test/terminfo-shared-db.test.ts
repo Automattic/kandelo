@@ -33,7 +33,6 @@ describe.skipIf(!available)("shared /usr/share/terminfo database", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(shellImage)),
       onStdout: (_pid, b) => { stdout += new TextDecoder().decode(b); },
       onStderr: (_pid, b) => { stderr += new TextDecoder().decode(b); },
     });
@@ -55,8 +54,11 @@ describe.skipIf(!available)("shared /usr/share/terminfo database", () => {
     ].join("\n");
 
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel))));
-      const { exit } = await host.spawnFromVfs(
+      await host.start({
+        from: new Uint8Array(readFileSync(shellImage)),
+        kernel: arrayBuffer(new Uint8Array(readFileSync(kernel))),
+      });
+      const { exit } = await host.spawn(
         "/bin/bash",
         ["bash", "-c", cmd],
         { env: ["PATH=/usr/bin:/bin", "HOME=/root"], uid: 0, gid: 0 },

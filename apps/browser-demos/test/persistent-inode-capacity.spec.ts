@@ -85,12 +85,13 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
         onStderr: bytes => { output += decoder.decode(bytes); },
       });
       try {
-        await kernel.initFromOpfsImage({
-          kernelWasm, vfsImageFile: base, persistentComputerName: name,
-          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: phase === "recover",
+        await kernel.start({
+          from: { file: base },
+          kernel: kernelWasm,
+          savedComputer: { name, mustExist: phase === "recover" },
         });
         const bootPages = await kernel.getKernelMemoryPages();
-        const { exit } = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", script, "bash", phase], { uid: 0, gid: 0 });
+        const { exit } = await kernel.spawn("/bin/bash", ["bash", "-c", script, "bash", phase], { uid: 0, gid: 0 });
         observations.push({ phase, code: await exit, output, bootPages, finalPages: await kernel.getKernelMemoryPages() });
       } finally {
         await kernel.destroy();
@@ -158,11 +159,12 @@ for (const scenario of [
           });
           closed = false;
           try {
-            await kernel.initFromOpfsImage({
-              kernelWasm, vfsImageFile: base, persistentComputerName: name,
-              experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: recovered,
+            await kernel.start({
+              from: { file: base },
+              kernel: kernelWasm,
+              savedComputer: { name, mustExist: recovered },
             });
-            const { exit } = await kernel.spawnFromVfs("/bin/mapping-memory",
+            const { exit } = await kernel.spawn("/bin/mapping-memory",
               ["mapping-memory", recovered ? "verify" : "write"], { uid: 0, gid: 0 });
             phases.push({ recovered, code: await exit, output, pages: await kernel.getKernelMemoryPages() });
           } finally {
@@ -215,8 +217,7 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
       await writer.close();
       const kernel = new BrowserKernel({ kernelMaxPages: 4096 });
       try {
-        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-          persistentComputerName: name, experimentalResizablePersistenceName: name });
+        await kernel.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         return { size: (await kernel.statVfsPath(last))?.size, pages: await kernel.getKernelMemoryPages() };
       } finally { await kernel.destroy(); closed = true; }
     } finally {
@@ -348,14 +349,13 @@ for (const deflated of [false, true]) {
             onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
           });
           try {
-            await kernel.initFromOpfsImage({
-              kernelWasm, vfsImageFile: phase === "checkpoint" ? checkpoint : original,
-              experimentalResizablePersistenceName: phase === "checkpoint" ? name + "-checkpoint" : name,
-              persistentComputerName: phase === "checkpoint" ? name + "-checkpoint" : name,
-              requireExistingRootfsPersistence: phase === "recover",
+            await kernel.start({
+              from: { file: phase === "checkpoint" ? checkpoint : original },
+              kernel: kernelWasm,
+              savedComputer: { name: phase === "checkpoint" ? name + "-checkpoint" : name, mustExist: phase === "recover" },
             });
             for (const memberPath of memberPaths) {
-              const { exit } = await kernel.spawnFromVfs("/bin/coreutils", ["dd", `if=${memberPath}`, "of=/dev/null", "bs=65536", "status=none"], {
+              const { exit } = await kernel.spawn("/bin/coreutils", ["dd", `if=${memberPath}`, "of=/dev/null", "bs=65536", "status=none"], {
                 env: ["PATH=/bin", "HOME=/"], uid: 0, gid: 0,
               });
               if (await exit !== 0) throw new Error("Archive guest read failed: " + stderr);
@@ -416,13 +416,10 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
       kernelMaxPages: 1024,
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
     });
-    const options = {
-      kernelWasm, vfsImageFile: file,
-      experimentalResizablePersistenceName: name, persistentComputerName: name,
-    };
-    await kernel.initFromOpfsImage(options);
+    const options = { from: { file }, kernel: kernelWasm, savedComputer: { name } };
+    await kernel.start(options);
     await kernel.writeFileToVfs("/pending", new Uint8Array([1, 2, 3]));
-    const pending = kernel.spawnFromVfs("/blocked", ["blocked"]).then(() => false, () => true);
+    const pending = kernel.spawn("/blocked", ["blocked"]).then(() => false, () => true);
     const finish = async () => {
       await kernel.destroy();
       const failures = diagnostics.filter(message => message.startsWith("kernel worker destroy:"));
@@ -430,7 +427,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
       const failed = await pending;
       const reopened = new BrowserKernel({ kernelMaxPages: 1024 });
       try {
-        await reopened.initFromOpfsImage({ ...options, requireExistingRootfsPersistence: true });
+        await reopened.start({ ...options, savedComputer: { name, mustExist: true } });
         const bytes = await reopened.readFileFromVfs("/pending");
         return { diagnostics: failures, failed, bytes: bytes === null ? null : [...bytes] };
       } finally {
@@ -494,11 +491,10 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
       onLazyDownload: event => events.push({ status: event.status, loadedBytes: event.loadedBytes, elapsedMs: performance.now() - started }),
     });
     try {
-      await kernel.initFromOpfsImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImageFile: file,
-        experimentalResizablePersistenceName: name,
-        persistentComputerName: name,
+      await kernel.start({
+        from: { file },
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+        savedComputer: { name },
       });
       started = performance.now();
       try {

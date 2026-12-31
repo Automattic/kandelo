@@ -74,19 +74,6 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
-        // cage and its client run grouped: a kgpu display machine gives dumb
-        // buffers only to memory-group processes.
-        rootfsImage: await sessionRootfs("cage", [
-          ...compositorFiles("cage"),
-          ...packageProgram("/usr/bin/foot", "programs/foot/foot"),
-          ...groupedProgram("/bin/dash", new Uint8Array(readFileSync(dashBin!))),
-          {
-            path: `${FONT_DIR}/Inconsolata-Regular.ttf`,
-            bytes: new Uint8Array(readFileSync(INCONSOLATA)),
-            mode: 0o644,
-          },
-          { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
-        ]),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -99,11 +86,23 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
       };
 
       try {
-        await host.init();
+        await host.start({
+          from: await sessionRootfs("cage", [
+          ...compositorFiles("cage"),
+          ...packageProgram("/usr/bin/foot", "programs/foot/foot"),
+          ...groupedProgram("/bin/dash", new Uint8Array(readFileSync(dashBin!))),
+          {
+            path: `${FONT_DIR}/Inconsolata-Regular.ttf`,
+            bytes: new Uint8Array(readFileSync(INCONSOLATA)),
+            mode: 0o644,
+          },
+          { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
+        ]),
+        });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const start = Date.now();
-        const { exit: cageExit } = await host.spawnFromVfs(
+        const { exit: cageExit } = await host.spawn(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/foot", "--term=vt100", "--override=main.workers=0", "dash"],
           { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"], memoryGroup: SESSION_MEMORY_GROUP },

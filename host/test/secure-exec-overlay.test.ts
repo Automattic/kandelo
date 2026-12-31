@@ -65,8 +65,6 @@ async function run(
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
-    rootfsNosuid: nosuid,
     onStdout: (_pid, bytes) => {
       stdout += new TextDecoder().decode(bytes);
     },
@@ -75,10 +73,8 @@ async function run(
     },
   });
   try {
-    await host.init(
-      asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
-    );
-    const { exit } = await host.spawnFromVfs("/bin/launcher", argv, {
+    await host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))), nosuid });
+    const { exit } = await host.spawn("/bin/launcher", argv, {
       uid: 1000,
       gid: 1000,
       env: ["KANDELO_UNTRUSTED=visible-only-outside-secure-startup"],

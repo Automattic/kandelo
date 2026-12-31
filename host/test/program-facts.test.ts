@@ -68,10 +68,10 @@ describe("what a kernel worker reads of a program", () => {
   }, 120_000);
 
   it("refuses bytes that the kernel would refuse as a file, before a process runs them", async () => {
-    const host = new NodeKernelHost({});
+    const host = new NodeKernelHost();
     try {
-      await host.init();
-      await expect(host.spawn(moduleExporting("asyncify_start_unwind"), ["old"]))
+      await host.start({ from: "host" });
+      await expect(host.spawn(moduleExporting("asyncify_start_unwind"), ["old"]).then(({ exit }) => exit))
         .rejects.toThrow(/the program is not runnable: .*asyncify_/);
     } finally {
       await host.destroy();

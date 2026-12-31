@@ -59,7 +59,7 @@ async function main() {
         },
     });
 
-    await host.init();
+    await host.start({ from: "host" });
 
     // BEAM emulator arguments
     const userArgs = process.argv.slice(2);
@@ -89,14 +89,6 @@ async function main() {
     console.log("Args:", beamArgs.slice(1).join(" "));
     console.log("");
 
-    // Reserve top of memory for thread channels/TLS
-    const maxThreads = 8;
-    const pagesPerThread = 4;
-    const MAX_PAGES = 16384;
-    const lowestThreadTlsPage = MAX_PAGES - 2 - maxThreads * pagesPerThread - 2;
-    const safeMaxAddr = lowestThreadTlsPage * 65536;
-    console.log(`[setup] max_addr set to 0x${safeMaxAddr.toString(16)} (page ${lowestThreadTlsPage}) to protect thread region`);
-
     const exitPromise = host.spawn(beamBytes, beamArgs, {
         env: [
             "HOME=/tmp",
@@ -109,8 +101,7 @@ async function main() {
             "PROGNAME=erl",
         ],
         cwd: scriptDir,
-        maxAddr: safeMaxAddr,
-    });
+    }).then(({ exit }) => exit);
 
     process.on("SIGINT", async () => {
         console.log("\nShutting down...");

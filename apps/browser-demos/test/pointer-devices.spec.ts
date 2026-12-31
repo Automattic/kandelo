@@ -37,12 +37,12 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
     const kernel = new BrowserKernel({ onStdout: append, onStderr: append });
     const state = (window as any).__pointer = { output: "", kernel, exit: null as any };
-    await kernel.initFromImage({
-      kernelWasm: await (await fetch("/__pointer_kernel")).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch("/__pointer_image")).arrayBuffer()),
+    await kernel.start({
+      from: new Uint8Array(await (await fetch("/__pointer_image")).arrayBuffer()),
+      kernel: await (await fetch("/__pointer_kernel")).arrayBuffer(),
     });
     kernel.attachInputSource(new BrowserInputSource(window));
-    state.exit = (await kernel.spawnFromVfs("/bin/pointer-devices", ["pointer-devices", "2"], {})).exit;
+    state.exit = (await kernel.spawn("/bin/pointer-devices", ["pointer-devices", "2"], {})).exit;
   }, {
     kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
     input: moduleUrl("../../../host/src/input/browser-input-source.ts"),

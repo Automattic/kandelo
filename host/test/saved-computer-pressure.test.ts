@@ -27,15 +27,17 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
       const started = performance.now();
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
-      active = new NodeKernelHost({ rootfsImageFile: source,
-        kernelMaxPages, maxPages: 1024, maxWorkers: 1,
-        experimentalResizablePersistencePath: join(directory, phase.startsWith("snapshot") ? "snapshot-computer" : "computer"),
-        requireExistingRootfsPersistence: phase.endsWith("reopen"), onStdout: accept, onStderr: accept });
-      await active.init(kernel.buffer);
+      active = new NodeKernelHost({
+        kernelMaxPages, maxPages: 1024, maxWorkers: 1, onStdout: accept, onStderr: accept });
+      await active.start({
+        from: { file: source },
+        kernel: kernel.buffer,
+        savedComputer: { name: join(directory, phase.startsWith("snapshot") ? "snapshot-computer" : "computer"), mustExist: phase.endsWith("reopen") },
+      });
       const observeMemory = async (stage: string) => {
         const previousOutput = output;
         output = "";
-        const observer = await active!.spawnFromVfs("/bin/pressure", ["pressure", "memory"]);
+        const observer = await active!.spawn("/bin/pressure", ["pressure", "memory"]);
         expect(await observer.exit, output).toBe(0);
         const admission = parseFilesystemMemory(output);
         validateFilesystemMemoryBounds(admission);
@@ -45,7 +47,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         memory.push({ phase, stage, admission, pages });
       };
       await observeMemory("initialized");
-      const process = await active.spawnFromVfs("/bin/pressure", ["pressure", phase === "write" ? "write" : "verify"]);
+      const process = await active.spawn("/bin/pressure", ["pressure", phase === "write" ? "write" : "verify"]);
       expect(await process.exit, output).toBe(0);
       expect(output).toContain("AGGREGATE_PRESSURE_VERIFIED");
       await observeMemory("workload-complete");

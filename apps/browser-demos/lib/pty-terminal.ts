@@ -7,7 +7,7 @@
  */
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import type { BrowserKernel, BrowserKernelBootOptions } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "@host/browser-kernel-host";
 import type { TerminalLinkContext } from "../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "./terminal-links";
 import { loadTerminalBaseFont, TerminalFontWriter } from "./terminal-fonts";
@@ -84,128 +84,33 @@ export class PtyTerminal {
   }
 
   /**
-   * Spawn a program with PTY-backed stdio and connect xterm.js I/O.
-   * Returns a promise that resolves with the exit code.
+   * Run a program on this terminal: a file of the computer, or its bytes.
+   * Resolves with its exit status.
    */
   async spawn(
-    programBytes: ArrayBuffer,
+    program: string | ArrayBuffer,
     argv: string[],
     options?: { env?: string[]; cwd?: string; uid?: number; gid?: number },
   ): Promise<number> {
     await this.waitUntilOpen();
-    // Spawn with PTY enabled. Pass cols/rows pre-spawn so the very first
-    // TIOCGWINSZ from the program returns the real width instead of the
-    // kernel's 80x24 default — TUI renderers that latch onto width on
-    // startup otherwise render with the wrong dimensions until a
-    // SIGWINCH arrives mid-render.
-    let resolveStarted!: (pid: number) => void;
-    let rejectStarted!: (reason?: unknown) => void;
-    const started = new Promise<number>((resolve, reject) => {
-      resolveStarted = resolve;
-      rejectStarted = reject;
-    });
-    const exitPromise = this.kernel.spawn(programBytes, argv, {
+    // The program finds the terminal's size at once. Some look only then, and a
+    // later change could interrupt what they draw first.
+    const { pid, exit } = await this.kernel.spawn(program, argv, {
       ...options,
       pty: true,
       ptyCols: this.terminal.cols,
       ptyRows: this.terminal.rows,
-      onStarted: resolveStarted,
-    });
-    void exitPromise.catch(rejectStarted);
-    const pid = await started;
-    this.pid = pid;
-
-    // Connect PTY output → xterm.js
-    this.kernel.onPtyOutput(pid, this.onPtyOutput);
-
-    // Connect xterm.js input → PTY master
-    const dataDisposable = this.terminal.onData((data: string) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyWrite(this.pid, encoder.encode(data));
-    });
-    this.disposables.push(dataDisposable);
-
-    // Connect xterm.js resize -> PTY winsize. Initial winsize is set
-    // pre-spawn via ptyCols/ptyRows above, so no startup ptyResize is
-    // needed — a redundant call here would raise SIGWINCH on the
-    // just-started process and could interrupt mid-render in TUIs.
-    const resizeDisposable = this.terminal.onResize(({ cols, rows }) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyResize(this.pid, rows, cols);
-    });
-    this.disposables.push(resizeDisposable);
-
-    return exitPromise;
-  }
-
-  /**
-   * Boot the kernel from a pre-built VFS image with PTY-backed stdio and
-   * connect xterm.js I/O. Same as {@link BrowserKernel.boot} but with PTY
-   * forced on. Returns a promise that resolves with the exit code.
-   *
-   * The Rust ProcessTable is the PID authority; the worker returns its
-   * allocation over the spawn round-trip. PTY output that arrives before the
-   * onPtyOutput handler is registered is buffered in BrowserKernel and
-   * drained when the handler attaches.
-   */
-  async boot(options: Omit<BrowserKernelBootOptions, "pty">): Promise<number> {
-    await this.waitUntilOpen();
-    const { pid, exit } = await this.kernel.boot({ ...options, pty: true });
-    this.pid = pid;
-
-    this.kernel.onPtyOutput(pid, this.onPtyOutput);
-
-    const dataDisposable = this.terminal.onData((data: string) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyWrite(this.pid, encoder.encode(data));
-    });
-    this.disposables.push(dataDisposable);
-
-    const resizeDisposable = this.terminal.onResize(({ cols, rows }) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyResize(this.pid, rows, cols);
-    });
-    this.disposables.push(resizeDisposable);
-
-    this.kernel.ptyResize(pid, this.terminal.rows, this.terminal.cols);
-
-    return exit;
-  }
-
-  /**
-   * Spawn a VFS-resident program with PTY-backed stdio and connect
-   * xterm.js I/O. Same wiring as {@link PtyTerminal.spawn} but the
-   * kernel reads the binary out of its own VFS instead of receiving
-   * `programBytes` from the main thread, which often has none.
-   */
-  async spawnFromVfs(
-    programPath: string,
-    argv: string[],
-    options?: { env?: string[]; cwd?: string; uid?: number; gid?: number },
-  ): Promise<number> {
-    await this.waitUntilOpen();
-    const { pid, exit } = await this.kernel.spawnFromVfs(programPath, argv, {
-      ...options,
-      pty: true,
     });
     this.pid = pid;
-
     this.kernel.onPtyOutput(pid, this.onPtyOutput);
-
-    const dataDisposable = this.terminal.onData((data: string) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyWrite(this.pid, encoder.encode(data));
-    });
-    this.disposables.push(dataDisposable);
-
-    const resizeDisposable = this.terminal.onResize(({ cols, rows }) => {
-      if (this.pid < 0) return;
-      this.kernel.ptyResize(this.pid, rows, cols);
-    });
-    this.disposables.push(resizeDisposable);
-
-    this.kernel.ptyResize(pid, this.terminal.rows, this.terminal.cols);
-
+    this.disposables.push(
+      this.terminal.onData((data: string) => {
+        if (this.pid >= 0) this.kernel.ptyWrite(this.pid, encoder.encode(data));
+      }),
+      this.terminal.onResize(({ cols, rows }) => {
+        if (this.pid >= 0) this.kernel.ptyResize(this.pid, rows, cols);
+      }),
+    );
     return exit;
   }
 

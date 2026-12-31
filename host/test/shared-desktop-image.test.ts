@@ -16,14 +16,13 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
   let stdout = '', stderr = '';
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
-    rootfsImage: readFileSync(resolveBinary('programs/shell.kandelo-disk')),
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event),
   });
   try {
-    await host.init();
+    await host.start({ from: readFileSync(resolveBinary('programs/shell.kandelo-disk')) });
     const configBytes = await host.readFileFromVfs('/etc/kandelo/demo.json');
     expect(configBytes).not.toBeNull();
     const config = parseKandeloDemoConfig(new TextDecoder().decode(configBytes!));
@@ -44,7 +43,7 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
 
     for (const backend of ['ordinary', 'memory-group'] as const) {
     stdout = ''; stderr = '';
-    const child = await host.spawnFromVfs('/bin/sh', ['sh', '-c', [
+    const child = await host.spawn('/bin/sh', ['sh', '-c', [
       'for p in /usr/bin/cage /usr/bin/foot /usr/bin/sway /usr/bin/sfwbar /usr/bin/freeciv /usr/bin/scummvm; do',
       '  test -x "$p" || exit 17;',
       'done;',

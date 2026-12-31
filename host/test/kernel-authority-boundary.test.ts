@@ -66,19 +66,20 @@ const hiddenWorkerNames = [
   "launchSpawnedChild",
 ] as const;
 
-const hiddenPackageSymbols = [
-  "createWasmPosixKernelTestHarness",
-  "getWasmPosixKernelRuntimeAccess",
-  "createCentralizedKernelWorkerTestDouble",
-  "createKernelEntryGatedInstance",
-  "createKernelEntryScopedInstance",
-  "invokeScopedKernelExport",
-  "unwrapKernelEntryGatedInstance",
-  "unwrapKernelEntryGatedExport",
-  "kernelEntryInvokerForInstance",
-  "kernelEntryGateForInstance",
-  "KernelEntryGate",
-] as const;
+/** All that the package exports, but for types. What is not for embedders, as
+ * the kernel's wrapper, its Worker and its memory, is not here. */
+const nodeExports = [
+  "BinaryNotFoundError",
+  "NodeKernelHost",
+  "SYSCALL_NAMES",
+  "WASM_PAGE_SIZE",
+  "binariesDir",
+  "findRepoRoot",
+  "resolveBinary",
+  "tryResolveBinary",
+  "tryResolveBinarySet",
+];
+const browserExports = ["SYSCALL_NAMES"];
 
 describe("kernel authority boundary", () => {
   it("keeps raw Wasm authority and white-box hooks off production objects", () => {
@@ -231,22 +232,16 @@ describe("kernel authority boundary", () => {
     expect(Reflect.setPrototypeOf(authority, {})).toBe(false);
   });
 
-  it("omits deep test and raw-entry capabilities from supported packages", () => {
-    for (const entry of [nodeEntry, browserEntry]) {
-      expect(entry.WasmPosixKernel).toBe(WasmPosixKernel);
-      expect(entry.CentralizedKernelWorker).toBe(CentralizedKernelWorker);
-      for (const symbol of hiddenPackageSymbols) {
-        expect(symbol in entry, symbol).toBe(false);
-      }
-    }
+  it("exports only what an embedder can use", () => {
+    expect(Object.keys(nodeEntry).sort()).toEqual(nodeExports);
+    expect(Object.keys(browserEntry)).toEqual(browserExports);
 
     const packageJson = JSON.parse(readFileSync(
       new URL("../package.json", import.meta.url),
       "utf8",
     )) as { exports: Record<string, unknown> };
-    expect(packageJson.exports).not.toHaveProperty("./kernel");
-    expect(packageJson.exports).not.toHaveProperty("./kernel-worker");
-    expect(packageJson.exports).not.toHaveProperty("./kernel-entry-gate");
+    const code = Object.keys(packageJson.exports).filter((path) => !/wasm|rootfs|package\.json/.test(path));
+    expect(code).toEqual([".", "./browser", "./vfs", "./networking", "./framebuffer", "./audio/pcm-audio-worklet.js"]);
   });
 
 });

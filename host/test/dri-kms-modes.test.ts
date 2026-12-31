@@ -24,14 +24,14 @@ describe("KMS display owner notifications through Node's stats handle", () => {
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: "host" });
       const stats = new Int32Array(new SharedArrayBuffer(64));
       host.kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
       const exit = host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer,
         ["kms-display-owner", mode], {
           uid: 1000, gid: 1000,
-          onStarted: started => { pid = started; },
-        });
+          stdin: "open",
+        }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await expect.poll(() => stdout, { timeout: 15_000 }).toContain("owner retained after child exit");
       expect(pid).toBeGreaterThan(0);
       await expect.poll(() => Atomics.load(stats, 8)).toBe(pid);
@@ -82,13 +82,13 @@ describe("KMS modes through the Node guest ioctl channel", () => {
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: "host" });
       host.reportInput(evdevRangeRecord(1024, 512));
       host.kmsSetDisplaySize(1, 960, 540);
-      const exitCode = await host.spawn(
+      const exitCode = await (await host.spawn(
         Uint8Array.from(groupedProgram).buffer,
         ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP },
-      );
+      )).exit;
       expect(exitCode, stderr + stdout).toBe(0);
       expect(stdout).toContain("cached absolute range survives two modesets: ok");
     } finally { await host.destroy(); }

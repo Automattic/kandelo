@@ -14,16 +14,17 @@ async function main(): Promise<number> {
   const command = mariaDbStockCommand(listOnly ? args.slice(1) : args, listOnly);
   const stockImage = prepareMariaDbStockImage(resolve(imagePath), scratch);
   const host = new NodeKernelHost({
-    rootfsImage: readFileSync(stockImage),
-    experimentalResizablePersistencePath: join(scratch, "stock-mariadb-volume"),
     offlineEgressLink: true,
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
   });
 
   try {
-    await host.init();
-    const runner = await host.spawnFromVfs(command.executable, command.argv, command.options);
+    await host.start({
+      from: readFileSync(stockImage),
+      savedComputer: { name: join(scratch, "stock-mariadb-volume") },
+    });
+    const runner = await host.spawn(command.executable, command.argv, command.options);
     const result = await runner.exit;
     if (result !== 0) {
       const log = await host.readFileFromVfs(MARIADB_STOCK_VARDIR + "/log/mysqld.1.err");

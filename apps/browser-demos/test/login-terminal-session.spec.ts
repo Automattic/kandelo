@@ -191,8 +191,8 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       });
       const spawns: Array<{ path: string; argv: string[]; pid: number }> = [];
       const terminalTexts = new Map<string, () => string>();
-      const originalSpawnFromVfs = kernel.spawnFromVfs.bind(kernel);
-      kernel.spawnFromVfs = async (
+      const originalSpawnFromVfs = kernel.spawn.bind(kernel);
+      kernel.spawn = async (
         path: string,
         argv: string[],
         options?: Parameters<typeof originalSpawnFromVfs>[2],
@@ -233,10 +233,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       };
 
       try {
-        await kernel.initFromImage({
-          kernelWasm,
-          vfsImage: image,
-        });
+        await kernel.start({ from: image, kernel: kernelWasm });
         const host = new LiveKernelHost({
           kernel,
           status: "running",

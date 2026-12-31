@@ -42,7 +42,7 @@ describe("UDP beyond the machine on the Node host", () => {
 
   it("is refused without the TCP egress link it uses", async () => {
     const host = new NodeKernelHost({ enableUdpNetwork: true });
-    await expect(host.init(new ArrayBuffer(0))).rejects.toThrow("enableUdpNetwork needs enableTcpNetwork");
+    await expect(host.start({ from: "host", kernel: new ArrayBuffer(0) })).rejects.toThrow("enableUdpNetwork needs enableTcpNetwork");
   });
 
   it("carries a datagram out and its answer back to the socket that sent it", async () => {

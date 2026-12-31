@@ -87,7 +87,7 @@ async function startingHost(host: NodeKernelHost): Promise<{
   worker: MockNodeWorker;
   init: Promise<void>;
 }> {
-  const init = host.init(new ArrayBuffer(8));
+  const init = host.start({ from: "host", kernel: new ArrayBuffer(8) });
   const worker = await Promise.race([
     vi.waitFor(() => {
       // The host also starts the Worker supervisor beside the kernel Worker;
@@ -117,7 +117,7 @@ async function runningProcess(
   host: NodeKernelHost,
   worker: MockNodeWorker,
 ): Promise<{ exit: Promise<number> }> {
-  const spawning = host.spawnFromVfs("/bin/sleep", ["/bin/sleep"]);
+  const spawning = host.spawn("/bin/sleep", ["/bin/sleep"]);
   const spawn = worker.lastMessage("run_program");
   expect(spawn).toBeDefined();
   worker.emit("message", {

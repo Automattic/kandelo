@@ -5,8 +5,8 @@ import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-// A saved computer's limits are on its disk, so they reach the kernel after it
-// has started and before its first process.
+// A saved computer's limits are on its disk, so they reach the kernel when its
+// files can be read and before its first process.
 let program: ReturnType<typeof compileSdkFixture> | undefined;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
@@ -15,7 +15,7 @@ test.beforeAll(() => {
 });
 test.afterAll(() => program?.cleanup());
 
-test("limits set after the start decide how large a program may be", async ({ page, baseURL }) => {
+test("limits that the files ask for decide how large a program may be", async ({ page, baseURL }) => {
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
   image.writeFile("/bin/program", readFileSync(program!.programPath), 0o755);
@@ -26,27 +26,26 @@ test("limits set after the start decide how large a program may be", async ({ pa
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
-    const kernel = new BrowserKernel({ kernelOwnedFs: true, maxMemoryPages: 1024 });
-    const start = async (): Promise<string> => {
+    const run = async (maxMemoryPages: number): Promise<string> => {
+      const kernel = new BrowserKernel({ maxMemoryPages: 1024 });
       try {
-        const { exit } = await kernel.spawnFromVfs("/bin/program", ["program"]);
+        await kernel.start({
+          kernel: await (await fetch("/__limits_kernel")).arrayBuffer(),
+          from: new Uint8Array(await (await fetch("/__limits_image")).arrayBuffer()),
+          limits: async () => {
+            if (await kernel.statVfsPath("/bin/program") === null) throw new Error("the files cannot be read yet");
+            return { maxMemoryPages, maxWorkers: 4 };
+          },
+        });
+        const { exit } = await kernel.spawn("/bin/program", ["program"]);
         return `exit ${await exit}`;
       } catch (error) {
         return /errno \d+/.exec(String(error))?.[0] ?? String(error);
+      } finally {
+        await kernel.destroy();
       }
     };
-    try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__limits_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__limits_image")).arrayBuffer()),
-      });
-      await kernel.setProcessLimits({ maxMemoryPages: 32, maxWorkers: 4 });
-      const small = await start();
-      await kernel.setProcessLimits({ maxMemoryPages: 1024, maxWorkers: 4 });
-      return { small, large: await start() };
-    } finally {
-      await kernel.destroy();
-    }
+    return { small: await run(32), large: await run(1024) };
   }, { url: new URL(`/@fs${module}`, baseURL).href });
   // The program ends with 42.
   expect(result).toEqual({ small: "errno 12", large: "exit 42" });

@@ -80,17 +80,17 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
       const running = async (): Promise<number> => ((await navigator.locks.query()).held ?? [])
         .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length;
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__kill_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__kill_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__kill_image")).arrayBuffer()),
+          kernel: await (await fetch("/__kill_kernel")).arrayBuffer(),
         });
         // The first of these programs compiles the library, and the second
         // runs that module.
         if (mode === "side-module") {
-          await (await kernel.spawnFromVfs("/bin/probe", ["probe", mode])).exit;
+          await (await kernel.spawn("/bin/probe", ["probe", mode])).exit;
           state.stdout = "";
         }
-        const parent = await kernel.spawnFromVfs("/bin/probe", ["probe", mode]);
+        const parent = await kernel.spawn("/bin/probe", ["probe", mode]);
         let most = 0;
         let exited = false;
         const exit = parent.exit.then((status: number) => { exited = true; return status; });

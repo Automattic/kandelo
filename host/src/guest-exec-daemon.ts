@@ -6,7 +6,7 @@
  * (`crates/kandelo-guest-shim`) at every guest program path. Each shim
  * connects to this daemon over a Unix socket and sends `START` with the
  * program's path, argv, environment and working directory; the daemon runs
- * that guest program with `spawnFromVfs`, relays its standard streams,
+ * that guest program with `spawn`, relays its standard streams,
  * signals and terminal size, and answers with its exit status. See
  * docs/plans/2026-12-10-kandelo-ci-container-design.md.
  *
@@ -31,8 +31,8 @@ import {
 
 /** What the daemon needs from its machine (`NodeKernelHost` has all of it). */
 export interface GuestExecHost {
-  spawnFromVfs(
-    path: string,
+  spawn(
+    program: string,
     argv: string[],
     options: {
       env: string[];
@@ -42,7 +42,7 @@ export interface GuestExecHost {
       pty?: boolean;
       ptyRows?: number;
       ptyCols?: number;
-      onStarted?: (pid: number) => void | Promise<void>;
+      stdin?: "open";
     },
   ): Promise<{ pid: number; exit: Promise<number> }>;
   appendStdinData(pid: number, data: Uint8Array): void;
@@ -183,7 +183,7 @@ export class GuestExecDaemon {
     const argv = request.argv.map(text);
     const began = Date.now();
     const host = this.requireHost();
-    host.spawnFromVfs(path, argv, {
+    host.spawn(path, argv, {
       env: request.env.map(text),
       cwd: text(request.cwd),
       uid: this.options.uid,
@@ -191,25 +191,24 @@ export class GuestExecDaemon {
       pty: session.pty,
       ptyRows: request.tty?.rows,
       ptyCols: request.tty?.cols,
-      // Registered as soon as the process exists, before its first output
-      // can arrive. With onStarted, a non-terminal stdin stays open for
-      // appendStdinData.
-      onStarted: (pid) => {
-        session.pid = pid;
-        this.roots.set(pid, session);
-        this.routes.set(pid, pid);
-        this.log(`start ${pid} ${path} ${JSON.stringify(argv.slice(1))}`);
-        session.send(FrameKind.STARTED, encodePid(pid));
-        for (const frame of session.early.splice(0)) this.control(session, frame);
-        this.flushUnrouted();
-        if (session.socket.destroyed) this.kill(session);
-      },
-    }).then(({ pid, exit }) => exit.then((status) => {
+      stdin: "open",
+    }).then(({ pid, exit }) => {
+      // This runs before the program's first output can arrive.
+      session.pid = pid;
+      this.roots.set(pid, session);
+      this.routes.set(pid, pid);
+      this.log(`start ${pid} ${path} ${JSON.stringify(argv.slice(1))}`);
+      session.send(FrameKind.STARTED, encodePid(pid));
+      for (const frame of session.early.splice(0)) this.control(session, frame);
+      this.flushUnrouted();
+      if (session.socket.destroyed) this.kill(session);
+      return exit;
+    }).then((status) => {
       session.exited = true;
       const signal = status > 128 && session.signalled.has(status - 128) ? status - 128 : 0;
-      this.log(`exit ${pid} status ${status}${signal ? ` (signal ${signal})` : ""} after ${Date.now() - began} ms`);
+      this.log(`exit ${session.pid} status ${status}${signal ? ` (signal ${signal})` : ""} after ${Date.now() - began} ms`);
       session.socket.end(encodeFrame(FrameKind.EXIT, encodeExit(status, signal)));
-    })).catch((error: Error) => {
+    }).catch((error: Error) => {
       session.exited = true;
       this.log(`cannot run ${path}: ${error.message}`);
       session.socket.end(encodeFrame(FrameKind.ERROR, new TextEncoder().encode(`${path}: ${error.message}`)));

@@ -229,7 +229,7 @@ describe.skip("quickshell — the Omarchy shell on wlcompositor + dbus", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
@@ -239,7 +239,7 @@ describe.skip("quickshell — the Omarchy shell on wlcompositor + dbus", () => {
             `WLC_THEME_DIR=${themesDir}`,
             `DBUS_SESSION_BUS_ADDRESS=unix:path=${BUS_SOCKET}`,
           ],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value).toContain("THEME bar");
 
@@ -257,7 +257,7 @@ describe.skip("quickshell — the Omarchy shell on wlcompositor + dbus", () => {
             `KANDELO_LOGIN=${loginTarget}`,
             "USER=maker",
           ],
-        });
+        }).then(({ exit }) => exit);
 
         // Gate 1: the shell is up. Its wallpaper is a background-layer
         // surface, its bar a top-layer strip across the top, its three

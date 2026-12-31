@@ -65,36 +65,6 @@
       }
     },
     "./audio/pcm-audio-worklet.js": "./dist/audio/pcm-audio-worklet.js",
-    "./worker-entry": {
-      "browser": {
-        "types": "./dist/worker-entry-browser.d.ts",
-        "default": "./dist/worker-entry-browser.js"
-      },
-      "import": {
-        "types": "./dist/worker-entry.d.ts",
-        "default": "./dist/worker-entry.js"
-      },
-      "require": {
-        "types": "./dist/worker-entry.d.cts",
-        "default": "./dist/worker-entry.cjs"
-      }
-    },
-    "./worker-entry-browser": {
-      "import": {
-        "types": "./dist/worker-entry-browser.d.ts",
-        "default": "./dist/worker-entry-browser.js"
-      }
-    },
-    "./node-kernel-worker-entry": {
-      "import": {
-        "types": "./dist/node-kernel-worker-entry.d.ts",
-        "default": "./dist/node-kernel-worker-entry.js"
-      },
-      "require": {
-        "types": "./dist/node-kernel-worker-entry.d.cts",
-        "default": "./dist/node-kernel-worker-entry.cjs"
-      }
-    },
     "./wasm": "./wasm/kernel.wasm",
     "./kernel.wasm": "./wasm/kernel.wasm",
     "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",

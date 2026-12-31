@@ -21,9 +21,9 @@ async function machine(large = false, foreign = false): Promise<NodeKernelHost> 
     writeFileSync(join(directory, "data"), "foreign bytes");
     extraMounts = [{ mountPoint: "/foreign", hostPath: directory }];
   }
-  const host = new NodeKernelHost({ rootfsImage: await inspectionImage(large), extraMounts });
+  const host = new NodeKernelHost({ extraMounts });
   hosts.push(host);
-  await host.init();
+  await host.start({ from: await inspectionImage(large) });
   return host;
 }
 
@@ -31,13 +31,13 @@ describe("worker-side VFS listing and stat", () => {
   it("inspects live procfs descriptors and device entries through guest close and reaping", async () => {
     const listeners = new Map<number, (data: Uint8Array) => void>();
     const buffered = new Map<number, Uint8Array[]>();
-    const host = new NodeKernelHost({ rootfsImage: await inspectionImage(), onPtyOutput: (pid, data) => {
+    const host = new NodeKernelHost({ onPtyOutput: (pid, data) => {
       const listener = listeners.get(pid);
       if (listener) listener(data);
       else buffered.set(pid, [...(buffered.get(pid) ?? []), data]);
     } });
     hosts.push(host);
-    await host.init();
+    await host.start({ from: await inspectionImage() });
     const result = await virtualInspection(host, (pid, listener) => {
       listeners.set(pid, listener);
       for (const data of buffered.get(pid) ?? []) listener(data);
@@ -101,7 +101,7 @@ describe("worker-side VFS listing and stat", () => {
 
   it("inspects guest writes through symlinks crossing into native scratch mounts", async () => {
     const host = await machine();
-    const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", INSPECTION_MUTATION], { env: ["PATH=/bin:/usr/bin"] });
+    const { exit } = await host.spawn("/bin/bash", ["bash", "-c", INSPECTION_MUTATION], { env: ["PATH=/bin:/usr/bin"] });
     expect(await exit).toBe(0);
     await expect(host.statVfsPath("/inspection/guest/data")).resolves.toMatchObject({ mode: 0o100640, uid: 123, gid: 456, size: 16 });
     const entries = await host.readDirFromVfs("/inspection/guest");

@@ -46,7 +46,6 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   let opened = () => {};
   const left = new Promise<void>((resolve) => { opened = resolve; });
   const host = new NodeKernelHost({
-    rootfsImage: image,
     directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => {
@@ -58,8 +57,8 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   const forever = args[0] === "leave";
   let held: number[] = [];
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
     if (forever) await left;
     const status = forever ? undefined : await exit;
     held = descriptorsOf(...paths);

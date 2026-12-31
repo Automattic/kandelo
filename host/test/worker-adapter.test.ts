@@ -225,7 +225,7 @@ describe("NodeWorkerAdapter stack policy", () => {
     await expectUnsupportedWorkerInit(new NodeWorkerAdapter());
   });
 
-  it("preserves workerData for the public worker entry", async () => {
+  it("runs an entry given by its address with workerData", async () => {
     await expectUnsupportedWorkerInit(
       new NodeWorkerAdapter(
         new URL("../src/worker-entry.ts", import.meta.url),

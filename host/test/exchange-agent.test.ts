@@ -73,9 +73,9 @@ describe("Kandelo exchange userland", () => {
   it.skipIf(!built)(
     "saves what no rule takes to ~/Downloads as the handler account, and follows rule changes",
     async () => {
-      const host = new NodeKernelHost({ rootfsImage: await exchangeImage() });
+      const host = new NodeKernelHost();
       try {
-        await host.init();
+        await host.start({ from: await exchangeImage() });
         const first = await host.exchange.offer([{ name: "notes.txt", source: new Blob(["first"]) }])
           .catch(async (error: Error) => {
             const log = decode(await host.readFileFromVfs("/var/log/kxchgd.log"));
@@ -138,10 +138,10 @@ describe("Kandelo exchange userland", () => {
   );
 
   it.skipIf(!built)("publishes stored and streamed outputs with kandelo-publish", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await exchangeImage() });
+    const host = new NodeKernelHost();
     const listening = new AbortController();
     try {
-      await host.init();
+      await host.start({ from: await exchangeImage() });
       const outputs: Record<string, { kind: string; mime?: string; text: string }> = {};
       host.exchange.onOutput(
         async (output) => {
@@ -156,9 +156,9 @@ describe("Kandelo exchange userland", () => {
         const bytes = read(path);
         return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       };
-      expect(await host.spawn(program(publish!), ["kandelo-publish", "--mime", "text/plain", "/tmp/report.txt"])).toBe(0);
+      expect(await (await host.spawn(program(publish!), ["kandelo-publish", "--mime", "text/plain", "/tmp/report.txt"])).exit).toBe(0);
       expect(
-        await host.spawn(program(publish!), ["kandelo-publish", "--stream", "--name", "hello.txt", "--", "/usr/bin/hello"]),
+        await (await host.spawn(program(publish!), ["kandelo-publish", "--stream", "--name", "hello.txt", "--", "/usr/bin/hello"])).exit,
       ).toBe(0);
       const deadline = Date.now() + 20_000;
       while (Object.keys(outputs).length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
@@ -174,18 +174,17 @@ describe("Kandelo exchange userland", () => {
   it.skipIf(!built)("reports each output's ID to its publisher, even when the host releases it at once", async () => {
     let printed = "";
     const host = new NodeKernelHost({
-      rootfsImage: await exchangeImage(),
       onStdout: (_pid, data) => { printed += new TextDecoder().decode(data); },
     });
     const listening = new AbortController();
     try {
-      await host.init();
+      await host.start({ from: await exchangeImage() });
       const taken: string[] = [];
       host.exchange.onOutput((output) => { taken.push(output.id); }, { signal: listening.signal });
       await host.writeFileToVfs("/tmp/report.txt", text("a report"));
       const program = new Uint8Array(readFileSync(publish!)).buffer;
       for (let i = 0; i < 20; i++) {
-        expect(await host.spawn(program, ["kandelo-publish", "/tmp/report.txt"])).toBe(0);
+        expect(await (await host.spawn(program, ["kandelo-publish", "/tmp/report.txt"])).exit).toBe(0);
         // The name is free again once the host has released the output.
         const deadline = Date.now() + 20_000;
         while ((taken.length <= i || host.exchange.stats().leases > 0) && Date.now() < deadline) {
@@ -200,9 +199,9 @@ describe("Kandelo exchange userland", () => {
   }, 60_000);
 
   it.skipIf(!built)("does not run as root without saying so in exchange.conf", async () => {
-    const host = new NodeKernelHost({ rootfsImage: await exchangeImage() });
+    const host = new NodeKernelHost();
     try {
-      await host.init();
+      await host.start({ from: await exchangeImage() });
       await host.writeFileToVfs("/etc/kandelo/exchange.conf", text("user nobody-here\n"));
       const states: unknown[] = [];
       const unsubscribe = host.exchange.onConsumer((state) => states.push(state));
@@ -220,14 +219,13 @@ describe("Kandelo exchange userland", () => {
   it.skipIf(!built)("manages rules and sessions with kandelo-exchange", async () => {
     let out = "";
     const host = new NodeKernelHost({
-      rootfsImage: await exchangeImage(),
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
     });
     const bytes = readFileSync(helper!);
     const run = (...args: string[]) =>
-      host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["kandelo-exchange", ...args]);
+      host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["kandelo-exchange", ...args]).then(({ exit }) => exit);
     try {
-      await host.init();
+      await host.start({ from: await exchangeImage() });
       expect(await run("handler", "add", "20-wad", "--extension", ".wad", "--run", "/usr/libexec/kandelo/exchange-save")).toBe(0);
       expect(await run("handler", "mask", "99-save")).toBe(0);
       out = "";
@@ -254,7 +252,6 @@ describe("Kandelo exchange userland", () => {
     let out = "";
     let err = "";
     const host = new NodeKernelHost({
-      rootfsImage: await exchangeImage(),
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
     });
@@ -263,10 +260,10 @@ describe("Kandelo exchange userland", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     const spawnFile = (path: string, argv: string[]) => {
       const bytes = readFileSync(path);
-      return host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), argv);
+      return host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), argv).then(({ exit }) => exit);
     };
     try {
-      await host.init();
+      await host.start({ from: await exchangeImage() });
       let published = false;
       // Hold the lease, so the output stays in outbox/ while the tools look.
       host.exchange.onOutput(async () => { published = true; await held; }, { signal: listening.signal });

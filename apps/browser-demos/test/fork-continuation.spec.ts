@@ -101,7 +101,7 @@ async function runBrowserFixture(
         // larger shell image or its package publication state.
         const imageOwner = KandeloImageFs.create(new Uint8Array(imageModuleBytes));
         const vfsImage = await imageOwner.saveImage();
-        await kernel.initFromImage({ vfsImage });
+        await kernel.start({ from: vfsImage });
         initialized = true;
 
         const response = await fetch(fixtureUrl);
@@ -110,10 +110,10 @@ async function runBrowserFixture(
             `fixture fetch failed: ${response.status} ${fixtureUrl}`,
           );
         }
-        const exitCode = await kernel.spawn(
+        const exitCode = await (await kernel.spawn(
           await response.arrayBuffer(),
           [argv0],
-        );
+        )).exit;
         return { exitCode, stdout, stderr, diagnostics };
       } finally {
         if (initialized) await kernel.destroy();

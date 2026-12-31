@@ -163,8 +163,7 @@ export interface SpawnOptions {
   /**
    * All of the program's input, or `"open"` if `appendStdinData` and
    * `setStdinData` will give it. Without it, the program finds the end of its
-   * input at once, unless there is `onStarted`: then its input is open. Not for
-   * a program with a terminal, which reads that.
+   * input at once. Not for a program with a terminal, which reads that.
    */
   stdin?: Uint8Array | "open";
   /** Run the program on a terminal. */
@@ -172,10 +171,6 @@ export interface SpawnOptions {
   /** The terminal's first size, which the program finds when it starts. */
   ptyCols?: number;
   ptyRows?: number;
-  /** Limit heap growth to protect thread channel pages */
-  maxAddr?: number;
-  /** Called once the program has started, before anybody waits for its end. */
-  onStarted?: (pid: number) => void | Promise<void>;
 }
 
 export interface VfsFileSnapshot {
@@ -446,42 +441,33 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   // ── Programs ──
 
-  /** Run a program that the machine need not have, and wait for its end. */
-  async spawn(programBytes: ArrayBuffer, argv: string[], options?: SpawnOptions): Promise<number> {
-    // The caller keeps its bytes.
-    const { exit } = await this.#run(programBytes.slice(0), argv, options);
-    return exit;
-  }
-
-  /** Run a file of the machine, and wait until it has started. */
-  async spawnFromVfs(
-    programPath: string, argv: string[], options?: SpawnOptions,
+  /**
+   * Run a program: a file of the computer, or its bytes, which the computer need
+   * not have. Resolves once it has started, with how it ends.
+   */
+  async spawn(
+    program: string | ArrayBuffer | Uint8Array, argv: string[], options: SpawnOptions = {},
   ): Promise<{ pid: number; exit: Promise<number> }> {
-    return this.#run(programPath, argv, options);
+    const { pty = false, ownedJob, env, ptyRows, ptyCols, stdin = pty ? "open" : new Uint8Array(), ...how } = options;
+    // The caller keeps its bytes.
+    const file = typeof program === "string" ? program : program instanceof Uint8Array
+      ? new Uint8Array(program).buffer : program.slice(0);
+    const startedAfter = this.#exitSequence;
+    const pid = await this.ask({
+      type: "run_program", program: file, ownedJob, terminal: pty,
+      order: encodeOwnerProgram({
+        ...how, argv, env: this.environment(env), terminal: pty ? { rows: ptyRows, columns: ptyCols } : undefined,
+      }),
+      stdin: stdin === "open" ? undefined : stdin,
+    }, typeof file === "string" ? [] : [file]) as number;
+    const exit = this.#exitOf(pid, startedAfter);
+    this.options.onProcessEvent?.({ kind: "spawn", pid });
+    return { pid, exit };
   }
 
   /** The environment of a program that is to have `given`. */
   protected environment(given: readonly string[] = []): string[] {
     return withVariables(given, CERTIFICATES);
-  }
-
-  async #run(
-    program: string | ArrayBuffer, argv: string[], options: SpawnOptions = {},
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    const { pty = false, onStarted, ownedJob, env, ptyRows, ptyCols, stdin, ...how } = options;
-    const input = stdin ?? (pty || onStarted ? "open" : new Uint8Array());
-    const startedAfter = this.#exitSequence;
-    const pid = await this.ask({
-      type: "run_program", program, ownedJob, terminal: pty,
-      order: encodeOwnerProgram({
-        ...how, argv, env: this.environment(env), terminal: pty ? { rows: ptyRows, columns: ptyCols } : undefined,
-      }),
-      stdin: input === "open" ? undefined : input,
-    }, typeof program === "string" ? [] : [program]) as number;
-    const exit = this.#exitOf(pid, startedAfter);
-    this.options.onProcessEvent?.({ kind: "spawn", pid });
-    await onStarted?.(pid);
-    return { pid, exit };
   }
 
   // ── The end of processes and of the machine ──

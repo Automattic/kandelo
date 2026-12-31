@@ -586,10 +586,10 @@ describe("LiveKernelHost: raw VFS surface", () => {
 
 describe("LiveKernelHost: owned jobs", () => {
   const ownedJobKernel = (exit: Promise<number>) => {
-    const spawnFromVfs = vi.fn(async () => ({ pid: 7, exit }));
+    const spawn = vi.fn(async () => ({ pid: 7, exit }));
     const readOwnedJob = vi.fn(async () => ({ expired: true as const, oldest: 0 }));
     const releaseOwnedJob = vi.fn(async () => {});
-    return { spawnFromVfs, readOwnedJob, releaseOwnedJob };
+    return { spawn, readOwnedJob, releaseOwnedJob };
   };
 
   it("names the family, bounds it and gives it an immediate stdin EOF", async () => {
@@ -604,7 +604,7 @@ describe("LiveKernelHost: owned jobs", () => {
       gid: 1000,
     });
 
-    expect(kernel.spawnFromVfs).toHaveBeenCalledWith("/bin/bash", ["bash", "-c", "true"], {
+    expect(kernel.spawn).toHaveBeenCalledWith("/bin/bash", ["bash", "-c", "true"], {
       ownedJob: { id: "job-1", timeoutMs: 1234 },
       cwd: "/home/maker",
       env: ["FOO=bar"],
@@ -621,7 +621,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
     await host.startOwnedJob("job-1", "/bin/sh", ["sh", "-c", "cat > /tmp/foo"], { timeoutMs: 1234, stdin });
 
-    expect(kernel.spawnFromVfs).toHaveBeenCalledWith("/bin/sh", ["sh", "-c", "cat > /tmp/foo"], expect.objectContaining({ stdin }));
+    expect(kernel.spawn).toHaveBeenCalledWith("/bin/sh", ["sh", "-c", "cat > /tmp/foo"], expect.objectContaining({ stdin }));
   });
 
   it("consumes the root exit so a destroyed machine cannot reject unhandled", async () => {
@@ -653,7 +653,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("rejects when the attached kernel cannot own a command family", async () => {
     const host = new LiveKernelHost();
-    host.attachKernel({ spawnFromVfs: async () => ({ pid: 1, exit: Promise.resolve(0) }) } as any);
+    host.attachKernel({ spawn: async () => ({ pid: 1, exit: Promise.resolve(0) }) } as any);
     await expect(
       host.startOwnedJob("job-1", "/bin/bash", ["bash"], { timeoutMs: 1 }),
     ).rejects.toThrow("cannot own a command family");
@@ -687,7 +687,7 @@ describe("LiveKernelHost: bound owned job scopes", () => {
     let token = { closed: false };
     const kernel = {
       getOwnedJobLifetime: () => token,
-      spawnFromVfs: vi.fn(async () => ({ pid: 1, exit: Promise.resolve(0) })),
+      spawn: vi.fn(async () => ({ pid: 1, exit: Promise.resolve(0) })),
       readOwnedJob: vi.fn(async () => ({ expired: true as const, oldest: 0, next: 0 })),
       releaseOwnedJob: vi.fn(async () => {}),
     };
@@ -725,7 +725,7 @@ describe("LiveKernelHost: bound owned job scopes", () => {
     await expect(scope.start("old-command", "/bin/sh", [], {})).rejects.toThrow("OWNED_JOB_OWNER_CLOSED");
     await expect(scope.read("old-command", 0, 1)).rejects.toThrow("OWNED_JOB_OWNER_CLOSED");
     await expect(scope.release("old-command")).rejects.toThrow("OWNED_JOB_OWNER_CLOSED");
-    expect(owner.kernel.spawnFromVfs).not.toHaveBeenCalled();
+    expect(owner.kernel.spawn).not.toHaveBeenCalled();
   });
 });
 
@@ -1330,7 +1330,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const writes: [number, string][] = [];
     const encoder = new TextEncoder();
     const host = new LiveKernelHost({ kernel: {
-      spawnFromVfs: async () => ({ pid: nextPid++, exit: new Promise<number>(() => {}) }),
+      spawn: async () => ({ pid: nextPid++, exit: new Promise<number>(() => {}) }),
       onPtyOutput(pid: number, callback: (bytes: Uint8Array) => void) {
         output.set(pid, callback); callback(encoder.encode("kandelo$ "));
       },
@@ -1352,7 +1352,7 @@ describe("LiveKernelHost: shell command queue", () => {
       const write = vi.fn();
       const host = new LiveKernelHost({
         kernel: {
-          spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+          spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
           onPtyOutput(_pid: number, callback: typeof onOutput) {
             onOutput = callback;
             callback(encoder.encode("kandelo$ "));
@@ -1389,7 +1389,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const writes: string[] = [];
     const host = new LiveKernelHost({
       kernel: {
-        spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+        spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: typeof onOutput) {
           onOutput = callback;
           callback(encoder.encode("kandelo$ "));
@@ -1445,14 +1445,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawn(
-          _programBytes: ArrayBuffer,
-          _argv: string[],
-          options?: { onStarted?: (pid: number) => void | Promise<void> },
-        ) {
-          void options?.onStarted?.(37);
-          return new Promise<number>(() => {});
-        },
+        spawn: async () => ({ pid: 37, exit: new Promise<number>(() => {}) }),
         onPtyOutput(pid: number) {
           outputPids.push(pid);
         },
@@ -1477,16 +1470,14 @@ describe("LiveKernelHost: shell command queue", () => {
   });
 
   it("starts an image-owned shell from the VFS without redundant program bytes", async () => {
-    const spawnFromVfs = vi.fn(async () => ({
+    const spawn = vi.fn(async () => ({
       pid: 41,
       exit: new Promise<number>(() => {}),
     }));
-    const spawn = vi.fn();
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn,
-        spawnFromVfs,
         onPtyOutput() {},
         ptyResize() {},
         ptyWrite() {},
@@ -1503,7 +1494,7 @@ describe("LiveKernelHost: shell command queue", () => {
 
     await host.attachPty("/dev/pts/0", { cols: 100, rows: 30 });
 
-    expect(spawnFromVfs).toHaveBeenCalledWith(
+    expect(spawn).toHaveBeenCalledWith(
       "/usr/bin/dash",
       ["dash", "-l", "-i"],
       expect.objectContaining({
@@ -1515,7 +1506,6 @@ describe("LiveKernelHost: shell command queue", () => {
         ptyRows: 30,
       }),
     );
-    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("leaves the winsize to the visible terminal when commands are written headlessly", async () => {
@@ -1524,7 +1514,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const resizes: Array<[number, number, number]> = [];
     const host = new LiveKernelHost({
       kernel: {
-        spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+        spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: (data: Uint8Array) => void) {
           onOutput = callback;
           callback(encoder.encode("kandelo$ "));
@@ -1558,13 +1548,13 @@ describe("LiveKernelHost: shell command queue", () => {
   });
 
   it("spawns a headlessly attached shell at the size the visible terminal last set", async () => {
-    const spawnFromVfs = vi.fn(async () => ({
+    const spawn = vi.fn(async () => ({
       pid: 100,
       exit: new Promise<number>(() => {}),
     }));
     const host = new LiveKernelHost({
       kernel: {
-        spawnFromVfs,
+        spawn,
         onPtyOutput() {},
         ptyResize() {},
         ptyWrite() {},
@@ -1581,8 +1571,8 @@ describe("LiveKernelHost: shell command queue", () => {
     // The shell has since exited; a headless attach respawns it.
     await host.attachPty("/dev/pts/0");
 
-    expect(spawnFromVfs).toHaveBeenCalledTimes(2);
-    expect(spawnFromVfs).toHaveBeenLastCalledWith(
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenLastCalledWith(
       "/bin/bash",
       ["bash", "-l", "-i"],
       expect.objectContaining({ ptyCols: 174, ptyRows: 51 }),
@@ -1596,25 +1586,6 @@ describe("LiveKernelHost: shell command queue", () => {
     })).toThrow("requires programPath or programBytes");
   });
 
-  it("reports when a VFS-only shell is used with a kernel that cannot spawn it", async () => {
-    const host = new LiveKernelHost({
-      kernel: {
-        ...makeVfs({ "/etc/passwd": "" }),
-        spawn: vi.fn(),
-        onPtyOutput() {},
-        ptyResize() {},
-        ptyWrite() {},
-      } as any,
-    });
-    host.setDefaultShell({
-      programPath: "/bin/sh",
-      argv: ["sh", "-i"],
-    });
-
-    await expect(host.attachPty("/dev/pts/0", { cols: 80, rows: 24 }))
-      .rejects.toThrow("does not support spawnFromVfs");
-  });
-
   it("does not treat heredoc continuation prompts as command completion", async () => {
     const encoder = new TextEncoder();
     let onOutput: ((data: Uint8Array) => void) | null = null;
@@ -1626,7 +1597,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+        spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: (data: Uint8Array) => void) {
           onOutput = callback;
           callback(encoder.encode("kandelo$ "));
@@ -1674,7 +1645,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+        spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: (data: Uint8Array) => void) {
           onOutput = callback;
           callback(encoder.encode("kandelo$ "));
@@ -1718,7 +1689,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
+        spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: (data: Uint8Array) => void) {
           callback(encoder.encode("kandelo$ "));
         },
@@ -1767,7 +1738,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => {
+        spawn: async () => {
           spawnCalls++;
           await spawnGate;
           const pid = allocatedPids.shift()!;
@@ -1825,7 +1796,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => {
+        spawn: async () => {
           const pid = allocatedPids.shift()!;
           livePids.add(pid);
           return { pid, exit: new Promise<number>(() => {}) };
@@ -1892,7 +1863,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const host = new LiveKernelHost({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
-        spawnFromVfs: async () => {
+        spawn: async () => {
           const pid = allocatedPids.shift()!;
           const exit = new Promise<number>((resolve) => {
             exitResolvers.set(pid, resolve);
@@ -1983,8 +1954,7 @@ function terminalSessionHarness(
   let maximumActiveProcesses = 0;
 
   const kernel: KernelLike = {
-    spawn: vi.fn(),
-    async spawnFromVfs(programPath, argv, options) {
+    async spawn(program, argv, options) {
       if (nextSpawnError) {
         const error = nextSpawnError;
         nextSpawnError = null;
@@ -1993,7 +1963,7 @@ function terminalSessionHarness(
       const pid = nextPid++;
       spawns.push({
         pid,
-        programPath,
+        programPath: program as string,
         argv: argv.slice(),
         uid: options?.uid,
         gid: options?.gid,
@@ -3745,18 +3715,18 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 });
 
 it("owns a fresh PTY through its normal configured account and does not adopt another terminal", async () => {
-  const spawnFromVfs = vi.fn(async () => ({ pid: 100, exit: new Promise<number>(() => {}) }));
+  const spawn = vi.fn(async () => ({ pid: 100, exit: new Promise<number>(() => {}) }));
   const host = new LiveKernelHost({ kernel: {
-    spawnFromVfs, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
+    spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
   } as any });
   host.setDefaultShell({ programPath: "/bin/bash", argv: ["bash", "-i"], env: ["HOME=/home/maker"], uid: 1000, gid: 1000 });
   const handle = await host.attachPty("/dev/pts/4", undefined, { id: "activity-one", timeoutMs: 0 });
-  expect(spawnFromVfs).toHaveBeenCalledWith("/bin/bash", ["bash", "-i"], expect.objectContaining({
+  expect(spawn).toHaveBeenCalledWith("/bin/bash", ["bash", "-i"], expect.objectContaining({
     pty: true, ownedJob: { id: "activity-one", timeoutMs: 0 }, uid: 1000, gid: 1000, env: ["HOME=/home/maker"],
   }));
   handle.close();
   await host.attachPty("/dev/pts/4");
-  expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+  expect(spawn).toHaveBeenCalledTimes(1);
   await expect(host.attachPty("/dev/pts/4", undefined, { id: "another", timeoutMs: 0 })).rejects.toThrow("fresh PTY");
 });
 
@@ -3765,9 +3735,9 @@ it("an owned terminal's root exit cannot restart a login outside its family", as
   try {
     let finish!: (code: number) => void;
     const exit = new Promise<number>(resolve => { finish = resolve; });
-    const spawnFromVfs = vi.fn(async () => ({ pid: 100, exit }));
+    const spawn = vi.fn(async () => ({ pid: 100, exit }));
     const host = new LiveKernelHost({ kernel: {
-      spawnFromVfs, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
+      spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
     } as any });
     const login = { programPath: "/bin/login", argv: ["login", "-p", "-f", "maker"], uid: 0, gid: 0 };
     host.setTerminalSessionPolicy({ initial: login, afterExit: login, shortRunThresholdMs: 2000, initialRestartDelayMs: 250, maximumRestartDelayMs: 5000 });
@@ -3775,7 +3745,7 @@ it("an owned terminal's root exit cannot restart a login outside its family", as
     finish(0); await exit;
     await vi.advanceTimersByTimeAsync(5000);
     await host.attachPty("/dev/pts/4");
-    expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });

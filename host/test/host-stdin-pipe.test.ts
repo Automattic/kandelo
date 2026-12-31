@@ -61,14 +61,13 @@ describe("host-supplied stdin", () => {
     const reading = new Promise<void>(resolve => { readerReady = resolve; });
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
         if (stdout === "hello" && receivedAt === 0) receivedAt = performance.now();
       },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
-    await host.init();
+    await host.start({ from: "default" });
     const unsubscribe = host.subscribeSyscalls(event => {
       if (pid !== 0 && event.pid >= pid && event.nr === 3 && (event.args[0] === 0 || event.args[0] === 0n)) readerReady();
     });
@@ -76,7 +75,7 @@ describe("host-supplied stdin", () => {
     try {
       const bytes = readFileSync(dash);
       const exit = host.spawn(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),
-        ["sh", "-c", "head -c 5"], {onStarted: started => { pid = started; }});
+        ["sh", "-c", "head -c 5"], {stdin: "open"}).then(({ pid: started, exit }) => { pid = started; return exit; });
       await Promise.race([
         reading,
         exit.then(code => { throw new Error(`reader exited before reading stdin: ${code}; ${stderr}`); }),
@@ -116,15 +115,14 @@ describe("host-supplied stdin", () => {
       let out = "";
       const host = new NodeKernelHost({
         maxWorkers: 4,
-        rootfsImage: "default",
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });
-      await host.init();
+      await host.start({ from: "default" });
       try {
         let pid = 0;
         const exit = host.spawn(dashBytes(), ["sh", "-c", "exec 0<&-; sleep 1; echo closed-ok"], {
-          onStarted: (p) => { pid = p; },
-        });
+          stdin: "open",
+        }).then(({ pid: p, exit }) => { pid = p; return exit; });
         await new Promise((r) => setTimeout(r, 400)); // fd 0 closed by now
         host.appendStdinData(pid, enc("after close\n"));
         host.appendStdinData(pid, enc("again\n"));
@@ -132,7 +130,7 @@ describe("host-supplied stdin", () => {
         host.appendStdinData(pid, enc("after exit\n"));
         host.setStdinData(pid, enc("after exit, closing\n"));
         // The kernel still runs programs.
-        expect(await host.spawn(dashBytes(), ["sh", "-c", "echo alive"], {})).toBe(0);
+        expect(await (await host.spawn(dashBytes(), ["sh", "-c", "echo alive"], {})).exit).toBe(0);
         expect(out).toBe("closed-ok\nalive\n");
       } finally {
         await host.destroy();
@@ -143,10 +141,9 @@ describe("host-supplied stdin", () => {
       let out = "";
       const host = new NodeKernelHost({
         maxWorkers: 4,
-        rootfsImage: "default",
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });
-      await host.init();
+      await host.start({ from: "default" });
       try {
         // The child prints its pid, then becomes `head -c 5` reading the
         // fd 0 it inherited from the spawned shell.
@@ -154,7 +151,7 @@ describe("host-supplied stdin", () => {
           dashBytes(),
           ["sh", "-c", "sh -c 'echo \"child=$$\"; exec head -c 5'; echo; echo done"],
           { stdin: "open" },
-        );
+        ).then(({ exit }) => exit);
         const deadline = Date.now() + 30_000;
         let child = 0;
         while (child === 0 && Date.now() < deadline) {

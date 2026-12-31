@@ -48,14 +48,15 @@ async function withShellHost<T>(
   let output = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(shellImage!)),
-    rootfsLazyUrlBase: LAZY_URL_BASE,
-    rootfsLazyAssets: [closedAsset(COREUTILS_URL, coreutils!)],
     onStdout: (_pid, bytes) => { output += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { output += decoder.decode(bytes); },
   });
   try {
-    await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+    await host.start({
+      from: new Uint8Array(readFileSync(shellImage!)),
+      kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
+      lazyFiles: { urlBase: LAZY_URL_BASE, closedAssets: [closedAsset(COREUTILS_URL, coreutils!)] },
+    });
     return await run(host, () => output);
   } finally {
     await host.destroy().catch(() => {});
@@ -63,7 +64,7 @@ async function withShellHost<T>(
 }
 
 async function bash(host: NodeKernelHost, script: string): Promise<number> {
-  const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+  const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script], {
     env: ["PATH=/usr/bin:/bin", "HOME=/root"],
     uid: 0,
     gid: 0,
@@ -88,7 +89,7 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
       const setup = "cp /bin/bash /tmp/fork-original && ln /tmp/fork-original /tmp/fork-link";
       expect(await bash(host, setup), output()).toBe(0);
       const run = async (path: string, script: string) => {
-        const { exit } = await host.spawnFromVfs(path, [path, "-c", script], { uid: 0, gid: 0 });
+        const { exit } = await host.spawn(path, [path, "-c", script], { uid: 0, gid: 0 });
         expect(await exit, output()).toBe(0);
       };
       const before = await host.getWasmModuleCacheStats();
@@ -175,7 +176,7 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
         const path = "/tmp/test-pthread";
         await host.writeFileToVfs(path, new Uint8Array(readFileSync(pthreadProgram)), 0o755);
         const run = async () => {
-          const { exit } = await host.spawnFromVfs(path, ["test-pthread"], { uid: 0, gid: 0 });
+          const { exit } = await host.spawn(path, ["test-pthread"], { uid: 0, gid: 0 });
           expect(await exit, output()).toBe(0);
         };
         const start = await host.getWasmModuleCacheStats();

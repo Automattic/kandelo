@@ -32,7 +32,6 @@ describe("Harper package on Kandelo", () => {
     let stderr = "";
     let peer: HarperLspProbe | undefined;
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(), rootfsLazyAssetDirectory: lazyDirectory, rootfsLazyAssets: assets,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -40,11 +39,15 @@ describe("Harper package on Kandelo", () => {
     host.subscribeLazyDownloads(event => downloads.push(event));
     const env = ["HOME=/home/maker", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"];
     try {
-      await host.init(new Uint8Array(readFileSync(resolveBinary("kernel.wasm"))).buffer);
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: new Uint8Array(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+        lazyFiles: { assetDirectory: lazyDirectory, closedAssets: assets },
+      });
       expect(downloads).toEqual([]);
       const runCli = async (args: string[], stdin = "") => {
         stdout = ""; stderr = "";
-        const { exit } = await host.spawnFromVfs("/usr/bin/harper-cli", ["harper-cli", ...args], {
+        const { exit } = await host.spawn("/usr/bin/harper-cli", ["harper-cli", ...args], {
           stdin: new TextEncoder().encode(stdin), env, uid: 1000, gid: 1000,
         });
         return { code: await exit, stdout, stderr };
@@ -64,9 +67,9 @@ describe("Harper package on Kandelo", () => {
       expect(JSON.parse(comments.stdout)[0].lints.map((lint: any) => lint.matched_text)).toEqual(["an"]);
       let pid = -1;
       peer = new HarperLspProbe((bytes, eof) => eof ? host.setStdinData(pid, bytes) : host.appendStdinData(pid, bytes));
-      const started = await host.spawnFromVfs("/usr/bin/harper-ls", ["harper-ls", "--stdio"], {
-        env, uid: 1000, gid: 1000, onStarted: value => { pid = value; },
-      });
+      const started = await host.spawn("/usr/bin/harper-ls", ["harper-ls", "--stdio"], {
+        env, uid: 1000, gid: 1000, stdin: "open",
+      }).then(({ pid: value, exit }) => { pid = value; return { pid: value, exit }; });
       const result = await exerciseHarperLsp(peer);
       expect(await started.exit, stderr).toBe(0);
       expect(result.initialization.serverInfo.name).toBe("harper-ls");
