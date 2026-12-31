@@ -16,7 +16,7 @@ import {
 } from "../../images/vfs/lib/demo-login";
 import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { INPUT_GROUP, VIDEO_GROUP } from "./support/device-groups";
+import { AUDIO_GROUP, INPUT_GROUP, VIDEO_GROUP } from "./support/device-groups";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const decoder = new TextDecoder();
@@ -111,7 +111,7 @@ describe("canonical demo login image policy", () => {
     );
     expect(readText(fs, "/etc/shadow")).toContain("root:*:");
     // The groups of the devices are there although this image has its own file.
-    expect(readText(fs, "/etc/group")).toContain(`wheel:x:10:maker\ninput:x:${INPUT_GROUP}:maker\nvideo:x:${VIDEO_GROUP}:maker\n`);
+    expect(readText(fs, "/etc/group")).toContain(`wheel:x:10:maker\ninput:x:${INPUT_GROUP}:maker\naudio:x:${AUDIO_GROUP}:maker\nvideo:x:${VIDEO_GROUP}:maker\n`);
     expect(readText(fs, "/etc/sudoers")).toBe("%wheel ALL=(ALL:ALL) ALL\n");
     expect(readText(fs, DEMO_AUTOLOGIN_MOTD_PATH)).toContain(
       `login: ${DEMO_LOGIN_USERNAME}`,

@@ -34,7 +34,7 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       document.body.replaceChildren(canvas);
       const child = state.child = await kernel.spawn("/usr/bin/dosbox-pure",
         ["dosbox-pure", "/games/dosbox.conf"], {
-          pty: true, uid: 1000, gid: 1000, groups: [23, 44],
+          pty: true, uid: 1000, gid: 1000, groups: [23, 29, 44],
           env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"],
         });
       child.exit.catch(() => {});

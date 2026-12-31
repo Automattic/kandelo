@@ -62,6 +62,8 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
     const process = await host.spawn("/bin/bash", ["bash", ...args], {
       uid: 1000,
       gid: 1000,
+      // Input, sound and screen, as `login` gives them to maker.
+      groups: [23, 29, 44],
       env: ["HOME=/home/maker", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "TERM=dumb"],
       cwd: "/home/maker",
       stdin,

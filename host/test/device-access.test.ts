@@ -1,7 +1,6 @@
 /**
- * Who may use the devices that show, or take, what a person does with the
- * machine. A program of another user must not read what is typed or pasted, nor
- * take the screen.
+ * Who may use the devices of the person at the machine. A program of another
+ * user must not read what is typed or pasted, take the screen, or play sound.
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -9,7 +8,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { hostKeyPress } from "../src/input/host-input";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "./support/device-groups";
+import { AUDIO_GROUP, DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "./support/device-groups";
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let image: Uint8Array;
@@ -30,6 +29,7 @@ const DEVICES = [
   ["/dev/kandelo/clipboard", INPUT_GROUP, "text pasted password"],
   ["/dev/fb0", VIDEO_GROUP, "holds the screen"],
   ["/dev/dri/card0", VIDEO_GROUP, "holds the display"],
+  ["/dev/dsp", AUDIO_GROUP, "plays"],
 ] as const;
 
 async function run(device: string, options: { uid?: number; gid?: number; groups?: number[] }): Promise<string> {

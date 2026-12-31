@@ -803,7 +803,7 @@ the margin are translator loop hoisting and lower syscall latency.
 - The page reports pointer events as they are (`host/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). A framebuffer program gets mouse motion only while the lock is held. Press `Esc` to release the lock.
 - Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
-- Only root and members of the group `input` can open the devices of `/dev/input`, and only root and `video` the screen (`/dev/fb0`, `/dev/dri/card0`). `maker` is in both ([architecture](architecture.md#who-may-open-the-devices)).
+- Only root and members of the group `input` can open the devices of `/dev/input`, only root and `video` the screen (`/dev/fb0`, `/dev/dri/card0`), and only root and `audio` the sound (`/dev/dsp`). `maker` is in all three ([architecture](architecture.md#who-may-open-the-devices)).
 - Single-owner device (one process can hold `/dev/input/mice` open at a time; second open from another pid returns `EBUSY`).
 
 The kernel remembers the key code delivered for each held key, so its release
