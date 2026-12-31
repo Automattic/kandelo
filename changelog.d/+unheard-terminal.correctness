@@ -1,0 +1,1 @@
+**One terminal that nobody listens to no longer breaks the others.** In a browser, a program that wrote more than 64 KiB to its terminal before `onPtyOutput` was called made every later `onPtyOutput` fail, for all programs, until the computer was destroyed.
