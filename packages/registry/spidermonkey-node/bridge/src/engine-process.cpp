@@ -305,6 +305,9 @@ JSContext* NewProcessContext(){
   // Reflect.apply. A nested interpreter for each would use up the native stack
   // long before V8 reports too much recursion.
   JS::ContextOptionsRef(cx).setInlineForwardedCalls(true);
+  // V8 starts no script after an execution was terminated until the embedding
+  // cancels the termination. The engine otherwise forgets it at once.
+  JS::ContextOptionsRef(cx).setUncatchableErrorTerminates(true);
   // The shared ESR engine sweeps its tenured ArrayBuffer backing in the
   // nonincremental collector on the calling thread. Check the configuration
   // on every context so an engine update cannot silently change this mode.

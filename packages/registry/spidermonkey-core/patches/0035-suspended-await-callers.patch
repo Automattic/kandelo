@@ -113,7 +113,7 @@
      }
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
-@@ -1078,6 +1078,9 @@
+@@ -1080,6 +1080,9 @@
    //   JS::SetJobQueue, owned by the embedding, or
    // - our internal JobQueue implementation, established by calling
    //   js::UseInternalJobQueues, owned by JSContext::internalJobQueue below.

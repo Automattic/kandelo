@@ -411,7 +411,7 @@
        // An await/yield records the byte just after its suspension instruction.
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
-@@ -1081,6 +1081,8 @@
+@@ -1083,6 +1083,8 @@
    // An embedding may expose its executing promise job during error capture.
    // The dispatcher's stack owns and traces the root, including nested drains.
    js::ContextData<JS::RootedObject*> activeErrorStackJob{nullptr};

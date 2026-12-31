@@ -14,7 +14,7 @@
 
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
-@@ -1077,6 +1077,26 @@
+@@ -1079,6 +1079,26 @@
    js::ContextData<JS::PromiseRejectionTrackerCallback>
        promiseRejectionTrackerCallback;
    js::ContextData<void*> promiseRejectionTrackerCallbackData;
