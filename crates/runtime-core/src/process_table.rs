@@ -727,7 +727,7 @@ impl ProcessTable {
     }
 
     /// Test support: let `pid`'s current image be admitted to `group`, as a
-    /// launched root is (`kernel_memory_group_launch_join`).
+    /// program started in a group is.
     #[cfg(test)]
     pub(crate) fn join_memory_group_for_test(&mut self, group: crate::memory_group::MemoryGroupId, pid: u32) {
         let hold = self.memory_groups.hold(group).expect("the test's group exists");
