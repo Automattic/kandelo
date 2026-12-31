@@ -1,0 +1,1 @@
+**`sudo` no longer hangs when the process that watches its command stops.** It printed `waitpid: Invalid argument` instead, sometimes also at the end of a command that went well. `<sys/wait.h>` offered three flags that only Linux has (`__WALL`, `__WCLONE`, `__WNOTHREAD`), and the kernel refuses them. The header no longer defines them, and programs such as `sudo` then do without.
