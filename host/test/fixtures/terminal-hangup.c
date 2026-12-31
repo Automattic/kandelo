@@ -18,6 +18,7 @@
 
 static int news[2]; /* what the programs have to say */
 static const char *name;
+static pid_t front; /* the foreground job */
 
 static void hung_up(int signal)
 {
@@ -60,7 +61,7 @@ static void lead(const char *path, int master, void (*then)(int terminal))
     int terminal = open(path, O_RDWR);
     CHECK(terminal >= 0 && ioctl(terminal, TIOCSCTTY, 0) == 0);
     signal(SIGTTOU, SIG_IGN);
-    pid_t front = job("the foreground job", hung_up);
+    front = job("the foreground job", hung_up);
     pid_t back = job("the background job", hung_up);
     CHECK(tcsetpgrp(terminal, front) == 0);
     dprintf(news[1], "ready\n");
@@ -124,6 +125,7 @@ static void ignore_it(int terminal)
     /* As nohup does. This one is in the foreground when the leader ends. */
     pid_t kept = job("nobody", SIG_IGN);
     CHECK(tcsetpgrp(terminal, kept) == 0);
+    kill(front, SIGKILL); /* not in the foreground now, so it would stay */
     pid_t watcher = fork();
     if (watcher == 0) {
         setsid();

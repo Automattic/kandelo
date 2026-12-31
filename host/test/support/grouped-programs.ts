@@ -12,6 +12,8 @@ export interface GroupedProgram {
   readonly name: string;
   /** The rest of its file's name in host/test/fixtures, if not `name`. */
   readonly source?: string;
+  /** Its file is `name` alone, because another test runs it outside a group. */
+  readonly shared?: true;
   readonly flags?: readonly string[];
   readonly args?: readonly string[];
   readonly env?: readonly string[];
@@ -70,6 +72,9 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
     name: "native-wait-exit",
     prints: ["grouped-sdk-native-wait-exit PASS wait32-wait64-kill-peer-notify"],
   },
+  // What a program leaves to others when it ends.
+  { name: "semaphore-undo", shared: true, args: ["/bin/semaphore-undo"], prints: ["PASS"] },
+  { name: "terminal-hangup", shared: true, prints: ["PASS"] },
   // One program after another in the same place, with threads that compute or
   // wait, and one that ends at once.
   { name: "exec", source: "exec-handoff", args: ["success"], prints: ["grouped-sdk-exec-handoff PASS 16"] },
