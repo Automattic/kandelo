@@ -290,9 +290,11 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const { tid, worker } = thread;
     const isCurrent = () => !host.intentionallyTerminated.has(worker) && isCurrentImage();
 
+    let heard = false;
     /** The thread is done with the program. The kernel says whether it or its
      * process had ended, or failed. */
     const left = async (failure: WorkerFailure | undefined): Promise<void> => {
+      heard = true;
       if (!isCurrent()) return end();
       const { cause = "workerLost", message = "returned without an exit", trap } = failure ?? {};
       const space = addressSpaceOf(image);
@@ -339,6 +341,12 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       cause: classifiedFailureCauseOrFallback(error),
       trap: observeWasmIndirectCallTrap(error),
     }));
+    // One that ends as it should says so first, and one that the host ends is
+    // no longer current. In a browser nothing reports a Worker's end; its
+    // handle makes this event up after an error.
+    worker.on("exit", (code: number) => {
+      if (!heard && isCurrent()) void left({ message: `its Worker ended without a word (exit code ${code})`, cause: "workerLost" });
+    });
   }
 
   #remove(pid: number, thread: ThreadWorker): void {
