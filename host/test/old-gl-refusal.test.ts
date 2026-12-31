@@ -71,7 +71,7 @@ describe("old-stack GL after the Rust GPU switch", () => {
       streams.set(pid, (streams.get(pid) ?? "") + decoder.decode(bytes));
     };
     const host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: append(stdout),
       onStderr: append(stderr),
     }, {

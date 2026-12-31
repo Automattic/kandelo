@@ -54,7 +54,7 @@ import {
 } from "../../shared/constants";
 import { projectGuestTree } from "../../vfs/guest-tree-projection";
 import type { NodeSessionSeedTree } from "../../vfs/session-seed";
-import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectVfsFileReadBytes } from "../../shared/runtime-memory-profile";
+import { DESKTOP_MEMORY_PROFILE, programMemoryPages, selectKernelMaxPages, selectVfsFileReadBytes } from "../../shared/runtime-memory-profile";
 import {
   SdkToolDelegationService,
   type SdkToolDelegationOptions,
@@ -254,12 +254,15 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
   protected options: NodeMachineOptions;
+  /** The most memory of one program. */
+  private readonly maxPages: number;
   /** Its disk may need longer at the end. */
   private saved = false;
 
   constructor(options: NodeMachineOptions) {
     super();
     this.options = options;
+    this.maxPages = programMemoryPages(options.maxProgramMemoryBytes) ?? NODE_MAX_PAGES;
   }
 
   /** Start the computer. Programs can run once this resolves (`spawn`). */
@@ -361,16 +364,15 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
 
     try {
       await this.startKernel(() => {
-        const maxPages = machine.maxPages ?? NODE_MAX_PAGES;
         const profile = machine.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
           : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(machine.kernelMaxPages) };
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(machine.maxVfsFileReadBytes, machine.kernelMaxPages);
         const building = machine.imageBuildDeterminism !== undefined;
         const initMsg: MainToKernelMessage = {
           ...this.startMessage(profile, {
-            maxMemoryPages: maxPages,
+            maxMemoryPages: this.maxPages,
             maxProcessMemoryBytes: machine.maxProcessMemoryBytes
-              ?? (machine.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE,
+              ?? (machine.maxWorkers ?? DEFAULT_MAX_WORKERS) * this.maxPages * WASM_PAGE_SIZE,
           }),
           kernelWasmBytes: wasmBytes,
           supervisorPort: supervisorChannel.port1,

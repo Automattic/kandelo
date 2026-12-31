@@ -73,7 +73,7 @@ describe("a Worker that dies holding the kernel lock", () => {
       image.mkdir("/tmp", 0o1777);
       const rootfsImage = await image.saveImage();
       image.reset();
-      host = new NodeComputer({ maxPages: 2048 }, { kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
+      host = new NodeComputer({ maxProgramMemoryBytes: 128 * 1024 * 1024 }, { kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
       await host.start({ from: rootfsImage });
       let pid: number | undefined;
       const outcome = await Promise.race([

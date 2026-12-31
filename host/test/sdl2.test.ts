@@ -41,7 +41,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
   const host = new NodeComputer({
-    maxPages: 16384,
+    maxProgramMemoryBytes: 1024 * 1024 * 1024,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),

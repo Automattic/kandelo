@@ -36,6 +36,7 @@
 import {
   DEFAULT_KERNEL_MAX_PAGES,
   DEFAULT_MAX_PAGES,
+  NODE_MAX_PAGES,
   WASM_PAGE_SIZE,
 } from "./constants";
 import {
@@ -304,20 +305,30 @@ export function detectRuntimeMemoryProfile(
 }
 
 /**
- * Clamp a caller-requested per-process ceiling to the host's budget.
+ * The whole pages of memory in `maxProgramMemoryBytes`, at most `most`. Nothing
+ * else outside of the hosts is given in pages.
+ */
+export function programMemoryPages(bytes: number | undefined, most = NODE_MAX_PAGES): number | undefined {
+  if (bytes === undefined) return undefined;
+  // No program runs in so little. This also refuses every number that was meant
+  // as one of pages, of which there are at most 65,536.
+  if (!Number.isSafeInteger(bytes) || bytes <= WASM_PAGE_SIZE) {
+    throw new RangeError(`maxProgramMemoryBytes must be a whole number of bytes above ${WASM_PAGE_SIZE}, not ${bytes}`);
+  }
+  return Math.min(Math.floor(bytes / WASM_PAGE_SIZE), most);
+}
+
+/**
+ * Clamp a caller-requested per-process ceiling, in bytes, to the host's budget.
  *
  * Returns the applied value and, when the request did not fit, the reason —
  * callers must surface that rather than silently shrinking a demo's address
  * space.
  */
-export function clampProcessMaxPages(
+export function clampProgramMemory(
   requested: number | undefined,
-  profile: RuntimeMemoryProfile,
+  { processMaxPages }: RuntimeMemoryProfile,
 ): { pages: number; clampedFrom?: number } {
-  if (requested === undefined) return { pages: profile.processMaxPages };
-  if (!Number.isSafeInteger(requested) || requested <= 0) {
-    throw new Error(`invalid process maximum pages: ${requested}`);
-  }
-  if (requested <= profile.processMaxPages) return { pages: requested };
-  return { pages: profile.processMaxPages, clampedFrom: requested };
+  const pages = programMemoryPages(requested, processMaxPages) ?? processMaxPages;
+  return requested !== undefined && requested > processMaxPages * WASM_PAGE_SIZE ? { pages, clampedFrom: requested } : { pages };
 }

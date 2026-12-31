@@ -30,7 +30,7 @@ async function main() {
     },
     target: "nginx",
     maxWorkers: 12,
-    maxPages: 4096,
+    maxProgramMemoryBytes: 256 * 1024 * 1024,
     configure: (fs) => configureWordPressRuntime(fs, {
       port,
       freshSqliteDatabase: true,

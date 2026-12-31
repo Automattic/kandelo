@@ -22,7 +22,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     const terminal = new Terminal({ cols: 90, rows: 30, fontSize: 13, theme: { background: "#141820" } });
     terminal.open(element); return terminal;
   });
-  const kernels = names.map(() => new BrowserComputer({ maxPages: 4096, maxWorkers: 12,
+  const kernels = names.map(() => new BrowserComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024, maxWorkers: 12,
     onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
     onHostDiagnostic: value => diagnostics.push(value),
   }));

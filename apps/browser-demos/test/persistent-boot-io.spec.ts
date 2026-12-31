@@ -55,7 +55,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         await response.body.pipeTo(await base.createWritable());
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserComputer({ maxProgramMemoryBytes: 64 * 1024 * 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
         await active.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         const before = await statistics();
         const offset = 5 * 1024 * 1024 + 37;
@@ -141,7 +141,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           const journalName = `${name}-${fixture.contentBytes}`;
           journals.push(journalName);
           const boot = async (existing: boolean) => {
-            active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserComputer({ maxProgramMemoryBytes: 64 * 1024 * 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
             await active.start({
               from: { file },
               kernel: kernelWasm,

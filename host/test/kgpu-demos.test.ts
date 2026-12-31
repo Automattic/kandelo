@@ -170,7 +170,7 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
     channel.port2.unref();
   }
   const host = new NodeComputer({
-    maxPages: 16384,
+    maxProgramMemoryBytes: 1024 * 1024 * 1024,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event.message),

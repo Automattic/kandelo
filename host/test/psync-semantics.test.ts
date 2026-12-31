@@ -18,7 +18,7 @@ describe("process-shared synchronization", () => {
     let stdout = "", stderr = "";
     const decoder = new TextDecoder();
     const host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
     }, {

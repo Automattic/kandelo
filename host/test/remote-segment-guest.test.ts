@@ -23,7 +23,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     const image = await minimalImage();
     const machine = () => {
       const key = `m${outputs.size}`; outputs.set(key, "");
-      return { key, host: new NodeComputer({ maxPages: 4096,
+      return { key, host: new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
         onStdout: (_pid, bytes) => { outputs.set(key, outputs.get(key)! + new TextDecoder().decode(bytes)); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       }) };
@@ -62,7 +62,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     const outputs = ["", ""];
     let stderr = "";
     const image = await minimalImage();
-    const [hosting, joiner] = outputs.map((_, index) => new NodeComputer({ maxPages: 4096,
+    const [hosting, joiner] = outputs.map((_, index) => new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { outputs[index] += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); } }));
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/interface-observation.wasm", import.meta.url))).buffer;
@@ -98,7 +98,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("reports the internet egress as a NAT link that carries no UDP", async () => {
     let output = "", stderr = "";
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/interface-observation.wasm", import.meta.url))).buffer;
-    const machine = new NodeComputer({ maxPages: 4096, enableTcpNetwork: true,
+    const machine = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024, enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); } });
     try {
@@ -118,9 +118,9 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     let searchOutput = "", serverOutput = "";
     const image = await minimalImage();
     const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
-    const server = new NodeComputer({ maxPages: 16384,
+    const server = new NodeComputer({ maxProgramMemoryBytes: 1024 * 1024 * 1024,
       onStdout: (_pid, bytes) => { serverOutput += decode(bytes); }, onStderr: (_pid, bytes) => { serverOutput += decode(bytes); } });
-    const searcher = new NodeComputer({ maxPages: 16384,
+    const searcher = new NodeComputer({ maxProgramMemoryBytes: 1024 * 1024 * 1024,
       onStdout: (_pid, bytes) => { searchOutput += decode(bytes); }, onStderr: (_pid, bytes) => { searchOutput += decode(bytes); } });
     try {
       await Promise.all([server.start({ from: image.slice() }), searcher.start({ from: image.slice() })]);
@@ -145,11 +145,11 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     let stderr = "", serverOutput = "", clientOutput = "";
     // Neither machine boots with a session: a person creates and joins one
     // on computers that are already running programs.
-    const server = new NodeComputer({ maxPages: 4096,
+    const server = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { serverOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
-    const client = new NodeComputer({ maxPages: 4096,
+    const client = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { clientOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -181,7 +181,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("delivers a real guest datagram and reply between independent Node machines", async () => {
     let stderr = "", serverOutput = "", clientOutput = "";
     const server = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { serverOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {
@@ -189,7 +189,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     });
     const { port1, port2 } = new MessageChannel();
     const client = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { clientOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {
@@ -211,7 +211,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("preserves unreachable, refused, and segment binding exhaustion errnos in guest libc", async () => {
     let stdout = "", stderr = "";
     const machine = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {
@@ -227,7 +227,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("reports the next queued datagram size through FIONREAD", async () => {
     let stdout = "", stderr = "";
-    const machine = new NodeComputer({ maxPages: 4096,
+    const machine = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -242,14 +242,14 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("preserves the owned UDP source through fork and restores wildcard on disconnect", async () => {
     let stderr = "";
     const server = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {
       remoteNetwork: { role: "host" },
     });
     const { port1, port2 } = new MessageChannel();
     const joiner = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
     }, {
       remoteNetwork: { role: "joiner", peer: { port: port2, maxPayload: 65507, maxControlBytes: 65536 } },
     });

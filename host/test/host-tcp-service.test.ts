@@ -189,7 +189,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     let stderr = "";
     const decoder = new TextDecoder();
     const host = new NodeComputer({
-      maxPages: 4096,
+      maxProgramMemoryBytes: 256 * 1024 * 1024,
       enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
@@ -250,7 +250,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
 
   it("connects the embedder to a server in the machine", async () => {
     const server = compileSdkFixture(new URL("./fixtures/host-tcp-echo.c", import.meta.url));
-    const host = new NodeComputer({ maxPages: 4096 });
+    const host = new NodeComputer({ maxProgramMemoryBytes: 256 * 1024 * 1024 });
     try {
       await host.start({ from: await image() });
       await expect(host.connectToGuest(7100)).rejects.toThrow("No program listens on port 7100");

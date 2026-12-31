@@ -21,7 +21,7 @@ async function onMachine<T>(
 ): Promise<T> {
   const diagnostics: string[] = [], output = new GroupedConsole();
   const host = new NodeComputer({
-    maxPages: program.maximumPages ?? 2048,
+    maxProgramMemoryBytes: (program.maximumPages ?? 2048) * 64 * 1024,
     onStdout: (_pid, bytes) => output.onStdout(bytes),
     onStderr: (_pid, bytes) => output.onStderr(bytes),
     onHostDiagnostic: ({ message }) => { diagnostics.push(message); },
@@ -95,7 +95,7 @@ it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "detached
   "runs %s in a memory of its own", async (name) => {
     const { ordinary } = files.build(groupedProgram(name));
     const run = await runCentralizedProgram({ programPath: ordinary.programPath, argv: [`grouped-sdk-${name}`, "ordinary"],
-      timeout: 60_000, maxPages: 2048, rootfsImage: await files.image(groupedProgram(name)) });
+      timeout: 60_000, maxProgramMemoryBytes: 128 * 1024 * 1024, rootfsImage: await files.image(groupedProgram(name)) });
     expect(run).toMatchObject({ exitCode: 0, stderr: "" });
     expect(run.stdout).toContain(`grouped-sdk-${name} PASS`);
   }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
@@ -106,7 +106,7 @@ it.runIf(only === undefined)("runs detached-threads as a 64-bit program", async 
   const fixture = compileSdkFixture(new URL("./fixtures/grouped-sdk-detached-threads.c", import.meta.url), [], { arch: "wasm64" });
   try {
     const run = await runCentralizedProgram({ programPath: fixture.programPath, argv: [program.name],
-      timeout: 60_000, maxPages: 2048, rootfsImage: await files.image(program) });
+      timeout: 60_000, maxProgramMemoryBytes: 128 * 1024 * 1024, rootfsImage: await files.image(program) });
     expect(run).toMatchObject({ exitCode: 0, stderr: "" });
     expect(run.stdout).toContain(program.prints[0]);
   } finally {

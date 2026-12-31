@@ -69,7 +69,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       let verified = false;
       const boot = async (existing: boolean) => {
         active = new BrowserComputer({
-          maxPages: 1024,
+          maxProgramMemoryBytes: 64 * 1024 * 1024,
           onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); },
         }, {
           kernelMaxPages: 3072,

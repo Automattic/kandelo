@@ -221,7 +221,7 @@ const GROUP = memoryGroupOfPages(16384);
 async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
   const host = new NodeComputer({
-    maxPages: 16384,
+    maxProgramMemoryBytes: 1024 * 1024 * 1024,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   }, {
@@ -353,7 +353,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
     // The program pauses at each marker; the test reads the group's
     // accounting there, then lets it continue with one stdin byte.
     const host = new NodeComputer({
-      maxPages: 16384,
+      maxProgramMemoryBytes: 1024 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {

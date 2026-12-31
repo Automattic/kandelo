@@ -27,7 +27,7 @@ export interface BootDinitServiceOptions {
   image: ServiceVfsImageRef;
   target?: string;
   maxWorkers?: number;
-  maxPages?: number;
+  maxProgramMemoryBytes?: number;
   configure?: (fs: KandeloImageFs) => void | Promise<void>;
   env?: string[];
   cwd?: string;
@@ -60,7 +60,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
 
   const host = new NodeComputer({
     maxWorkers: options.maxWorkers ?? 12,
-    maxPages: options.maxPages,
+    maxProgramMemoryBytes: options.maxProgramMemoryBytes,
     // The demos are servers to open from this computer.
     publishTcpListeners: true,
     onStdout: (_pid, data) => process.stdout.write(data),

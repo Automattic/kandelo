@@ -300,7 +300,7 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
         const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserComputer({
-          maxPages: 2048,
+          maxProgramMemoryBytes: 128 * 1024 * 1024,
           onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -364,7 +364,7 @@ for (const kind of ["on", "off"] as const) {
         const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", sizes: [] as number[] };
         const kernel = new BrowserComputer({
-          maxPages: 2048,
+          maxProgramMemoryBytes: 128 * 1024 * 1024,
           onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         }, {

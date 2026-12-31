@@ -64,7 +64,7 @@ async function runGrouped(fixture: ForkSideFixture) {
   let stdout = "";
   let stderr = "";
   const host = new NodeComputer({
-    maxPages: 16384,
+    maxProgramMemoryBytes: 1024 * 1024 * 1024,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   }, {

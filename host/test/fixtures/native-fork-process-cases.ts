@@ -21,7 +21,7 @@ export const nativeForkProcessCases = [
   },
   {
     source: "p_11_fork_continuation_enomem",
-    maxPages: 384,
+    maxProgramMemoryBytes: 24 * 1024 * 1024,
     markers: [
       "ROOT_CONTINUATION_ENOMEM: ok",
       "ROOT_NO_PHANTOM_CHILD: ok",

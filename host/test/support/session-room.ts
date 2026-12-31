@@ -34,7 +34,7 @@ export class SessionRoom {
     const image = await smallImage();
     for (let number = 0; number < count; number++) {
       const output = { stdout: "", stderr: "" };
-      const host = new NodeComputer(...nodeOptions({ maxPages: 4096, ...options,
+      const host = new NodeComputer(...nodeOptions({ maxProgramMemoryBytes: 256 * 1024 * 1024, ...options,
         onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
       }));

@@ -35,7 +35,7 @@ for (const probe of probes) {
       let stdout = "", stderr = "";
       const diagnostics: string[] = [];
       const host = new BrowserComputer({
-        maxPages: 2048,
+        maxProgramMemoryBytes: 128 * 1024 * 1024,
         onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),

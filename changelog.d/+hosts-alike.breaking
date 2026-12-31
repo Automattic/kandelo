@@ -4,7 +4,7 @@
 |---|---|
 | `new BrowserComputer({ onStdout: (data) => ... })`, and `onStderr` | `onStdout: (pid, data) => ...`, as on Node.js |
 | `onProcessStdout`, `onProcessStderr` of `BrowserComputer` | `onStdout`, `onStderr` |
-| `new BrowserComputer({ maxMemoryPages })` | `maxPages`, as on Node.js |
+| `new BrowserComputer({ maxMemoryPages })`, `new NodeComputer({ maxPages })` | `maxProgramMemoryBytes`, in bytes: a page was 64 KiB, so 4,096 pages are `256 * 1024 * 1024`. A number of pages is refused. |
 | `new NodeComputer({ onPtyOutput: (pid, data) => ... })` | `host.onPtyOutput(pid, (data) => ...)` after `spawn`, as in a browser. It also gives what the program wrote before. |
 
 JavaScript does not say that `onStdout` got the process ID first: look for this one yourself.

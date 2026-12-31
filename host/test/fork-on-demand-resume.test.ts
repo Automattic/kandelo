@@ -32,7 +32,7 @@ interface Case {
   readonly source: string | URL;
   readonly contains: readonly string[];
   readonly maxProcessMemoryBytes?: number;
-  readonly maxPages?: number;
+  readonly maxProgramMemoryBytes?: number;
   /** The instrumenter must plan fork sinks (boundaries) for the fixture. */
   readonly sinks?: boolean;
   /** The engine stack of the program's Worker, instead of the host's 32 MiB. */
@@ -114,7 +114,7 @@ const cases: readonly Case[] = [
       "PASS: P-11",
     ],
     // The fixture fills its address space; keep that small.
-    maxPages: 384,
+    maxProgramMemoryBytes: 24 * 1024 * 1024,
   },
   {
     name: "fork sinks resume in place, and a sink-rooted child forks again",
@@ -149,7 +149,7 @@ const runs = [
 ];
 
 describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) => {
-  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages, sinks, stackMb }) => {
+  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxProgramMemoryBytes, sinks, stackMb }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
       : source;
@@ -172,7 +172,7 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
         timeout: HANG_TIMEOUT_MS,
         useDefaultRootfs: false,
         maxProcessMemoryBytes,
-        maxPages,
+        maxProgramMemoryBytes,
       });
       expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);

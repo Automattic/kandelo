@@ -23,7 +23,7 @@ test("a page's requests to a server in the machine arrive whole", async ({ page,
       const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       let listening!: () => void;
       const ready = new Promise<void>(resolve => { listening = resolve; });
-      const kernel = new BrowserComputer({ maxPages: 2048, onStdout: () => listening() }, { kernelMaxPages: 1024 });
+      const kernel = new BrowserComputer({ maxProgramMemoryBytes: 128 * 1024 * 1024, onStdout: () => listening() }, { kernelMaxPages: 1024 });
       try {
         await internals(kernel).start({
           from: await (await fetch("/__requests_image")).arrayBuffer(),

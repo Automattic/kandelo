@@ -32,7 +32,7 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
     image.reset();
     let stdout = "", stderr = "";
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {

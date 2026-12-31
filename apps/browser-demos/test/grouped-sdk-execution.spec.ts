@@ -42,7 +42,7 @@ async function run(
     const load = async (name: string) => (await fetch(`/@fs${directory}/${name}`)).arrayBuffer();
     const output = new GroupedConsole(), diagnostics: unknown[] = [];
     const host = new BrowserComputer({
-      maxPages: program.maximumPages ?? 2048,
+      maxProgramMemoryBytes: (program.maximumPages ?? 2048) * 64 * 1024,
       onStdout: (_pid: number, data: Uint8Array) => output.onStdout(data),
       onStderr: (_pid: number, data: Uint8Array) => output.onStderr(data),
       onHostDiagnostic: (event: unknown) => diagnostics.push(event),

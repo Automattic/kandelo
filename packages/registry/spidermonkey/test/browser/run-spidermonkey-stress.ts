@@ -14,7 +14,7 @@ const statusEl = document.getElementById("status")!;
 
 const JS_PATH = "/usr/bin/js";
 const WASM_PAGE_SIZE = 64 * 1024;
-const MAX_PROCESS_PAGES = 16_384;
+const MAX_PROGRAM_BYTES = 1024 * 1024 * 1024;
 const MAX_EXPECTED_INITIAL_BYTES = 512 * 1024 * 1024;
 const ITERATIONS = 6;
 
@@ -114,7 +114,7 @@ async function main(): Promise<void> {
 
     kernel = new BrowserComputer({
       maxWorkers: 2,
-      maxPages: MAX_PROCESS_PAGES,
+      maxProgramMemoryBytes: MAX_PROGRAM_BYTES,
       onStdout: (_pid, data) => { stdout += decoder.decode(data); },
       onStderr: (_pid, data) => { stderr += decoder.decode(data); },
     });
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
     const leakedPids = results.filter((r) => r.leaked).map((r) => r.pid);
     const nonzeroExits = results.filter((r) => r.exitCode !== 0);
 
-    if (maxObservedMemoryBytes >= MAX_PROCESS_PAGES * WASM_PAGE_SIZE) {
+    if (maxObservedMemoryBytes >= MAX_PROGRAM_BYTES) {
       throw new Error(`js launch allocated the configured max memory: ${maxObservedMemoryBytes}`);
     }
     if (maxObservedMemoryBytes >= MAX_EXPECTED_INITIAL_BYTES) {

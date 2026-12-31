@@ -28,7 +28,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
       active = new NodeComputer({
-        maxPages: 1024,
+        maxProgramMemoryBytes: 64 * 1024 * 1024,
         maxWorkers: 1,
         onStdout: accept,
         onStderr: accept,

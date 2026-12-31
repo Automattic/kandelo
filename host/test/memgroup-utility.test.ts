@@ -64,7 +64,7 @@ interface Output { stdout: string; stderr: string; diagnostics: unknown[] }
 async function machine(run: (host: NodeComputer, output: Output) => Promise<void>) {
   const output: Output = { stdout: '', stderr: '', diagnostics: [] };
   const host = new NodeComputer({
-    maxPages: 2048,
+    maxProgramMemoryBytes: 128 * 1024 * 1024,
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),

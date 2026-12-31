@@ -23,18 +23,18 @@ const quake = tryResolveBinary("programs/tyrquake/quake.wasm");
 
 /** The two per-process ceilings the shipped memory profiles declare. */
 const CEILINGS = [
-  ["desktop", 16384, "256.0 megabyte heap"],
-  ["constrained", 4096, "128.0 megabyte heap"],
+  ["desktop", 1024 * 1024 * 1024, "256.0 megabyte heap"],
+  ["constrained", 256 * 1024 * 1024, "128.0 megabyte heap"],
 ] as const;
 
 describe("TyrQuake heap sizing", () => {
   it.skipIf(!quake).each(CEILINGS)(
     "starts under the %s budget",
-    async (_profile, maxPages, expectedHeapLine) => {
+    async (_profile, maxProgramMemoryBytes, expectedHeapLine) => {
       const result = await runCentralizedProgram({
         programPath: quake!,
         argv: ["quake", "-basedir", "/usr/share/quake"],
-        maxPages,
+        maxProgramMemoryBytes,
         timeout: 60_000,
       });
 

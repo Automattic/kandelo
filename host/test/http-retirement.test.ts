@@ -15,7 +15,7 @@ test("persistent Node HTTP timeout waves retire only host and unaccepted owners"
     const image = httpRetirementImage(directory);
     host = new NodeComputer({
       maxWorkers: 1,
-      maxPages: 1024,
+      maxProgramMemoryBytes: 64 * 1024 * 1024,
       onStdout: (_pid, bytes) => transcript.append(bytes),
       onStderr: (_pid, bytes) => transcript.append(bytes),
     }, {

@@ -362,7 +362,7 @@ describe.skipIf(!kernel || !existsSync(join(root, "sysroot/lib/libc.a")))("share
       const digest = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
       files[sharedMemoryProgramPath(digest)] = join(out, "grouped", name);
     }
-    machine = await SharedLibraryMachine.boot(files, { maxPages: 16384, memoryGroups: TEST_MEMORY_GROUPS });
+    machine = await SharedLibraryMachine.boot(files, { maxProgramMemoryBytes: 1024 * 1024 * 1024, memoryGroups: TEST_MEMORY_GROUPS });
   };
   const run = (name: string) => machine.run(`/bin/${name}`, [name], [], group);
 

@@ -16,14 +16,14 @@ const INPUT = Uint8Array.of(
 );
 
 /** What wasm-opt makes of INPUT with `threads` threads, if it may have them. */
-async function optimize(threads: number, maxPages?: number) {
+async function optimize(threads: number, maxProgramMemoryBytes?: number) {
   const fs = KandeloImageFs.create();
   for (const path of ["/bin", "/work"]) fs.mkdir(path, 0o755);
   fs.writeFile("/bin/wasm-opt", new Uint8Array(readFileSync(resolveBinary("programs/wasm-opt.wasm"))), 0o755);
   fs.writeFile("/work/in.wasm", INPUT, 0o644);
   let output = "";
   const add = (_pid: number, data: Uint8Array) => { output += new TextDecoder().decode(data); };
-  const host = new NodeComputer({ maxPages, onStdout: add, onStderr: add });
+  const host = new NodeComputer({ maxProgramMemoryBytes, onStdout: add, onStderr: add });
   try {
     await host.start({
       from: await fs.saveImage(),
@@ -41,6 +41,6 @@ async function optimize(threads: number, maxPages?: number) {
 
 // Each thread wants 8 MiB for its stack, so with these limits wasm-opt gets the
 // first ones and is refused a later one.
-it.each([512, 800, 1100])("wasm-opt goes on when a thread is refused: %s pages", async (maxPages) => {
-  expect(await optimize(8, maxPages)).toEqual(await optimize(1));
+it.each([32, 50, 68])("wasm-opt goes on when a thread is refused: %s MiB", async (size) => {
+  expect(await optimize(8, size * 1024 * 1024)).toEqual(await optimize(1));
 }, 30_000);

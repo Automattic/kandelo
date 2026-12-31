@@ -400,7 +400,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   const kernel = new BrowserComputer({
     maxWorkers: 12,
-    maxPages: 4096,
+    maxProgramMemoryBytes: 256 * 1024 * 1024,
     onStdout: () => {},
     onStderr: () => {},
   });

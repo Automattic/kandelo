@@ -67,7 +67,7 @@ interface Expected {
   /** Opt out when the fixture does not access the filesystem. */
   useDefaultRootfs?: boolean;
   /** Process memory ceiling for bounded allocation-failure fixtures. */
-  maxPages?: number;
+  maxProgramMemoryBytes?: number;
 }
 
 async function runFixture(relPath: string, expected: Expected) {
@@ -85,7 +85,7 @@ async function runFixture(relPath: string, expected: Expected) {
     timeout: expected.timeout ?? 10_000,
     execPrograms: expected.execPrograms,
     useDefaultRootfs: expected.useDefaultRootfs,
-    maxPages: expected.maxPages,
+    maxProgramMemoryBytes: expected.maxProgramMemoryBytes,
   });
   expect(
     result.exitCode,
@@ -270,7 +270,7 @@ describe("fork_instrument_coverage / C-* catch-handler resume", () => {
     await runFixture("programs/c_12_fork_in_catch_full_memory.wasm", {
       contains: ["REFUSED FORKED PASS: C-12"],
       // The program fills its memory; keep that small.
-      maxPages: 384,
+      maxProgramMemoryBytes: 24 * 1024 * 1024,
     });
   });
 
@@ -501,7 +501,7 @@ describe("fork_instrument_coverage / P-* process & threading", () => {
       ],
       timeout: 10_000,
       useDefaultRootfs: false,
-      maxPages: 384,
+      maxProgramMemoryBytes: 24 * 1024 * 1024,
     });
   });
 

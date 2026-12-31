@@ -47,7 +47,7 @@ afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 async function machine(run: (host: NodeComputer, output: { stdout: string; stderr: string; diagnostics: unknown[] }) => Promise<void>) {
   const output = { stdout: '', stderr: '', diagnostics: [] as unknown[] };
   const host = new NodeComputer({
-    maxPages: 2048,
+    maxProgramMemoryBytes: 128 * 1024 * 1024,
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),

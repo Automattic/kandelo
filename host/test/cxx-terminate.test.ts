@@ -44,7 +44,7 @@ describe("C++ operator new failure", () => {
       argv: ["cxx_bad_alloc_test"],
       useDefaultRootfs: false,
       // Less than the 1.5 GiB that the program asks for.
-      maxPages: 16384,
+      maxProgramMemoryBytes: 1024 * 1024 * 1024,
       timeout: 30_000,
     });
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);

@@ -37,7 +37,7 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     setEnvironmentData("kandelo-short-file-read", { path: shortFile, bytes: fixture.value, counts });
     const boot = async (existing: boolean) => {
       active = new NodeComputer({
-        maxPages: 1024,
+        maxProgramMemoryBytes: 64 * 1024 * 1024,
         maxWorkers: 1,
         extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }],
       }, {

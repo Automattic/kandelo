@@ -51,7 +51,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       logs = "";
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
-      host = new NodeComputer({ maxWorkers: 16, maxPages: 4096, onStdout: accept, onStderr: accept }, { kernelMaxPages: 12288 });
+      host = new NodeComputer({ maxWorkers: 16, maxProgramMemoryBytes: 256 * 1024 * 1024, onStdout: accept, onStderr: accept }, { kernelMaxPages: 12288 });
       await host.start(persistent
         ? { from: { file: imagePath }, savedComputer: { name: join(directory, "computer"), mustExist: phase === "persistent-reopen" } }
         : { from: new Uint8Array(readFileSync(imagePath)) });
