@@ -1,0 +1,52 @@
+name: Linker cache
+
+# Keep the SDK's linker and wasm-opt, which no public Nix cache has and which
+# take 11 minutes to build, for "Run programs with libc.so" in
+# targeted-pr-checks.yml.
+#
+# WHY on a schedule: a pull request can read the caches of the default branch
+# and of its own base, but not of others. The base of a stacked pull request is
+# another feature branch. So the default branch keeps the cache for all, and a
+# scheduled run is one of the default branch. It builds develop, so only merged
+# code writes what others read. That check only reads.
+on:
+  schedule:
+    # Every hour, off the top of it. A run that finds the tools ends in less
+    # than a minute.
+    - cron: "43 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linker-cache
+  cancel-in-progress: false
+
+jobs:
+  linker-cache:
+    name: Keep the linker and wasm-opt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          persist-credentials: false
+      # GitHub deletes a cache that nothing used for seven days.
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .scratch/nix-cache
+          key: linker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'sdk/lld/*.patch') }}
+          lookup-only: true
+      - uses: ./.github/actions/setup-nix
+        if: steps.kept.outputs.cache-hit != 'true'
+      - name: Build them
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: bash scripts/ci-linker-cache.sh .scratch/nix-cache .#ci-base-native
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: .scratch/nix-cache
+          key: ${{ steps.kept.outputs.cache-primary-key }}
