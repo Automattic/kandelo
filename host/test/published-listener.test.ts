@@ -62,6 +62,14 @@ describe("a guest's server with publishTcpListeners", () => {
     expect((await run).exitCode).toBe(0);
   }, 30_000);
 
+  it.each([["0.0.0.0", 24_145], ["::", 24_146]])("bound to %s, has no IPv6 clients", async (address, port) => {
+    const { run } = await start(address, port);
+    // The server would end on this byte.
+    expect(await send("::1", port, "q")).toMatch(/^(ECONNREFUSED|EADDRNOTAVAIL|ENETUNREACH)$/);
+    expect(await send("127.0.0.1", port, "q")).toBe("q");
+    expect((await run).exitCode).toBe(0);
+  }, 30_000);
+
   it("does not hear a client that is gone before it was accepted", async () => {
     const { run } = await start("0.0.0.0", 24_144);
     // The server would end on this byte, from a client without an address.
