@@ -31,7 +31,9 @@ echo "=== Browser memory ownership and teardown: host regressions ==="
     npx vitest run --config vitest.browser-memory.config.ts
     # Prepared checks exercise Rust ownership through the real kernel artifact.
     npx vitest run --config vitest.grouped-sdk.config.ts \
-        test/group-memory-worker-boundary.test.ts
+        test/group-memory-worker-boundary.test.ts \
+        test/dlopen-host-imports.test.ts test/fork-references.test.ts \
+        test/fork-activation-registry.test.ts
     npm run test:teardown:engines
 )
 
