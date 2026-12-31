@@ -2243,7 +2243,12 @@ each queued exit, in one table transaction, Rust:
 1. Gives every child to init (`ppid = 1`). A `posix_spawn` child whose
    result is still unpublished stays with its exact parent, because the
    host's spawn rollback must still find it there.
-2. Sends SIGHUP and then SIGCONT to every member of a process group that
+2. Sends SIGHUP to the foreground process group of each terminal that the
+   process controlled as the leader of its session, and takes the terminal
+   from the session (`pty::session_ended`). The same queue carries the other
+   way round: when the last master side of a terminal closes, the leader of
+   its session gets SIGHUP and SIGCONT.
+3. Sends SIGHUP and then SIGCONT to every member of a process group that
    the exit left orphaned while one of its members is stopped. An orphaned
    group is one in which no member's parent is in a different group of the
    same session. Init and the `ppid=0` host-parent sentinel never count as
@@ -2251,7 +2256,7 @@ each queued exit, in one table transaction, Rust:
    reparented children are checked first, then the exiting process's own
    group. A member that the default SIGHUP action terminates queues its own
    exit, which the same pass applies.
-3. Reaps, for init, each adopted zombie whose exit the host has already
+4. Reaps, for init, each adopted zombie whose exit the host has already
    published (see below).
 
 An exit that an unguarded export produces is applied when the next guarded

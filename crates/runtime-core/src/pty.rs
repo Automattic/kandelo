@@ -318,6 +318,22 @@ impl PtyPair {
         }
     }
 
+    /// One master side less. Without any, the terminal is gone: its session's
+    /// leader hears of it.
+    pub fn close_master(&mut self) {
+        if self.master_refs == 0 {
+            return;
+        }
+        self.master_refs -= 1;
+        if self.master_refs == 0 {
+            crate::epoll::notify(crate::epoll::Source::Pty(self.index, false), wasm_posix_shared::epoll::EPOLLHUP);
+            crate::wakeup::push_pty_readiness();
+            if let Ok(leader @ 1..) = u32::try_from(self.terminal.session_id) {
+                crate::process_table::queue_terminal_hangup(leader);
+            }
+        }
+    }
+
     /// One slave side less.
     pub fn close_slave(&mut self) {
         self.slave_refs = self.slave_refs.saturating_sub(1);
@@ -362,15 +378,24 @@ impl PtyPair {
 }
 
 /// Global PTY table wrapper using UnsafeCell (same pattern as pipe table).
+#[cfg(not(test))]
 struct GlobalPtyTable(UnsafeCell<[Option<PtyPair>; MAX_PTYS]>);
+#[cfg(not(test))]
 unsafe impl Sync for GlobalPtyTable {}
 
-static PTY_TABLE: GlobalPtyTable = GlobalPtyTable(UnsafeCell::new({
-    const NONE: Option<PtyPair> = None;
-    [NONE; MAX_PTYS]
-}));
+const NO_PTY: Option<PtyPair> = None;
+#[cfg(not(test))]
+static PTY_TABLE: GlobalPtyTable = GlobalPtyTable(UnsafeCell::new([NO_PTY; MAX_PTYS]));
+// Native unit tests run in parallel, and the end of any session looks here.
+#[cfg(test)]
+std::thread_local! {
+    static PTY_TABLE: UnsafeCell<[Option<PtyPair>; MAX_PTYS]> = const { UnsafeCell::new([NO_PTY; MAX_PTYS]) };
+}
 
 fn get_table() -> &'static mut [Option<PtyPair>; MAX_PTYS] {
+    #[cfg(test)]
+    return unsafe { &mut *PTY_TABLE.with(|table| table.get()) };
+    #[cfg(not(test))]
     unsafe { &mut *PTY_TABLE.0.get() }
 }
 
@@ -405,6 +430,17 @@ pub fn get_pty(idx: usize) -> Option<&'static mut PtyPair> {
         return None;
     }
     get_table()[idx].as_mut()
+}
+
+/// The session that `leader` led is over: it loses its terminals. Calls `each`
+/// with the foreground process group of every one.
+pub fn session_ended(leader: u32, mut each: impl FnMut(u32)) {
+    for pty in get_table().iter_mut().flatten().filter(|pty| pty.terminal.session_id == leader as i32) {
+        pty.terminal.session_id = 0;
+        if let Ok(group @ 1..) = u32::try_from(core::mem::take(&mut pty.terminal.foreground_pgid)) {
+            each(group);
+        }
+    }
 }
 
 /// The terminal that the host started `pid` with.
