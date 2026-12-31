@@ -18,18 +18,13 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 24 begins OpenGL ES 3.0. Decoders accept every version from
-//! `KGPU_STREAM_MIN_VERSION` to `KGPU_STREAM_VERSION`: a GL program links
-//! the driver statically, so programs already linked keep writing version
-//! 23 streams, and they must keep running. A version never changes the
-//! encoding of a record an earlier accepted version defined; it only adds
-//! records, which a stream of an earlier version must not contain.
+//! Version 24 begins OpenGL ES 3.0, and is the only one that decoders accept.
+//! A GL program links the driver statically, so a stream of another version comes
+//! from a program that has to be linked anew.
 //! Version 24 also adds OpenGL ES 3.0's unsigned and non-square matrix
-//! uniform types to `uni::TYPES` (`uni::since`): a program's interface
-//! table may name one only in a version 24 stream
-//! (`prog::Interface::since`), and an upload must match its table.
-//! Records version 24 adds report it in `Op::since`, and the decoder
-//! refuses one in an older stream (`StreamError::RecordTooNew`). They are
+//! uniform types to `uni::TYPES`, and an upload must match its program's
+//! interface table.
+//! The records it adds are
 //! `RequireEs3Limits`; the integer arrays and current values
 //! (`AttribIPointer`, `AttribCurrentI`, of `vtx::INTEGER_TYPES`); the
 //! instance divisor (`AttribDivisor`); the instanced draws
@@ -44,17 +39,17 @@
 //! (`tex::SIZED`, `tex::SIZED_PAIRS`) and a depth; and `TextureBindBlack`,
 //! the (0, 0, 0, 1) texture of an integer or shadow sampler's kind
 //! (`uni::SampleKind`). Version 24 also lets `BufferData` name OpenGL ES
-//! 3.0's READ and COPY usages (`buf::USAGES`, `buf::usage_since`), and
+//! 3.0's READ and COPY usages (`buf::USAGES`), and
 //! adds its sampler types to `uni::TYPES`. Its 3D and 2D array textures
 //! are version 24's too: `TextureCreate` names their targets only there
-//! (`tex::target_since`), `TexImage` and `TexSubImage` carry their images
+//! (`tex::target_known`), `TexImage` and `TexSubImage` carry their images
 //! of any depth (`tex::max_depth`), `TexCopySub` copies the bound color
 //! buffer into one of their layers, `TextureCopy` may name a sized color
 //! format, `TextureCopySub` and `TexCopySub` may name an
 //! `tex::ES3_COPY_PAIRS` pair on both sides, and `TextureParam` names
 //! `tex::TEXTURE_WRAP_R` and OpenGL ES 3.0's base and maximum levels,
 //! levels of detail (the value word then a float's bits,
-//! `tex::param_is_float`) and depth comparison (`tex::param_since`).
+//! `tex::param_is_float`) and depth comparison (`tex::param_known`).
 //! `TexStorage` gives a texture all its levels at once and makes it
 //! immutable. OpenGL ES 3.0's sampler objects are version 24's too:
 //! `SamplerCreate`, `SamplerDestroy`, `SamplerParam` (each parameter a
@@ -64,14 +59,14 @@
 //! unpack buffer) laid out by OpenGL ES 3.0's unpack parameters
 //! (`tex::unpack_end`).
 //! OpenGL ES 3.0's framebuffers are version 24's too: `FramebufferAttach`
-//! names color attachments 1 to 3 (`fb::attachment_since`) and any level
+//! names color attachments 1 to 3 (`fb::ATTACHMENTS`) and any level
 //! of its target, `FramebufferAttachLayer` attaches a layer of a 3D or 2D
 //! array texture's level, `FramebufferBuffers` sets a framebuffer
 //! object's draw buffers and read buffer, `ClearBuffer` clears one buffer
 //! (`glClearBuffer*`), `RenderbufferStorage` takes
-//! `fb::ES3_RENDERBUFFER_FORMATS` (`fb::renderbuffer_format_since`), and
+//! `fb::ES3_RENDERBUFFER_FORMATS`, and
 //! `ReadPixels` and `ReadPixelsToBuffer` read OpenGL ES 3.0's integer and
-//! `RGB10_A2` pairs (`fb::read_type_since`). Reads, copies and clears
+//! `RGB10_A2` pairs (`fb::read_pixel_bytes`). Reads, copies and clears
 //! still name the one bound target: the guest driver binds its read
 //! framebuffer before a read or copy and its draw framebuffer before a
 //! draw or clear. `BlitFramebuffer` names both of its framebuffers
@@ -286,10 +281,8 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-/// The version this crate's encoder writes.
+/// The version that this crate's encoder writes, and the only one that it decodes.
 pub const KGPU_STREAM_VERSION: u16 = 24;
-/// The oldest version decoders accept (see the version 24 note above).
-pub const KGPU_STREAM_MIN_VERSION: u16 = 23;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
@@ -751,7 +744,7 @@ pub mod tex {
     pub const TEXTURE_CUBE_MAP: u32 = 0x8513;
     /// OpenGL ES 3.0's 3D and 2D array targets (ES 3.0.6 §3.8.1), which
     /// its samplers name (`uni::sampler`) and a version 24 `TextureCreate`
-    /// may name (`target_since`). Each has one image per level, of
+    /// may name (`target_known`). Each has one image per level, of
     /// `width`x`height`x`depth` texels: a 3D image's depth is its third
     /// dimension, an array image's its layer count.
     pub const TEXTURE_3D: u32 = 0x806F;
@@ -986,10 +979,6 @@ pub mod tex {
     /// makes it as one copy, refusing any mismatch itself.
     pub const ES3_COPY_PAIRS: [(u32, u32); 4] =
         [(RGBA, UNSIGNED_INT_2_10_10_10_REV), (RGBA_INTEGER, INT), (RGBA_INTEGER, UNSIGNED_INT), (RGBA, FLOAT)];
-
-    /// The first stream version whose copies may name a sized format or an
-    /// `ES3_COPY_PAIRS` pair.
-    pub const SIZED_COPIES_SINCE: u16 = 24;
 
     /// Writes one RGBA8 pixel into `out` as one pixel of a valid pair: each
     /// component converted to the type's bits by round to nearest (ES 2.0
@@ -1449,14 +1438,14 @@ pub mod tex {
 
     /// `GL_TEXTURE_WRAP_R` (ES 3.0.6 Table 3.16), the wrap of a 3D
     /// texture's r coordinate, with the wrap values of `TEXTURE_WRAP_S`. A
-    /// `TextureParam` names it from stream version 24 (`param_since`); its
+    /// `TextureParam` names it (`param_known`); its
     /// initial value is `REPEAT`, a new WebGL 2 texture's too.
     pub const TEXTURE_WRAP_R: u32 = 0x8072;
 
     /// OpenGL ES 3.0's level range, level of detail range and depth
     /// comparison parameters (ES 3.0.6 §3.8.7, Table 3.16), with their
     /// values. A `TextureParam` names each from stream version 24
-    /// (`param_since`); their initial values, base level 0, maximum level
+    /// (`param_known`); their initial values, base level 0, maximum level
     /// 1000, levels of detail -1000 to 1000, comparison `NONE` and
     /// function `LEQUAL`, are a new WebGL 2 texture's too.
     pub const TEXTURE_MIN_LOD: u32 = 0x813A;
@@ -1468,27 +1457,21 @@ pub mod tex {
     pub const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
     pub const NONE: u32 = 0;
 
-    /// The stream version a `TextureParam` of `pname` needs: 23 for
-    /// `PARAMS`, 24 for `TEXTURE_WRAP_R` and OpenGL ES 3.0's level,
-    /// level of detail and comparison parameters, `None` for any other
+    /// Whether a `TextureParam` may name `pname`: one of `PARAMS`,
+    /// `TEXTURE_WRAP_R`, or an OpenGL ES 3.0 level, level of detail or comparison
     /// parameter.
-    pub fn param_since(pname: u32) -> Option<u16> {
-        if PARAMS.iter().any(|&(p, _)| p == pname) {
-            Some(23)
-        } else if matches!(
-            pname,
-            TEXTURE_WRAP_R
-                | TEXTURE_BASE_LEVEL
-                | TEXTURE_MAX_LEVEL
-                | TEXTURE_MIN_LOD
-                | TEXTURE_MAX_LOD
-                | TEXTURE_COMPARE_MODE
-                | TEXTURE_COMPARE_FUNC
-        ) {
-            Some(24)
-        } else {
-            None
-        }
+    pub fn param_known(pname: u32) -> bool {
+        PARAMS.iter().any(|&(p, _)| p == pname)
+            || matches!(
+                pname,
+                TEXTURE_WRAP_R
+                    | TEXTURE_BASE_LEVEL
+                    | TEXTURE_MAX_LEVEL
+                    | TEXTURE_MIN_LOD
+                    | TEXTURE_MAX_LOD
+                    | TEXTURE_COMPARE_MODE
+                    | TEXTURE_COMPARE_FUNC
+            )
     }
 
     /// Whether a sampler object has parameter `pname` (ES 3.0.6 §3.8.2,
@@ -1497,7 +1480,7 @@ pub mod tex {
     /// does WebGL 2.0 §3.7.15's sampler object). A `SamplerParam` names
     /// one of these, with a value `param_valid` accepts.
     pub fn sampler_param(pname: u32) -> bool {
-        param_since(pname).is_some() && !matches!(pname, TEXTURE_BASE_LEVEL | TEXTURE_MAX_LEVEL)
+        param_known(pname) && !matches!(pname, TEXTURE_BASE_LEVEL | TEXTURE_MAX_LEVEL)
     }
 
     /// Whether a `TextureParam` of `pname` carries a float: its value word
@@ -1579,15 +1562,9 @@ pub mod tex {
         })
     }
 
-    /// The stream version a `TextureCreate` of `target` needs: 23 for the
-    /// 2D and cube map targets, 24 for the 3D and 2D array ones, `None`
-    /// for any other target.
-    pub fn target_since(target: u32) -> Option<u16> {
-        match target {
-            TEXTURE_2D | TEXTURE_CUBE_MAP => Some(23),
-            TEXTURE_3D | TEXTURE_2D_ARRAY => Some(24),
-            _ => None,
-        }
+    /// Whether a `TextureCreate` may name `target`.
+    pub fn target_known(target: u32) -> bool {
+        matches!(target, TEXTURE_2D | TEXTURE_CUBE_MAP | TEXTURE_3D | TEXTURE_2D_ARRAY)
     }
 
     /// The texture target an OpenGL ES 3.0 image record's `target` belongs
@@ -1693,12 +1670,6 @@ pub mod buf {
     /// How many of `USAGES` GLES 2.0 defines.
     pub const ES2_USAGES: usize = 3;
 
-    /// The stream version that added usage `usage`, `None` for no usage.
-    pub fn usage_since(usage: u32) -> Option<u16> {
-        let index = USAGES.iter().position(|&u| u == usage)?;
-        Some(if index < ES2_USAGES { 23 } else { 24 })
-    }
-
     /// The largest store, in bytes. A store with data is one upload, and
     /// the GPU worker stages at most 64 MiB per upload (as for a 4096x4096
     /// RGBA image), so a larger store could not be filled; the guest driver
@@ -1777,16 +1748,9 @@ pub mod fb {
         ]
     };
 
-    /// The stream version a `RenderbufferStorage` of `format` needs: 23
-    /// for `RENDERBUFFER_FORMATS`, 24 for `ES3_RENDERBUFFER_FORMATS`.
-    pub fn renderbuffer_format_since(format: u32) -> Option<u16> {
-        if RENDERBUFFER_FORMATS.contains(&format) {
-            Some(23)
-        } else if ES3_RENDERBUFFER_FORMATS.contains(&format) {
-            Some(24)
-        } else {
-            None
-        }
+    /// Whether a `RenderbufferStorage` may name `format`.
+    pub fn renderbuffer_format_known(format: u32) -> bool {
+        RENDERBUFFER_FORMATS.contains(&format) || ES3_RENDERBUFFER_FORMATS.contains(&format)
     }
 
     /// Whether a renderbuffer format holds signed or unsigned integers,
@@ -1799,7 +1763,7 @@ pub mod fb {
     /// Whether a format is a renderbuffer format of version 24 a renderer
     /// stores multisampled: any that is not integer.
     pub fn multisampled(format: u32) -> bool {
-        renderbuffer_format_since(format).is_some() && !is_integer(format)
+        renderbuffer_format_known(format) && !is_integer(format)
     }
 
     /// Whether a renderbuffer format has depth: a depth or depth-stencil
@@ -1842,8 +1806,7 @@ pub mod fb {
     pub const COLOR_ATTACHMENTS: usize = 4;
     /// The attachment points of a framebuffer object, in the order the
     /// executor's attachment table keeps them: GLES 2.0's three, then
-    /// OpenGL ES 3.0's further color attachments (stream version 24,
-    /// `attachment_since`). `DEPTH_STENCIL_ATTACHMENT` is the guest
+    /// OpenGL ES 3.0's further color attachments. `DEPTH_STENCIL_ATTACHMENT` is the guest
     /// driver's alone: it attaches one image at both of its points.
     pub const ATTACHMENTS: [u32; 6] =
         [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT, STENCIL_ATTACHMENT, COLOR_ATTACHMENT1, COLOR_ATTACHMENT2, COLOR_ATTACHMENT3];
@@ -1853,11 +1816,6 @@ pub mod fb {
         ATTACHMENTS.iter().position(|&a| a == attachment)
     }
 
-    /// The stream version that added attachment point `attachment`: 23
-    /// for GLES 2.0's three, 24 for color attachments 1 to 3.
-    pub fn attachment_since(attachment: u32) -> Option<u16> {
-        attachment_index(attachment).map(|i| if i < 3 { 23 } else { 24 })
-    }
 
     /// The index in `ATTACHMENTS` of color attachment `i`, for `i` below
     /// `COLOR_ATTACHMENTS`.
@@ -1885,29 +1843,22 @@ pub mod fb {
     pub const CLEAR_INT: u32 = 1;
     pub const CLEAR_UINT: u32 = 2;
 
-    /// The types a `ReadPixels` or `ReadPixelsToBuffer` reads as: RGBA
-    /// bytes (a fixed-point color buffer) and RGBA floats (a
-    /// floating-point one) from stream version 21, and from version 24
-    /// OpenGL ES 3.0's further pairs (ES 3.0.6 §4.3.2): RGBA_INTEGER as
-    /// `INT` or `UNSIGNED_INT` (a signed or unsigned integer buffer), and
-    /// RGBA as `UNSIGNED_INT_2_10_10_10_REV` (an `RGB10_A2` buffer).
-    pub fn read_type_since(type_: u32) -> Option<u16> {
+
+    /// The bytes one pixel of a `ReadPixels` or `ReadPixelsToBuffer` of `type_`
+    /// takes, or `None` for a type they cannot read as. They read as RGBA bytes
+    /// (a fixed-point color buffer), RGBA floats (a floating-point one), and
+    /// OpenGL ES 3.0's further pairs (ES 3.0.6 §4.3.2): RGBA_INTEGER as `INT` or
+    /// `UNSIGNED_INT` (a signed or unsigned integer buffer), and RGBA as
+    /// `UNSIGNED_INT_2_10_10_10_REV` (an `RGB10_A2` buffer).
+    pub fn read_pixel_bytes(type_: u32) -> Option<u32> {
         match type_ {
-            super::tex::UNSIGNED_BYTE | super::tex::FLOAT => Some(23),
-            super::tex::INT | super::tex::UNSIGNED_INT | super::tex::UNSIGNED_INT_2_10_10_10_REV => Some(24),
+            super::tex::UNSIGNED_BYTE | super::tex::UNSIGNED_INT_2_10_10_10_REV => Some(4),
+            super::tex::FLOAT | super::tex::INT | super::tex::UNSIGNED_INT => Some(16),
             _ => None,
         }
     }
 
-    /// The bytes one pixel of a read of `type_` takes (`read_type_since`).
-    pub fn read_pixel_bytes(type_: u32) -> Option<u32> {
-        match read_type_since(type_)? {
-            _ if matches!(type_, super::tex::UNSIGNED_BYTE | super::tex::UNSIGNED_INT_2_10_10_10_REV) => Some(4),
-            _ => Some(16),
-        }
-    }
-
-    /// The format a read of `type_` names (`read_type_since`).
+    /// The format a read of `type_` names.
     pub fn read_format(type_: u32) -> u32 {
         match type_ {
             super::tex::INT | super::tex::UNSIGNED_INT => super::tex::RGBA_INTEGER,
@@ -1919,10 +1870,8 @@ pub mod fb {
     /// buffer's offset and row stride are multiples of: a byte, or a
     /// 32-bit component or packed pixel.
     pub fn read_unit(type_: u32) -> Option<u32> {
-        match read_type_since(type_)? {
-            _ if type_ == super::tex::UNSIGNED_BYTE => Some(1),
-            _ => Some(4),
-        }
+        read_pixel_bytes(type_)?;
+        Some(if type_ == super::tex::UNSIGNED_BYTE { 1 } else { 4 })
     }
 
     /// The most renderbuffers one context may hold in the executor at once,
@@ -1959,19 +1908,12 @@ pub mod vtx {
     /// The types an `AttribPointer` may name: §2.8's, without `FIXED`.
     pub const TYPES: [u32; 5] = [BYTE, UNSIGNED_BYTE, SHORT, UNSIGNED_SHORT, FLOAT];
     /// The types ES 3.0.6 §2.9 adds to `VertexAttribPointer`, which an
-    /// `AttribPointer` may name from stream version 24 (`type_since`).
+    /// `AttribPointer` may name too (`type_known`).
     pub const ES3_TYPES: [u32; 5] = [INT, UNSIGNED_INT, HALF_FLOAT, INT_2_10_10_10_REV, UNSIGNED_INT_2_10_10_10_REV];
 
-    /// The stream version an `AttribPointer` of `type_` needs: 23 for
-    /// `TYPES`, 24 for `ES3_TYPES`, `None` for any other type.
-    pub fn type_since(type_: u32) -> Option<u16> {
-        if TYPES.contains(&type_) {
-            Some(23)
-        } else if ES3_TYPES.contains(&type_) {
-            Some(24)
-        } else {
-            None
-        }
+    /// Whether an `AttribPointer` may name `type_`.
+    pub fn type_known(type_: u32) -> bool {
+        TYPES.contains(&type_) || ES3_TYPES.contains(&type_)
     }
 
     /// Whether `type_` packs a vertex's four components into one 32-bit
@@ -2148,20 +2090,11 @@ pub mod uni {
         })
     }
 
-    /// The GLES 2.0 types: `TYPES[..ES2_TYPES]`.
-    const ES2_TYPES: usize = 17;
-
     /// The value words of one element of `ty`, `None` for no uniform type.
     pub fn components(ty: u32) -> Option<u32> {
         TYPES.iter().find(|&&(t, _)| t == ty).map(|&(_, n)| n)
     }
 
-    /// The stream version that added uniform type `ty`, `None` for no
-    /// uniform type.
-    pub fn since(ty: u32) -> Option<u16> {
-        let index = TYPES.iter().position(|&(t, _)| t == ty)?;
-        Some(if index < ES2_TYPES { 23 } else { 24 })
-    }
 
     /// The value words of `count` elements of `ty`: `None` for no uniform
     /// type, or a count outside `1..=prog::MAX_UNIFORM_LOCATIONS` (each
@@ -2596,14 +2529,6 @@ pub mod prog {
         pub fn blocks(&self) -> impl Iterator<Item = &'a str> + '_ {
             (self.varyings..self.varyings + self.blocks).map(|i| self.text(self.varying_entry(i)))
         }
-
-        /// The stream version a table needs: 24 if it names a uniform type
-        /// version 24 added (`uni::since`), captures varyings or names
-        /// blocks, else 23. A reader refuses the table in an older stream.
-        pub fn since(&self) -> u16 {
-            let types = self.uniforms().filter_map(|(_, _, ty)| uni::since(ty)).max().unwrap_or(23);
-            if self.varyings > 0 || self.blocks > 0 { 24 } else { types }
-        }
     }
 }
 
@@ -2744,7 +2669,7 @@ pub enum Op {
     SetState = 8,
     /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
     /// `tex::TEXTURE_CUBE_MAP`, and from version 24 `tex::TEXTURE_3D` or
-    /// `tex::TEXTURE_2D_ARRAY`: `tex::target_since`), with no images and
+    /// `tex::TEXTURE_2D_ARRAY`: `tex::target_known`), with no images and
     /// the initial parameters.
     TextureCreate = 9,
     TextureDestroy = 10,
@@ -2760,7 +2685,7 @@ pub enum Op {
     /// Replace a region of an image from the bound surface's color buffer.
     TextureCopySub = 14,
     /// Set one of `tex::PARAMS`, or from version 24 `tex::TEXTURE_WRAP_R`
-    /// (`tex::param_since`).
+    /// (`tex::param_known`).
     TextureParam = 15,
     /// Derive levels 1.. of a texture from level 0.
     GenerateMipmap = 16,
@@ -3096,45 +3021,6 @@ impl Op {
         }
     }
 
-    /// The first stream version with this record.
-    pub fn since(self) -> u16 {
-        match self {
-            Op::RequireEs3Limits
-            | Op::AttribIPointer
-            | Op::AttribCurrentI
-            | Op::AttribDivisor
-            | Op::DrawInstanced
-            | Op::DrawIndexedInstanced
-            | Op::ProgramCreateEs3
-            | Op::BufferCopy
-            | Op::ReadPixelsToBuffer
-            | Op::TexImage
-            | Op::TexSubImage
-            | Op::TextureBindBlack
-            | Op::TexCopySub
-            | Op::TexSubImageFromBuffer
-            | Op::TexStorage
-            | Op::SamplerCreate
-            | Op::SamplerDestroy
-            | Op::SamplerParam
-            | Op::SamplerBind
-            | Op::FramebufferAttachLayer
-            | Op::FramebufferBuffers
-            | Op::ClearBuffer
-            | Op::BlitFramebuffer
-            | Op::InvalidateFramebuffer
-            | Op::RenderbufferStorageMultisample
-            | Op::AttribDetach
-            | Op::FeedbackDraw
-            | Op::UniformBufferBind
-            | Op::QueryBegin
-            | Op::QueryEnd
-            | Op::SurfaceBoMultisample
-            | Op::SurfaceResolve => 24,
-            _ => 23,
-        }
-    }
-
     pub fn payload_size(self) -> u32 {
         match self {
             Op::Viewport => VIEWPORT_PAYLOAD_SIZE,
@@ -3232,7 +3118,7 @@ pub enum Command {
     /// `type_` is `tex::UNSIGNED_BYTE` (RGBA bytes, 4 per pixel, from a
     /// fixed-point color buffer) or `tex::FLOAT` (RGBA floats, 16 per
     /// pixel, from a floating-point one), or from version 24 another of
-    /// `fb::read_type_since` (`fb::read_pixel_bytes` per pixel).
+    /// the types that `fb::read_pixel_bytes` knows.
     ReadPixels { x: i32, y: i32, w: i32, h: i32, type_: u32, buffer: u32 },
     /// `format` is `SURFACE_RGBA8` or `SURFACE_RGB8` (byte 14).
     SurfaceCreate { surface: u32, width: u32, height: u32, depth_bits: u8, stencil_bits: u8, format: u8 },
@@ -3806,7 +3692,7 @@ impl BlitFramebuffer {
         let size = 1..=limits::MAX_RENDERBUFFER_SIZE;
         // The format given for each bit `mask` has, and none for the others.
         let named = |bit: u32, format: u32, fits: fn(u32) -> bool| {
-            if self.mask & bit != 0 { fits(format) && fb::renderbuffer_format_since(format).is_some() } else { format == 0 }
+            if self.mask & bit != 0 { fits(format) && fb::renderbuffer_format_known(format) } else { format == 0 }
         };
         let color = |f: u32| !fb::has_depth(f) && !fb::has_stencil(f);
         let one_image = r.depth == 0 || r.stencil == 0 || r.depth == r.stencil;
@@ -3860,7 +3746,7 @@ impl RenderbufferStorageMultisample {
     /// Whether the sample count and format are ones a renderer stores.
     pub fn valid(&self) -> bool {
         (1..=limits::MAX_SAMPLES).contains(&self.samples)
-            && fb::renderbuffer_format_since(self.internalformat).is_some()
+            && fb::renderbuffer_format_known(self.internalformat)
             && !fb::is_integer(self.internalformat)
     }
 }
@@ -4033,7 +3919,7 @@ impl TexStorage {
         let (Some(max), Some(max_depth)) = (tex::max_size(self.target, 0), tex::max_depth(self.target, 0)) else {
             return false;
         };
-        let target_ok = tex::target_since(self.target).is_some();
+        let target_ok = tex::target_known(self.target);
         let square = self.target != tex::TEXTURE_CUBE_MAP || self.width == self.height;
         let depth_ok = if matches!(self.target, tex::TEXTURE_3D | tex::TEXTURE_2D_ARRAY) {
             (1..=max_depth).contains(&self.depth)
@@ -4109,8 +3995,6 @@ pub enum StreamError {
     BadLength { op: u16, len: u32 },
     /// A payload sets a bit or byte its layout reserves.
     BadField { op: u16 },
-    /// A record newer than the stream's version (`Op::since`).
-    RecordTooNew { op: u16 },
     Overflow,
 }
 
@@ -4535,15 +4419,12 @@ impl<'a> Encoder<'a> {
 
 pub struct Decoded<'a> {
     pub context: u32,
-    /// The header's version, within the accepted range.
-    pub version: u16,
     pub records: RecordIter<'a>,
 }
 
 #[derive(Clone)]
 pub struct RecordIter<'a> {
     rest: &'a [u8],
-    version: u16,
 }
 
 fn u32_at(b: &[u8], i: usize) -> u32 {
@@ -4578,7 +4459,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded<'_>, StreamError> {
         return Err(StreamError::BadMagic);
     }
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if !(KGPU_STREAM_MIN_VERSION..=KGPU_STREAM_VERSION).contains(&version) {
+    if version != KGPU_STREAM_VERSION {
         return Err(StreamError::BadVersion);
     }
     let context = u32_at(bytes, 8);
@@ -4589,7 +4470,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded<'_>, StreamError> {
     if end > bytes.len() {
         return Err(StreamError::Truncated);
     }
-    Ok(Decoded { context, version, records: RecordIter { rest: &bytes[STREAM_HEADER_SIZE..end], version } })
+    Ok(Decoded { context, records: RecordIter { rest: &bytes[STREAM_HEADER_SIZE..end] } })
 }
 
 impl<'a> Iterator for RecordIter<'a> {
@@ -4627,11 +4508,6 @@ impl<'a> RecordIter<'a> {
             return Err(StreamError::Truncated);
         }
         let known = Op::from_u16(op).ok_or(StreamError::UnknownOp(op))?;
-        // A program linked before a record existed never writes it, so one
-        // in an older stream is malformed, not a request to honour.
-        if known.since() > self.version {
-            return Err(StreamError::RecordTooNew { op });
-        }
         if known.payload_size() != len {
             return Err(StreamError::BadLength { op, len });
         }
@@ -4659,7 +4535,7 @@ impl<'a> RecordIter<'a> {
             Op::Clear => Command::Clear { mask: u32_at(p, 0) },
             Op::ReadPixels => {
                 let type_ = u32_at(p, 16);
-                if !fb::read_type_since(type_).is_some_and(|since| since <= self.version) {
+                if fb::read_pixel_bytes(type_).is_none() {
                     return Err(StreamError::BadField { op });
                 }
                 Command::ReadPixels { x: i32_at(p, 0), y: i32_at(p, 4), w: i32_at(p, 8), h: i32_at(p, 12), type_, buffer: u32_at(p, 20) }
@@ -5698,9 +5574,8 @@ mod tests {
         assert_eq!((vtx::FIXED, vtx::type_size(vtx::FIXED)), (0x140C, None));
         assert_eq!(vtx::ES3_TYPES, [0x1404, 0x1405, 0x140B, 0x8D9F, 0x8368]);
         assert_eq!(vtx::ES3_TYPES.map(|t| vtx::type_size(t).unwrap()), [4, 4, 2, 4, 4]);
-        assert_eq!(vtx::TYPES.map(vtx::type_since), [Some(23); 5]);
-        assert_eq!(vtx::ES3_TYPES.map(vtx::type_since), [Some(24); 5]);
-        assert_eq!(vtx::type_since(vtx::FIXED), None);
+        assert!(vtx::TYPES.into_iter().chain(vtx::ES3_TYPES).all(vtx::type_known));
+        assert!(!vtx::type_known(vtx::FIXED));
         assert_eq!(vtx::ES3_TYPES.map(vtx::is_packed), [false, false, false, true, true]);
         assert_eq!(vtx::MAX_STRIDE, 255);
         assert_eq!(vtx::MAX_ATTRIBS, limits::MAX_VERTEX_ATTRIBS as u32);
@@ -5757,12 +5632,10 @@ mod tests {
         assert_eq!(table.attributes().collect::<Vec<_>>(), attributes);
         assert_eq!(table.uniforms().collect::<Vec<_>>(), uniforms);
         assert_eq!(table.varyings().count(), 0);
-        assert_eq!(table.since(), 23);
-        // A table naming an OpenGL ES 3.0 type needs a version 24 stream.
         let es3 = [(0, "_ku", uni::UNSIGNED_INT_VEC2), (1, "_km", uni::FLOAT_MAT4x3)];
         let mut es3_bytes = vec![0u8; prog::interface_len(&[], &es3, &[], &[]).unwrap()];
         prog::write_interface(&mut es3_bytes, &[], &es3, &[], &[]);
-        assert_eq!(prog::Interface::parse(&es3_bytes, 0, 2, 0, 0).unwrap().since(), 24);
+        assert_eq!(prog::Interface::parse(&es3_bytes, 0, 2, 0, 0).unwrap().uniforms().collect::<Vec<_>>(), es3);
         // An empty table still has a byte, so its buffer entry is not empty.
         assert_eq!(prog::interface_len(&[], &[], &[], &[]), Some(1));
         assert!(prog::Interface::parse(&[0], 0, 0, 0, 0).is_some());
@@ -5816,7 +5689,6 @@ mod tests {
         assert_eq!(table.attributes().collect::<Vec<_>>(), attributes);
         assert_eq!(table.uniforms().collect::<Vec<_>>(), uniforms);
         assert_eq!(table.varyings().collect::<Vec<_>>(), varyings);
-        assert_eq!(table.since(), 24);
         // Read with fewer varyings, the table is still well formed (the
         // record's count bounds what is read); with more, a name word
         // falls in the names, or past the end.
@@ -5847,7 +5719,7 @@ mod tests {
     }
 
     #[test]
-    fn program_create_feedback_round_trips_in_version_24_only() {
+    fn program_create_feedback_round_trips() {
         // A program that captures varyings is a ProgramCreateEs3 record:
         // ProgramCreate's words, then the count, the mode and the blocks.
         let create = ProgramCreate {
@@ -5862,7 +5734,7 @@ mod tests {
             blocks: 0,
         };
         let op = Op::ProgramCreateEs3;
-        assert_eq!((op as u16, op.since(), op.payload_size()), (58, 24, 36));
+        assert_eq!((op as u16, op.payload_size()), (58, 36));
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&Command::ProgramCreate(create)).unwrap();
@@ -5871,11 +5743,6 @@ mod tests {
         assert_eq!(u16::from_le_bytes([buf[STREAM_HEADER_SIZE], buf[STREAM_HEADER_SIZE + 1]]), 58);
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(Command::ProgramCreate(create))]);
-        // A version 23 stream predates it.
-        let mut v23 = buf[..n].to_vec();
-        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-        let got: Vec<_> = decode(&v23).unwrap().records.collect();
-        assert_eq!(got, [Err(StreamError::RecordTooNew { op: 58 })]);
         // A count of 0 with a mode, a mode that is no buffer mode, or no
         // mode with a count, is malformed.
         let payload = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE;
@@ -5897,14 +5764,13 @@ mod tests {
         buf[payload + 32..payload + 36].copy_from_slice(&0u32.to_le_bytes());
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Err(StreamError::BadField { op: 58 })]);
-        // One that does neither is a ProgramCreate, valid in version 23.
+        // One that does neither is a ProgramCreate.
         let plain = ProgramCreate { varyings: 0, mode: 0, blocks: 0, ..create };
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&Command::ProgramCreate(plain)).unwrap();
         let n = e.finish().unwrap();
         assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + PROGRAM_CREATE_PAYLOAD_SIZE as usize);
-        buf[4..6].copy_from_slice(&23u16.to_le_bytes());
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(Command::ProgramCreate(plain))]);
     }
@@ -5922,12 +5788,11 @@ mod tests {
         let table = prog::Interface::parse(&bytes, 0, 1, 1, 2).unwrap();
         assert_eq!(table.varyings().collect::<Vec<_>>(), varyings);
         assert_eq!(table.blocks().collect::<Vec<_>>(), blocks);
-        assert_eq!(table.since(), 24);
         let only_blocks = ["_kB"];
         let mut b = vec![0u8; prog::interface_len(&[], &[], &[], &only_blocks).unwrap()];
         prog::write_interface(&mut b, &[], &[], &[], &only_blocks);
         let table = prog::Interface::parse(&b, 0, 0, 0, 1).unwrap();
-        assert_eq!((table.blocks().collect::<Vec<_>>(), table.since()), (vec!["_kB"], 24));
+        assert_eq!(table.blocks().collect::<Vec<_>>(), ["_kB"]);
         // More blocks than the table holds, or than MAX_BLOCKS, is refused.
         assert!(prog::Interface::parse(&b, 0, 0, 0, 2).is_none());
         let names: Vec<String> = (0..=prog::MAX_BLOCKS).map(|i| format!("_kB{i}")).collect();
@@ -5940,19 +5805,16 @@ mod tests {
     }
 
     #[test]
-    fn uniform_buffer_bind_round_trips_in_version_24_only() {
+    fn uniform_buffer_bind_round_trips() {
         let bind = Command::UniformBufferBind { index: 3, buffer: 7, offset: 256, size: 64 };
         let op = Op::UniformBufferBind;
-        assert_eq!((op as u16, op.since(), op.payload_size()), (86, 24, 16));
+        assert_eq!((op as u16, op.payload_size()), (86, 16));
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&bind).unwrap();
         let n = e.finish().unwrap();
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(bind)]);
-        buf[4..6].copy_from_slice(&23u16.to_le_bytes());
-        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
-        assert_eq!(got, [Err(StreamError::RecordTooNew { op: 86 })]);
     }
 
     #[test]
@@ -6007,9 +5869,8 @@ mod tests {
             (uni::FLOAT_MAT2x3, 6), (uni::FLOAT_MAT3x2, 6), (uni::FLOAT_MAT2x4, 8),
             (uni::FLOAT_MAT4x2, 8), (uni::FLOAT_MAT3x4, 12), (uni::FLOAT_MAT4x3, 12),
         ] {
-            assert_eq!((uni::components(ty), uni::since(ty)), (Some(n), Some(24)), "{ty:#x}");
+            assert_eq!(uni::components(ty), Some(n), "{ty:#x}");
         }
-        assert_eq!(uni::since(uni::SAMPLER_CUBE), Some(23));
         // Its sampler types, one texture unit each, from version 24, with
         // the target and kind each reads (ES 3.0.6 Table 2.10).
         use tex::{TEXTURE_2D, TEXTURE_2D_ARRAY, TEXTURE_3D, TEXTURE_CUBE_MAP};
@@ -6029,14 +5890,13 @@ mod tests {
             (uni::UNSIGNED_INT_SAMPLER_CUBE, TEXTURE_CUBE_MAP, Uint),
             (uni::UNSIGNED_INT_SAMPLER_2D_ARRAY, TEXTURE_2D_ARRAY, Uint),
         ] {
-            assert_eq!((uni::components(ty), uni::since(ty)), (Some(1), Some(24)), "{ty:#x}");
+            assert_eq!(uni::components(ty), Some(1), "{ty:#x}");
             assert_eq!(uni::sampler(ty), Some((target, kind)), "{ty:#x}");
         }
         assert_eq!(uni::sampler(uni::SAMPLER_2D), Some((TEXTURE_2D, Float)));
         assert_eq!(uni::sampler(uni::SAMPLER_CUBE), Some((TEXTURE_CUBE_MAP, Float)));
         assert_eq!(uni::sampler(uni::INT), None);
         assert_eq!(uni::TYPES.iter().filter(|&&(ty, _)| uni::sampler(ty).is_some()).count(), 15);
-        assert_eq!(uni::since(0x1407), None);
         // Inline exactly when the values fit the record.
         assert_eq!(uni::values(uni::FLOAT_MAT4, 1), Some(16));
         assert_eq!(uni::values(uni::FLOAT_VEC4, 8), Some(32));
@@ -6277,24 +6137,15 @@ mod tests {
         let mut v22 = buf[..n].to_vec();
         v22[4..6].copy_from_slice(&22u16.to_le_bytes());
         assert_eq!(decode(&v22).err(), Some(StreamError::BadVersion));
-        assert_eq!((KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION), (23, 24));
     }
 
     #[test]
-    fn decodes_every_accepted_version() {
-        // Programs linked before version 24 keep writing version 23.
+    fn decodes_only_the_present_version() {
+        // A program of ABI 56 can have linked a driver that wrote version 23.
         let mut buf = [0u8; 256];
         let n = sample(&mut buf);
-        assert_eq!(decode(&buf[..n]).unwrap().version, KGPU_STREAM_VERSION);
-        for version in KGPU_STREAM_MIN_VERSION..=KGPU_STREAM_VERSION {
-            let mut v = buf[..n].to_vec();
-            v[4..6].copy_from_slice(&version.to_le_bytes());
-            let d = decode(&v).unwrap();
-            assert_eq!(d.version, version);
-            let fresh: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
-            assert_eq!(d.records.collect::<Vec<_>>(), fresh);
-        }
-        for version in [0, KGPU_STREAM_MIN_VERSION - 1, KGPU_STREAM_VERSION + 1, u16::MAX] {
+        assert!(decode(&buf[..n]).is_ok());
+        for version in [0, 23, KGPU_STREAM_VERSION - 1, KGPU_STREAM_VERSION + 1, u16::MAX] {
             let mut v = buf[..n].to_vec();
             v[4..6].copy_from_slice(&version.to_le_bytes());
             assert_eq!(decode(&v).err(), Some(StreamError::BadVersion), "{version}");
@@ -6302,13 +6153,7 @@ mod tests {
     }
 
     #[test]
-    fn records_carry_their_first_version() {
-        // Every record before OpenGL ES 3.0 is from version 23; a version 24
-        // record in a version 23 stream is malformed and ends the decode.
-        for op in 1..=51 {
-            assert_eq!(Op::from_u16(op).unwrap().since(), 23, "{op}");
-        }
-        assert_eq!(Op::RequireEs3Limits.since(), 24);
+    fn the_check_of_opengl_es_3_limits_is_a_record_without_a_payload() {
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&Command::RequireEs3Limits).unwrap();
@@ -6317,17 +6162,12 @@ mod tests {
         assert_eq!(n, STREAM_HEADER_SIZE + 2 * RECORD_HEADER_SIZE + CLEAR_PAYLOAD_SIZE as usize);
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(Command::RequireEs3Limits), Ok(Command::Clear { mask: CLEAR_COLOR_BIT })]);
-        let mut v23 = buf[..n].to_vec();
-        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-        let got: Vec<_> = decode(&v23).unwrap().records.collect();
-        assert_eq!(got, [Err(StreamError::RecordTooNew { op: Op::RequireEs3Limits as u16 })]);
     }
 
     #[test]
-    fn instancing_records_round_trip_in_version_24_only() {
+    fn instancing_records_round_trip() {
         // OpenGL ES 3.0's integer arrays and current values, divisors and
-        // instanced draws: each round-trips at its payload size, and each
-        // in a version 23 stream ends the decode.
+        // instanced draws: each round-trips at its payload size.
         let pointer = AttribIPointer { index: 15, buffer: 9, size: 3, type_: vtx::UNSIGNED_INT, stride: 12, offset: 8 };
         let commands = [
             (Command::AttribIPointer(pointer), Op::AttribIPointer, 24),
@@ -6357,7 +6197,7 @@ mod tests {
             ),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 64];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6365,10 +6205,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
 
         // `unsigned` is a boolean word, 0 or 1.
@@ -6382,16 +6218,16 @@ mod tests {
     }
 
     #[test]
-    fn query_records_round_trip_in_version_24_only() {
+    fn query_records_round_trip() {
         // An occlusion query's begin and end each round-trip at their
-        // payload size, and each in a version 23 stream ends the decode.
+        // payload size.
         let commands = [
             (Command::QueryBegin { target: query::ANY_SAMPLES_PASSED }, Op::QueryBegin, 4),
             (Command::QueryEnd { target: query::ANY_SAMPLES_PASSED_CONSERVATIVE, dst: 5 }, Op::QueryEnd, 8),
             (Command::QueryEnd { target: query::ANY_SAMPLES_PASSED, dst: query::NO_RESULT }, Op::QueryEnd, 8),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 64];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6399,10 +6235,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::QueryBegin as u16, Op::QueryEnd as u16), (92, 93));
         assert_eq!(query::TARGETS.map(query::index), [Some(0), Some(1)]);
@@ -6411,10 +6243,10 @@ mod tests {
     }
 
     #[test]
-    fn multisampled_window_records_round_trip_in_version_24_only() {
+    fn multisampled_window_records_round_trip() {
         // A window with a sample count encodes as `SurfaceBoMultisample`,
         // its resolve as `SurfaceResolve`; each round-trips at its payload
-        // size, and each in a version 23 stream ends the decode.
+        // size.
         let commands = [
             (
                 Command::SurfaceBo { surface: 3, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
@@ -6424,7 +6256,7 @@ mod tests {
             (Command::SurfaceResolve { surface: 3 }, Op::SurfaceResolve, 4),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 64];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6433,10 +6265,6 @@ mod tests {
             assert_eq!(u16::from_le_bytes([buf[STREAM_HEADER_SIZE], buf[STREAM_HEADER_SIZE + 1]]), op as u16);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::SurfaceBoMultisample as u16, Op::SurfaceResolve as u16), (94, 95));
         // A single-sampled window keeps `SurfaceBo`'s encoding.
@@ -6459,9 +6287,9 @@ mod tests {
     }
 
     #[test]
-    fn feedback_records_round_trip_in_version_24_only() {
+    fn feedback_records_round_trip() {
         // A capturing draw and an array detach: each round-trips at its
-        // payload size, and each in a version 23 stream ends the decode.
+        // payload size.
         let mut ranges = [FeedbackRange::default(); draw::FEEDBACK_POINTS];
         ranges[0] = FeedbackRange { buffer: 3, offset: 16, size: 48 };
         ranges[1] = FeedbackRange { buffer: 9, offset: 0, size: u32::MAX };
@@ -6474,7 +6302,7 @@ mod tests {
             (Command::AttribDetach { index: 15 }, Op::AttribDetach, 4),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 128];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6482,10 +6310,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::AttribDetach as u16, Op::FeedbackDraw as u16), (90, 91));
         assert!([0, 1, 4].into_iter().all(draw::feedback_mode_ok));
@@ -6502,10 +6326,9 @@ mod tests {
     }
 
     #[test]
-    fn buffer_copy_and_pack_reads_round_trip_in_version_24_only() {
+    fn buffer_copy_and_pack_reads_round_trip() {
         // OpenGL ES 3.0's buffer copies and reads into a pixel pack buffer:
-        // each round-trips at its payload size, and each in a version 23
-        // stream ends the decode.
+        // each round-trips at its payload size.
         let read = ReadPixelsToBuffer {
             x: -3,
             y: 7,
@@ -6527,7 +6350,7 @@ mod tests {
             (Command::ReadPixelsToBuffer(ReadPixelsToBuffer { flip: false, ..read }), Op::ReadPixelsToBuffer, 36),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 64];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6535,10 +6358,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::BufferCopy as u16, Op::ReadPixelsToBuffer as u16), (60, 61));
 
@@ -6553,9 +6372,9 @@ mod tests {
     }
 
     #[test]
-    fn es3_images_round_trip_in_version_24_only() {
+    fn es3_images_round_trip() {
         // OpenGL ES 3.0's image specifications: each round-trips at its
-        // payload size, and each in a version 23 stream ends the decode.
+        // payload size.
         let image = TexImage {
             texture: 3,
             target: tex::CUBE_MAP_NEGATIVE_Z,
@@ -6587,7 +6406,7 @@ mod tests {
         let commands =
             [(Command::TexImage(image), Op::TexImage, 44), (Command::TexSubImage(sub), Op::TexSubImage, 52)];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 96];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6595,20 +6414,16 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::TexImage as u16, Op::TexSubImage as u16), (70, 71));
     }
 
     #[test]
-    fn texture_bind_black_round_trips_in_version_24_only() {
+    fn texture_bind_black_round_trips() {
         // An integer or shadow sampler's black texture: three words.
         let command = Command::TextureBindBlack { unit: 31, target: tex::TEXTURE_CUBE_MAP, kind: 3 };
         let op = Op::TextureBindBlack;
-        assert_eq!((op as u16, op.since(), op.payload_size()), (72, 24, 12));
+        assert_eq!((op as u16, op.payload_size()), (72, 12));
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&command).unwrap();
@@ -6616,10 +6431,6 @@ mod tests {
         assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 12);
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(command)]);
-        let mut v23 = buf[..n].to_vec();
-        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-        let got: Vec<_> = decode(&v23).unwrap().records.collect();
-        assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         // Its kinds are every one but Float, which TextureBind's texture 0
         // already names.
         use uni::SampleKind;
@@ -6631,7 +6442,7 @@ mod tests {
     }
 
     #[test]
-    fn sampler_records_round_trip_in_version_24_only() {
+    fn sampler_records_round_trip() {
         let commands = [
             (Command::SamplerCreate { sampler: 7 }, Op::SamplerCreate, 76, 4),
             (Command::SamplerDestroy { sampler: 7 }, Op::SamplerDestroy, 77, 4),
@@ -6644,7 +6455,7 @@ mod tests {
             (Command::SamplerBind { unit: 31, sampler: 7 }, Op::SamplerBind, 79, 8),
         ];
         for (command, op, number, size) in commands {
-            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            assert_eq!((op as u16, op.payload_size()), (number, size));
             let mut buf = [0u8; 64];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6652,10 +6463,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         // A sampler has every ES 3.0 parameter but the level range.
         for &(pname, _) in &tex::PARAMS {
@@ -6676,7 +6483,7 @@ mod tests {
     }
 
     #[test]
-    fn framebuffer_records_round_trip_in_version_24_only() {
+    fn framebuffer_records_round_trip() {
         let clear = ClearBuffer {
             buffer: fb::CLEAR_COLOR,
             drawbuffer: 3,
@@ -6702,7 +6509,7 @@ mod tests {
             (Command::ClearBuffer(clear), Op::ClearBuffer, 82, 36),
         ];
         for (command, op, number, size) in commands {
-            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            assert_eq!((op as u16, op.payload_size()), (number, size));
             let mut buf = [0u8; 128];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6710,21 +6517,14 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         // The attachment table keeps GLES 2.0's three points first.
         assert_eq!(fb::attachment_index(fb::COLOR_ATTACHMENT0), Some(0));
-        assert_eq!(fb::attachment_since(fb::STENCIL_ATTACHMENT), Some(23));
-        assert_eq!(fb::attachment_since(fb::COLOR_ATTACHMENT2), Some(24));
-        assert_eq!(fb::attachment_since(0x8CE4), None);
+        assert_eq!(fb::attachment_index(0x8CE4), None);
         assert_eq!((0..4).map(fb::color_point).map(|i| fb::ATTACHMENTS[i]).collect::<Vec<_>>(),
             [fb::COLOR_ATTACHMENT0, fb::COLOR_ATTACHMENT1, fb::COLOR_ATTACHMENT2, fb::COLOR_ATTACHMENT3]);
-        assert_eq!(fb::renderbuffer_format_since(fb::RGBA8), Some(23));
-        assert_eq!(fb::renderbuffer_format_since(tex::RGBA32UI), Some(24));
-        assert_eq!(fb::renderbuffer_format_since(tex::RGB32F), None);
+        assert!(fb::renderbuffer_format_known(fb::RGBA8) && fb::renderbuffer_format_known(tex::RGBA32UI));
+        assert!(!fb::renderbuffer_format_known(tex::RGB32F));
         for f in fb::ES3_RENDERBUFFER_FORMATS {
             assert!(!fb::RENDERBUFFER_FORMATS.contains(&f), "{f:#x}");
         }
@@ -6753,7 +6553,7 @@ mod tests {
     }
 
     #[test]
-    fn blit_invalidate_and_multisample_records_round_trip_in_version_24_only() {
+    fn blit_invalidate_and_multisample_records_round_trip() {
         let blit = BlitFramebuffer {
             read: 2,
             draw: 0,
@@ -6772,7 +6572,7 @@ mod tests {
             (Command::RenderbufferStorageMultisample(storage), Op::RenderbufferStorageMultisample, 85, 20),
         ];
         for (command, op, number, size) in commands {
-            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            assert_eq!((op as u16, op.payload_size()), (number, size));
             let mut buf = [0u8; 96];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6780,10 +6580,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
     }
 
@@ -6867,21 +6663,16 @@ mod tests {
             let n = e.finish().unwrap();
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::BadField { op: Op::ReadPixels as u16 })]);
         }
         assert_eq!(fb::read_format(tex::UNSIGNED_INT), tex::RGBA_INTEGER);
         assert_eq!(fb::read_format(tex::UNSIGNED_INT_2_10_10_10_REV), tex::RGBA);
-        assert_eq!(fb::read_type_since(tex::UNSIGNED_SHORT), None);
+        assert_eq!(fb::read_pixel_bytes(tex::UNSIGNED_SHORT), None);
     }
 
     #[test]
-    fn volume_texture_records_round_trip_in_version_24_only() {
+    fn volume_texture_records_round_trip() {
         // A copy into a layer, flipped, and an upload from a buffer object:
-        // each round-trips at its payload size, and each in a version 23
-        // stream ends the decode.
+        // each round-trips at its payload size.
         let copy = TexCopySub {
             texture: 4,
             target: tex::TEXTURE_2D_ARRAY,
@@ -6923,7 +6714,7 @@ mod tests {
             (Command::TexSubImageFromBuffer(upload), Op::TexSubImageFromBuffer, 64),
         ];
         for (command, op, payload) in commands {
-            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            assert_eq!(op.payload_size(), payload, "{op:?}");
             let mut buf = [0u8; 96];
             let mut e = Encoder::new(&mut buf, 3);
             e.command(&command).unwrap();
@@ -6931,10 +6722,6 @@ mod tests {
             assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
             let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
             assert_eq!(got, [Ok(command)]);
-            let mut v23 = buf[..n].to_vec();
-            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-            let got: Vec<_> = decode(&v23).unwrap().records.collect();
-            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
         assert_eq!((Op::TexCopySub as u16, Op::TexSubImageFromBuffer as u16), (73, 74));
         // Only the copy takes the flip flag.
@@ -6965,32 +6752,26 @@ mod tests {
         assert_eq!(tex::max_depth(tex::TEXTURE_2D_ARRAY, tex::MAX_LEVEL_2D + 1), None);
         assert_eq!(tex::max_depth(tex::TEXTURE_2D, 0), Some(1));
         assert_eq!(tex::max_depth(tex::CUBE_MAP_POSITIVE_X, 0), Some(1));
-        // Their targets are version 24's; an image record names them as
-        // they are, and a 2D one as its face.
-        for (target, since) in [
-            (tex::TEXTURE_2D, Some(23)),
-            (tex::TEXTURE_CUBE_MAP, Some(23)),
-            (tex::TEXTURE_3D, Some(24)),
-            (tex::TEXTURE_2D_ARRAY, Some(24)),
-            (tex::CUBE_MAP_POSITIVE_X, None),
-        ] {
-            assert_eq!(tex::target_since(target), since, "{target:#x}");
+        // An image record names their targets as they are, and a 2D one as its
+        // face.
+        for target in [tex::TEXTURE_2D, tex::TEXTURE_CUBE_MAP, tex::TEXTURE_3D, tex::TEXTURE_2D_ARRAY] {
+            assert!(tex::target_known(target), "{target:#x}");
         }
+        assert!(!tex::target_known(tex::CUBE_MAP_POSITIVE_X));
         assert_eq!(tex::es3_image_target(tex::TEXTURE_3D), Some(tex::TEXTURE_3D));
         assert_eq!(tex::es3_image_target(tex::TEXTURE_2D_ARRAY), Some(tex::TEXTURE_2D_ARRAY));
         assert_eq!(tex::es3_image_target(tex::CUBE_MAP_NEGATIVE_Z), Some(tex::TEXTURE_CUBE_MAP));
         assert_eq!(tex::es3_image_target(tex::TEXTURE_CUBE_MAP), None);
         assert_eq!(tex::face_target(tex::TEXTURE_3D), None);
         // TEXTURE_WRAP_R is version 24's parameter, with the wrap values.
-        assert_eq!(tex::param_since(tex::TEXTURE_WRAP_R), Some(24));
-        assert_eq!(tex::param_since(tex::PARAMS[3].0), Some(23));
-        assert_eq!(tex::param_since(0x8E42), None);
+        assert!(tex::param_known(tex::TEXTURE_WRAP_R) && tex::param_known(tex::PARAMS[3].0));
+        assert!(!tex::param_known(0x8E42));
         assert!(tex::param_valid(tex::TEXTURE_WRAP_R, tex::MIRRORED_REPEAT));
         assert!(!tex::param_valid(tex::TEXTURE_WRAP_R, tex::LINEAR));
     }
 
     #[test]
-    fn es3_texture_params_are_version_24s_with_their_values() {
+    fn es3_texture_params_have_their_values() {
         for pname in [
             tex::TEXTURE_BASE_LEVEL,
             tex::TEXTURE_MAX_LEVEL,
@@ -6999,7 +6780,7 @@ mod tests {
             tex::TEXTURE_COMPARE_MODE,
             tex::TEXTURE_COMPARE_FUNC,
         ] {
-            assert_eq!(tex::param_since(pname), Some(24), "{pname:#x}");
+            assert!(tex::param_known(pname), "{pname:#x}");
         }
         // Levels are non-negative GLints.
         assert!(tex::param_valid(tex::TEXTURE_BASE_LEVEL, 0));
@@ -7019,7 +6800,7 @@ mod tests {
     }
 
     #[test]
-    fn tex_storage_round_trips_in_version_24_only_and_checks_its_shape() {
+    fn tex_storage_round_trips_and_checks_its_shape() {
         let storage = TexStorage {
             texture: 3,
             target: tex::TEXTURE_2D_ARRAY,
@@ -7029,17 +6810,13 @@ mod tests {
             height: 16,
             depth: 256,
         };
-        assert_eq!((Op::TexStorage as u16, Op::TexStorage.since(), Op::TexStorage.payload_size()), (75, 24, 28));
+        assert_eq!((Op::TexStorage as u16, Op::TexStorage.payload_size()), (75, 28));
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
         e.command(&Command::TexStorage(storage)).unwrap();
         let n = e.finish().unwrap();
         let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
         assert_eq!(got, [Ok(Command::TexStorage(storage))]);
-        let mut v23 = buf[..n].to_vec();
-        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
-        let got: Vec<_> = decode(&v23).unwrap().records.collect();
-        assert_eq!(got, [Err(StreamError::RecordTooNew { op: Op::TexStorage as u16 })]);
         // ES 3.0.6 §3.8.4: at most log2 of the largest size plus one
         // levels, an array's layers not counted and a 3D texture's depth
         // counted.
@@ -7220,14 +6997,9 @@ mod tests {
     }
 
     #[test]
-    fn es3_usages_are_version_24() {
-        // ES 3.0.6 §2.10.2's nine usages, which WebGL 2 shares: GLES 2.0's
-        // three from version 23, the READ and COPY ones from version 24.
+    fn buffers_have_the_nine_usages_of_opengl_es_3() {
+        // ES 3.0.6 §2.10.2, which WebGL 2 shares: GLES 2.0's three first.
         assert_eq!(buf::USAGES, [0x88E0, 0x88E4, 0x88E8, 0x88E1, 0x88E2, 0x88E5, 0x88E6, 0x88E9, 0x88EA]);
-        for (i, &usage) in buf::USAGES.iter().enumerate() {
-            assert_eq!(buf::usage_since(usage), Some(if i < buf::ES2_USAGES { 23 } else { 24 }), "{usage:#x}");
-        }
-        assert_eq!(buf::usage_since(0x88E3), None);
     }
 
     #[test]

@@ -6170,6 +6170,9 @@ way to do each of these:
   `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
   in a list in the thread's memory, and libc unmaps them when the thread
   ends. Before, the host kept them and unmapped them in the thread's exit call.
+- **GPU streams:** version 24 only. Programs that were linked with a driver from
+  before OpenGL ES 3.0 wrote version 23. The kernel refuses such a stream and
+  names the program in its log.
 - **System calls that no libc makes:** 25 to 27 and 116 to 118 (directory
   streams), 42 (`isatty`), 55 and 56 (`send`, `recv`), 68 (`usleep`), 70 and 71
   (`tcgetattr`, `tcsetattr`), 73 (`signal`), 76 (`sysconf`), 106 and 107

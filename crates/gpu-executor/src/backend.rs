@@ -316,7 +316,7 @@ pub trait Backend {
     /// Read `w*h` pixels of the bound target into `dst`, as RGBA bytes
     /// (`type_` `tex::UNSIGNED_BYTE`, a fixed-point color buffer) or RGBA
     /// floats (`tex::FLOAT`, a floating-point one), or from stream version
-    /// 24 another of `fb::read_type_since` in `fb::read_format(type_)`:
+    /// 24 another of `fb::read_pixel_bytes` in `fb::read_format(type_)`:
     /// exactly `dst.len` bytes (`fb::read_pixel_bytes` each), which the
     /// platform hands the kernel
     /// worker to write at that table entry (ruling G5; the GPU worker never
@@ -429,7 +429,7 @@ pub trait Backend {
     /// texture's own target. A failure is a negative errno; a platform
     /// refusal waits for `check`.
     fn tex_storage(&mut self, context: u32, storage: &TexStorage) -> Result<(), i32>;
-    /// Set an integer or enum parameter (`tex::param_since`; not
+    /// Set an integer or enum parameter (`tex::param_known`; not
     /// `tex::param_is_float`) to a value `tex::param_valid` accepts. A
     /// failure is a negative errno; a platform refusal waits for `check`.
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;

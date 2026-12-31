@@ -95,7 +95,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::mem::offset_of;
 
-use kgpu_stream::{KGPU_STREAM_MAGIC, KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION, STREAM_HEADER_SIZE};
+use kgpu_stream::{KGPU_STREAM_MAGIC, KGPU_STREAM_VERSION, STREAM_HEADER_SIZE};
 use kandelo_shared::Errno;
 use kandelo_shared::kgpu::{
     self as abi, BufferSpec, Completion, CompletionKind, KgpuBufferV2, KgpuContextCreate,
@@ -1284,12 +1284,21 @@ impl KgpuDevice {
         // memory and only those copies are checked and used.
         let mut header = [0u8; STREAM_HEADER_SIZE];
         groups.device_read(caller, stream_addr, &mut header, host)?;
-        // Every version the executor decodes: a GL program links the
-        // driver statically, so programs linked before a version bump keep
-        // submitting their older streams.
-        if u32_at(&header, 0) != KGPU_STREAM_MAGIC
-            || !(KGPU_STREAM_MIN_VERSION..=KGPU_STREAM_VERSION).contains(&u16::from_le_bytes([header[4], header[5]]))
-        {
+        if u32_at(&header, 0) != KGPU_STREAM_MAGIC {
+            return Err(Errno::EINVAL);
+        }
+        // A program links the GL driver statically, so its stream can have
+        // another version than the executor decodes.
+        let version = u16::from_le_bytes([header[4], header[5]]);
+        if version != KGPU_STREAM_VERSION {
+            crate::kmsg::klog(
+                host,
+                crate::kmsg::KlogSite::ProgramOfOtherVersion,
+                format_args!(
+                    "kandelo: pid {pid} draws with a GL driver of another version (GPU stream {version}, \
+                     this kernel takes {KGPU_STREAM_VERSION}); link the program anew"
+                ),
+            );
             return Err(Errno::EINVAL);
         }
         let entry_size = core::mem::size_of::<KgpuBufferV2>();
@@ -2616,7 +2625,7 @@ mod tests {
     use kandelo_shared::program_extensions::memory_group_v3 as layout;
 
     mod stream {
-        pub use kgpu_stream::{KGPU_STREAM_MAGIC as MAGIC, KGPU_STREAM_MIN_VERSION as MIN_VERSION, KGPU_STREAM_VERSION as VERSION};
+        pub use kgpu_stream::{KGPU_STREAM_MAGIC as MAGIC, KGPU_STREAM_VERSION as VERSION};
     }
 
     // `bo_tests.rs` uses this module's fixture.
@@ -3076,28 +3085,16 @@ mod tests {
     }
 
     #[test]
-    fn submit_accepts_every_decodable_stream_version() {
-        // Programs linked before the last stream version bump still run.
-        let mut f = grouped();
-        let context = f.create();
-        f.drain();
-        for version in stream::MIN_VERSION..=stream::VERSION {
-            f.write_stream(stream::MAGIC, version);
-            assert!(f.submit(context, 0).0.is_ok(), "version {version}");
-        }
-    }
-
-    #[test]
     fn submit_bad_magic_is_einval() {
         let mut f = grouped();
         let context = f.create();
         f.drain();
         f.write_stream(stream::MAGIC ^ 1, stream::VERSION);
         assert_eq!(f.submit(context, 0).0, Err(Errno::EINVAL));
-        f.write_stream(stream::MAGIC, stream::VERSION + 1);
-        assert_eq!(f.submit(context, 0).0, Err(Errno::EINVAL));
-        f.write_stream(stream::MAGIC, stream::MIN_VERSION - 1);
-        assert_eq!(f.submit(context, 0).0, Err(Errno::EINVAL));
+        for version in [stream::VERSION + 1, stream::VERSION - 1] {
+            f.write_stream(stream::MAGIC, version);
+            assert_eq!(f.submit(context, 0).0, Err(Errno::EINVAL));
+        }
         // A stream shorter than its header cannot carry one.
         let mut arg = submit_arg(context, 15, 0);
         assert_eq!(f.request(SUBMIT, &mut arg), Err(Errno::EINVAL));

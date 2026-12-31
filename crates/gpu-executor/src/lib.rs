@@ -89,8 +89,8 @@
 //!   [0, 1] (the driver clamps it, as GLES requires), else `EINVAL`.
 //! - Texture commands keep the context's texture table consistent, in
 //!   stream order as for surfaces: `TextureCreate` names a free nonzero
-//!   name (`EEXIST`, `EINVAL` for 0) of a 2D or cube target (or from
-//!   stream version 24 a 3D or 2D array one, `tex::target_since`), with room in
+//!   name (`EEXIST`, `EINVAL` for 0) of a 2D or cube target (or a
+//!   3D or 2D array one, `tex::target_known`), with room in
 //!   the table (`MAX_TEXTURES_PER_CONTEXT`, else `ENOSPC`); every other
 //!   texture command names a live texture (`ENOENT`). A face must belong
 //!   to the texture's target; a level and size must fit
@@ -99,8 +99,7 @@
 //!   format; offsets and sizes are non-negative; a parameter value must be
 //!   legal (`tex::param_valid`); upload data must be a READ buffer holding
 //!   at least the image's tight bytes; a copy needs a bound surface and
-//!   names an unsized format or (stream version 24,
-//!   `tex::SIZED_COPIES_SINCE`) a sized color one (`copy_format_ok`); and
+//!   names an unsized format or a sized color one (`copy_format_ok`); and
 //!   a sub-copy names its destination image's pair and a color buffer's
 //!   (RGB or RGBA) as `tex::PIXEL_FORMATS` pairs, or (version 24) one
 //!   unflipped `tex::ES3_COPY_PAIRS` pair for both. A `TexImage` (stream
@@ -116,8 +115,8 @@
 //!   and an offset that is a multiple of its type's element
 //!   (`tex::type_unit`), and its bytes lie inside the named buffer's
 //!   store. A `TextureParam` of `tex::TEXTURE_WRAP_R` or of OpenGL ES
-//!   3.0's level, level of detail and comparison parameters needs stream
-//!   version 24 (`tex::param_since`); a level of detail reaches the
+//!   3.0's level, level of detail and comparison parameters is known, too
+//!   (`tex::param_known`); a level of detail reaches the
 //!   backend as a float (`tex::param_is_float`). A `TexStorage` names its
 //!   texture's own target and obeys `TexStorage::valid`. None of these
 //!   carries data of a type WebGL 2 takes none of
@@ -142,8 +141,7 @@
 //!   consistent the same way: `BufferCreate` names a free nonzero name
 //!   (`EEXIST`, `EINVAL` for 0) with room (`MAX_BUFFERS_PER_CONTEXT`, else
 //!   `ENOSPC`); every other buffer command names a live buffer (`ENOENT`).
-//!   `BufferData` has a usage of `buf::USAGES` the stream's version has
-//!   (`buf::usage_since`), a size of at most
+//!   `BufferData` has a usage of `buf::USAGES`, a size of at most
 //!   `kgpu_stream::buf::MAX_SIZE` and a target hint of `buf::TARGETS`;
 //!   `BufferSubData`'s and `BufferRead`'s regions lie inside the store the
 //!   latest `BufferData` gave; a source is a READ buffer holding at least
@@ -199,9 +197,8 @@
 //!   framebuffer's. Whether a blit's buffers, sample counts and
 //!   rectangles fit each other (ES 3.0.6 §4.3.3) the guest driver
 //!   decides, as it decides completeness. A
-//!   `ReadPixels` or `ReadPixelsToBuffer` of OpenGL ES 3.0's integer or
-//!   `RGB10_A2` types (`fb::read_type_since`) needs version 24, and its
-//!   sizes follow `fb::read_pixel_bytes`. Each violation is `EINVAL`. The
+//!   `ReadPixels` or `ReadPixelsToBuffer` has a type and the sizes of
+//!   `fb::read_pixel_bytes`. Each violation is `EINVAL`. The
 //!   BO rules count every sibling at any color point of a bound
 //!   framebuffer, whatever its draw and read buffers select. Destroying a renderbuffer or texture first detaches it
 //!   from every framebuffer that holds it (the planned stream gains those
@@ -225,8 +222,7 @@
 //!   live program (`ENOENT`). Before anything runs, each interface table
 //!   is copied into executor memory (`Backend::read_guest`) and parsed
 //!   (`prog::Interface`), its counts as the record gives them; a table it
-//!   refuses is `EINVAL`, as is one naming a uniform type newer than the
-//!   stream's version (`prog::Interface::since`). A `ProgramCreateEs3`
+//!   refuses is `EINVAL`. A `ProgramCreateEs3`
 //!   table names the program's uniform blocks (at most `prog::MAX_BLOCKS`)
 //!   after its captured varyings, and the backend makes block `i` read
 //!   uniform buffer binding point `i` once the program links. The sources are the platform's to judge: a
@@ -253,8 +249,8 @@
 //!   constant-alpha one in the RGB pair (`draw::constant_blend_conflict`,
 //!   stream version 16; the guest driver folds such a source factor into
 //!   the fragment shader, slice 4b ruling F12);
-//!   a `TextureBind` names a unit below `draw::UNITS`, a target the
-//!   stream's version can create (`tex::target_since`)
+//!   a `TextureBind` names a unit below `draw::UNITS`, a target
+//!   that a texture can have (`tex::target_known`)
 //!   and texture 0 (the unit samples (0, 0, 0, 1)) or a live texture of
 //!   that target (`ENOENT`, `EINVAL`), and a `TextureBindBlack` (stream
 //!   version 24) such a unit and target and an integer, unsigned integer
@@ -1119,9 +1115,9 @@ fn check_face(textures: &Textures, texture: u32, face: u32, level: i32) -> Resul
 fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<(), i32> {
     let non_negative = |values: &[i32]| values.iter().all(|&v| v >= 0);
     match *command {
-        // `check` has matched the target against the stream's version.
+        // `check` has matched the target.
         Command::TextureCreate { texture, target } => {
-            if texture == 0 || tex::target_since(target).is_none() {
+            if texture == 0 || !tex::target_known(target) {
                 return Err(EINVAL);
             }
             if textures.contains_key(&texture) {
@@ -1225,7 +1221,7 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 return Err(EINVAL);
             }
         }
-        // `check` has matched the parameter and value to the version.
+        // `check` has matched the parameter and value.
         Command::TextureParam { texture, .. } => {
             texture_target(textures, texture)?;
         }
@@ -1345,10 +1341,10 @@ fn apply_sampler(samplers: &mut Cow<'_, Samplers>, command: &Command) -> Result<
 /// A context's buffers: name -> store size in bytes.
 type Buffers = BTreeMap<u32, u32>;
 
-/// Check one buffer command of a stream of `version` against the table and
+/// Check one buffer command against the table and
 /// apply its effect on it; the table is copied only when a command changes
 /// it.
-fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command, version: u16) -> Result<(), i32> {
+fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(), i32> {
     let size_of = |buffer: u32| buffers.get(&buffer).copied().ok_or(ENOENT);
     match *command {
         Command::BufferCreate { buffer } => {
@@ -1369,8 +1365,7 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command, version: u16)
         }
         Command::BufferData { buffer, size, usage, target, .. } => {
             size_of(buffer)?;
-            let usage_known = buf::usage_since(usage).is_some_and(|since| since <= version);
-            if !usage_known || size > buf::MAX_SIZE || !buf::TARGETS.contains(&target) {
+            if !buf::USAGES.contains(&usage) || size > buf::MAX_SIZE || !buf::TARGETS.contains(&target) {
                 return Err(EINVAL);
             }
             buffers.to_mut().insert(buffer, size);
@@ -1664,14 +1659,9 @@ fn apply_framebuffer(
     framebuffers: &mut Cow<'_, Framebuffers>,
     textures: &Textures,
     command: &Command,
-    version: u16,
     out: &mut Vec<Command>,
 ) -> Result<(), i32> {
-    // An attachment point the stream's version has.
-    let point = |attachment: u32| match fb::attachment_since(attachment) {
-        Some(since) if since <= version => fb::attachment_index(attachment).ok_or(EINVAL),
-        _ => Err(EINVAL),
-    };
+    let point = |attachment: u32| fb::attachment_index(attachment).ok_or(EINVAL);
     let live_framebuffer = |framebuffers: &Framebuffers, f: u32| {
         if framebuffers.objects.contains_key(&f) { Ok(()) } else { Err(ENOENT) }
     };
@@ -1700,8 +1690,7 @@ fn apply_framebuffer(
                 return Err(ENOENT);
             }
             let dim = 0..=kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
-            let known = fb::renderbuffer_format_since(internalformat).is_some_and(|since| since <= version);
-            if !known || !dim.contains(&width) || !dim.contains(&height) {
+            if !fb::renderbuffer_format_known(internalformat) || !dim.contains(&width) || !dim.contains(&height) {
                 return Err(EINVAL);
             }
         }
@@ -1762,12 +1751,8 @@ fn apply_framebuffer(
         Command::FramebufferAttach(a) => {
             live_framebuffer(framebuffers, a.framebuffer)?;
             let i = point(a.attachment)?;
-            // GLES 2.0 attaches level 0 only (§4.4.3); stream version 24
-            // any level of the texture's target (ES 3.0.6 §4.4.2.4).
-            let level_ok = |target: u32| match version {
-                ..=23 => a.level == 0,
-                _ => tex::max_size(target, a.level).is_some(),
-            };
+            // Any level of the texture's target (ES 3.0.6 §4.4.2.4).
+            let level_ok = |target: u32| tex::max_size(target, a.level).is_some();
             let attached = match a.kind {
                 fb::NONE if a.name == 0 && a.target == 0 && a.level == 0 => None,
                 fb::RENDERBUFFER if a.target == fb::RENDERBUFFER && a.level == 0 => {
@@ -3455,7 +3440,7 @@ impl<B: Backend> Executor<B> {
             }
         };
         let Planned {
-            commands, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
+            commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
             bo_surfaces, siblings, units, writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
@@ -3473,7 +3458,7 @@ impl<B: Backend> Executor<B> {
                 return self.fail_with(h.context, h.seqno, status, line);
             }
         };
-        let interfaces = match self.read_interfaces(view, &commands, version) {
+        let interfaces = match self.read_interfaces(view, &commands) {
             Ok(interfaces) => interfaces,
             Err(status) => return self.fail(h.context, h.seqno, status),
         };
@@ -3697,7 +3682,6 @@ impl<B: Backend> Executor<B> {
         &mut self,
         view: &SubmissionView<'_>,
         commands: &[Command],
-        version: u16,
     ) -> Result<Vec<Vec<u8>>, i32> {
         let mut tables = Vec::new();
         let mut src = Vec::new();
@@ -3711,13 +3695,7 @@ impl<B: Backend> Executor<B> {
             bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
             bytes.resize(len, 0);
             self.backend.read_guest(&src, &mut bytes).map_err(errno)?;
-            let table = prog::Interface::parse(&bytes, p.attributes, p.uniforms, p.varyings, p.blocks).ok_or(EINVAL)?;
-            // A uniform type newer than the stream (OpenGL ES 3.0's, from
-            // version 24) is one its driver could not have written; so is a
-            // captured varying, which only version 24's record names.
-            if table.since() > version {
-                return Err(EINVAL);
-            }
+            prog::Interface::parse(&bytes, p.attributes, p.uniforms, p.varyings, p.blocks).ok_or(EINVAL)?;
             tables.try_reserve(1).map_err(|_| ENOMEM)?;
             tables.push(bytes);
         }
@@ -4943,8 +4921,6 @@ fn pack_end(r: &kgpu_stream::ReadPixelsToBuffer) -> Result<u64, i32> {
 /// table if they change it.
 struct Planned {
     commands: Vec<Command>,
-    /// The stream's version (`kgpu_stream::Decoded::version`).
-    version: u16,
     surfaces: Surfaces,
     textures: Option<Textures>,
     buffers: Option<Buffers>,
@@ -5118,11 +5094,11 @@ fn plan(
             *cause = PlanCause::Record { index: records - 1, error: Some(error) };
             EPROTO
         })?;
-        check(view, &command, decoded.version)?;
+        check(view, &command)?;
         surfaces.apply(&command, framebuffers.bound != 0)?;
         apply_texture(&mut textures, &command)?;
-        apply_buffer(&mut buffers, &command, decoded.version)?;
-        apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, decoded.version, &mut commands)?;
+        apply_buffer(&mut buffers, &command)?;
+        apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
         apply_program(&mut programs, view, &command, &mut interface_bytes)?;
         apply_sampler(&mut samplers, &command)?;
         apply_query(&mut active, &command)?;
@@ -5148,7 +5124,6 @@ fn plan(
     }
     Ok(Planned {
         commands,
-        version: decoded.version,
         surfaces,
         textures: changed(textures),
         buffers: changed(buffers),
@@ -5174,7 +5149,7 @@ fn plan(
     })
 }
 
-fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(), i32> {
+fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
     match *command {
         Command::Viewport { w, h, .. } => {
             pixel_bytes(w, h)?;
@@ -5184,6 +5159,8 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
         | Command::SurfaceDestroy { .. }
         | Command::SurfaceBind { .. }
         | Command::TextureDestroy { .. }
+        | Command::TextureCopy(_)
+        | Command::TextureCopySub(_)
         | Command::TexCopySub(_)
         | Command::GenerateMipmap { .. }
         | Command::BufferCreate { .. }
@@ -5244,7 +5221,7 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             let unit = vtx::type_size(p.type_).ok_or(EINVAL)?;
             let stride = u32::try_from(p.stride).map_err(|_| EINVAL)?;
             if p.index >= vtx::MAX_ATTRIBS
-                || !vtx::type_since(p.type_).is_some_and(|since| since <= version)
+                || !vtx::type_known(p.type_)
                 || (vtx::is_packed(p.type_) && p.size != 4)
                 || !(1..=4).contains(&p.size)
                 || p.stride > vtx::MAX_STRIDE
@@ -5311,24 +5288,12 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             }
         }
         Command::TextureCreate { target, .. } => {
-            if !tex::target_since(target).is_some_and(|since| since <= version) {
-                return Err(EINVAL);
-            }
-        }
-        // Copies into sized images are OpenGL ES 3.0's (a `TexCopySub` is
-        // version 24's whatever it copies).
-        Command::TextureCopy(t) => {
-            if !tex::FORMATS.contains(&t.internalformat) && version < tex::SIZED_COPIES_SINCE {
-                return Err(EINVAL);
-            }
-        }
-        Command::TextureCopySub(t) => {
-            if tex::ES3_COPY_PAIRS.contains(&(t.format, t.type_)) && version < tex::SIZED_COPIES_SINCE {
+            if !tex::target_known(target) {
                 return Err(EINVAL);
             }
         }
         Command::TextureParam { pname, value, .. } => {
-            if !tex::param_since(pname).is_some_and(|since| since <= version) || !tex::param_valid(pname, value) {
+            if !tex::param_known(pname) || !tex::param_valid(pname, value) {
                 return Err(EINVAL);
             }
         }
@@ -5369,7 +5334,7 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
         // WebGL 2 reads into a pack buffer at an offset that is a multiple
         // of the type's size; the driver keeps each row there too.
         Command::ReadPixelsToBuffer(r) => {
-            if !fb::read_type_since(r.type_).is_some_and(|since| since <= version) {
+            if fb::read_pixel_bytes(r.type_).is_none() {
                 return Err(EINVAL);
             }
             let (row, unit) = pack_row(&r)?;
@@ -5378,9 +5343,9 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             }
         }
         Command::DrawState(d) => check_draw_state(&d)?,
-        // A unit samples a target the stream's version can create.
+        // A unit samples a target that a texture can have.
         Command::TextureBind { unit, target, .. } => {
-            if unit >= draw::UNITS || !tex::target_since(target).is_some_and(|since| since <= version) {
+            if unit >= draw::UNITS || !tex::target_known(target) {
                 return Err(EINVAL);
             }
         }
@@ -5398,7 +5363,7 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
         Command::SamplerCreate { .. } | Command::SamplerDestroy { .. } => {}
         Command::TextureBindBlack { unit, target, kind } => {
             if unit >= draw::UNITS
-                || !tex::target_since(target).is_some_and(|since| since <= version)
+                || !tex::target_known(target)
                 || uni::SampleKind::of_black(kind).is_none()
             {
                 return Err(EINVAL);

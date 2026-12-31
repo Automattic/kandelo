@@ -635,7 +635,7 @@ pub enum KlogSite {
     /// The Wasm engine reported an indirect call signature mismatch or null target.
     WasmIndirectCallTrap,
     /// A program that was built for another version of Kandelo, or needs what
-    /// this one lacks, did not start.
+    /// this one lacks, did not start or could not draw.
     ProgramOfOtherVersion,
     /// A program tried to open a named pipe or socket of a host directory.
     HostSpecialFileRefused,

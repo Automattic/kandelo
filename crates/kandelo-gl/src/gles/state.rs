@@ -2032,7 +2032,7 @@ impl State {
                 kgpu_stream::img::renderbuffer_format(&desc)?
             }
         };
-        Some(exec_renderbuffer_format(format)).filter(|&f| fb::renderbuffer_format_since(f).is_some())
+        Some(exec_renderbuffer_format(format)).filter(|&f| fb::renderbuffer_format_known(f))
     }
 
     /// The draw framebuffer's draw buffers that select an image, as a
