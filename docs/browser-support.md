@@ -413,6 +413,26 @@ pipe pair.
 - `clone()` with `CLONE_VM|CLONE_THREAD` — shared Memory between parent and thread Workers
 - Used by MariaDB (5 threads), Redis (3 background threads)
 
+### When the page is hidden, frozen or left
+
+A computer lives in its page's Workers, so what the browser does to the page
+happens to the computer.
+
+- **Reloaded, closed or left:** the computer ends at once, like a machine that
+  loses its power. No program gets a signal. The files of an unsaved computer are
+  gone. A saved computer keeps what was synced or written back
+  ([durability](persistence-durability.md)). An application that can ask first
+  should call `destroy()`.
+- **Hidden:** programs go on, but the browser slows the page's timers and stops
+  drawing.
+- **Frozen,** which browsers do to hidden pages mostly on phones: every Worker
+  stands still and goes on later. For programs the clock jumps. A saved computer
+  may write back its last changes only then. This was seen in Chromium with
+  Workers alone, not yet with a computer.
+- **Kept in the back/forward cache:** a page whose computer is saved gives its
+  storage lock up as soon as another page asks for it, and is discarded then. It
+  is not known whether a page with a running computer gets into this cache.
+
 ### Networking
 - POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 machine-to-machine networking
 - Partial AF_INET6 streams and datagrams for `::`/`::1`, also between processes; neither provides external or virtual-network IPv6
