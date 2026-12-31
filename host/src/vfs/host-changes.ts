@@ -8,6 +8,7 @@
 // (Implementation Language Contract).
 
 import * as fs from "node:fs";
+import { nativePath } from "../file-name";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { setNativeTimes, stampNativeStatusChange } from "../platform/native-metadata";
 import { HostLookups, NATIVE_FILE_MODE, translateOpenFlags, type HostMount } from "./host-lookups";
@@ -18,7 +19,7 @@ export class HostChanges<Open extends { kind: "file" } = never> extends HostLook
     const path = this.child(directory, name);
     const { mount } = this.directory(directory);
     const native = translateOpenFlags((flags & ~OPEN_FLAGS.O_APPEND) | OPEN_FLAGS.O_NOFOLLOW);
-    const fd = fs.openSync(path, native, NATIVE_FILE_MODE);
+    const fd = fs.openSync(nativePath(path), native, NATIVE_FILE_MODE);
     // Only an exclusive open tells that this call made the file.
     if ((flags & OPEN_FLAGS.O_CREAT) === 0 || (flags & OPEN_FLAGS.O_EXCL) === 0) return { path, fd };
     try {
@@ -38,7 +39,7 @@ export class HostChanges<Open extends { kind: "file" } = never> extends HostLook
   }
 
   fchmodat(directory: number, name: string, mode: number): boolean {
-    const path = this.child(directory, name);
+    const path = nativePath(this.child(directory, name));
     const { mount } = this.directory(directory);
     return this.changeMode(mount, fs.lstatSync(path, { bigint: true }), mode, (native) => fs.chmodSync(path, native));
   }
@@ -68,27 +69,27 @@ export class HostChanges<Open extends { kind: "file" } = never> extends HostLook
 
   mkdirat(directory: number, name: string, mode: number): void {
     // The guest's own mode may shut this program out.
-    fs.mkdirSync(this.child(directory, name), { mode: (mode & 0o777) | 0o700 });
+    fs.mkdirSync(nativePath(this.child(directory, name)), { mode: (mode & 0o777) | 0o700 });
     if (this.directory(directory).mount.nativePermissions) this.fchmodat(directory, name, mode);
   }
 
   unlinkat(directory: number, name: string, flags: number): void {
-    const path = this.child(directory, name);
+    const path = nativePath(this.child(directory, name));
     if ((flags & AT_FLAGS.AT_REMOVEDIR) !== 0) fs.rmdirSync(path);
     else fs.unlinkSync(path);
   }
 
   renameat(oldDirectory: number, oldName: string, newDirectory: number, newName: string): void {
-    fs.renameSync(this.child(oldDirectory, oldName), this.child(newDirectory, newName));
+    fs.renameSync(nativePath(this.child(oldDirectory, oldName)), nativePath(this.child(newDirectory, newName)));
   }
 
   linkat(oldDirectory: number, oldName: string, newDirectory: number, newName: string): void {
-    fs.linkSync(this.child(oldDirectory, oldName), this.child(newDirectory, newName));
+    fs.linkSync(nativePath(this.child(oldDirectory, oldName)), nativePath(this.child(newDirectory, newName)));
   }
 
   /** `target` is opaque data stored verbatim; only `name` names an entry. */
   symlinkat(target: string, directory: number, name: string): void {
-    fs.symlinkSync(target, this.child(directory, name));
+    fs.symlinkSync(nativePath(target), nativePath(this.child(directory, name)));
   }
 
   utimensatAt(
@@ -99,6 +100,6 @@ export class HostChanges<Open extends { kind: "file" } = never> extends HostLook
     mtimeSec: number,
     mtimeNsec: number,
   ): void {
-    setNativeTimes(this.child(directory, name), atimeSec, atimeNsec, mtimeSec, mtimeNsec);
+    setNativeTimes(nativePath(this.child(directory, name)), atimeSec, atimeNsec, mtimeSec, mtimeNsec);
   }
 }
