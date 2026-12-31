@@ -4,6 +4,7 @@ import { NodeComputer, internals } from "../src/owner/node/computer";
 import { groupedFixture } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
+import { DEVICE_GROUPS } from "./support/device-groups";
 
 // Every machine is a kgpu display machine, and there a dumb buffer belongs
 // to a memory-group process (`refuse_ordinary_dumb`). Each case runs its
@@ -65,7 +66,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
       await host.start({ from: "host" });
       const exit = internals(host).spawn(grouped(fixture.programPath),
         ["kms-import-lifetime", mode], {
-          uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
+          uid: 1000, gid: 1000, groups: DEVICE_GROUPS, memoryGroup: DISPLAY_GROUP,
           stdin: "open",
         }).then(({ pid, exit }) => { rootPid = pid; return exit; });
       if (mode === "terminate-owner") {
@@ -106,7 +107,7 @@ it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", as
     await host.start({ from: "host" });
     const code = await (await internals(host).spawn(grouped(gemFixture.programPath),
       ["dri-gem-namespace", mode], {
-        uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
+        uid: 1000, gid: 1000, groups: DEVICE_GROUPS, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "gem-namespace", timeoutMs: 15_000 },
       })).exit;
     let output = await ownedOutput(host, "gem-namespace");
@@ -150,7 +151,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
     await host.start({ from: "host" });
     const openerExit = await internals(host).spawn(grouped(inheritedFixture.programPath),
       ["dri-kms-inheritance", mode], {
-        uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
+        uid: 1000, gid: 1000, groups: DEVICE_GROUPS, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "kms-inherited-file", timeoutMs: 15_000 },
         stdin: "open",
       }).then(({ pid, exit }) => { openerPid = pid; return exit; });

@@ -535,6 +535,37 @@ returns to its queue. An OSS mmap fast path would let a producer fill its
 buffer without a kernel entry, but the relay would still wait. A dedicated
 audio Worker would not help on its own.
 
+### Decide who may use sound and the console
+
+The keyboard, the pointer, the clipboard and the screen belong to a group
+([architecture](architecture.md#who-may-open-the-devices)). Two devices are still
+open to every user. Neither shows what a person does:
+
+- `/dev/dsp` only plays. A program of another user can make noise, or use up the
+  16 channels. Linux gives sound to the group `audio`. That has to come before
+  any sound input, which would be a microphone.
+- `/dev/console` only takes output, which goes to the host's log. A program of
+  another user can write lines there that look like someone else's. Linux and
+  the BSDs give the console to root or to the person logged in at it.
+
+A new group means that people have to add it to computers they saved, so do
+both at once.
+
+### Keep programs of one user apart at the screen
+
+A group keeps other users out. Two programs of the same user are not kept
+apart: a game can read what is typed for the terminal beside it, and take the
+clipboard's text before the desktop does. A seat service would do it. It opens
+the devices as root, hands them to the program that the person uses now, and
+takes them back when that changes, as logind and seatd do on Linux and seatd on
+FreeBSD. Our desktops already have `libseat`, with the backend that opens the
+devices itself. The kernel has to be able to take a device back (`EVIOCREVOKE`,
+`DRM_IOCTL_DROP_MASTER`).
+
+**Files:** `crates/runtime-core/src/devfs.rs`,
+`crates/runtime-core/src/syscalls.rs` (`virtual_device_stat`),
+`packages/registry/libseat/`
+
 ### Per-stream OSS volume
 
 Each `/dev/dsp` open is its own mixed stream, but `SNDCTL_DSP_SETPLAYVOL` and
@@ -629,8 +660,8 @@ from storage-format work unless a reproduction reaches that path.
 
 ### `sys_openat` duplicates `sys_open` logic
 
-`sys_openat` repeats most of `sys_open`: the symlink rules, `/dev/fd`, device
-nodes, umask, creation flags and `O_CLOEXEC`. They differ in how they resolve
+`sys_openat` repeats most of `sys_open`: the symlink rules, `/dev/fd`,
+umask, creation flags and `O_CLOEXEC`. They differ in how they resolve
 the path (`resolve_at_path` and `resolve_namespace_path`). Consider a shared
 helper after that step, or `sys_open` as
 `sys_openat(proc, host, AT_FDCWD, path, oflags, mode)`.

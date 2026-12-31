@@ -7,6 +7,7 @@ import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../../images/vfs/scripts/vfs-image-helpers";
 import { dosSmokeCom } from "./fixtures";
+import { DEVICE_GROUPS } from "../../../../host/test/support/device-groups";
 
 const env = ["HOME=/home/player", "PATH=/usr/bin:/bin"];
 const text = new TextDecoder();
@@ -77,7 +78,7 @@ describe("dos-play in Kandelo", () => {
     });
     await host.start({ from: image, kernel });
     const run = async (...args: string[]) => {
-      const child = await host.spawn("/usr/bin/dos-play", ["dos-play", ...args], { env, uid: 1000, gid: 1000 });
+      const child = await host.spawn("/usr/bin/dos-play", ["dos-play", ...args], { env, uid: 1000, gid: 1000, groups: DEVICE_GROUPS });
       return child.exit;
     };
     return { host, run, log: () => log };

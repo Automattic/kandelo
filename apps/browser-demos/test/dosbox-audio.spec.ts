@@ -97,7 +97,7 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       button.onclick = () => { kernel.resumeAudio().catch((error: unknown) => { state.stderr += String(error); }); };
       document.body.replaceChildren(button);
       state.child = await kernel.spawn("/usr/bin/dosbox-pure", ["dosbox-pure", "/games/tone.conf"],
-        { pty: true, uid: 1000, gid: 1000, env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"] });
+        { pty: true, uid: 1000, gid: 1000, groups: [23, 44], env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"] });
       kernel.onPtyOutput(state.child.pid, (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); });
       void state.child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.exit = String(error); });
     }, { kernelUrl: moduleUrl("../../../host/src/owner/browser/computer.ts"),

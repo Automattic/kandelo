@@ -5,6 +5,7 @@ import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { evdevRangeRecord } from "../src/input/host-input";
+import { DEVICE_GROUPS } from "./support/device-groups";
 
 describe("KMS display owner notifications through Node's stats handle", () => {
   let fixture: ReturnType<typeof compileSdkFixture>;
@@ -29,7 +30,7 @@ describe("KMS display owner notifications through Node's stats handle", () => {
       internals(host).kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
       const exit = host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer,
         ["kms-display-owner", mode], {
-          uid: 1000, gid: 1000,
+          uid: 1000, gid: 1000, groups: DEVICE_GROUPS,
           stdin: "open",
         }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await expect.poll(() => stdout, { timeout: 15_000 }).toContain("owner retained after child exit");
@@ -65,7 +66,7 @@ describe("KMS modes through the Node guest ioctl channel", () => {
   it("enumerates selectable KMS modes through the Node guest ioctl channel", async () => {
     const result = await runCentralizedProgram({
       programPath: fixture.programPath, argv: ["kms-modes"],
-      uid: 1000, gid: 1000, useDefaultRootfs: false, grouped: true,
+      uid: 1000, gid: 1000, groups: DEVICE_GROUPS, useDefaultRootfs: false, grouped: true,
     });
     expect(result.exitCode, result.stderr + result.stdout).toBe(0);
     expect(result.stdout).toMatch(/kms-modes: \d+ modes, one preferred, .*: ok/);
@@ -88,7 +89,7 @@ describe("KMS modes through the Node guest ioctl channel", () => {
       internals(host).kmsSetDisplaySize(1, 960, 540);
       const exitCode = await (await internals(host).spawn(
         Uint8Array.from(groupedProgram).buffer,
-        ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP },
+        ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, groups: DEVICE_GROUPS, memoryGroup: DISPLAY_GROUP },
       )).exit;
       expect(exitCode, stderr + stdout).toBe(0);
       expect(stdout).toContain("cached absolute range survives two modesets: ok");

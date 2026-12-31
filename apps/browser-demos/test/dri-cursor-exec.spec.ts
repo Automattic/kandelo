@@ -46,7 +46,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const child = await internals(kernel).spawn("/bin/kms-cursor", ["kms-cursor", "exec"],
-        { uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } });
+        { uid: 1000, gid: 1000, groups: [23, 44], memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } });
       return { exitCode: await child.exit, stdout, stderr };
     } finally { await kernel.destroy(); }
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl });

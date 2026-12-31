@@ -5513,6 +5513,29 @@ capture phase before the Modeset pane injects its absolute pointer/button frame.
 The pane owns its own button state and releases both its legacy PS/2 and evdev
 feeds on cancelled gestures, lost capture, blur, or teardown.
 
+### Who may open the devices
+
+Some devices show, or take, what a person does with the machine. They belong to
+root and a group, with mode `0660`:
+
+| Group | Devices | What they carry |
+|---|---|---|
+| `input` (23) | `/dev/input/event0`, `event1`, `mice`, `/dev/kandelo/clipboard` | what is typed, pointed at and pasted, passwords too |
+| `video` (44) | `/dev/fb0`, `/dev/dri/card0` | the screen |
+
+`open` checks the owner and mode that `stat` shows, as for a file. The render
+node, `/dev/dri/renderD128`, shows nothing and is open to everyone.
+
+The kernel reserves the numbers (`crates/runtime-core/src/devfs.rs`), and the
+base rootfs declares the groups in `/etc/group` with `maker` as a member.
+`login`, `sudo` and the exchange agent give a program the groups of its user
+(`initgroups`). A program that the owner of a computer starts has only those
+that `spawn` was given (`gid` and `groups`). A terminal's keyboard mode is
+private to that terminal and needs no group.
+
+Programs of the same user are not kept apart: each of them can read what is
+typed for another.
+
 ### Pointer
 
 ```text

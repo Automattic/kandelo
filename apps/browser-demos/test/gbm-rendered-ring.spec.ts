@@ -65,7 +65,7 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
         kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
       const child = await internals(kernel).spawn("/bin/probe", ["probe"],
-        { uid: 1000, gid: 1000, memoryGroup: { create: { name: "display", memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true } });
+        { uid: 1000, gid: 1000, groups: [23, 44], memoryGroup: { create: { name: "display", memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true } });
       const status = await child.exit;
       await internals(kernel).terminateProcess(child.pid, 0);
       return { ...state, status };

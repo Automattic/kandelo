@@ -53,7 +53,7 @@ test(grouped
       });
       const argv = grouped ? ["probe"] : ["probe", "--require-dumb-refusal"];
       const child = await internals(kernel).spawn("/bin/probe", argv, {
-        uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
+        uid: 1000, gid: 1000, groups: [23, 44], ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       const status = await child.exit;
       await internals(kernel).terminateProcess(child.pid, 0);
