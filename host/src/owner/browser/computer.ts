@@ -296,6 +296,13 @@ export class BrowserComputer extends Computer {
   }
 }
 
+/** What `work` gives, or the reason for which it is no longer wanted. */
+function unlessCanceled<T>(canceled: AbortSignal, work: Promise<T>): Promise<T> {
+  return Promise.race([work, new Promise<never>((_, reject) => {
+    canceled.addEventListener("abort", () => reject(canceled.reason), { once: true });
+  })]);
+}
+
 /** The machine behind a `BrowserComputer`; see `internals()`. */
 export class BrowserMachine extends Machine<MainToKernelMessage> {
   protected readonly hostName = "BrowserComputer";
@@ -311,7 +318,6 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   private supervisorPort: MessagePort | null = null;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
-  private workerStarting = false;
   private persistentJournalQuiescenceUnproven = false;
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
@@ -453,7 +459,11 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
    *
    * The kernel has the computer's files, and this page keeps none of them.
    */
-  async start(options: BrowserMachineStartOptions): Promise<void> {
+  start(options: BrowserMachineStartOptions): Promise<void> {
+    return this.starting((begin, canceled) => this.startFrom(options, begin, canceled));
+  }
+
+  private async startFrom(options: BrowserMachineStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
     const { from, savedComputer, transferImage = false } = options;
     const downloadedDisk = typeof from === "object" && "downloadedDisk" in from ? from.downloadedDisk : undefined;
     if (downloadedDisk !== undefined && !/^[0-9a-f]{64}$/.test(downloadedDisk)) {
@@ -461,11 +471,11 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     }
     const fromDisk = from === "disk" || downloadedDisk !== undefined;
     if (fromDisk && savedComputer === undefined) throw new Error("A computer starts from its disk only if it is saved");
-    const [kernelWasm, image] = await Promise.all([
+    const [kernelWasm, image] = await unlessCanceled(canceled, Promise.all([
       options.kernel ?? fetchDefaultBrowserComputerArtifact("kernelWasm"),
       fromDisk ? null : readImageSource(from as Exclude<BrowserMachineImageSource, "disk" | { downloadedDisk: string }>),
-    ]);
-    if (this.workerStarted || this.workerStarting || this.persistentJournalQuiescenceUnproven) {
+    ]));
+    if (this.workerStarted || this.persistentJournalQuiescenceUnproven) {
       throw new Error("browser kernel worker is already running");
     }
     if (transferImage && !(image !== null && "bytes" in image && isWholeBuffer(image.bytes))) {
@@ -487,7 +497,6 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     const observationRealm = ++this.processGenerationRealm;
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
-    this.workerStarting = true;
     try {
       if (savedComputer !== undefined) {
         const { name, lock = name } = savedComputer;
@@ -499,13 +508,13 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
         }
         releaseJournalLease = await acquireBrowserPersistenceJournalLease(name);
       }
+      begin();
       const workers = (this.options.preparedWorkers ?? new PreparedKernelWorkers()).take();
       this.options.preparedWorkers = undefined;
       this.kernelWorkerHandle = workers.kernel;
       this.supervisorHandle = workers.supervisor;
       this.supervisorPort = workers.supervisorPort;
     } catch (error) {
-      this.workerStarting = false;
       try {
         await releaseJournalLease?.();
       } finally {
@@ -513,7 +522,6 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
       }
       throw error;
     }
-    this.workerStarting = false;
     this.releasePersistentJournalLease = releaseJournalLease;
     this.releasePersistentComputerLease = releaseComputerLease;
     this.persistenceShutdownFailure = null;
@@ -746,7 +754,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   async destroy(): Promise<void> {
     this.audioClosing = true;
     this.stopObserving();
-    if (!this.workerStarted) return;
+    if (!this.workerStarted) return this.cancelStart();
     this.shuttingDown = true;
     await this.closeLinuxService();
     // One that could not open its disk may still have files of it.

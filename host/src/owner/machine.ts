@@ -205,6 +205,8 @@ export abstract class Machine<Own extends { type: string }> {
   /** How many bytes a read of a whole file may give. */
   protected maxVfsFileReadBytes = 0;
   protected linuxService?: Promise<LinuxService>;
+  /** A start that has not made its Workers yet. */
+  #preparing?: { cancel: AbortController; over: Promise<void> };
   /** Who waits for the kernel to start. */
   #starting: PromiseWithResolvers<void> | null = null;
   /** The kernel Worker is there, but said that it cannot start the kernel. */
@@ -272,6 +274,35 @@ export abstract class Machine<Own extends { type: string }> {
         defaultThreadSlots: options.defaultThreadSlots,
       },
     };
+  }
+
+  /**
+   * Run `start`. Until it calls `begin`, right before it makes the Workers,
+   * nothing exists that `destroy()` could end, so `destroy()` cancels it.
+   */
+  protected async starting(start: (begin: () => void, canceled: AbortSignal) => Promise<void>): Promise<void> {
+    if (this.#preparing !== undefined) throw new Error("The computer is already running, or starts");
+    const cancel = new AbortController();
+    const { promise: over, resolve } = Promise.withResolvers<void>();
+    const preparing = this.#preparing = { cancel, over };
+    const prepared = (): void => {
+      if (this.#preparing === preparing) this.#preparing = undefined;
+      resolve();
+    };
+    try {
+      await start(() => {
+        cancel.signal.throwIfAborted();
+        prepared();
+      }, cancel.signal);
+    } finally {
+      prepared();
+    }
+  }
+
+  /** For `destroy()` while there are no Workers. Resolves once a start that was under way is over. */
+  protected async cancelStart(): Promise<void> {
+    this.#preparing?.cancel.abort(new Error("kernel host destroyed"));
+    await this.#preparing?.over;
   }
 
   /** `send` tells the kernel Worker to start the kernel. Resolves when it has. */

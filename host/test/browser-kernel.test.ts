@@ -1541,6 +1541,29 @@ describe("BrowserComputer", () => {
     ]);
   });
 
+  it("a computer destroyed while it starts makes no Workers and holds no lease", async () => {
+    const held = stubPersistenceWebLocks();
+    const BrowserComputer = await loadBrowserComputer();
+    const options = {
+      from: { file: {} as FileSystemFileHandle }, kernel: new ArrayBuffer(8), savedComputer: { name: "destroyed-start" },
+    };
+    // Each time a little later in the start: in the same turn, then after some of its steps.
+    for (let turns = 0; turns < 12; turns++) {
+      const computer = new BrowserComputer();
+      const start = computer.start(options).then(() => "started", (error: Error) => error.message);
+      for (let turn = 0; turn < turns && MockWorker.instances.length === 0; turn++) await Promise.resolve();
+      if (MockWorker.instances.length > 0) {
+        expect(turns).toBeGreaterThan(2);
+        MockWorker.instances[0]!.simulateMessage({ type: "ready" });
+        return;
+      }
+      await computer.destroy();
+      expect(held.size).toBe(0);
+      expect(await start).toBe("kernel host destroyed");
+      expect(MockWorker.instances).toHaveLength(0);
+    }
+  });
+
   it("holds a persistent journal lease until its worker realm terminates", async () => {
     const held = stubPersistenceWebLocks();
     const BrowserComputer = await loadBrowserComputer();
