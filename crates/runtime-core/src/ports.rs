@@ -5,7 +5,7 @@
 //! a message that still carries one. Its last reference releases it.
 
 use core::cell::{Cell, UnsafeCell};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use wasm_posix_shared::Errno;
 
@@ -161,6 +161,51 @@ pub(crate) fn give_up(socket: &SocketEndpoint) {
     if let Some(owner) = socket.port_holder().0.take() {
         release(owner);
     }
+}
+
+/// The first of the ports a socket gets when it asks for any: the dynamic ports
+/// of RFC 6335, which end at 65535.
+const FIRST_EPHEMERAL: u16 = 49152;
+
+#[cfg(not(test))]
+fn with_next_ephemeral<R>(f: impl FnOnce(&AtomicU16) -> R) -> R {
+    static NEXT: AtomicU16 = AtomicU16::new(FIRST_EPHEMERAL);
+    f(&NEXT)
+}
+
+/// Tests run at the same time, each on a thread of its own.
+#[cfg(test)]
+fn with_next_ephemeral<R>(f: impl FnOnce(&AtomicU16) -> R) -> R {
+    std::thread_local! {
+        static NEXT: AtomicU16 = const { AtomicU16::new(FIRST_EPHEMERAL) };
+    }
+    NEXT.with(f)
+}
+
+/// The port that [`take_ephemeral`] gives out next.
+pub(crate) fn peek_ephemeral() -> u16 {
+    with_next_ephemeral(|next| next.load(Ordering::Relaxed))
+}
+
+/// Give out a port for a socket that asked for any, whether or not one holds it.
+///
+/// One counter serves every process, so a closed socket's port comes round
+/// again only after all the others. A datagram still on its way to that socket,
+/// or a retransmission of one, then finds no unrelated new socket in its place.
+/// Linux, FreeBSD and macOS pick at random for the same effect.
+///
+/// The caller holds the kernel lock, so peeking and taking agree.
+pub(crate) fn take_ephemeral() -> u16 {
+    with_next_ephemeral(|next| {
+        let port = next.load(Ordering::Relaxed);
+        next.store(port.checked_add(1).unwrap_or(FIRST_EPHEMERAL), Ordering::Relaxed);
+        port
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_next_ephemeral(port: u16) {
+    with_next_ephemeral(|next| next.store(port, Ordering::Relaxed));
 }
 
 /// The sockets that take what goes to this address and port, in any process.
