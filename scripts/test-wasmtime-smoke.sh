@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/crash.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older" "$work/saved-busy"; rm -- "$work/server-output" "$work/busy-stderr" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/crash.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -42,6 +42,12 @@ CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p host-native --target "$hos
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
 "$runner" run "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm"
+# The runner waits a minute for a thread that never leaves, so this one runs
+# beside the others.
+mkdir "$work/saved-busy"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --saved-computer "$work/saved-busy" -- \
+    saved-busy-guest busy > /dev/null 2> "$work/busy-stderr" &
+busy=$!
 status=0
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
     --env 'KANDELO_BUILD_TEST=guest environment' -- build-guest 'arg with spaces' \
@@ -282,6 +288,19 @@ for round in one two three four; do
     expected="$expected"$'\n'"$round"
 done
 echo "Wasmtime guest found its changes on the saved computer, also after it was compacted"
+if wait "$busy" || ! grep -q 'did not unwind' "$work/busy-stderr"; then
+    echo "Wasmtime ended a thread that computes; this test needs another way to end a run early" >&2
+    cat "$work/busy-stderr" >&2
+    exit 1
+fi
+"$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+    --saved-computer "$work/saved-busy" -- saved-guest next > "$work/stdout"
+if [ "$(cat "$work/stdout")" != $'kandelo\nbusy' ]; then
+    echo "Wasmtime lost the changes of a guest that left a thread behind" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime saved what a guest changed although one of its threads never ended"
 mkdir "$work/older"
 echo "somebody's work" > "$work/older/journal"
 status=0

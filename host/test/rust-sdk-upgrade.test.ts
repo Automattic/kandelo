@@ -10,6 +10,10 @@ import {
 } from "./fixtures/rust-sdk-upgrade-image";
 import { checkRustSdkUpgrade } from "./fixtures/rust-sdk-upgrade-checks";
 
+// The old SDK (KANDELO_GUEST_RUST_OLD_SDK) is the ZIP of the package
+// kandelo-rust-sdk with an older compiler. If the cache has none, run
+// `cargo xtask build-deps resolve kandelo-rust-sdk --arch wasm32` in a checkout
+// of c3c868028a^, the last commit with Rust 1.97.
 const paths = resolveRustSdkUpgradeArtifacts();
 const available = paths.every((path) => path !== null);
 if (!available && process.env.KANDELO_REQUIRE_RUST_SDK_UPGRADE === "1") {
