@@ -10,7 +10,7 @@ test.beforeAll(async () => {
   image = Array.from(await indirectCallTrapImage());
 });
 
-test("records a terminal-only indirect call trap in guest dmesg", async ({ page, baseURL }) => {
+test("shows the start of the computer and a terminal-only indirect call trap in guest dmesg", async ({ page, baseURL }) => {
   test.setTimeout(90_000);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, image }) => {
@@ -50,6 +50,8 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
   expect(result.ttyStatus).toBe(signalExitStatus(SIGILL));
   expect(result.unreachableStatus).toBe(signalExitStatus(SIGILL));
   expect(result.dmesgStatus).toBe(0);
+  expect(result.log).toMatch(/^<6>\[ +\d+\.\d{6}\] kernel ABI \d+, /m);
+  expect(result.log).toMatch(RegExp(`^<6>\\[ +\\d+\\.\\d{6}\\] rootfs: mounted VFS image of ${image.length} bytes, `, "m"));
   expect(result.dmesgTtyStatus).toBe(0);
   expect(result.log).toMatch(RegExp(
     `process ${result.ttyPid} killed by signal 4 \\(SIGILL\\): Wasm indirect call trap \\((?:null table entry or )?signature mismatch\\)`,
