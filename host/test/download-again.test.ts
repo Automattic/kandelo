@@ -68,7 +68,7 @@ describe.each([["breaks", 3], ["is not found", 1], ["is wrong", 2]] as const)("a
     const host = await machine(image, {
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); if (out.includes("start: ")) round.resolve(); },
     });
-    const { pid, exit } = await host.spawnFromVfs("/bin/use", ["use"], { onStarted: () => {} });
+    const { pid, exit } = await host.spawnFromVfs("/bin/use", ["use"], { stdin: "open" });
     await round.promise;
     expect(out).toBe("first: I/O error\nfirst: I/O error\nstart: I/O error -1\n");
     expect(web.asked).toEqual([...Array(tries).fill("/data"), ...Array(tries).fill("/late")]);

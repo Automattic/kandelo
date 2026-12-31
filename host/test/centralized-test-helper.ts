@@ -29,6 +29,7 @@ import {
   ensureDirRecursive,
   writeVfsBinary,
 } from "../../images/vfs/lib/image-helpers";
+import { encodeOwnerProgram } from "../src/owner-program";
 import type { ProcessMemories } from "../src/process-memories";
 import { ProgramRuntime, type ProgramMessage } from "../src/program-runtime";
 import type { HostDiagnostic } from "../src/host-diagnostic";
@@ -90,8 +91,6 @@ export interface KernelStdinProxy {
 export interface RunProgramOptions {
   /** Path to the .wasm program file */
   programPath: string;
-  /** Optional pre-compiled module for programPath. */
-  programModule?: WebAssembly.Module;
   /** Environment variables as KEY=VALUE strings */
   env?: string[];
   /** Program arguments */
@@ -369,8 +368,6 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     uid: options.uid,
     gid: options.gid,
     stdin: stdinData,
-    // A supplied module is the ordinary program's.
-    programModule: display ? undefined : options.programModule,
     // The display launch asks the kernel for a GPU group of its own, as a
     // KMS computer's start command does with kandelo-memgroup.
     ...(display
@@ -651,14 +648,13 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   )), timeout);
   try {
     void runtime.spawn({
-      requestId: 1,
-      programBytes: loadProgramWasm(options.programPath),
-      argv: options.argv ?? [options.programPath],
-      cwd: options.cwd,
-      uid: options.uid,
-      gid: options.gid,
+      type: "run_program", requestId: 1, program: loadProgramWasm(options.programPath), terminal: false,
+      order: encodeOwnerProgram({
+        argv: options.argv ?? [options.programPath], env: options.env ?? [],
+        cwd: options.cwd, uid: options.uid, gid: options.gid,
+      }),
       stdin: options.stdinBytes ?? (options.stdin === undefined ? undefined : new TextEncoder().encode(options.stdin)),
-    }, options.env ?? []);
+    });
     const main = pid = await Promise.race([response.promise, failure.promise]);
     await options.onStarted?.(kernelWorker, main);
     while (!exits.has(main)) await Promise.race([exited.promise, failure.promise]);

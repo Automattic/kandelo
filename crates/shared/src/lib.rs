@@ -866,6 +866,10 @@ pub mod machine_request_wire {
     /// bytes. The rest is how many they are.
     pub const LAST: i32 = 1 << 30;
 
+    /// The host that runs the kernel gives its own requests numbers from here
+    /// on, and passes on those of a page under lower ones.
+    pub const FIRST_HOST_REQUEST: u32 = 1 << 31;
+
     /// The file that the path `name` leads to. The answer describes it.
     pub const KIND_DESCRIBE_FILE: u32 = 1;
     /// The answer has, for each name in the directory `name`, a `u32` length
@@ -1006,10 +1010,10 @@ pub mod machine_request_wire {
     /// on until the host ends it. It begins with who takes files. There is one
     /// such request at a time (EBUSY).
     pub const KIND_WATCH_EXCHANGE: u32 = 32;
-    /// Make a process and run a program in it: the file `name`, or bytes that
+    /// Only for the host that runs the kernel ([`FIRST_HOST_REQUEST`]). Make a
+    /// process and run a program in it: the file `name`, or bytes that
     /// the host has if there is no name. Value 0 is the host's handle of those
-    /// bytes ([`run_program::FIRST_IMAGE_HANDLE`]), or 0, which only the host
-    /// that runs the kernel may say, never a page. The kernel has the handle
+    /// bytes ([`run_program::FIRST_IMAGE_HANDLE`]), or 0. The kernel has the handle
     /// once it answered with the process's number; before that it is the
     /// host's. Value 1 says how many bytes follow ([`run_program`]).
     ///
@@ -3999,7 +4003,9 @@ pub mod abi {
     ///     became ready are gone (`kernel_drain_wakeup_events`).
     /// 192: `kernel_channel_retire` looks itself at what a thread does, and has the
     ///     host close an idle channel (`host_close_channel`).
-    pub const HOST_ADAPTER_VERSION: u32 = 192;
+    /// 193: the host's own requests have numbers of their own
+    ///     (`machine_request_wire::FIRST_HOST_REQUEST`).
+    pub const HOST_ADAPTER_VERSION: u32 = 193;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

@@ -106,8 +106,7 @@ export interface GroupedMachine {
   spawnFromVfs(path: string, argv: string[], options: {
     memoryGroup?: MemoryGroupLaunch;
     env: string[];
-    /** Without it a `NodeKernelHost` ends the program's input at once. */
-    onStarted: () => void;
+    stdin: "open";
   }): Promise<{ pid: number; exit: Promise<number> }>;
   appendStdinData(pid: number, data: Uint8Array): void;
   getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]>;
@@ -140,7 +139,7 @@ export class GroupedConsole {
   async hold(machine: GroupedMachine, memoryGroup: MemoryGroupLaunch): Promise<{ pid: number; exit: Promise<number> }> {
     const ready = Promise.withResolvers<void>();
     this.#hear = (line) => { if (line === "inspection-ready") ready.resolve(); };
-    const held = await machine.spawnFromVfs(`/bin/${HOLDER.name}`, [HOLDER.name], { memoryGroup, env: [], onStarted() {} });
+    const held = await machine.spawnFromVfs(`/bin/${HOLDER.name}`, [HOLDER.name], { memoryGroup, env: [], stdin: "open" });
     await ready.promise;
     return held;
   }
@@ -160,7 +159,7 @@ export class GroupedConsole {
     // `exec` and its kin tell a first run by its number of arguments.
     if (program.source?.startsWith("exec-")) argv.splice(1, 0, "0");
     const started = await machine.spawnFromVfs(path, argv, {
-      ...(memoryGroup && { memoryGroup }), env: [...program.env ?? []], onStarted() {},
+      ...(memoryGroup && { memoryGroup }), env: [...program.env ?? []], stdin: "open",
     });
     pid.resolve(started.pid);
     const status = await started.exit;

@@ -16,6 +16,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { ERRNO } from "../src/generated/abi";
 import { MACHINE_REQUEST } from "../src/machine-request";
+import { encodeOwnerProgram } from "../src/owner-program";
 import { describeChanges, describeFile, readMachineRequest } from "./support/machine-requests";
 import type { HttpResponse } from "../src/networking";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/kernel-realm-destroy";
@@ -523,9 +524,9 @@ describe("BrowserKernel", () => {
     w.simulateMessage({ type: "ready" });
     await new Promise((r) => setTimeout(r, 0));
 
-    const spawn = w.lastMessage("spawn");
+    const spawn = w.lastMessage("run_program");
     expect(spawn).toBeDefined();
-    expect(spawn.argv).toEqual(["/init"]);
+    expect(spawn.program).toBe("/init");
     expect(typeof spawn.requestId).toBe("number");
 
     w.simulateMessage({
@@ -557,7 +558,7 @@ describe("BrowserKernel", () => {
 
     const spawnPromise = kernel.spawnFromVfs("/bin/true", ["/bin/true"]);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
     worker.simulateMessage({
       type: "response",
       requestId: spawn.requestId,
@@ -575,6 +576,51 @@ describe("BrowserKernel", () => {
     ])).toBe(0);
   });
 
+  it("tells the kernel all about a program in one message", async () => {
+    const BrowserKernel = await loadBrowserKernel();
+    const events: unknown[] = [];
+    const kernel = new BrowserKernel({ env: ["HOME=/root"], onProcessEvent: (event: unknown) => events.push(event) });
+    const init = kernel.initFromImage({ kernelWasm: new ArrayBuffer(8), vfsImage: new Uint8Array(0) });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const worker = MockWorker.instances[0]!;
+    worker.simulateMessage({ type: "ready" });
+    await init;
+    const order = async (start: () => Promise<unknown>) => {
+      const started = start();
+      const message = worker.lastMessage("run_program");
+      worker.simulateMessage({ type: "response", requestId: message.requestId, result: 7 });
+      worker.simulateMessage({ type: "exit", pid: 7, status: 0 });
+      await started;
+      return message;
+    };
+    const certificates = "/etc/ssl/certs/ca-certificates.crt";
+    const env = (own: string[]) => [...own, `SSL_CERT_FILE=${certificates}`, "SSL_CERT_DIR=/etc/ssl/certs",
+      `GIT_SSL_CAINFO=${certificates}`, `CURL_CA_BUNDLE=${certificates}`];
+    const end = new Uint8Array();
+
+    const how = { cwd: "/tmp", uid: 1, gid: 2 };
+    const file = await order(() => kernel.spawnFromVfs("/bin/sh", ["sh", "-c", ":"], { ...how, env: ["A=1"] }));
+    expect(file).toMatchObject({ program: "/bin/sh", terminal: false, stdin: end });
+    expect(file.order).toEqual(encodeOwnerProgram({ ...how, argv: ["sh", "-c", ":"], env: env(["A=1"]) }));
+
+    const bytes = new ArrayBuffer(8);
+    const terminal = await order(() => kernel.spawn(bytes, ["sh"], { pty: true, ptyRows: 30, ptyCols: 90 }));
+    expect(terminal).toMatchObject({ program: new ArrayBuffer(8), terminal: true, stdin: undefined });
+    expect(terminal.order).toEqual(encodeOwnerProgram({
+      argv: ["sh"], env: env(["HOME=/root"]), terminal: { rows: 30, columns: 90 },
+    }));
+    expect(bytes.byteLength, "the caller keeps its bytes").toBe(8);
+
+    const open = async (options: object) => (await order(() => kernel.spawn(bytes, ["cat"], options))).stdin;
+    expect(await open({ stdin: new Uint8Array([1]) })).toEqual(new Uint8Array([1]));
+    expect(await open({ stdin: "open" })).toBeUndefined();
+    expect(await open({ onStarted: () => {} })).toBeUndefined();
+    expect(await open({ stdin: end, onStarted: () => {} })).toEqual(end);
+
+    expect(events).toHaveLength(12);
+    expect(events).toContainEqual({ kind: "spawn", pid: 7 });
+  });
+
   it("uses the worker pid when fork has reserved the preceding pid", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
@@ -587,7 +633,7 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready" });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const initialSpawn = worker.lastMessage("spawn");
+    const initialSpawn = worker.lastMessage("run_program");
     worker.simulateMessage({
       type: "response",
       requestId: initialSpawn.requestId,
@@ -601,7 +647,7 @@ describe("BrowserKernel", () => {
       onStarted,
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
 
     // The main thread cannot know that a guest fork has reserved pid 101 but
     // has not yet finished registering its process worker. Only the Rust
@@ -639,7 +685,7 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready" });
     await new Promise((r) => setTimeout(r, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
     worker.simulateMessage({
       type: "response",
       requestId: spawn.requestId,
@@ -705,7 +751,7 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready" });
     await new Promise((r) => setTimeout(r, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
     worker.simulateMessage({
       type: "response",
       requestId: spawn.requestId,
@@ -748,7 +794,7 @@ describe("BrowserKernel", () => {
 
     const spawnPromise = kernel.spawnFromVfs("/bin/sleep", ["/bin/sleep"]);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
     worker.simulateMessage({
       type: "response",
       requestId: spawn.requestId,
@@ -822,7 +868,7 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready" });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const spawn = worker.lastMessage("spawn");
+    const spawn = worker.lastMessage("run_program");
     worker.simulateMessage({ type: "response", requestId: spawn.requestId, result: 100 });
     await bootPromise;
 
@@ -1121,7 +1167,7 @@ describe("BrowserKernel", () => {
       const w = MockWorker.instances[0]!;
       w.simulateMessage({ type: "ready" });
       await new Promise((r) => setTimeout(r, 0));
-      const spawn = w.lastMessage("spawn");
+      const spawn = w.lastMessage("run_program");
       w.simulateMessage({ type: "response", requestId: spawn.requestId, result: 100 });
       await bootPromise;
       return { kernel, worker: w };
@@ -1301,7 +1347,7 @@ describe("BrowserKernel", () => {
     const w = MockWorker.instances[0]!;
     w.simulateMessage({ type: "ready" });
     await new Promise((r) => setTimeout(r, 0));
-    const spawn = w.lastMessage("spawn");
+    const spawn = w.lastMessage("run_program");
     w.simulateMessage({ type: "response", requestId: spawn.requestId, result: 100 });
     await bootPromise;
 

@@ -46,7 +46,7 @@ import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { WebGateway } from "./networking/web-gateway";
-import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
+import { BROWSER_MITM_CA_BUNDLE_PATH } from "./networking/browser-mitm-ca-env";
 import { ERRNO } from "./generated/abi";
 import {
   createProcessMemoryRetirementPressureHook,
@@ -738,7 +738,6 @@ sw.onmessage = (e: MessageEvent) => {
         });
       });
       break;
-    case "spawn": void runtime.spawn(msg, withBrowserMitmCaEnv(msg.env ?? defaultEnv)); break;
     case "set_process_limits":
       try {
         if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");

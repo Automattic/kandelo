@@ -32,7 +32,6 @@ import type { ProcessLayout } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
-import { encodeOwnerProgram, type OwnerProgram } from "./owner-program";
 import { sharedProgramFacts } from "./program-facts";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
@@ -71,9 +70,10 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
 }
 
 /** A program that an embedder asks for: a file of the machine, or bytes. */
-export interface FirstProgram extends OwnerProgram {
-  readonly programBytes?: ArrayBuffer;
-  readonly programPath?: string;
+export interface FirstProgram {
+  readonly program: string | ArrayBuffer;
+  /** How to run it, for the kernel. */
+  readonly order: Uint8Array;
   /** The kernel made process `pid` for it. Nothing of the program runs yet. */
   created(pid: number): void;
 }
@@ -380,37 +380,32 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** Start a program that the embedder asked for, and return its pid. Takes
    * everything back before it rejects. */
-  async first(program: FirstProgram): Promise<number> {
+  async first({ program, order, created }: FirstProgram): Promise<number> {
     const host = this.#host, kernel = this.#kernel;
-    const { programBytes, programPath, env, cwd } = program;
-    if ((programBytes === undefined) === (programPath === undefined)) {
-      throw new ProgramRefusedError("spawn requires exactly one of programBytes or programPath");
-    }
-    const supplied = programBytes && await this.#compile(programBytes);
+    const [path, supplied] = typeof program === "string" ? [program] : ["", await this.#compile(program)];
     const launch = Promise.withResolvers<FirstLaunch>();
     const waiter: FirstWaiter = { supplied, resolve: launch.resolve };
     let pid: number | undefined;
     let ready: FirstLaunch | undefined;
     let started: Started<Image> | undefined;
     try {
-      const accepted = kernel.runProgram(programPath ?? "", supplied && new Uint8Array(supplied.targetBytes),
-        encodeOwnerProgram(program), (made) => {
-          this.#firsts.set(pid = made, waiter);
-          program.created(made);
-        });
+      const accepted = kernel.runProgram(path, supplied && new Uint8Array(supplied.targetBytes), order, (made) => {
+        this.#firsts.set(pid = made, waiter);
+        created(made);
+      });
       // What a refused launch had made is given back first.
       await accepted.catch(async (error: unknown) => {
         await waiter.dropped;
         throw waiter.error ?? error;
       });
       ready = await launch.promise;
-      const { program: { targetBytes, targetModule, argv }, fresh } = ready;
+      const { program: { targetBytes, targetModule, argv, envp: env }, fresh } = ready;
       const { memoryLease, layout } = fresh;
       let refusal: { error: unknown } | undefined;
       const result = await this.#start({
         kind: "first", pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, argv,
         libraries: kernel.sharedLibraries.forProgram(targetModule, fresh.place !== undefined),
-        init: { argv, env: [...env], cwd },
+        init: { argv, env },
       }, fresh, {}, { refused: (error) => { refusal = { error }; } });
       if (typeof result === "number") throw new Error(`Pid ${pid} ended before its program started`);
       started = result;

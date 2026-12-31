@@ -1,3 +1,5 @@
+import { withVariables } from "../owner-program";
+
 /**
  * Browser-only CA trust for guest TLS clients.
  *
@@ -12,8 +14,7 @@
  * chain" unless they are pointed at the MITM bundle explicitly.
  *
  * These variables are injected into the guest process environment at launch by
- * the browser kernel worker, NOT baked into the VFS image, so the same image
- * still boots on the Node host, which does real end-to-end TLS and must keep its
+ * `BrowserKernel`, NOT baked into the VFS image, so the same image still boots on the Node host, which does real end-to-end TLS and must keep its
  * own real-root CA path rather than a browser MITM bundle.
  */
 export const BROWSER_MITM_CA_BUNDLE_PATH = "/etc/ssl/certs/ca-certificates.crt";
@@ -30,9 +31,5 @@ const BROWSER_MITM_CA_ENV = [
  * inherit them, which is what reaches git's separately-executed remote helper.
  */
 export function withBrowserMitmCaEnv(env: readonly string[]): string[] {
-  const additions = BROWSER_MITM_CA_ENV.filter((entry) => {
-    const key = entry.slice(0, entry.indexOf("=") + 1);
-    return !env.some((existing) => existing.startsWith(key));
-  });
-  return additions.length === 0 ? [...env] : [...env, ...additions];
+  return withVariables(env, BROWSER_MITM_CA_ENV);
 }

@@ -5,6 +5,7 @@ import {
   MAX_REPORTABLE_TRANSFER_BYTES,
 } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import { AnswerReader, joinPieces } from "./machine-request";
 import { isSharedProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
@@ -84,6 +85,28 @@ export function spawnFailureMessage(error: unknown, programPath?: string): strin
     return `ENOENT: ${programPath} (errno ${ENOENT})`;
   }
   return `${error.name}: ${error.message} (errno ${error.errno})`;
+}
+
+/**
+ * Listen to the answer to a request to run a program. `made` hears the number
+ * of the process, before anything of the program runs. `over` hears that it is
+ * about to, or why it cannot.
+ */
+export function ownerProgramAnswer(
+  made: (pid: number) => void, over: (pid: number | undefined, refusal?: PreparedExecTargetError) => void,
+): (pieces: Uint8Array[], end?: number) => void {
+  const all: Uint8Array[] = [];
+  let pid: number | undefined;
+  return (pieces, end) => {
+    all.push(...pieces);
+    if (pid === undefined && all.length > 0) made(pid = new AnswerReader(joinPieces(all)).word());
+    if (end === undefined) return;
+    if (end === 0) return over(pid);
+    const reason = pid === undefined ? "" : new TextDecoder().decode(joinPieces(all, 4));
+    over(pid, reason === ""
+      ? new PreparedExecTargetError("the kernel could not start the program", end, false)
+      : new PreparedExecTargetError(`the program is not runnable: ${reason}`, end));
+  };
 }
 
 function errnoFromNegativeResult(result: number | bigint): number {

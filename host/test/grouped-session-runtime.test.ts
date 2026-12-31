@@ -194,7 +194,7 @@ it('inspects independent group counters without allocation or double-counting sh
       onHostDiagnostic: event => diagnostics.push(event) });
     await host.init();
     for (let read = 0; read < 3; read++) expect(await host.getMemoryGroupUsage()).toEqual([]);
-    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, onStarted: () => {} });
+    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
     // Reading the counters must not change them: two readings in a row are equal.
     // But the program changes them, too. After printing "inspection-ready" it still
@@ -242,7 +242,7 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event) });
     await host.init();
-    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, onStarted: () => {} });
+    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
     expect((await host.getMemoryGroupUsage())[0]?.backing).toMatchObject({ images: 1, sharedObjects: 1, sharedBytes: 2 * 65536 });
     if (stopped) expect(await host.signalProcess(child.pid, 19)).toBe(true);

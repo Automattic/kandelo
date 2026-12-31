@@ -1,7 +1,7 @@
 import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxWorkerService } from "./linux/worker-service";
-import type { MemoryGroupLaunch } from './memory-group-launch';
 export type { ProcessGenerationEvent } from "./process-generation-observation";
+export type { SpawnOptions } from "./machine-host";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
@@ -76,11 +76,6 @@ const MODULE_DIR = currentModuleDir();
 // Worker teardown may spend 1.5s waking blocked guests and then give a
 // suspended/slow PCM clock 2s to finish an orphaned close tail.
 const DESTROY_REQUEST_TIMEOUT_MS = 5_000;
-const DEFAULT_SSL_ENV = [
-  "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
-  "SSL_CERT_DIR=/etc/ssl/certs",
-] as const;
-
 export interface NodeKernelHostOptions extends MachineHostOptions {
   /**
    * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
@@ -242,43 +237,6 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * never written back.
    */
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
-}
-
-export interface SpawnOptions {
-  /**
-   * Start this root in a memory group: `{ create }` makes a new group for
-   * it, `{ name }` joins a live one. The host relays the request with the
-   * root's own credentials and the kernel decides. A guest does the same
-   * for its own launches with `kandelo-memgroup`. Descendants with a grouped
-   * build stay in the group.
-   */
-  memoryGroup?: MemoryGroupLaunch;
-  /** Own this process and its descendants as one cancellable command family. */
-  ownedJob?: { id: string; timeoutMs: number };
-  env?: string[];
-  cwd?: string;
-  /** Initial real/effective user ID for the process. */
-  uid?: number;
-  /** Initial real/effective group ID for the process. */
-  gid?: number;
-  /** Finite stdin buffer. If omitted for a non-PTY spawn without onStarted,
-   * stdin defaults to an immediate EOF. */
-  stdin?: Uint8Array;
-  /**
-   * Accepted for compatibility and ignored: the kernel worker compiles every
-   * program through its own content-addressed module cache.
-   */
-  programModule?: WebAssembly.Module;
-  pty?: boolean;
-  /** Initial PTY winsize. Applied before the wasm program starts so the
-   *  first TIOCGWINSZ returns the correct cols/rows. */
-  ptyCols?: number;
-  ptyRows?: number;
-  /** Limit heap growth to protect thread channel pages */
-  maxAddr?: number;
-  /** Called after the process has been created and started. When this is set
-   * and no stdin buffer is supplied, stdin remains open for appendStdinData(). */
-  onStarted?: (pid: number) => void | Promise<void>;
 }
 
 export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
@@ -624,78 +582,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   }
 
   /**
-   * Spawn a new process. Returns a promise that resolves with the exit code.
-   */
-  async spawn(
-    programBytes: ArrayBuffer,
-    argv: string[],
-    options?: SpawnOptions,
-  ): Promise<number> {
-    const { exit } = await this.spawnProgram({ programBytes }, argv, options);
-    return exit;
-  }
-
-  /**
-   * Spawn a process whose executable already lives in the worker-owned VFS.
-   * This mirrors BrowserKernel.spawnFromVfs(): no executable bytes cross the
-   * main-thread/worker boundary, and a missing VFS path fails rather than
-   * consulting an ambient host path.
-   */
-  async spawnFromVfs(
-    programPath: string,
-    argv: string[],
-    options?: SpawnOptions,
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    return this.spawnProgram({ programPath }, argv, options);
-  }
-
-  private async spawnProgram(
-    program: { programBytes: ArrayBuffer } | { programPath: string },
-    argv: string[],
-    options?: SpawnOptions,
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    const spawnStartedBeforeExitSequence = this.exitSequence;
-    const stdin =
-      options?.stdin ??
-      (!options?.pty && !options?.onStarted ? new Uint8Array() : undefined);
-
-    const pid = await this.ask({
-      type: "spawn",
-      ownedJob: options?.ownedJob,
-      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
-      ...program,
-      // Avoid forwarding externally compiled WebAssembly.Module objects through
-      // the main thread -> kernel worker -> process worker chain. Reusing that
-      // two-hop clone with SpiderMonkey's shared-memory worker runtime can leave
-      // later process workers stuck before exit. The option remains an API hint;
-      // the dedicated kernel worker compiles every program through its own
-      // content-addressed cache and passes modules across a single worker
-      // boundary.
-      argv,
-      env: mergeEnv(options?.env ?? []),
-      cwd: options?.cwd,
-      uid: options?.uid,
-      gid: options?.gid,
-      pty: options?.pty,
-      ptyCols: options?.ptyCols,
-      ptyRows: options?.ptyRows,
-      stdin,
-      maxAddr: options?.maxAddr,
-    }) as number;
-
-    const exit = this.exitOf(pid, spawnStartedBeforeExitSequence);
-
-    this.options.onProcessEvent?.({ kind: "spawn", pid });
-
-    // Process is now running
-    if (options?.onStarted) {
-      await options.onStarted(pid);
-    }
-
-    return { pid, exit };
-  }
-
-  /**
    * Create each missing `seedFromImage` mount's host directory from the
    * image, read through a machine of its own that boots the same image with
    * no mounts and is gone before this machine starts.
@@ -884,17 +770,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
 }
 
 // ── Module-level helpers ──
-
-function mergeEnv(env: string[]): string[] {
-  const result = [...env];
-  for (const entry of DEFAULT_SSL_ENV) {
-    const key = entry.split("=", 1)[0];
-    if (!result.some((existing) => existing.startsWith(`${key}=`))) {
-      result.push(entry);
-    }
-  }
-  return result;
-}
 
 function loadKernelWasm(): ArrayBuffer {
   const buf = readFileSync(resolveBinary("kernel.wasm"));

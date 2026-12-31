@@ -28,7 +28,7 @@ import {
   MachineRequestError, readChanges, readDescription,
   readFileAnswer, readListing,
 } from "./machine-request";
-import type { MemoryGroupMachineOptions } from "./memory-group-launch";
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "./memory-group-launch";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
 import {
   embedderConnection, HostTcpServiceEndpoint, parseHostTcpServiceAddress, SharedPorts, validHostTcpServicePort,
@@ -38,6 +38,7 @@ import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-s
 import type { RemoteSessionSnapshot } from "./networking/session-links";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { OwnedJobRead } from "./owned-jobs";
+import { encodeOwnerProgram, withVariables } from "./owner-program";
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { DiskStorage } from "./vfs/disk-files";
@@ -135,10 +136,53 @@ export interface MachineHostOptions {
   onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
 }
 
+/** How to run a program. */
+export interface SpawnOptions {
+  /**
+   * Start this root in a memory group: `{ create }` makes a new group for
+   * it, `{ name }` joins a live one. The host relays the request with the
+   * root's own credentials and the kernel decides. A guest does the same
+   * for its own launches with `kandelo-memgroup`. Descendants with a grouped
+   * build stay in the group.
+   */
+  memoryGroup?: MemoryGroupLaunch;
+  /** Own this process and its descendants as one cancellable command family. */
+  ownedJob?: { id: string; timeoutMs: number };
+  env?: string[];
+  cwd?: string;
+  /** Initial real/effective user ID for the process. */
+  uid?: number;
+  /** Initial real/effective group ID for the process. */
+  gid?: number;
+  /**
+   * All of the program's input, or `"open"` if `appendStdinData` and
+   * `setStdinData` will give it. Without it, the program finds the end of its
+   * input at once, unless there is `onStarted`: then its input is open. Not for
+   * a program with a terminal, which reads that.
+   */
+  stdin?: Uint8Array | "open";
+  /** Run the program on a terminal. */
+  pty?: boolean;
+  /** The terminal's first size, which the program finds when it starts. */
+  ptyCols?: number;
+  ptyRows?: number;
+  /** Limit heap growth to protect thread channel pages */
+  maxAddr?: number;
+  /** Called once the program has started, before anybody waits for its end. */
+  onStarted?: (pid: number) => void | Promise<void>;
+}
+
 export interface VfsFileSnapshot {
   data: Uint8Array;
   mode: number;
 }
+
+/** Where a program finds the certificates that it trusts. In a browser the
+ * session's own replace the file. */
+const CERTIFICATES = [
+  "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+  "SSL_CERT_DIR=/etc/ssl/certs",
+];
 
 /** A message without the number that `ask` gives it. */
 type Unnumbered<Message> = Message extends { requestId: number } ? Omit<Message, "requestId"> : never;
@@ -165,7 +209,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   protected linuxService?: Promise<LinuxService>;
   protected ownedJobLifetime = createOwnedJobLifetime(true);
   /** Counts the processes that ended before anybody waited for them. */
-  protected exitSequence = 0;
+  #exitSequence = 0;
 
   protected nextRequestId = 1;
   protected readonly pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
@@ -320,6 +364,46 @@ export abstract class MachineHost<Own extends { type: string }> {
     }
   }
 
+  // ── Programs ──
+
+  /** Run a program that the machine need not have, and wait for its end. */
+  async spawn(programBytes: ArrayBuffer, argv: string[], options?: SpawnOptions): Promise<number> {
+    // The caller keeps its bytes.
+    const { exit } = await this.#run(programBytes.slice(0), argv, options);
+    return exit;
+  }
+
+  /** Run a file of the machine, and wait until it has started. */
+  async spawnFromVfs(
+    programPath: string, argv: string[], options?: SpawnOptions,
+  ): Promise<{ pid: number; exit: Promise<number> }> {
+    return this.#run(programPath, argv, options);
+  }
+
+  /** The environment of a program that is to have `given`. */
+  protected environment(given: readonly string[] = []): string[] {
+    return withVariables(given, CERTIFICATES);
+  }
+
+  async #run(
+    program: string | ArrayBuffer, argv: string[], options: SpawnOptions = {},
+  ): Promise<{ pid: number; exit: Promise<number> }> {
+    const { pty = false, onStarted, ownedJob, env, ptyRows, ptyCols, stdin, ...how } = options;
+    const input = stdin ?? (pty || onStarted ? "open" : new Uint8Array());
+    const startedAfter = this.#exitSequence;
+    const pid = await this.ask({
+      type: "run_program", program, ownedJob, terminal: pty,
+      order: encodeOwnerProgram({
+        ...how, argv, env: this.environment(env), terminal: pty ? { rows: ptyRows, columns: ptyCols } : undefined,
+      }),
+      stdin: input === "open" ? undefined : input,
+    }, typeof program === "string" ? [] : [program]) as number;
+    const exit = this.#exitOf(pid, startedAfter);
+    this.options.onProcessEvent?.({ kind: "spawn", pid });
+    await onStarted?.(pid);
+    return { pid, exit };
+  }
+
   // ── The end of processes and of the machine ──
 
   /** Process `pid` has ended. */
@@ -329,7 +413,7 @@ export abstract class MachineHost<Own extends { type: string }> {
       this.#exitResolvers.delete(pid);
       resolver.resolve(status);
     } else {
-      this.#unclaimedExits.set(pid, { status, sequence: ++this.exitSequence });
+      this.#unclaimedExits.set(pid, { status, sequence: ++this.#exitSequence });
       for (const oldest of this.#unclaimedExits.keys()) {
         if (this.#unclaimedExits.size <= 256) break;
         this.#unclaimedExits.delete(oldest);
@@ -339,10 +423,10 @@ export abstract class MachineHost<Own extends { type: string }> {
   }
 
   /**
-   * How process `pid` ends, or has ended since `exitSequence` was
+   * How process `pid` ends, or has ended since `#exitSequence` was
    * `startedAfter`, before its start was known here.
    */
-  protected exitOf(pid: number, startedAfter: number): Promise<number> {
+  #exitOf(pid: number, startedAfter: number): Promise<number> {
     const unclaimed = this.#unclaimedExits.get(pid);
     this.#unclaimedExits.delete(pid);
     if (unclaimed !== undefined && unclaimed.sequence > startedAfter) return Promise.resolve(unclaimed.status);

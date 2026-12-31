@@ -4574,11 +4574,24 @@ their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
-classes themselves only start and end the kernel Worker, start programs, and
+classes themselves only start and end the kernel Worker, and
 handle what one platform alone has, such as framebuffers and audio in a browser
 or native ports on Node.js. The kernel Worker's side is alike: `machineRequests`
 (`machine-requests.ts`) has a table of the requests that both hosts serve, and
 each Worker entry handles only its own.
+
+### A program for the machine's owner
+
+`spawn` (the program's bytes) and `spawnFromVfs` (a file of the machine) are the
+same on both hosts. `MachineHost` writes down how the program is to run, for
+the kernel (`owner-program.ts`), and sends that with the program to the kernel
+Worker, which does not read it. The kernel Worker compiles bytes that it was
+given, makes the request in its own name and starts the program's Worker when
+the kernel says so. The kernel refuses such a request from a page itself.
+
+All input that the owner already has is in the pipe before the program runs, and
+then the pipe ends. Without any, it ends at once, unless the owner asked for it
+to stay open (`stdin: "open"`).
 
 ### Input from the machine's owner
 

@@ -806,7 +806,9 @@ await kernel.unlinkFileFromVfs("/data/config.txt")
 const exitCode = await kernel.spawn(programBytes, argv, {
   env?: string[],
   cwd?: string,
-  stdin?: Uint8Array,     // Complete stdin data (EOF after consumed)
+  // All of the input, or "open" to give it later. Without it the program finds
+  // the end of its input at once, unless onStarted is given.
+  stdin?: Uint8Array | "open",
   pty?: boolean,          // Allocate a PTY for this process
 })
 

@@ -748,6 +748,11 @@ impl MachineRequests {
         }
         let (request, bytes) = Request::read(piece)?;
         let kind = request.kind;
+        // Only the host that runs the kernel can see a program through. It says
+        // in its own request what a page may ask for.
+        if matches!(kind, Kind::RunProgram { .. }) && id < wire::FIRST_HOST_REQUEST {
+            return Err(Errno::EPERM);
+        }
         if kind == Kind::Watch {
             fs_changes::watch(id, &request.name)?;
         }
@@ -991,6 +996,14 @@ mod tests {
 
     fn write_record(name: &[u8], mode: u64, bytes: &[u8]) -> Vec<u8> {
         [record(wire::KIND_WRITE_FILE, name, [mode, bytes.len() as u64, 0, 1]), bytes.to_vec()].concat()
+    }
+
+    #[test]
+    fn only_the_host_itself_runs_a_program() {
+        let mut machine = Machine::new();
+        let request = record(wire::KIND_RUN_PROGRAM, b"/file", [0, 100, 0, 0]);
+        assert_eq!(machine.begin(wire::FIRST_HOST_REQUEST - 1, &request), Err(Errno::EPERM));
+        assert_eq!(machine.begin(wire::FIRST_HOST_REQUEST, &request), Ok(false), "its body is to come");
     }
 
     #[test]

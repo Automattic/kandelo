@@ -144,6 +144,23 @@ export interface TerminateProcessMessage {
   status: number;
 }
 
+/** Run a program for the machine's owner. The answer is the number of its
+ * process, once it is about to run. */
+export interface RunProgramMessage {
+  type: "run_program";
+  requestId: number;
+  /** A file of the machine, or the program itself. */
+  program: string | ArrayBuffer;
+  /** How to run it, for the kernel (`encodeOwnerProgram`). */
+  order: Uint8Array;
+  /** Report the output of its terminal. */
+  terminal: boolean;
+  /** All of its input, which is there before it runs. */
+  stdin?: Uint8Array;
+  /** Own this process and its descendants as one cancellable command family. */
+  ownedJob?: { id: string; timeoutMs: number };
+}
+
 /** Send an HTTP request to a server running in the kernel and wait for the
  *  response. Reply arrives as a `response` message whose `result` is an
  *  {@link HttpResponse}, or with `error` set if no listener was found. */
@@ -295,6 +312,7 @@ export type SharedToWorker =
   | SharedPortMessage
   | NetGatewayModuleMessage
   | OwnedJobMessage
+  | RunProgramMessage
   | TerminateProcessMessage
   | ExportRootfsImageMessage
   | DestroyMessage

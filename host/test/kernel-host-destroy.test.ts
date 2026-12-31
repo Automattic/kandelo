@@ -15,19 +15,18 @@ type TestableNodeKernelHost = {
   worker: { terminate: ReturnType<typeof vi.fn>; postMessage: ReturnType<typeof vi.fn> };
   pendingRequests: Map<number, unknown>;
   takeExit(pid: number, status: number): void;
-  exitOf(pid: number, startedAfter: number): Promise<number>;
   handleSharedMessage(message: unknown, realm: number): boolean;
   request: ReturnType<typeof vi.fn>;
 };
 
-function testableHost(
+async function testableHost(
   onDiagnostic: (message: string) => void,
-): {
+): Promise<{
   host: NodeKernelHost;
   testable: TestableNodeKernelHost;
   terminate: ReturnType<typeof vi.fn>;
   expectNothingKept: () => Promise<void>;
-} {
+}> {
   const host = new NodeKernelHost({
     onHostDiagnostic: (diagnostic) => onDiagnostic(diagnostic.message),
   });
@@ -36,18 +35,20 @@ function testableHost(
   testable.workerStarted = true;
   testable.initialized = true;
   testable.worker = { terminate, postMessage: vi.fn() };
-  testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
-  // One process that somebody waits for, and one that ended before that.
+  // A process that somebody waits for.
+  const { request } = testable;
+  testable.request = vi.fn(async () => 2);
   const exited = vi.fn();
-  void testable.exitOf(2, 0).then(exited);
-  testable.takeExit(3, 0);
+  void (await host.spawnFromVfs("/bin/waits", ["waits"])).exit.then(exited);
+  testable.request = request;
+  testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
   const heard = vi.fn();
   host.subscribeLazyDownloads(heard);
   const expectNothingKept = async () => {
     expect(testable.pendingRequests.size).toBe(0);
     testable.takeExit(2, 0);
     testable.handleSharedMessage({ type: "lazy_download", event: {} }, 0);
-    expect(await Promise.race([testable.exitOf(3, 0), Promise.resolve("forgotten")])).toBe("forgotten");
+    await Promise.resolve();
     expect(exited).not.toHaveBeenCalled();
     expect(heard).not.toHaveBeenCalled();
   };
@@ -128,7 +129,7 @@ describe("kernel host destroy containment boundary", () => {
   }, 60_000);
 
   it("rejects outstanding Node filesystem and HTTP requests after realm shutdown", async () => {
-    const { host, testable } = testableHost(() => {});
+    const { host, testable } = await testableHost(() => {});
     const settled = vi.fn();
     const requests = [
       host.readFileFromVfs("/pending"),
@@ -170,7 +171,7 @@ describe("kernel host destroy containment boundary", () => {
 
   it("terminates the Node worker realm after incomplete graceful detach", async () => {
     const diagnostics: string[] = [];
-    const { host, testable, terminate, expectNothingKept } = testableHost((message) => {
+    const { host, testable, terminate, expectNothingKept } = await testableHost((message) => {
       diagnostics.push(message);
     });
     testable.request = vi.fn(async () => ({
@@ -189,7 +190,7 @@ describe("kernel host destroy containment boundary", () => {
   it("stops syscall trace polling when the Node kernel host is destroyed", async () => {
     vi.useFakeTimers();
     try {
-      const { host, testable } = testableHost(() => {});
+      const { host, testable } = await testableHost(() => {});
       testable.request = vi.fn(async () => ({ gracefulDetachComplete: true }));
       const unsubscribe = host.subscribeSyscalls(vi.fn());
 
@@ -209,7 +210,7 @@ describe("kernel host destroy containment boundary", () => {
     vi.useFakeTimers();
     try {
       const diagnostics: string[] = [];
-      const { host, testable, terminate } = testableHost((message) => {
+      const { host, testable, terminate } = await testableHost((message) => {
         diagnostics.push(message);
       });
       testable.request = vi.fn(() => new Promise<never>(() => {}));
@@ -230,7 +231,7 @@ describe("kernel host destroy containment boundary", () => {
 
   it("clears Node aliases and reports a worker termination failure", async () => {
     const diagnostics: string[] = [];
-    const { host, testable, terminate, expectNothingKept } = testableHost((message) => {
+    const { host, testable, terminate, expectNothingKept } = await testableHost((message) => {
       diagnostics.push(message);
     });
     terminate.mockRejectedValue(new Error("injected terminate failure"));

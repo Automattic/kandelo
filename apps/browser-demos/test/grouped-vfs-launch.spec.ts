@@ -72,7 +72,7 @@ test('copies live group accounting and unique shared storage through the public 
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             const initial = await host.getMemoryGroupUsage();
             const child = await host.spawnFromVfs('/bin/inspection-grouped', ['inspection'],
-                { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } } });
+                { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } }, stdin: 'open' });
             const deadline = performance.now() + 30000;
             while (!stdout.includes('inspection-ready')) {
                 if (performance.now() >= deadline) throw Error('Inspection fixture readiness: ' + stderr);
