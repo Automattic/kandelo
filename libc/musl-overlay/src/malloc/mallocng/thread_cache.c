@@ -29,30 +29,23 @@ struct cached {
 };
 
 struct cache {
-	uintptr_t state;
 	struct cached *slots[CLASSES];
 	unsigned char count[CLASSES];
 };
 
-enum { NONE, READY, CLOSED };
-static const uintptr_t closed = CLOSED;
+/* What a thread has in place of a cache after __malloc_thread_exit. */
+static struct cache closed;
 
-/* The cache of this thread, or 0 when it can have none.
- *
- * WHY dtv: struct pthread can't get a field without a new ABI version
- * (ABI_LIBC_STATE in scripts/build-musl.sh), and WebAssembly finds
- * thread-local variables without this one. It is null in the first thread,
- * and in others points at a zero (upstream's __copy_tls). */
+/* The cache of this thread, or 0 when it can have none. */
 static struct cache *thread_cache(void)
 {
 	struct pthread *self = __pthread_self();
-	struct cache *cache = (void *)self->dtv;
-	if (cache && cache->state) return cache->state == READY ? cache : 0;
+	struct cache *cache = self->malloc_cache;
+	if (cache) return cache != &closed ? cache : 0;
 	cache = __malloc_shared(sizeof *cache);
 	if (!cache) return 0;
 	memset(cache, 0, sizeof *cache);
-	cache->state = READY;
-	self->dtv = (void *)cache;
+	self->malloc_cache = cache;
 	return cache;
 }
 
@@ -162,9 +155,9 @@ void free(void *p)
 hidden void __malloc_thread_exit(void)
 {
 	struct pthread *self = __pthread_self();
-	struct cache *cache = (void *)self->dtv;
-	self->dtv = (void *)&closed;
-	if (!cache || cache->state != READY) return;
+	struct cache *cache = self->malloc_cache;
+	self->malloc_cache = &closed;
+	if (!cache || cache == &closed) return;
 	for (int sc = 0; sc < CLASSES; sc++) give_back(cache, sc, 0);
 	__free_shared(cache);
 }
