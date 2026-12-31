@@ -40,7 +40,7 @@ for (const backend of ["ordinary", "memory-group"] as const) {
       const diagnostics: unknown[] = [];
       const decoder = new TextDecoder();
       const host = new BrowserComputer({
-        maxPages: 1024,
+        maxProgramMemoryBytes: 64 * 1024 * 1024,
         onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),

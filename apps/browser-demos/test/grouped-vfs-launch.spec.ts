@@ -65,7 +65,7 @@ test('copies live group accounting and unique shared storage through the public 
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
         const host = new BrowserComputer({
-            maxPages: 2048,
+            maxProgramMemoryBytes: 128 * 1024 * 1024,
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
@@ -142,7 +142,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
         // a stalled guest or change the allocator/notification state.
         (globalThis as typeof globalThis & { __kandeloAdmissionProgress?: unknown }).__kandeloAdmissionProgress = progress;
         const host = new BrowserComputer({
-            maxPages: 2048,
+            maxProgramMemoryBytes: 128 * 1024 * 1024,
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); progress.stdout = stdout.slice(-8192); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); progress.stderr = stderr.slice(-4096); },
             onHostDiagnostic: (event: unknown) => { diagnostics.push(event); progress.diagnostics = diagnostics.slice(-32); },
@@ -217,7 +217,7 @@ for (const enabled of [false, true])
             const rejected: unknown[] = [];
             const host = new BrowserComputer({
                 maxWorkers: 16,
-                maxPages: 2048,
+                maxProgramMemoryBytes: 128 * 1024 * 1024,
                 onStdout: (_pid: number, b: Uint8Array) => stdout += new TextDecoder().decode(b),
                 onStderr: (_pid: number, b: Uint8Array) => stderr += new TextDecoder().decode(b),
                 onHostDiagnostic: (e: unknown) => diagnostics.push(e),
@@ -293,7 +293,7 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
         let refused = 0;
         const host = new BrowserComputer({
             maxWorkers: 16,
-            maxPages: 2048,
+            maxProgramMemoryBytes: 128 * 1024 * 1024,
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
@@ -345,7 +345,7 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
         const host = new BrowserComputer({
             maxWorkers: 16,
-            maxPages: 2048,
+            maxProgramMemoryBytes: 128 * 1024 * 1024,
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),

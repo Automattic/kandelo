@@ -1581,9 +1581,10 @@ class RepeatDiskInstall extends Error {}
  * itself a worker flood or a gigabyte ceiling.
  */
 function machineProcessLimits({ requests }: Pick<DemoRuntimeConfig, "requests">) {
+  const pages = clampRequest(requests.memoryPages, HOST_MAX_MEMORY_PAGES);
   return {
     maxWorkers: clampRequest(requests.maxWorkers, HOST_MAX_WORKERS) ?? HOST_DEFAULT_WORKERS,
-    maxPages: clampRequest(requests.memoryPages, HOST_MAX_MEMORY_PAGES),
+    maxProgramMemoryBytes: pages && pages * 64 * 1024,
   };
 }
 

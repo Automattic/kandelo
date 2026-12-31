@@ -33,7 +33,7 @@ it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one un
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),

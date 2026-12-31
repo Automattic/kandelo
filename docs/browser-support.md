@@ -4679,9 +4679,9 @@ the people you mean to invite.
 ### Memory per process
 Each process gets a fresh memory layout whose requested initial pages cover the
 program's imported minimum memory and low syscall control area; it does not
-allocate `maxPages` at spawn. Every process generation receives a newly
+allocate `maxProgramMemoryBytes` at spawn. Every process generation receives a newly
 constructed `WebAssembly.Memory`, and an exited generation is never reused by a
-later process. `maxMemoryPages` still caps each backing's guest brk/mmap growth
+later process. That limit still caps each backing's guest brk/mmap growth
 and should be tuned for workloads that need large address spaces. Fork
 synchronously copies the parent's exact current byte length into another fresh
 backing so its observable `memory.size()` and accessible address-space boundary

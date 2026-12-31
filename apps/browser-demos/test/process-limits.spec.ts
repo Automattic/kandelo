@@ -26,15 +26,15 @@ test("limits that the files ask for decide how large a program may be", async ({
   const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async ({ url }) => {
     const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
-    const run = async (maxPages: number): Promise<string> => {
-      const kernel = new BrowserComputer({ maxPages: 1024 });
+    const run = async (maxProgramMemoryBytes: number): Promise<string> => {
+      const kernel = new BrowserComputer({ maxProgramMemoryBytes: 64 * 1024 * 1024 });
       try {
         await internals(kernel).start({
           kernel: await (await fetch("/__limits_kernel")).arrayBuffer(),
           from: new Uint8Array(await (await fetch("/__limits_image")).arrayBuffer()),
           limits: async () => {
             if (await internals(kernel).statVfsPath("/bin/program") === null) throw new Error("the files cannot be read yet");
-            return { maxPages, maxWorkers: 4 };
+            return { maxProgramMemoryBytes, maxWorkers: 4 };
           },
         });
         const { exit } = await kernel.spawn("/bin/program", ["program"]);
@@ -45,7 +45,7 @@ test("limits that the files ask for decide how large a program may be", async ({
         await kernel.destroy();
       }
     };
-    return { small: await run(32), large: await run(1024) };
+    return { small: await run(2 * 1024 * 1024), large: await run(64 * 1024 * 1024) };
   }, { url: new URL(`/@fs${module}`, baseURL).href });
   // The program ends with 42.
   expect(result).toEqual({ small: "errno 12", large: "exit 42" });

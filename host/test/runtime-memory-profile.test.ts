@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_PAGE_BYTES } from "../src/generated/program-extensions";
 import {
   CONSTRAINED_MEMORY_PROFILE,
-  clampProcessMaxPages,
+  clampProgramMemory,
   declaredMachineReservationBytes,
   DESKTOP_MEMORY_PROFILE,
   FORK_RESUME_GENERATOR_BASE_BYTES,
@@ -10,6 +10,7 @@ import {
   GPU_EXECUTOR_RESERVATION_BYTES,
   detectRuntimeMemoryProfile,
   isJavaScriptCoreUserAgent,
+  programMemoryPages,
   runtimeMemoryProfileById,
   runtimeMemoryProfileSignals,
   selectKernelMaxPages,
@@ -170,44 +171,54 @@ describe("detectRuntimeMemoryProfile", () => {
   });
 });
 
-describe("clampProcessMaxPages", () => {
+describe("clampProgramMemory", () => {
+  const MiB = 1024 * 1024;
+
   it("returns the profile default when the caller asks for nothing", () => {
-    expect(clampProcessMaxPages(undefined, CONSTRAINED_MEMORY_PROFILE)).toEqual(
+    expect(clampProgramMemory(undefined, CONSTRAINED_MEMORY_PROFILE)).toEqual(
       { pages: CONSTRAINED_MEMORY_PROFILE.processMaxPages },
     );
   });
 
   it("honours a request that fits", () => {
-    expect(clampProcessMaxPages(1024, CONSTRAINED_MEMORY_PROFILE)).toEqual({
-      pages: 1024,
-    });
+    expect(clampProgramMemory(64 * MiB, CONSTRAINED_MEMORY_PROFILE)).toEqual({ pages: 1024 });
+    expect(clampProgramMemory(256 * MiB, CONSTRAINED_MEMORY_PROFILE)).toEqual({ pages: 4096 });
   });
 
   it("reports the original request when it does not fit", () => {
     // A demo asking for 1 GiB on a constrained host really does get less
     // address space; callers must be able to say so.
-    expect(clampProcessMaxPages(16384, CONSTRAINED_MEMORY_PROFILE)).toEqual({
+    expect(clampProgramMemory(1024 * MiB, CONSTRAINED_MEMORY_PROFILE)).toEqual({
       pages: 4096,
-      clampedFrom: 16384,
+      clampedFrom: 1024 * MiB,
+    });
+    expect(clampProgramMemory(256 * MiB + 1, CONSTRAINED_MEMORY_PROFILE)).toEqual({
+      pages: 4096,
+      clampedFrom: 256 * MiB + 1,
     });
   });
 
   it("never clamps under the desktop budget", () => {
-    expect(clampProcessMaxPages(16384, DESKTOP_MEMORY_PROFILE)).toEqual({
-      pages: 16384,
-    });
+    expect(clampProgramMemory(1024 * MiB, DESKTOP_MEMORY_PROFILE)).toEqual({ pages: 16384 });
+  });
+});
+
+describe("programMemoryPages", () => {
+  it("rounds down to whole pages", () => {
+    expect(programMemoryPages(undefined)).toBeUndefined();
+    expect(programMemoryPages(65537)).toBe(1);
+    expect(programMemoryPages(3 * 65536 - 1)).toBe(2);
   });
 
-  it("rejects nonsense page counts", () => {
-    expect(() => clampProcessMaxPages(0, DESKTOP_MEMORY_PROFILE)).toThrow(
-      /invalid process maximum pages/,
-    );
-    expect(() => clampProcessMaxPages(-1, DESKTOP_MEMORY_PROFILE)).toThrow(
-      /invalid process maximum pages/,
-    );
-    expect(() => clampProcessMaxPages(1.5, DESKTOP_MEMORY_PROFILE)).toThrow(
-      /invalid process maximum pages/,
-    );
+  it("gives no more than a 32-bit program can have", () => {
+    expect(programMemoryPages(4 * 1024 ** 3)).toBe(65535);
+    expect(programMemoryPages(Number.MAX_SAFE_INTEGER)).toBe(65535);
+  });
+
+  it("refuses nonsense, and numbers that were meant as pages", () => {
+    for (const wrong of [0, -1, NaN, Infinity, 1e6 + 0.5, 4096, 16384, 65535, 65536]) {
+      expect(() => programMemoryPages(wrong), String(wrong)).toThrow(/maxProgramMemoryBytes must be/);
+    }
   });
 });
 

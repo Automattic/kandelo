@@ -34,7 +34,7 @@ interface Case {
   readonly source: URL;
   readonly contains: readonly string[];
   readonly maxProcessMemoryBytes?: number;
-  readonly maxMemoryPages?: number;
+  readonly maxProgramMemoryBytes?: number;
   /**
    * Why the case is expected to fail on this engine and mode: a documented
    * platform boundary, not a defect of the case.
@@ -120,7 +120,7 @@ const cases: readonly Case[] = [
       "PASS: P-11",
     ],
     // The fixture fills its address space; keep that small.
-    maxMemoryPages: 384,
+    maxProgramMemoryBytes: 384,
     // It forks 4,096 frames deep, like P-10, which WebKit's engine stack
     // does not reach in either mode (docs/browser-support.md#engine-stack-depth).
     knownFailure: (browserName) =>
@@ -156,7 +156,7 @@ async function runInBrowser(
   baseURL: string | undefined,
   files: readonly { readonly path: string; readonly host: string }[],
   argv: readonly string[],
-  limits: { readonly maxProcessMemoryBytes?: number; readonly maxMemoryPages?: number } = {},
+  limits: { readonly maxProcessMemoryBytes?: number; readonly maxProgramMemoryBytes?: number } = {},
 ): Promise<BrowserRun> {
   const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
   const image = KandeloImageFs.create();
@@ -175,11 +175,11 @@ async function runInBrowser(
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
-  const result = await page.evaluate(async ({ url, argv, maxProcessMemoryBytes, maxMemoryPages }) => {
+  const result = await page.evaluate(async ({ url, argv, maxProcessMemoryBytes, maxProgramMemoryBytes }) => {
     const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
     const kernel = new BrowserComputer({
-      ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
+      ...(maxProgramMemoryBytes === undefined ? {} : { maxProgramMemoryBytes }),
       onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
       onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -217,7 +217,7 @@ for (const { mode, args } of modes) {
   test.describe(`${mode} fork resume`, () => {
     test.use({ serviceWorkers: "block" });
     for (const { arch, cases } of archCases) for (const {
-      name, source, contains, maxProcessMemoryBytes, maxMemoryPages, knownFailure,
+      name, source, contains, maxProcessMemoryBytes, maxProgramMemoryBytes, knownFailure,
     } of cases) {
       test(arch === "wasm32" ? name : `${name} (wasm64)`, async ({ page, baseURL, browserName }) => {
         const reason = knownFailure?.(browserName, mode);
@@ -235,7 +235,7 @@ for (const { mode, args } of modes) {
             baseURL,
             [{ path: "/bin/probe", host: fixture.programPath }],
             ["probe"],
-            { maxProcessMemoryBytes, maxMemoryPages },
+            { maxProcessMemoryBytes, maxProgramMemoryBytes },
           );
           expect(result.status, describeRun(result)).toBe(0);
           for (const fragment of contains) expect(result.stdout).toContain(fragment);

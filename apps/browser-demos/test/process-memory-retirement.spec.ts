@@ -115,7 +115,7 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       const diagnostics: Array<{ source: string; message: string }> = [];
       const kernel = new BrowserComputer({
         maxWorkers: 4,
-        maxPages: maximumPages,
+        maxProgramMemoryBytes: maximumPages * 64 * 1024,
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);
         },

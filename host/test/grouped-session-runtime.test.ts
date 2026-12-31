@@ -43,7 +43,7 @@ it.each([
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
@@ -96,7 +96,7 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
     const rootfsImage = await image.saveImage(); image.reset();
     const diagnostics: unknown[] = []; let stderr = '';
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
     }, {
@@ -141,7 +141,7 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
@@ -173,7 +173,7 @@ it('refuses dumb buffers to an ordinary process (direct-DRM-alias negative contr
     const fs = KandeloImageFs.create(); const image = await fs.saveImage(); fs.reset();
     let stderr = ''; const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
     }, {
@@ -207,7 +207,7 @@ it('inspects independent group counters without allocation or double-counting sh
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
@@ -260,7 +260,7 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
     host = new NodeComputer({
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),

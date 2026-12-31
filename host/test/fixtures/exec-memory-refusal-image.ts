@@ -4,7 +4,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/shared/binary-resolver";
 
 export const EXEC_MEMORY_REFUSAL_LIMITS = {
-  maxPages: 4096,
+  maxProgramMemoryBytes: 256 * 1024 * 1024,
   kernelMaxPages: 12288,
   maxProcessMemoryBytes: 48 * 1024 * 1024,
 } as const;

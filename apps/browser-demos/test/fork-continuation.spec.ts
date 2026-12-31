@@ -49,7 +49,7 @@ async function runBrowserFixture(
   baseURL: string,
   fixturePath: string,
   argv0: string,
-  maxMemoryPages?: number,
+  maxProgramMemoryBytes?: number,
 ): Promise<BrowserFixtureResult> {
   const asViteFsUrl = (path: string) =>
     new URL(`/@fs/${path}`, baseURL).href;
@@ -62,7 +62,7 @@ async function runBrowserFixture(
       imageModuleBytes,
       fixtureUrl,
       argv0,
-      maxMemoryPages,
+      maxProgramMemoryBytes,
     }) => {
       // WHY: BrowserComputer already imports the VFS modules. Loading the host
       // entry first avoids asking a cold Vite server to optimize the same
@@ -79,7 +79,7 @@ async function runBrowserFixture(
       const diagnostics: Array<{ source: string; message: string }> = [];
       const kernel = new BrowserComputer({
         maxWorkers: 4,
-        ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
+        ...(maxProgramMemoryBytes === undefined ? {} : { maxProgramMemoryBytes }),
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
@@ -125,7 +125,7 @@ async function runBrowserFixture(
       imageModuleBytes: Array.from(readFileSync(imageModuleWasmPath)),
       fixtureUrl: asViteFsUrl(fixturePath),
       argv0,
-      maxMemoryPages,
+      maxProgramMemoryBytes,
     },
   );
 }

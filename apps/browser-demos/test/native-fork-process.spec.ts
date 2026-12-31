@@ -58,7 +58,7 @@ for (const arch of ["wasm32", "wasm64"] as const) {
           "../../../host/src/owner/browser/computer.ts", import.meta.url,
         ));
         const result = await page.evaluate(async ({
-          moduleUrl, image, bytes, name, maxMemoryPages,
+          moduleUrl, image, bytes, name, maxProgramMemoryBytes,
         }) => {
           const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
           const decoder = new TextDecoder();
@@ -67,7 +67,7 @@ for (const arch of ["wasm32", "wasm64"] as const) {
           const diagnostics: string[] = [];
           const kernel = new BrowserComputer({
             maxWorkers: 4,
-            ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
+            ...(maxProgramMemoryBytes === undefined ? {} : { maxProgramMemoryBytes }),
             onStdout: (_pid: number, data: Uint8Array) => { stdout += decoder.decode(data); },
             onStderr: (_pid: number, data: Uint8Array) => { stderr += decoder.decode(data); },
             onHostDiagnostic: (diagnostic: { message: string }) => {
@@ -88,7 +88,7 @@ for (const arch of ["wasm32", "wasm64"] as const) {
           image,
           bytes: Array.from(readFileSync(program.programPath)),
           name: fixture.source,
-          maxMemoryPages: fixture.maxPages,
+          maxProgramMemoryBytes: fixture.maxProgramMemoryBytes,
         });
         const diagnostic = JSON.stringify(result);
         if (

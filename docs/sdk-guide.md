@@ -1468,7 +1468,7 @@ live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
 ### How much memory a program may use
 
 A program may use as much memory as its host allows. Node allows just under
-4 GiB (`maxPages`), which is all a 32-bit program can address; browsers allow
+4 GiB (`maxProgramMemoryBytes`), which is all a 32-bit program can address; browsers allow
 1 GiB, or 256 MiB where address space is short. macOS, Linux and the BSDs
 don't limit a program by default either. `getrlimit(RLIMIT_AS)` reports the
 limit that applies.

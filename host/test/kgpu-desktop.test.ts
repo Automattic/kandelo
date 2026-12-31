@@ -252,7 +252,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
   const host = new NodeComputer({
-    maxPages: 16384,
+    maxProgramMemoryBytes: 1024 * 1024 * 1024,
     maxWorkers: 16,
     onStdout: (_pid, bytes) => { out += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { err += new TextDecoder().decode(bytes); },

@@ -13,6 +13,7 @@ import { resolveBinary } from "../src/shared/binary-resolver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/shared/worker-adapter";
 import { WASM_PAGE_SIZE } from "../src/shared/constants";
+import { programMemoryPages } from "../src/shared/runtime-memory-profile";
 import { detectPtrWidth } from "./support/pointer-width";
 import {
   type ForkAddressSpaceCopy,
@@ -109,7 +110,7 @@ export interface RunProgramOptions {
   /** Timeout in ms (default: 30000) */
   timeout?: number;
   /** Process memory ceiling for bounded allocation-failure tests. */
-  maxPages?: number;
+  maxProgramMemoryBytes?: number;
   /** Aggregate process-memory admission budget for allocation-path tests. */
   maxProcessMemoryBytes?: number;
   /** Fork address-space copy mode (NodeComputer default when omitted). */
@@ -281,7 +282,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   // does not engage NodeComputer at all).
   const host = new NodeComputer(...nodeOptions({
     maxWorkers: 4,
-    maxPages: options.maxPages,
+    maxProgramMemoryBytes: options.maxProgramMemoryBytes,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
     forkCopy: options.forkCopy,
     ...(options.directSyscalls === undefined ? {} : { directSyscalls: options.directSyscalls }),
@@ -578,7 +579,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   });
   const kernelWorker: KernelDriver = new KernelDriver(
     {
-      maxProcessPages: options.maxPages ?? MAX_PAGES,
+      maxProcessPages: programMemoryPages(options.maxProgramMemoryBytes) ?? MAX_PAGES,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       publishTcpListeners: options.publishTcpListeners,
       // A kgpu display machine, as every machine is. This path runs ordinary

@@ -14,15 +14,16 @@ export interface ComputerOptions {
    * they may use together follows from it. */
   maxWorkers?: number;
   /**
-   * How large one program may become, in WebAssembly pages of 64 KiB. A program
-   * gets what it declares, 1 GiB by the SDK's default, up to this. Its memory
-   * starts smaller and grows on demand.
+   * How large the memory of one program may become, in bytes. A program gets what
+   * it declares, up to this. Its memory starts smaller and grows on demand, in
+   * steps of 64 KiB, so a limit between two steps is the lower one.
    *
-   * The default is 65,535 on Node.js, just under 4 GiB. In a browser it is what
-   * the engine can bear: 1 GiB, or 256 MiB in WebKit, which reserves all of it
-   * at once. More than that is cut to it, and `onHostDiagnostic` hears of it.
+   * The default on Node.js is just under 4 GiB, the most that there is. In a
+   * browser it is what the engine can bear: 1 GiB, or 256 MiB in WebKit, which
+   * reserves all of it at once. There, `onHostDiagnostic` hears of a limit that
+   * was cut to this.
    */
-  maxPages?: number;
+  maxProgramMemoryBytes?: number;
   /** Called when a process writes to its standard output. */
   onStdout?: (pid: number, data: Uint8Array) => void;
   /** Called when a process writes to its standard error. */
@@ -66,7 +67,7 @@ export interface SpawnOptions {
 export type Names<Options> = Readonly<Record<keyof Options, true>>;
 
 export const COMPUTER_OPTIONS: Names<ComputerOptions> = {
-  maxWorkers: true, maxPages: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
+  maxWorkers: true, maxProgramMemoryBytes: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
 };
 export const SPAWN_OPTIONS: Names<SpawnOptions> = {
   env: true, cwd: true, uid: true, gid: true, groups: true, stdin: true, pty: true, ptyCols: true, ptyRows: true,

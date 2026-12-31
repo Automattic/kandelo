@@ -18,7 +18,7 @@
 | `rootfsLazyAssetDirectory`, `lazyAssetDirectory` | `lazyFiles: { assetDirectory }` |
 | `rootfsLazyAssets`, `closedLazyAssets`, `rootfsLazyAssetSources` | nothing |
 | `rootfsMountSpec` | `nosuid: true` |
-| `setProcessLimits(limits)` | `maxWorkers` and `maxPages` of the constructor |
+| `setProcessLimits(limits)` | `maxWorkers` and `maxProgramMemoryBytes` of the constructor |
 | `status = await spawn(bytes, argv)` | `{ pid, exit } = await spawn(bytes, argv)`, `status = await exit` |
 | `spawnFromVfs(path, argv)` | `spawn(path, argv)` |
 | `onStarted: (pid) => ...` | the `pid` that `spawn` gives |

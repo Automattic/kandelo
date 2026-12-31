@@ -8,7 +8,7 @@ What only those two classes could take is gone as well. Use the options of the h
 | `NodePlatformIO`, `HostDirectories`, `HostMount`, `PlatformIO`, `StatResult`, `StatfsResult`, `PathconfValue`, `HostFileOffset`, `ST_NOSUID` | `extraMounts`, or `start({ from: "host" })` for all files of this computer |
 | `OpfsOverlayStorageFile`, `PersistentOverlayStorage` | `start({ ..., savedComputer })` |
 | `NodeTimeProvider`, `BrowserTimeProvider`, `TimeProvider` | nothing |
-| `KernelConfig`, `ProcessMemoryLimits`, `CH_TOTAL_SIZE`, `PAGES_PER_THREAD` | `maxWorkers`, `maxPages` |
+| `KernelConfig`, `ProcessMemoryLimits`, `CH_TOTAL_SIZE`, `PAGES_PER_THREAD` | `maxWorkers`, `maxProgramMemoryBytes` |
 | `NodeWorkerAdapter`, `BrowserWorkerAdapter`, `WorkerAdapter`, `WorkerHandle`, `patchWasmForThread`, and the paths `./worker-entry`, `./worker-entry-browser`, `./node-kernel-worker-entry` | nothing; the hosts start their Workers |
 | `DynamicLinker`, `loadSharedLibrarySync`, `LoadedSharedLibrary`, `LoadSharedLibraryOptions` | nothing; programs load libraries with `dlopen` |
 

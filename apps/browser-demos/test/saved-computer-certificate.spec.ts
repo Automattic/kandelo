@@ -41,7 +41,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
           const lengths: number[] = [];
           const marker = "/etc/ssl/certs/guest-owned-marker";
           for (let phase = 0; phase < 3; phase++) {
-            active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 3072, memoryProfile: "constrained" });
+            active = new BrowserComputer({ maxProgramMemoryBytes: 64 * 1024 * 1024 }, { kernelMaxPages: 3072, memoryProfile: "constrained" });
             await active.start({
               from: { file: base },
               kernel: kernelWasm,

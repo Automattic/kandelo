@@ -276,7 +276,7 @@ describe('kgpu host', () => {
     let stdout = '', stderr = '';
     const host = new NodeComputer({
       maxWorkers: 8,
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event.message),
@@ -359,7 +359,7 @@ describe('kgpu host', () => {
     const states: { state: string; resets: number; delayMs?: number }[] = [];
     const host = new NodeComputer({
       maxWorkers: 8,
-      maxPages: 2048,
+      maxProgramMemoryBytes: 128 * 1024 * 1024,
     }, {
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,

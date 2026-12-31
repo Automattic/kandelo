@@ -18,7 +18,7 @@ describe.each(["wasm32", "wasm64"] as const)("native %s process artifacts", (arc
           programPath: program.programPath,
           argv: [fixture.source],
           timeout: 30_000,
-          maxPages: fixture.maxPages,
+          maxProgramMemoryBytes: fixture.maxProgramMemoryBytes,
           // These programs need libc, syscalls and workers, but no rootfs files.
           useDefaultRootfs: false,
         });

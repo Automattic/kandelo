@@ -726,7 +726,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | Option | Where | What it says |
 |---|---|---|
 | `maxWorkers` | both | How many programs of the largest size may run at once |
-| `maxPages` | both | How large one program may become, in pages of 64 KiB |
+| `maxProgramMemoryBytes` | both | How large the memory of one program may become |
 | `onHostDiagnostic` | both | Gets messages of Kandelo itself that are no output of a program |
 | `onStdout` | both | Gets what programs write to standard output |
 | `onStderr` | both | Gets what programs write to standard error |
@@ -881,7 +881,7 @@ runBtn.addEventListener("click", async () => {
 ```typescript
 const kernel = new BrowserComputer({
   maxWorkers?: number,         // Processes of the largest size that fit into the default memory budget (default: 4)
-  maxPages?: number,           // Max Wasm pages per process (default: 16384 = 1 GiB; 256 MiB in WebKit)
+  maxProgramMemoryBytes?: number, // How large one program may become (default: 1 GiB; 256 MiB in WebKit)
   onStdout?: (pid: number, data: Uint8Array) => void,
   onStderr?: (pid: number, data: Uint8Array) => void,
   onHostDiagnostic?: (diagnostic) => void, // Messages of Kandelo itself

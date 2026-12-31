@@ -59,7 +59,7 @@ async function bootMachine(
     writeVfsBinary(fs, WORDPRESS_SECRETS_PATH, persisted.secrets, 0o640);
     fs.chown(WORDPRESS_SECRETS_PATH, 0, 65534);
   }
-  const host = new NodeComputer({ maxWorkers: 12, maxPages: 4096,
+  const host = new NodeComputer({ maxWorkers: 12, maxProgramMemoryBytes: 256 * 1024 * 1024,
     publishTcpListeners: true });
   try {
     await host.start({ from: await fs.saveImage() });

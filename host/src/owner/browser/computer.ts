@@ -38,7 +38,7 @@ import {
   WASM_PAGE_SIZE,
 } from "../../shared/constants";
 import {
-  clampProcessMaxPages,
+  clampProgramMemory,
   DESKTOP_MEMORY_PROFILE,
   detectRuntimeMemoryProfile,
   selectKernelMaxPages,
@@ -149,6 +149,8 @@ export interface BrowserMachineSavedComputer extends SavedComputer {
   lock?: string | BrowserPersistenceComputerLease;
 }
 
+const mebibytes = (pages: number): string => `${pages * WASM_PAGE_SIZE / (1024 * 1024)} MiB`;
+
 /** `BrowserStartOptions`, with what only our own code uses. */
 export interface BrowserMachineStartOptions extends StartOptions<BrowserMachineImageSource, BrowserMachineSavedComputer, MachineLazyFiles> {
   /** Take the buffer of `from` away from the caller instead of copying it. It
@@ -158,7 +160,7 @@ export interface BrowserMachineStartOptions extends StartOptions<BrowserMachineI
    * What the computer itself asks for, if only its disk knows that. This runs
    * once, when files can be read, and `start` resolves after it.
    */
-  limits?: () => Promise<Pick<BrowserComputerOptions, "maxWorkers" | "maxPages">>;
+  limits?: () => Promise<Pick<BrowserComputerOptions, "maxWorkers" | "maxProgramMemoryBytes">>;
 }
 
 /**
@@ -318,7 +320,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
-  private clampedProcessMaxPagesFrom: number | undefined;
+  private clampedProgramMemoryFrom: number | undefined;
   protected options: Required<
     Pick<BrowserMachineOptions, "maxWorkers" | "env">
   > &
@@ -368,12 +370,12 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
       ...profile,
       kernelMaxPages: selectKernelMaxPages(options.kernelMaxPages, profile.kernelMaxPages),
     };
-    const clampedPages = clampProcessMaxPages(
-      options.maxPages,
+    const clampedPages = clampProgramMemory(
+      options.maxProgramMemoryBytes,
       this.memoryProfile,
     );
     this.maxPages = clampedPages.pages;
-    this.clampedProcessMaxPagesFrom = clampedPages.clampedFrom;
+    this.clampedProgramMemoryFrom = clampedPages.clampedFrom;
     this.options = {
       maxWorkers: DEFAULT_MAX_WORKERS,
       env: [
@@ -409,14 +411,14 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
     if (this.memoryProfile.id !== DESKTOP_MEMORY_PROFILE.id) {
       notes.push(
         `memory profile "${this.memoryProfile.id}": ` +
-          `${this.memoryProfile.processMaxPages} pages per process, ` +
-          `${this.memoryProfile.kernelMaxPages} kernel pages (kernel heap and filesystem)`,
+          `${mebibytes(this.memoryProfile.processMaxPages)} for each program, ` +
+          `${mebibytes(this.memoryProfile.kernelMaxPages)} for the kernel (its heap and the filesystem)`,
       );
     }
-    if (this.clampedProcessMaxPagesFrom !== undefined) {
+    if (this.clampedProgramMemoryFrom !== undefined) {
       notes.push(
-        `requested ${this.clampedProcessMaxPagesFrom} pages per process, ` +
-          `capped at ${this.maxPages} by this host's memory budget`,
+        `maxProgramMemoryBytes is ${this.clampedProgramMemoryFrom}, ` +
+          `cut to ${this.maxPages * WASM_PAGE_SIZE} (${mebibytes(this.maxPages)}), the most that this browser gives a program`,
       );
     }
     if (notes.length === 0) return;
@@ -437,10 +439,10 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
   }
 
   /** Set the limits that the computer asks for, before its first program. */
-  private async setProcessLimits(requested: Pick<BrowserComputerOptions, "maxWorkers" | "maxPages">): Promise<void> {
-    const clamped = clampProcessMaxPages(requested.maxPages, this.memoryProfile);
+  private async setProcessLimits(requested: Pick<BrowserComputerOptions, "maxWorkers" | "maxProgramMemoryBytes">): Promise<void> {
+    const clamped = clampProgramMemory(requested.maxProgramMemoryBytes, this.memoryProfile);
     this.maxPages = clamped.pages;
-    this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
+    this.clampedProgramMemoryFrom = clamped.clampedFrom;
     this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
     if (clamped.clampedFrom !== undefined) this.reportMemoryProfile();
     await this.ask({ type: "set_process_limits", limits: this.processLimits() });

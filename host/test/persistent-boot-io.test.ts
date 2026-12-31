@@ -33,7 +33,7 @@ describe("the physical reads of a saved computer", () => {
       const counts = new SharedArrayBuffer(32);
       const values = new BigUint64Array(counts);
       setEnvironmentData("kandelo-persistent-io-probe", { counts, path: disk, guard: { start: 0, end: 0 } });
-      host = new NodeComputer({ maxPages: 1024 }, { kernelMaxPages: 1024 });
+      host = new NodeComputer({ maxProgramMemoryBytes: 64 * 1024 * 1024 }, { kernelMaxPages: 1024 });
       await host.start({
         from: { file: fixture.path },
         kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
@@ -72,7 +72,7 @@ describe("the physical reads of a saved computer", () => {
         const disk = join(stage, "computer.g0.volume");
         const boot = async (existing: boolean) => {
           const host = new NodeComputer({
-            maxPages: 1024,
+            maxProgramMemoryBytes: 64 * 1024 * 1024,
           }, {
             kernelMaxPages: 1024,
           });
