@@ -408,8 +408,8 @@ pub extern "C" fn sm_set_io_budget_bytes(limit: u32) -> i32 {
     }
 }
 
-/// Whether the image is `len` bytes with this SHA-256 digest, as
-/// `kernel_rootfs_check_image` answers: 1, or 0 for a damaged image.
+/// Whether the image is `len` bytes with this SHA-256 digest: 1, or 0 for a
+/// damaged image.
 #[cfg(feature = "positioned-image")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_check_image_positioned(

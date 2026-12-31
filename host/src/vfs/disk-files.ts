@@ -71,7 +71,7 @@ export class DiskFiles {
   ) {}
 
   /** Answer `request` with what `run` gives, on a later turn. */
-  ask(request: number, run: () => number | Promise<number>): void {
+  private ask(request: number, run: () => number | Promise<number>): void {
     void Promise.resolve().then(run).catch((error: unknown) => {
       this.files.failure = error;
       return this.errno(error);

@@ -1,6 +1,7 @@
 //! Every way to interrupt installing, opening and compacting a saved
 //! computer. Each scenario runs once for every call it makes to its host:
 //! that call fails, or the power goes there.
+use runtime_core::computer_start::Image;
 use runtime_core::rootfs;
 use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer, Storage};
 use sha2::{Digest, Sha256};
@@ -60,6 +61,7 @@ const FROM_IMAGE: Options = Options {
     require_existing: false,
     base: None,
     nosuid: false,
+    image: None,
 };
 const FROM_DISK: Options = Options { without_image: true, ..FROM_IMAGE };
 
@@ -129,6 +131,24 @@ fn an_interrupted_install_in_place_is_a_disk_or_says_it_is_unfinished() {
             }
             rootfs::reset();
         }
+    }
+}
+
+/// The digest that was checked names the image, so it is read only to be copied.
+#[test]
+fn a_first_start_with_a_digest_reads_the_image_once() {
+    let _alone = alone();
+    let image = image();
+    let digest: [u8; 32] = Sha256::digest(&image).into();
+    for (digest, reads) in [(Some(digest), 1), (None, 2)] {
+        let store = Store::new(&image, true);
+        let image = Image { length: image.len() as u64, digest };
+        let (computer, result) = store.open(Options { image: Some(image), ..FROM_IMAGE });
+        assert_eq!(result, MOUNTED);
+        let read = store.state().image_bytes_read;
+        assert_eq!(read, reads * image.length as usize);
+        drop(computer);
+        rootfs::reset();
     }
 }
 

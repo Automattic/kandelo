@@ -22,9 +22,8 @@ try {
   descriptor = openSync(imagePath, "r");
   configureRootfsOverlayFromImage(worker, { imageLength: statSync(imagePath).size, nosuid: false,
     imageRead: (offset, output) => readSync(descriptor!, output, 0, output.length, offset) });
-  await worker.init(kernelWasm);
-  await worker.openSavedComputer(nodeDiskDirectory(join(directory, "computer"), storage),
-    { requireExisting: phase === "recover", report: () => {} });
+  await worker.init(kernelWasm, { directory: nodeDiskDirectory(join(directory, "computer"), storage),
+    mustExist: phase === "recover", report: () => {} });
   result = phase === "exercise" ? await exerciseInspectionAdmission(worker)
     : { marker: new TextDecoder().decode((await readMachineFile(worker, "/after-inspection-refusal")).data) };
   worker.syncRootfsPersistence();

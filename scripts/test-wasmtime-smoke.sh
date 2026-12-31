@@ -287,7 +287,7 @@ echo "somebody's work" > "$work/older/journal"
 status=0
 "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
     --saved-computer "$work/older" -- saved-guest one > "$work/stdout" 2> "$work/stderr" || status=$?
-if [ "$status" -eq 0 ] || ! grep -q 'before KIFS v3' "$work/stderr" || \
+if [ "$status" -eq 0 ] || ! grep -q 'in a format that this version no longer opens' "$work/stderr" || \
     [ "$(cat "$work/older/journal")" != "somebody's work" ]; then
     echo "Wasmtime did not refuse a computer from before KIFS v3 (status $status)" >&2
     cat "$work/stderr" >&2

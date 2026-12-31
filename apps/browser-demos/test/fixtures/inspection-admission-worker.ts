@@ -24,9 +24,8 @@ self.onmessage = async event => {
     { onKernelFatal: error => fatalErrors.push(String(error)) });
     configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(),
       nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });
-    await worker.init(kernelWasm);
-    await worker.openSavedComputer(opfsDiskDirectory(name, storage),
-      { requireExisting: phase === "recover", report: () => {} });
+    await worker.init(kernelWasm, { directory: opfsDiskDirectory(name, storage),
+      mustExist: phase === "recover", report: () => {} });
     if (phase === "recover") {
       result = { marker: new TextDecoder().decode((await readMachineFile(worker, "/after-inspection-refusal")).data) };
     } else {

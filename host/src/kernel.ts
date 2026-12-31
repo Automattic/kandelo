@@ -391,11 +391,11 @@ export interface KernelCallbacks {
 /** What the kernel's `host_disk_*` imports reach that ask for a file by name. */
 export interface DiskHost {
   files: DiskFiles;
-  loadImage(): void;
   note(text: string): void;
   /** `left` is a `DISK_STORAGE_*`. */
   storage(left: number): void;
-  done(operation: number, how: number, detail: number): void;
+  /** `reason` says why it did not end well. */
+  done(operation: number, how: number, detail: number, reason: string): void;
 }
 
 export class WasmPosixKernel {
@@ -654,9 +654,8 @@ export class WasmPosixKernel {
   }
 
   /**
-   * The files behind the kernel's `host_disk_*` imports. `loadImage` serves
-   * `host_disk_load_image` on a later turn. `done` runs inside a kernel call,
-   * so it may only record.
+   * The files behind the kernel's `host_disk_*` imports. `done` runs inside a
+   * kernel call, so it may only record.
    */
   setDisk(disk: DiskHost): void {
     this.#disk = disk;
@@ -1384,10 +1383,6 @@ export class WasmPosixKernel {
         host_disk_list: (request: number): void => {
           this.#requireDisk().files.list(request);
         },
-        host_disk_load_image: (request: number): void => {
-          const { files, loadImage } = this.#requireDisk();
-          files.ask(request, () => { loadImage(); return 0; });
-        },
         host_disk_room: (request: number, handle: number, bytes: bigint): void => {
           this.#requireDisk().files.room(request, handle, bytes);
         },
@@ -1434,8 +1429,8 @@ export class WasmPosixKernel {
           try { this.#requireDisk().storage(left); }
           catch (error) { console.error("A report about storage could not be delivered", error); }
         },
-        host_disk_done: (operation: number, how: number, detail: number): void => {
-          this.#requireDisk().done(operation, how, detail);
+        host_disk_done: (operation: number, how: number, detail: number, textPtr: KernelPointer, textLen: number): void => {
+          this.#requireDisk().done(operation, how, detail, this.#readComponentFromMemory(textPtr, textLen));
         },
         host_pwrite: (
           handle: bigint,

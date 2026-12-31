@@ -1,0 +1,1 @@
+**A new saved computer reads its image one time less.** When a saved computer starts for the first time, Kandelo checks its image and copies it to the disk. It no longer reads the whole image once more only to give it a name.

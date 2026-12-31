@@ -28,6 +28,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
+use crate::computer_start::Image;
 use crate::overlay_activation::{ActivationRecord, Checksum};
 use crate::rootfs;
 use controls::Controls;
@@ -83,7 +84,9 @@ pub enum Refusal {
     Unconfirmed(Errno),
     /// The disk is damaged or in a format this kernel does not read.
     Mount(Errno),
-    /// The image could not be made into a disk.
+    /// The image cannot be made into a disk.
+    Image(Errno),
+    /// Making the image into a disk failed.
     Install(Errno),
     /// Reading or writing the files failed.
     Failed(Errno),
@@ -99,6 +102,34 @@ impl Refusal {
             _ => Self::Unconfirmed(Errno::EIO),
         }
     }
+
+    /// For the person whose computer it is.
+    pub fn reason(self) -> String {
+        match self {
+            Self::NoGeneration => {
+                String::from("persistent overlay has no valid journal generation; refusing to reset the computer")
+            },
+            Self::OlderFormat => String::from(
+                "this computer was saved by an earlier version of Kandelo, in a format that this version no longer opens"),
+            Self::Unfinished => String::from("this computer's disk was never finished"),
+            Self::Unconfirmed(error) => format!(
+                "it is not certain that this computer's last changes are on its disk (errno {})", error as u32),
+            Self::Mount(Errno::EOPNOTSUPP) => String::from("kernel refused the KIFS v3 root volume \
+                (the volume uses the retired SHA-256 format from a development build)"),
+            Self::Mount(Errno::EPROTO) => {
+                format!("kernel refused the KIFS v3 root volume ({})", crate::computer_start::other_abi())
+            }
+            Self::Mount(error) => format!("kernel refused the KIFS v3 root volume (errno {})", error as u32),
+            Self::Image(error) => format!("kernel refused the `/` VFS image (errno {})", error as u32),
+            Self::Install(error) => format!("Filesystem installation failed (errno {})", error as u32),
+            Self::Failed(Errno::ENOMEM) => format!(
+                "The kernel has too little memory for this computer's disk (errno {})", Errno::ENOMEM as u32),
+            Self::Failed(error) => {
+                format!("The computer's disk could not be read or written (errno {})", error as u32)
+            }
+            Self::Stopped => String::from("The computer stopped before its disk was compacted"),
+        }
+    }
 }
 
 impl From<Errno> for Refusal {
@@ -108,7 +139,7 @@ impl From<Errno> for Refusal {
 }
 
 /// What the host knows about the computer it wants to open.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// Make the disk. Its first volume file already holds the image with the
     /// digest `base`.
@@ -120,6 +151,8 @@ pub struct Options {
     /// The digest of the image the computer started from.
     pub base: Option<[u8; 32]>,
     pub nosuid: bool,
+    /// What a new disk is made of.
+    pub image: Option<Image>,
 }
 
 pub struct SavedComputer<H: DiskHost> {
@@ -380,8 +413,10 @@ async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Disk<H>
         return Err(Refusal::NoGeneration);
     }
 
-    files.load_image().await?;
-    let base = match options.base.filter(|_| options.install) {
+    let image = options.image.ok_or(Refusal::Failed(Errno::ENODEV))?;
+    files.host.check_image(&image).map_err(Refusal::Image)?;
+    // Reading a large image again only to name it takes a while.
+    let base = match options.base.filter(|_| options.install).or(image.digest) {
         Some(base) => base,
         None => image_digest(&files.host)?,
     };

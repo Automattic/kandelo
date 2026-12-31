@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_OLDER_FORMAT, DONE_STOPPED, STORAGE_ENOUGH, STORAGE_LOW};
+use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_STOPPED, STORAGE_ENOUGH, STORAGE_LOW};
 use wasmtime::{Caller, Instance, Linker, Store};
 
 use crate::{KernelHost, check, read, write};
@@ -20,7 +20,6 @@ enum Ask {
     Open(String, bool),
     Remove(String),
     List,
-    LoadImage,
     Room(u64),
 }
 
@@ -32,7 +31,8 @@ pub struct Disk {
     files: BTreeMap<u32, File>,
     handles: u32,
     asked: VecDeque<(u32, Ask)>,
-    ended: Option<(u32, u32)>,
+    /// How the last operation ended, and why.
+    ended: Option<(u32, String)>,
 }
 
 impl Disk {
@@ -68,7 +68,7 @@ impl Disk {
                 let space = rustix::fs::statvfs(&self.directory)?;
                 if space.f_bavail.saturating_mul(space.f_frsize) >= bytes { Ok(0) } else { Err(io::ErrorKind::StorageFull.into()) }
             }
-            Ask::List | Ask::LoadImage => unreachable!("answered in `pump`"),
+            Ask::List => unreachable!("answered in `pump`"),
         }
     }
 
@@ -92,19 +92,12 @@ fn status(result: io::Result<()>) -> i32 {
     result.map_or_else(errno, |()| 0)
 }
 
-/// Open what the directory holds, or start it from the image.
-pub fn open(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
-    let open = kernel.get_typed_func::<(u32, u32, u32, u32, u32, u32, u32, u32, u32), i32>(
-        &mut *store,
-        "kernel_disk_open",
-    )?;
-    let disk = &mut store.data_mut().disk;
+/// Have the directory for this program alone.
+pub fn lock(disk: &mut Disk) -> Result<()> {
     let lock = File::open(&disk.directory)?;
     lock.try_lock().context("another program uses this saved computer")?;
     disk.lock = Some(lock);
-    let started = open.call(&mut *store, (0, 0, 0, 0, 0, 0, 0, 0, 0))?;
-    check("open the saved computer", started)?;
-    finish(store, kernel, scratch)
+    Ok(())
 }
 
 pub fn compact(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
@@ -113,10 +106,11 @@ pub fn compact(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -
     finish(store, kernel, scratch)
 }
 
-fn finish(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
+/// Answer the kernel until the operation has ended.
+pub fn finish(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
     pump(store, kernel, scratch)?;
-    let (how, detail) = store.data_mut().disk.ended.take().context("the disk operation did not end")?;
-    ensure!(how == DONE_MOUNTED, "the disk operation ended with {how} ({detail})");
+    let (how, reason) = store.data_mut().disk.ended.take().context("the disk operation did not end")?;
+    ensure!(how == DONE_MOUNTED, "{reason}");
     Ok(())
 }
 
@@ -125,12 +119,6 @@ pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
     let reply = kernel.get_typed_func::<(u32, i32), i32>(&mut *store, "kernel_disk_reply")?;
     while let Some((request, ask)) = store.data_mut().disk.asked.pop_front() {
         let answer = match ask {
-            Ask::LoadImage => {
-                let length = store.data().image.len() as u64;
-                let check = kernel
-                    .get_typed_func::<(u32, u32), i32>(&mut *store, "kernel_disk_check_image")?;
-                check.call(&mut *store, (length as u32, (length >> 32) as u32))?.min(0)
-            }
             Ask::List => {
                 let give = kernel
                     .get_typed_func::<(u32, u32, u32), i32>(&mut *store, "kernel_disk_name")?;
@@ -153,14 +141,9 @@ pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
         };
         check("answer the kernel", reply.call(&mut *store, (request, answer))?)?;
     }
-    match store.data().disk.ended {
+    match &store.data().disk.ended {
         // A compaction the kernel began by itself.
-        Some((DONE_OLDER_FORMAT, _)) => {
-            bail!("this computer was saved before KIFS v3, in a format that Kandelo no longer opens")
-        }
-        Some((how, detail)) if !matches!(how, DONE_MOUNTED | DONE_STOPPED) => {
-            bail!("the disk operation ended with {how} ({detail})")
-        }
+        Some((how, reason)) if !matches!(*how, DONE_MOUNTED | DONE_STOPPED) => bail!("{reason}"),
         _ => Ok(()),
     }
 }
@@ -193,9 +176,6 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
     )?;
     linker.func_wrap("env", "host_disk_list", |mut kernel: Kernel<'_>, request: u32| {
         kernel.data_mut().disk.asked.push_back((request, Ask::List));
-    })?;
-    linker.func_wrap("env", "host_disk_load_image", |mut kernel: Kernel<'_>, request: u32| {
-        kernel.data_mut().disk.asked.push_back((request, Ask::LoadImage));
     })?;
     linker.func_wrap("env", "host_disk_room", |mut kernel: Kernel<'_>, request: u32, _handle: u32, bytes: i64| {
         kernel.data_mut().disk.asked.push_back((request, Ask::Room(bytes as u64)));
@@ -258,8 +238,10 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
     linker.func_wrap(
         "env",
         "host_disk_done",
-        |mut kernel: Kernel<'_>, _operation: u32, how: u32, detail: u32| {
-            kernel.data_mut().disk.ended = Some((how, detail));
+        |mut kernel: Kernel<'_>, _: u32, how: u32, _: u32, at: u32, length: u32| -> wasmtime::Result<()> {
+            let reason = text(&kernel, at, length)?;
+            kernel.data_mut().disk.ended = Some((how, reason));
+            Ok(())
         },
     )?;
     Ok(())

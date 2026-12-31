@@ -171,13 +171,12 @@ host_exchange_source_read = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", 
 [[group]]
 name = "Saved computers"
 needs = "A saved computer is files in the storage of the host: OPFS in a browser, a directory elsewhere. The kernel decides what is in them and when they are written."
-without = "Opens no saved computer (`kernel_disk_open`), and the kernel calls none of these. Without a way to measure storage, `host_disk_room` answers any error but ENOSPC."
+without = "Opens no saved computer (`kernel_start`), and the kernel calls none of these. Without a way to measure storage, `host_disk_room` answers any error but ENOSPC."
 
 [group.imports]
 host_disk_open = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or makes a file." }
 host_disk_remove = { signature = "(i32,i32,i32) -> ()", why = "Removes a file." }
 host_disk_list = { signature = "(i32) -> ()", why = "Lists the files." }
-host_disk_load_image = { signature = "(i32) -> ()", why = "Loads the image for a computer's first start." }
 host_disk_len = { signature = "(i32) -> (i64)", why = "Says how long a file is." }
 host_disk_read = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Reads a file." }
 host_disk_write = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Writes a file." }
@@ -188,7 +187,7 @@ host_disk_close = { signature = "(i32) -> ()", why = "Closes a file." }
 host_disk_room = { signature = "(i32,i32,i64) -> ()", why = "Asks whether a file could still grow. Only the platform knows its quota and free space." }
 host_disk_storage = { signature = "(i32) -> ()", why = "Reports that storage runs low or is enough again, so that the host can tell the person." }
 host_disk_note = { signature = "(i32,i32) -> ()", why = "Gives the operator a message." }
-host_disk_done = { signature = "(i32,i32,i32) -> ()", why = "Reports that opening or compacting has ended." }
+host_disk_done = { signature = "(i32,i32,i32,i32,i32) -> ()", why = "Reports that opening or compacting has ended, and why it failed." }
 
 [[group]]
 name = "Connections to the outside"

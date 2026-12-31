@@ -5626,6 +5626,9 @@ fn computer_start_wire() -> Value {
             "hasContract": wire::HAS_CONTRACT,
             "logCalls32": wire::LOG_CALLS_32,
             "logCalls64": wire::LOG_CALLS_64,
+            "newDisk": wire::NEW_DISK,
+            "diskOnly": wire::DISK_ONLY,
+            "diskMustExist": wire::DISK_MUST_EXIST,
         },
     })
 }

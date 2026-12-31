@@ -76,7 +76,7 @@ class Machine {
     machine.room = machine.call("kernel_alloc_scratch", CH_TOTAL_SIZE);
     machine.memory = memory;
     if (config !== undefined) {
-      const record = encodeComputerStart({ config, contract: null, nosuid: false, savedComputer: false });
+      const record = encodeComputerStart({ config, contract: null, nosuid: false });
       kernel(machine.room, record.byteLength).set(record);
       expect(machine.call("kernel_start", record.byteLength, machine.room, CH_TOTAL_SIZE)).toBe(0);
     }
