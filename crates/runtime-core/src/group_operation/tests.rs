@@ -1282,7 +1282,8 @@ fn the_host_hears_of_a_call_that_can_go_on() {
     // that looks at no other call.
     assert!(matches!(ask(&mut f), Ok(GroupThread::Made(_))));
     assert!(f.process.table.group_call_is_sooner());
-    f.process.table.tell_next_group_call();
+    assert!(f.process.table.take_sooner_group_call());
+    assert!(!f.process.table.take_sooner_group_call(), "the host asks only when it has nothing left to collect");
     assert!(!f.process.table.group_call_is_sooner(), "the host was told");
 }
 
@@ -1362,7 +1363,8 @@ fn an_answer_that_waits_for_room_goes_out_by_itself() {
     f.host.group_memory_atomic_store(f.resource, WAIT_HEADER, 0).unwrap();
     f.process.table.group_memory_woken(f.resource, token).unwrap();
     // Any kernel entry can get here. The host has to come back for it.
-    assert!(f.process.table.group_call_is_sooner());
+    assert!(f.process.table.take_sooner_group_call());
+    assert!(!f.process.table.take_sooner_group_call(), "it says so once");
     f.process.table.settle_group_requests(0, &mut f.host).unwrap();
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Complete as u32);
