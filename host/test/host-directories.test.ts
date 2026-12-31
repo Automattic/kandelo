@@ -13,12 +13,13 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 const {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { AT_FLAGS, FILE_MODES, OPEN_FLAGS, PATHCONF_NAMES } = await import("../src/generated/abi");
+const { directoryImports } = await import("../src/directory-imports");
 const { HostDirectories, NodePlatformIO, windowsDriveMounts } = await import("../src/vfs/host-directories");
 const { NodeTimeProvider } = await import("../src/vfs/time");
 const { ST_NOSUID } = await import("../src/vfs/types");
@@ -370,6 +371,15 @@ describe("times", () => {
     expect(lstatSync(join(root, "link")).mtimeMs).toBe(40_750);
     expect(statSync(join(root, "target")).mtimeMs).toBe(20_000);
   });
+});
+
+// TextDecoder leaves a leading U+FEFF out unless told otherwise.
+it("keeps a name's first character when it is a byte order mark", () => {
+  const { io, dir } = mounted();
+  const names = ["\uFEFFname", "name"].map(encode);
+  const imports = directoryImports<number>({ read: (which) => names[which], write: () => true }, io);
+  for (const which of [0, 1]) expect(imports.host_mkdirat(BigInt(dir), which, names[which]!.length, 0o755)).toBe(0);
+  expect(readdirSync(root).sort()).toEqual(["name", "\uFEFFname"]);
 });
 
 describe.skipIf(process.platform === "win32")("modes", () => {
