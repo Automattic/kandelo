@@ -36,7 +36,7 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // `process-lifecycle.ts` (so both entries share one implementation) and takes
 // the worker as a `CentralizedKernelWorker` parameter it uses only through
 // public ingress: `configureRootfsOverlayFromImage` calls
-// `configureRootfsOverlay`. The declaration check keeps these helpers where
+// `root.use`. The declaration check keeps these helpers where
 // both entries share them.
 const REVIEWED_KERNEL_WORKER_HELPERS = new Set([
   "configureRootfsOverlayFromImage",

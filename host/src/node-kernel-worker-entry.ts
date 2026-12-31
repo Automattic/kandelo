@@ -161,7 +161,7 @@ const storageCloseLedger = new StorageCloseLedger();
 
 function cleanupSessionDir(): Promise<void> {
   sessionCleanup ??= closeKernelRealmStorage([
-    () => computer.kernel?.disposeRootfsDeferredTransport(),
+    () => computer.kernel?.root.stopFetching(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
     () => { nodeImageReader?.close(); nodeImageReader = null; },

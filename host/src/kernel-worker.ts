@@ -1,4 +1,3 @@
-import { bytesToHex } from "@noble/hashes/utils.js";
 import type { ProgramBytes } from "./program-bytes";
 import { decodeProgramFacts, WasmReader } from "./program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -29,7 +28,6 @@ import {
 import { GroupMemoryTransport, type GroupReplicaLaunch,
   type PreparedGroupReplica } from "./group-memory-transport";
 import type { GroupPlace } from "./group-place";
-import { hostFilePositionToSafeNumber } from "./file-offset";
 /**
  * CentralizedKernelWorker — Manages a single kernel Wasm instance that
  * services syscalls from multiple process workers via channel IPC.
@@ -60,19 +58,13 @@ import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { encodeComputerStart } from "./computer-start";
-import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
-import { DiskFiles } from "./vfs/disk-files";
-import {
-  materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
-  type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
-} from "./vfs/staged-rootfs-image";
+import { RootFiles } from "./vfs/root-files";
+import type { SavedComputerOptions } from "./vfs/saved-computer";
 import {
   isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer,
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
-import { negErrno } from "./host-file-records";
 import {
   getWasmPosixKernelRuntimeAccess,
   WasmPosixKernel,
@@ -111,11 +103,6 @@ import {
   type ExecRequestArguments,
 } from "./exec-target";
 import { decodeProgramRecords, type ProgramRecord } from "./program-records";
-import {
-  type ResolutionKernel,
-  type RootfsResolution,
-} from "./vfs/deferred-fetch";
-import type { ResolvedStore } from "./vfs/resolved-store";
 import { ExchangeSourceCache } from "./exchange-host";
 import { DirectWorkers } from "./direct/direct-workers";
 import type { KernelEntries, KernelWorkerEntryContext } from "./kernel-entries";
@@ -161,14 +148,6 @@ import {
   FORK_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_GROUP_LAUNCH_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
-  DISK_DONE_OLDER_FORMAT,
-  DISK_DONE_MOUNTED,
-  DISK_DONE_NO_GENERATION,
-  DISK_DONE_STOPPED,
-  DISK_DONE_UNCONFIRMED,
-  DISK_DONE_UNFINISHED,
-  DISK_STORAGE_FULL,
-  DISK_STORAGE_LOW,
   DEVICE_NOTICE_WIRE,
   KGPU_EXTENT_SIZE,
   KGPU_HOST_CONTRACT,
@@ -225,7 +204,6 @@ const EOVERFLOW = 75;
 const ENOMEM = 12;
 const ENAMETOOLONG = 36;
 const ENOSYS = 38;
-const ENOTSUP = 95;
 
 class KernelTaskBindingError extends Error {
   constructor(
@@ -238,11 +216,6 @@ class KernelTaskBindingError extends Error {
     this.name = "KernelTaskBindingError";
   }
 }
-
-/** `host_kernel_wake` and `kernel_background_step` bits. */
-const KERNEL_WAKE_BACKGROUND = 1;
-const KERNEL_WAKE_SETTLED = 2;
-const KERNEL_WAKE_QUIET = 4;
 
 
 /** Syscall numbers for fork/exec/clone */
@@ -482,7 +455,8 @@ export class CentralizedKernelWorker {
   #kernel: WasmPosixKernel;
   #kernelEntryGate: KernelEntryGate;
   #statLeasePublisher?: StatLeasePublisher;
-  #statLeaseSupported = false;
+  /** This engine has no memory for the leases. */
+  #statLeaseRefused = false;
   #statLeaseToken = 0n;
   #statLeaseBindings = new WeakMap<WebAssembly.Memory, { pid: number; token: bigint }>();
 
@@ -503,7 +477,7 @@ export class CentralizedKernelWorker {
     ptrWidth: 4 | 8,
     module: WebAssembly.Module | undefined,
   ): StatLeaseBinding | undefined {
-    if (!this.#statLeaseSupported || ptrWidth !== 4 || !module || !importsStatCache(module)
+    if (!this.root.statLeases || this.#statLeaseRefused || ptrWidth !== 4 || !module || !importsStatCache(module)
         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
     // In-thread kernel: direct syscalls change files without this Worker
     // seeing them, so it cannot close a published lease in time.
@@ -514,7 +488,7 @@ export class CentralizedKernelWorker {
         this.#statLeasePublisher = new StatLeasePublisher();
       } catch (error) {
         if (!(error instanceof RangeError)) throw error;
-        this.#statLeaseSupported = false;
+        this.#statLeaseRefused = true;
         return;
       }
       this.#kernelEntryGate.setStatLeaseFence(() => this.#statLeasePublisher?.close());
@@ -554,71 +528,6 @@ export class CentralizedKernelWorker {
    * drops a program's modules with the program.
    */
   readonly #forkResumeModules = new WeakMap<WebAssembly.Module, ForkResumeModuleCache>();
-  /**
-   * Deferred-resource resolution: the host half of what the `/` image does not
-   * carry, addressed by the URI the image recorded, and the scratch store the
-   * kernel keeps resolved bytes in. The worker entry hands both in via
-   * {@link configureRootfsOverlay} before `init()`; `#startComputer`
-   * installs them once the kernel instance exists. The kernel owns the bytes
-   * from the first one (`runtime-core::resolved`). Null until configured.
-   */
-  #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
-  /**
-   * Whether a deferred file or its check is under way, as the kernel last
-   * said: work or an alarm begins it, and `KERNEL_WAKE_QUIET` ends it. What
-   * the work is and how big a step is are the kernel's.
-   */
-  #deferredPending = false;
-  #backgroundStepScheduled = false;
-  #kernelAlarm: ReturnType<typeof setTimeout> | undefined;
-  /** Called when something a parked reader waits on settles. */
-  readonly #deferredWaiters = new Set<() => void>();
-  /**
-   * Whether the overlay's `/` mount was configured `nosuid`. Handed in via
-   * {@link configureRootfsOverlay}; `#startComputer` publishes it to the
-   * kernel (`kernel_start`) before enabling rootfs authority so an
-   * overlay-served setuid/setgid exec target elevates (or, on a nosuid mount,
-   * does not) exactly as one on any other mount would. Defaults set-ID
-   * honoring.
-   */
-  #rootfsNosuid = false;
-  /**
-   * Length of the `/` VFS image, whose positioned reader supplies its bytes.
-   *
-   * `#startComputer` installs the positioned byte reader and
-   * asks the kernel to parse the image itself (`kernel_start`). The
-   * host resolves no names: the kernel mounts the image's own filesystem, walks
-   * it, and reads where the image's deferred files are. What the host still
-   * supplies is bytes the image does not carry — a URL-backed lazy file's and a
-   * lazy archive's — through `#rootfsResolution`. The kernel refuses an image
-   * from before KIFS v3; the fix is to rebuild the image.
-   *
-   * Zero when the entry supplied no image, which is the no-`/` boot. The
-   * reader remains available after load for image-backed file content.
-   */
-  #rootfsImageLength = 0;
-  #rootfsFormatVersion: number | undefined;
-  /** What the image must be. The kernel checks it before it loads the image. */
-  #rootfsImageIntegrity: ImageIntegrity | null = null;
-  /**
-   * A positioned reader over the `/` image, in container coordinates. The
-   * worker entry backs it with memory or a positioned storage handle.
-   *
-   * KERNEL_IMAGE_WINDOW. On a computer that is not saved, the kernel reads names
-   * and files out of the image for the life of the session, so
-   * `host_image_read` stays installed after boot. Two properties make that
-   * correct:
-   *
-   *  - *One authority.* The host never decodes the image into a filesystem of
-   *    its own; the kernel keeps what changed, and everything else stays in the
-   *    image source.
-   *  - *Immutable bytes.* Nothing on the host writes to the image after boot.
-   *    Guest writes land in the kernel's memory, and a
-   *    URL-backed lazy file's bytes are resolved by the host
-   *    (`host_resolve_resource`) because the image does not carry them.
-   */
-  #rootfsImageRead: ((offset: number, dest: Uint8Array) => number) | null = null;
-  #rootfsTransportDispose: (() => void) | undefined;
   #scratchBoundaryTestHooks: ScratchBoundaryTestHooks | null = null;
   private processes = new Map<number, ProcessRegistration>();
   /** Waits for the requests in the channels of all programs. */
@@ -873,7 +782,7 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
-    this.#kernel.setKernelWake((events) => this.#onKernelWake(events), (ms) => this.#onKernelAlarm(ms));
+    this.#kernel.setKernelWake((events) => this.root.wake(events), (ms) => this.root.alarm(ms));
     this.#kernel.setGroupMemoryWoken((resource, token) => this.#onGroupMemoryWoken(resource, token));
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
@@ -1061,7 +970,7 @@ export class CentralizedKernelWorker {
     }
     this.#httpRequests.clear();
     this.#initialized = false;
-    for (const { reject } of this.#diskWaiters.splice(0)) reject(error);
+    this.root.close(error);
     this.memoryGroups.close();
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
@@ -1080,131 +989,6 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /**
-   * Hand the kernel's rootfs the `/` image and its deferred resolution. Called by the
-   * worker entry, which owns the image byte source, before {@link init}.
-   * `#startComputer` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
-   * entry simply never calls this).
-   *
-   * The kernel reads the image itself. The host supplies bytes, not a tree.
-   */
-  configureRootfsOverlay(
-    resolution: RootfsResolution,
-    store: ResolvedStore,
-    rootNosuid: boolean | undefined,
-    imageLength: number,
-    /** Read at a CONTAINER offset; `0` at or past the end. Positioned rather
-     *  than a whole-body callback, so a backend need not hold the body as one
-     *  addressable buffer. */
-    imageRead: (offset: number, dest: Uint8Array) => number,
-    deferredDispose?: () => void,
-    integrity?: ImageIntegrity,
-  ): void {
-    if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
-    this.configureRootfsTransport(resolution, store, rootNosuid, deferredDispose);
-    if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
-      throw new Error("rootfs image length must be a positive safe integer");
-    }
-    this.#rootfsImageLength = imageLength;
-    this.#rootfsImageRead = imageRead;
-    this.#rootfsImageIntegrity = integrity ?? null;
-  }
-
-  /** Whether the kernel serves `/`, rather than a directory of the host. */
-  get servesRoot(): boolean {
-    return this.#rootfsResolution !== null;
-  }
-
-  configureRootfsTransport(
-    resolution: RootfsResolution,
-    store: ResolvedStore,
-    rootNosuid: boolean | undefined,
-    deferredDispose?: () => void,
-  ): void {
-    this.#rootfsTransportDispose?.();
-    this.#rootfsTransportDispose = deferredDispose;
-    this.#rootfsResolution = { resolution, store };
-    this.#rootfsNosuid = rootNosuid === true;
-  }
-
-  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
-    this.#kernel.setRootfsExportLazyResolver(resolve);
-  }
-
-  /**
-   * The kernel calls a deferred-resource resolution feeds: resolved bytes,
-   * restarts and outcomes. Each call is one kernel entry, run on a later task
-   * of this Worker and in order with the kernel's other ingress.
-   *
-   * WHY: a transfer runs on its own schedule, between syscalls, audio frames
-   * and timers. A direct call from it would enter the kernel while other
-   * ingress is queued, which the entry gate refuses, and the transfer would
-   * fail with bytes the kernel never saw. Taking a later task also bounds the
-   * work: a resource that arrives as one giant chunk is handed over in small
-   * pieces with other work between them.
-   */
-  rootfsResolutionKernel(): ResolutionKernel {
-    return {
-      resolveData: (request, bytes) => this.#resolutionEntry(
-        "deferred resolution data",
-        (entry) => {
-          return this.#requireMainScratchRegion().withLease((lease) => {
-            lease.copyFrom(bytes, 0, 0, bytes.byteLength);
-            return this.#invokeEntryScratchExport(entry, lease, "kernel_resolve_data", [
-              request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength,
-            ]);
-          });
-        },
-      ),
-      resolveEnd: (request, status, retryAfterMs) => this.#resolutionEntry(
-        "deferred resolution end",
-        (entry) => {
-          const end = this.#kernelInstanceForEntry(entry).exports
-            .kernel_resolve_end as (request: number, status: number, retryAfterMs: number) => number;
-          const retryAfter = retryAfterMs ?? 0xffff_ffff;
-          return end(request, status, retryAfter);
-        },
-      ),
-    };
-  }
-
-  /**
-   * Run `call` as one kernel entry on a later task, settling with its result.
-   * After a fatal kernel failure the entry never runs and the result never
-   * settles: the kernel generation is gone, and its teardown ends transfers.
-   */
-  #resolutionEntry(
-    label: string,
-    call: (entry: KernelWorkerEntryContext) => number,
-  ): Promise<number> {
-    return new Promise((resolve, reject) => {
-      setImmediate(() => {
-        this.#runOrDeferKernelEntry(label, (entry) => {
-          try {
-            resolve(call(entry));
-          } catch (error) {
-            reject(error);
-            this.#rethrowKernelEntryFatal(error);
-          }
-          return undefined;
-        });
-      });
-    });
-  }
-
-  /**
-   * `host_kernel_wake`. This runs inside a kernel call, so it only records
-   * the events and schedules; steps run later, on their own tasks.
-   */
-  #onKernelWake(events: number): void {
-    if ((events & KERNEL_WAKE_BACKGROUND) !== 0) {
-      this.#deferredPending = true;
-      this.#scheduleBackgroundStep();
-    }
-    if ((events & KERNEL_WAKE_QUIET) !== 0) this.#deferredPending = false;
-    if ((events & (KERNEL_WAKE_SETTLED | KERNEL_WAKE_QUIET)) !== 0) this.#settleDeferredWaiters();
-  }
-
   /** A wait on a word in a group's memory is over (`host_group_memory_wait`). */
   #onGroupMemoryWoken(resource: bigint, token: bigint): void {
     if (this.#kernelFatalError !== null || !this.#kernelInstance) return;
@@ -1219,211 +1003,15 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** `host_kernel_alarm`, under the same limits as {@link #onKernelWake}. */
-  #onKernelAlarm(milliseconds: number): void {
-    this.#deferredPending = true;
-    this.#cancelRegisteredTimeout(this.#kernelAlarm);
-    this.#kernelAlarm = this.#registerTimeout(
-      () => this.#scheduleBackgroundStep(), Math.min(milliseconds, 0x7fff_ffff));
-  }
-
-  /**
-   * Run one kernel background step as its own kernel entry, on its own task,
-   * and schedule the next while the kernel reports more. Yielding between
-   * steps is the host's part of the bound: each step is small, and other work
-   * runs between them. Each step is ordinary ingress, queued behind any other.
-   */
-  #scheduleBackgroundStep(): void {
-    if (this.#backgroundStepScheduled) return;
-    this.#backgroundStepScheduled = true;
-    setImmediate(() => {
-      this.#runOrDeferKernelEntry("kernel background step", (entry) => {
-        this.#backgroundStepScheduled = false;
-        try {
-          const step = this.#kernelInstanceForEntry(entry).exports
-            .kernel_background_step as () => number;
-          this.#onKernelWake(step());
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          this.#onKernelWake(KERNEL_WAKE_QUIET);
-          console.error("Kernel background step failed", error);
-        }
-        return undefined;
-      });
-    });
-  }
-
-  #settleDeferredWaiters(): void {
-    for (const settle of [...this.#deferredWaiters]) settle();
-  }
-
-  /** Whether the kernel keeps `/` in the files of a saved computer. */
-  get hasSavedDisk(): boolean {
-    return this.#savedDisk !== null;
-  }
-
-  #savedDisk: { journaled: boolean } | null = null;
-  #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
-
-  /** Give the kernel the files of a saved computer. */
-  #provideDisk({ directory, onStorage, report }: SavedComputerOptions): void {
-    const files = new DiskFiles(this.#kernel.openFiles, directory, {
-      name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
-        const bytes = new TextEncoder().encode(name);
-        return this.#requireMainScratchRegion().withLease((lease) => {
-          lease.copyFrom(bytes, 0, 0, bytes.byteLength);
-          return this.#invokeEntryScratchExport(entry, lease, "kernel_disk_name",
-            [request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength]);
-        });
-      }),
-      reply: (request, answer) => this.#resolutionEntry("disk file answer", (entry) => {
-        const reply = this.#kernelInstanceForEntry(entry).exports.kernel_disk_reply as
-          (request: number, answer: number) => number;
-        const status = reply(request, answer);
-        // It can have ended an operation, and with it the kernel sets when it
-        // looks at the disk again. No program may make a call before that.
-        this.#settleWithinKernelEntry(entry);
-        return status;
-      }),
-    }, negErrno);
-    this.#kernel.setDisk({
-      files,
-      note: report,
-      storage: (left) => onStorage?.(
-        left === DISK_STORAGE_FULL ? "full" : left === DISK_STORAGE_LOW ? "low" : "enough",
-      ),
-      done: (operation, how, detail, reason) => this.#onDiskDone(operation, how, detail, reason),
-    });
-  }
-
-  /** Start no compaction any more, and wait for the one under way. */
-  async stopSavedDisk(): Promise<void> {
-    if (this.#savedDisk === null || this.#kernelFatalError !== null) return;
-    let running = 0;
-    this.#runImmediateKernelEntry("stop compacting", (entry) => {
-      const stop = this.#kernelInstanceForEntry(entry).exports.kernel_disk_stop as () => number;
-      running = stop();
-    });
-    // Its end was reported already.
-    if (running === 1) await this.#diskDone().catch(() => {});
-  }
-
-  #diskDone(): Promise<void> {
-    return new Promise((resolve, reject) => { this.#diskWaiters.push({ resolve, reject }); });
-  }
-
-  /** `host_disk_done`. This runs inside a kernel call, so everything that follows waits for a later turn. */
-  #onDiskDone(operation: number, how: number, detail: number, reason: string): void {
-    const opening = operation === 0;
-    const ended = how === DISK_DONE_MOUNTED;
-    if (ended) this.#savedDisk = { journaled: detail === 1 };
-    const failure = ended ? null : this.#diskFailure(how, detail, reason);
-    void Promise.resolve().then(() => {
-      if (failure instanceof UnconfirmedDiskError) this.failPersistenceWriter(failure);
-      if (opening && ended) {
-        this.#runImmediateKernelEntry("adopt the mounted filesystem", (entry) => {
-          this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
-        });
-      }
-      if (!opening && failure !== null && how !== DISK_DONE_STOPPED) {
-        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `The disk could not be compacted: ${failure}` });
-      }
-      const waiters = this.#diskWaiters;
-      this.#diskWaiters = [];
-      for (const { resolve, reject } of waiters) failure === null ? resolve() : reject(failure);
-    });
-  }
-
-  #diskFailure(how: number, errno: number, reason: string): Error {
-    const cause = this.#kernel.openFiles.failure;
-    if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
-    if (how === DISK_DONE_OLDER_FORMAT) return new OlderComputerError();
-    if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
-    if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedDiskError(cause ?? new Error(`errno ${errno}`));
-    const error = new KernelScratchError(reason, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
-    return Object.assign(error, cause === undefined ? {} : { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
-  }
-
-  /** `/` is a KIFS volume that the kernel writes changes to. */
-  get #volumeMounted(): boolean {
-    return this.#savedDisk !== null;
-  }
-
-  hasRootfs(): boolean {
-    return this.#rootfsImageLength !== 0 || this.#volumeMounted;
-  }
-
-  getRootfsFormatVersion(): number | undefined {
-    return this.#rootfsFormatVersion;
-  }
-
-  getRootfsJournalEnabled(): boolean {
-    return this.#savedDisk?.journaled === true;
-  }
-
-  disposeRootfsDeferredTransport(): void {
-    this.#rootfsTransportDispose?.();
-    this.#rootfsTransportDispose = undefined;
-    this.#cancelRegisteredTimeout(this.#kernelAlarm);
-    // What waits for its next try gets its error now.
-    if (this.#deferredPending) this.#scheduleBackgroundStep();
-  }
-
-  syncRootfsPersistence(): void {
-    if (!this.hasRootfs()) return;
-    let status: number | undefined;
-    this.#runImmediateKernelEntry("sync rootfs persistence", (entry) => {
-      const sync = this.#kernelInstanceForEntry(entry).exports
-        .kernel_rootfs_sync_persistence as (() => number) | undefined;
-      if (typeof sync !== "function") throw new Error("kernel lacks rootfs persistence sync export");
-      status = sync();
-      return undefined;
-    });
-    if (status !== 0) throw new Error(`rootfs persistence sync failed (errno ${-(status ?? 5)})`);
-  }
-
-  rootfsIoMemory(): { used: number; limit: number } {
-    let result: { used: number; limit: number } | undefined;
-    this.#runImmediateKernelEntry("read rootfs I/O memory", (entry) => {
-      const exports = this.#kernelInstanceForEntry(entry).exports;
-      const used = exports.kernel_rootfs_io_used_bytes as (() => number) | undefined;
-      const limit = exports.kernel_rootfs_io_limit_bytes as (() => number) | undefined;
-      if (typeof used !== "function" || typeof limit !== "function") {
-        throw new Error("kernel lacks I/O memory exports");
-      }
-      result = { used: used(), limit: limit() };
-      return undefined;
-    });
-    if (result === undefined) throw new Error("kernel did not report I/O memory");
-    return result;
-  }
-
-  /** The kernel reads the image of `/` through this, piece by piece. */
-  #provideRootfsImage(): void {
-    const length = this.#rootfsImageLength;
-    const read = this.#rootfsImageRead;
-    if (read === null) throw new Error("rootfs image has no byte reader");
-    this.#kernel.setRootfsImageProvider((offset, dest) => {
-      const start = Number(offset);
-      if (!Number.isSafeInteger(start) || start < 0) return -EINVAL;
-      return start >= length ? 0 : read(start, dest);
-    });
-  }
-
   /**
    * Start the computer, which has its files once this resolves. The kernel says
    * why it does not start.
    */
   async #startComputer(savedComputer: SavedComputerOptions | undefined, contract: Uint8Array | null): Promise<void> {
-    const resolution = this.#rootfsResolution;
-    if (resolution !== null) this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
-    const hasImage = this.#rootfsImageLength !== 0 && resolution !== null;
-    if (hasImage) this.#provideRootfsImage();
-    if (savedComputer !== undefined) this.#provideDisk(savedComputer);
+    const { image, nosuid } = this.root.lend(savedComputer);
     const record = encodeComputerStart({
       config: this.config, contract, gpu: this.config.gpu ?? this.#kgpuHost?.abilities,
-      image: hasImage ? { length: this.#rootfsImageLength, integrity: this.#rootfsImageIntegrity } : undefined,
-      nosuid: this.#rootfsNosuid, savedComputer, network: this.io.network,
+      image, nosuid, savedComputer, network: this.io.network,
     });
     this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.exchangeSources.read(source, offset, dest));
     let refused: Error | undefined;
@@ -1440,118 +1028,16 @@ export class CentralizedKernelWorker {
         const length = new DataView(lease.copyOut(0, 4).buffer).getUint32(0, true);
         return Object.assign(new Error(new TextDecoder().decode(lease.copyOut(4, length))), { errno });
       });
-      if (refused === undefined && !opening && hasImage) this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
+      if (refused === undefined && !opening) this.root.mounted(entry.instance);
     });
     // WHY not throw above: that would be fatal to the kernel, which only says no.
     if (refused !== undefined) throw refused;
-    // The end of this is reported on a later turn (`#onDiskDone`).
-    if (opening) await this.#diskDone();
+    if (opening) await this.root.diskIdle();
   }
 
-  /** Ask what the kernel mounted. */
-  #adoptRootfs({ exports }: WebAssembly.Instance): void {
-    const rootfsFormatVersion = exports.kernel_rootfs_format_version;
-    if (typeof rootfsFormatVersion === "function") {
-      this.#rootfsFormatVersion = rootfsFormatVersion() >>> 0 || undefined;
-    }
-    const supportsStatLease = exports.kernel_rootfs_supports_stat_lease;
-    this.#statLeaseSupported = typeof supportsStatLease === "function"
-      && typeof exports.kernel_rootfs_stat_lease === "function"
-      && supportsStatLease() === 1;
-  }
-
-  /**
-   * The next settlement of a deferred `/` resource, or `null` when the kernel
-   * has nothing under way. A host-side reader that got `EAGAIN` from an
-   * exec-target read awaits this instead of polling a timer. The wait ends by itself: the kernel gives up on a silent
-   * source, and checking runs in bounded steps.
-   */
+  /** {@link RootFiles.nextFetched}, for whoever prepares a program (exec-target.ts). */
   deferredFetchSettled(): Promise<void> | null {
-    if (!this.#deferredPending) return null;
-    return new Promise((resolve) => {
-      const settle = () => {
-        this.#deferredWaiters.delete(settle);
-        resolve();
-      };
-      this.#deferredWaiters.add(settle);
-    });
-  }
-
-  /** The image as bytes. Nothing may run meanwhile. */
-  async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
-    // An unsaved computer may have no place for files.
-    const file = !this.#volumeMounted ? memoryImageStorage() : await openTemporary();
-    return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage).length);
-  }
-
-  /** Write an image that starts on another deployment. Programs may stay alive. */
-  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void): number {
-    return this.#writeRootfsImage(storage, { portable: true, onProgress }).length;
-  }
-
-  /** Write an image for this deployment. Nothing may run meanwhile. */
-  writeRootfsImageTo(
-    storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): ImageIntegrity {
-    return this.#writeRootfsImage(storage, { digest: true, onProgress });
-  }
-
-  /**
-   * Have the kernel write its live `/` as an image. It writes a volume at
-   * positions of its own and reads parts back, so this needs storage and not a
-   * stream. With `digest`, the kernel then reads the whole image once more, and
-   * the result names its bytes.
-   */
-  #writeRootfsImage(
-    destination: StagedRootfsImageStorage,
-    { portable = false, digest = false, onProgress }: {
-      portable?: boolean; digest?: boolean; onProgress?: (progress: StagedRootfsImageProgress) => void;
-    } = {},
-  ): ImageIntegrity {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (destination.getSize() !== 0) throw new Error("rootfs export requires an empty staging file");
-    let storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
-    let imageSha256 = "";
-    let status: number = -EIO;
-    const { openFiles } = this.#kernel;
-    openFiles.failure = undefined;
-    const handle = openFiles.add({
-      len: () => storage.getSize(),
-      readExactAt: (offset, bytes) => storage.readExactAt(hostFilePositionToSafeNumber(offset), bytes),
-      writeAllAt: (offset, bytes) => storage.writeAllAt(hostFilePositionToSafeNumber(offset), bytes),
-      truncate: length => storage.setSize(hostFilePositionToSafeNumber(length)),
-      flush: () => storage.flush(),
-      close() {}, // The caller owns the staging file.
-    });
-    try {
-      this.#runImmediateKernelEntry("write rootfs image", entry => {
-        const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image as
-          (file: number, portable: number) => number;
-        status = write(handle, portable ? 1 : 0);
-        if (status !== 0 || !digest) return;
-        if (onProgress !== undefined) {
-          const total = destination.getSize();
-          onProgress({ phase: "writing", completed: total, total });
-          storage = reportImageHashing(destination, onProgress);
-        }
-        this.#requireMainScratchRegion().withLease(lease => {
-          status = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_storage_digest",
-            [handle, lease.exportPointer(0, 32), 32]);
-          imageSha256 = bytesToHex(lease.copyOut(0, 32));
-        });
-      });
-    } finally {
-      openFiles.release(handle);
-    }
-    if (openFiles.failure !== undefined) throw openFiles.failure;
-    if (status !== 0) {
-      throw new KernelScratchError(portable && status === -ENOTSUP
-        ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"
-        : `rootfs export failed (errno ${-status})`, -status);
-    }
-    const length = destination.getSize();
-    if (!digest) onProgress?.({ phase: "writing", completed: length, total: length });
-    return { length, imageSha256 };
+    return this.root.nextFetched();
   }
 
   /** For the parts of this Worker that have files of their own. */
@@ -1571,6 +1057,16 @@ export class CentralizedKernelWorker {
 
   /** The requests of the machine's owner. */
   readonly requests = new OwnerRequests(this.#entries, () => this.#kernel.hostFiles);
+
+  /** What `/` is made of. */
+  readonly root = new RootFiles({
+    entries: this.#entries,
+    kernel: () => this.#kernel,
+    settle: (entry) => this.#settleWithinKernelEntry(entry),
+    failed: () => this.#kernelFatalError !== null,
+    fail: (error) => this.#failKernelInstance(error),
+    report: (message) => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message }),
+  });
 
   /** Read a file of the machine for this Worker, or null if there is none. */
   async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {

@@ -33,7 +33,7 @@ export async function endComputer<Image extends LaunchedImage>(
     await groups;
     return endPrograms(runtime, platform);
   });
-  platform.kernel()?.disposeRootfsDeferredTransport();
+  platform.kernel()?.root.stopFetching();
   const cancelled = Promise.resolve(platform.cancel());
   void cancelled.catch(() => {});
   const result = await ended;
@@ -45,7 +45,7 @@ async function endPrograms<Image extends LaunchedImage>(
   runtime: ProgramRuntime<Image>, platform: EndPlatform,
 ): Promise<KernelRealmDestroyResult> {
   const kernel = platform.kernel();
-  await kernel?.stopSavedDisk();
+  await kernel?.root.stopCompacting();
   await platform.beforeWorkers?.();
   await platform.workers()?.dispose?.();
   // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] The kernel wakes
@@ -59,9 +59,9 @@ async function endPrograms<Image extends LaunchedImage>(
   kernel?.sharedLibraries.clear();
   // Before anything that waits: the owner can go away meanwhile.
   let unsaved: string | undefined;
-  if (kernel?.hasSavedDisk) {
+  if (kernel?.root.saved) {
     try {
-      kernel.syncRootfsPersistence();
+      kernel.root.sync();
     } catch (error) {
       unsaved = `rootfs persistence shutdown sync failed: ${formatHostErrorDiagnostic(error)}`;
       console.error(unsaved);

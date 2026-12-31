@@ -55,7 +55,7 @@ export interface PreparedExecKernel {
   /** Attest the exact fully observed bytes of a kernel-owned file version. */
   execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The next settlement of a deferred fetch in flight, or `null` when none
-   *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
+   *  is; see `RootFiles.nextFetched`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
   deferredFetchSettled?(): Promise<void> | null;
 }

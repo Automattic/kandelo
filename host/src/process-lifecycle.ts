@@ -23,7 +23,7 @@
 import type { GroupProcessAddressSpace } from "./process-address-space";
 import type { ProcessMemorySource } from "./process-memory-views";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
-import type { ImageIntegrity } from "./vfs/image-integrity";
+import type { RootSource } from "./vfs/root-files";
 
 import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
@@ -175,12 +175,9 @@ export function configureRootfsOverlayFromImage(
     /** Where the deployment serves package members; consulted after
      *  `lazyUrlMap`. See `lazyAssetDirectory` in `browser-kernel-protocol.ts`. */
     lazyAssetDirectory?: string;
-  } & ({
-    /** Read the image at a CONTAINER offset; `0` at or past the end. */
-    imageRead: (at: number, dest: Uint8Array) => number;
-    imageLength: number;
-    integrity?: ImageIntegrity;
-  } | { standaloneVolume: true }),
+    /** Not needed by a saved computer that has its own disk already. */
+    image?: RootSource["image"];
+  },
 ): void {
   const lazyUrlBase = options.lazyUrlBase;
   const lazyUrlMap = options.lazyUrlMap;
@@ -198,12 +195,8 @@ export function configureRootfsOverlayFromImage(
     if (member !== null) return member;
     return lazyUrlBase ? resolveLazyUrl(lazyUrlBase, url) : url;
   };
-  kernel.setRootfsExportLazyResolver(uri => {
-    if (!uri) throw new Error("The lazy resource has no address");
-    return new URL(resolveAddress(uri), globalThis.location?.href);
-  });
   const store = options.resolvedStore ?? memoryResolvedStore();
-  const { resolution, dispose } = deferredFetches(options.lazyFetcher, () => kernel.rootfsResolutionKernel(), {
+  const { resolution, dispose } = deferredFetches(options.lazyFetcher, () => kernel.root.fetched, {
     prepare: options.lazyPrepare, address: resolveAddress, onProgress: options.onLazyProgress,
   });
   let disposed = false;
@@ -214,18 +207,15 @@ export function configureRootfsOverlayFromImage(
     // A memory store is this transport's own; a file store's owner closes it.
     if (options.resolvedStore === undefined) void store.close();
   };
-  if ("standaloneVolume" in options) {
-    kernel.configureRootfsTransport(resolution, store, options.nosuid,
-      close);
-    return;
-  }
-  kernel.configureRootfsOverlay(
+  kernel.root.use({
+    image: options.image,
+    nosuid: options.nosuid,
     resolution,
     store,
-    options.nosuid,
-    options.imageLength,
-    options.imageRead,
-    close,
-    options.integrity,
-  );
+    address(uri) {
+      if (!uri) throw new Error("The lazy resource has no address");
+      return new URL(resolveAddress(uri), globalThis.location?.href);
+    },
+    dispose: close,
+  });
 }

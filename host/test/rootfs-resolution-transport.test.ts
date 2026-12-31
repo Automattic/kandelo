@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openOpfsDeferredByteStorage } from "../src/vfs/opfs-deferred-byte-storage";
 import type { ResolutionKernel, RootfsResolution } from "../src/vfs/deferred-fetch";
+import type { RootSource } from "../src/vfs/root-files";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { awaitContent, type PreparedExecKernel } from "../src/exec-target";
 
@@ -47,11 +48,10 @@ function fakeNativeKernel(limits: Map<string, number>) {
     },
   };
   const native = {
-    configureRootfsOverlay: (
-      value: RootfsResolution,
-    ) => { resolution = value; },
-    setRootfsExportLazyResolver: () => {},
-    rootfsResolutionKernel: () => resolutionKernel,
+    root: {
+      use: (source: RootSource) => { resolution = source.resolution; },
+      fetched: resolutionKernel,
+    },
   } as unknown as Parameters<typeof configureRootfsOverlayFromImage>[0];
   const read = (uri: string, destination: Uint8Array): number => {
     const resource = resources.get(uri);
@@ -112,8 +112,6 @@ describe("deferred resolution transport", () => {
     const prepare = vi.fn((_address: string) => new Promise<void>(resolve => setTimeout(resolve, 45_000)));
     const fetcher = vi.fn(async () => new Response(new Uint8Array([4, 5, 6])));
     configureRootfsOverlayFromImage(native, {
-      imageRead: () => 0,
-      imageLength: 0,
       nosuid: true,
       lazyFetcher: fetcher,
       lazyPrepare: prepare,
@@ -140,8 +138,6 @@ describe("deferred resolution transport", () => {
     let calls = 0;
     const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => new Response(new Uint8Array(8).fill(++calls)));
     configureRootfsOverlayFromImage(native, {
-      imageRead: () => 0,
-      imageLength: 0,
       nosuid: true,
       lazyFetcher: fetcher,
       lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
