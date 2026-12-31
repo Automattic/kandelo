@@ -1,5 +1,6 @@
 //! Timers that send a process a signal: `alarm`, `setitimer(ITIMER_REAL)` and
-//! `timer_create`.
+//! `timer_create`. And one that sets two flags in a program's memory instead, for
+//! a program that computes and so could take no signal ([`set_interrupt`]).
 //!
 //! A process keeps its own timers. This module keeps when each running one
 //! expires, in order, so that the kernel can name the earliest
@@ -53,6 +54,16 @@ pub enum Timer {
     Real,
     /// A `timer_create` timer's slot.
     Posix(u32),
+    /// [`Interrupt`].
+    Interrupt,
+}
+
+/// The timer with which a program interrupts itself, and the two flags that it
+/// sets. An interpreter looks at the second between its instructions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Interrupt {
+    schedule: Schedule,
+    flags: [u64; 2],
 }
 
 /// When a timer expires next, and how often after that.
@@ -127,7 +138,22 @@ fn schedule_of(process: &mut Process, timer: Timer) -> Option<&mut Schedule> {
     match timer {
         Timer::Real => Some(&mut process.real_timer),
         Timer::Posix(id) => Some(&mut process.posix_timers.get_mut(id as usize)?.as_mut()?.schedule),
+        Timer::Interrupt => Some(&mut process.interrupt.schedule),
     }
+}
+
+/// Set the bytes at `flags` in the memory of `process` to 1 in `seconds`, once.
+/// The time replaces the one from before; none that is over 0 only stops that.
+/// The program's successor (`exec`) and a child (`fork`) do not have it.
+pub fn set_interrupt(process: &mut Process, host: &mut dyn HostIO, flags: [u64; 2], seconds: f64) -> Result<(), Errno> {
+    let valid = flags.iter().all(|&flag| {
+        host.proc_validate_range(process.pid as i32, flag, 1, wasm_posix_shared::ProcessMemoryAccess::Write) == 0
+    });
+    process.interrupt.flags = flags;
+    // Too long a time saturates, and one that is no number is 0.
+    let value = if valid { (seconds * SECOND as f64) as i64 } else { 0 };
+    set(process, host, Timer::Interrupt, value.max(0), None, 0)?;
+    if valid { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
 /// Start `timer` again with a first expiration in `value` ns, or at `value` on
@@ -256,6 +282,15 @@ fn send(
             process.pick_thread_for_shared_signal(signal)
         }
         Timer::Posix(id) => queue_posix(process, id, missed),
+        Timer::Interrupt => {
+            let [why, interrupt] = process.interrupt.flags;
+            // The program sees the second only after the first.
+            for flag in [why, interrupt] {
+                host.proc_write_bytes(process.pid as i32, flag, &[1]);
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            None
+        }
     };
     // Its default action does not wait for the process to make a call.
     if let Some(tid) = target {
@@ -543,5 +578,34 @@ mod tests {
         expire(&mut table, &mut host);
         let process = table.get_mut(pid).unwrap();
         assert_eq!((process.state, process.exit_signal), (ProcessState::Exited, SIGALRM));
+    }
+
+    #[test]
+    fn a_program_interrupts_itself_once_by_two_flags() {
+        let (mut table, pid, mut host) = machine();
+        host.memory = alloc::vec![0; 4];
+        let set = |table: &mut ProcessTable, host: &mut ClockHost, seconds| {
+            set_interrupt(table.get_mut(pid).unwrap(), host, [1, 3], seconds)
+        };
+        set(&mut table, &mut host, 5.0).unwrap();
+        set(&mut table, &mut host, 0.5).unwrap();
+        assert_eq!(next_timeout_ns(&mut table, &mut host), Some(SECOND / 2), "the last time counts");
+        expire(&mut table, &mut host);
+        assert_eq!(host.memory, [0; 4]);
+        at(&mut host, SECOND);
+        expire(&mut table, &mut host);
+        assert_eq!(host.memory, [0, 1, 0, 1]);
+        assert_eq!(next_timeout_ns(&mut table, &mut host), None);
+
+        for none in [0.0, -1.0, f64::NAN] {
+            set(&mut table, &mut host, 1.0).unwrap();
+            set(&mut table, &mut host, none).unwrap();
+            assert_eq!(next_timeout_ns(&mut table, &mut host), None, "{none}");
+        }
+        set(&mut table, &mut host, f64::INFINITY).unwrap();
+        assert!(next_timeout_ns(&mut table, &mut host) > Some(SECOND), "as long as can be");
+        let outside = set_interrupt(table.get_mut(pid).unwrap(), &mut host, [1, 4], 1.0);
+        assert_eq!(outside, Err(Errno::EFAULT));
+        assert_eq!(next_timeout_ns(&mut table, &mut host), None, "nor does the old one go on");
     }
 }

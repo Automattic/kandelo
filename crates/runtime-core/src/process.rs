@@ -1146,6 +1146,8 @@ pub struct Process {
     pub rlimits: [[u64; 2]; 16], // [soft, hard] pairs for each resource
     /// `alarm` and `ITIMER_REAL`.
     pub real_timer: crate::process_timers::Schedule,
+    /// See `process_timers::set_interrupt`.
+    pub interrupt: crate::process_timers::Interrupt,
     /// The leader task's name, which `/proc/<pid>/comm` and
     /// `/proc/<pid>/stat` report: what the leader set with `PR_SET_NAME`, or
     /// the exec'd file's basename. Every other thread's name is its own
@@ -1514,6 +1516,7 @@ impl Process {
             nice: 0,
             rlimits,
             real_timer: Default::default(),
+            interrupt: Default::default(),
             thread_name: [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
             fork_child: false,
             vfork_child: false,

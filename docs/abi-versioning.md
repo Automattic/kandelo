@@ -5952,3 +5952,12 @@ with `kernel_pty_master_read` until that answers 0, or `-ENOENT` for a terminal
 that is gone. It does not have to look after each call.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 199
+
+`kernel_set_interrupt_timer(pid, timed_out, interrupt, seconds)` starts the timer
+that a program asks for with the import `__wasm_posix_vm_interrupt_after`, or stops
+it if `seconds` is not over 0. When the time is up, the kernel sets the bytes at the
+two addresses to 1. A host kept this timer itself before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

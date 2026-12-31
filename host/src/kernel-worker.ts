@@ -191,7 +191,7 @@ import {
 import {
   growMemoryToCover,
 } from "./process-memory";
-import { type ForkResumeModuleMessage } from "./worker-protocol";
+import { type ForkResumeModuleMessage, type VmInterruptTimerMessage } from "./worker-protocol";
 import {
   PCM_CONTROL,
   PCM_CONTROL_BYTES,
@@ -2701,6 +2701,20 @@ export class CentralizedKernelWorker {
   }
 
   // ── PTY management ──
+
+  /** The program that `pid` runs in `space` wants two flags in its memory set
+   * after a while, or no more. */
+  setInterruptTimer(pid: number, space: ProcessMemorySource, { timedOutPtr, vmInterruptPtr, seconds }: VmInterruptTimerMessage): void {
+    this.#runOrDeferKernelEntry(`interrupt timer of pid=${pid}`, (entry) => {
+      const registration = this.processes.get(pid);
+      if (registration?.source !== space || registration.replaced) return undefined;
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_set_interrupt_timer as
+        (pid: number, timedOut: bigint, interrupt: bigint, seconds: number) => number;
+      set(pid, BigInt(timedOutPtr), BigInt(vmInterruptPtr), seconds);
+      this.#settleWithinKernelEntry(entry);
+      return undefined;
+    });
+  }
 
   /** Pass on what programs write to the terminal that `pid` was started with. */
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {

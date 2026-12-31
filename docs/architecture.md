@@ -1038,14 +1038,12 @@ language runtimes that already poll an interrupt flag at VM safepoints; it is
 not a substitute for POSIX signal delivery or a general program-specific
 kernel hook.
 
-The process worker forwards each arm or cancellation request to its host's
-dedicated kernel worker. The kernel worker owns the JavaScript timer because a
-process worker executing a CPU-bound Wasm loop cannot service its own event
-loop. At the monotonic deadline the host sets each flag byte with an atomic
-store in the process's shared memory. Timer entries retain the exact
-process-generation object as well as the PID, so exec or exit cannot redirect
-a stale callback into a replacement process image. Deadlines beyond
-JavaScript's signed 32-bit timer range are scheduled in bounded chunks.
+The process worker forwards each request to the kernel worker, because a worker
+that executes a CPU-bound Wasm loop cannot service its own event loop. The kernel
+keeps the timer with the process's others (`runtime_core::process_timers`), and at
+the deadline sets the two flag bytes to 1, the one that the runtime polls last. The
+timer belongs to one program: `exec` and the end of the process stop it, and a
+`fork` child does not have it.
 
 The imported function and its pointer-width-specific signature are part of
 the guest/host ABI. A package that starts importing it must raise its kernel

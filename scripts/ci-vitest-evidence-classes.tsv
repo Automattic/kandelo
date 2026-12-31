@@ -644,7 +644,6 @@ host/test/vfs/image-helpers.test.ts	prepared-product
 host/test/vim-input-repaint.test.ts	prepared-product
 host/test/virtual-network-e2e.test.ts	prepared-product
 host/test/vite-startup-output.test.ts	source-only
-host/test/vm-interrupt-timer.test.ts	source-only
 host/test/wait-async-delivery-bound.test.ts	source-only
 host/test/wait-lifecycle-guest.test.ts	prepared-product
 host/test/wasi.test.ts	prepared-product

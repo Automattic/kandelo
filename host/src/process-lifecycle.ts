@@ -27,7 +27,6 @@ import type { ImageIntegrity } from "./vfs/image-integrity";
 
 import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
-import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
@@ -79,7 +78,6 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   /** Whether `traceVforkMechanism` should emit. Read per call, not cached. */
   isVforkMechanismTraceEnabled(): boolean;
 
-  readonly vmInterruptTimers: VmInterruptTimerManager<Info>;
 }
 
 // ── Host-independent helpers ────────────────────────────────────────────────
@@ -124,22 +122,7 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.post({ type: "response", requestId, result: null, error, errno });
   }
 
-  function handleVmInterruptTimer(
-    msg: {
-      pid: number;
-      timedOutPtr: number;
-      vmInterruptPtr: number;
-      seconds: number;
-    },
-    pid: number,
-    process: Info,
-  ): void {
-    if (msg.pid !== pid) return;
-    host.vmInterruptTimers.handleRequest(pid, process, msg);
-  }
-
   return {
-    handleVmInterruptTimer,
     reportHostDiagnostic,
     respond,
     respondError,
