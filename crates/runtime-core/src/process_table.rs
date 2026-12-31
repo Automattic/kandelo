@@ -681,6 +681,9 @@ impl ProcessTable {
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
         let space = proc.memory.address_space_id();
         let ctid = crate::syscalls::cleanup_exiting_thread_with_state(proc, locks, host, tid)?.ctid_ptr;
+        // Nobody could hear of a failure, and `pthread_join` would wait for
+        // ever: `clone` made sure that the word can be written, and `fork`
+        // shares no such page (`Process::words_the_kernel_writes`).
         if clear_child_tid
             && ctid != 0
             && matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
@@ -4261,6 +4264,28 @@ pub(crate) fn global_table() -> &'static ProcessTable {
 /// record.
 pub(crate) fn global_memory_groups() -> &'static mut crate::memory_group::MemoryGroups {
     unsafe { &mut *core::ptr::addr_of_mut!((*GLOBAL_PROCESS_TABLE.0.get()).memory_groups) }
+}
+
+/// Before the kernel writes `length` bytes at `address` of the program that
+/// `pid` runs: give each page there that `fork` left shared a page of its own
+/// (`MemoryGroups::make_writable`). `ENOMEM` when there is none.
+///
+/// WHY here, below every handler that writes: each would otherwise have to
+/// know that memory can be shared until it is written.
+///
+/// WHY this may borrow the ledger while a handler holds the table or one of
+/// its processes: it changes only a group's `Storage`, which has an allocation
+/// of its own. Nothing that borrows a `Storage` writes to a program through
+/// [`crate::process::HostIO`]'s `proc_*` calls. It has the group's memory
+/// itself (`memory_group::HostMemory`).
+pub fn let_kernel_write(
+    pid: u32, address: u64, length: u64, host: &mut dyn crate::process::HostIO,
+) -> Result<(), Errno> {
+    if length == 0 || !global_memory_groups().has_images() {
+        return Ok(());
+    }
+    let Some(generation) = global_table().get(pid).map(|proc| proc.exec_generation) else { return Ok(()) };
+    global_memory_groups().make_writable(pid, generation, address, length, host)
 }
 
 /// Read the currently-serviced kernel/libc thread id (0 = main thread).

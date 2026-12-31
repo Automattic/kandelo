@@ -19,7 +19,7 @@ interface GroupedRun {
   fellBack(nr: number): number;
 }
 
-async function runGrouped(source: string, directSyscalls: boolean): Promise<GroupedRun> {
+async function runGrouped(source: string, directSyscalls: boolean, copyOnWrite = false): Promise<GroupedRun> {
   const fixture = compileSdkFixture(new URL(`./fixtures/${source}`, import.meta.url), ["-pthread"], { forkInstrument: true });
   let host: NodeComputer | undefined;
   try {
@@ -42,7 +42,7 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
     });
     await host.start({ from: rootfsImage });
     const status = await (await internals(host).spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
-      memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 4, maximumTasks: 8 }),
+      memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 4, maximumTasks: 8, copyOnWrite }),
       stdin: new Uint8Array(),
     })).exit;
     const counts = await internals(host).getDirectSyscallCounts();
@@ -77,6 +77,15 @@ describe("a program in a shared-memory group on NodeComputer", () => {
     // The mapped file's bytes are in group storage, which only the channel reaches.
     expect(run.served(ABI_SYSCALLS.Pread)).toBe(0);
     expect(run.fellBack(ABI_SYSCALLS.Pread)).toBe(1);
+  }, 120_000);
+
+  it.each([[true, 1], [false, 0]])("after a fork, reads into the same page in the thread (pages shared: %s)", async (copyOnWrite, first) => {
+    const run = await runGrouped("grouped-sdk-copy-on-write-in-thread.c", true, copyOnWrite);
+    expect(run).toMatchObject({ status: 0, stderr: "" });
+    expect(run.stdout).toContain("grouped-sdk-copy-on-write-in-thread PASS");
+    // Only the kernel's Worker gives the program a page of its own.
+    expect(run.fellBack(ABI_SYSCALLS.Pread)).toBe(first);
+    expect(run.served(ABI_SYSCALLS.Pread)).toBe(100 - first);
   }, 120_000);
 
   it("runs the same program on the channel with direct syscalls off", async () => {

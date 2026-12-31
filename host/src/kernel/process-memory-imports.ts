@@ -197,5 +197,6 @@ export function processMemoryImports(
     // Only a program's own Worker maps memory in it (crates/kernel's fork_core).
     host_proc_map: (): bigint => BigInt(-ENOSYS),
     host_proc_unmap: (): number => -ENOSYS,
+    host_proc_make_private: (): number => -ENOSYS,
   };
 }

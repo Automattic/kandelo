@@ -50,7 +50,7 @@ impl Program for Memory {
         Ok(())
     }
 
-    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), OutOfBounds> {
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Error> {
         let range = self.range(at, from.len())?;
         self.bytes[range].copy_from_slice(from);
         Ok(())

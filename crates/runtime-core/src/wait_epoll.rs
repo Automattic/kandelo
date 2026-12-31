@@ -2,6 +2,7 @@
 
 use wasm_posix_shared::{Errno, WasmEpollEvent, epoll::MAX_EVENTS};
 
+use crate::guest_ptr::{access, check_writable};
 use crate::process::{HostIO, Process};
 use crate::signal::SignalMaskWaitKind;
 use crate::syscalls::{self, GuestTask, ParkOutcome};
@@ -40,12 +41,10 @@ impl Request {
             return Err(Errno::EINVAL);
         }
         let size = (capacity as u32) * (size_of::<WasmEpollEvent>() as u32);
-        if events == 0 || host.proc_validate_range(
-            task.pid as i32, events, size as usize,
-            wasm_posix_shared::ProcessMemoryAccess::Write,
-        ) < 0 {
+        if events == 0 {
             return Err(Errno::EFAULT);
         }
+        check_writable(host, task.pid as i32, events, size as usize)?;
         Ok(Self {
             fd,
             events,
@@ -158,6 +157,9 @@ impl Request {
         ) {
             return Err(Errno::EAGAIN);
         }
+        // The memory may have changed since the wait began, and the attempt
+        // takes the events before it writes them.
+        check_writable(host, proc.pid as i32, self.events, self.capacity as usize * size_of::<WasmEpollEvent>())?;
         self.attempt(proc, peers, host, -1, None)
     }
 
@@ -191,9 +193,7 @@ impl Request {
                     record[..4].copy_from_slice(&flags.to_le_bytes());
                     record[8..16].copy_from_slice(&data.to_le_bytes());
                 }
-                if host.proc_write_bytes(proc.pid as i32, address, output) < 0 {
-                    return Err(Errno::EFAULT);
-                }
+                access(host.proc_write_bytes(proc.pid as i32, address, output))?;
                 address += output.len() as u64;
             }
         }

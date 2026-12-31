@@ -202,8 +202,9 @@ impl ProcessTable {
                 Effect::Complete => {
                     if let Some(packet) = step.packet {
                         let address = self.group_call(receipt.group, token).map_or(0, |operation| operation.request.args[2]);
-                        if host.proc_write_bytes(receipt.pid as i32, address, &packet) != 0 {
-                            (step.value, step.errno) = (-1, Errno::EFAULT as u32);
+                        let written = host.proc_write_bytes(receipt.pid as i32, address, &packet);
+                        if let Err(error) = crate::guest_ptr::access(written) {
+                            (step.value, step.errno) = (-1, error as u32);
                         }
                     }
                     if step.thread.is_some() {

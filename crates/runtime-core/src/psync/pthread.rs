@@ -1312,11 +1312,7 @@ pub(super) fn request(
                 COND_SEQUENCE => {
                     let sequence: [u8; COND_SEQUENCE_BYTES as usize] =
                         table.condition(key).sequence.to_le_bytes();
-                    if request.deadline == 0
-                        || host.proc_write_bytes(task.pid as i32, request.deadline, &sequence) < 0
-                    {
-                        return Err(Errno::EFAULT);
-                    }
+                    crate::guest_ptr::write_guest_bytes(host, task.pid as i32, request.deadline, &sequence)?;
                     done(0)
                 }
                 COND_WAIT_PRIVATE => {

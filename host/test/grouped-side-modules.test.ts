@@ -217,8 +217,10 @@ const BOUNDARY = 'no-variant grouped dlopen needs a translated variant (wasm32po
 
 /** One group of 1 GiB for the program each grouped case starts. */
 const GROUP = memoryGroupOfPages(16384);
+/** One more, in which `fork` shares pages until one is written. */
+const SHARING = memoryGroupOfPages(16384, { copyOnWrite: true });
 
-async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
+async function run(backend: 'ordinary' | 'memory-group' | 'sharing-pages', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
   const host = new NodeComputer({
     maxProgramMemoryBytes: 1024 * 1024 * 1024,
@@ -233,7 +235,7 @@ async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIA
       kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
     });
     const { exit } = await internals(host).spawn(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
-      backend === 'memory-group' ? { memoryGroup: GROUP } : {});
+      backend === 'ordinary' ? {} : { memoryGroup: backend === 'sharing-pages' ? SHARING : GROUP });
     const status = await exit;
     return { status, stdout, stderr };
   } finally {
@@ -245,12 +247,16 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   it('grouped_dlopen_loads_any_translated_side_module', async () => {
     const ordinary = await run('ordinary');
     const grouped = await run('memory-group');
-    const detail = JSON.stringify({ ordinary, grouped }, null, 1);
+    // Here `count` is a library's store to a page that fork left shared.
+    const sharing = await run('sharing-pages');
+    const detail = JSON.stringify({ ordinary, grouped, sharing }, null, 1);
     expect(ordinary.status, detail).toBe(0);
     expect(grouped.status, detail).toBe(0);
+    expect(sharing.status, detail).toBe(0);
     const lines = (text: string) => text.split('\n')
       .filter(line => line && !line.startsWith('no-variant '));
     expect(lines(grouped.stdout), detail).toEqual(lines(ordinary.stdout));
+    expect(lines(sharing.stdout), detail).toEqual(lines(ordinary.stdout));
     // The runs differ in backend, as the refusal and the group show.
     expect(ordinary.stdout).toContain('no-variant loaded\n');
     expect(grouped.stdout).toContain(BOUNDARY);
@@ -283,7 +289,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   // and block. A module a pthread loads, with the main thread's block for
   // it, is pthread_dlopen_serves_every_thread below.
   it('side_module_thread_local_is_per_thread', async () => {
-    for (const backend of ['ordinary', 'memory-group'] as const) {
+    for (const backend of ['ordinary', 'memory-group', 'sharing-pages'] as const) {
       const result = await run(backend);
       const detail = `${backend}: ${JSON.stringify(result)}`;
       expect(result.status, detail).toBe(0);

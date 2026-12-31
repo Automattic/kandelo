@@ -83,6 +83,7 @@ without = "Answers ENOSYS outside a program's own Worker."
 [group.imports]
 host_proc_map = { signature = "(i64) -> (i64)", why = "Maps memory in the calling program." }
 host_proc_unmap = { signature = "(i64,i64) -> (i32)", why = "Unmaps it." }
+host_proc_make_private = { signature = "(i64,i64) -> (i32)", why = "Gives the calling program pages of its own where it still shares some since an earlier `fork`." }
 
 [[group]]
 name = "Memory of a group"

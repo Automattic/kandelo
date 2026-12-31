@@ -33,8 +33,15 @@ pub const MEMGROUP_NAME_BYTES: usize = 32;
 /// Group attribute: the machine's GPU device serves this group. At most
 /// one live group holds it.
 pub const MEMGROUP_GPU: u32 = 1 << 0;
+/// Group attribute: `fork` shares each private page between parent and
+/// child until one of them writes it, instead of copying every private
+/// page. Without it a grouped `fork` copies, as an ordinary one does.
+/// Programs cannot tell the two apart except by memory use, and by when an
+/// exhausted group refuses memory: at `fork` without the attribute, or at
+/// the first write to a shared page with it.
+pub const MEMGROUP_COPY_ON_WRITE: u32 = 1 << 1;
 /// Every group attribute bit v1 defines; any other bit is `EINVAL`.
-pub const MEMGROUP_FLAGS: u32 = MEMGROUP_GPU;
+pub const MEMGROUP_FLAGS: u32 = MEMGROUP_GPU | MEMGROUP_COPY_ON_WRITE;
 
 /// Descriptor flag: set `FD_CLOEXEC` on the returned descriptor.
 pub const MEMGROUP_CLOEXEC: u32 = 1 << 0;
@@ -96,7 +103,7 @@ pub struct MemgroupCreate {
     /// Most member tasks at once (every thread, and pending or retiring
     /// executions). Zero means no quota of its own.
     pub maximum_tasks: u32,
-    /// `MEMGROUP_GPU`.
+    /// `MEMGROUP_GPU` and `MEMGROUP_COPY_ON_WRITE`.
     pub flags: u32,
     /// Permission bits, `0700` style. Only the low nine bits are used.
     pub mode: u32,
@@ -144,7 +151,7 @@ pub struct MemgroupStat {
     pub id: u32,
     /// `MEMGROUP_STATE_*`.
     pub state: u32,
-    /// `MEMGROUP_GPU`.
+    /// `MEMGROUP_GPU` and `MEMGROUP_COPY_ON_WRITE`.
     pub flags: u32,
     pub mode: u32,
     pub uid: u32,

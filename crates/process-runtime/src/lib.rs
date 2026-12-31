@@ -62,7 +62,9 @@ pub(crate) const ALIGNMENT: u64 = 8;
 /// The memory of the program that forks.
 pub trait Program {
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), OutOfBounds>;
-    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), OutOfBounds>;
+    /// Fails with an errno, usually `ENOMEM`, if the program may write there
+    /// but there is no memory for it: the page was shared until written.
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Error>;
     /// Map `bytes` of new, zeroed memory, a multiple of 64 KiB.
     fn map(&mut self, bytes: u64) -> Result<u64, Errno>;
     fn unmap(&mut self, at: u64, bytes: u64) -> Result<(), Errno>;

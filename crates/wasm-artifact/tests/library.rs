@@ -143,6 +143,16 @@ fn active_data_and_wrong_extensions_are_told() {
     assert!(facts["extensionFailures"][0].as_str().unwrap().contains("kandelo.unknown.v9.x"));
 }
 
+/// All that the translation for a memory group adds.
+#[test]
+fn a_library_of_a_memory_group_may_import_what_the_group_provides() {
+    use wasm_posix_program_abi::program_extensions::{GROUPED_KERNEL_IMPORTS, memory_group_v3 as group};
+    let calls: String = GROUPED_KERNEL_IMPORTS.iter()
+        .map(|(module, name)| format!(r#"(import "{module}" "{name}" (func (param i32) (result i32)))"#)).collect();
+    let module = library(&[], &format!(r#"(import "{}" "{}" (memory 1 1 shared)) {calls}"#, group::MODULE, group::IMPORT));
+    assert_eq!(facts(&module)["extensionFailures"], json!([]));
+}
+
 /// Every built library gives the facts that the whole module gives: a library's
 /// copy holds only the exports of the toolchain.
 #[test]

@@ -85,17 +85,26 @@ pub struct SigWait {
 }
 
 impl SigWait {
-    /// `EFAULT` unless the `siginfo_t` destination is addressable.
+    /// `EFAULT` unless the caller may write its `siginfo_t`, or `ENOMEM` if
+    /// there is no memory to write there. Asked again before a signal is
+    /// taken: a `fork` of another thread can share the page meanwhile.
     pub fn probe(&self, host: &mut dyn HostIO, task: GuestTask) -> Result<(), Errno> {
         if self.info == 0 {
             return Ok(());
         }
         let len = data_model(task)?.siginfo_size();
-        let mut scratch = [0u8; 160];
-        if host.proc_read_bytes(task.pid as i32, self.info, &mut scratch[..len]) < 0 {
-            return Err(Errno::EFAULT);
+        crate::guest_ptr::check_writable(host, task.pid as i32, self.info, len)
+    }
+
+    /// Take the signal that this waits for, if there is one, and tell the
+    /// caller. A signal that was taken but not told is lost, so where it is
+    /// written is checked first.
+    pub fn take(&self, proc: &mut Process, host: &mut dyn HostIO, task: GuestTask) -> Result<Option<i32>, Errno> {
+        if proc.pending_for(task.tid) & self.mask == 0 {
+            return Ok(None);
         }
-        Ok(())
+        self.probe(host, task)?;
+        take_signal_for(proc, task.tid, self.mask).map(|taken| self.report(host, task, &taken)).transpose()
     }
 
     /// Write `taken` to the caller's `siginfo_t` and return the syscall value.
@@ -122,9 +131,7 @@ impl SigWait {
                 },
                 model,
             )?;
-            if host.proc_write_bytes(task.pid as i32, self.info, bytes) < 0 {
-                return Err(Errno::EFAULT);
-            }
+            crate::guest_ptr::access(host.proc_write_bytes(task.pid as i32, self.info, bytes))?;
         }
         Ok(taken.signum as i32)
     }
@@ -138,6 +145,22 @@ fn data_model(task: GuestTask) -> Result<ProcessDataModel, Errno> {
 mod tests {
     use super::*;
     use wasm_posix_shared::signal::{SIGUSR1, SIGUSR2};
+
+    #[test]
+    fn a_signal_that_cannot_be_told_stays_pending() {
+        let mut proc = Process::new(7);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0x100, 0x100);
+        let task = GuestTask::wasm32(7, 7);
+        let wait = SigWait { mask: crate::signal::sig_bit(SIGUSR1), info: 0x100, timeout_ns: None };
+        assert_eq!(wait.take(&mut proc, &mut host, task), Ok(None));
+        proc.raise_signal(SIGUSR1);
+        host.no_memory = true;
+        assert_eq!(wait.take(&mut proc, &mut host, task), Err(Errno::ENOMEM));
+        host.no_memory = false;
+        assert_eq!(wait.take(&mut proc, &mut host, task), Ok(Some(SIGUSR1 as i32)));
+        assert_eq!(host.memory[..4], SIGUSR1.to_le_bytes());
+        assert_eq!(wait.take(&mut proc, &mut host, task), Ok(None));
+    }
 
     #[test]
     fn only_a_signal_in_the_set_is_taken() {

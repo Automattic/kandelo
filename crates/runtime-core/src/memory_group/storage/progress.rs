@@ -86,7 +86,7 @@ impl Storage {
             }
             let entry = memory.atomic_load(root + layout::ROOT_HEADER_BYTES + page * 4)?;
             let physical = entry >> 16;
-            if entry & 0xfffc != 0
+            if entry & 0xfff8 != 0
                 || entry & 1 == 0
                 || physical == 0
                 || physical >= self.maximum_pages

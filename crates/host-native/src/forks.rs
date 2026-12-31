@@ -100,8 +100,8 @@ impl<S: AsContextMut<Data = GuestHost>> process_runtime::Program for Memory<'_, 
         Ok(())
     }
 
-    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), OutOfBounds> {
-        write(&self.0.as_context().data().memory, at, from).map_err(|_| OutOfBounds(at))
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Error> {
+        write(&self.0.as_context().data().memory, at, from).map_err(|_| OutOfBounds(at).into())
     }
 
     fn map(&mut self, bytes: u64) -> Result<u64, Errno> {

@@ -217,7 +217,8 @@ import {
   FORK_TABLES_MODULE,
   FORK_RESUME_MODULE,
 } from "../generated/program-extensions";
-import { GroupedWorkerRuntime } from "./grouped-worker-runtime";
+import { GroupedWorkerRuntime, privatePageImport } from "./grouped-worker-runtime";
+import { ProcessAddressFault } from "./process-address-space";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
@@ -250,6 +251,8 @@ const PROT_READ_WRITE = 3;
 const MAP_PRIVATE_ANONYMOUS = 0x22;
 const SIGKILL = 9;
 const EINTR_ERRNO = 4;
+const ENOMEM = 12;
+const EFAULT = 14;
 
 /**
  * Whether the kernel answered this thread's request by telling it to leave: its
@@ -586,6 +589,14 @@ function guestMappings(
   return {
     map: (bytes) => continuationMmap(memory, channelOffset, bytes, "fork", groupedWait32),
     unmap: (address, bytes) => continuationMunmap(memory, channelOffset, address, bytes, "fork", groupedWait32),
+    makePrivate: (address, bytes) => {
+      if (memory instanceof WebAssembly.Memory) return;
+      try { memory.checkAccessRange(address, bytes, "write"); }
+      catch (error) {
+        const refused = error instanceof ProcessAddressFault && error.reason !== "memory";
+        throw Object.assign(new Error("fork: a shared page cannot be copied", { cause: error }), { errno: refused ? EFAULT : ENOMEM });
+      }
+    },
   };
 }
 
@@ -2711,6 +2722,7 @@ export function buildDlopenImports(
         scratch: groupedSideModule.scratch,
         replica: groupedSideModule.replica,
         growPrivate: (delta: number) => channel.growPrivate(delta),
+        makePrivate: privatePageImport(channel),
         resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
           const source = computeForkModuleTemplateIdSync(ordinary);
           const digest = Array.from(source, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -4225,9 +4237,6 @@ export async function centralizedWorkerMain(
           // any loader state. A borrower must leave the parent's lock intact.
           dlopenSupport.resetForkChildLock();
         }
-        // A module's imports may need some of them before every module exists.
-        forkCore.openReferences(childRecords, borrowedScratch);
-        moduleImports.openSaved(forkCore, childRecords, activationRegistry.references);
       }
       const forkEnvImports: Record<string, WebAssembly.ImportValue> = {
         ...processContinuation.continuationImports(0),
@@ -4309,6 +4318,13 @@ export async function centralizedWorkerMain(
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
       if (!beginProcessWorkerExecution(startupPermit)) {
         return;
+      }
+      if (initData.isForkChild) {
+        // A module's imports may need some of them before every module exists.
+        // WHY not sooner: this writes, and for a page that `fork` left shared
+        // it asks the kernel, which a Worker may do only once it has begun.
+        forkCore.openReferences(childRecords, borrowedScratch);
+        moduleImports.openSaved(forkCore, childRecords, activationRegistry.references);
       }
       let mainImports: PreparedForkImports | undefined;
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]

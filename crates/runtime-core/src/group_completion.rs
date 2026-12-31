@@ -322,6 +322,13 @@ impl ProcessTable {
         store.retain_completion(admission)?;
         // The next PENDING publication consumes the prior signal record.
         // Host ACK alone cannot prove that the guest already read it.
+        // One exception: a store to a shared page asks for a break first
+        // (`MEMORY_GROUP_BREAK_COW_V1`), and libc may store between setting
+        // the channel idle and reading the record. The answer to a break
+        // writes no signal record (REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, set
+        // below), and the program's Worker puts back the header words it used
+        // (`makePrivate` in host/src/program/worker-channel-ipc.ts), so libc
+        // still finds the prior record and its own half-made request.
         binding.signal = None;
         binding.signal_written = false;
         let automatic = invalid || binding.process_exit || binding.exec_retired;
@@ -904,6 +911,33 @@ impl ProcessTable {
             binding.call.as_mut().unwrap().dispatched = true;
             self.set_completion_binding(binding);
             self.complete_group_channel_request(receipt, token, value, 0)?;
+            return self.poll_group_channel_completion(receipt, token, host);
+        }
+        if call.syscall == wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1 {
+            use wasm_posix_shared::channel as CH;
+            let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+            let mut memory = HostMemory { resource: store.resource(), host };
+            let address = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32)?;
+            let high = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32 + 4)?;
+            let broken = if high != 0 { Err(Errno::EINVAL) } else {
+                store.break_copy_on_write_for_guest(&mut memory, admission, address)
+            };
+            // After a refusal nothing has changed. The program traps on
+            // `ENOMEM` and on `EFAULT`, a page that lost its rights since.
+            let (value, errno) = match broken {
+                Ok(physical) => (i64::from(physical), 0),
+                Err(Errno::ENOMEM) if self.group_growth_awaits_room(receipt, 0) =>
+                    return Ok(Effect::Retry { delay: 1 }),
+                Err(error @ (Errno::ENOMEM | Errno::EFAULT | Errno::EINVAL)) => (-1, error as u32),
+                Err(Errno::EAGAIN) => return Ok(Effect::Retry { delay: 1 }),
+                Err(Errno::EIO) => return self.fail_group_completion_image(receipt, host),
+                Err(error) => return Err(error),
+            };
+            // As for growth, there is no libc to deliver a signal.
+            binding.call.as_mut().unwrap().flags |= C::REQUEST_FLAG_DEFER_SIGNAL_DELIVERY;
+            binding.call.as_mut().unwrap().dispatched = true;
+            self.set_completion_binding(binding);
+            self.complete_group_channel_request(receipt, token, value, errno)?;
             return self.poll_group_channel_completion(receipt, token, host);
         }
         binding.call.as_mut().unwrap().dispatched = true;

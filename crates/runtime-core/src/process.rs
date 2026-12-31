@@ -1880,6 +1880,17 @@ impl Process {
         self.identity.threads.push(info);
     }
 
+    /// Where the kernel writes to this program later without a call that could
+    /// report a failure: the words that `clone` was told to clear when a
+    /// thread ends, and the flags of the timer with which the program
+    /// interrupts itself. Channels are known to their memory group.
+    pub(crate) fn words_the_kernel_writes(&self) -> Result<crate::IoBuffer<u64>, Errno> {
+        let mut words = crate::IoBuffer::try_with_capacity(self.threads.len() + 2)?;
+        let cleared = self.threads.iter().map(|thread| thread.ctid_ptr as u64).filter(|word| *word != 0);
+        cleared.chain(self.interrupt.targets()).for_each(|word| words.push(word));
+        Ok(words)
+    }
+
     /// Remove a thread by TID.
     pub fn remove_thread(&mut self, tid: u32) -> Option<ThreadState> {
         crate::epoll::finish_wait(self, tid);
@@ -3007,6 +3018,8 @@ pub mod test_host {
         pub base: u64,
         pub memory: alloc::vec::Vec<u8>,
         pub write_denied: bool,
+        /// Refuse writes for want of memory: each page is still shared.
+        pub no_memory: bool,
         pub write_fault: Option<core::ops::Range<u64>>,
         pub entropy_calls: usize,
         pub entropy_failure_at: Option<usize>,
@@ -3025,6 +3038,7 @@ pub mod test_host {
                 grow_limit: None,
                 cleared: Vec::new(),
                 write_denied: false,
+                no_memory: false,
                 write_fault: None,
                 entropy_calls: 0,
                 entropy_failure_at: None,
@@ -3082,6 +3096,7 @@ pub mod test_host {
             0
         }
         fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+            if self.no_memory && access == wasm_posix_shared::ProcessMemoryAccess::Write { return -(Errno::ENOMEM as i32); }
             if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
         }
         fn proc_read_bytes(&mut self, _pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
@@ -3095,6 +3110,7 @@ pub mod test_host {
         }
 
         fn proc_write_bytes(&mut self, _pid: i32, addr: u64, src: &[u8]) -> i32 {
+            if self.no_memory { return -(Errno::ENOMEM as i32); }
             if !src.is_empty() && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(src.len() as u64))) { return -(Errno::EFAULT as i32); }
             match self.range(addr, src.len()) {
                 Some(range) => {

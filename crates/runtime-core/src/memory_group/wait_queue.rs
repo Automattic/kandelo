@@ -178,7 +178,10 @@ pub(crate) fn stop(
     control: u32,
 ) -> Result<(), Errno> {
     replica(memory, root, control)?;
+    // Stop before clearing idle: a task that clears a grace request restores
+    // idle and then rechecks the run word, so it cannot hide this stop.
     memory.atomic_store(control + L::REPLICA_RUN, 0)?;
+    memory.atomic_store(control + L::REPLICA_CHECKPOINT_IDLE, 0)?;
     // A paused SDK checkpoint can pass its final alive check before this
     // stop, then enter wait32 after our notify. Change the wait predicate
     // before notifying; a notification alone is lost in that ordering.

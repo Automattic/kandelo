@@ -11,10 +11,11 @@
 use wasm_posix_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
 use wasm_posix_shared::kernel_scratch_wire::SIGNAL_MASK_BYTES;
 use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
-use wasm_posix_shared::{Errno, ProcessMemoryAccess, Syscall, WasmPollFd};
+use wasm_posix_shared::{Errno, Syscall, WasmPollFd};
 
 use crate::IoBuffer;
 use crate::channel_scratch::ChannelScratchRegion;
+use crate::guest_ptr::{access, check_writable};
 use crate::guest_request::{address, scalar_arguments};
 use crate::process::HostIO;
 
@@ -98,9 +99,7 @@ impl Guest<'_> {
     /// Copy `size` bytes at `at`, which the answer will replace.
     fn input(&mut self, at: u64, bytes: &mut [u8]) -> Result<(), Errno> {
         self.read(at, bytes)?;
-        let writable =
-            self.host.proc_validate_range(self.pid as i32, at, bytes.len(), ProcessMemoryAccess::Write) >= 0;
-        if writable { Ok(()) } else { Err(Errno::EFAULT) }
+        check_writable(self.host, self.pid as i32, at, bytes.len())
     }
 }
 
@@ -215,13 +214,16 @@ impl Readiness {
         ChannelScratchRegion::new(self.start(), self.data.len() * 8)
     }
 
+    /// Fail as [`Self::write_results`] would, now that the call waited.
+    pub fn check_results(&self, host: &mut dyn HostIO, pid: u32) -> Result<(), Errno> {
+        self.outputs.iter().try_for_each(|output| check_writable(host, pid as i32, output.address, output.size))
+    }
+
     /// Tell the program what is ready.
     pub fn write_results(&self, host: &mut dyn HostIO, pid: u32) -> Result<(), Errno> {
         for output in self.outputs.iter().filter(|output| output.size != 0) {
             let bytes = &self.bytes()[output.offset..output.offset + output.size];
-            if host.proc_write_bytes(pid as i32, output.address, bytes) < 0 {
-                return Err(Errno::EFAULT);
-            }
+            access(host.proc_write_bytes(pid as i32, output.address, bytes))?;
         }
         Ok(())
     }
@@ -323,6 +325,11 @@ mod tests {
         request.attempt(select, false);
         assert_eq!(request.bytes()[0], 0b1000);
         request.bytes_mut()[2 * slot + 1] = 0;
+        // While the call waited, the page became shared and memory ran out.
+        host.no_memory = true;
+        assert_eq!(request.check_results(&mut host, 1), Err(Errno::ENOMEM));
+        host.no_memory = false;
+        request.check_results(&mut host, 1).unwrap();
         request.write_results(&mut host, 1).unwrap();
         let mut set = [0; 4];
         assert!(host.proc_read_bytes(1, B as u64, &mut set) >= 0);

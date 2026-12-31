@@ -1264,7 +1264,11 @@ impl HostIO for WasmHostIO {
         // still have stored bytes, and the record only ever makes a later
         // boundary compare a mapping it could otherwise have skipped.
         crate::memory::note_kernel_process_write(pid as u32, addr, src.len() as u64);
-        unsafe { host_proc_write_bytes(pid, addr, src.as_ptr(), src.len() as u32) }
+        if let Err(error) = prepare_process_write(pid, addr, src.len() as u64) {
+            return -(error as i32);
+        }
+        let result = unsafe { host_proc_write_bytes(pid, addr, src.as_ptr(), src.len() as u32) };
+        leave_if_shared(result)
     }
 
     fn proc_read_bytes(&mut self, pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
@@ -1298,10 +1302,13 @@ impl HostIO for WasmHostIO {
     }
 
     fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
-        match u32::try_from(len) {
-            Ok(len) => unsafe { host_proc_validate_range(pid, addr, len, access as u32) },
-            Err(_) => -(Errno::EFAULT as i32),
+        let Ok(size) = u32::try_from(len) else { return -(Errno::EFAULT as i32) };
+        if access == wasm_posix_shared::ProcessMemoryAccess::Write {
+            if let Err(error) = prepare_process_write(pid, addr, size.into()) {
+                return -(error as i32);
+            }
         }
+        leave_if_shared(unsafe { host_proc_validate_range(pid, addr, size, access as u32) })
     }
 
     fn kms_cursor_supported(&mut self) -> bool {
@@ -1310,6 +1317,33 @@ impl HostIO for WasmHostIO {
         // Task 8a). The Rust GPU switch removed the host cursor transport.
         crate::dri::kgpu::display_attached()
     }
+}
+
+/// Before a write to the program of `pid`: give it a copy of every page there
+/// that it still shares with a `fork` relative.
+///
+/// Only the kernel Worker's instance can, since the frames are its books'. An
+/// in-thread call finds out from its bridge ([`leave_if_shared`]).
+fn prepare_process_write(pid: i32, addr: u64, len: u64) -> Result<(), Errno> {
+    if direct::in_process_worker() {
+        return Ok(());
+    }
+    crate::process_table::let_kernel_write(pid as u32, addr, len, &mut WasmHostIO)
+}
+
+/// Hand an in-thread call to the kernel Worker if `result` says that it meant
+/// to write a page that has to be copied first. No other result changes.
+///
+/// WHY this is still before the call did anything: handlers check where they
+/// will write before they take or change something, and no page becomes shared
+/// while the call runs, because `fork` waits until every thread of the program
+/// stands still (`docs/in-thread-kernel.md`).
+fn leave_if_shared(result: i32) -> i32 {
+    if result != wasm_posix_shared::PROCESS_PAGE_SHARED {
+        return result;
+    }
+    let _ = direct::leave_to_kernel_worker();
+    -(Errno::EFAULT as i32)
 }
 
 // ---------------------------------------------------------------------------
@@ -1466,8 +1500,9 @@ impl crate::memory::SharedMappingIo for WasmSharedMappingIo {
         // The host changes the process's epoch for this write.
         self.epochs.remove(&pid);
         let len = checked_host_buffer_len(src.len())?;
+        prepare_process_write(pid as i32, addr, len.into())?;
         let result = unsafe { host_proc_write_bytes(pid as i32, addr, src.as_ptr(), len) };
-        i32_to_result(result)
+        i32_to_result(leave_if_shared(result))
     }
 
     fn quiescent_epoch(&mut self, pid: u32) -> Option<u64> {
@@ -12808,21 +12843,16 @@ fn decide_child_wait(
     task: syscalls::GuestTask,
     wait: &crate::wait_child::ChildWait,
 ) -> Result<Option<i32>, Errno> {
-    let selected = {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        wait.poll(table, task)?
-    };
-    let Some((child, event)) = selected else {
+    let Some(taken) = wait.take(unsafe { &mut *PROCESS_TABLE.0.get() }, host, task)? else {
         return Ok(None);
     };
-    let value = wait.report(host, task, child, &event);
-    if wait.reaps(&event) {
-        let reaped = reap_process_and_cleanup(child);
+    if taken.reaps {
+        let reaped = reap_process_and_cleanup(taken.child);
         if reaped < 0 {
             return Err(Errno::from_u32(reaped.unsigned_abs()).unwrap_or(Errno::EIO));
         }
     }
-    value.map(Some)
+    taken.value.map(Some)
 }
 
 /// Tell each parent about its children's recorded exits: SIGCHLD, or the
@@ -12932,8 +12962,8 @@ fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
             timeout_ns: timeout_ns.map(|ns| ns as u64),
         };
         wait.probe(&mut host, task)?;
-        if let Some(taken) = crate::wait_signal::take_signal_for(proc, task.tid, wait.mask) {
-            return wait.report(&mut host, task, &taken).map(syscalls::ParkOutcome::Done);
+        if let Some(signal) = wait.take(proc, &mut host, task)? {
+            return Ok(syscalls::ParkOutcome::Done(signal));
         }
         if timeout_ns == Some(0) {
             return Err(Errno::EAGAIN);
@@ -13223,19 +13253,14 @@ fn settle_signal_waits() {
     }
     let mut host = WasmHostIO;
     for (id, pid, tid, wait) in waiters {
-        let (taken, pointer_width) = {
-            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            let Some(proc) = table.get_mut(pid) else { continue };
-            if !proc.is_live_explicit_tid(tid) {
-                continue;
-            }
-            (crate::wait_signal::take_signal_for(proc, tid, wait.mask), proc.pointer_width)
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        let Some(proc) = table.get_mut(pid).filter(|proc| proc.is_live_explicit_tid(tid)) else { continue };
+        let task = syscalls::GuestTask { pid, tid, pointer_width: proc.pointer_width };
+        let value = match wait.take(proc, &mut host, task) {
+            Ok(None) => continue,
+            Ok(Some(signal)) => signal,
+            Err(error) => -(error as i32),
         };
-        let Some(taken) = taken else { continue };
-        let task = syscalls::GuestTask { pid, tid, pointer_width };
-        let value = wait
-            .report(&mut host, task, &taken)
-            .unwrap_or_else(|error| -(error as i32));
         crate::wait_park::with(|p| p.finish_signal_waiter(id, pid, tid, value));
     }
 }

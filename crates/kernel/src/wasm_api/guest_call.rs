@@ -138,7 +138,7 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
             return refuse(error);
         }
     };
-    let outcome = run(pid, &mut call, 0, false);
+    let outcome = run(pid, &mut call, 0, false, false);
     if !would_block(nr, outcome.channel_errno) {
         return ChannelDispatchOutcome { channel_errno: answer(outcome.channel_errno), ..outcome };
     }
@@ -157,9 +157,16 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
 }
 
 /// Run `call` for the task that is bound, on what `token` pins, for the `last`
-/// time if its time is up.
-fn run(pid: u32, call: &mut Call, token: i64, last: bool) -> ChannelDispatchOutcome {
+/// time if its time is up. `retried`: it waited since it began, so where it
+/// writes is checked again before it does anything.
+fn run(pid: u32, call: &mut Call, token: i64, last: bool, retried: bool) -> ChannelDispatchOutcome {
     let _ = crate::wait_park::take_wait_until();
+    if retried {
+        if let Err(error) = call.check_results(&mut WasmHostIO, pid) {
+            unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+            return refuse(error);
+        }
+    }
     // SAFETY: nothing is in an empty region.
     let nothing = || ChannelScratchRegion::new(8, 0).expect("an empty region");
     match &mut call.arguments {
@@ -314,7 +321,7 @@ pub(super) fn settle_waits(dirty: &[WakeSource], now: Option<i64>) -> bool {
             crate::wait_park::with(|parks| parks.keep_call(id, blocked));
             continue;
         }
-        let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over);
+        let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over, true);
         let blocks = would_block(blocked.call.nr, outcome.channel_errno);
         if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);

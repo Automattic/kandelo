@@ -145,21 +145,33 @@ impl ChildWait {
         self
     }
 
-    /// `EFAULT` unless every output range is addressable in the caller.
+    /// Take what a child of `task` has to report, if one has, and tell the
+    /// caller.
     ///
-    /// Wasm memory has no write-only or read-only pages, so a range the
-    /// kernel can read is a range it can later write.
+    /// WHY it checks where it will write first, although the call did when it
+    /// began: while the caller waited, its memory may have changed, and an
+    /// event that was taken but not told is lost.
+    pub fn take(
+        &self, table: &mut ProcessTable, host: &mut dyn HostIO, task: GuestTask,
+    ) -> Result<Option<Taken>, Errno> {
+        if (Self { peek: true, ..*self }).poll(table, task)?.is_none() {
+            return Ok(None);
+        }
+        self.probe(host, task)?;
+        let Some((child, event)) = self.poll(table, task)? else { return Ok(None) };
+        let value = self.report(host, task, child, &event);
+        Ok(Some(Taken { child, reaps: self.reaps(&event), value }))
+    }
+
+    /// `EFAULT` unless the caller may write every output range, or `ENOMEM`
+    /// if there is no memory to write there.
     pub fn probe(&self, host: &mut dyn HostIO, task: GuestTask) -> Result<(), Errno> {
         let model = data_model(task)?;
         let mut check = |addr: u64, len: usize, required: bool| -> Result<(), Errno> {
             if addr == 0 {
                 return if required { Err(Errno::EFAULT) } else { Ok(()) };
             }
-            let mut scratch = [0u8; 160];
-            if host.proc_read_bytes(task.pid as i32, addr, &mut scratch[..len]) < 0 {
-                return Err(Errno::EFAULT);
-            }
-            Ok(())
+            crate::guest_ptr::check_writable(host, task.pid as i32, addr, len)
         };
         match self.output {
             ChildWaitOutput::Wait4 { status, rusage } => {
@@ -206,10 +218,10 @@ impl ChildWait {
     ) -> Result<i32, Errno> {
         let model = data_model(task)?;
         let mut write = |addr: u64, bytes: &[u8]| -> Result<(), Errno> {
-            if addr != 0 && host.proc_write_bytes(task.pid as i32, addr, bytes) < 0 {
-                return Err(Errno::EFAULT);
+            if addr == 0 {
+                return Ok(());
             }
-            Ok(())
+            crate::guest_ptr::access(host.proc_write_bytes(task.pid as i32, addr, bytes))
         };
         match self.output {
             ChildWaitOutput::Wait4 { status, rusage } => {
@@ -245,12 +257,20 @@ impl ChildWait {
         if let ChildWaitOutput::Waitid { siginfo, .. } = self.output {
             let zero = [0u8; 160];
             let len = data_model(task)?.siginfo_size();
-            if host.proc_write_bytes(task.pid as i32, siginfo, &zero[..len]) < 0 {
-                return Err(Errno::EFAULT);
-            }
+            crate::guest_ptr::access(host.proc_write_bytes(task.pid as i32, siginfo, &zero[..len]))?;
         }
         Ok(0)
     }
+}
+
+/// What [`ChildWait::take`] took.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Taken {
+    pub child: u32,
+    /// The caller has to reap the child.
+    pub reaps: bool,
+    /// What the system call returns.
+    pub value: Result<i32, Errno>,
 }
 
 /// What announcing one recorded exit to its parent requires of the caller.
@@ -415,6 +435,25 @@ mod tests {
         assert_eq!(any.poll(&mut table, task), Ok(None));
         let other = ChildWait::wait4(child as i32 + 100, 0, 0, 0).unwrap();
         assert_eq!(other.poll(&mut table, task), Err(Errno::ECHILD));
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_told_is_not_taken() {
+        let (mut table, parent, child) = family();
+        let task = GuestTask::wasm32(parent, parent);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0x100, 0x100);
+        let wait = ChildWait::wait4(child as i32, 0x100, 0, 0).unwrap();
+        host.write_denied = true;
+        assert_eq!(wait.take(&mut table, &mut host, task), Ok(None), "nothing to tell yet");
+        assert!(table.get_mut(child).unwrap().record_normal_exit(3));
+        host.no_memory = true;
+        assert_eq!(wait.take(&mut table, &mut host, task), Err(Errno::ENOMEM));
+        host.no_memory = false;
+        assert_eq!(wait.take(&mut table, &mut host, task), Err(Errno::EFAULT));
+        host.write_denied = false;
+        let told = Taken { child, reaps: true, value: Ok(child as i32) };
+        assert_eq!(wait.take(&mut table, &mut host, task), Ok(Some(told)));
+        assert_eq!(host.memory[..4], (3i32 << 8).to_le_bytes());
     }
 
     #[test]

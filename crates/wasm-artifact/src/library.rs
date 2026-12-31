@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use wasm_posix_program_abi::program_extensions::{loader_v1, loader_v2, memory_group_growth_v1, memory_group_v3};
+use wasm_posix_program_abi::program_extensions::{GROUPED_KERNEL_IMPORTS, loader_v1, loader_v2, memory_group_v3};
 use wasmparser::{BinaryReader, DataKind, Dylink0Subsection, Export, ExportSectionReader, ExternalKind, KnownCustom, Parser, Payload, SymbolFlags};
 
 use crate::condense::{Condensed, Cursor, EXPORT, START, Source, condense_library, put_var_u32};
@@ -147,7 +147,7 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
     });
     // What the host has not is another question: it knows what it has.
     let every: Vec<&str> = program_extensions::IMPLEMENTED.iter().copied()
-        .chain([memory_group_v3::MODULE, memory_group_growth_v1::MODULE]).collect();
+        .chain([memory_group_v3::MODULE]).chain(GROUPED_KERNEL_IMPORTS.iter().map(|(module, _)| *module)).collect();
     out.push_str(",\"extensionFailures\":");
     list(&mut out, &program_extensions::describe_failures(&facts, &every), |out, failure| text(out, failure));
     out.push_str(",\"refusals\":");

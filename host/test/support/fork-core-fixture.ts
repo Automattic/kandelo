@@ -44,6 +44,8 @@ export class ForkCoreMachine {
       host_proc_map: (bytes: bigint) => BigInt(errno(() => mappings!.allocate(Number(bytes)))),
       host_proc_unmap: (address: bigint, bytes: bigint) =>
         errno(() => (mappings!.deallocate(Number(address), Number(bytes)), 0)),
+      // A program in no group shares no page.
+      host_proc_make_private: () => 0,
     })).exports as Record<string, (...values: (number | bigint)[]) => number | bigint>;
     selfAttach(exports, this.#memory, this.#pid, 100 + this.attached++);
     return {

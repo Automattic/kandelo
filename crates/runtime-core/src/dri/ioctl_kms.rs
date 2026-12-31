@@ -384,10 +384,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         modes.len() * core::mem::size_of::<WpkDrmModeModeinfo>(),
                     )
                 };
-                let rc = host.proc_write_bytes(pid, pointer, mode_bytes);
-                if rc < 0 {
-                    return Err(Errno::EFAULT);
-                }
+                crate::guest_ptr::access(host.proc_write_bytes(pid, pointer, mode_bytes))?;
             }
             if let Some(pointer) = encoders_ptr {
                 write_dri_u32s(host, pid, pointer, &[kms::ENCODER_ID])?;

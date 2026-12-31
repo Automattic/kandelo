@@ -1,5 +1,6 @@
 import * as G from '../../../../host/src/generated/program-extensions.ts';
-function memoryImports(memory) { return { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in data initialization fixture'); } } }; }
+function memoryImports(memory) { return { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in data initialization fixture'); } },
+  [G.MEMORY_GROUP_COW_MODULE]: { [G.MEMORY_GROUP_COW_IMPORT]: () => { throw Error('Unexpected copy-on-write break in data initialization fixture'); } } }; }
 // Run in a disposable Worker. Only copied check names leave its realm.
 export async function checkDataInit(ordinaryBytes,groupedBytes,activeOrdinaryBytes,activeGroupedBytes) {
   const P=65536,root=P,scratch=2*P,replica=3*P,dataLength=2*P+31;

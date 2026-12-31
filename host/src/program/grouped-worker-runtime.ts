@@ -3,7 +3,7 @@ import * as G from '../generated/program-extensions';
 import { MemoryGroupImportGuard } from './memory-group-import-guard';
 import { MemoryGroupProtocolFault } from '../shared/memory-group-protocol';
 import { decodeProcessMemoryDescriptor, type GroupReplicaMemoryExpectation, type GroupReplicaMemoryDescriptor } from './process-memory-descriptor';
-import { GroupProcessAddressSpace } from './process-address-space';
+import { GroupProcessAddressSpace, ProcessAddressFault } from './process-address-space';
 import type { DirectGroupMemory } from '../direct/direct-kernel-instance';
 import type { ProcessImportFailures } from './process-import-failure';
 import { trapProcessWorker } from './process-trap';
@@ -12,6 +12,19 @@ import type { ProgramBytes } from '../shared/program-bytes';
 import type { ProgramFacts } from './program-facts';
 
 function fail(message: string): never { throw new MemoryGroupProtocolFault(message); }
+
+/** The import through which translated code of `channel`'s thread gets a page
+ * of its own where it is about to write a shared one. -1 makes the program trap
+ * at its store: there is no memory, or no right to write there any more. */
+export function privatePageImport(channel: WorkerChannelIPC): (address: number) => number {
+  return (address) => {
+    try { return channel.makePrivate(address >>> 0) | 0; }
+    catch (error) {
+      if (error instanceof ProcessAddressFault && (error.reason === 'memory' || error.reason === 'protection')) return -1;
+      throw error;
+    }
+  };
+}
 
 /** Worker-local execution binding reconstructed only from the launch owner's
  * authenticated parent transport. This object neither admits tasks nor
@@ -89,9 +102,22 @@ export class GroupedWorkerRuntime {
     this.guard.wrap({ host: functions as WebAssembly.ModuleImports }).host!;
   readonly wait32: GroupedWorkerWait32 = (address, expected, timeout) => {
     if (!this.backing) return trapProcessWorker();
-    if (!this.wait) return fail('Grouped Worker wait used before replica binding');
-    return this.wait(address, expected, timeout);
+    return this.wait ? this.wait(address, expected, timeout) : this.waitWithoutProgram(address, expected, timeout);
   };
+  /**
+   * A `fork` child writes to memory it still shares, and so asks the kernel for
+   * a page, before the program exists that exports the real wait.
+   *
+   * WHY it needs no place in the group's wait queue: the kernel also notifies
+   * the channel's own word (`wait_queue::publish`), whose page is never shared
+   * and never moves. The child has no other thread, so nobody waits for this
+   * one to reach a checkpoint. A kill is seen when the caller waits again,
+   * which it does several times a second (`waitForGroupedChannelCompletion`).
+   */
+  private waitWithoutProgram(address: number, expected: number, timeout: bigint): number {
+    if (this.descriptor.receipt.pid !== this.descriptor.receipt.tid) return fail('Grouped Worker wait used before replica binding');
+    return ['ok', 'not-equal', 'timed-out'].indexOf(this.source.waitNativelyI32(address, expected, Number(timeout) / 1e6));
+  }
   get stopRequested(): boolean {
     if (!this.backing) return true;
     return Atomics.load(new Int32Array(this.backing.buffer,
@@ -115,9 +141,14 @@ export class GroupedWorkerRuntime {
     // Guard the SDK request too: a stop while blocked must escape guest
     // handlers before any source continuation can touch the old address space.
     const growPrivate = (delta: number) => channel.growPrivate(delta);
+    this.source.bindMakePrivate((address) => { channel.makePrivate(address); });
+    const makePrivate = privatePageImport(channel);
     const guarded = this.guard.wrap({ ...imports,
       [G.MEMORY_GROUP_GROWTH_MODULE]: {
         [G.MEMORY_GROUP_GROWTH_IMPORT]: failures?.wrap(growPrivate) ?? growPrivate,
+      },
+      [G.MEMORY_GROUP_COW_MODULE]: {
+        [G.MEMORY_GROUP_COW_IMPORT]: failures?.wrap(makePrivate) ?? makePrivate,
       },
     }, failures?.trap);
     if (guarded.env) delete (guarded.env as Record<string, unknown>).memory;

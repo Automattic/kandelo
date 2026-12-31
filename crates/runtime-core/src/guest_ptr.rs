@@ -215,10 +215,31 @@ pub fn write_guest_bytes_at_any_address(
     if bytes.is_empty() {
         return Ok(());
     }
-    if host.proc_write_bytes(pid, addr, bytes) < 0 {
-        return Err(Errno::EFAULT);
+    access(host.proc_write_bytes(pid, addr, bytes))
+}
+
+/// What the program hears when `code`, the answer of a [`HostIO`] call that
+/// checks or writes its memory, is an error. `ENOMEM`: the program may write
+/// there, but its page is shared until written (`memory_group`), and there is
+/// no memory for its own copy.
+pub fn access(code: i32) -> Result<(), Errno> {
+    const NO_MEMORY: i32 = -(Errno::ENOMEM as i32);
+    match code {
+        0.. => Ok(()),
+        NO_MEMORY => Err(Errno::ENOMEM),
+        _ => Err(Errno::EFAULT),
     }
-    Ok(())
+}
+
+/// Fail as a write of `len` bytes to `addr` would.
+///
+/// WHY before the call does anything: what it takes from a pipe, a queue or a
+/// child cannot be put back once the write fails.
+pub fn check_writable(host: &mut dyn HostIO, pid: i32, addr: u64, len: usize) -> Result<(), Errno> {
+    if len == 0 {
+        return Ok(());
+    }
+    access(host.proc_validate_range(pid, addr, len, wasm_posix_shared::ProcessMemoryAccess::Write))
 }
 
 /// Read a caller-native pointer — four bytes on wasm32, eight on wasm64 — out

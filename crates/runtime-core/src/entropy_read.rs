@@ -71,9 +71,7 @@ impl EntropyRead {
     pub fn from_entries(proc: &Process, host: &mut dyn HostIO, tid: u32,
         entries: IoBuffer<NativeIovec>) -> Result<Self, Errno> {
         for entry in &*entries {
-            if entry.len != 0 && host.proc_validate_range(proc.pid as i32, entry.base, entry.len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
-                return Err(Errno::EFAULT);
-            }
+            crate::guest_ptr::check_writable(host, proc.pid as i32, entry.base, entry.len)?;
         }
         let total = crate::msghdr::iovec_total(&entries)?;
         Ok(Self { tid, generation: proc.exec_generation, entries,
@@ -99,8 +97,8 @@ impl EntropyRead {
             let length = entry.len - skipped;
             if length == 0 { continue; }
             let Some(address) = entry.base.checked_add(skipped as u64) else { return self.finish(Errno::EFAULT); };
-            if host.proc_validate_range(proc.pid as i32, address, length, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
-                return self.finish(Errno::EFAULT);
+            if let Err(error) = crate::guest_ptr::check_writable(host, proc.pid as i32, address, length) {
+                return self.finish(error);
             }
         }
         let capacity = ENTROPY_WINDOW_BYTES.min(self.total - self.delivered);
@@ -129,8 +127,9 @@ impl EntropyRead {
                 let Some(address) = entry.base.checked_add(self.offset as u64) else {
                     return self.finish(Errno::EFAULT);
                 };
-                if host.proc_write_bytes(proc.pid as i32, address, &window[copied..copied + length]) < 0 {
-                    return self.finish(Errno::EFAULT);
+                let written = host.proc_write_bytes(proc.pid as i32, address, &window[copied..copied + length]);
+                if let Err(error) = crate::guest_ptr::access(written) {
+                    return self.finish(error);
                 }
                 self.offset += length;
                 copied += length;

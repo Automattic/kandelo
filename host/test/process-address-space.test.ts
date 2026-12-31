@@ -10,7 +10,7 @@ function fixture() {
   words[root / 4] = 3;
   words[pte] = 4 * PAGE | 3;
   words[pte + 1] = 6 * PAGE | 3;
-  words[pte + 2] = 4 * PAGE | 7;
+  words[pte + 2] = 4 * PAGE | 3;
   let live = true;
   const access = new GroupProcessAddressSpace({ memory, root, maximumPages: 32,
     assertLive: () => { if (!live) throw new ProcessAddressFault('retired'); } });
@@ -263,4 +263,76 @@ it('validates a later corrupt waiter before publishing to an earlier matching wa
   expect(access.readBytes(30, 4)).toEqual(new Uint8Array(4).fill(0xa5));
   expect(access.atomicLoadI32(20)).toBe(0); expect(words[first / 4]).toBe(G.MEMORY_GROUP_WAIT_WAITING);
   expect(words[q]).toBe(0);
+});
+
+describe('pages that fork left shared', () => {
+  // `memory_group_v3::PTE_COPY_ON_WRITE` in crates/program-abi.
+  const SHARED = 4;
+  /** Page 0 is private, in frame 4. Page 1 is shared, in frame 6. `makePrivate`
+   * does what the kernel does: it copies the page into frame 9. */
+  function shared(makePrivate?: 'copies' | ProcessAddressFault['reason']) {
+    const memory = new WebAssembly.Memory({ initial: 16, maximum: 32, shared: true });
+    const root = PAGE, words = new Uint32Array(memory.buffer), bytes = new Uint8Array(memory.buffer);
+    const pte = root / 4 + G.MEMORY_GROUP_ROOT_HEADER_BYTES / 4;
+    words[root / 4] = 2;
+    words[pte] = 4 * PAGE | 3;
+    words[pte + 1] = 6 * PAGE | SHARED | 3;
+    bytes.set([1, 2, 3, 4], 6 * PAGE + 8);
+    const asked: number[] = [];
+    const access = new GroupProcessAddressSpace({ memory, root, maximumPages: 32, assertLive: () => {} });
+    if (makePrivate) access.bindMakePrivate((address) => {
+      asked.push(address);
+      if (makePrivate !== 'copies') throw new ProcessAddressFault(makePrivate);
+      bytes.copyWithin(9 * PAGE, 6 * PAGE, 7 * PAGE);
+      words[pte + 1] = 9 * PAGE | 3;
+    });
+    const old = () => [...bytes.subarray(6 * PAGE + 8, 6 * PAGE + 12)];
+    return { access, words, bytes, pte, asked, old };
+  }
+  it('reads one where it is, and has it copied before the first write', () => {
+    const { access, bytes, asked, old } = shared('copies');
+    expect([...access.readBytes(PAGE + 8, 4)]).toEqual([1, 2, 3, 4]);
+    expect(access.atomicLoadI32(PAGE + 8)).toBe(0x04030201);
+    expect(asked).toEqual([]);
+    access.writeBytes(PAGE + 9, new Uint8Array([7]));
+    expect([...bytes.subarray(9 * PAGE + 8, 9 * PAGE + 12)]).toEqual([1, 7, 3, 4]);
+    access.fillBytes(PAGE + 8, 1, 5);
+    expect(asked).toHaveLength(1);
+    expect(old()).toEqual([1, 2, 3, 4]);
+  });
+  it.each<[string, (access: GroupProcessAddressSpace) => unknown]>([
+    ['a write from the page before', (access) => access.writeBytes(PAGE - 2, new Uint8Array([9, 9, 9, 9]))],
+    ['a fill from the page before', (access) => access.fillBytes(PAGE - 1, 10, 9)],
+    ['an atomic store', (access) => access.atomicStoreI32(PAGE + 8, 9)],
+    ['a compare-exchange', (access) => access.atomicCompareExchangeI32(PAGE + 8, 0x04030201, 9)],
+    ['a check for a later write', (access) => access.checkAccessRange(PAGE - 1, 2, 'write')],
+    ['a publication with its signal there', (access) => access.publishBytes(8, new Uint8Array([9]), PAGE + 8, 9, 1)],
+    ['a publication with its bytes there', (access) => access.publishBytes(PAGE + 8, new Uint8Array([9]), 8, 9, 1)],
+  ])('has one copied for %s', (_what, write) => {
+    const { access, asked, old } = shared('copies');
+    write(access);
+    expect(asked.map((address) => Math.floor(address / PAGE))).toEqual([1]);
+    expect(old()).toEqual([1, 2, 3, 4]);
+  });
+  it('looks a range up again after a copy, because another thread may have forked', () => {
+    const { access, words, bytes, pte } = shared();
+    let copies = 0;
+    access.bindMakePrivate((address) => {
+      const page = Math.floor(address / PAGE), to = page ? 9 : 10;
+      words[pte + page] = to * PAGE | 3;
+      // While the thread waited for page 1, a fork shared page 0.
+      if (++copies === 1) words[pte] = 4 * PAGE | SHARED | 3;
+    });
+    access.writeBytes(PAGE - 1, new Uint8Array([8, 9]));
+    expect(copies).toBe(2);
+    expect([bytes[5 * PAGE - 1], bytes[6 * PAGE], bytes[11 * PAGE - 1], bytes[9 * PAGE]]).toEqual([0, 0, 8, 9]);
+  });
+  it('writes nothing without room for the copy, or in a realm that cannot ask', () => {
+    for (const [asks, reason] of [['memory', 'memory'], ['protection', 'protection'], [undefined, 'shared']] as const) {
+      const { access, bytes, words, pte } = shared(asks);
+      expect(() => access.writeBytes(PAGE - 1, new Uint8Array([9, 9]))).toThrow(expect.objectContaining({ reason }));
+      expect([bytes[5 * PAGE - 1], bytes[6 * PAGE]]).toEqual([0, 0]);
+      expect(words[pte + 1]).toBe(6 * PAGE | SHARED | 3);
+    }
+  });
 });

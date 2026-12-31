@@ -1243,9 +1243,7 @@ pub(crate) fn probe_dri_process_pointer(
     if len != 0 && pointer == 0 {
         return Err(Errno::EFAULT);
     }
-    if host.proc_validate_range(pid, pointer, len, access) < 0 {
-        return Err(Errno::EFAULT);
-    }
+    crate::guest_ptr::access(host.proc_validate_range(pid, pointer, len, access))?;
     Ok(pointer)
 }
 
@@ -1254,10 +1252,7 @@ pub(crate) fn write_dri_bytes(host: &mut dyn HostIO, pid: i32, pointer: u64, byt
     if pointer == 0 {
         return Err(Errno::EFAULT);
     }
-    if host.proc_write_bytes(pid, pointer, bytes) < 0 {
-        return Err(Errno::EFAULT);
-    }
-    Ok(())
+    crate::guest_ptr::access(host.proc_write_bytes(pid, pointer, bytes))
 }
 
 /// `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` / `IMPORT_SYNC_FILE` on a PRIME fd:
@@ -12293,9 +12288,7 @@ pub fn sys_madvise(
             let mut cursor = start;
             while cursor < end {
                 let chunk = (end - cursor).min(zeros.len());
-                if host.proc_write_bytes(proc.pid as i32, cursor as u64, &zeros[..chunk]) < 0 {
-                    return Err(Errno::EFAULT);
-                }
+                crate::guest_ptr::access(host.proc_write_bytes(proc.pid as i32, cursor as u64, &zeros[..chunk]))?;
                 cursor += chunk;
             }
         }
@@ -18932,10 +18925,7 @@ pub(crate) fn sys_ioctl_local(
         let mut out: alloc::vec::Vec<u8> = alloc::vec![0u8; bytes];
         let written = crate::netif::ifconf_write(pointer_width, &mut out, host);
         if written > 0 {
-            let rc = host.proc_write_bytes(proc.pid as i32, ifc_buf, &out[..written]);
-            if rc < 0 {
-                return Err(Errno::EFAULT);
-            }
+            crate::guest_ptr::access(host.proc_write_bytes(proc.pid as i32, ifc_buf, &out[..written]))?;
         }
         buf[0..4].copy_from_slice(&(written as i32).to_le_bytes());
         return Ok(());
@@ -22260,8 +22250,8 @@ fn validate_guest_io_ranges(
     access: wasm_posix_shared::ProcessMemoryAccess,
 ) -> Result<(), Errno> {
     for entry in entries {
-        if entry.len != 0 && host.proc_validate_range(pid, entry.base, entry.len, access) < 0 {
-            return Err(Errno::EFAULT);
+        if entry.len != 0 {
+            crate::guest_ptr::access(host.proc_validate_range(pid, entry.base, entry.len, access))?;
         }
     }
     Ok(())
@@ -22380,12 +22370,13 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
             if length > wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
                 return Err(Errno::EINVAL);
             }
-            if length != 0 && (address == 0
-                || host.proc_validate_range(proc.pid as i32, address, length, if kind.is_write() { wasm_posix_shared::ProcessMemoryAccess::Read } else { wasm_posix_shared::ProcessMemoryAccess::Write }) < 0) {
+            if length != 0 && address == 0 {
                 return Err(Errno::EFAULT);
             }
             let mut entries = crate::IoBuffer::try_with_capacity(1)?;
             entries.push(crate::msghdr::NativeIovec { base: address, len: length });
+            let access = if kind.is_write() { ProcessMemoryAccess::Read } else { ProcessMemoryAccess::Write };
+            validate_guest_io_ranges(host, proc.pid as i32, &entries, access)?;
             if kind == VectorIoKind::Read && crate::entropy_read::EntropyRead::is_device(proc, index)? {
                 let read = crate::entropy_read::EntropyRead::from_entries(proc, host, tid, entries)?;
                 return start_entropy_read(proc, host, tid, read);

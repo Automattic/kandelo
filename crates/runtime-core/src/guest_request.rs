@@ -28,6 +28,7 @@ use wasm_posix_shared::{Errno, ProcessMemoryAccess, Syscall};
 
 use crate::IoBuffer;
 use crate::channel_scratch::ChannelScratchRegion;
+use crate::guest_ptr::{access, check_writable};
 use crate::process::HostIO;
 
 /// No system call has more address arguments than this.
@@ -292,12 +293,8 @@ impl GuestRequest {
                 continue;
             }
             check_size(nr, index, length)?;
-            if length != 0
-                && at != u64::MAX
-                && desc.direction != SyscallArgDirection::In
-                && host.proc_validate_range(pid, at, length, ProcessMemoryAccess::Write) < 0
-            {
-                return Err(Errno::EFAULT);
+            if at != u64::MAX && desc.direction != SyscallArgDirection::In {
+                check_writable(host, pid, at, length)?;
             }
             let words = request.data.len();
             let offset = words * 8;
@@ -388,6 +385,17 @@ impl GuestRequest {
         unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), self.data.len() * 8) }
     }
 
+    /// Fail as [`Self::write_results`] would. [`Self::read`] did so when the
+    /// call started, but one that waited since may find its memory changed.
+    pub fn check_results(&self, host: &mut dyn HostIO, pid: u32) -> Result<(), Errno> {
+        for copy in self.copies.iter().flatten() {
+            if copy.desc.direction != SyscallArgDirection::In && copy.address != u64::MAX {
+                check_writable(host, pid as i32, copy.address, copy.size)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the results of the call to the program. `result` is what it
     /// returned, or `None` if it failed. An `ioctl` that failed or has to wait
     /// still says how far it got.
@@ -415,8 +423,8 @@ impl GuestRequest {
                 }
             };
             let bytes = &self.bytes()[copy.offset..copy.offset + size];
-            if size != 0 && host.proc_write_bytes(pid as i32, copy.address, bytes) < 0 {
-                return Err(Errno::EFAULT);
+            if size != 0 {
+                access(host.proc_write_bytes(pid as i32, copy.address, bytes))?;
             }
         }
         Ok(())

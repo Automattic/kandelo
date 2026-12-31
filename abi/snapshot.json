@@ -1636,6 +1636,7 @@
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "LIBRARIES": 608,
+    "MEMORY_GROUP_BREAK_COW_V1": 610,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
     "STACK_FAULT_V1": 603,
@@ -2661,7 +2662,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 208,
+      "required_host_adapter_version": 209,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2740,6 +2741,7 @@
     ],
     "optional_kernel_features": 0,
     "process_memory_access": {
+      "page_shared": -4096,
       "read": 1,
       "write": 2
     },
@@ -2948,7 +2950,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 208,
+    "version": 209,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5973,6 +5975,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_proc_make_private",
+      "signature": "(i64,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_proc_map",
       "signature": "(i64) -> (i64)"
     },
@@ -8348,10 +8356,11 @@
       "bounds": -1,
       "busy": -4,
       "metadata": -3,
-      "module": "kandelo.host-memory.v2",
+      "module": "kandelo.host-memory.v3",
       "protection": -2,
       "publicationFailed": -5,
-      "version": 2
+      "shared": -6,
+      "version": 3
     },
     "completion": {
       "retirement_codes": {

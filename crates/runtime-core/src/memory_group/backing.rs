@@ -1,8 +1,8 @@
 //! Physical storage belongs to the same ProcessTable owner as admission.
 
 use super::{
-    physical::HostMemory, storage::Storage, GroupAdmission, ImageLayout, MemoryGroupId,
-    MemoryGroups, Phase, ReplicaDescriptor,
+    physical::HostMemory, storage::Storage, GroupAdmission, ImageKey, ImageLayout,
+    MemoryGroupId, MemoryGroups, Phase, ReplicaDescriptor,
 };
 use crate::{process::HostIO, IoBox};
 use wasm_posix_shared::Errno;
@@ -249,6 +249,35 @@ impl MemoryGroups {
             .ok_or(Errno::ENOENT)
     }
 
+    /// Whether any program is in a group.
+    pub fn has_images(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    /// Let the kernel write `length` bytes at `address` of the image of `pid`
+    /// (its `generation`): give each page there that `fork` left shared a
+    /// frame of its own (`Storage::break_copy_on_write_range`). `ENOMEM` when
+    /// the group has none. Pages the program may not write are left alone, and
+    /// the write itself is refused there.
+    ///
+    /// Most programs are in no group, or in one without shared pages, and each
+    /// kernel write to a program asks here: both answer at once.
+    pub fn make_writable(&mut self, pid: u32, generation: u64, address: u64, length: u64,
+        host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        let Some(image) = self.images.get(&ImageKey { pid, generation }) else { return Ok(()) };
+        if self.storage(image.group).is_ok_and(Storage::shares_no_page) {
+            return Ok(());
+        }
+        let receipts = || self.tasks.iter().map(|(_, task)| task.receipt)
+            .filter(|receipt| (receipt.execution.pid, receipt.execution.exec_generation) == (pid, generation));
+        // A program whose tasks have all left is not written to any more.
+        let Some(receipt) = receipts().next() else { return Ok(()) };
+        let (store, admission) = self.storage_owner(receipt.record())?;
+        let resource = store.resource();
+        store.break_copy_on_write_range(&mut HostMemory { resource, host }, admission, address, length)
+    }
+
     pub(crate) fn storage_owner(
         &mut self,
         record: wasm_posix_shared::memory_group::ReceiptRecord,
@@ -301,17 +330,27 @@ impl MemoryGroups {
         store.initialize_thread_control(&mut HostMemory { resource: store.resource(), host }, root, address, length)
     }
 
+    /// `channels` pairs every live parent task with its completion channel;
+    /// `mailbox` is the child's, and `written` lists the other words of the
+    /// parent that the kernel writes (`Storage::prepare_fork`).
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_storage_fork(&mut self,
         parent: wasm_posix_shared::memory_group::ReceiptRecord,
         child: wasm_posix_shared::memory_group::ReceiptRecord,
-        epoch: u32, host: &mut dyn HostIO,
+        epoch: u32,
+        channels: &[(wasm_posix_shared::memory_group::ReceiptRecord, u32)],
+        mailbox: u32,
+        written: &[u64],
+        host: &mut dyn HostIO,
     ) -> Result<ReplicaDescriptor, Errno> {
         if parent.group != child.group { return Err(Errno::EACCES); }
         let child = self.resolve_receipt(child)?;
         if self.task(child)?.phase != Phase::Prepared { return Err(Errno::EBUSY); }
+        let share = self.copies_on_write(child.group)?;
         let store = self.storage_mut(child.group)?;
         let parent = store.resolve(parent)?;
-        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child)?;
+        store.prepare_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child, channels, mailbox,
+            written, share)?;
         store.descriptor(child)
     }
 
@@ -414,7 +453,7 @@ impl MemoryGroups {
     > {
         let (store, admission) = self.storage_owner(record)?;
         let resource = store.resource();
-        store.device_translate_and_pin(&HostMemory { resource, host }, admission, ranges, admit)
+        store.device_translate_and_pin(&mut HostMemory { resource, host }, admission, ranges, admit)
     }
 
     /// Read request metadata from the caller's memory into kernel memory.

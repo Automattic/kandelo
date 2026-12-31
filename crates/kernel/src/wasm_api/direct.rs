@@ -1747,6 +1747,13 @@ pub(super) fn write_proc(pid: u32, addr: u64, src: usize, len: usize) -> bool {
     unsafe { host_proc_write_bytes(pid as i32, addr, src as *const u8, len as u32) == 0 }
 }
 
+/// Whether the program has all of `len` bytes at `addr` to itself and may
+/// write them.
+fn may_write(pid: u32, addr: u64, len: usize) -> bool {
+    let access = wasm_posix_shared::ProcessMemoryAccess::Write as u32;
+    unsafe { host_proc_validate_range(pid as i32, addr, len as u32, access) == 0 }
+}
+
 fn header_u32(scratch: usize, offset: usize) -> u32 {
     unsafe { ((scratch + offset) as *const u32).read_unaligned() }
 }
@@ -2186,6 +2193,15 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK | SYS_FCHDIR | SYS_FTRUNCATE | SYS_FCHMOD | SYS_FCHOWN
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
+        return fallback();
+    }
+    // Where the answer goes is checked before the call does anything: a page
+    // that is still shared since a `fork` is the kernel Worker's to copy. The
+    // handlers check what they write themselves. Until this call ends, no
+    // `fork` can share the page again.
+    if t.grouped
+        && outputs.iter().any(|&(addr, _, len)| len != 0 && !may_write(t.pid.get(), addr, len))
+    {
         return fallback();
     }
     let transport = if record { ChannelTransport::Record } else { ChannelTransport::Raw };

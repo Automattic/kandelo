@@ -66,6 +66,13 @@ pub struct Interrupt {
     flags: [u64; 2],
 }
 
+impl Interrupt {
+    /// Where the timer writes, if it runs.
+    pub fn targets(&self) -> impl Iterator<Item = u64> + '_ {
+        self.flags.iter().copied().filter(|_| self.schedule.next.is_some())
+    }
+}
+
 /// When a timer expires next, and how often after that.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Schedule {
@@ -284,7 +291,9 @@ fn send(
         Timer::Posix(id) => queue_posix(process, id, missed),
         Timer::Interrupt => {
             let [why, interrupt] = process.interrupt.flags;
-            // The program sees the second only after the first.
+            // The program sees the second only after the first. Both can be
+            // written: `set_interrupt` made sure, and `fork` shares neither
+            // page (`Process::words_the_kernel_writes`).
             for flag in [why, interrupt] {
                 host.proc_write_bytes(process.pid as i32, flag, &[1]);
                 core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -405,6 +414,20 @@ mod tests {
             overrun_current: 0,
             overrun_last: 0,
         }).unwrap() as i32
+    }
+
+    #[test]
+    fn fork_hears_which_words_the_kernel_writes_unasked() {
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0x100, 0x100);
+        let mut process = Process::new(7);
+        let words = |process: &Process| process.words_the_kernel_writes().unwrap().to_vec();
+        assert!(words(&process).is_empty());
+        process.add_thread(crate::process::ThreadInfo::new(8, 0x180, 0, 0));
+        process.add_thread(crate::process::ThreadInfo::new(9, 0, 0, 0));
+        set_interrupt(&mut process, &mut host, [0x110, 0x120], 1.0).unwrap();
+        assert_eq!(words(&process), [0x180, 0x110, 0x120]);
+        set_interrupt(&mut process, &mut host, [0x110, 0x120], 0.0).unwrap();
+        assert_eq!(words(&process), [0x180], "a timer that does not run writes nothing");
     }
 
     #[test]
