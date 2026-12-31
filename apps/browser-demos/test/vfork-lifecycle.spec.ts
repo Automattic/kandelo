@@ -32,6 +32,7 @@ const imageModuleWasmPath = resolve(
 );
 const lifecycleProgramPath = buildProgramsFixture("programs/wasm32/vfork-lifecycle.wasm");
 const threadProgramPath = buildProgramsFixture("programs/wasm32/vfork-from-thread.wasm");
+const futexProgramPath = buildProgramsFixture("programs/wasm32/vfork-futex.wasm");
 const fatalProgramPath = buildProgramsFixture("programs/wasm32/vfork-fatal-lifecycle.wasm");
 const externalSignalProgramPath = buildProgramsFixture("programs/wasm32/vfork-external-signal.wasm");
 const stateProgramPath = buildProgramsFixture("programs/wasm32/vfork-posix-state.wasm");
@@ -271,6 +272,7 @@ function expectPrivatePreparationEvidence(preparation: MechanismTrace): void {
 test.beforeAll(() => requireBuiltFixtures([
   lifecycleProgramPath,
   threadProgramPath,
+  futexProgramPath,
   fatalProgramPath,
   externalSignalProgramPath,
   stateProgramPath,
@@ -561,6 +563,11 @@ test("vfork parks only its calling browser pthread", async ({
     "MAIN_REAPED_CHILD",
     "PASS: VFORK_FROM_THREAD",
   ]);
+});
+
+test("a vfork child and its parent's other threads wake each other", async ({ page, baseURL }) => {
+  const result = await runBrowserVforkFixture(page, baseURL!, futexProgramPath);
+  expect(result).toMatchObject({ exitCode: 0, stdout: "PASS\n", stderr: "", diagnostics: [] });
 });
 
 test("vfork releases its browser parent after trap and signal", async ({

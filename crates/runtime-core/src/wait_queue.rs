@@ -75,8 +75,10 @@ pub enum WakeSource {
     ChildEvent { parent: u32 },
     /// A signal became deliverable to this task.
     Signal { pid: u32, tid: u32 },
-    /// A futex word was woken. `addr` is a guest address.
-    Futex { pid: u32, addr: u64 },
+    /// A futex word was woken. `addr` is a guest address in the address space
+    /// `space` (`MemoryManager::address_space_id`), which a `vfork` child
+    /// shares with its parent.
+    Futex { space: u64, addr: u64 },
     /// A process entered the stopped state.
     ProcessStopped { pid: u32 },
     /// A stopped process was continued.
@@ -993,7 +995,7 @@ mod tests {
             channel: d,
             kind: WaitKind::Futex,
             sources: alloc::vec![WakeSource::Futex {
-                pid: 3,
+                space: 3,
                 addr: 0x1000
             }],
             deadline: None,

@@ -702,11 +702,11 @@ impl Parks {
         }
     }
 
-    /// `FUTEX_WAKE[_BITSET]`: wake at most `max` waiters on `(pid, addr)`
-    /// whose bitset intersects `bitset`, oldest first. Returns how many woke.
-    pub fn futex_wake(&mut self, pid: u32, addr: u64, max: usize, bitset: u32) -> usize {
+    /// `FUTEX_WAKE[_BITSET]`: wake at most `max` waiters on `addr` in
+    /// the address space `space` whose bitset intersects `bitset`, oldest first. Returns how many woke.
+    pub fn futex_wake(&mut self, space: u64, addr: u64, max: usize, bitset: u32) -> usize {
         let resume = &self.resume;
-        let woken = self.queue.wake_limited(WakeSource::Futex { pid, addr }, max, |s| {
+        let woken = self.queue.wake_limited(WakeSource::Futex { space, addr }, max, |s| {
             match resume.get(&s.id) {
                 Some(Resume::Futex { bitset: mine, .. }) => mine & bitset != 0,
                 Some(_) | None => false,
@@ -726,13 +726,13 @@ impl Parks {
 
     /// `FUTEX_REQUEUE` tail: move at most `max` waiters from `from` to `to`
     /// without waking them. Returns how many moved.
-    pub fn futex_requeue(&mut self, pid: u32, from: u64, to: u64, max: usize) -> usize {
+    pub fn futex_requeue(&mut self, space: u64, from: u64, to: u64, max: usize) -> usize {
         if from == to {
             return 0;
         }
         self.queue.retarget(
-            WakeSource::Futex { pid, addr: from },
-            WakeSource::Futex { pid, addr: to },
+            WakeSource::Futex { space, addr: from },
+            WakeSource::Futex { space, addr: to },
             max,
         )
     }
@@ -1921,7 +1921,7 @@ mod tests {
                 pid,
                 tid,
                 WaitKind::Futex,
-                vec![WakeSource::Futex { pid, addr }],
+                vec![WakeSource::Futex { space: u64::from(pid), addr }],
                 deadline,
                 Resume::Futex {
                     bitset: ANY,
@@ -1965,11 +1965,11 @@ mod tests {
     fn a_bitset_wake_skips_waiters_whose_bitset_does_not_intersect() {
         let mut parks = Parks::new();
         parks
-            .park(1, 1, WaitKind::Futex, vec![WakeSource::Futex { pid: 1, addr: 8 }], None,
+            .park(1, 1, WaitKind::Futex, vec![WakeSource::Futex { space: 1, addr: 8 }], None,
                 Resume::Futex { bitset: 0b01, timeout_ns: None })
             .unwrap();
         parks
-            .park(1, 2, WaitKind::Futex, vec![WakeSource::Futex { pid: 1, addr: 8 }], None,
+            .park(1, 2, WaitKind::Futex, vec![WakeSource::Futex { space: 1, addr: 8 }], None,
                 Resume::Futex { bitset: 0b10, timeout_ns: None })
             .unwrap();
         assert_eq!(parks.futex_wake(1, 8, usize::MAX, 0b10), 1);

@@ -1779,7 +1779,7 @@ mod tests {
         const NO_SUCH_FUTEX_OP: u32 = 99;
         reset_test_ring();
         let mut host = ClockHost::at(1, 0);
-        let outcome = sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, NO_SUCH_FUTEX_OP, 0, 0, 0, 0);
+        let outcome = sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, NO_SUCH_FUTEX_OP, 0, 0, 0, 0);
         assert_eq!(outcome.err(), Some(wasm_posix_shared::Errno::ENOSYS));
         assert!(logged().is_empty(), "an implemented syscall's ENOSYS was reported: {:?}", texts_logged());
         assert_eq!(host.clock_reads, 0, "nothing was reported, so nothing was stamped");

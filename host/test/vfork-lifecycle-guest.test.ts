@@ -11,6 +11,7 @@ const fatalProgram = resolveBinary("programs/vfork-fatal-lifecycle.wasm");
 const externalSignalProgram = resolveBinary(
   "programs/vfork-external-signal.wasm",
 );
+const futexProgram = resolveBinary("programs/vfork-futex.wasm");
 const stateProgram = resolveBinary("programs/vfork-posix-state.wasm");
 const execChild = resolveBinary("programs/exec-child.wasm");
 
@@ -135,6 +136,14 @@ describe("production vfork lifecycle", () => {
       ]);
     },
   );
+
+  it("lets the child and the parent's other threads wake each other", async () => {
+    const result = await runCentralizedProgram({
+      programPath: futexProgram, argv: ["vfork-futex"], useDefaultRootfs: false, timeout: 15_000,
+    });
+    expect(result.stdout).toBe("PASS\n");
+    expect(result.exitCode, result.stderr).toBe(0);
+  });
 
   it(
     "releases the parent after exact trap and signal teardown",

@@ -12563,6 +12563,7 @@ fn channel_futex(uaddr: u64, op: u32, val: u32, timeout: u64, uaddr2: u64, val3:
     report_park(syscalls::sys_futex(
         &mut host,
         task,
+        proc.memory.address_space_id(),
         uaddr,
         op,
         val,

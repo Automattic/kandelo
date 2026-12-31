@@ -19740,9 +19740,11 @@ pub enum ParkOutcome {
 /// The futex word is read through [`HostIO::proc_read_bytes`], the kernel's
 /// cross-memory primitive, and compared once on that copy.
 ///
-/// `FUTEX_PRIVATE_FLAG` is accepted and ignored: waits are keyed by
-/// `(pid, address)`, and Kandelo processes never share a linear memory, so a
-/// shared futex and a private one name the same queue.
+/// `FUTEX_PRIVATE_FLAG` is accepted and ignored: waits are keyed by the
+/// address space and the address, so a shared futex and a private one name the
+/// same queue. `space` is the caller's `MemoryManager::address_space_id`. It is
+/// not the caller's pid, because a `vfork` child runs in its parent's memory
+/// and must be able to wait for the parent's other threads and to wake them.
 ///
 /// Known gap: `FUTEX_WAKE_OP` does not perform its atomic read-modify-write of
 /// `*uaddr2` (the cross-memory primitive is a copy, not an atomic RMW); it
@@ -19752,6 +19754,7 @@ pub enum ParkOutcome {
 pub fn sys_futex(
     host: &mut dyn HostIO,
     task: GuestTask,
+    space: u64,
     uaddr: u64,
     op: u32,
     val: u32,
@@ -19793,7 +19796,7 @@ pub fn sys_futex(
     // argument slot, as an integer.
     let val2 = timeout as u32;
     let wake = |addr: u64, max: u32, bitset: u32| -> usize {
-        crate::wait_park::with(|parks| parks.futex_wake(pid, addr, max as usize, bitset))
+        crate::wait_park::with(|parks| parks.futex_wake(space, addr, max as usize, bitset))
     };
 
     match command {
@@ -19841,7 +19844,7 @@ pub fn sys_futex(
                     pid,
                     tid,
                     crate::wait_queue::WaitKind::Futex,
-                    alloc::vec![crate::wait_queue::WakeSource::Futex { pid, addr: uaddr }],
+                    alloc::vec![crate::wait_queue::WakeSource::Futex { space, addr: uaddr }],
                     deadline,
                     crate::wait_park::Resume::Futex {
                         bitset,
@@ -19869,7 +19872,7 @@ pub fn sys_futex(
             }
             let woken = wake(uaddr, val, FUTEX_BITSET_MATCH_ANY);
             let moved = crate::wait_park::with(|parks| {
-                parks.futex_requeue(pid, uaddr, uaddr2, val2 as usize)
+                parks.futex_requeue(space, uaddr, uaddr2, val2 as usize)
             });
             // Linux: REQUEUE returns the number woken; CMP_REQUEUE the number
             // woken or requeued.
@@ -26869,7 +26872,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         host.proc_memory[0x100..0x104].copy_from_slice(&7u32.to_le_bytes());
         assert_eq!(
-            sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, FUTEX_WAIT_OP, 6, 0, 0, 0),
+            sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, FUTEX_WAIT_OP, 6, 0, 0, 0),
             Err(Errno::EAGAIN)
         );
         assert_eq!(crate::wait_park::with(|p| p.len()), 0, "a mismatch must not park");
@@ -26878,12 +26881,12 @@ pub(crate) mod tests {
     #[test]
     fn futex_wait_parks_in_the_kernel_and_a_wake_decides_zero() {
         let mut host = MockHostIO::new();
-        let outcome = sys_futex(&mut host, GuestTask::wasm32(5, 6), 0x100, FUTEX_WAIT_OP, 0, 0, 0, 0).unwrap();
+        let outcome = sys_futex(&mut host, GuestTask::wasm32(5, 6), 5, 0x100, FUTEX_WAIT_OP, 0, 0, 0, 0).unwrap();
         let ParkOutcome::Parked(generation) = outcome else {
             panic!("a matching word must park, got {outcome:?}");
         };
         assert_eq!(
-            sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, FUTEX_WAKE_OP_WAKE, 1, 0, 0, 0),
+            sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, FUTEX_WAKE_OP_WAKE, 1, 0, 0, 0),
             Ok(ParkOutcome::Done(1))
         );
         let done = crate::wait_park::with(|p| p.take_completions());
@@ -26895,20 +26898,20 @@ pub(crate) mod tests {
     fn futex_rejects_a_misaligned_or_unreadable_word() {
         let mut host = MockHostIO::new();
         assert_eq!(
-            sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x102, FUTEX_WAIT_OP, 0, 0, 0, 0),
+            sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x102, FUTEX_WAIT_OP, 0, 0, 0, 0),
             Err(Errno::EINVAL)
         );
         // The last aligned word of guest memory is readable; one past it is not.
         let last = host.proc_memory.len() as u64 - 4;
         assert_eq!(
-            sys_futex(&mut host, GuestTask::wasm32(5, 5), last, FUTEX_WAIT_OP, 0, 0, 0, 0).map(|_| ()),
+            sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, last, FUTEX_WAIT_OP, 0, 0, 0, 0).map(|_| ()),
             Ok(()),
             "an aligned word inside memory is readable"
         );
         crate::wait_park::retire_process(5);
         let end = host.proc_memory.len() as u64;
         assert_eq!(
-            sys_futex(&mut host, GuestTask::wasm32(5, 5), end, FUTEX_WAIT_OP, 0, 0, 0, 0),
+            sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, end, FUTEX_WAIT_OP, 0, 0, 0, 0),
             Err(Errno::EFAULT)
         );
     }
@@ -26920,7 +26923,7 @@ pub(crate) mod tests {
             host.proc_memory[0x200..0x208].copy_from_slice(&sec.to_le_bytes());
             host.proc_memory[0x208..0x210].copy_from_slice(&nsec.to_le_bytes());
             assert_eq!(
-                sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, FUTEX_WAIT_OP, 0, 0x200, 0, 0),
+                sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, FUTEX_WAIT_OP, 0, 0x200, 0, 0),
                 Err(Errno::EINVAL),
                 "({sec}, {nsec})"
             );
@@ -26953,7 +26956,7 @@ pub(crate) mod tests {
             host.proc_memory[0x208..0x210]
                 .copy_from_slice(&(now_nsec + 100_000).to_le_bytes());
             let outcome =
-                sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, op, 0, 0x200, 0, u32::MAX).unwrap();
+                sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, op, 0, 0x200, 0, u32::MAX).unwrap();
             assert!(matches!(outcome, ParkOutcome::Parked(_)), "realtime={realtime}");
             let monotonic_now = 123_456i64 * 1_000_000_000 + 500_000_000;
             assert_eq!(
@@ -26966,7 +26969,7 @@ pub(crate) mod tests {
             // An absolute deadline already passed times out without parking.
             host.proc_memory[0x200..0x208].copy_from_slice(&(now_sec - 1).to_le_bytes());
             assert_eq!(
-                sys_futex(&mut host, GuestTask::wasm32(5, 5), 0x100, op, 0, 0x200, 0, u32::MAX),
+                sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, op, 0, 0x200, 0, u32::MAX),
                 Err(Errno::ETIMEDOUT),
                 "realtime={realtime}"
             );
@@ -26982,14 +26985,14 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let waiter = GuestTask { pid: 5, tid: 6, pointer_width: 8 };
         let waker = GuestTask { pid: 5, tid: 5, pointer_width: 8 };
-        let outcome = sys_futex(&mut host, waiter, 0x100, FUTEX_WAIT_OP, 0, 0, 0, 0).unwrap();
+        let outcome = sys_futex(&mut host, waiter, 5, 0x100, FUTEX_WAIT_OP, 0, 0, 0, 0).unwrap();
         assert!(matches!(outcome, ParkOutcome::Parked(_)));
         assert_eq!(
-            sys_futex(&mut host, waker, 0x1_0000_0100, FUTEX_WAKE_OP_WAKE, 1, 0, 0, 0),
+            sys_futex(&mut host, waker, 5, 0x1_0000_0100, FUTEX_WAKE_OP_WAKE, 1, 0, 0, 0),
             Ok(ParkOutcome::Done(0))
         );
         assert_eq!(
-            sys_futex(&mut host, waker, 0x200, FUTEX_WAKE_OP_CODE, 0, 1, 0x1_0000_0100, 0),
+            sys_futex(&mut host, waker, 5, 0x200, FUTEX_WAKE_OP_CODE, 0, 1, 0x1_0000_0100, 0),
             Ok(ParkOutcome::Done(0))
         );
         crate::wait_park::retire_process(5);

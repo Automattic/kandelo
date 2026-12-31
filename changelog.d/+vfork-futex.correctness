@@ -1,0 +1,1 @@
+**A `vfork()` child and its parent's other threads can wake each other.** They share memory, but a lock that one held never woke the other, so a multithreaded program could hang while it started another.
