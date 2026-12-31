@@ -105,7 +105,7 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
         try {
           await internals(host).start(boot);
           return await checkRustSdkUpgrade(
-            () => host,
+            () => internals(host),
             async () => {
               await host.destroy();
               host = createHost();
