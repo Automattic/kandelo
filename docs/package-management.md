@@ -682,24 +682,15 @@ WordPress install. It is the general fix: any threaded installer benefits,
 where the alternatives (a pinned pre-bootstrapped `/var/lib/mysql`, or accepting
 `lamp` as non-reproducible) fix one package or none.
 
-**Why the scheduler waits for blocking waits to move into Rust.** To
-choose the next thread deterministically, the kernel must know every
-thread's state (running, runnable, or blocked and on what) and must
-decide every wakeup itself. Today most of that lives in the host:
-`futex` waits and wakes are handled entirely in
-`host/src/kernel/driver.ts` with `Atomics.waitAsync`/`Atomics.notify`,
-and the Rust kernel never sees them; sleeps, `waitpid`, signal waits and
-the poll/select/accept/lock retries are parked in host lists and resumed
-by host timers, several of them polling every 10, 50 or 500 ms of real
-time. A wakeup decided by a host timer arrives at a real-time moment, so
-a scheduler on top of it would still depend on host timing; and building
-the scheduler in TypeScript would grow the host kernel surface the
-Rust-first contract is shrinking. So the order is: first move futex,
-sleep, timed-wait and `waitpid` parking into the Rust wait queue
-(`crates/runtime-core/src/wait_queue.rs`, which already owns the
-deadlines), then add the scheduler in Rust on top. Until then the gap
-stays recorded here and in `docs/future-improvements.md` ("MariaDB's
-bootstrap is not reproducible").
+**What the scheduler builds on.** To choose the next thread
+deterministically, the kernel must know every thread's state (running,
+runnable, or blocked and on what) and must decide every wakeup itself. It
+does: futex waits, sleeps, `waitpid`, signal waits and the
+poll/select/accept/lock retries are parked and woken in Rust
+(`crates/runtime-core/src/wait_queue.rs` and the `wait_*.rs` files beside
+it). The scheduler itself is not written. Until it is, the gap stays
+recorded here and in `docs/future-improvements.md` ("MariaDB's bootstrap is
+not reproducible").
 
 What the build already does, so the remaining difference is only thread
 order: the bootstrap runs to completion instead of a fixed wait and a

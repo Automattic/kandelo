@@ -225,7 +225,7 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
-- **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserComputer` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
+- **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserComputer` a pre-built VFS image, the main thread transfers its bytes to the kernel worker, which zstd-decodes them, and the kernel parses the image and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserMachine`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
@@ -415,8 +415,8 @@ pipe pair.
 
 ### Networking
 - POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 machine-to-machine networking
-- Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
-- IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
+- Partial AF_INET6 streams and datagrams for `::`/`::1`, also between processes; neither provides external or virtual-network IPv6
+- Loopback datagrams over IPv4 (unicast and multicast), IPv6 (unicast) and AF_UNIX route between processes
 - A network session gives Kandelo machines IPv4 addresses on a link of their own, which WebRTC carries between computers (see [network sessions](#purpose-checked-browser-peer-connections))
 - Our own pages can use `BrowserMachine.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
@@ -3134,8 +3134,8 @@ use the composer, and it changes no file of the image.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
    `BrowserComputer.start({ from })`; with `transferImage`, that takes the
    caller's buffer without a copy. The main thread
-   zstd-decodes it and transfers the bytes to the kernel worker; the kernel
-   loads it with `kernel_start`, refusing an image whose ABI,
+   transfers the bytes to the kernel worker, which zstd-decodes them; the kernel
+   loads the image with `kernel_start`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only
    names (lazy files and lazy archives) are resolved by the host on first
    read (`host_resolve_resource`) and kept and checked by the kernel. The
