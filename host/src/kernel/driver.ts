@@ -3356,8 +3356,8 @@ export class KernelDriver {
       }
       const answer = effects.flatMap(decodeProgramRecords);
       // Before anything else can use the kernel.
-      for (const { kind, task: pid, c: replaces } of answer) {
-        if (kind === PROGRAM_CONTROL.effects.start && replaces === 1) this.#imageReplacedWithinKernelEntry(pid, entry);
+      for (const { kind, task: pid } of answer) {
+        if (kind === PROGRAM_CONTROL.effects.replace) this.#imageReplacedWithinKernelEntry(pid, entry);
       }
       // A launch ends its caller's wait, and an ended process can end others'.
       this.#settleWithinKernelEntry(entry);

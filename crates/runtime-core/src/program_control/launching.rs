@@ -4,7 +4,9 @@
 //! The host waits for bytes that are not here yet, compiles, makes the memory
 //! and starts the Worker. Nothing about the child is final before the commit,
 //! and once that is done the caller has its answer: whatever happens to the
-//! Worker after that happens to the child. The memory of a program for a
+//! Worker after that happens to the child. A program that takes the place of
+//! another starts only when the Workers of that one are gone. If the process
+//! ends before, it never does. The memory of a program for a
 //! memory group is a place there (`group_place`), and is reserved as early.
 //!
 //! A `fork` child goes on in the program of its parent, so there is nothing to
@@ -12,7 +14,8 @@
 //! which stops there, and the child runs on once the kernel says so. The
 //! caller of `vfork` waits longer: until the child uses its memory no more.
 
-use alloc::vec::Vec;
+use super::ending::{Program, Succession};
+use alloc::{collections::BTreeMap, vec::Vec};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::program_control::{Record, drop, effect, fact};
@@ -126,6 +129,9 @@ enum Phase {
     AwaitingImage,
     Preparing { target: u32, group: u32 },
     Prepared { target: u32, group: u32 },
+    /// It is the image of the process. The program before it, which is `old` once
+    /// the host has named it, still has Workers.
+    Replacing { group: u32, secure: bool, old: Option<u64> },
     /// The `vfork` child runs, or did, on its caller's memory.
     Lent,
     /// It uses that memory no more, or nobody knows.
@@ -185,8 +191,19 @@ impl Launch {
         };
     }
 
-    /// Go as far as what is known allows. Returns whether the launch is over.
-    pub(super) fn advance(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) -> bool {
+    /// Exec put another program in the place of `program`, which process `pid`
+    /// ran. That may be this one.
+    pub(super) fn replaces(&mut self, pid: u32, program: u64) {
+        if let Phase::Replacing { old: old @ None, .. } = &mut self.phase && self.order.pid == pid {
+            *old = Some(program);
+        }
+    }
+
+    /// Go as far as what is known allows. `programs` are the ones that end.
+    /// Returns whether the launch is over.
+    pub(super) fn advance(
+        &mut self, kernel: &mut dyn LaunchKernel, programs: &BTreeMap<u64, Program>, out: &mut Vec<Record>,
+    ) -> bool {
         loop {
             let order = self.order;
             let mut tell = |kind, a, b, c| {
@@ -265,10 +282,15 @@ impl Launch {
                             continue;
                         }
                     };
-                    if order.place != Place::Child {
+                    if order.place == Place::Caller {
                         kernel.answer(&order, Ok(()), true);
-                        let replaces = u32::from(order.place == Place::Caller);
-                        tell(effect::START, group, u32::from(secure), replaces);
+                        tell(effect::REPLACE, 0, 0, 0);
+                        self.phase = Phase::Replacing { group, secure, old: None };
+                        continue;
+                    }
+                    if order.place == Place::Empty {
+                        kernel.answer(&order, Ok(()), true);
+                        tell(effect::START, group, u32::from(secure), 0);
                         return true;
                     }
                     let kept = kernel.answer(&order, Ok(()), false);
@@ -276,6 +298,20 @@ impl Launch {
                         tell(effect::START, group, u32::from(secure), 0);
                     } else {
                         tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
+                    }
+                    return true;
+                }
+                Phase::Replacing { group, secure, old } => {
+                    let succession = match old {
+                        // The commit itself can have ended the process.
+                        _ if kernel.ended(order.pid) => Succession::None,
+                        None => Succession::NotYet,
+                        Some(old) => programs.get(&old).map_or(Succession::None, Program::succession),
+                    };
+                    match succession {
+                        Succession::NotYet => return false,
+                        Succession::Open => tell(effect::START, group, u32::from(secure), 1),
+                        Succession::None => tell(effect::DROP, drop::ENDED, 0, 0),
                     }
                     return true;
                 }

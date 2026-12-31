@@ -3,19 +3,25 @@ use alloc::{vec, vec::Vec};
 use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::program_control::{RECORD_BYTES, drop};
 
-/// For tests in which nothing starts.
-/// Remembers the processes that it had to reap.
+/// For tests about programs that end. If one is launched, nothing is in its
+/// way.
 #[derive(Default)]
-pub(super) struct NoLaunches(pub Vec<u32>);
+pub(super) struct NoLaunches {
+    /// The processes that it had to reap.
+    pub reaped: Vec<u32>,
+    pub ended: bool,
+}
 
 impl LaunchKernel for NoLaunches {
-    fn open(&mut self, _: &Order) -> Result<(u32, u32), Errno> { unreachable!() }
-    fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> { unreachable!() }
-    fn ended(&mut self, _: u32) -> bool { unreachable!() }
-    fn reap(&mut self, pid: u32) { self.0.push(pid) }
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> { Ok((order.caller_pid, REQUEST)) }
+    fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> {
+        Ok(Found { target: TARGET, backend: Backend::Own })
+    }
+    fn ended(&mut self, _: u32) -> bool { self.ended }
+    fn reap(&mut self, pid: u32) { self.reaped.push(pid) }
     fn in_group(&mut self, pid: u32) -> bool { pid == IN_GROUP }
-    fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { unreachable!() }
-    fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { unreachable!() }
+    fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { Ok(false) }
+    fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { true }
     fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
 }
 
@@ -35,6 +41,7 @@ struct Fake {
     place: Place,
     ended: bool,
     commit: Result<bool, Errno>,
+    ends_with_commit: bool,
     caller_lives: bool,
     committed: u32,
     answers: Vec<Result<(), Errno>>,
@@ -65,6 +72,7 @@ impl LaunchKernel for Fake {
         assert_eq!(target, TARGET);
         assert!(!self.ended, "an ended child gets no program");
         self.committed += 1;
+        self.ended |= self.ends_with_commit;
         self.commit
     }
     fn answer(&mut self, _: &Order, result: Result<(), Errno>, runs: bool) -> bool {
@@ -80,6 +88,8 @@ struct Machine {
     control: ProgramControl,
     kernel: Fake,
     id: u64,
+    /// The process of the program that `old_program` is about.
+    pid: u32,
 }
 
 impl Machine {
@@ -90,6 +100,7 @@ impl Machine {
             place: Place::Child,
             ended: false,
             commit: Ok(false),
+            ends_with_commit: false,
             caller_lives: true,
             committed: 0,
             answers: Vec::new(),
@@ -100,9 +111,26 @@ impl Machine {
         let place = kernel.place;
         control.launch(&mut kernel, place, PARENT, PARENT + 90, |named| id = named);
         assert_eq!(id, KERNEL_PROGRAMS);
-        let mut machine = Self { control, kernel, id };
+        let mut machine = Self { control, kernel, id, pid: PARENT };
         let effects = machine.tell(&[]);
         (machine, effects)
+    }
+
+    /// The caller asks for another program.
+    fn launches_again(&mut self) {
+        let place = self.kernel.place;
+        self.control.launch(&mut self.kernel, place, PARENT, PARENT + 90, |named| self.id = named);
+        assert_eq!(self.tell(&[]), [PREPARE]);
+    }
+
+    /// Report that `kind` happened to a program without Workers, and return what
+    /// follows for the launch.
+    fn old_program(&mut self, program: u64, kind: u32, a: u32) -> Vec<Record> {
+        let mut effects = Vec::new();
+        let fact = Record { kind, program, task: self.pid, a, ..Record::default() };
+        self.control.report(&mut self.kernel, &[fact], &mut effects).unwrap();
+        effects.retain(|effect| effect.program == self.id);
+        effects
     }
 
     /// Report facts and return the effects, as kind and `a`.
@@ -255,16 +283,97 @@ fn a_program_for_the_callers_own_process_makes_no_child() {
         for group in [0, 3] {
             let (mut machine, effects) = Machine::new(|kernel| {
                 kernel.place = place;
+                kernel.commit = Ok(true);
                 kernel.find = vec![Ok(if group == 0 { Backend::Own } else { Backend::Group(group) })];
             });
             assert_eq!(effects, [PREPARE]);
-            // Whoever called is gone with the commit, so nothing waits for a
-            // start.
-            let effects = machine.tell_all(&[PREPARED]);
-            let start = Record { kind: effect::START, program: machine.id, task: PARENT, a: group, b: 0, c: replaces };
-            assert_eq!(effects, [start]);
-            assert_eq!((machine.kernel.committed, machine.over()), (1, true));
+            let mut effects = machine.tell_all(&[PREPARED]);
+            // Whoever called is gone with the commit.
+            assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (1, &[Ok(())][..]));
+            if place == Place::Caller {
+                assert_eq!((effects.len(), effects[0].kind, effects[0].task), (1, effect::REPLACE, PARENT));
+                assert_eq!(machine.tell(&[PREPARED]), []);
+                effects = machine.old_program(OLD, fact::ENDED, reason::REPLACED);
+            }
+            let start = Record { kind: effect::START, program: machine.id, task: PARENT, a: group, b: 1, c: replaces };
+            assert_eq!((effects, machine.over()), (vec![start], true));
         }
+    }
+}
+
+/// The number of the program that `PARENT` ran before.
+const OLD: u64 = 3;
+
+fn replacing() -> Machine {
+    let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
+    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+    machine
+}
+
+#[test]
+fn exec_starts_nothing_in_a_process_that_ended() {
+    // The commit can end it: signals that waited arrive.
+    let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
+    machine.kernel.ends_with_commit = true;
+    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0), GIVEN_UP]);
+    assert!(machine.over());
+    // Any report tells the launch, whether the host has named the old program
+    // or not.
+    let mut machine = replacing();
+    machine.kernel.ended = true;
+    assert_eq!((machine.tell(&[]), machine.over()), (vec![GIVEN_UP], true));
+    let mut machine = replacing();
+    machine.kernel.ended = true;
+    let effects = machine.old_program(OLD, fact::ENDED, reason::REPLACED);
+    assert_eq!((effects[0].kind, effects[0].a, machine.over()), (GIVEN_UP.0, GIVEN_UP.1, true));
+    // An answer that comes late changes nothing.
+    assert_eq!((machine.tell(&[PREPARED]), &machine.kernel.answers[..]), (vec![], &[Ok(())][..]));
+}
+
+#[test]
+fn exec_waits_for_the_program_that_it_replaces_and_no_other() {
+    let mut machine = replacing();
+    // An earlier program of the process gives its memory up, and one of another
+    // process is replaced.
+    assert!(machine.old_program(1, fact::LIVE, 0).is_empty());
+    machine.pid = CHILD;
+    assert!(machine.old_program(2, fact::ENDED, reason::REPLACED).is_empty());
+    machine.pid = PARENT;
+    assert!(!machine.over());
+    assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+}
+
+/// The new program execs before the host has said that it runs.
+#[test]
+fn an_exec_right_after_another_waits_for_its_own_program() {
+    let mut machine = replacing();
+    assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    machine.launches_again();
+    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+    assert_eq!((machine.tell(&[]), machine.over()), (vec![], false));
+    assert_eq!(machine.old_program(OLD + 1, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+}
+
+/// Two threads exec. The commit of one takes the request of the other away.
+#[test]
+fn the_second_of_two_execs_fails_and_leaves_the_first_alone() {
+    for prepared_first in [true, false] {
+        let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
+        let first = machine.id;
+        machine.launches_again();
+        let second = core::mem::replace(&mut machine.id, first);
+        assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+        machine.kernel.commit = Err(Errno::EBADF);
+        let lose = |machine: &mut Machine| {
+            machine.id = second;
+            assert_eq!(machine.tell(&[PREPARED]), [LEFT]);
+            machine.id = first;
+        };
+        if prepared_first { lose(&mut machine) }
+        assert!(!machine.over());
+        assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+        if !prepared_first { lose(&mut machine) }
+        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(()), Err(Errno::EBADF)][..], true));
     }
 }
 

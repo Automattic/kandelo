@@ -70,7 +70,6 @@ export type ProgramDriverKernel = Pick<
   | "beginKernelTeardown"
   | "deactivateProcess"
   | "unregisterProcess"
-  | "retireChannels"
   | "direct"
 > & { readonly channelListeners: { settle(pid: number, space?: ProcessMemorySource): Promise<void> } };
 
@@ -120,9 +119,6 @@ interface Ending<Info> {
   /** Settles when the image is gone, or is known to be retained. */
   readonly done: Promise<EndedProgram>;
   readonly settle: (result: EndedProgram) => void;
-  /** Settles when a replaced image's Workers are gone. */
-  readonly stopped: Promise<void>;
-  readonly settleStopped: () => void;
   exact: boolean;
   /** The kernel's answer to the first detach that got one. */
   superseded?: boolean;
@@ -273,23 +269,16 @@ export class ProgramDriver<Info extends ProgramImage> {
 
   /**
    * Exec committed another image, which told the Workers of `image` to
-   * leave. Resolves when they are gone, and the new image may start.
-   * `succeeded`, `exited` or `failed` must follow. `mainLeaves` is false if
-   * the main Worker could not be told.
+   * leave. The kernel starts the new image when they are gone. `succeeded`,
+   * `exited` or `failed` must follow. `mainLeaves` is false if the main Worker
+   * could not be told.
    */
-  async replaced(pid: number, image: Info, mainLeaves: boolean): Promise<void> {
-    await this.#begin(pid, image, { kind: FACT.ended, a: REASON.replaced }, mainLeaves).stopped;
-    // Its threads gave up their channels when they ended. That of the main one
-    // may keep a page of its memory group in use.
-    if (image.space || image.workerAbsence?.proven || image.workerQuiescence?.settled) {
-      await this.#host.kernel().retireChannels(pid, addressSpaceOf(image));
-    }
+  replaced(pid: number, image: Info, mainLeaves: boolean): void {
+    this.#begin(pid, image, { kind: FACT.ended, a: REASON.replaced }, mainLeaves);
   }
 
   /** Another image was registered as `pid`, so exec is done with `image`. */
   async succeeded(pid: number, image: Info): Promise<EndedProgram> {
-    // An exec can fail before it got to stopping the old image.
-    if (!this.hasEnded(image)) await this.replaced(pid, image, false);
     const ending = this.#byImage.get(image)!;
     if (this.#endings.has(ending.id)) this.#report([{ kind: FACT.succeeded, program: ending.id }]);
     return ending.done;
@@ -361,7 +350,6 @@ export class ProgramDriver<Info extends ProgramImage> {
       return known;
     }
     let settle!: (result: EndedProgram) => void;
-    let settleStopped!: () => void;
     const id = this.#nextId++;
     const ending: Ending<Info> = {
       id,
@@ -371,9 +359,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       threads: new Map(this.#host.current(pid) !== image ? []
         : this.#host.takeThreads(pid).map((thread) => [thread.tid, thread])),
       done: new Promise((resolve) => { settle = resolve; }),
-      settle: (result) => { settle(result); settleStopped(); },
-      stopped: new Promise((resolve) => { settleStopped = resolve; }),
-      settleStopped: () => settleStopped(),
+      settle,
       exact: false,
     };
     this.#endings.set(id, ending);
@@ -496,9 +482,6 @@ export class ProgramDriver<Info extends ProgramImage> {
             return false;
           })
           .then((joined) => this.#report([{ kind: FACT.workerGone, program, task, a: joined ? 1 : 0 }]));
-        break;
-      case EFFECT.stopped:
-        ending.settleStopped();
         break;
       case EFFECT.detach:
         void this.#detach(ending, a === PROGRAM_CONTROL.detach.keepProcess);

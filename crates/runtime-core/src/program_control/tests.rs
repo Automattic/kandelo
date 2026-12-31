@@ -4,7 +4,7 @@ use super::launching_tests::NoLaunches;
 use super::*;
 use alloc::{vec, vec::Vec};
 use std::collections::{BTreeMap, HashSet};
-use wasm_posix_shared::program_control::{RECORD_BYTES, detach, outcome};
+use wasm_posix_shared::program_control::{RECORD_BYTES, detach, drop, outcome};
 
 const PID: u32 = 7;
 const THREADS: [u32; 2] = [8, 9];
@@ -18,6 +18,8 @@ enum Behavior {
     Loading,
     /// It never sends its fence.
     Stuck,
+    /// It ends without a fence, and the host sees that.
+    Crashes,
     /// It was never constructed.
     Absent,
 }
@@ -51,8 +53,21 @@ struct Host {
     memory: Option<u64>,
     /// Memories the host was told to make.
     made: Vec<u64>,
-    /// What the host answers once a replaced image stopped.
-    after_stop: Vec<Record>,
+    /// How exec goes on in this machine, if it does.
+    exec: Option<Exec>,
+}
+
+/// Process `PID` execs. The launch is a real one; its kernel says whether the
+/// process lives.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Exec {
+    ended: bool,
+    /// What the host reports once the new program may start.
+    then: Vec<Record>,
+    /// What became of the launch: `START` or `DROP`, and how often.
+    outcome: Vec<u32>,
+    /// The memory made for the new program is back.
+    given_back: u32,
 }
 
 fn fact(kind: u32, program: u64, task: u32, a: u32) -> Record {
@@ -90,7 +105,7 @@ impl Host {
             done: None,
             memory: None,
             made: vec![],
-            after_stop: vec![],
+            exec: None,
         }
     }
 
@@ -130,6 +145,9 @@ impl Host {
                 return;
             }
             facts = self.about(first);
+            if let Some(exec) = &mut self.exec && first.a != reason::REPLACED {
+                exec.ended = true;
+            }
         }
         if first.kind == fact::SHUTDOWN {
             let programs: Vec<u64> = self.workers.keys().map(|(program, _)| *program).collect();
@@ -140,7 +158,7 @@ impl Host {
             }
         }
         if first.kind == fact::FENCE {
-            self.workers.get_mut(&(first.program, first.task)).unwrap().fenced = true;
+            self.workers.get_mut(&(first.program, first.task)).unwrap().fenced = first.a == fence::PROVEN;
         }
         if first.kind == fact::WORKER_GONE {
             self.workers.get_mut(&(first.program, first.task)).unwrap().gone = true;
@@ -150,9 +168,9 @@ impl Host {
 
     fn report(&mut self, facts: Vec<Record>) {
         let mut effects = Vec::new();
-        let mut kernel = NoLaunches::default();
+        let mut kernel = NoLaunches { ended: self.exec.as_ref().is_some_and(|exec| exec.ended), ..Default::default() };
         self.control.report(&mut kernel, &facts, &mut effects).unwrap();
-        self.reaped.extend(kernel.0.iter().map(|pid| u64::from((pid - PID) / 100 + 1)));
+        self.reaped.extend(kernel.reaped.iter().map(|pid| u64::from((pid - PID) / 100 + 1)));
         for effect in effects {
             self.perform(effect);
         }
@@ -165,6 +183,9 @@ impl Host {
             if (only == 0 || only == *program) && leaves && !worker.fenced && !worker.gone {
                 fences.push(vec![fact(fact::FENCE, *program, *task, fence::PROVEN)]);
             }
+            if (only == 0 || only == *program) && worker.behavior == Behavior::Crashes && !worker.gone {
+                fences.push(vec![fact(fact::FENCE, *program, *task, fence::NEVER)]);
+            }
         }
         for fence in fences {
             if !self.pending.contains(&fence) {
@@ -176,6 +197,10 @@ impl Host {
     fn perform(&mut self, record: Record) {
         let Record { kind, task, program, a, b, c } = record;
         assert!(self.done.is_none(), "{record:?} after the machine shut down");
+        if program >= KERNEL_PROGRAMS {
+            assert_eq!(task, PID);
+            return self.go_on_with_exec(record);
+        }
         let retained = self.finished.contains(&(program, outcome::RETAINED));
         if program != 0 && !retained {
             assert!(!self.finished.iter().any(|(gone, _)| *gone == program), "{record:?} after it was gone");
@@ -216,7 +241,7 @@ impl Host {
                 self.pending.push(vec![fact(fact::WORKER_GONE, program, task, 0)]);
             }
             effect::DETACH => {
-                assert!(self.after_stop.iter().all(|fact| fact.kind != fact::SUCCEEDED));
+                assert!(self.exec.as_ref().is_none_or(|exec| exec.ended), "detached a process that lives");
                 assert!(
                     self.workers.iter().all(|((other, _), worker)| *other != program || worker.gone),
                     "detached with a Worker left"
@@ -256,16 +281,58 @@ impl Host {
                 self.finished.push((program, a));
                 assert_eq!(b == 1, self.superseded && a != outcome::RETAINED);
             }
-            effect::STOPPED => {
-                assert!(self.workers.values().all(|worker| worker.gone), "stopped with a Worker left");
-                assert!(self.released.is_empty());
-                self.pending.extend(self.after_stop.iter().map(|fact| vec![*fact]));
-            }
             effect::SHUTDOWN_PROGRESS => assert!(a <= b),
             effect::SHUTDOWN_DONE => self.done = Some(a),
             effect::MAKE_MEMORY => self.made.push(program),
             _ => panic!("{record:?}"),
         }
+    }
+}
+
+impl Host {
+    /// `PID` execs, and the kernel has just committed the new program: its old
+    /// threads were told to leave.
+    fn execs(shape: &[Behavior], then: Vec<Record>) -> Self {
+        let mut host = Self::new(&[shape]);
+        host.exec = Some(Exec { ended: false, then, outcome: vec![], given_back: 0 });
+        let mut kernel = NoLaunches::default();
+        let mut id = 0;
+        host.control.launch(&mut kernel, Place::Caller, PID, PID, |named| id = named);
+        host.leave(1);
+        host.report(vec![fact(fact::PREPARED, id, 0, 0)]);
+        assert_eq!(host.pending.last().unwrap()[0].a, reason::REPLACED);
+        host
+    }
+
+    fn go_on_with_exec(&mut self, Record { kind, a, c, .. }: Record) {
+        let exec = self.exec.as_mut().unwrap();
+        match kind {
+            effect::PREPARE => {}
+            effect::REPLACE => self.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]),
+            effect::START => {
+                assert!(!exec.ended && c == 1);
+                assert!(self.workers.values().all(|worker| worker.gone), "started with a Worker left");
+                assert!(self.released.is_empty());
+                exec.outcome.push(kind);
+                self.pending.extend(exec.then.iter().map(|fact| vec![*fact]));
+            }
+            effect::DROP => {
+                assert_eq!(a, drop::ENDED);
+                exec.outcome.push(kind);
+                exec.given_back += 1;
+            }
+            _ => panic!("effect {kind} for a launch"),
+        }
+    }
+
+    /// The launch and the old program are both forgotten.
+    fn exec_is_over(&self, outcomes: &[u32]) {
+        one_released(self);
+        assert!(self.control.launches.is_empty() && self.control.programs.is_empty());
+        let exec = self.exec.as_ref().unwrap();
+        let [outcome] = exec.outcome[..] else { panic!("{:?}", exec.outcome) };
+        assert!(outcomes.contains(&outcome));
+        assert_eq!(exec.given_back, u32::from(outcome == effect::DROP));
     }
 }
 
@@ -307,6 +374,8 @@ const SHAPES: &[&[Behavior]] = {
         &[Stuck, Leaves],
         &[Leaves, Loading, Stuck],
         &[Leaves, Absent],
+        &[Crashes],
+        &[Leaves, Crashes],
     ]
 };
 
@@ -327,7 +396,7 @@ fn an_exit_releases_everything_once_in_every_order() {
             assert!(host.recorded.is_empty());
             assert_eq!(host.detached, [(1, detach::KEEP_PROCESS)]);
             assert_eq!(host.reaped, [1]);
-            if shape.contains(&Behavior::Stuck) {
+            if shape.contains(&Behavior::Stuck) || shape.contains(&Behavior::Crashes) {
                 assert_eq!(host.finished, [(1, outcome::FORCED)]);
             }
         });
@@ -442,40 +511,83 @@ fn a_launch_that_failed_leaves_no_process() {
     }
 }
 
+fn ends(why: u32, status: u32) -> Record {
+    Record { b: status, ..fact(fact::ENDED, 1, PID, why) }
+}
+
 #[test]
 fn a_replaced_image_keeps_its_memory_until_its_successor_took_over() {
     for shape in SHAPES {
-        let mut host = Host::new(&[shape]);
-        // It was told to leave by the exec itself.
-        host.leave(1);
-        host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+        let mut host = Host::execs(shape, vec![fact(fact::SUCCEEDED, 1, PID, 0)]);
         host.superseded = true;
-        host.after_stop = vec![fact(fact::SUCCEEDED, 1, PID, 0)];
         explore(host, &|host| {
-            one_released(host);
+            host.exec_is_over(&[effect::START]);
             assert!(host.published.is_empty() && host.reaped.is_empty());
         });
     }
 }
 
+/// Before the old program is gone, or after the new one could start.
 #[test]
 fn a_process_that_dies_during_exec_ends_with_its_old_image() {
     for shape in SHAPES {
-        for early in [false, true] {
-            let mut host = Host::new(&[shape]);
-            host.leave(1);
-            let mut end = fact(fact::ENDED, 1, PID, reason::EXITED);
-            end.b = 137;
-            if early {
-                host.pending.push(vec![end]);
-            } else {
-                host.after_stop = vec![end];
+        for why in [reason::EXITED, reason::FAILED] {
+            let late = Host::execs(shape, vec![ends(why, 137)]);
+            let mut early = Host::execs(shape, vec![]);
+            early.pending.push(vec![ends(why, 137)]);
+            for (host, outcomes) in [(late, &[effect::START][..]), (early, &[effect::START, effect::DROP])] {
+                explore(host, &|host| {
+                    host.exec_is_over(outcomes);
+                    assert_eq!(host.published, [(1, 137)]);
+                    assert_eq!(host.reaped, [1]);
+                });
             }
-            host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+        }
+    }
+}
+
+/// A Worker that crashes while it leaves, and a host that gives the old program
+/// up. Neither waits for the kernel to know that the process ended.
+#[test]
+fn a_launch_never_waits_for_a_program_that_ends_otherwise() {
+    for shape in SHAPES {
+        for end in [ends(reason::FAILED, 139), ends(reason::ABANDONED, detach::KEEP_PROCESS)] {
+            for before in [false, true] {
+                let mut host = Host::execs(shape, vec![]);
+                let replaced = host.pending.pop().unwrap();
+                if !before {
+                    host.pending.push(replaced.clone());
+                    host.deliver(host.pending.len() - 1);
+                }
+                let facts = host.about(end);
+                // The kernel believes that the process lives.
+                host.report(facts);
+                if before {
+                    host.pending.push(replaced);
+                    host.deliver(host.pending.len() - 1);
+                }
+                assert_eq!(host.exec.as_ref().unwrap().outcome, [effect::DROP]);
+                assert!(host.control.launches.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shutdown_during_exec_leaves_nothing() {
+    for shape in SHAPES {
+        for ends_too in [false, true] {
+            // The new program is there and ends with the others.
+            let mut host = Host::execs(shape, vec![ends(reason::EXITED, 0)]);
+            // A host answers `REPLACE` before it reports anything else.
+            host.deliver(host.pending.len() - 1);
+            host.pending.push(vec![fact(fact::SHUTDOWN, 0, 0, 0)]);
+            if ends_too {
+                host.pending.push(vec![ends(reason::EXITED, 137)]);
+            }
             explore(host, &|host| {
-                one_released(host);
-                assert_eq!(host.published, [(1, 137)]);
-                assert_eq!(host.reaped, [1]);
+                host.exec_is_over(&[effect::START, effect::DROP]);
+                assert_eq!(host.done, Some(0));
             });
         }
     }
@@ -513,25 +625,21 @@ fn a_process_that_dies_during_exec_ends_as_soon_as_any_other() {
 
 #[test]
 fn a_late_failure_of_a_replaced_image_is_not_its_successors() {
-    let mut host = Host::new(&[&[Behavior::Leaves]]);
-    host.leave(1);
-    host.pending.push(vec![fact(fact::ENDED, 1, PID, reason::REPLACED)]);
+    let mut host = Host::execs(&[Behavior::Leaves], vec![fact(fact::SUCCEEDED, 1, PID, 0)]);
     host.superseded = true;
-    let mut late = fact(fact::ENDED, 1, PID, reason::FAILED);
-    late.b = 139;
-    // Both facts in one report: the successor is there when this one fails.
-    host.after_stop = vec![fact(fact::SUCCEEDED, 1, PID, 0)];
     while !host.pending.is_empty() {
         let mut facts = host.pending.remove(0);
         if facts[0].kind == fact::SUCCEEDED {
-            facts.push(late);
+            // Both facts in one report: the successor is there when this one
+            // fails.
+            facts.push(ends(reason::FAILED, 139));
             host.report(facts);
         } else {
             host.pending.insert(0, facts);
             host.deliver(0);
         }
     }
-    one_released(&host);
+    host.exec_is_over(&[effect::START]);
     assert!(host.published.is_empty() && host.recorded.is_empty());
 }
 
