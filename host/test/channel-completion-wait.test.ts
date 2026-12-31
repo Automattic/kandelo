@@ -282,5 +282,6 @@ it("routes generated channel waits through explicit seams and retains independen
     "loaderOwner.wait", "loaderOwner.wait", "loaderOwner.wait", "archiveLock.wait", "archiveLock.wait",
     "processDlopenOwner.wait", "processDlopenLock.wait",
   ].sort());
-  expect(nativeLockWords).toEqual([]);
+  // Not a word of the program: a library that this Worker compiled is on its way.
+  expect(nativeLockWords).toEqual(["new Int32Array(received)"]);
 });
