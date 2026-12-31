@@ -237,7 +237,6 @@ host/test/host-directories.test.ts	source-only
 host/test/host-file-guest.test.ts	prepared-product
 host/test/host-file-table.test.ts	source-only
 host/test/host-mount-at-tmp.test.ts	prepared-product
-host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
 host/test/host-resolution-imports.test.ts	source-only
 host/test/host-stdin-pipe.test.ts	prepared-product
@@ -404,7 +403,6 @@ host/test/ordinary-process-exit.test.ts	prepared-product
 host/test/orphan-reparent.test.ts	prepared-product
 host/test/overlay-storage.test.ts	source-only
 host/test/owned-job-lifetime.test.ts	source-only
-host/test/owned-job-reap.test.ts	source-only
 host/test/owned-jobs.test.ts	source-only
 host/test/package-runtime-file.test.ts	prepared-product
 host/test/pango-cairo-smoke.test.ts	prepared-product

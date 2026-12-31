@@ -177,7 +177,6 @@ kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → op
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
 kernel_exec_target_read(owner_pid, opaque_target, offset, dst_ptr, dst_capacity) → bytes_read | -errno
 kernel_exec_target_cancel(owner_pid, opaque_target) → 0 | -errno
-kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
 kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | -errno
@@ -2270,9 +2269,8 @@ parent of an adopted child is never signalled.
 Reaping on init's behalf uses the same Rust removal and host-cleanup path as a
 `waitpid()` reap, including the resource-free `Limbo` record kept for a
 group leader that still has group members. That `Limbo` record is not a
-process, so `kernel_get_parent_pid` reports `ESRCH` for it, as
-`kernel_get_process_state` and both process-exit queries do. Otherwise a host
-could mistake a reaped leader for a live process and miss its exit
+process, so `kernel_get_process_exit_status` reports `ESRCH` for it. Otherwise a
+host could mistake a reaped leader for a live process and miss its exit
 notification while another group member remains alive. Only the first publication of an exit has effects.
 Removing a process
 record for any other reason (for example forced teardown) also reparents

@@ -103,11 +103,6 @@ import {
   type KernelScratchRegion,
 } from "./kernel-scratch";
 import {
-  reapHostOwnedExitedProcess as reapHostOwnedExitedProcessFromKernel,
-  reapOwnedJobExitedProcesses as reapOwnedJobExitedProcessesFromKernel,
-  type HostOwnedProcessReapResult,
-} from "./host-owned-process-reap";
-import {
   awaitContent,
   copyPreparedExecTarget,
   prepareProgram,
@@ -2810,133 +2805,62 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Unregister a process. Stops listening on its channels and removes
-   * it from the kernel's process table.
-   */
-  unregisterProcess(
-    pid: number,
-    space?: ProcessMemorySource,
-  ): boolean {
+  /** Let go of the program that `pid` runs, and have the kernel forget the
+   * process: its parent finds none to wait for. */
+  unregisterProcess(pid: number, space?: ProcessMemorySource): boolean {
+    return this.#detach(pid, space, true);
+  }
+
+  /** Let go of the program that `pid` runs. The process stays, ended, until its
+   * parent waits for it. */
+  deactivateProcess(pid: number, space?: ProcessMemorySource): boolean {
+    return this.#detach(pid, space, false);
+  }
+
+  /** Returns false, and does nothing, if `pid` does not run in `space` any more. */
+  #detach(pid: number, space: ProcessMemorySource | undefined, remove: boolean): boolean {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(`process unregister pid=${pid}`);
-    }
+    const what = `detachment of pid=${pid}`;
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError(what);
     let result = true;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process unregister pid=${pid}`,
-      (entry) => {
-        result = this.#unregisterProcessWithinKernelEntry(
-          pid,
-          entry,
-          space,
-        );
+    this.#runImmediateKernelEntry(what, (entry) => {
+      const registration = this.processes.get(pid);
+      if (!registration) return undefined;
+      if (space && registration.source !== space) {
+        result = false;
         return undefined;
-      },
-    );
-    if (deferred) {
-      throw new KernelReentrantEntryError(`process unregister pid=${pid}`);
-    }
+      }
+      this.#revokeStatLeaseBinding(pid, registration.memory);
+      this.direct.releaseWithin(entry, pid, registration.source);
+      for (const channel of registration.channels) this.retireExactChannelAsyncState(channel, entry);
+      this.releaseProcessViews(pid, registration.source);
+      // What it shares is written back from its memory, and failure reports
+      // read its history until now.
+      if (remove) this.#removeProcessWithinKernelEntry(pid, entry);
+      else (this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void)(pid);
+      this.processes.delete(pid);
+      this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
+      if (remove) this.ptyOutputCallbacks.delete(pid);
+      return undefined;
+    });
     return result;
   }
 
-  #unregisterProcessWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    space?: ProcessMemorySource,
-  ): boolean {
-    const registration = this.processes.get(pid);
-    if (!registration) return true;
-    if (space && registration.source !== space) return false;
-    this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.direct.releaseWithin(entry, pid, registration.source);
-
-    this.retireAsyncChannelsForProcess(pid, entry);
-
-    this.releaseProcessViews(pid, registration.source);
-
-
-    // Clean up network listeners/endpoints for this process.
-    this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-
-    // Remove from kernel process table
-    this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
-
-    this.processes.delete(pid);
-
-    this.ptyOutputCallbacks.delete(pid);
-    return true;
-  }
-
-  /**
-   * Deactivate a process's channels without removing it from the kernel
-   * process table. Used for zombie processes that need to remain queryable
-   * (getpgid, setpgid) until reaped by wait/waitpid.
-   */
-  /**
-   * Remove a pid from the wasm kernel's ProcessTable entirely. Used by
-   * the worker-entry's crash path: when a worker dies via a wasm trap
-   * (signature mismatch, OOM, etc.) the kernel never saw a SYS_EXIT, so
-   * its ProcessTable still has the pid in state=Running. After this
-   * runs, the list of processes has it no longer and a parent's
-   * waitpid() returns ECHILD — accurate for "the process really is gone."
-   *
-   * Don't call this for normal exits — the kernel marks those Exited
-   * (zombie) so the parent can still reap.
-   */
+  /** Have the kernel forget `pid`, which never got a program. */
   removeProcessFromKernelTable(pid: number): void {
-    if (!this.#initialized) {
-      throw new Error("Kernel is not initialized for process removal");
-    }
-    this.removeFromKernelProcessTable(pid);
+    this.#runOrDeferKernelEntry(`removal of pid=${pid}`, (entry) => {
+      this.#removeProcessWithinKernelEntry(pid, entry);
+      return undefined;
+    });
   }
 
-  deactivateProcess(
-    pid: number,
-    space?: ProcessMemorySource,
-  ): boolean {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(`process deactivation pid=${pid}`);
+  #removeProcessWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): void {
+    const remove = this.#kernelInstanceForEntry(entry).exports.kernel_remove_process as (pid: number) => number;
+    const result = remove(pid);
+    if (result !== 0 && result !== -ESRCH) {
+      throw new KernelTaskBindingError(pid, undefined, -result, `Kernel could not remove process ${pid}: errno ${-result}`);
     }
-    let result = true;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process deactivation pid=${pid}`,
-      (entry) => {
-        result = this.#deactivateProcessWithinKernelEntry(
-          pid,
-          entry,
-          space,
-        );
-        return undefined;
-      },
-    );
-    if (deferred) {
-      throw new KernelReentrantEntryError(`process deactivation pid=${pid}`);
-    }
-    return result;
-  }
-
-  #deactivateProcessWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    space?: ProcessMemorySource,
-  ): boolean {
-    const registration = this.processes.get(pid);
-    if (!registration) return true;
-    if (space && registration.source !== space) return false;
-    this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.direct.releaseWithin(entry, pid, registration.source);
-    this.retireAsyncChannelsForProcess(pid, entry);
-    this.releaseProcessViews(pid, registration.source);
-    // Failure reports read its history until now, and what it shares is
-    // written back from its memory.
-    const detached = this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void;
-    detached(pid);
-    this.processes.delete(pid);
-    // Clean up network listeners/endpoints for this process.
-    this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-    return true;
+    this.#settleWithinKernelEntry(entry);
   }
 
   /**
@@ -3337,50 +3261,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Remove a process from the kernel's PROCESS_TABLE.
-   * Called when a zombie is reaped by wait/waitpid.
-   */
-  removeFromKernelProcessTable(pid: number): void {
-    this.#runOrDeferKernelEntry(
-      `kernel process removal pid=${pid}`,
-      (entry) => {
-        this.#removeFromKernelProcessTableWithinKernelEntry(
-          pid,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  #removeFromKernelProcessTableWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const removeProcess = this.#kernelInstanceForEntry(entry).exports.kernel_remove_process as
-      ((pid: number) => number) | undefined;
-    if (!removeProcess) {
-      throw new Error("Kernel missing required kernel_remove_process export");
-    }
-    const result = removeProcess(pid);
-    // ESRCH is idempotent success for removal: the requested postcondition is
-    // already true. Every other nonzero result leaves ownership uncertain.
-    if (result !== 0 && result !== -ESRCH) {
-      const errno = result < 0 ? -result : EIO;
-      throw new KernelTaskBindingError(
-        pid,
-        undefined,
-        errno,
-        `Kernel could not remove process ${pid}: errno ${errno}`,
-      );
-    }
-    // Forced removal releases process and final-OFD locks in Rust. Retry peer
-    // waiters from the emitted event before registration teardown can make
-    // this safety-net timer the primary wake path.
-    this.#settleWithinKernelEntry(entry);
-  }
-
-  /**
    * Remove a channel from a process registration (e.g. when a thread exits).
    */
   removeChannel(pid: number, channelOffset: number): void {
@@ -3558,77 +3438,34 @@ export class CentralizedKernelWorker {
       && registration.channels.includes(channel);
   }
 
-  /** Public liveness guard for async Node/browser worker-entry continuations. */
-  isProcessExecutionActive(pid: number): boolean {
-    if (this.#hasEnded(pid)) return false;
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process liveness query pid=${pid}`,
-      );
-    }
-    let active: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process liveness query pid=${pid}`,
-      (entry) => {
-        active = this.#isProcessExecutionActiveWithinKernelEntry(pid, entry);
-        return undefined;
-      },
-    );
-    if (deferred || active === undefined) {
-      throw new KernelReentrantEntryError(
-        `process liveness query pid=${pid}`,
-      );
-    }
-    return active;
-  }
-
-  #isProcessExecutionActiveWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (this.#hasEnded(pid)) return false;
-    try {
-      // kernel_get_process_exit_signal returns -1 while the Process is live
-      // (Running or Stopped), 0 for a normal zombie, a positive signal for
-      // signal death, and a negative errno when the pid no longer exists.
-      return this.#getProcessExitSignal(pid, entry) === -1;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return true;
-    }
-  }
-
   /**
-   * Whether process `pid` may get a Worker that runs in `space`: not if it
-   * ended, which returns its exit status, or if exec gave it another memory or
-   * it is gone (`stale`).
-   * A stopped process may. Its Worker waits at its first system call, as one
-   * does that was computing when the process was stopped.
+   * How the program stands that `pid` runs in `space`, or whatever it runs: it
+   * "runs", also while it is stopped, or the process ended with this exit
+   * status (128 and the signal that ended it), or the program is "gone".
    */
-  workerMayStart(pid: number, space: ProcessMemorySource): "running" | "stale" | number {
+  programState(pid: number, space?: ProcessMemorySource): "runs" | "gone" | number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("process Worker start");
-    }
-    if (this.processes.get(pid)?.source !== space) return "stale";
-    let state: "running" | "stale" | number = "stale";
-    this.#runImmediateKernelEntry("process Worker start", (entry) => {
-      state = this.#processExitStatusWithinKernelEntry(pid, entry)
-        ?? (this.#getProcessExitSignal(pid, entry) === -1 ? "running" : "stale");
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError(`state of pid=${pid}`);
+    const registration = this.processes.get(pid);
+    if (space && (registration?.source !== space || registration.replaced)) return "gone";
+    // The process can be reaped by now.
+    if (registration?.ended !== undefined) return registration.ended;
+    let status = -ESRCH;
+    this.#runImmediateKernelEntry(`state of pid=${pid}`, (entry) => {
+      const read = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_status as (pid: number) => number;
+      status = read(pid);
       return undefined;
     });
-    return state;
+    return status === -1 ? "runs" : status < 0 ? "gone" : status;
   }
 
   /**
    * What it means that the Worker of thread `tid` is done with the program that
    * `pid` runs in `space`: one of `WORKER_LEFT`. `cause` is what stopped the
-   * thread, if it did not return. `cloneWaits` says that the `clone` that made
-   * it can still fail.
+   * thread, if it did not return.
    */
   workerLeft(
-    pid: number, space: ProcessMemorySource, tid: number, cause?: HostProcessFailureCause, cloneWaits = false,
+    pid: number, space: ProcessMemorySource, tid: number, cause?: HostProcessFailureCause,
   ): number {
     // Before any kernel entry: the Worker may have died holding the kernel lock,
     // and the entry would wait for ever.
@@ -3638,10 +3475,8 @@ export class CentralizedKernelWorker {
     if (this.processes.get(pid)?.source !== space) return WORKER_LEFT.expected;
     let meaning: number = WORKER_LEFT.expected;
     this.#runImmediateKernelEntry("the end of a Worker", (entry) => {
-      const left = entry.instance.exports.kernel_worker_left as (
-        pid: number, tid: number, cause: number, cloneWaits: number,
-      ) => number;
-      meaning = left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause), cloneWaits ? 1 : 0);
+      const left = entry.instance.exports.kernel_worker_left as (pid: number, tid: number, cause: number) => number;
+      meaning = left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause));
       if (meaning < 0) throw new Error(`Kernel refused the end of thread ${tid} of process ${pid}: errno ${-meaning}`);
       return undefined;
     });
@@ -4583,33 +4418,6 @@ export class CentralizedKernelWorker {
     });
   }
 
-  #hasEnded(pid: number): boolean {
-    return this.processes.get(pid)?.ended !== undefined;
-  }
-
-  /** The exit status of process `pid`, or 128 and the signal that ended it.
-   * Undefined while it lives, or if it is unknown. */
-  processExitStatus(pid: number): number | undefined {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(`exit status query pid=${pid}`);
-    }
-    let status: number | undefined;
-    this.#runImmediateKernelEntry(`exit status query pid=${pid}`, (entry) => {
-      status = this.#processExitStatusWithinKernelEntry(pid, entry);
-      return undefined;
-    });
-    return status;
-  }
-
-  #processExitStatusWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): number | undefined {
-    const known = this.processes.get(pid)?.ended;
-    if (known !== undefined) return known;
-    const read = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_status as (pid: number) => number;
-    const status = read(pid);
-    return status < 0 ? undefined : status;
-  }
-
   /**
    * Notify the kernel that a host worker for `pid` died asynchronously
    * (uncaught wasm trap, instantiation failure, externally terminated
@@ -4639,7 +4447,6 @@ export class CentralizedKernelWorker {
     cause: HostProcessFailureCause = "workerLost",
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.#hasEnded(pid)) return;
     this.#runOrDeferKernelEntry(
       "host process crash",
       (entry) => {
@@ -4660,118 +4467,12 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.#processExitStatusWithinKernelEntry(pid, entry) !== undefined) return;
-    const markFailed = entry.instance.exports
-      .kernel_mark_process_failed as
-      ((pid: number, cause: number, trap: number) => number) | undefined;
-    if (!markFailed) {
-      throw new Error("Kernel missing required kernel_mark_process_failed export");
-    }
-    const result = markFailed(pid, hostProcessFailureCode(cause), trap ?? 0);
-    // A child that ended before it had an image may be reaped.
-    if (result === -ESRCH && !this.processes.has(pid)) return;
-    if (result !== 0) {
-      const detail = result < 0 ? `errno ${-result}` : `invalid result ${result}`;
-      throw new Error(
-        `Kernel rejected signal-death transition for process ${pid}: ${detail}`,
-      );
-    }
+    const failed = this.#kernelInstanceForEntry(entry).exports.kernel_mark_process_failed as
+      (pid: number, cause: number, trap: number) => number;
+    const result = failed(pid, hostProcessFailureCode(cause), trap ?? 0);
+    // Its parent can have reaped it already.
+    if (result !== 0 && result !== -ESRCH) throw new Error(`Kernel refused the failure of process ${pid}: errno ${-result}`);
     this.#settleWithinKernelEntry(entry);
-  }
-
-  #getProcessExitSignal(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const getExitSignal = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_process_exit_signal as ((pid: number) => number) | undefined;
-    if (!getExitSignal) {
-      throw new Error("Kernel missing required kernel_get_process_exit_signal export");
-    }
-    return getExitSignal(pid);
-  }
-
-  #notifyThreadExitWithinKernelEntry(
-    pid: number,
-    tid: number,
-    entry?: KernelWorkerEntryContext,
-    threadRan = false,
-  ): number | undefined {
-    const threadExit = this.#kernelInstanceForEntry(entry).exports
-      .kernel_thread_exit as
-      ((pid: number, tid: number, clearChildTid: number) => bigint) | undefined;
-    if (!threadExit) {
-      throw new Error("Kernel missing required kernel_thread_exit export");
-    }
-    // `threadRan` is the fact only the host knows: this thread really ran
-    // and ended. The kernel then performs CLONE_CHILD_CLEARTID itself -- the
-    // store and the wake of a joiner parked in its futex queue.
-    const result = threadExit(pid, tid, threadRan ? 1 : 0);
-    if (result === BigInt(-ESRCH)) return undefined;
-    if (result < 0n) {
-      const errno = Number(-result);
-      throw new KernelTaskBindingError(
-        pid,
-        tid,
-        errno,
-        `Kernel could not remove tid ${tid} from process ${pid}: errno ${errno}`,
-      );
-    }
-    const ctidPtr = Number(result);
-    if (!Number.isSafeInteger(ctidPtr)) {
-      throw new KernelTaskBindingError(
-        pid,
-        tid,
-        EIO,
-        `Kernel returned an invalid clear-TID pointer for tid ${tid} in process ${pid}`,
-      );
-    }
-    return ctidPtr;
-  }
-
-  /**
-   * Complete kernel-side cleanup for a thread whose worker has stopped.
-   * Normal pthread exit reaches this from SYS_EXIT. Crash paths use the same
-   * cleanup so pthread_join waiters do not stay blocked on CLONE_CHILD_CLEARTID.
-   *
-   * Both identifiers matter: `channelOffset` removes the host mailbox/fork
-   * context, while `tid` addresses the kernel/libc thread state and clear-TID
-   * futex word used by joiners.
-   */
-  finalizeThreadExit(pid: number, tid: number, channelOffset: number): void {
-    this.#runOrDeferKernelEntry(
-      "thread exit finalization",
-      (entry) => {
-        this.#finalizeThreadExitWithinKernelEntry(
-          pid,
-          tid,
-          channelOffset,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  #finalizeThreadExitWithinKernelEntry(
-    pid: number,
-    tid: number,
-    channelOffset: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    // Remove authoritative ThreadInfo, and let the kernel clear and wake the
-    // CLONE_CHILD_CLEARTID word: a joiner is parked in the kernel's futex
-    // queue, so only the kernel can wake it.
-    //
-    // The thread may be gone already: an exec replaced its program, or the
-    // program ended and was reaped. Its channel went the same way, and another
-    // may have its place now.
-    if (this.#notifyThreadExitWithinKernelEntry(pid, tid, entry, true) === undefined) return;
-    try {
-      this.#settleWithinKernelEntry(entry);
-    } finally {
-      this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
-    }
   }
 
   /**
@@ -5397,22 +5098,21 @@ export class CentralizedKernelWorker {
     return facts;
   }
 
-  /**
-   * Reap a fully exited and detached job through the serialized kernel entry.
-   *
-   * WHY: the dedicated worker owns the kernel instance and its entry gate.
-   * Exposing the raw instance to browser or Node teardown would bypass scratch
-   * and reentrancy ownership; callers receive only the detached result.
-   */
+  /** Reap the processes of a job of the machine's owner, once all have ended and
+   * none has a parent outside of it. */
   reapOwnedJobExitedProcesses(family: ReadonlySet<number>): void {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    this.#runImmediateKernelEntry(
-      "owned job process reap",
-      (entry) => {
-        reapOwnedJobExitedProcessesFromKernel(entry.instance, family);
-        return undefined;
-      },
-    );
+    const pids = new Uint8Array(Uint32Array.from(family).buffer);
+    let status = 0;
+    this.#runImmediateKernelEntry("owned job process reap", (entry) => {
+      status = this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(pids);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_reap_job", [lease.exportPointer(0, pids.byteLength), pids.byteLength]);
+      });
+      this.#settleWithinKernelEntry(entry);
+      return undefined;
+    });
+    if (status !== 0) throw new Error(`Cannot reap the processes ${[...family].join(", ")} of a job: errno ${-status}`);
   }
 
   /** Whether there is a kernel that can take a `programReport`. */
@@ -5451,14 +5151,12 @@ export class CentralizedKernelWorker {
         }));
       }
       const answer = effects.flatMap(decodeProgramRecords);
-      if ([...answer, ...decodeProgramRecords(facts)].some(({ program }) => program >= PROGRAM_CONTROL.kernel_programs)) {
-        // Before anything else can use the kernel.
-        for (const { kind, task: pid, c: replaces } of answer) {
-          if (kind === PROGRAM_CONTROL.effects.start && replaces === 1) this.#imageReplacedWithinKernelEntry(pid, entry);
-        }
-        // A launch ends its caller's wait, and can end others'.
-        this.#settleWithinKernelEntry(entry);
+      // Before anything else can use the kernel.
+      for (const { kind, task: pid, c: replaces } of answer) {
+        if (kind === PROGRAM_CONTROL.effects.start && replaces === 1) this.#imageReplacedWithinKernelEntry(pid, entry);
       }
+      // A launch ends its caller's wait, and an ended process can end others'.
+      this.#settleWithinKernelEntry(entry);
       entry.deferProtocolEffect(() => { perform(answer); return undefined; });
       return undefined;
     });
@@ -5481,20 +5179,6 @@ export class CentralizedKernelWorker {
     if (registration.grouped) {
       entry.deferProtocolEffect(() => { void this.#stopGroupProgram(registration); return undefined; });
     }
-  }
-
-  /** Reap one exited top-level process through the serialized kernel entry. */
-  reapHostOwnedExitedProcess(pid: number): HostOwnedProcessReapResult {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result: HostOwnedProcessReapResult | undefined;
-    this.#runImmediateKernelEntry(
-      `host-owned process reap pid=${pid}`,
-      (entry) => {
-        result = reapHostOwnedExitedProcessFromKernel(entry.instance, pid);
-        return undefined;
-      },
-    );
-    return result!;
   }
 
   // ---------------------------------------------------------------------------

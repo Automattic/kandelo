@@ -80,6 +80,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_process_attach_exe_path",
   "kernel_program_take_memory",
   "kernel_pty_master_read",
+  "kernel_reap_job",
   "kernel_recv",
   "kernel_resolve_data",
   "kernel_rootfs_set_foreign_mount_roots",
@@ -191,6 +192,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_channel_request":
     case "kernel_rootfs_stat_lease":
     case "kernel_poll":
+    case "kernel_reap_job":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
@@ -300,6 +302,7 @@ function isKernelScratchExportName(
     case "kernel_program_take_memory":
     case "kernel_pipe2":
     case "kernel_poll":
+    case "kernel_reap_job":
     case "kernel_process_attach_exe_handle":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":

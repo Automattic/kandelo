@@ -44,7 +44,7 @@ async function actualCloneRetirementControl(
   /** Whether the program cannot go on when a thread of it may still run. */
   needsProof = false,
 ) {
-  let replaced = false;
+  let replaced = false, asked = false;
   const pid = 41, tid = 73;
   const { memories, facts } = grantedMemories();
   const memoryLease = await memories.fresh({ ptrWidth, initialPages: 4, maximumPages: 4 });
@@ -70,7 +70,7 @@ async function actualCloneRetirementControl(
   observations.threadAdmitted = (generation, thread) => {
     admitted = thread as ThreadWorker; originalAdmission(generation, thread);
   };
-  const cloneDone = vi.fn(), finalizeThreadExit = vi.fn();
+  const cloneDone = vi.fn();
   // The rule is the kernel's (runtime_core::worker_left).
   const workerLeft = vi.fn<CentralizedKernelWorker["workerLeft"]>(() => WORKER_LEFT.expected);
   const kernelWorker = Object.assign(await decidingKernel(), {
@@ -80,7 +80,6 @@ async function actualCloneRetirementControl(
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }, () => { throw new Error("no library is read here"); }),
     isExecHandoffActive: () => replaced,
-    isProcessExecutionActive: () => { replaced ||= execDuringClone; return !replaced; },
     cloneDone,
     async giveBackThreadSlot(_pid, id, surely) {
       if (surely) expect(slots.delete(id)).toBe(true);
@@ -94,19 +93,23 @@ async function actualCloneRetirementControl(
     direct: { attachment: () => undefined, failIfHeldLock: () => false, release() {} } as unknown as DirectWorkers,
     // This fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
-    workerMayStart() {
+    programState() {
+      if (!asked) {
+        asked = true;
+        replaced ||= execDuringClone;
+        return replaced ? "gone" : "runs";
+      }
       // The launch acts on the answer before the next macrotask.
       setTimeout(observeLaunch);
-      return disposition === "stale" ? disposition : disposition === "dead" ? 137 : "running";
+      return disposition === "stale" ? "gone" : disposition === "dead" ? 137 : "runs";
     },
     retireChannels,
-    finalizeThreadExit,
     workerLeft,
   } satisfies Pick<CentralizedKernelWorker,
-    "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "cloneDone" | "giveBackThreadSlot" |
+    "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "cloneDone" | "giveBackThreadSlot" |
     "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "direct" |
-    "workerMayStart" | "retireChannels" | "finalizeThreadExit" | "workerLeft"
+    "programState" | "retireChannels" | "workerLeft"
   >);
   const intentionallyTerminated = new WeakSet<object>();
   const diagnostics: HostDiagnostic[] = [];
@@ -146,7 +149,6 @@ async function actualCloneRetirementControl(
     slot: { id: 1, ...threadSlotAt(0, 4 * 65536, { offset: 0, byteLength: 65536 }) },
   } as ThreadLaunch, (start) => start());
   return { pending, launched, info, programModule, programBytes, slots, threads, observations, events, createWorker, retireChannels,
-    finalizeThreadExit,
     /** What the kernel heard of the clone. */
     get started() { return cloneDone.mock.calls.map(([thread, started]) => { expect(thread.tid).toBe(tid); return started; }); }, workerLeft, diagnostics, failed,
     get admitted() { return admitted; },
@@ -349,7 +351,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     r.workerLeft.mockReturnValue(WORKER_LEFT.failed);
     backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73, failure: { message: text, cause } });
     await vi.waitFor(() => expect(r.failed).toHaveBeenCalled());
-    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, cause, false);
+    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, cause);
     expect(r.diagnostics).toEqual([expect.objectContaining({
       pid: 41, status, source: "thread worker failure", message: expect.stringContaining(note),
     })]);
@@ -369,8 +371,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.pending;
     expect(failures()).toEqual([expect.stringContaining("the thread did not start: no table export")]);
     expect(r.started).toEqual([false]);
-    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, "workerLost", true);
-    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, CHANNEL);
+    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, "workerLost");
     // The program goes on without the thread it did not get.
     expect(r.failed).not.toHaveBeenCalled();
     expect(r.diagnostics).toEqual([expect.objectContaining({ pid: 41, status: undefined })]);

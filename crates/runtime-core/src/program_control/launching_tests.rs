@@ -4,12 +4,15 @@ use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::program_control::{RECORD_BYTES, drop};
 
 /// For tests in which nothing starts.
-pub(super) struct NoLaunches;
+/// Remembers the processes that it had to reap.
+#[derive(Default)]
+pub(super) struct NoLaunches(pub Vec<u32>);
 
 impl LaunchKernel for NoLaunches {
     fn open(&mut self, _: &Order) -> Result<(u32, u32), Errno> { unreachable!() }
     fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> { unreachable!() }
     fn ended(&mut self, _: u32) -> bool { unreachable!() }
+    fn reap(&mut self, pid: u32) { self.0.push(pid) }
     fn in_group(&mut self, pid: u32) -> bool { pid == IN_GROUP }
     fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { unreachable!() }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { unreachable!() }
@@ -56,6 +59,7 @@ impl LaunchKernel for Fake {
         assert_eq!(pid, if self.place.makes_child() { CHILD } else { PARENT });
         self.ended
     }
+    fn reap(&mut self, _: u32) { unreachable!() }
     fn in_group(&mut self, _: u32) -> bool { false }
     fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
         assert_eq!(target, TARGET);

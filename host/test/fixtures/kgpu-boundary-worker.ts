@@ -155,8 +155,10 @@ async function execute() {
   // Exit destroys the process's contexts through the device.
   await sleep(50);
   const afterExit = await drainAll();
+  // The end of the group stops the device's worker, which kicks as well.
+  const kicksOfPrograms = kicks;
   await programs.close();
-  return { ...result, code, kicks, afterExit };
+  return { ...result, code, kicks: kicksOfPrograms, afterExit };
 }
 
 let stage = 'start';

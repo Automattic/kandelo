@@ -1449,6 +1449,11 @@ impl Parks {
         Some(request)
     }
 
+    /// Whether a `clone` in `pid` waits for the host to start thread `made`.
+    pub fn clone_waits_for(&self, pid: u32, made: u32) -> bool {
+        self.requests.iter().any(|(&(of, _), request)| of == pid && request.state == RequestState::Cloning(made))
+    }
+
     /// `pthread_cancel` of a thread may end this park, which just began.
     /// Returns whether one came before, so that the park has to end now.
     pub fn note_cancel_point(&mut self, pid: u32, tid: u32, generation: u64) -> bool {

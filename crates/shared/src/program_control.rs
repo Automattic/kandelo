@@ -173,8 +173,6 @@ pub mod effect {
     /// Give up the program's memory. `a` is 1 if nothing can still use it.
     /// Answer with `MEMORY_RELEASED`.
     pub const RELEASE_MEMORY: u32 = 10;
-    /// Reap process `task` if nobody in the machine will.
-    pub const REAP: u32 = 11;
     /// The program is gone. `a` is an [`super::outcome`]; `b` is 1 if
     /// another image has taken over its pid.
     pub const FINISHED: u32 = 12;

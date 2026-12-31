@@ -185,6 +185,13 @@ impl LaunchKernel for Launches {
         !matches!(table.get(pid).map(|proc| proc.state), Some(ProcessState::Running | ProcessState::Stopped))
     }
 
+    fn reap(&mut self, pid: u32) {
+        // The guest parent of any other waits for it, or init has reaped it.
+        if (unsafe { &*PROCESS_TABLE.0.get() }).is_exited_child_of(0, pid) {
+            let _ = reap_process_and_cleanup(pid);
+        }
+    }
+
     fn in_group(&mut self, pid: u32) -> bool {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         table.memory_groups().has_image_of(pid)

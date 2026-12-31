@@ -36,8 +36,7 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
   const kernelBytes = new Uint8Array(memory.buffer);
   const implementations: Record<string, unknown> = {
     kernel_pty_master_read: () => 0,
-    kernel_get_parent_pid: () => 0,
-    kernel_reap_exited_child: () => 0,
+    kernel_settle: () => 0,
   };
   const gate = new KernelEntryGate();
   const rawInstance = createKernelScratchTestInstance(
@@ -48,8 +47,8 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
     4,
     [
       "kernel_pty_master_read",
-      "kernel_get_parent_pid",
-      "kernel_reap_exited_child",
+      "kernel_settle",
+      "kernel_reap_job",
     ],
   );
   const instance = createKernelEntryGatedInstance(rawInstance, gate);
@@ -73,27 +72,28 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
 }
 
 describe("CentralizedKernelWorker public kernel-entry roots", () => {
-  it.each([4, 8] as const)("does not queue a rejected wasm%s host reap before its later-turn retry", async pointerWidth => {
+  it.each([4, 8] as const)("does not queue a refused wasm%s reap of a job, which its caller repeats", async pointerWidth => {
     const harness = makeRootHarness(pointerWidth), scheduled: Array<() => void> = [];
-    const parent = vi.fn(() => 0), reap = vi.fn(() => 0);
-    harness.implementations.kernel_get_parent_pid = parent;
-    harness.implementations.kernel_reap_exited_child = reap;
+    const reap = vi.fn((at: number | bigint, bytes: number) => {
+      expect([...new Uint32Array(harness.kernelBytes.slice(Number(at), Number(at) + bytes).buffer)]).toEqual([41, 43]);
+      return 0;
+    });
+    harness.implementations.kernel_reap_job = reap;
     let result!: Promise<unknown>;
     harness.gate.invokeKernelExport("active outer export", () => {
-      result = retryKernelEntryResult(() => harness.worker.reapHostOwnedExitedProcess(41),
+      result = retryKernelEntryResult(() => harness.worker.reapOwnedJobExitedProcesses(new Set([41, 43])),
         retry => scheduled.push(retry));
-      expect(parent).not.toHaveBeenCalled();
       return 0;
     });
     await Promise.resolve();
-    // Refused result-bearing ingress must retain no callback. Draining the
-    // enclosing entry cannot consume the child's status behind its caller.
-    expect(parent).not.toHaveBeenCalled(); expect(reap).not.toHaveBeenCalled();
+    expect(reap).not.toHaveBeenCalled();
     expect(scheduled).toHaveLength(1);
     scheduled.shift()!();
-    await expect(result).resolves.toBe("reaped");
-    expect(parent).toHaveBeenCalledExactlyOnceWith(41);
-    expect(reap).toHaveBeenCalledExactlyOnceWith(0, 41);
+    await result;
+    expect(reap).toHaveBeenCalledOnce();
+    // -EBUSY: one of them still runs.
+    harness.implementations.kernel_reap_job = () => -16;
+    expect(() => harness.worker.reapOwnedJobExitedProcesses(new Set([41]))).toThrow("Cannot reap the processes 41 of a job: errno 16");
   });
   it.each([4, 8] as const)("passes on what is written to the terminal of a process (wasm%s)", async (pointerWidth) => {
     const harness = makeRootHarness(pointerWidth);

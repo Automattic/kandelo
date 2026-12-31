@@ -5929,3 +5929,17 @@ back. The host still gives the slot back with `kernel_give_back_thread_slot`.
 programs in memory groups itself.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 197
+
+- `kernel_worker_left(pid, tid, cause)` has no argument any more for whether the
+  `clone` that made the thread still waits: the kernel knows.
+- The effect `REAP` of a program report is gone. The kernel reaps a process that
+  the machine's owner started when its last program is gone.
+- `kernel_reap_job(pids, bytes)` reaps the processes of a job, all of them or none.
+- `kernel_thread_exit`, `kernel_get_process_exit_signal`,
+  `kernel_get_process_state`, `kernel_get_parent_pid` and
+  `kernel_reap_exited_child` are gone. `kernel_get_process_exit_status` answers -1
+  for a process that runs or is stopped, and `-ESRCH` for one that is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

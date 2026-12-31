@@ -4004,7 +4004,10 @@ pub mod abi {
     ///     `kernel_hold_if_stopped` are gone.
     /// 196: `clone` makes its thread by itself. The host starts it and says how that
     ///     went (`kernel_clone_done`).
-    pub const HOST_ADAPTER_VERSION: u32 = 196;
+    /// 197: the kernel knows by itself whether a thread's `clone` still waits
+    ///     (`kernel_worker_left`), and reaps the programs of the machine's owner. It
+    ///     reaps those of a job with one call (`kernel_reap_job`).
+    pub const HOST_ADAPTER_VERSION: u32 = 197;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4207,10 +4210,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_fork_launch"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
-        HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
-        HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
-        HostAdapterKernelExport::required("kernel_get_process_state"),
+        HostAdapterKernelExport::required("kernel_get_process_exit_status"),
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_memory_woken"),
         HostAdapterKernelExport::optional("kernel_group_place_open"),
@@ -4260,7 +4261,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_detached"),
         HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::required("kernel_program_take_memory"),
-        HostAdapterKernelExport::required("kernel_reap_exited_child"),
+        HostAdapterKernelExport::required("kernel_reap_job"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
@@ -4289,7 +4290,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
         HostAdapterKernelExport::required("kernel_take_device_notices"),
-        HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
         HostAdapterKernelExport::required("kernel_wasi_module32_len"),

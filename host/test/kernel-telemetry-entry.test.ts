@@ -98,7 +98,7 @@ describe("kernel telemetry entry authority", () => {
         },
       });
 
-      expect(harness.worker.processExitStatus(47)).toBe(1);
+      expect(harness.worker.programState(47)).toBe(1);
       expect(getExitStatus).toHaveBeenCalledExactlyOnceWith(47);
     },
   );
@@ -112,7 +112,7 @@ describe("kernel telemetry entry authority", () => {
         kernel_get_process_exit_status: exitStatus,
         kernel_kgpu_state: () => {
           try {
-            harness.worker.processExitStatus(51);
+            harness.worker.programState(51);
           } catch (error) {
             caught.push(error);
           }
@@ -132,6 +132,6 @@ describe("kernel telemetry entry authority", () => {
     }
     expect(exitStatus).not.toHaveBeenCalled();
 
-    expect(harness.worker.processExitStatus(51)).toBe(1);
+    expect(harness.worker.programState(51)).toBe(1);
   });
 });

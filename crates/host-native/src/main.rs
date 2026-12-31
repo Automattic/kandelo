@@ -33,7 +33,7 @@ use tasks::Start;
 use wasm_posix_shared::{platform_limits, process_memory};
 
 use wasm_posix_shared::{
-    ChannelStatus, Errno, ProcessMemoryAccess, WasmStat,
+    ChannelStatus, Errno, ProcessMemoryAccess, Syscall, WasmStat,
     abi::{
         self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
@@ -903,11 +903,12 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         },
     )?;
     if thread.is_some() {
-        // Ends only the thread. The pump tells the kernel when it is gone.
+        // Ends only the thread, which tells the kernel by itself.
         linker.func_wrap(
             "kernel",
             "kernel_exit",
-            |mut caller: Caller<'_, GuestHost>, _status: i32| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, GuestHost>, status: i32| -> wasmtime::Result<()> {
+                exit_thread(&mut caller, status).map_err(wasmtime::Error::from_anyhow)?;
                 caller.data_mut().exited = true;
                 Err(wasmtime::Error::msg("the thread has exited"))
             },
@@ -975,7 +976,11 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
             .context("the thread's start routine is not a function")?;
         let returned = entry.typed::<u32, u32>(&store)?.call(&mut store, argument);
         let returned = forks::go_on(&mut store, returned.map(drop).map_err(Into::into));
-        return if store.data().exited { Ok(()) } else { returned };
+        if store.data().exited {
+            return Ok(());
+        }
+        returned?;
+        return exit_thread(&mut store, 0);
     }
     // Fork instrumentation moves the module's start function, which copies
     // its data segments into memory, into this export, and the JavaScript
@@ -1017,6 +1022,13 @@ fn system_call(
         0 => i64_at(&result, RETURN_OFFSET),
         errno => -i64::from(errno),
     })
+}
+
+/// Tell the kernel that the calling thread ends, and wait until it knows.
+fn exit_thread(store: impl AsContextMut<Data = GuestHost>, status: i32) -> Result<()> {
+    let mut arguments = [0; ARGS_COUNT];
+    arguments[0] = status.into();
+    system_call(store, Syscall::Exit as u32, arguments).map(drop)
 }
 
 fn link_process_objects(

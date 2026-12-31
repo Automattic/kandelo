@@ -12,14 +12,12 @@ import {
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import {
   CH_TOTAL_SIZE,
-  PROCESS_STATE_RUNNING,
   PROGRAM_START,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance, writeProgramStart } from "./support/kernel-scratch-instance";
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_create_process",
-  "kernel_get_process_state",
   "kernel_program_take_memory",
   "kernel_kgpu_state",
 ] as const;
@@ -95,9 +93,7 @@ describe("kernel process registration entry authority", () => {
   it("rejects kernel Memory as process Memory before any export runs", () => {
     const calls = Object.fromEntries(KERNEL_EXPORT_NAMES.map((name) => [
       name,
-      vi.fn(() => name === "kernel_get_process_state"
-        ? PROCESS_STATE_RUNNING
-        : 0),
+      vi.fn(() => 0),
     ]));
     const harness = makeHarness(calls);
 
@@ -113,16 +109,12 @@ describe("kernel process registration entry authority", () => {
   });
 
   it("rejects synchronous authority roots during a live kernel export", async () => {
-    const exportCalls = {
-      create: vi.fn(() => 51),
-      getState: vi.fn(() => PROCESS_STATE_RUNNING),
-    };
+    const exportCalls = { create: vi.fn(() => 51) };
     const caught: unknown[] = [];
     let harness!: ProcessEntryHarness;
     const guestMemory = processMemory();
     harness = makeHarness({
       kernel_create_process: exportCalls.create,
-      kernel_get_process_state: exportCalls.getState,
       kernel_kgpu_state: () => {
         const attempts: Array<() => unknown> = [
           () => harness.worker.createProcess(),

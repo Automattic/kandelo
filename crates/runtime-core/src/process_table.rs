@@ -2745,6 +2745,28 @@ impl ProcessTable {
             .unwrap_or(false)
     }
 
+    /// The processes of `family` that are left, in an order in which they can be
+    /// reaped: children before their parents. `EBUSY` if one has not ended, and
+    /// `ECHILD` if one has a parent outside the family, who may still wait for it.
+    pub fn reapable_family(&self, family: &[u32]) -> Result<Vec<u32>, Errno> {
+        let mut left = Vec::new();
+        for &pid in family {
+            let Some(process) = self.processes.get(&pid).filter(|process| process.state != ProcessState::Limbo) else {
+                continue;
+            };
+            if process.state != ProcessState::Exited {
+                return Err(Errno::EBUSY);
+            }
+            if process.ppid != 0 && !family.contains(&process.ppid) {
+                return Err(Errno::ECHILD);
+            }
+            left.push(pid);
+        }
+        // A child is made after its parent, so it has a higher number.
+        left.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(left)
+    }
+
     /// Apply every queued exit to the rest of the process table.
     ///
     /// POSIX gives every child of a terminated process a new parent, the
@@ -7336,5 +7358,23 @@ mod orphan_tests {
         assert_eq!(member.state, ProcessState::Running);
         assert!(member.signals.is_pending(SIGHUP));
         assert_eq!(member.ppid, SYNTHETIC_INIT_PID);
+    }
+
+    #[test]
+    fn a_job_is_reaped_as_a_whole_or_not_at_all() {
+        let mut table = ProcessTable::new();
+        let [first, child, stranger] = [0; 3].map(|_| table.create_process().unwrap());
+        table.get_mut(child).unwrap().ppid = first;
+        let family = [child, first, 9_999];
+        assert_eq!(table.reapable_family(&family), Err(Errno::EBUSY), "it still runs");
+        for pid in [first, child] {
+            table.get_mut(pid).unwrap().state = ProcessState::Exited;
+        }
+        assert_eq!(table.reapable_family(&family), Ok(alloc::vec![child, first]), "children first");
+        assert_eq!(table.reapable_family(&[child]), Err(Errno::ECHILD), "its parent may still wait for it");
+        table.get_mut(child).unwrap().ppid = stranger;
+        assert_eq!(table.reapable_family(&family), Err(Errno::ECHILD));
+        table.get_mut(first).unwrap().state = ProcessState::Limbo;
+        assert_eq!(table.reapable_family(&[first]), Ok(alloc::vec![]), "only its number is left");
     }
 }

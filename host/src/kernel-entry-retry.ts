@@ -2,10 +2,6 @@ import { KernelReentrantEntryError } from "./kernel-entry-gate";
 
 export type KernelEntryRetryScheduler = (retry: () => void) => void;
 
-export type KernelEntryGenerationResult<T> =
-  | { status: "current"; value: T }
-  | { status: "stale" };
-
 const scheduleOnLaterHostTurn: KernelEntryRetryScheduler = (retry) => {
   setTimeout(retry, 0);
 };
@@ -42,27 +38,4 @@ export function retryKernelEntryResult<T>(
     };
     attempt();
   });
-}
-
-/**
- * Retry a kernel entry only while its exact host process generation remains
- * current.
- *
- * The generation predicate deliberately runs inside every retry attempt. A
- * retry yields to the host event loop, where exec may replace the process
- * registered for the same PID. Checking before the first attempt alone would
- * let the stale continuation mutate the replacement process through a
- * PID-only kernel export.
- */
-export function retryKernelEntryResultForGeneration<T>(
-  isCurrentGeneration: () => boolean,
-  operation: () => T,
-  scheduleRetry: KernelEntryRetryScheduler = scheduleOnLaterHostTurn,
-): Promise<KernelEntryGenerationResult<T>> {
-  return retryKernelEntryResult(
-    () => isCurrentGeneration()
-      ? { status: "current", value: operation() }
-      : { status: "stale" },
-    scheduleRetry,
-  );
 }

@@ -97,6 +97,9 @@ pub trait LaunchKernel {
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno>;
     /// Whether process `pid` ended.
     fn ended(&mut self, pid: u32) -> bool;
+    /// The last program of process `pid` is gone, and the process ended. Reap it
+    /// if nobody in the machine will.
+    fn reap(&mut self, pid: u32);
     /// Whether a program of process `pid` is in a memory group. It can be
     /// after the process is gone.
     fn in_group(&mut self, pid: u32) -> bool;

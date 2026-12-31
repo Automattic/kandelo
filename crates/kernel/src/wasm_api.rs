@@ -2721,15 +2721,6 @@ pub extern "C" fn kernel_remove_process(pid: u32) -> i32 {
     removed
 }
 
-/// Reap a wait-consumed process from the process table.
-/// Reaped process-group leaders are retained as limbo records while group
-/// members remain, so getpgid/setpgid can still resolve the leader.
-/// Returns 0 on success, -ESRCH if pid not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_reap_process(pid: u32) -> i32 {
-    reap_process_and_cleanup(pid)
-}
-
 /// Get the shell-style process exit status used by the host lifecycle scan.
 /// Returns a normal exit code, 128+signal for signal termination, -1 while
 /// alive, or -ESRCH when the process does not exist.
@@ -2756,9 +2747,7 @@ pub extern "C" fn kernel_get_process_exit_status(pid: u32) -> i32 {
 /// Return the signal that terminated an exited process, or zero for a normal
 /// exit. Returns -1 while the process is alive and -ESRCH when it is absent.
 /// Reaped group identities report ESRCH even while other group members live.
-/// Hosts use this explicit cause instead of guessing from high exit codes.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_process_exit_signal(pid: u32) -> i32 {
+fn kernel_get_process_exit_signal(pid: u32) -> i32 {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     match table.get(pid) {
         Some(proc) if proc.state == crate::process::ProcessState::Exited => proc.exit_signal as i32,
@@ -2767,35 +2756,6 @@ pub extern "C" fn kernel_get_process_exit_signal(pid: u32) -> i32 {
         }
         Some(_) => -1,
         None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Return the host-visible parent pid for a process, or -ESRCH if absent or
-/// still hidden inside an unpublished spawn transaction.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_parent_pid(pid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.parent_pid(pid) {
-        Some(parent_pid) => parent_pid as i32,
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Return the host-visible lifecycle state. Reaped limbo group identities are
-/// not processes and report ESRCH just like an absent pid.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_process_state(pid: u32) -> i32 {
-    use crate::process::ProcessState;
-    use wasm_posix_shared::wait::{
-        PROCESS_STATE_EXITED, PROCESS_STATE_RUNNING, PROCESS_STATE_STOPPED,
-    };
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.get(pid).map(|proc| proc.state) {
-        Some(ProcessState::Running) => PROCESS_STATE_RUNNING,
-        Some(ProcessState::Stopped) => PROCESS_STATE_STOPPED,
-        Some(ProcessState::Exited) => PROCESS_STATE_EXITED,
-        Some(ProcessState::Limbo) | None => -(Errno::ESRCH as i32),
     }
 }
 
@@ -3010,38 +2970,37 @@ pub extern "C" fn kernel_mark_process_failed(pid: u32, cause: u32, trap: u32) ->
 
 /// The Worker of thread `tid` of the program that `pid` runs is done with it.
 /// `cause` is 0 if the thread returned, or the `HostProcessFailure` that
-/// stopped it. `clone_waits` is 1 while the `clone` that made the thread can
-/// still fail.
+/// stopped it.
 ///
 /// Returns an `abi::worker_left`, or `-EINVAL` for an unknown cause. It changes
 /// nothing: a host that hears `FAILED` reports the end of the program.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_worker_left(pid: u32, tid: u32, cause: u32, clone_waits: u32) -> i32 {
+pub extern "C" fn kernel_worker_left(pid: u32, tid: u32, cause: u32) -> i32 {
     use runtime_core::worker_left::{How, meaning};
     let Some(how) = How::from_wire(cause) else {
         return -(Errno::EINVAL as i32);
     };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    meaning(table, pid, tid, how, clone_waits != 0)
+    meaning(table, pid, tid, how, crate::wait_park::with(|parks| parks.clone_waits_for(pid, tid)))
 }
 
-/// Reap an exited direct child after wait/waitid consumes it.
-///
-/// This keeps the parent/child/exited invariant in Rust instead of allowing
-/// the host to remove arbitrary process-table entries during wait handling.
+/// Reap the ended processes of a job that a host owns. `pids_ptr` has the job's
+/// processes, `pids_len` bytes long, as little-endian u32. Nothing happens unless all of them
+/// can be reaped (`ProcessTable::reapable_family`). Returns 0 or a negated errno.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_reap_exited_child(parent_pid: u32, child_pid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if !table.is_exited_child_of(parent_pid, child_pid) {
-        return -(Errno::ECHILD as i32);
+pub extern "C" fn kernel_reap_job(pids_ptr: *const u8, pids_len: u32) -> i32 {
+    if pids_ptr.is_null() || pids_len % 4 != 0 {
+        return -(Errno::EINVAL as i32);
     }
-    // Init reaps its children at once; the exchange agent is one of them,
-    // and how it ended decides activation's next step.
-    if parent_pid == crate::process_table::SYNTHETIC_INIT_PID {
-        return reap_for_init_and_cleanup(child_pid);
+    // SAFETY: the host lends the whole list.
+    let list = unsafe { slice::from_raw_parts(pids_ptr, pids_len as usize) };
+    let family: Vec<u32> = list.chunks_exact(4).map(|pid| u32::from_le_bytes(pid.try_into().unwrap())).collect();
+    let _gkl = GklGuard::acquire();
+    match (unsafe { &*PROCESS_TABLE.0.get() }).reapable_family(&family) {
+        Ok(left) => left.into_iter().map(reap_process_and_cleanup).find(|status| *status != 0).unwrap_or(0),
+        Err(error) => -(error as i32),
     }
-    reap_process_and_cleanup(child_pid)
 }
 
 /// Dequeue one pending Handler signal for an exact live task.
@@ -9552,9 +9511,7 @@ fn dispatch_channel_exit(status: i32) -> i32 {
 
 /// Host-adapter exit boundary that returns after committing process state.
 ///
-/// The caller must compare the returned low-eight-bit status and independently
-/// verify `kernel_get_process_state(pid) == PROCESS_STATE_EXITED` before
-/// publishing lifecycle effects.
+/// Returns the low eight bits of the status.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_commit_process_exit(status: i32) -> i32 {
     commit_current_task_exit(status)
@@ -12386,34 +12343,10 @@ pub fn kernel_get_robust_list(_pid: u32, _head_ptr: usize, _len_ptr: usize) -> i
     0
 }
 
-/// thread_exit — clean up thread state in the kernel.
-/// Called by the host when a thread Worker exits.
-/// Removes the thread from the process's thread table and returns the
-/// CLONE_CHILD_CLEARTID pointer recorded in ThreadInfo, or 0 if there is
-/// none. Errors are returned as negative errno values.
-///
-/// `clear_child_tid` states a fact only the host knows: the thread really ran
-/// and has now ended (nonzero), as opposed to a rollback of a thread whose
-/// Worker never started or a whole-process teardown (zero). When it is set,
-/// the kernel performs `CLONE_CHILD_CLEARTID` itself: it stores 0 at the
-/// pointer and wakes one futex waiter there. It must be the kernel, because
-/// the futex wait queue is kernel state (`wait_park`); a host-side
-/// `Atomics.notify` on the word would wake nobody. A failed store is ignored,
-/// as Linux ignores a faulting `put_user` of the clear-TID word.
-///
-/// WHY: an i64 keeps every wasm32 `usize` pointer nonnegative while reserving
-/// negative results for errno; narrowing to i32 would make high pointers
-/// indistinguishable from failures.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_thread_exit(pid: u32, tid: u32, clear_child_tid: u32) -> i64 {
-    let _gkl = GklGuard::acquire();
-    let pt = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match kernel_thread_exit_in_table(pt, pid, tid, clear_child_tid != 0) {
-        Ok(ctid_ptr) => ctid_ptr as i64,
-        Err(e) => -(e as i64),
-    }
-}
-
+/// Thread `tid` of `pid` has ended. With `clear_child_tid`, it stores 0 at the
+/// pointer that `CLONE_CHILD_CLEARTID` gave and wakes one futex waiter there. A
+/// failed store is ignored, as Linux ignores a faulting `put_user` of that word.
+/// Returns the pointer, or 0.
 fn kernel_thread_exit_in_table(
     pt: &mut crate::process_table::ProcessTable,
     pid: u32,

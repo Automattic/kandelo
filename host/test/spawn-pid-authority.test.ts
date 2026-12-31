@@ -21,8 +21,6 @@ import {
   ERRNO,
   HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
   HOST_INTERCEPTED_SYSCALLS,
-  PROCESS_STATE_EXITED,
-  PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
 } from "../src/generated/abi";
 import { initialProcessExecGeneration, installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
@@ -107,7 +105,6 @@ describe("kernel task-ID authority", () => {
       "kernel_launch_exec",
       "kernel_launch_fork",
       "kernel_launch_spawn",
-      "kernel_thread_exit",
     ];
     for (const exportName of requiredAuthorityExports) {
       expect(HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS).toContain(exportName);
@@ -156,9 +153,7 @@ function createTaskAuthorityHarness(
   });
   const implementations: Record<string, unknown> = {
     kernel_settle: vi.fn(() => 0),
-    kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
-    kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_mark_process_failed: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
