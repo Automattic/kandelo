@@ -219,6 +219,29 @@ describe("a request in a channel", () => {
     expect(machine.published).toEqual([0]);
   });
 
+  // The host goes on until nothing is left, and only then asks for the next
+  // deadline. A kernel that waits for that question would keep it busy for ever.
+  it("leaves the host no work that never ends", () => {
+    const settle = () => {
+      const says: number[] = [];
+      do {
+        says.push(machine.call("kernel_settle", 0));
+        machine.records();
+      } while (says.at(-1) !== 0 && says.length < 10);
+      return says.at(-1);
+    };
+    expect(settle(), "at the start").toBe(0);
+    new DataView(machine.program.buffer).setBigInt64(1_024, 5n, true);
+    machine.mailbox.setBigInt64(CH_ARGS, 1_024n, true);
+    machine.ask(ABI_SYSCALLS.Nanosleep);
+    expect(settle(), "while a call waits for a time").toBe(0);
+    machine.seconds = 6;
+    expect(settle(), "when the time has passed").toBe(0);
+    expect(machine.published).toEqual([0]);
+    machine.signal(SIGURG);
+    expect(settle(), "after a signal").toBe(0);
+  });
+
   it("is not made again after a signal that ended its wait just as another stopped the process", () => {
     const TIME = 1_024, ACTION = 2_048, HANDLER = 7, memory = new DataView(machine.program.buffer);
     memory.setUint32(ACTION, HANDLER, true);

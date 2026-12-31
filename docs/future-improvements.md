@@ -496,6 +496,19 @@ and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 
+### Wake a program that waits for room when the room is there
+
+A parent hears that its child has ended before the child has left their memory
+group. If the group is full until then, a fork, a new thread or more memory
+waits (`group_room.rs`). The kernel looks again every millisecond. It knows the
+moment when the child's place comes back (`group_place`, `release_group_thread`),
+so it could make the waiting call due then. A look after a time would still be
+needed for a Worker that never leaves. Test: `room` in
+`host/test/support/grouped-programs.ts`, and a count of the looks.
+
+**Files:** `crates/runtime-core/src/group_operation.rs`,
+`crates/runtime-core/src/group_room.rs`
+
 ### Publish files from the host atomically
 
 `writeFileToVfs` on both hosts resolves once the kernel has the file on a saved

@@ -110,6 +110,7 @@ export interface GroupedMachine {
   }): Promise<{ pid: number; exit: Promise<number> }>;
   appendStdinData(pid: number, data: Uint8Array): void;
   getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]>;
+  enumProcs(): Promise<readonly unknown[]>;
 }
 
 export interface GroupedRun {
@@ -162,10 +163,25 @@ export class GroupedConsole {
       ...(memoryGroup && { memoryGroup }), env: [...program.env ?? []], stdin: "open",
     });
     pid.resolve(started.pid);
-    const status = await started.exit;
+    const status = await inTime(program, machine, started.exit);
     this.#hear = undefined;
     return { status, stdout: this.#stdout, stderr: this.#stderr };
   }
+}
+
+/** What a program of this file needs at most, on a busy computer too. */
+const MOST_MS = 120_000;
+
+/** A program that hangs says nothing by itself, so this asks the kernel. */
+async function inTime(program: GroupedProgram, machine: GroupedMachine, exit: Promise<number>): Promise<number> {
+  const after = <T>(ms: number, value: T) => new Promise<T>((resolve) => { setTimeout(resolve, ms, value); });
+  const status = await Promise.race([exit, after(MOST_MS, undefined)]);
+  if (status !== undefined) return status;
+  const ask = async (what: string, answer: Promise<unknown>) =>
+    `${what}: ${JSON.stringify(await Promise.race([answer, after(5_000, "the kernel does not answer")]),
+      (_key, value: unknown) => typeof value === "bigint" ? Number(value) : value)}`;
+  throw new Error([`${program.name} did not end within ${MOST_MS} ms`,
+    await ask("processes", machine.enumProcs()), await ask("groups", machine.getMemoryGroupUsage())].join("; "));
 }
 
 export function groupOf({ groupPages = 2048, processes = 8, tasks = 1024 }: GroupedProgram): MemoryGroupLaunch {
