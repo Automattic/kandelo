@@ -42,6 +42,41 @@ function auditVirtual(
 }
 
 describe("WebAssembly memory write audit", () => {
+  it("sees calls of a kernel that a callback gets with its entry", () => {
+    const options = virtualAuditOptions({
+      "entries.ts": `
+        export interface Entry { readonly instance: WebAssembly.Instance }
+        export interface Entries { run(operation: (entry: Entry) => void): void }
+      `,
+      "caller.ts": `
+        import type { Entries, Entry } from "./entries";
+        type Close = (id: number) => number;
+        export function close(entries: Entries): void {
+          entries.run((entry) => { (entry.instance.exports.kernel_host_request_close as Close)(1); });
+          entries.run(({ instance }) => { (instance.exports.kernel_host_request_close as Close)(2); });
+          entries.run(({ instance: kernel }) => { (kernel.exports.kernel_host_request_close as Close)(3); });
+        }
+        export function within({ instance }: Entry): void {
+          (instance.exports.kernel_host_request_close as Close)(4);
+        }
+        /** Has a property of the same name, but no kernel. */
+        export function other({ instance }: { readonly instance: WebAssembly.Instance }): void {
+          (instance.exports.kernel_host_request_close as Close)(5);
+        }
+      `,
+    }, [{
+      declaration: "entries.ts::Entry.instance",
+      target: "value",
+      owner: "kernel",
+      form: "instance",
+      why: "This fixture property is the kernel for one entry.",
+    }], []);
+    const result = auditWasmMemoryWrites({ ...options, kernelExportNames: ["kernel_recv", "kernel_host_request_close"] });
+    expect(result.unresolvedSeeds).toEqual([]);
+    expect(result.findings.filter(({ kind }) => kind === "kernel-export-direct-use").map(({ text }) => text.slice(-3)))
+      .toEqual(["(1)", "(2)", "(3)", "(4)"]);
+  });
+
   it("matches exact allowances with literal asterisks without wildcard behavior", () => {
     const source = "const memory = new WebAssembly.Memory({ initial: 2 * 2 /* private fixture */ });";
     const options = (text: string, allowances: readonly AuditAllowance[] = []) => ({

@@ -386,6 +386,11 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: 'The bridge receives the same lexical entry and scoped kernel instance as KernelWorker helpers. It never retains this per-call instance or sends it into detached effects.',
   },
   {
+    declaration: "host/src/kernel-entries.ts::KernelWorkerEntryContext.instance",
+    target: "value", owner: "kernel", form: "instance",
+    why: "Every part of the kernel worker gets the kernel for one entry through this property.",
+  },
+  {
     declaration: "host/src/memory-groups.ts::MemoryGroups.#scratchRegion",
     target: "value", owner: "kernel", form: "scratch-region",
     why: "The kernel worker's main scratch region, as the allocator ownership validator returned it for the gated kernel generation.",
@@ -834,6 +839,75 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // positioned-storage imports.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
+  ),
+  // What the parts of the kernel worker ask in an entry of theirs. Numbers in,
+  // numbers out; the Rust side of each was read.
+  // kernel_direct_release_owner is (i32)->i32: the number of a Worker whose
+  // descriptors go, and how many went.
+  reviewedScalarKernelExportCall(
+    "host/src/direct/direct-workers.ts::DirectWorkers.#free::kernel-export-direct-use::release?.(owner)",
+  ),
+  // kernel_direct_doorbell_addr is ()->i32: where the doorbell word is. Its
+  // only reader checks the range and makes the reviewed view of it.
+  reviewedScalarKernelExportCall(
+    "host/src/direct/direct-workers.ts::DirectWorkers.listen::kernel-export-direct-use::(instance.exports.kernel_direct_doorbell_addr as () => number)()",
+  ),
+  // kernel_machine_request_end is (i32)->(): the number of a request.
+  reviewedScalarKernelExportCall(
+    "host/src/owner-requests.ts::OwnerRequests.end::kernel-export-direct-use::(instance.exports.kernel_machine_request_end as (id: number) => void)(id)",
+  ),
+  // kernel_exchange_source_answered is ()->().
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::<module>::kernel-export-direct-use::(entry.instance.exports.kernel_exchange_source_answered as () => void)()",
+  ),
+  // Figures of a display for its statistics, by the display's number:
+  // kernel_kms_commit_count and kernel_kms_last_frame_us are (i32)->i64,
+  // kernel_kms_crtc_scanning is (i32)->i32.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::commitCount?.(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::lastFrameUs?.(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::scanning?.(crtcId)",
+  ),
+  // The network session. kernel_session_host is ()->i32, kernel_session_leave
+  // ()->(), kernel_session_join and kernel_session_attach are
+  // (i32,i32,i32)->i32: the number of a link and two limits, and an errno or a
+  // member's number. kernel_session_publish_names is ()->i32: the kernel writes
+  // its own file. kernel_link_writable is ()->().
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#changeSessionWithinKernelEntry::kernel-export-direct-use::(exports.kernel_session_host as () => number)()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#changeSessionWithinKernelEntry::kernel-export-direct-use::(exports.kernel_session_leave as () => void)()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#changeSessionWithinKernelEntry::kernel-export-direct-use::connect(link, maxPayload, maxTcpData)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.changeSession::kernel-export-direct-use::(entry.instance.exports.kernel_session_publish_names as () => number)()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.linkWritable::kernel-export-direct-use::(entry.instance.exports.kernel_link_writable as () => void)()",
+  ),
+  // Connections and HTTP requests from outside. kernel_net_accept is
+  // (i32,i32,i32,i32)->i32: two addresses and ports, and a handle.
+  // kernel_net_changed is (i32)->(), a handle. kernel_host_request_start is
+  // (i32,i32,i32,i64)->i32: an address, a port and two lengths, and the
+  // request's number. kernel_host_request_close is (i32)->i32, that number.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#acceptWithinKernelEntry::kernel-export-direct-use::accept(port, 0, peer, peerPort)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#networkChanged::kernel-export-direct-use::changed(each)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.sendHttpRequest::kernel-export-direct-use::start(address, port, description.byteLength, BigInt(body.byteLength))",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#endHttpRequestWithinKernelEntry::kernel-export-direct-use::(entry.instance.exports.kernel_host_request_close as (id: number) => number)(id)",
   ),
 ];
 

@@ -4630,6 +4630,31 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
     }
   }
 
+  // `({ instance }) => ...` takes a seeded property without an access to it, and
+  // nothing else says what such a callback is given.
+  const seededNames = new Set(
+    options.ownershipSeeds.flatMap(({ declaration, target }) =>
+      target === "value" ? [declaration.slice(declaration.lastIndexOf(".") + 1)] : []),
+  );
+  const seedBindingElements = (node: ts.Node): void => {
+    if (ts.isObjectBindingPattern(node)) {
+      for (const element of node.elements) {
+        const name = propertyNameText(element.propertyName ?? element.name as ts.Identifier);
+        if (element.dotDotDotToken || name === null || !seededNames.has(name) || !ts.isIdentifier(element.name)) continue;
+        const target = canonicalSymbol(checker, checker.getSymbolAtLocation(element.name));
+        const property = checker.getPropertyOfType(checker.getTypeAtLocation(node), name);
+        for (const declaration of property?.declarations ?? []) {
+          const seeded = symbolForDeclaration(checker, declaration);
+          if (target && seeded && seededValueStates.has(seeded)) {
+            mergeIntoKey(states, target, stateFor(seededValueStates, seeded));
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, seedBindingElements);
+  };
+  sourceFiles.forEach(seedBindingElements);
+
   // Alias/argument/return propagation reaches a fixed point over the complete
   // source set. This is what makes a new helper file or a renamed local alias
   // visible to the ownership contract.
