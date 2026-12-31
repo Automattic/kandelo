@@ -67,7 +67,8 @@ export class HostChanges<Open extends { kind: "file" } = never> extends HostLook
   }
 
   mkdirat(directory: number, name: string, mode: number): void {
-    fs.mkdirSync(this.child(directory, name), { mode });
+    // The guest's own mode may shut this program out.
+    fs.mkdirSync(this.child(directory, name), { mode: (mode & 0o777) | 0o700 });
     if (this.directory(directory).mount.nativePermissions) this.fchmodat(directory, name, mode);
   }
 

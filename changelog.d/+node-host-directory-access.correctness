@@ -1,0 +1,1 @@
+**A program on Node.js cannot lock itself out of a directory in a host mount.** After `mkdir -m 000` even root in the computer could not use the directory, and `chmod` did not help, because the directory on the host had no permissions either. Its owner on the host now always has access; programs still see the mode that they gave.
