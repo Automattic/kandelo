@@ -6,7 +6,7 @@ use crate::{
 };
 use kandelo_shared::{group_storage::Action, memory_group::TaskAction};
 use Effect as E;
-use crate::group_test_host::Host;
+use crate::{group_test_host::Host, wait_queue::MonotonicNs};
 /// Stands for the launch of a child, which ends as `launch` says.
 struct Launches {
     launch: Result<(), Errno>,
@@ -823,6 +823,158 @@ fn an_operation_waits_for_the_pages_of_a_program_that_has_ended() {
     let gone = crate::group_place::Gone::Perhaps;
     f.process.table.release_group_place(f.child.pid, f.child.generation, gone, &mut f.host).unwrap();
     assert!(!waits(&mut f), "the pages never come back");
+}
+
+/// The parent asks for all pages that the group has left, and one of those that
+/// its child still has. The child has ended.
+fn wait_for_the_childs_pages(f: &mut Fixture<Host>) {
+    let taken = in_use(f).1;
+    crate::syscalls::sys_exit(f.process.table.get_mut(f.child.pid).unwrap(), &mut f.host, 0);
+    let more = [0, i64::from(2048 - taken + 1) * PAGE, 3, 0x22, -1, 0];
+    let tid = f.parent.tid;
+    let waits = call(f, tid, Syscall::Mmap, more);
+    assert!(matches!(waits, Ok(GroupCall::Waits(_))), "{waits:?}");
+    assert_eq!(f.process.table.next_group_call(), None, "no time makes room");
+    f.process.table.tell_next_group_call();
+}
+
+/// How often the kernel looks for room while `during` runs.
+fn looks(f: &mut Fixture<Host>, during: impl FnOnce(&mut Fixture<Host>)) -> u32 {
+    let count = || crate::group_room::LOOKS.with(|looks| looks.get());
+    let before = count();
+    during(f);
+    count() - before
+}
+
+fn settle(f: &mut Fixture<Host>) {
+    f.process.table.settle_group_calls(MonotonicNs::MAX, &mut Launches::new(Ok(())), &mut f.host);
+}
+
+#[test]
+fn a_call_that_waits_for_room_goes_on_when_it_is_there_and_not_before() {
+    let mut f = clone_fixture();
+    wait_for_the_childs_pages(&mut f);
+    let (child, pid) = (f.child, f.parent.pid);
+    let while_it_waits = looks(&mut f, |f| {
+        for _ in 0..50 {
+            settle(f);
+        }
+        f.process.table.stop_group_place(child.pid, child.generation, &mut f.host).unwrap();
+        settle(f);
+    });
+    assert_eq!(while_it_waits, 0, "nothing came back");
+    assert!(!f.process.table.group_call_is_sooner());
+
+    let when_it_is_there = looks(&mut f, |f| {
+        assert_eq!(release(f, child), Ok(true));
+        assert!(f.process.table.take_sooner_group_call(), "the host hears of it in the same entry");
+        settle(f);
+    });
+    assert_eq!(when_it_is_there, 1);
+    let [(tid, value, 0)] = wait_for_news(&mut f, &mut Launches::new(Ok(())))[..] else { panic!("one answer") };
+    assert!(tid == pid && value > 0, "{value}");
+}
+
+#[test]
+fn a_call_stops_waiting_for_room_that_will_never_come() {
+    let mut f = clone_fixture();
+    wait_for_the_childs_pages(&mut f);
+    f.process.table.release_group_place(f.child.pid, f.child.generation, Gone::Perhaps, &mut f.host).unwrap();
+    assert!(f.process.table.group_call_is_sooner());
+    let news = wait_for_news(&mut f, &mut Launches::new(Ok(())));
+    assert_eq!(news, [(f.parent.pid, -(Errno::ENOMEM as i32), 0)]);
+}
+
+#[test]
+fn room_that_comes_right_after_the_look_is_not_missed() {
+    let mut f = clone_fixture();
+    let group = f.process.table.memory_groups().resolve_group(f.parent.group).unwrap();
+    let changes = |f: &mut Fixture<Host>| f.process.table.memory_groups().room_changes(group);
+    let pages = u64::from(2048 - in_use(&mut f).1 + 1) * 65536;
+    crate::syscalls::sys_exit(f.process.table.get_mut(f.child.pid).unwrap(), &mut f.host, 0);
+    let before = changes(&mut f);
+    let args = [0, pages, 3, 0x22, u64::MAX, 0];
+    let step = begin(&mut f, Request { kind: Kind::Mapping, syscall: Syscall::Mmap as u32, args });
+    assert_eq!((step.effect, step.wait_token), (E::WaitRoom, before));
+    // The room comes before the operation is told to wait.
+    let child = f.child;
+    release(&mut f, child).unwrap();
+    f.process.table.group_call(f.parent.group, step.operation).unwrap().look = Look::Room(step.wait_token);
+    assert_eq!(f.process.table.next_group_call(), Some(MonotonicNs::MIN));
+}
+
+#[test]
+fn every_kind_of_room_counts() {
+    let mut f = clone_fixture();
+    let group = f.process.table.memory_groups().resolve_group(f.parent.group).unwrap();
+    let mut last = f.process.table.memory_groups().room_changes(group);
+    let mut changed = |f: &mut Fixture<Host>, what: &str, expected: bool| {
+        let now = f.process.table.memory_groups().room_changes(group);
+        assert_eq!(now != last, expected, "{what}");
+        last = now;
+    };
+    let (thread, slot) = make_thread(&mut f);
+    let tid = f.parent.tid;
+    call(&mut f, tid, Syscall::Mmap, MAP_PRIVATE_MEMORY).unwrap();
+    let [(_, at, 0)] = wait_for_news(&mut f, &mut Launches::new(Ok(())))[..] else { panic!("one answer") };
+    changed(&mut f, "pages that a program got", false);
+    call(&mut f, tid, Syscall::Munmap, [i64::from(at), PAGE, 0, 0, 0, 0]).unwrap();
+    wait_for_news(&mut f, &mut Launches::new(Ok(())));
+    changed(&mut f, "pages that a program gave back", true);
+    end_thread(&mut f, thread);
+    changed(&mut f, "a thread whose Worker has yet to stop", false);
+    give_back(&mut f, slot, Gone::Surely).unwrap();
+    changed(&mut f, "a thread", true);
+    crate::syscalls::sys_exit(f.process.table.get_mut(f.child.pid).unwrap(), &mut f.host, 0);
+    changed(&mut f, "a program whose Workers have yet to stop", false);
+    let child = f.child;
+    release(&mut f, child).unwrap();
+    changed(&mut f, "a program", true);
+}
+
+#[test]
+fn a_program_that_ends_while_it_waits_for_room_waits_no_more() {
+    let mut f = clone_fixture();
+    wait_for_the_childs_pages(&mut f);
+    let ReceiptRecord { pid, generation, .. } = f.parent;
+    crate::syscalls::sys_exit(f.process.table.get_mut(pid).unwrap(), &mut f.host, 0);
+    crate::wait_park::retire_process(pid);
+    f.process.table.stop_group_place(pid, generation, &mut f.host).unwrap();
+    f.process.table.end_group_calls_of(pid, generation, 0, &mut Launches::new(Ok(())), &mut f.host);
+    assert!(f.process.table.group_operations().entries.is_empty());
+    let parent = f.parent;
+    assert_eq!(release(&mut f, parent), Ok(true));
+}
+
+/// Wasm's `memory.grow` in a program of a group is a request in its channel.
+#[test]
+fn a_program_whose_memory_grows_waits_for_room_as_well() {
+    use crate::group_completion::Left;
+    use kandelo_shared::channel as CH;
+    let mut f = clone_fixture();
+    let (tid, child) = (f.parent.tid, f.child);
+    // Leave one page less than it will ask for.
+    let all = [0, i64::from(2048 - in_use(&mut f).1 - 1) * PAGE, 3, 0x22, -1, 0];
+    call(&mut f, tid, Syscall::Mmap, all).unwrap();
+    wait_for_news(&mut f, &mut Launches::new(Ok(())));
+    let left = 2048 - in_use(&mut f).1;
+    crate::syscalls::sys_exit(f.process.table.get_mut(child.pid).unwrap(), &mut f.host, 0);
+    let channel = f.process.table.group_task_channel(f.parent).unwrap();
+    f.process.table.bind_group_completion_channel(f.parent, channel).unwrap();
+    for (offset, value) in [(CH::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (CH::SYSCALL_OFFSET, kandelo_shared::extension_requests::MEMORY_GROUP_GROW_V1),
+        (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, left + 1), (CH::ARGS_OFFSET + 4, 0)] {
+        clone_word(&mut f, channel + offset as u32, Some(value));
+    }
+    assert_eq!(f.process.table.take_group_request(f.parent, &mut f.host), Ok(Left::Waits { stopped: false }));
+    assert_eq!(f.process.table.next_group_call(), None, "no time makes room");
+    f.process.table.settle_group_requests(MonotonicNs::MAX, &mut f.host).unwrap();
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Pending as u32);
+    release(&mut f, child).unwrap();
+    assert_eq!(f.process.table.next_group_call(), Some(MonotonicNs::MIN));
+    f.process.table.settle_group_requests(0, &mut f.host).unwrap();
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Complete as u32);
+    assert_ne!(clone_word(&mut f, channel + CH::RETURN_OFFSET as u32, None), u32::MAX);
 }
 
 /// CLONE_VM, CLONE_THREAD, CLONE_SETTLS, CLONE_PARENT_SETTID and

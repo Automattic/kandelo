@@ -766,6 +766,7 @@ impl ProcessTable {
     pub(crate) fn group_operations(&mut self) -> &mut crate::group_operation::Operations {
         &mut self.group_operations
     }
+    pub(crate) fn group_operations_ref(&self) -> &crate::group_operation::Operations { &self.group_operations }
 
     /// Take back what thread `thread` of a memory group's program had there.
     /// The kernel has no such thread any more, and no Worker runs it. `EAGAIN`

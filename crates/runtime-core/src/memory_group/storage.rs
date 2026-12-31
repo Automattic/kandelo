@@ -232,6 +232,11 @@ impl Storage {
         }
     }
 
+    /// How often pages went back to the group.
+    pub(crate) fn page_returns(&self) -> u64 {
+        self.pool.as_ref().map_or(0, PagePool::returns)
+    }
+
     fn pool(&mut self) -> Result<&mut PagePool, Errno> {
         if self.poisoned || self.pool.as_ref().is_some_and(PagePool::is_poisoned) {
             return Err(Errno::EIO);

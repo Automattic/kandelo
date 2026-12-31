@@ -154,9 +154,15 @@ type Bitmap = [u8; layout::BITMAP_BYTES as usize];
 pub(crate) struct PagePool {
     maximum_pages: u32,
     poisoned: bool,
+    returns: u64,
 }
 
 impl PagePool {
+    /// How often pages came back to it.
+    pub(crate) fn returns(&self) -> u64 {
+        self.returns
+    }
+
     pub(crate) fn is_poisoned(&self) -> bool {
         self.poisoned
     }
@@ -164,6 +170,7 @@ impl PagePool {
         let pool = Self {
             maximum_pages,
             poisoned: false,
+            returns: 0,
         };
         if !(2..=layout::MAXIMUM_PAGES).contains(&maximum_pages) {
             return Err(Errno::EINVAL);
@@ -398,7 +405,9 @@ impl PagePool {
                 set_used(bitmap, *page, false);
             }
             let end = word(memory, HIGH_WATER)?;
-            pool.publish(memory, bitmap, end)
+            pool.publish(memory, bitmap, end)?;
+            pool.returns += u64::from(!pages.is_empty());
+            Ok(())
         })
     }
 

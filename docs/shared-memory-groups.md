@@ -231,6 +231,8 @@ A place belongs to one image: a pid and its exec generation. It outlives the pro
 
 So a parent can go on while the room that its child had is still taken. Programs do not notice: whatever finds a group full waits for programs that have ended to leave it, and fails only if that does not make room (`crates/runtime-core/src/group_room.rs`). This holds for `fork`, `exec`, `posix_spawn`, new threads, `mmap` and heap growth, and for a new group that needs the name, the GPU or the memory of one whose programs have all ended.
 
+No time decides when a waiting call looks again. Each group counts how often a place or pages came back, or were given up for good (`MemoryGroups::room_changes`). A `fork`, a new thread, a change of memory and heap growth keep the count from before they looked, and go on in the kernel entry that makes it another one. For `exec` and `posix_spawn` the host still asks again after a few milliseconds.
+
 Mappings, `fork` and `clone` use kernel-owned continuations. Rust computes grouped layouts from the SDK artifact and retains exact admissions through allocator contention and cancellation. The host receives copied layouts and transport descriptors.
 
 A reaped process-group leader retained in `Limbo` carries identity, not live execution, so it cannot block retirement of its already stopped image. Cooperative stop changes the SDK pause wait predicate before notifying; a task entering its wait after the notification must observe the changed predicate instead of sleeping indefinitely.
