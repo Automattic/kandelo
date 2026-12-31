@@ -44,7 +44,7 @@ export interface SpawnOptions {
    * The process's other groups, at most 32. It has none without this: the
    * computer's `/etc/group` is for programs such as `login`, which read it.
    * A user other than root needs `input` (23) for the keyboard, the pointer and
-   * the clipboard, and `video` (44) for the screen.
+   * the clipboard, `audio` (29) for sound, and `video` (44) for the screen.
    */
   groups?: readonly number[];
   /**

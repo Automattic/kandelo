@@ -1,9 +1,9 @@
-**Security: other users' programs can no longer read what you type and paste, or take your screen.** Every program in a computer could open the keyboard, the pointer, the clipboard and the screen, whatever user it ran as. A web server could read a password that you typed or pasted. Now the keyboard, the pointer and the clipboard are only for root and the group `input`, and the screen only for root and the group `video`. `maker` is in both. Two programs of the same user are still not kept apart.
+**Security: other users' programs can no longer read what you type and paste, take your screen or play sound.** Every program in a computer could open the keyboard, the pointer, the clipboard, the sound and the screen, whatever user it ran as. A web server could read a password that you typed or pasted. Now the keyboard, the pointer and the clipboard are only for root and the group `input`, the sound only for root and the group `audio`, and the screen only for root and the group `video`. `maker` is in all three. Two programs of the same user are still not kept apart.
 
-A computer that you saved before this update does not have these groups, so its games and desktops do not start or get no keys. Run this in it (`maker`'s password is `kandelo` unless you changed it), and then open a new terminal. Running it again does no harm:
+A computer that you saved before this update does not have these groups, so its games and desktops do not start, get no keys or make no sound. Run this in it (`maker`'s password is `kandelo` unless you changed it), and then open a new terminal. Running it again does no harm:
 
 ```sh
-sudo sh -c 'for g in input:x:23 video:x:44; do grep -q "^$g:" /etc/group || echo "$g:maker" >> /etc/group; done'
+sudo sh -c 'for g in input:x:23 audio:x:29 video:x:44; do grep -q "^$g:" /etc/group || echo "$g:maker" >> /etc/group; done'
 ```
 
-If you start a program with `uid` from your own page or Node.js program, give it `groups: [23, 44]`.
+If you start a program with `uid` from your own page or Node.js program, give it `groups: [23, 29, 44]`.

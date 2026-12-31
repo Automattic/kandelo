@@ -535,21 +535,19 @@ returns to its queue. An OSS mmap fast path would let a producer fill its
 buffer without a kernel entry, but the relay would still wait. A dedicated
 audio Worker would not help on its own.
 
-### Decide who may use sound and the console
+### Decide who may write to the console
 
-The keyboard, the pointer, the clipboard and the screen belong to a group
-([architecture](architecture.md#who-may-open-the-devices)). Two devices are still
-open to every user. Neither shows what a person does:
+The keyboard, the pointer, the clipboard, the sound and the screen belong to a
+group ([architecture](architecture.md#who-may-open-the-devices)).
+`/dev/console` is still open to every user. It only takes output, which goes to
+the host's log. A program of another user can write lines there that look like
+someone else's. Linux and the BSDs give the console to root or to the person
+logged in at it.
 
-- `/dev/dsp` only plays. A program of another user can make noise, or use up the
-  16 channels. Linux gives sound to the group `audio`. That has to come before
-  any sound input, which would be a microphone.
-- `/dev/console` only takes output, which goes to the host's log. A program of
-  another user can write lines there that look like someone else's. Linux and
-  the BSDs give the console to root or to the person logged in at it.
-
-A new group means that people have to add it to computers they saved, so do
-both at once.
+Nothing that a person does shows there, so this is less urgent than the other
+devices were. If the console gets a group, people have to add it to computers
+they saved. Making it root's alone would avoid that, but then find out first
+which services and programs write there as another user.
 
 ### Keep programs of one user apart at the screen
 

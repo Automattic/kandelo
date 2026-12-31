@@ -196,7 +196,9 @@ staging path is absent before the recipe exits. Qt does this through
 
 Kandelo's standard low-level audio API is OSS `/dev/dsp`, backed by the generic
 PCM stream core. Do not enable ALSA or copy Linux `/dev/snd` headers into a
-port. Direct users include `<sys/soundcard.h>`, open `/dev/dsp` with
+port. Only root and the group `audio` may open it
+([groups](#keyboard-pointer-clipboard-sound-and-screen)).
+Direct users include `<sys/soundcard.h>`, open `/dev/dsp` with
 `O_WRONLY`, negotiate an advertised format/rate/channel count, and use
 blocking `write()` or `poll(POLLOUT)` plus nonblocking writes. See the exact
 [ioctl matrix](posix-status.md#oss-playback-compatibility).
@@ -270,22 +272,27 @@ The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 the device, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
 
-### The keyboard, the pointer, the clipboard and the screen
+### Keyboard, pointer, clipboard, sound and screen
 
 Only root and members of a group may open these devices. For others `open` fails
 with `EACCES`.
 
 - `input` (23): `/dev/input/event0`, `event1` and `mice`, and
   `/dev/kandelo/clipboard`
+- `audio` (29): `/dev/dsp`
 - `video` (44): `/dev/fb0` and `/dev/dri/card0`
 
-`maker` is in both, so programs started from a terminal can open them.
+`maker` is in all three, so programs started from a terminal can open them.
+
+A program of another user should say why it plays nothing. SDL2 does not: it
+finds no device that it can open and reports `dsp: No such audio device`, not
+`Permission denied`.
 
 - A service that needs them runs as a user who is in the group. The image adds
   the user to the group's line in `/etc/group`.
 - A program that a page or a Node.js program starts with `uid` needs
-  `groups: [23, 44]`, or starts through `login`.
-- An image with an `/etc/group` of its own needs both lines. `configureDemoLogin`
+  `groups: [23, 29, 44]`, or starts through `login`.
+- An image with an `/etc/group` of its own needs all three lines. `configureDemoLogin`
   (`images/vfs/lib/demo-login.ts`) adds them.
 
 ### GL programs
@@ -319,7 +326,7 @@ characters only. Choose by where the program draws:
 
 | The program | How it gets keys |
 |---|---|
-| draws on the bare screen (`/dev/fb0`, KMS) | reads evdev: `/dev/input/event0` for the keyboard, `/dev/input/event1` for the pointer. SDL2 does this by itself. The program's user needs the [groups of these devices](#the-keyboard-the-pointer-the-clipboard-and-the-screen). |
+| draws on the bare screen (`/dev/fb0`, KMS) | reads evdev: `/dev/input/event0` for the keyboard, `/dev/input/event1` for the pointer. SDL2 does this by itself. The program's user needs the [groups of these devices](#keyboard-pointer-clipboard-sound-and-screen). |
 | is a window on a desktop | from the desktop, over Wayland |
 | already switches its terminal's keyboard mode (`KDSKBMODE`), as fbDOOM does | leave it; the mode works while the program owns `/dev/fb0` |
 | runs inside a terminal window | characters only, no releases |

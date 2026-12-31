@@ -279,8 +279,8 @@ export const MAX_REQUESTED_WORKERS = 64;
  *   would invent an account convention the image may not share. Requiring
  *   them puts the privilege pid 1 runs with in the reviewed file, where a
  *   reader can see it. `groups` are its supplementary groups, and none if they
- *   are missing: a program that draws on the screen or reads `/dev/input` as a
- *   user other than root needs the groups of those devices.
+ *   are missing: a program that draws on the screen, plays sound or reads
+ *   `/dev/input` as a user other than root needs the groups of those devices.
  * - `{ shellCommand }` — a command line for the machine's interactive shell,
  *   run after the image's default login session comes up. This is the shape
  *   for a machine that IS one program over an ordinary shell (fbDOOM, the

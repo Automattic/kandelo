@@ -1876,6 +1876,8 @@ fn virtual_device_stat(dev: VirtualDevice, uid: u32, gid: u32) -> WasmStat {
         }
         // What a person sees. The render node shows nothing.
         VirtualDevice::Fb0 | VirtualDevice::DriCard0 => (0, crate::devfs::VIDEO_GID, 0o660),
+        // What a person hears. Only so many programs can play at once.
+        VirtualDevice::Dsp => (0, crate::devfs::AUDIO_GID, 0o660),
         // The kernel log is readable by everyone and writable by no one: a write
         // is refused whoever asks, so the mode must not promise otherwise.
         VirtualDevice::Kmsg => (uid, gid, 0o444),
@@ -3653,7 +3655,8 @@ fn open_virtual_device(proc: &mut Process, host: &mut dyn HostIO, device: Virtua
     }
     let status_flags = oflags & !CREATION_FLAGS;
     let fd_flags = oflags_to_fd_flags(oflags);
-    if device == VirtualDevice::Dsp {
+    // A descriptor that only names the device takes no stream from anybody.
+    if device == VirtualDevice::Dsp && status_flags & O_PATH == 0 {
         // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
         // sox, mpg123, …) uses O_RDWR — an app that only writes still opens
         // read-write, exactly as on a real OSS card. Accept O_WRONLY and
@@ -64311,27 +64314,32 @@ impl HostIO for RelSymlinkMock {
     /// device. No way of opening it gets around that.
     #[test]
     fn only_root_and_its_group_open_a_device_of_the_person_at_the_machine() {
-        use crate::devfs::{INPUT_GID, VIDEO_GID};
+        use crate::devfs::{AUDIO_GID, INPUT_GID, VIDEO_GID};
         let _mice = MICE_OWNER_LOCK.lock().unwrap();
         let _framebuffer = crate::framebuffer::lock_device_for_test();
         let _display = crate::dri::master::lock_for_test();
         let _clipboard = crate::clipboard::TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _audio = TEST_AUDIO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         reset_mice_state();
         crate::clipboard::reset_for_test();
-        let devices: [(&[u8], u32); 6] = [
+        crate::audio::reset_for_test();
+        let devices: [(&[u8], u32); 7] = [
             (b"/dev/input/event0", INPUT_GID),
             (b"/dev/input/event1", INPUT_GID),
             (b"/dev/input/mice", INPUT_GID),
             (b"/dev/kandelo/clipboard", INPUT_GID),
             (b"/dev/fb0", VIDEO_GID),
             (b"/dev/dri/card0", VIDEO_GID),
+            (b"/dev/dsp", AUDIO_GID),
         ];
         for (path, gid) in devices {
             let shows = |stat: WasmStat| assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (0, gid, 0o660));
             let mut host = MockHostIO::new();
             let mut other = Process::new(95_101);
             // Every group but the right one.
-            set_test_credentials(&mut other, 33, 33, 33, 33, &[1000, INPUT_GID + VIDEO_GID - gid]);
+            let mut groups = vec![1000, INPUT_GID, AUDIO_GID, VIDEO_GID];
+            groups.retain(|&group| group != gid);
+            set_test_credentials(&mut other, 33, 33, 33, 33, &groups);
             shows(sys_stat(&mut other, &mut host, path).unwrap());
             for flags in [O_RDONLY, O_WRONLY, O_RDWR, O_RDONLY | O_NONBLOCK | O_CLOEXEC] {
                 assert_eq!(sys_open(&mut other, &mut host, path, flags, 0), Err(Errno::EACCES));
@@ -64342,6 +64350,8 @@ impl HostIO for RelSymlinkMock {
             // A descriptor that only names the device is no way in, and does
             // not take the device from those below.
             let named = sys_open(&mut other, &mut host, path, O_RDWR | O_PATH, 0).unwrap();
+            shows(sys_fstat(&mut other, &mut host, named).unwrap());
+            assert_eq!(crate::audio::owned_streams_for_test(), 0);
             assert_eq!(sys_read(&mut other, &mut host, named, &mut [0; 24]), Err(Errno::EBADF));
             assert_eq!(sys_write(&mut other, &mut host, named, &[0; 24]), Err(Errno::EBADF));
             assert_eq!(sys_ioctl(&mut other, &mut host, named, 0x4602, &mut [0; 80]), Err(Errno::EBADF));
