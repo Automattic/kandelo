@@ -31,8 +31,8 @@ const CASES: Record<string, { program: Uint8Array; message: string }> = {
   },
   "a memory that the kernel cannot reach": {
     program: programOfAbi(ABI_VERSION, { imports: ["proc_exit"], module: "wasi_snapshot_preview1", memory: true }),
-    message: "/bin/old is a WASI program with a memory of its own, which the kernel cannot reach. "
-      + "Build it again with --import-memory.",
+    message: "/bin/old is a WASI program whose memory the kernel cannot reach. "
+      + "Build it again with --import-memory and --shared-memory.",
   },
 };
 

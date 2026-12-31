@@ -511,6 +511,8 @@ pub struct ArtifactFacts {
     pub function_export_types: BTreeMap<String, Vec<BinarySignature>>,
     /// Pointer width (4 or 8) of every memory, imported and defined.
     pub memory_pointer_widths: Vec<u8>,
+    /// How many of them are imported and shared: those that the kernel can reach.
+    pub shared_memory_imports: usize,
     /// Payloads of each `wpk_fork` descriptor family, in section order.
     pub fork_capabilities: Vec<Vec<u8>>,
     pub linked_frame_descriptors: Vec<Vec<u8>>,
@@ -779,6 +781,7 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                             facts.imported_table_count += 1;
                         }
                         TypeRef::Memory(memory) => {
+                            facts.shared_memory_imports += usize::from(memory.shared);
                             facts
                                 .memory_pointer_widths
                                 .push(if memory.memory64 { 8 } else { 4 });

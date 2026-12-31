@@ -80,9 +80,10 @@ fn the_kernel_reaches_the_memory_of_a_wasi_program() {
     for accepted in ["", r#"(import "env" "memory" (memory 1 2 shared))"#] {
         assert_eq!(failures(accepted), json!([]), "{accepted}");
     }
-    for refused in ["(memory 1)", r#"(memory (export "memory") 1)"#] {
-        assert_eq!(failures(refused), json!(["the program is a WASI program with a memory of its own, which the \
-            kernel cannot reach. Build it again with --import-memory."]));
+    let own = ["(memory 1)", "(memory 1 2 shared)", r#"(memory (export "memory") 1)"#];
+    for refused in own.into_iter().chain([r#"(import "env" "memory" (memory 1))"#]) {
+        assert_eq!(failures(refused), json!(["the program is a WASI program whose memory the kernel cannot reach. \
+            Build it again with --import-memory and --shared-memory."]), "{refused}");
     }
 }
 
