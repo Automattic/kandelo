@@ -152,6 +152,7 @@ int run(void)
     printf("thread %ld %ld\n", (long)result, destroyed);
     if (check_detached()) return 7;
 #endif
+    srand48(5);
     atexit(at_exit);
     setenv("SET_BY_LIBRARY", "yes", 1);
     printf("written at exit\n");

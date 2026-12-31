@@ -70,10 +70,11 @@ class SelectionTests(unittest.TestCase):
 
     def test_sdk_delegation_sandbox_runs_on_linux_and_macos(self):
         sandbox = {"sdk-sandbox-linux": [], "sdk-sandbox-macos": []}
+        libc = {"libc-shared": [], "libc-shared-programs": []}
         self.assertEqual(checks("crates/kandelo-cc/src/delegate/sandbox.rs")[0],
-                         {"libc-shared": [], "rust": ["kandelo-cc"], **sandbox})
+                         {**libc, "rust": ["kandelo-cc"], **sandbox})
         self.assertEqual(checks("sdk/src/plugin/KandeloCallTypes.cpp"),
-                         ({"libc-shared": [], "package-inputs": [], **sandbox}, []))
+                         ({**libc, "package-inputs": [], **sandbox}, []))
         self.assertLessEqual(sandbox.items(), checks("flake.lock")[0].items())
         # Other crates and workspace dependency changes do not select it.
         self.assertNotIn("sdk-sandbox-macos", checks("crates/runtime-core/src/lib.rs")[0])
@@ -91,9 +92,18 @@ class SelectionTests(unittest.TestCase):
                      "crates/kandelo-cc/src/flags.rs", "sdk/src/plugin/KandeloCallTypes.cpp"):
             self.assertTrue((Path(selector["ROOT"]) / path).exists(), path)
             selected, unmatched = checks(path)
-            self.assertIn("libc-shared", selected, path)
+            self.assertLessEqual({"libc-shared", "libc-shared-programs"}, selected.keys(), path)
             self.assertEqual(unmatched, [])
-        self.assertNotIn("libc-shared", checks("crates/runtime-core/src/lib.rs")[0])
+        # These cannot change what libc.so needs, only whether programs work with it.
+        for path in ("sdk/lld/0001-kandelo-dynamic-symbol-index.patch", "sdk/bin/wasm32posix-cc",
+                     "host/test/libc-shared.test.ts", "host/test/fixtures/libc-shared/host.c",
+                     "host/test/support/shared-library-machine.ts", "scripts/run-wasm-fork-instrument.sh"):
+            self.assertTrue((Path(selector["ROOT"]) / path).exists(), path)
+            selected, _ = checks(path)
+            self.assertIn("libc-shared-programs", selected, path)
+            self.assertNotIn("libc-shared", selected, path)
+        self.assertTrue({"libc-shared", "libc-shared-programs"}.isdisjoint(
+            checks("crates/runtime-core/src/lib.rs")[0]))
 
     def test_sdk_check_only_uses_configure_inputs(self):
         self.assertIn("sdk", checks("sdk/config.site")[0])
@@ -128,6 +138,8 @@ class SelectionTests(unittest.TestCase):
              "runner": linux, "arguments": []},
             {"check": "libc-shared", "name": "Check what libc.so needs from a program",
              "runner": linux, "arguments": []},
+            {"check": "libc-shared-programs", "name": "Run programs with libc.so",
+             "runner": linux, "arguments": []},
             {"check": "sdk-sandbox-linux", "name": "Test the SDK delegation sandbox on Linux",
              "runner": linux, "arguments": []},
             {"check": "sdk-sandbox-macos", "name": "Test the SDK delegation sandbox on macOS",
@@ -136,7 +148,8 @@ class SelectionTests(unittest.TestCase):
             {"check": "workflow", "name": "Lint GitHub Actions workflows", "runner": linux, "arguments": [path]},
         ])
         self.assertEqual(matched_paths, {
-            "changelog": [path], "libc-shared": [path], "sdk-sandbox-linux": [path], "sdk-sandbox-macos": [path],
+            "changelog": [path], "libc-shared": [path], "libc-shared-programs": [path],
+            "sdk-sandbox-linux": [path], "sdk-sandbox-macos": [path],
             "selector": [path], "workflow": [path],
         })
         self.assertEqual(unmatched, [])

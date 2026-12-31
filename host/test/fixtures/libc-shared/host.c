@@ -36,6 +36,8 @@ int main(int argc, char **argv)
     if (!child) _exit(0);
     if (child < 0 || waitpid(child, 0, 0) != child) return say("no fork");
 #endif
+    /* Returns a variable of its own, with the numbers from before. */
+    const unsigned short *before = seed48((unsigned short[]){1, 2, 3});
     void *library = dlopen(argv[1], RTLD_NOW);
     if (!library) return say(dlerror());
     int (*run)(void) = (int (*)(void))dlsym(library, "run");
@@ -45,6 +47,9 @@ int main(int argc, char **argv)
     if (errno != ENOENT) return say("errno is not shared");
     const char *value = getenv("SET_BY_LIBRARY");
     if (!value || strcmp(value, "yes")) return say("the environment is not shared");
+    /* The library calls srand48(), which only libc.so has. That must call this
+     * program's seed48(), and not the one beside it. */
+    if (before[0] != 1 || before[1] != 2 || before[2] != 3) return say("libc.so uses its own seed48()");
     /* A function that neither the program nor the library refers to. */
     long (*distance)(long) = (long (*)(long))dlsym(RTLD_DEFAULT, "labs");
     if (!distance || distance(-5) != 5) return say("dlsym does not find libc's labs()");
