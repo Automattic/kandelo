@@ -1,3 +1,4 @@
+import type { DirectWorkers } from "../src/direct/direct-workers";
 import { threadSlotAt } from "../src/thread-slots";
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { SharedLibraries } from "../src/shared-libraries";
@@ -91,10 +92,7 @@ async function actualCloneRetirementControl(
     // Only a JavaScriptCore host has a rewriter.
     retirementChecksModule: () => undefined,
     // Direct syscalls are off in these launches, as on the default backend.
-    directAttachment: () => undefined,
-    // With direct syscalls off no thread holds an in-thread kernel instance.
-    failIfDirectWorkerHeldLock: () => false,
-    releaseDirectThread() {},
+    direct: { attachment: () => undefined, failIfHeldLock: () => false, release() {} } as unknown as DirectWorkers,
     // This fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
     workerMayStart() {
@@ -108,7 +106,7 @@ async function actualCloneRetirementControl(
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
-    "directAttachment" | "failIfDirectWorkerHeldLock" | "releaseDirectThread" |
+    "direct" |
     "workerMayStart" | "retireThreadChannel" | "finalizeThreadExit" | "workerLeft"
   >);
   const intentionallyTerminated = new WeakSet<object>();

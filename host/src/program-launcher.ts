@@ -325,7 +325,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       forkResumeModules: kernel.forkResumeModules(programModule),
       libraries: start.libraries,
       realtimeClock: kernel.getWorkerRealtimeClock(),
-      direct: kernel.directAttachment(pid, pid, space),
+      direct: kernel.direct.attachment(pid, pid, space),
       pid,
       programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(programBytes),

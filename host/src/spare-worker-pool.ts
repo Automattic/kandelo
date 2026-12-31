@@ -1,4 +1,4 @@
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 import type { DirectPrepareMessage } from "./worker-protocol";
 
 /**

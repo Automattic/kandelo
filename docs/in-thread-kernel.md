@@ -831,7 +831,7 @@ without the in-thread kernel.
 
 The kernel Worker also checks a Worker that went away with
 `kernel_direct_poison_if_holder` before making any kernel entry for it
-(`failIfDirectWorkerHeldLock`), which names the process when the kernel
+(`DirectWorkers.failIfHeldLock`), which names the process when the kernel
 Worker was not already waiting for the lock. It asks only about the Worker
 that went away: the process's other Workers may still run, and one of them
 may hold the lock for a syscall of its own.
