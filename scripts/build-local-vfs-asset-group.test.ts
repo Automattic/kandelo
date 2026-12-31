@@ -169,7 +169,7 @@ test("rejects a body above the capture budget and removes unpublished staging", 
           maxCaptureBytes: 1,
         }),
       ),
-      /total retained-byte limit/,
+      /snapshot batch exceeds the 1-byte limit/,
     );
     assert.equal(existsSync(fixture.outputDirectory), false);
     assert.equal(existsSync(fixture.productMapPath), false);
