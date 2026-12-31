@@ -266,6 +266,27 @@ computer keeps its own disk, whichever image it is started with. Only a caller
 that states the digest of the image gets an error when the disk was made of
 another one.
 
+### Which files a computer changed
+
+The kernel tells without the image. A disk notes the latest change time in its
+image and the first inode number that is free in it. A change never gets an
+earlier change time, even if the host's clock is wrong, so a file with a later
+one is not as the image had it. New contents, a new
+owner or mode, another name and another link all count. A name that is gone is
+not listed.
+
+A directory that moves takes along files that do not change. It gets a mark on
+the disk, and everything in it counts as changed. Directories that the kernel
+makes for mounts get the change time of the directory they are in, and are no
+changes. An image that is made of the computer has neither the note nor the
+marks (`crates/runtime-core/src/kifs_v3/image_note.rs`).
+
+A disk from before the note is compared with a fixed instant, which no image of
+that time is later than. For a computer from an image that a person exported,
+the caller says when the computer was made. On such a disk a directory with a
+new owner or mode looks like one that moved, so everything in it is listed. A
+change is missed if the host's clock was before March 2026 when it was made.
+
 ### A Library computer's files
 
 A new Library computer keeps its disk, `<name>.g<N>.volume` with its redo
