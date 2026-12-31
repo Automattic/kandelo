@@ -390,6 +390,29 @@ fn a_script_cannot_push_the_arguments_over_a_limit() {
 }
 
 #[test]
+fn the_arguments_must_fit_with_the_pointers_of_the_program_itself() {
+    let mut machine = Machine::new();
+    assert_eq!(machine.table.get(machine.pid).unwrap().pointer_width, 4);
+    let program = wat::parse_str(format!(
+        r#"(module (import "env" "memory" (memory i64 1))
+            (func (export "__abi_version") (result i32) i32.const {ABI_VERSION}))"#
+    ))
+    .unwrap();
+    machine.host.add_executable(b"/bin/program64", 0o755, &program);
+    // `A=1`, the arguments, and what they take up at 4 bytes a pointer.
+    let count = platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT;
+    let argument = "x".repeat((platform_limits::ARG_MAX_BYTES - 8 - 8) / count - 5);
+    let argv = vec![argument.as_str(); count];
+    let token = machine.ask("/bin/program", &argv);
+    machine.resolve(token).unwrap();
+    let token = machine.ask("/bin/program64", &argv);
+    assert_eq!(machine.resolve(token), Err(Errno::E2BIG));
+    assert_eq!(machine.held(), ["/bin/program"]);
+    let token = machine.ask("/bin/program64", &argv[1..count / 2]);
+    machine.resolve(token).unwrap();
+}
+
+#[test]
 fn a_file_that_is_still_arriving_is_read_on_from_where_it_stopped() {
     let mut machine = Machine::new();
     machine.script("/bin/script", "/bin/program");

@@ -147,6 +147,14 @@ impl ExecRequest {
         })
     }
 
+    /// `E2BIG` if the arguments and environment are too much for a program with
+    /// pointers of this width. Whoever asked counted with its own, or with the
+    /// smallest.
+    fn check_budget(&self, pointer_width: u8) -> Result<(), Errno> {
+        let mut budget = StartupBudget::new(pointer_width);
+        self.argv.iter().chain(self.envp.iter()).try_for_each(|entry| budget.add(entry.len()))
+    }
+
     /// Why the program cannot run, if the errno does not say it.
     pub fn refusal(&self) -> &str { &self.refusal }
 

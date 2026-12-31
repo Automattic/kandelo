@@ -1,5 +1,4 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { decodeProgramFacts, WasmReader } from "./program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -189,12 +188,10 @@ import {
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
   PROCESS_STATE_EXITED,
-  POSIX_ARG_MAX_BYTES,
   POSIX_PATH_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
   MAX_REPORTABLE_TRANSFER_BYTES,
-  PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_METADATA_KIND_EXEC_NAME,
@@ -214,8 +211,6 @@ import {
   DISK_DONE_UNFINISHED,
   DISK_STORAGE_FULL,
   DISK_STORAGE_LOW,
-  PROCESS_STARTUP_MAX_ARGV_COUNT,
-  PROCESS_STARTUP_MAX_ENVP_COUNT,
   type ProcessForkMode,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
@@ -302,7 +297,6 @@ const GROUP_PLACE_PATIENCE_MS = 5000;
 const CH_IDLE = CHANNEL_STATUS_IDLE;
 
 /** Errno values */
-const E2BIG = 7;
 const ESRCH = 3;
 const EAGAIN = 11;
 const EADDRNOTAVAIL = 99;
@@ -345,12 +339,6 @@ class KernelExitCommitProtocolError extends Error {
   }
 }
 
-/**
- * Maximum combined exec argv + environment representation: UTF-8 strings,
- * their terminating NUL bytes, and one source-width pointer per entry plus
- * each list's terminating null pointer. This matches the advertised 4 MiB
- * _SC_ARG_MAX boundary without imposing a separate argument-count ceiling.
- */
 /** `host_kernel_wake` and `kernel_background_step` bits. */
 const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
@@ -495,8 +483,6 @@ interface ProcessRegistration {
 }
 
 interface RegisterProcessOptions {
-  argv?: ProcessMetadataEntry[];
-  env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
@@ -3510,26 +3496,9 @@ export class CentralizedKernelWorker {
       throw new Error("Process Memory must not alias kernel Memory");
     }
     const { ptrWidth = 4, borrowedAddressSpace = false, parentPid = 0 } = options;
-    // WHY: exports can synchronously call host imports. Snapshot every
-    // caller-owned value before the first export so a reentrant callback
-    // cannot replace argv/env halfway through registration.
-    const argv = options.argv?.map(copyProcessMetadataEntry);
-    const env = options.env?.map(copyProcessMetadataEntry);
-    if ((argv === undefined) !== (env === undefined)) {
-      // WHY: Rust publishes argv and environment as one pair. Preserving an
-      // omitted old vector would make the host's ARG_MAX proof incomplete.
-      throw new Error("Process registration must replace argv and environment together");
-    }
     if (this.processes.has(pid) && !(options.preserveProcessState && this.isExecHandoffActive(pid))) {
       throw new Error(`Process ${pid} is already registered with the host`);
     }
-    if (argv && env) {
-      const metadataResult = this.validateExecMetadata(argv, env, ptrWidth);
-      if (metadataResult < 0) {
-        throw new Error(`Process argv/environment exceeds exec metadata limits: errno ${-metadataResult}`);
-      }
-    }
-
     const source = grouped?.source ?? memory;
     if (grouped) {
       if (ptrWidth !== 4 || borrowedAddressSpace) {
@@ -3554,10 +3523,6 @@ export class CentralizedKernelWorker {
     let start: ProgramStart | undefined;
     let refused: Error | null = null;
     this.#runImmediateKernelEntry(operation, (entry) => {
-      // WHY first: this can fail for want of memory, and then nothing else of
-      // the process has changed.
-      if (argv && env) refused = this.#replaceProcessMetadataWithinKernelEntry(pid, argv, env, entry);
-      if (refused !== null) return undefined;
       const taken = this.#requireMainScratchRegion().withLease((lease) => {
         const { record_bytes: bytes, fields, ended } = PROGRAM_START;
         // The kernel writes to it in this call: what a forked child shares with
@@ -3654,179 +3619,6 @@ export class CentralizedKernelWorker {
       const bytes = lease.copyOut(0, 8);
       return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
     });
-  }
-
-  /**
-   * Side-effect-free exec argv/environment validation. Call this before the
-   * irreversible exec commit so oversized metadata returns E2BIG to the old
-   * image instead of failing while the replacement worker is being installed.
-   */
-  validateExecMetadata(
-    argv: readonly ProcessMetadataEntry[],
-    env: readonly ProcessMetadataEntry[],
-    ptrWidth: 4 | 8 = 4,
-  ): number {
-    if (
-      argv.length > PROCESS_STARTUP_MAX_ARGV_COUNT
-      || env.length > PROCESS_STARTUP_MAX_ENVP_COUNT
-    ) {
-      return -E2BIG;
-    }
-    // Account for the null pointer terminating each vector even when it is
-    // explicitly empty. The independently checked generated count ceilings
-    // are the startup representation contract; pointer/string bytes remain a
-    // separate ARG_MAX contract.
-    let totalBytes = 2 * ptrWidth;
-    for (const value of [...argv, ...env]) {
-      const encodedLength = processMetadataBytes(value).byteLength;
-      if (encodedLength > PROCESS_METADATA_ENTRY_MAX_BYTES) return -E2BIG;
-      totalBytes += ptrWidth + encodedLength + 1;
-      if (!Number.isSafeInteger(totalBytes) || totalBytes > POSIX_ARG_MAX_BYTES) {
-        return -E2BIG;
-      }
-    }
-    return 0;
-  }
-
-  #replaceProcessMetadataWithinKernelEntry(
-    pid: number,
-    argv: readonly ProcessMetadataEntry[],
-    environment: readonly ProcessMetadataEntry[],
-    entry: KernelWorkerEntryContext,
-  ): Error | null {
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const begin = exports.kernel_process_metadata_begin as
-      ((pid: number) => number) | undefined;
-    const stage = exports.kernel_process_metadata_stage as
-      | ((
-          pid: number,
-          token: number,
-          kind: number,
-          dataPtr: KernelPointer,
-          dataLen: number,
-        ) => number)
-      | undefined;
-    const commit = exports.kernel_process_metadata_commit as
-      ((pid: number, token: number) => number) | undefined;
-    const cancel = exports.kernel_process_metadata_cancel as
-      ((pid: number, token: number) => number) | undefined;
-    if (
-      typeof begin !== "function"
-      || typeof stage !== "function"
-      || typeof commit !== "function"
-      || typeof cancel !== "function"
-    ) {
-      // WHY: an aggregate setter or clear-then-push fallback either revives a
-      // bare variable pointer or exposes a prefix after a later allocation
-      // failure. ABI 43 admits only the token-bound build-then-swap protocol.
-      return new Error(
-        "Kernel missing required atomic process metadata exports",
-      );
-    }
-
-    const token = begin(pid);
-    if (Number.isInteger(token) && token < 0) {
-      return new Error(
-        `Failed to begin process metadata replacement for pid ${pid}: errno ${-token}`,
-      );
-    }
-    if (!Number.isInteger(token) || token === 0) {
-      throw new Error(
-        `Process metadata begin returned invalid token ${String(token)} for pid ${pid}`,
-      );
-    }
-
-    let committed = false;
-    let cancelAllowed = true;
-    let operationError: Error | null = null;
-    try {
-      const vectors = [
-        [PROCESS_METADATA_KIND_ARGV, argv],
-        [PROCESS_METADATA_KIND_ENVIRONMENT, environment],
-      ] as const;
-      for (const [kind, values] of vectors) {
-        for (const value of values) {
-          const encoded = processMetadataBytes(value);
-          if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
-            operationError = new Error(
-              `Process metadata entry exceeds bounded scratch transport: errno ${E2BIG}`,
-            );
-            break;
-          }
-          // A Rust stage can grow memory. A fresh lease rechecks the
-          // replacement buffer and owns the bytes through the complete
-          // synchronous copy into the transaction.
-          const stageResult = this.#requireMainScratchRegion().withLease((scratch) => {
-            scratch.copyFrom(encoded);
-            return this.#invokeEntryScratchExport(
-              entry,
-              scratch,
-              "kernel_process_metadata_stage",
-              [
-                pid,
-                token,
-                kind,
-                scratch.exportPointer(0, encoded.byteLength),
-                encoded.byteLength,
-              ],
-            );
-          });
-          if (stageResult < 0) {
-            operationError = new Error(
-              `Failed to stage process metadata for pid ${pid}: errno ${-stageResult}`,
-            );
-            break;
-          }
-          if (stageResult !== 0) {
-            throw new Error(
-              `Process metadata stage returned invalid result ${stageResult} for pid ${pid}`,
-            );
-          }
-        }
-        if (operationError !== null) break;
-      }
-
-      if (operationError === null) {
-        const commitResult = commit(pid, token);
-        if (commitResult < 0) {
-          operationError = new Error(
-            `Failed to commit process metadata for pid ${pid}: errno ${-commitResult}`,
-          );
-        } else if (commitResult !== 0) {
-          throw new Error(
-            `Process metadata commit returned invalid result ${commitResult} for pid ${pid}`,
-          );
-        } else {
-          committed = true;
-        }
-      }
-    } catch (error) {
-      if (isKernelExportFailure(error)) {
-        // A trap leaves the Rust transition uncertain. The entry gate poisons
-        // this entire generation; entering another export to cancel would
-        // pretend the trapped instance were still reusable.
-        cancelAllowed = false;
-      }
-      throw error;
-    } finally {
-      if (!committed && cancelAllowed) {
-        // WHY: Rust keeps the old pair live until commit. Always release the
-        // staged allocation on every ordinary error so a later replacement
-        // cannot overlap or inherit bytes from this failed operation.
-        const cancelResult = cancel(pid, token);
-        if (cancelResult < 0) {
-          throw new Error(
-            `Failed to cancel process metadata for pid ${pid}: errno ${-cancelResult}`,
-          );
-        }
-        if (cancelResult !== 0) {
-          throw new Error(
-            `Process metadata cancel returned invalid result ${cancelResult} for pid ${pid}`,
-          );
-        }
-      }
-    }
-    return operationError;
   }
 
   /**

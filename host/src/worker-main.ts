@@ -74,12 +74,8 @@ import {
   OPEN_FLAGS,
   KGPU2_OP_ARG_SIZES,
   MEMGROUP_OP_ARG_SIZES,
-  POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
-  PROCESS_METADATA_ENTRY_MAX_BYTES,
-  PROCESS_STARTUP_MAX_ARGV_COUNT,
-  PROCESS_STARTUP_MAX_ENVP_COUNT,
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
   WPK_FORK_BOUNDARY_IMPORT,
@@ -646,7 +642,6 @@ type KernelImports = Record<string, WebAssembly.ExportValue> & {
   kernel_fork: (mode: number) => number;
 };
 
-const STARTUP_E2BIG = 7;
 const STARTUP_EAGAIN = 11;
 const STARTUP_EFAULT = 14;
 const STARTUP_EINVAL = 22;
@@ -664,71 +659,9 @@ function processForkSyscall(mode: ProcessForkMode): number {
     : HOST_INTERCEPTED_SYSCALLS.SYS_FORK;
 }
 
-interface EncodedStartupMetadata {
-  argv: readonly Uint8Array[];
-  env: readonly Uint8Array[];
-}
-
 /** What the linker and the fork tool export from every library, as opposed to
  * its symbols (sdk/lld, crates/fork-instrument). */
 const TOOLCHAIN_EXPORT = /^(__wasm_|__wpk_|wpk_|__kandelo_|__abi_version$)/;
-
-function encodeStartupMetadata(
-  argv: readonly ProcessMetadataEntry[],
-  env: readonly ProcessMetadataEntry[],
-  ptrWidth: 4 | 8,
-): EncodedStartupMetadata {
-  if (argv.length > PROCESS_STARTUP_MAX_ARGV_COUNT) {
-    throw new RangeError(
-      `startup argv count exceeds ${PROCESS_STARTUP_MAX_ARGV_COUNT}: errno ${STARTUP_E2BIG}`,
-    );
-  }
-  if (env.length > PROCESS_STARTUP_MAX_ENVP_COUNT) {
-    throw new RangeError(
-      `startup environment count exceeds ${PROCESS_STARTUP_MAX_ENVP_COUNT}: errno ${STARTUP_E2BIG}`,
-    );
-  }
-
-  // The two terminating null pointers count even for empty vectors.
-  let representedBytes = 2 * ptrWidth;
-  const encodeVector = (
-    values: readonly ProcessMetadataEntry[],
-    label: string,
-  ): readonly Uint8Array[] => values.map((value, index) => {
-    if (typeof value !== "string" && !(value instanceof Uint8Array)) {
-      throw new TypeError(`${label}[${index}] must be text or a byte array`);
-    }
-    const encoded = processMetadataBytes(value);
-    if (encoded.includes(0)) {
-      throw new TypeError(`${label}[${index}] contains a NUL byte`);
-    }
-    if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
-      throw new RangeError(
-        `${label}[${index}] exceeds the per-entry startup transfer limit: ` +
-          `errno ${STARTUP_E2BIG}`,
-      );
-    }
-    representedBytes += ptrWidth + encoded.byteLength + 1;
-    if (
-      !Number.isSafeInteger(representedBytes)
-      || representedBytes > POSIX_ARG_MAX_BYTES
-    ) {
-      throw new RangeError(
-        `startup argv/environment representation exceeds ARG_MAX: ` +
-          `errno ${STARTUP_E2BIG}`,
-      );
-    }
-    return typeof value === "string" ? encoded : encoded.slice();
-  });
-
-  // WHY: startup imports can be queried twice (size, then exact copy). Encode
-  // once so no caller mutation or coercion can make the second observation
-  // name different bytes after the guest has allocated its lifetime region.
-  return {
-    argv: encodeVector(argv, "startup argv"),
-    env: encodeVector(env, "startup environment"),
-  };
-}
 
 function buildKernelImports(
   memory: ProcessMemorySource,
@@ -741,7 +674,10 @@ function buildKernelImports(
   groupedWait32?: GroupedWorkerWait32,
 ): KernelImports {
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
-  const metadata = encodeStartupMetadata(argv ?? [], envVars ?? [], ptrWidth);
+  // Startup code asks for a string's length first and then for the string.
+  // Keep copies, so that it gets the same one both times.
+  const encode = (entries: readonly ProcessMetadataEntry[] = []) => entries.map((entry) => processMetadataBytes(entry).slice());
+  const metadata = { argv: encode(argv), env: encode(envVars) };
   // The legacy clone payload remains a fixed wasm32 pair in CH_DATA.
   const n = (value: number | bigint): number =>
     typeof value === "bigint" ? Number(value) : value;

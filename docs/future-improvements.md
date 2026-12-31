@@ -2176,14 +2176,12 @@ have it. ABI 57 needs every program linked again, so lift the limits then:
   `ARG_MAX_BYTES / 5`: each string takes at least a 4-byte pointer and a NUL.
 - Pass arguments between the kernel and both hosts in pieces of at most 64 KiB,
   as `kernel_exec_request_read` already does for a program's name
-  (`entry()` and `piece()` in `exec_request.rs`), and in
-  `kernel_process_metadata_stage`. The host's scratch memory in the kernel holds
-  one 64 KiB transfer.
+  (`entry()` and `piece()` in `exec_request.rs`). The host's scratch memory in
+  the kernel holds one 64 KiB transfer.
 - Do the same for `getenv()`, `setenv()` and `unsetenv()`
   (`channel_scratch.rs`).
 - Change the tests that expect the separate limits, in `exec_request/tests.rs`,
-  `exec_request/resolve/tests.rs`, `spawn.rs` and
-  `host/test/startup-metadata-capacity.test.ts`.
+  `exec_request/resolve/tests.rs` and `spawn.rs`.
 
 ### Generate Node.js diagnostic reports
 

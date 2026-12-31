@@ -63784,26 +63784,8 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(83);
         let pid = proc.pid;
         set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[20, 30]);
-        let metadata = proc.begin_metadata_replacement().unwrap();
-        proc.stage_metadata_entry(
-            metadata,
-            wasm_posix_shared::process_metadata_contract::KIND_ARGV,
-            b"old-program",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            metadata,
-            wasm_posix_shared::process_metadata_contract::KIND_ARGV,
-            b"old-argument",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            metadata,
-            wasm_posix_shared::process_metadata_contract::KIND_ENVIRONMENT,
-            b"OLD=value",
-        )
-        .unwrap();
-        proc.commit_metadata_replacement(metadata).unwrap();
+        proc.argv = crate::process::ProcessStrings::copy_from(&[b"old-program".as_slice(), b"old-argument"]).unwrap();
+        proc.environ = crate::process::ProcessStrings::copy_from(&[b"OLD=value".as_slice()]).unwrap();
         sys_sigaction(
             &mut proc,
             wasm_posix_shared::signal::SIGUSR1,

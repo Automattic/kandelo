@@ -195,10 +195,6 @@ kernel_channel_request(room, length, pid, tid, channel, generation) → what is 
 kernel_channel_answer(pid, tid, channel, value, errno) → what is left for the host | -errno
 kernel_channel_retire(pid, tid, channel, reason)
 kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
-kernel_process_metadata_begin(pid) → transaction_token | -errno
-kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
-kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
-kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
 kernel_set_max_addr(pid, addr) → 0
 kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
@@ -859,21 +855,13 @@ ownership-specific bounded operation. The compiler-backed audit retains the
 old method spellings as fail-closed regression seeds so reintroducing an
 unreviewed raw accessor becomes a contract failure.
 
-Current host-adapter admission requires
-`kernel_process_metadata_begin`, `kernel_process_metadata_stage`,
-`kernel_process_metadata_commit`, and `kernel_process_metadata_cancel`.
-Process argv/environment therefore cannot silently fall back
-to an older pointer-only aggregate setter, clear-then-push sequence, or no-op
-after the runtime has negotiated the capacity-owned scratch contract. One
-positive metadata token stages a complete argv/environment pair in Rust-owned
-vectors while the live pair remains unchanged. The host supplies both vectors
-or neither; it rejects a partial replacement before entering the kernel so the
-aggregate `ARG_MAX` proof can never omit preserved live bytes. A failed stage
-makes the token uncommittable, and the host cancels every uncommitted token in
-a `finally` path. Commit performs no fallible allocation or host import while
-it swaps both vectors, so observers see either the old pair or the complete
-replacement, never a staged prefix. Relative spawn/exec and mapping resolution
-likewise cannot fall back to a fixed or truncating canonical-path query.
+A program's arguments and environment come only from the request that started
+it (`exec_request.rs`). The kernel counts them twice against `ARG_MAX`: when it
+reads them, with the pointers of whoever asked, and when it has found the
+program, with those of the program itself. A launch that fails leaves the old
+strings in place. The host reads the strings of the request for the program's
+Worker and checks nothing. Relative spawn/exec and mapping resolution cannot
+fall back to a fixed or truncating canonical-path query.
 
 System V control operations use the same capacity-bearing main region, but
 their wire sizes also depend on the caller. The required structure-size exports

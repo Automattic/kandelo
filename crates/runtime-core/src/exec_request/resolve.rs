@@ -35,7 +35,13 @@ impl ProcessTable {
                     let _ = self.release_exec_request_files(host, pid, token);
                     return Err(error);
                 }
-                Ok((target, Admission::Program)) => return Ok(target),
+                Ok((target, Admission::Program)) => {
+                    if let Err(error) = self.check_startup_budget(pid, token, target) {
+                        let _ = self.release_exec_request_files(host, pid, token);
+                        return Err(error);
+                    }
+                    return Ok(target);
+                }
                 Ok((target, Admission::Refused(reasons))) => {
                     match self.refusal_for_person(pid, token, target, expected_abi) {
                         Some(refusal) => {
@@ -72,6 +78,13 @@ impl ProcessTable {
             proc.exec_requests.get_mut(token)?.refusal = refusal;
             return Err(errno);
         }
+    }
+
+    /// See [`super::ExecRequest::check_budget`], for program `target`.
+    fn check_startup_budget(&self, pid: u32, token: u32, target: u32) -> Result<(), Errno> {
+        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+        let width = wasm_artifact::detect_pointer_width(exec_target::artifact_bytes(proc, pid, target)?);
+        proc.exec_requests.get(token)?.check_budget(width)
     }
 
     /// Whether program `target` can only run in a memory group, and `pid` has none.

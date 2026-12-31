@@ -178,25 +178,6 @@ describe("host adapter manifest validation", () => {
     ).toThrow(/kernel_alloc_scratch/);
   });
 
-  it.each([
-    "kernel_process_metadata_begin",
-    "kernel_process_metadata_cancel",
-    "kernel_process_metadata_commit",
-    "kernel_process_metadata_stage",
-  ])("rejects a kernel missing required scratch transfer export %s", (name) => {
-    const memory = createMemory();
-    writeManifest(memory);
-    const instance = createInstance(memory, { [name]: undefined });
-
-    expect(() =>
-      validateKernelHostAdapterManifest(
-        instance,
-        memory,
-        HOST_ADAPTER_REQUIRED_WORKER_FEATURES,
-      ),
-    ).toThrow(name);
-  });
-
   it("rejects unsupported worker feature bits", () => {
     const memory = createMemory();
     writeManifest(memory);
