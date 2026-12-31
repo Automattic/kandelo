@@ -259,7 +259,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
 
   it.each([
     ["before it runs", ""], ["later", "parentPort.postMessage({type:'thread_ready',pid:41,tid:73});"],
-  ])(`${host} actual clone hears of a Worker that ends without a word (${ptrWidth}): %s`, async (_when, first) => {
+  ])(`${host} actual clone detects a Worker that exits unexpectedly (${ptrWidth}): %s`, async (_when, first) => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started", () => new NodeWorkerHandle(new Worker(
       `const {parentPort}=require('node:worker_threads');${first}parentPort.once('message',()=>process.exit(70));`, { eval: true })));
     r.workerLeft.mockReturnValue(first ? WORKER_LEFT.failed : WORKER_LEFT.didNotStart);
