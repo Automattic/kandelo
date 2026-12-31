@@ -3,22 +3,15 @@
  * running `fork-resume-service-worker-node`, as `kgpu-node.ts` runs its
  * GPU worker.
  */
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { ForkResumeServiceWorker } from "./fork-resume-service";
+import { nodeWorkerPlain } from "./node-worker-files";
 import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
 
 export function createNodeForkResumeServiceWorker(): ForkResumeServiceWorker {
-  // Source checkouts run the TypeScript entry (Node strips its types); the
-  // published package runs tsup's output beside this module's bundle.
-  const source = new URL("./fork-resume-service-worker-node.ts", import.meta.url);
-  const entry = existsSync(fileURLToPath(source))
-    ? source
-    : new URL("./fork-resume-service-worker-node.js", import.meta.url);
-  // Neither entry needs tsx, which an embedder run through it would pass on
+  // Neither the source nor the compiled file needs tsx, which an embedder run through it would pass on
   // to this Worker: loading it took most of a kernel's first fork.
-  const worker = new Worker(entry, { execArgv: nodeCompiledWorkerExecArgv() });
+  const worker = new Worker(nodeWorkerPlain("fork-resume-service-worker-node"), { execArgv: nodeCompiledWorkerExecArgv() });
   // An idle generator must not keep the embedding Node process alive.
   worker.unref();
   return {

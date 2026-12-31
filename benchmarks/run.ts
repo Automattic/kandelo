@@ -46,7 +46,7 @@ import {
   type BenchmarkRuntimeArtifactSelections,
 } from "./artifact-selection.js";
 import { assertRequiredBenchmarkArtifacts } from "./artifact-evidence.js";
-import { compiledWorkerEntryIsCurrent } from "../host/src/compiled-worker-entry.js";
+import { nodeWorkerCompiled } from "../host/src/node-worker-files.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -523,10 +523,6 @@ export async function collectBenchmarkArtifacts(options: {
     [],
   );
   if (options.host === "node") {
-    const workerSource = resolve(
-      hostSourceRoot,
-      "node-kernel-worker-entry.ts",
-    );
     const workerBundle = resolve(
       repoRoot,
       "host/dist/node-kernel-worker-entry.js",
@@ -538,7 +534,7 @@ export async function collectBenchmarkArtifacts(options: {
     );
     if (
       bundleEvidence.missing !== true
-      && !compiledWorkerEntryIsCurrent(workerSource, workerBundle)
+      && nodeWorkerCompiled("node-kernel-worker-entry") === null
     ) {
       bundleEvidence.missing = true;
       bundleEvidence.error =

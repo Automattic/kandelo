@@ -122,6 +122,7 @@ import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
 import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node-worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
+import { nodeWorkerCompiled, nodeWorkerSource, type NodeWorkerFile } from "./node-worker-files";
 import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import { avoidWasmCodeCollectorCrash } from "./v8-wasm-code-gc";
 import type { DirectKernelPreparation } from "./direct/direct-workers";
@@ -239,6 +240,8 @@ export function nodeWorkerInitialization(
 
 export class NodeWorkerAdapter implements WorkerAdapter {
   private entryUrl: URL;
+  /** The entry if it is one of ours, which are not found by their address alone. */
+  private readonly ours: NodeWorkerFile | undefined;
   private _compiledEntry: URL | false | undefined;
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
@@ -263,15 +266,15 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   );
 
   constructor(
-    entryUrl?: URL,
+    entry: URL | NodeWorkerFile = "worker-entry",
     private readonly sourceOptions: { bundleSource?: boolean } = {},
   ) {
     avoidWasmCodeCollectorCrash();
     // WHY: arbitrary custom entries may read workerData directly and do not
     // understand the marker and the message. Only the built-in entry does.
-    this.initializeByMessage = entryUrl === undefined;
-    this.entryUrl =
-      entryUrl ?? new URL("./worker-entry.ts", currentModuleUrl());
+    this.initializeByMessage = entry === "worker-entry";
+    this.ours = typeof entry === "string" ? entry : undefined;
+    this.entryUrl = typeof entry === "string" ? pathToFileURL(nodeWorkerSource(entry)) : entry;
   }
 
   /**
@@ -292,6 +295,11 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     if (this.entryUrl.protocol !== "file:") {
       this._compiledEntry = false;
       return null;
+    }
+    if (this.ours !== undefined) {
+      const compiled = nodeWorkerCompiled(this.ours);
+      this._compiledEntry = compiled !== null && pathToFileURL(compiled);
+      return this._compiledEntry || null;
     }
     const href = this.entryUrl.href;
     const sourcePath = fileURLToPath(this.entryUrl);
