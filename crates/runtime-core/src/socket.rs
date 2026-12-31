@@ -195,6 +195,54 @@ impl Ipv4MulticastMembership {
 #[cfg(test)]
 impl Clone for Ipv4MulticastMembership { fn clone(&self) -> Self { self.try_clone().unwrap() } }
 
+/// The first of the ports a socket gets when it asks for any: the dynamic
+/// ports of RFC 6335, which end at 65535.
+const FIRST_EPHEMERAL_PORT: u16 = 49152;
+
+#[cfg(not(test))]
+static NEXT_EPHEMERAL_PORT: core::sync::atomic::AtomicU16 =
+    core::sync::atomic::AtomicU16::new(FIRST_EPHEMERAL_PORT);
+
+#[cfg(not(test))]
+fn with_next_ephemeral_port<R>(f: impl FnOnce(&core::sync::atomic::AtomicU16) -> R) -> R {
+    f(&NEXT_EPHEMERAL_PORT)
+}
+
+/// Tests run at the same time, each on a thread of its own.
+#[cfg(test)]
+fn with_next_ephemeral_port<R>(f: impl FnOnce(&core::sync::atomic::AtomicU16) -> R) -> R {
+    std::thread_local! {
+        static NEXT: core::sync::atomic::AtomicU16 =
+            const { core::sync::atomic::AtomicU16::new(FIRST_EPHEMERAL_PORT) };
+    }
+    NEXT.with(f)
+}
+
+/// The port that [`take_ephemeral_port`] gives out next.
+pub fn peek_ephemeral_port() -> u16 {
+    with_next_ephemeral_port(|next| next.load(core::sync::atomic::Ordering::Relaxed))
+}
+
+/// Give out a port for a socket that asked for any.
+///
+/// One counter serves every process, so a closed socket's port comes round
+/// again only after all the others. A datagram still on its way to that
+/// socket, or a retransmission of one, then finds no unrelated new socket in
+/// its place. Linux, FreeBSD and macOS pick at random for the same effect.
+///
+/// The caller holds the kernel lock, so peeking and taking agree.
+pub fn take_ephemeral_port() -> u16 {
+    let port = peek_ephemeral_port();
+    let next = port.checked_add(1).unwrap_or(FIRST_EPHEMERAL_PORT);
+    with_next_ephemeral_port(|cell| cell.store(next, core::sync::atomic::Ordering::Relaxed));
+    port
+}
+
+#[cfg(test)]
+pub(crate) fn set_next_ephemeral_port(port: u16) {
+    with_next_ephemeral_port(|next| next.store(port, core::sync::atomic::Ordering::Relaxed));
+}
+
 struct UdpEndpointTable(UnsafeCell<Option<crate::IoBuffer<UdpBinding>>>);
 unsafe impl Sync for UdpEndpointTable {}
 

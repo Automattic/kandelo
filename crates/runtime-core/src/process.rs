@@ -1186,8 +1186,6 @@ pub struct Process {
     pub fork_exec_argv: Option<ProcessStrings>,
     /// FD actions to apply before exec in fork child.
     pub fork_fd_actions: crate::IoBuffer<FdAction>,
-    /// Next ephemeral port to assign for bind(port=0).
-    pub next_ephemeral_port: u16,
     /// POSIX timers (timer_create / timer_settime).
     pub posix_timers: crate::IoBuffer<Option<PosixTimerState>>,
     /// Pipe FD pairs inherited from parent, for replay during fork child
@@ -1602,7 +1600,6 @@ impl Process {
             fork_exec_path: None,
             fork_exec_argv: None,
             fork_fd_actions: crate::IoBuffer::new(),
-            next_ephemeral_port: 49152,
             posix_timers: crate::IoBuffer::new(),
             fork_pipe_replay: crate::io_buffer::IoBuffer::new(),
             has_exec: false,

@@ -10642,11 +10642,7 @@ fn cross_process_loopback_connect(
     let mut client_port = client_sock.bind_port;
     drop(client_sock);
     if client_port == 0 {
-        client_port = proc.next_ephemeral_port;
-        proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-        if proc.next_ephemeral_port == 0 {
-            proc.next_ephemeral_port = 49152;
-        }
+        client_port = crate::socket::take_ephemeral_port();
     }
 
     let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
@@ -10779,11 +10775,7 @@ fn cross_process_loopback_connect6(
     let mut client_port = client_sock.bind_port;
     drop(client_sock);
     if client_port == 0 {
-        client_port = client_proc.next_ephemeral_port;
-        client_proc.next_ephemeral_port = client_proc.next_ephemeral_port.wrapping_add(1);
-        if client_proc.next_ephemeral_port == 0 {
-            client_proc.next_ephemeral_port = 49152;
-        }
+        client_port = crate::socket::take_ephemeral_port();
     }
     let mut client = client_proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     client.send_buf_idx = Some(pipe_a_idx);
