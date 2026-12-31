@@ -1,0 +1,1 @@
+**A killed Node.js process leaves no empty folder behind.** Each computer made a `wasm-posix-session-*` folder in the temporary directory, which stayed when the process was killed or a worker of the computer failed. It is made only for an application that uses `sessionSeedTrees` now.

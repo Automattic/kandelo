@@ -4132,7 +4132,7 @@ storage. On a persistent root, resolving a digest-declared lazy file or archive
 member leaves its deferred description in place, so reading or executing it
 alone does not charge its downloaded length to guest disk usage. The transport
 spools downloaded bytes into a temporary host file: an unlinked file in the
-Node session directory, or an OPFS scratch file in the browser. That cache can
+host's temporary directory on Node, or an OPFS scratch file in the browser. That cache can
 consume host storage (and browser origin quota) without reducing guest `df`
 availability. Copying the content into a guest-owned file or modifying a
 lazy file charges the resulting guest allocation normally. (The scratch

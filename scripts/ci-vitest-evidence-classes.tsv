@@ -541,6 +541,7 @@ host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
 host/test/semaphore-undo.test.ts	prepared-product
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
+host/test/session-folder.test.ts	prepared-product
 host/test/session-links.test.ts	prepared-product
 host/test/session-seed.test.ts	source-only
 host/test/setpgid-group.test.ts	prepared-product
