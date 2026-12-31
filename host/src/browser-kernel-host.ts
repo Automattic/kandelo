@@ -142,7 +142,7 @@ export interface InternalBrowserOptions extends InternalOptions {
 
 export type BrowserMachineOptions = BrowserKernelOptions & InternalBrowserOptions;
 
-const BROWSER_OPTIONS: Names<BrowserKernelOptions> = {
+export const BROWSER_OPTIONS: Names<BrowserKernelOptions> = {
   ...COMPUTER_OPTIONS, maxMemoryPages: true, onStdout: true, onStderr: true, corsProxy: true,
 };
 

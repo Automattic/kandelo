@@ -7,20 +7,18 @@
 | `rootfsImageFile`, `rootfsImageIntegrity` | `start({ from: { file, integrity } })` |
 | `boot({ vfsImage, argv, ... })` | `start({ from: image })`, then `spawn(argv[0], argv, ...)` |
 | `initFromImage({ vfsImage, kernelWasm })` | `start({ from: image, kernel })` |
-| `initFromOwnedImage(...)` | `start({ from: buffer, transferImage: true })` |
+| `initFromOwnedImage(...)` | `start({ from: buffer })`, which copies it |
 | `initFromOpfsImage({ vfsImageFile, integrity })` | `start({ from: { file, integrity } })` |
 | `initFromSavedDisk({ diskName })` | `start({ from: "disk", savedComputer: { name } })` |
-| `initFromSavedDisk({ diskName, installImageSha256 })` | `start({ from: { downloadedDisk: sha256 }, savedComputer: { name } })` |
 | `experimentalResizablePersistencePath`, `experimentalResizablePersistenceName` | `savedComputer: { name }` |
 | `requireExistingRootfsPersistence` | `savedComputer: { name, mustExist: true }` |
-| `persistentComputerName`, `persistenceComputerLease` | `savedComputer: { name, lock }`; without `lock`, `name` is locked |
+| `persistentComputerName`, `persistenceComputerLease` | `savedComputer: { name }`, which is also what is locked |
 | `rootfsLazyUrlBase`, `lazyUrlBase` | `lazyFiles: { urlBase }` |
-| `lazyUrlMap` | `lazyFiles: { urlMap }` |
+| `lazyUrlMap` | nothing; `assetDirectory` if the files are in one directory |
 | `rootfsLazyAssetDirectory`, `lazyAssetDirectory` | `lazyFiles: { assetDirectory }` |
-| `rootfsLazyAssets`, `closedLazyAssets` | `lazyFiles: { closedAssets }` |
-| `rootfsLazyAssetSources` | `lazyFiles: { sources }` |
+| `rootfsLazyAssets`, `closedLazyAssets`, `rootfsLazyAssetSources` | nothing |
 | `rootfsMountSpec` | `nosuid: true` |
-| `setProcessLimits(limits)` | `start({ ..., limits: async () => limits })` |
+| `setProcessLimits(limits)` | `maxWorkers` and `maxMemoryPages` of the constructor |
 | `status = await spawn(bytes, argv)` | `{ pid, exit } = await spawn(bytes, argv)`, `status = await exit` |
 | `spawnFromVfs(path, argv)` | `spawn(path, argv)` |
 | `onStarted: (pid) => ...` | the `pid` that `spawn` gives |

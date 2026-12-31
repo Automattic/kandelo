@@ -667,7 +667,7 @@ differs: it is a place in the group's memory instead of a memory of its own
 (`crates/runtime-core/src/group_place.rs`). See
 [places in a group](shared-memory-groups.md#places-in-a-group).
 
-NodeKernelHost and BrowserKernel expose an optional
+`NodeMachine` and `BrowserMachine` have an optional
 `onProcessGenerationEvent` observer selected before initialization. Without an
 observer, initialization leaves generation observation disabled and emits no
 extra lifecycle messages. Subscribed observations contain copied, frozen scalar
@@ -936,8 +936,8 @@ whether a later allocation succeeds.
 
 WebAssembly linear memory cannot shrink. Freeing a kernel allocation makes its
 chunk reusable, but the kernel's visible page count remains at its high-water
-mark. `NodeKernelHost.getKernelMemoryPages()` and
-`BrowserKernel.getKernelMemoryPages()` expose that page count for diagnostics
+mark. `NodeMachine.getKernelMemoryPages()` and
+`BrowserMachine.getKernelMemoryPages()` expose that page count for diagnostics
 and lifetime tests; it is not guest process memory. The allocator is protected
 by an internal lock even though the architecture serializes kernel dispatch in
 one dedicated worker, preserving allocator integrity if dispatch concurrency
@@ -1684,7 +1684,7 @@ non-forking `posix_spawn()` path avoids that copy when the caller can describe
 the requested child entirely with spawn actions and attributes.
 
 The copy has two modes, selected with the `forkCopy` option of
-`NodeKernelHost` and `BrowserKernel`. Both modes give the child the same bytes; they
+`NodeMachine` and `BrowserMachine`. Both modes give the child the same bytes; they
 trade memory for fork latency:
 
 - `"sparse"` (the default) skips each 64 KiB page that is all zero in the
@@ -2166,7 +2166,7 @@ PATH search lives in libc (`posix_spawnp.c`); the kernel never sees
 PATH-relative names.
 
 The implementation is regression-guarded by a per-process counter:
-`getForkCount(pid)` of `NodeKernelHost` and `BrowserKernel` returns the number of
+`getForkCount(pid)` of `NodeMachine` and `BrowserMachine` returns the number of
 times that pid has called `fork()`. The vitest harness snapshots this monotonic
 counter after each guest child-creation event, while the parent still exists,
 and asserts every sample is 0. Any non-zero value means the path silently fell
@@ -2335,8 +2335,8 @@ terminated. The 64-job limit therefore bounds the families a host holds at
 once, not the families it may run over a session: a host that runs thousands
 of commands releases each one when it is done reading it.
 
-Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
-`NodeKernelHost` both accept `spawn(..., { ownedJob })` and both expose
+Owned jobs are a host primitive, not a browser feature. `BrowserMachine` and
+`NodeMachine` both accept `spawn(..., { ownedJob })` and both expose
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
@@ -2590,8 +2590,8 @@ and ran every function grew the process by about 140 MB on Node 24, 365 MB
 in Chromium and 820–906 MB in WebKit; when each worker compiled the same
 bytes itself, the growth was about 335 MB, 540 MB and 1,070 MB.
 
-`NodeKernelHost.getWasmModuleCacheStats()` and
-`BrowserKernel.getWasmModuleCacheStats()` return the cache's counters
+`NodeMachine.getWasmModuleCacheStats()` and
+`BrowserMachine.getWasmModuleCacheStats()` return the cache's counters
 (compilations, reuse, digest time, retained bytes, and the thread-module
 compilations and reuse counted separately) for diagnostics.
 `apps/browser-demos/test/wasm-module-cache-threads.spec.ts` uses them to check
@@ -4393,7 +4393,7 @@ unconfirmed browser writer leases remain held, late acknowledgements cannot
 authorize handoff, and reported sync failures remain visible. Nonpersistent
 browser and Node machines retain their two- and five-second deadlines.
 
-`NodeKernelHost` and `BrowserKernel` accept an optional `kernelMaxPages` to
+`NodeMachine` and `BrowserMachine` accept an optional `kernelMaxPages` to
 lower the kernel's memory ceiling, in 64 KiB pages. It cannot raise the selected
 runtime profile's ceiling; the Wasm loader still enforces the module's minimum.
 This is separate from guest process memory and filesystem capacity. The shared
@@ -4431,7 +4431,7 @@ admission or invents a successful desktop state.
 
 Relative URIs are resolved against the deployment at fetch time, which is
 `lazyFiles.urlBase` of `start`. The image itself is never rewritten.
-An embedder can supply the bytes of deferred files itself
+Our image tools and tests can supply the bytes of deferred files themselves
 (`lazyFiles.closedAssets`). Then no address reaches the network. On Node.js,
 `lazyFiles.sources` names another address for each file instead, fetched when a program first reads
 it. That can be a public blob of GitHub's container registry (`ghcr.io`), such
@@ -4562,7 +4562,12 @@ display, for text to and from the clipboard, and for files into and out of the
 machine ("Kandelo exchange" below). The other requests still are messages of
 their own (`kernel-protocol-shared.ts`) with an export each.
 
-`NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
+`NodeKernelHost` and `BrowserKernel` have only what the [package
+gives](porting-guide.md#what-the-host-package-gives). Behind each is a machine
+with the rest, `NodeMachine` or `BrowserMachine`, which code in this repository
+gets with `internals(computer)`.
+
+The two machines have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
 classes themselves only make and end the Workers, and handle what one platform
 alone has, such as framebuffers and audio in a browser or native ports on
@@ -4728,7 +4733,7 @@ files, sockets or symlinks. Nested kernel mounts keep their own layouts.
 See [the filesystem layout](filesystem-layout.md).
 
 On Node, `extraMounts` mounts host directories and
-`NodeKernelHost.sessionSeedTrees` mounts private copies of them. The worker
+`NodeMachine.sessionSeedTrees` mounts private copies of them. The worker
 copies each tree, which must not change until `init()` resolves, into the
 boot's own session directory and mounts the copy at its destination. A tree
 with a symlink or a special file is refused, and guest changes are never
@@ -4940,7 +4945,7 @@ because the value never moves. It is a build convention, not part of the
 kernel ABI.
 
 Kernel-owned machines expose a durable export through
-`NodeKernelHost.exportRootfsImage()` and `BrowserKernel.exportRootfsImage()`.
+`NodeMachine.exportRootfsImage()` and `BrowserMachine.exportRootfsImage()`.
 Export is available only after a VFS-backed kernel has initialized and every
 guest process and worker teardown has completed. The owning worker closes a
 snapshot gate before its first asynchronous wait, lets programs that are being
@@ -5247,7 +5252,7 @@ Whatever carries it, the way to the internet is a link of the machine's own behi
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
 A session starts and ends while machines run, like a cable plugged into a
-running computer. `NodeKernelHost` and `BrowserKernel` expose
+running computer. `NodeMachine` and `BrowserMachine` have
 `hostRemoteNetwork`, `joinRemoteNetwork`, `attachRemotePeer`,
 `leaveRemoteNetwork` and `remoteNetworkSnapshot`, and transfer a MessagePort for
 each link to the kernel Worker. There `SessionLinks`
@@ -5292,11 +5297,11 @@ The other way round, `connectToGuest(port)` of `BrowserKernel` and
 on 127.0.0.1 would, and resolves with Web streams. `whenListening(port)`
 resolves once a program listens there.
 
-A **host TCP service** lets an embedder accept its machine's guest TCP
+A **host TCP service** accepts a machine's guest TCP
 connections on an IPv4 address and port, like QEMU user networking's
-`guestfwd`. The embedder registers it with
-`BrowserKernel.serveHostTcp(address, port, onConnection)` or the matching
-`NodeKernelHost` method. The callback receives each connection as a
+`guestfwd`. It is registered with
+`BrowserMachine.serveHostTcp(address, port, onConnection)` or the matching
+`NodeMachine` method. The callback receives each connection as a
 `ReadableStream` and a `WritableStream`. Closing the writable stream
 half-closes the connection. Calling `connection.abort()` resets it.
 Each connection's `peer` reports the guest process ID and effective user
@@ -5562,7 +5567,7 @@ device and agent (below).
  browser `paste` event          BrowserInputSource (clipboard feature)
         │  text                   the kernel holds the chord + later keys
         ▼
- offerClipboardText(text)      BrowserKernel / NodeKernelHost (same API)
+ offerClipboardText(text)      BrowserMachine / NodeMachine (same API)
         │                       CRLF → LF, ≤ 1 MiB, never truncated
         ▼
  a request to the kernel       with the text, answered when it ends
@@ -5625,7 +5630,7 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
  startHostClipboardCopyOut      navigator.clipboard.write(ClipboardItem
         │                         whose text is a pending promise)
         ▼
- waitForGuestClipboardText()    BrowserKernel / NodeKernelHost (same API)
+ waitForGuestClipboardText()    BrowserMachine / NodeMachine (same API)
         │                         a request to the kernel, which waits
         │                         for up to 2 s
         ▼
@@ -5676,7 +5681,7 @@ to do with. It is independent of drag and drop; the design is
 `docs/superpowers/specs/2026-10-21-kandelo-exchange-design.md`.
 
 ```text
- host.exchange.offer(items)       NodeKernelHost / BrowserKernel (same API)
+ host.exchange.offer(items)       NodeMachine / BrowserMachine (same API)
         │  Blobs stay on the main thread; the kernel holds source numbers
         ▼
  one request (`KIND_OFFER_FILES`)   all of the batch or nothing
@@ -7673,7 +7678,7 @@ renderer. A worker also ends with the group backing it was given: the kernel
 stops it, and starts one on the next backing. The kernel decides whether and
 when the device restarts ([Loss, status and restart](#loss-status-and-restart)).
 
-In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
+In browsers, `InternalBrowserOptions.gpuExecutorUrl` supplies the executor,
 and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
 on its own framebuffer. `apps/browser-demos/test/kgpu-clear.spec.ts` runs
 `programs/kgpu-clear.c` this way in Playwright's Firefox, WebKit and
@@ -7735,7 +7740,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   tests: `restart_that_never_serves_takes_the_device_down` and
   `signal_ends_a_create_waiting_for_a_restart_with_eintr`
   (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
-  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. `getGpuStatus()` on both embedders
+  until `BrowserMachine.restartGpu()` or `NodeMachine.restartGpu()`. `getGpuStatus()` on both embedders
   reports the device's state, workers started and resets, for inspection.
 - **The device's state reaches the user (slice 6 ruling H9).** The kernel
   tells each change in a device notice (`KIND_GPU_STATE`), which `KgpuHost`
@@ -7744,8 +7749,8 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   or when the restart did not serve within the kernel's bound
   (`restartTimedOut`), and `up` once a restarted worker serves, each with
   the resets so far. The kernel worker posts it (`gpu_device_state`) to
-  `BrowserKernelOptions.onGpuDeviceState` and
-  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported before
+  `InternalBrowserOptions.onGpuDeviceState` and
+  `InternalNodeOptions.onGpuDeviceState` alike; nothing is reported before
   the first reset. The session keeps it on `KernelHost`
   (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS pane
   shows "GPU stopped after repeated resets" with a Restart control that
@@ -7799,7 +7804,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   can run (an executor, a renderer)
   at init, before any process runs, on Node and in the browser. The
   embedder's only display option is the sink's port,
-  `BrowserKernelOptions.displayPort` or `NodeKernelHostOptions.displayPort`,
+  `InternalBrowserOptions.displayPort` or `InternalNodeOptions.displayPort`,
   which carries the presenter's frames
   ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
 - **Old-stack GL is refused.** Every request of the old GL stack answers
@@ -8589,7 +8594,7 @@ nothing measurable.
 
 On Node the same kernel device, `KgpuHost`, GPU worker and executor run,
 with the worker on `worker_threads` (`host/src/kgpu-node.ts`). Node has no
-WebGL 2. Unless the embedder passes `NodeKernelHostOptions.kgpuWebGL2Factory`,
+WebGL 2. Unless the embedder passes `InternalNodeOptions.kgpuWebGL2Factory`,
 a module whose `createWebGL2Context()` returns `{ gl, canvas }`, the
 renderer is never set and context creation answers `-19`. The device does
 not pretend to draw. `host/test/kgpu-host.test.ts` runs the whole path on

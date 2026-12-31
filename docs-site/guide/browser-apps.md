@@ -1,7 +1,7 @@
 # Start Kandelo In Your Browser App
 
 ::: warning API stability
-The high-level browser host API is in flux. The current Kandelo UI imports `BrowserKernel` from the source tree, and the package-level export surface is still being finalized. Treat the code below as a current integration pattern, not a stable SDK contract.
+The package is not on npm yet, and its API may still change. [What the host package gives](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) lists all that an app can use. Kandelo's own UI also uses internal parts of the source tree.
 :::
 
 Kandelo browser apps have four moving pieces:
@@ -26,22 +26,29 @@ const { pid, exit } = await kernel.spawn("/bin/bash", ["bash", "-l", "-i"], {
 
 The kernel always owns the filesystem, and the main thread never does. `start` passes the image to the kernel worker, and resolves when programs can run. `spawn` resolves when its program has started: with its process ID, and with a promise of its exit status.
 
-## Current Source-Checkout Import
+## Get The Package
 
-Inside this repository, browser pages import the host wrapper through the Vite alias configured by `apps/browser-demos`:
+Pin a Kandelo commit, build the package from it, and install the file that `npm pack` makes:
 
-```ts
-import { BrowserKernel } from "@host/browser-kernel-host";
+```sh
+./run.sh build host kernel rootfs
+cd host && npm pack
 ```
 
-For an app outside this repository, expect the import path and asset-handling contract to change as the npm browser API is stabilized. Until then, the safest external integration is to pin a Kandelo commit and mirror the browser demo app's Vite setup.
+```ts
+import { BrowserKernel } from "wasm-posix-host/browser";
+```
+
+The package brings the kernel, an image and the code of its Workers, and finds them by addresses relative to itself. A page can load `dist/browser.js` without a bundler if the server gives the whole package.
+
+Pages inside this repository import the source through the Vite alias `@host/browser-kernel-host`.
 
 ## Minimal Boot Shape
 
-The following is the shape of a simple app that boots a VFS image with a PTY. The exact import path is intentionally shown as a placeholder because the public package export is not final.
+The following is the shape of a simple app that boots a VFS image with a PTY.
 
 ```ts
-import { BrowserKernel } from "YOUR_PINNED_KANDELO_BROWSER_HOST";
+import { BrowserKernel } from "wasm-posix-host/browser";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -92,6 +99,8 @@ exit.then((code) => {
 });
 ```
 
+An app cannot show graphics yet; one small display interface is to come.
+
 ## Hosting Requirements
 
 Your app needs the same browser isolation that the Kandelo UI needs:
@@ -107,10 +116,10 @@ When hosting on a platform that cannot set custom headers, use a service worker 
 
 A browser app normally needs:
 
-- `kernel.wasm`
-- a `.vfs` or `.kandelo-disk` image
+- `kernel.wasm`, which the package brings
+- a `.kandelo-disk` image; `from: "default"` takes the one of the package
 - any lazy file or lazy archive assets referenced by that image
-- worker entry scripts emitted by the host runtime bundle
+- the Workers' scripts, which the package brings
 - optional UI libraries such as xterm.js for terminals
 
 If the VFS image contains lazy files or lazy archives with relative URLs, say where they are:

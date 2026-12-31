@@ -1,0 +1,32 @@
+**The host package gives only what an application needs to run Kandelo.** `NodeKernelHost` and `BrowserKernel` had 53 methods in common and exported much of Kandelo's own interface. Now they have 17 in common, and [one list](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) names all that you can use.
+
+**A page can use the package now:** `wasm-posix-host/browser` exports `BrowserKernel`, with the kernel, an image and its Workers. It did not export it before. The browser's part is only a module; `require` does not load it.
+
+| It was | Use |
+|---|---|
+| an option with a wrong or an old name, which was ignored | the right name: the constructor, `start` and `spawn` now throw a `TypeError` that names it |
+| `terminateProcess(pid, status)` | `signalProcess(pid, 9)` |
+| `statVfsPath(path)`, `readFileRangeFromVfs`, `readFileSnapshotFromVfs` | `readDirFromVfs` of its directory for size, mode and owner; `readFileFromVfs` for the bytes |
+| `prepareVfsDirectory(path)` | `spawn` a program that makes it, or put it into the image |
+| `exportRootfsImage()`, `exportRootfsImageToFile(file)` | `exportBootableImage(file)` |
+| `onListenTcp` | `whenListening(port)` |
+| `env` of `BrowserKernel` | `env` of `spawn` |
+| `onProcessEvent` | `pid` and `exit`, which `spawn` gives |
+| `maxProcessMemoryBytes` | `maxWorkers` |
+| `memoryGroups`, and `memoryGroup` of `spawn` | `kandelo-memgroup` inside the computer |
+| `transferImage` | nothing; the image is copied |
+| `lock` of `savedComputer` | nothing; `name` is locked |
+| `lazyFiles.urlMap` | `lazyFiles.assetDirectory`, if the files are in one directory |
+| `resolveBinary`, `tryResolveBinary`, `tryResolveBinarySet`, `findRepoRoot`, `binariesDir`, `BinaryNotFoundError` | nothing; `start` finds the kernel and the image of the package. `import.meta.resolve("wasm-posix-host/kernel.wasm")` gives the kernel's address. |
+| `SYSCALL_NAMES`, `WASM_PAGE_SIZE` | nothing; a page has 65,536 bytes |
+| the paths `wasm-posix-host/wasm` and `/wasm/kernel.wasm` | `wasm-posix-host/kernel.wasm` |
+| the paths `/rootfs.vfs.zst`, `/wasm/rootfs.vfs.zst` and `/wasm/rootfs.kandelo-disk` | `wasm-posix-host/rootfs.kandelo-disk` |
+| the paths `/vfs`, `/networking`, `/framebuffer` and `/audio/pcm-audio-worklet.js` | nothing. `HttpRequest`, `HttpResponse`, `BrowserCorsProxyConfig` and `VfsDirEntrySnapshot` are in the package itself. |
+
+**These have no replacement**, because so far only Kandelo's own page, tools and tests used them. Say so in an issue if you need one.
+
+- Displays and input devices: `framebuffers`, `displayPort`, `gpuExecutorUrl`, `kgpuWebGL2Factory`, `kmsSetDisplaySize`, `reportInput`, `attachInputSource` and all about the GPU. An embedder cannot show graphics yet; one small display interface is to come.
+- Audio, but for `resumeAudio`.
+- The clipboard, `exchange`, `linux`, `serveHostTcp`, network sessions and owned jobs.
+- What watches a computer: `enumProcs`, `readProcMaps`, `subscribeSyscalls`, `subscribeVfsChanges`, `subscribeLazyDownloads`, `subscribeDestroyProgress`, and all counters.
+- What changes limits for tests or image builders, such as `kernelMaxPages`, `defaultThreadSlots`, `forkCopy`, `directSyscalls`, `imageBuildDeterminism` and `sessionSeedTrees`.

@@ -25,52 +25,11 @@
       }
     },
     "./browser": {
-      "import": {
-        "types": "./dist/browser.d.ts",
-        "default": "./dist/browser.js"
-      },
-      "require": {
-        "types": "./dist/browser.d.cts",
-        "default": "./dist/browser.cjs"
-      }
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
     },
-    "./vfs": {
-      "import": {
-        "types": "./dist/vfs/index.d.ts",
-        "default": "./dist/vfs/index.js"
-      },
-      "require": {
-        "types": "./dist/vfs/index.d.cts",
-        "default": "./dist/vfs/index.cjs"
-      }
-    },
-    "./networking": {
-      "import": {
-        "types": "./dist/networking/index.d.ts",
-        "default": "./dist/networking/index.js"
-      },
-      "require": {
-        "types": "./dist/networking/index.d.cts",
-        "default": "./dist/networking/index.cjs"
-      }
-    },
-    "./framebuffer": {
-      "import": {
-        "types": "./dist/framebuffer/index.d.ts",
-        "default": "./dist/framebuffer/index.js"
-      },
-      "require": {
-        "types": "./dist/framebuffer/index.d.cts",
-        "default": "./dist/framebuffer/index.cjs"
-      }
-    },
-    "./audio/pcm-audio-worklet.js": "./dist/audio/pcm-audio-worklet.js",
-    "./wasm": "./wasm/kernel.wasm",
     "./kernel.wasm": "./wasm/kernel.wasm",
     "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",
-    "./rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
-    "./wasm/rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
-    "./wasm/*": "./wasm/*",
     "./package.json": "./package.json"
   },
   "sideEffects": false,

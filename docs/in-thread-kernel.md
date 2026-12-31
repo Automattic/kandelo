@@ -724,7 +724,7 @@ memory grew from 10.1 to 12.3 MiB.
 The host uses the direct path when the kernel has the `direct-entry` exports
 and the program imports `kandelo.syscall-submit.v1` or `.v2`; every program
 linked with the current SDK imports version 2. `directSyscalls: false` on
-`NodeKernelHost` or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it
+`NodeMachine` or `BrowserMachine` (`KernelConfig.directSyscalls`) turns it
 off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: each Worker then links the
 submit module's channel export (`DirectKernelAttachment.syscalls` is false).
 
@@ -738,7 +738,7 @@ While the kernel Worker's syscall log (`enableSyscallLog`,
 `KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
 processes, no Worker runs a call itself, so the log shows every call.
 `getDirectSyscallCounts()` on
-`NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
+`NodeMachine` and `BrowserMachine` reports, per syscall, how many calls ran
 directly and how many fell back.
 
 ### Attaching a Worker

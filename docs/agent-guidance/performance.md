@@ -63,7 +63,7 @@ See [the incremental investigation loop](../profiling.md#incremental-performance
 ## Fork address-space copy mode
 
 Fork copies the parent's whole address space into a new memory. The
-`forkCopy` host option (`NodeKernelHost`, `BrowserKernel`) selects how:
+`forkCopy` host option (`NodeMachine`, `BrowserMachine`) selects how:
 
 - `"sparse"` (default) skips all-zero pages, so the child commits far less
   memory. Keep it for memory-bound sessions: browser machines (especially

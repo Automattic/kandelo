@@ -1,4 +1,4 @@
-**`CentralizedKernelWorker` and `WasmPosixKernel` are no longer in the package**, nor is the type `KernelCallbacks`. `WasmPosixKernel` could do nothing without the other class. `NodeKernelHost` and `BrowserKernel` do all that they did, with the same names on both hosts: files (`readFileFromVfs`, `writeFileToVfs`, `subscribeVfsChanges`), processes (`enumProcs`, `signalProcess`, `subscribeSyscalls`), input (`appendStdinData`, `ptyWrite`, `reportInput`), the clipboard, displays and `exchange`. [Requests of the machine's owner](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#requests-of-the-machines-owner)
+**`CentralizedKernelWorker` and `WasmPosixKernel` are no longer in the package**, nor is the type `KernelCallbacks`. `WasmPosixKernel` could do nothing without the other class. `NodeKernelHost` and `BrowserKernel` run programs, give them input and reach their files and servers, with the same names on both hosts. [What the host package gives](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives)
 
 What only those two classes could take is gone as well. Use the options of the hosts instead:
 
@@ -7,11 +7,11 @@ What only those two classes could take is gone as well. Use the options of the h
 | `TcpNetworkBackend`, `NetworkIO` | `enableTcpNetwork`, `enableUdpNetwork`, `publishTcpListeners` |
 | `NodePlatformIO`, `HostDirectories`, `HostMount`, `PlatformIO`, `StatResult`, `StatfsResult`, `PathconfValue`, `HostFileOffset`, `ST_NOSUID` | `extraMounts`, or `start({ from: "host" })` for all files of this computer |
 | `OpfsOverlayStorageFile`, `PersistentOverlayStorage` | `start({ ..., savedComputer })` |
-| `NodeTimeProvider`, `BrowserTimeProvider`, `TimeProvider` | nothing; `imageBuildDeterminism` sets the clock of an image builder |
-| `KernelConfig`, `ProcessMemoryLimits`, `CH_TOTAL_SIZE`, `PAGES_PER_THREAD` | `maxPages`, `kernelMaxPages`, `maxProcessMemoryBytes`, `defaultThreadSlots` |
+| `NodeTimeProvider`, `BrowserTimeProvider`, `TimeProvider` | nothing |
+| `KernelConfig`, `ProcessMemoryLimits`, `CH_TOTAL_SIZE`, `PAGES_PER_THREAD` | `maxWorkers`, `maxPages` |
 | `NodeWorkerAdapter`, `BrowserWorkerAdapter`, `WorkerAdapter`, `WorkerHandle`, `patchWasmForThread`, and the paths `./worker-entry`, `./worker-entry-browser`, `./node-kernel-worker-entry` | nothing; the hosts start their Workers |
 | `DynamicLinker`, `loadSharedLibrarySync`, `LoadedSharedLibrary`, `LoadSharedLibraryOptions` | nothing; programs load libraries with `dlopen` |
 
 `BrowserCorsProxyConfig` is only in the browser's part of the package now.
 
-A few answers of the two hosts changed as well. Reading a whole file above `maxVfsFileReadBytes` fails with `EFBIG` instead of `ENOMEM`. Files can be changed while a root image is exported. `getDirectSyscallCounts` always gives a list. An invalid signal number is an error with `errno` 22. `waitForGuestClipboardText` no longer answers `invalid-text`. `BrowserKernel` loses `isStdinConsumed`, `sysprofStart`, `sysprofDump` and `pidMapDump`, which had no use any more.
+A few answers of the two hosts changed as well. Reading a file that is too large to read as a whole fails with `EFBIG` instead of `ENOMEM`. An invalid signal number is an error with `errno` 22. `BrowserKernel` loses `isStdinConsumed`, `sysprofStart`, `sysprofDump` and `pidMapDump`, which had no use any more.
