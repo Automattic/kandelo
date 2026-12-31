@@ -1,0 +1,1 @@
+**A UDP socket bound to a multicast group or a broadcast address sends from the machine's own address.** Datagrams from a socket bound to `224.0.0.251:5353`, as mDNS responders do, carried the group address as their source, so nobody could answer them. They now leave from the address their route selects, as on macOS, Linux and the BSDs.
