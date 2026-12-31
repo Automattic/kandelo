@@ -1722,6 +1722,14 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         throw new Error('kgpu WebGL 2 double models clearBufferfv of COLOR 0 and DEPTH only');
       }
     },
+    /** glClearBuffer of the stencil, as glClear of it with the value given. */
+    clearBufferiv(buffer: number, drawbuffer: number, values: Int32Array) {
+      if (buffer !== 0x1802 || drawbuffer !== 0) throw new Error('kgpu WebGL 2 double models clearBufferiv of STENCIL only');
+      const saved = clearStencil;
+      clearStencil = values[0]!;
+      gl.clear(STENCIL_BUFFER_BIT);
+      clearStencil = saved;
+    },
     /** WebGL 2's extensions the double models: EXT_color_buffer_float
      * only; every other name is absent (null). */
     getExtension(name: string): object | null {
@@ -2103,7 +2111,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * blending, a stencil operation other than KEEP or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
      * pixels. The executor's read of depth and stencil is the exception:
-     * its stencil draws pass the test and add as it sets them. A pixel is written when its center is inside the triangle
+     * its stencil draws pass the test and add as it sets them. So is its
+     * upload of depth and stencil, whose draws write the depth and replace
+     * the stencil of each pixel of the scissor box. A pixel is written when its center is inside the triangle
      * or on an edge. Each instance draws in turn, an array with a divisor
      * reading element floor(instance / divisor). */
     rasterize(program: DoubleProgram, mode: number, first: number, count: number, type: number | null, offset: number,
@@ -2136,6 +2146,38 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         pixels((i, x, y) => {
           if ((stencil.get(i) & mask!) !== (ref! & mask!)) return;
           target.set(x, y, target.get(x, y).map(v => Math.min(255, v + (1 << bit))), colorMask);
+        });
+        return true;
+      }
+      // The executor's upload of depth and stencil
+      // (crates/gpu-executor/src/webgl/copies.rs `depth_stencil_drawn`):
+      // each pixel of the scissor box takes the depth of its texel, or, in
+      // the draw of a bit, the stencil reference through the writemask
+      // where its texel has that bit.
+      if (mode === 4 && fs.includes('gl_FragDepth = texelFetch(uDepth, p, 0).r')) {
+        const bit = program.values.get('uBit')?.[0] ?? 0, [ox, oy] = program.values.get('uOrigin') ?? [0, 0];
+        const size = gl.imageOf((fb.color ?? fb.depth ?? fb.stencil)!, 'color');
+        const texels = (name: string) => textures.get(name)?.images.get(`${TEXTURE_2D}:0`);
+        const box = (image: DoubleImage, write: (pixel: number, texel: number) => void) => {
+          for (let y = scissor[1]; y < scissor[1] + scissor[3]; y++) for (let x = scissor[0]; x < scissor[0] + scissor[2]; x++) {
+            const [tx, ty] = [x - ox!, y - oy!];
+            if (x < size.width && y < size.height && tx < image.width && ty < image.height) write(y * size.width + x, ty * image.width + tx);
+          }
+        };
+        if (bit < 0) {
+          const depth = gl.values(fb.depth, 'depth'), image = texels('uDepth');
+          const written = scissorTest && caps.has(DEPTH_TEST) && !caps.has(STENCIL_TEST) && depthFunc === 0x0207 && depthMask;
+          if (!depth || !image || !written) return false;
+          const floats = new Float32Array(image.data.slice().buffer);
+          box(image, (pixel, texel) => depth.set(pixel, floats[texel]!));
+          return true;
+        }
+        const stencil = gl.values(fb.stencil, 'stencil'), image = texels('uStencil');
+        const [func, ref] = stencilFunc[FRONT]!, mask = stencilMask[FRONT]! & 0xff;
+        const replaced = scissorTest && caps.has(STENCIL_TEST) && !caps.has(DEPTH_TEST) && func === 0x0207 && !stencilKeeps[FRONT];
+        if (!stencil || !image || !replaced) return false;
+        box(image, (pixel, texel) => {
+          if (image.data[texel]! & (1 << bit)) stencil.set(pixel, (stencil.get(pixel) & ~mask) | (ref! & mask));
         });
         return true;
       }

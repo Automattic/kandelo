@@ -14,10 +14,13 @@
  * its pbuffer to 0.25 and the stencil to 0xa5, gives a
  * texture, each face of a cube map texture, a texture of RGB bytes, a
  * texture of RGB 5-6-5 shorts and a texture of luminance-alpha bytes one
- * texel, prints "ready", and waits for a byte on its standard input. The
+ * texel. It makes an ES3 context with a framebuffer object of 4 samples
+ * for each pixel, clears its color with that clear color, its depth to
+ * 0.25 and its stencil to 0xa5, and makes the first context current again.
+ * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
- * argument "half-float" the context also holds a texture of half floats,
- * which a machine checkpoint does not carry.
+ * argument "half-float" the first context also holds a texture of half
+ * floats, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -43,7 +46,14 @@
  * "same r g b a": the color of the uniform. No framebuffer object takes a luminance-alpha
  * texture, so it draws the triangle into the first texture with a program
  * that samples the luminance-alpha texture, and prints "sampled r g b a".
- * The program then makes a second context,
+ * The program then makes the ES3 context current, resolves its
+ * multisampled framebuffer object, reads a pixel of the resolve and prints
+ * "multisample-status 0x...", the error of that read. A context that is
+ * not lost prints "multisample r g b a": the clear color. It draws into
+ * the samples at the same two depths and with
+ * the same two stencil tests, and prints "multisample-farther r g b a",
+ * "multisample-nearer r g b a", "multisample-other r g b a" and
+ * "multisample-same r g b a". The program then makes one more context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
  *
@@ -55,6 +65,7 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <GLES3/gl3.h>
 #include <fcntl.h>
 #include <gbm.h>
 #include <stdio.h>
@@ -62,6 +73,7 @@
 #include <unistd.h>
 
 #define SIZE 64
+#define SAMPLED 4
 
 static int fail(const char *call, unsigned error) {
   printf("machine-restore-gl: %s failed: 0x%x\n", call, error);
@@ -122,6 +134,70 @@ static int print_pixel(const char *name) {
   if (error != GL_NO_ERROR) return fail("glReadPixels", error);
   printf("%s %u %u %u %u\n", name, pixel[0], pixel[1], pixel[2], pixel[3]);
   return 0;
+}
+
+/* Resolve the multisampled framebuffer object `samples` into `resolved`,
+ * and make `resolved` the framebuffer that a read reads. */
+static void resolve(GLuint samples, GLuint resolved) {
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, samples);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolved);
+  glBlitFramebuffer(0, 0, SAMPLED, SAMPLED, 0, 0, SAMPLED, SAMPLED, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, resolved);
+}
+
+/* Print the pixel that the resolve of `samples` gives, and bind `samples`
+ * again. */
+static int print_resolved(const char *name, GLuint samples, GLuint resolved) {
+  resolve(samples, resolved);
+  int failed = print_pixel(name);
+  glBindFramebuffer(GL_FRAMEBUFFER, samples);
+  return failed;
+}
+
+/* A new ES3 context of `dpy`, current on a new pbuffer, that draws the
+ * triangle in the color of the uniform into its framebuffer object `fb`:
+ * the color and the depth and stencil of `fb` have 4 samples for each
+ * pixel, cleared to the color (0.4, 0.6, 0.8, 1), the depth 0.25 and the
+ * stencil 0xa5. */
+static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, EGLContext *context, GLuint *fb) {
+  const EGLint surface_attribs[] = {EGL_WIDTH, SAMPLED, EGL_HEIGHT, SAMPLED, EGL_NONE};
+  *surface = eglCreatePbufferSurface(dpy, config, surface_attribs);
+  const EGLint context_attribs[] = {
+      EGL_CONTEXT_MAJOR_VERSION, 3,
+      EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT, EGL_LOSE_CONTEXT_ON_RESET_EXT, EGL_NONE,
+  };
+  *context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, context_attribs);
+  if (*surface == EGL_NO_SURFACE || *context == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, *surface, *surface, *context))
+    return fail("multisampled context setup", eglGetError());
+  GLuint images[2], buffer;
+  glGenRenderbuffers(2, images);
+  glBindRenderbuffer(GL_RENDERBUFFER, images[0]);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, SAMPLED, SAMPLED);
+  glBindRenderbuffer(GL_RENDERBUFFER, images[1]);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, SAMPLED, SAMPLED);
+  glGenFramebuffers(1, fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, *fb);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, images[0]);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, images[1]);
+  GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  if (status != GL_FRAMEBUFFER_COMPLETE) return fail("glCheckFramebufferStatus", status);
+  glViewport(0, 0, SAMPLED, SAMPLED);
+  glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
+  glClearDepthf(0.25f);
+  glClearStencil(0xa5);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  glGenBuffers(1, &buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, buffer);
+  const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
+  glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_STATIC_DRAW);
+  GLuint program = program_of("precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }");
+  glUseProgram(program);
+  glUniform4f(glGetUniformLocation(program, "color"), 0.8f, 0.6f, 0.4f, 1.0f);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+  glFinish();
+  GLenum error = glGetError();
+  return error == GL_NO_ERROR ? 0 : fail("multisampled setup", error);
 }
 
 int main(int argc, char **argv) {
@@ -221,6 +297,11 @@ int main(int argc, char **argv) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, NULL);
   }
   glFinish();
+  EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
+  EGLContext first_context = eglGetCurrentContext(), sampled_context;
+  GLuint samples;
+  if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples)) return 1;
+  if (!eglMakeCurrent(dpy, first_surface, first_surface, first_context)) return fail("eglMakeCurrent", eglGetError());
 
   printf("ready\n");
   char byte;
@@ -283,6 +364,39 @@ int main(int argc, char **argv) {
     glBindTexture(GL_TEXTURE_2D, gray);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("sampled")) return 1;
+  }
+  if (!eglMakeCurrent(dpy, sampled_surface, sampled_surface, sampled_context)) return fail("eglMakeCurrent", eglGetError());
+  GLuint resolved_image, resolved;
+  glGenRenderbuffers(1, &resolved_image);
+  glBindRenderbuffer(GL_RENDERBUFFER, resolved_image);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, SAMPLED, SAMPLED);
+  glGenFramebuffers(1, &resolved);
+  glBindFramebuffer(GL_FRAMEBUFFER, resolved);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, resolved_image);
+  resolve(samples, resolved);
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+  status = glGetError();
+  printf("multisample-status 0x%x\n", status);
+  if (status == GL_NO_ERROR) {
+    printf("multisample %u %u %u %u\n", pixel[0], pixel[1], pixel[2], pixel[3]);
+    glBindFramebuffer(GL_FRAMEBUFFER, samples);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDepthRangef(0.3f, 0.3f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_resolved("multisample-farther", samples, resolved)) return 1;
+    glDepthRangef(0.2f, 0.2f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_resolved("multisample-nearer", samples, resolved)) return 1;
+    glDisable(GL_DEPTH_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 0xa4, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_resolved("multisample-other", samples, resolved)) return 1;
+    glStencilFunc(GL_EQUAL, 0xa5, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_resolved("multisample-same", samples, resolved)) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

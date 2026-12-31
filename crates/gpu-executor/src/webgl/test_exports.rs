@@ -301,13 +301,24 @@ exports! {
     be_storeRead(context: u32, buffer: u32, which: u32, size: u32) => |b| b.store_read(context, buffer, twin(which), size);
     be_textureRead(context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32, format: u32,
         type_: u32) => |b| b.texture_read(context, texture, face, level, [width, height], (format, type_));
-    be_renderbufferRead(context: u32, renderbuffer: u32, width: u32, height: u32) =>
-        |b| b.renderbuffer_read(context, renderbuffer, [width, height]);
+    be_renderbufferRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
+        samples: i32) => |b| b.renderbuffer_read(context, renderbuffer, [width, height], internalformat, samples);
     be_renderbufferDepthRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
-        format: u32, type_: u32) =>
-        |b| b.renderbuffer_depth_read(context, renderbuffer, [width, height], internalformat, (format, type_));
+        format: u32, type_: u32, samples: i32) =>
+        |b| b.renderbuffer_depth_read(context, renderbuffer, [width, height], internalformat, samples, (format, type_));
     be_surfaceDepthRead(context: u32, surface: u32, width: u32, height: u32, internalformat: u32, format: u32,
-        type_: u32) => |b| b.surface_depth_read(context, surface, [width, height], internalformat, (format, type_));
+        type_: u32, samples: i32) =>
+        |b| b.surface_depth_read(context, surface, [width, height], internalformat, samples, (format, type_));
+    be_surfaceSamplesRead(context: u32, surface: u32, width: u32, height: u32) =>
+        |b| b.surface_samples_read(context, surface, [width, height]);
+    be_framebufferColor(context: u32, framebuffer: u32, width: i32, height: i32, ptr: u32, len: u32) =>
+        |b| b.framebuffer_color(context, framebuffer, [width, height], &guest(ptr, len));
+    be_framebufferDepthStencil(context: u32, framebuffer: u32, x: i32, y: i32, width: i32, height: i32,
+        depth: *const f32, depth_bytes: usize, stencil: *const u8, stencils: usize) => |b| {
+        let depth = unsafe { slice(depth, depth_bytes / 4) };
+        let stencil = (!stencil.is_null()).then(|| unsafe { slice(stencil, stencils) });
+        b.framebuffer_depth_stencil(context, framebuffer, [x, y, width, height], depth, stencil)
+    };
     be_sourceRead(context: u32, program: u32, fragment: u32) => |b| b.source_read(context, program, fragment != 0).map(|(at, _)| at);
     // Word `word` of the value, or `u32::MAX` for an inactive location.
     be_uniformRead(context: u32, program: u32, location: u32, type_: u32, word: u32) => |b| {

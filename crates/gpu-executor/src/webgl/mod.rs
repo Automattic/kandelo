@@ -171,18 +171,47 @@ impl WebglBackend {
 
     /// Append the depth and the stencil of the renderbuffer object `from`
     /// to the snapshot bytes, as `Backend::renderbuffer_depth_read` does.
-    fn depth_read(&mut self, from: u32, size: [u32; 2], internalformat: u32, texels: (u32, u32)) -> Result<u32, i32> {
+    fn depth_read(&mut self, from: u32, size: [u32; 2], internalformat: u32, samples: i32, texels: (u32, u32))
+        -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
         let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, texels.0, texels.1).ok_or(EINVAL)? as usize;
         self.alive()?;
         let Self { held, copies, .. } = self;
-        let [depth, stencil] = copies.depth_stencil_read(held, from, internalformat, texels, width, height)?;
+        let resolved = if samples == 0 { None } else { Some(copies.resolved(held, from, internalformat, width, height)?) };
+        let read = copies.depth_stencil_read(held, resolved.unwrap_or(from), internalformat, texels, width, height);
+        if let Some(resolved) = resolved {
+            held.delete_renderbuffer(resolved);
+        }
+        let [depth, stencil] = read?;
         let mut rows = alloc::vec![0; depth.len() / 4 * texel];
         let pixels = depth.as_chunks().0.iter().zip(stencil.as_chunks::<4>().0);
         for ((depth, stencil), out) in pixels.zip(rows.chunks_exact_mut(texel)) {
             crate::depth_stencil::join_texel(f32::from_le_bytes(*depth), stencil[0], texels.1, out);
         }
         gl::snapshot_keep(&rows)
+    }
+
+    /// Append the RGBA8 pixels of the color renderbuffer object `from` to
+    /// the snapshot bytes, as `Backend::renderbuffer_read` does.
+    fn color_read(&mut self, from: u32, size: [u32; 2], internalformat: u32, samples: i32) -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
+        self.alive()?;
+        let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
+        let Self { held, copies, .. } = self;
+        let resolved = if samples == 0 { None } else { Some(copies.resolved(held, from, internalformat, width, height)?) };
+        let mut at = EIO;
+        if held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
+            gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, resolved.unwrap_or(from));
+            gl::readBuffer(COLOR_ATTACHMENT0);
+            gl::pixelStorei(PACK_ALIGNMENT, 4);
+            at = gl::readPixelsToSnapshot(0, 0, width, height);
+            gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, 0);
+            held.bind_sentinel();
+        }
+        if let Some(resolved) = resolved {
+            held.delete_renderbuffer(resolved);
+        }
+        u32::try_from(at).map_err(|_| at)
     }
 
     /// The context's texture `name`, bound to its target for GL work.
@@ -653,6 +682,32 @@ impl Backend for WebglBackend {
         images.into_iter().for_each(|image| held.delete_renderbuffer(image));
         held.bind_sentinel();
         if whole { Ok(()) } else { Err(ENOMEM) }
+    }
+
+    fn framebuffer_color(&mut self, context: u32, framebuffer: u32, size: [i32; 2], src: &[Extent]) -> Result<(), i32> {
+        let lost = self.is_lost();
+        let Self { contexts, held, copies, .. } = self;
+        let target = contexts.get(context).ok_or(ENOENT)?.framebuffer(framebuffer)?;
+        if lost {
+            return Err(EIO);
+        }
+        let [width, height] = size;
+        copies.color_by_draw(held, target, width, height, Source::guest(Some(src)))
+    }
+
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+        stencil: Option<&[u8]>) -> Result<(), i32> {
+        let lost = self.is_lost();
+        let Self { contexts, held, copies, .. } = self;
+        let target = contexts.get(context).ok_or(ENOENT)?.framebuffer(framebuffer)?;
+        let texels = i64::from(rect[2]) * i64::from(rect[3]);
+        if depth.len() as i64 != texels || stencil.is_some_and(|stencil| stencil.len() as i64 != texels) {
+            return Err(EINVAL);
+        }
+        if lost {
+            return Err(EIO);
+        }
+        copies.framebuffer_depth_stencil_by_draw(held, target, rect, bytes_of(depth), stencil)
     }
 
     fn invalidate_framebuffer(&mut self, context: u32, i: &InvalidateFramebuffer) -> Result<(), i32> {
@@ -1575,12 +1630,13 @@ impl Backend for WebglBackend {
             Ok(renderbuffer)
         };
         let key = (anchor, depth_bits, stencil_bits, samples);
+        let color_format = if rgb_only { RGB8 } else { RGBA8 };
         let buffers = match windows.iter().find(|w| w.0 == key) {
             Some(&(_, buffers)) => buffers,
             None => {
                 // The samples' color format is the frame BO's, which WebGL 2
                 // resolves into only from the same format.
-                let color = if samples > 0 { image(if rgb_only { RGB8 } else { RGBA8 })? } else { 0 };
+                let color = if samples > 0 { image(color_format)? } else { 0 };
                 let depth_stencil = match depth.map_or(Ok(0), |(format, _)| image(format)) {
                     Ok(renderbuffer) => renderbuffer,
                     Err(error) => {
@@ -1619,7 +1675,7 @@ impl Backend for WebglBackend {
             framebuffer,
             renderbuffer: 0,
             depth_stencil: buffers.depth_stencil,
-            window: Some(Window { color: None, width, height, resolved }),
+            window: Some(Window { color: None, width, height, resolved, samples: (buffers.color, color_format) }),
         });
         Ok(())
     }
@@ -1822,34 +1878,28 @@ impl Backend for WebglBackend {
         at
     }
 
-    fn renderbuffer_read(&mut self, context: u32, name: u32, size: [u32; 2]) -> Result<u32, i32> {
-        let [width, height] = size.map(|side| side as i32);
-        self.alive()?;
-        let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
-        let (state, held) = self.context(context)?;
-        let object = state.renderbuffers.get(name).ok_or(ENOENT)?.object;
-        if !held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
-            return Err(EIO);
-        }
-        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, object);
-        gl::readBuffer(COLOR_ATTACHMENT0);
-        gl::pixelStorei(PACK_ALIGNMENT, 4);
-        let at = gl::readPixelsToSnapshot(0, 0, width, height);
-        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, 0);
-        held.bind_sentinel();
-        u32::try_from(at).map_err(|_| at)
+    fn renderbuffer_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32)
+        -> Result<u32, i32> {
+        let renderbuffer = self.contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?;
+        self.color_read(renderbuffer.object, size, internalformat, samples)
     }
 
-    fn renderbuffer_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32,
+    fn renderbuffer_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32,
         texels: (u32, u32)) -> Result<u32, i32> {
         let renderbuffer = self.contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?;
-        self.depth_read(renderbuffer.object, size, internalformat, texels)
+        self.depth_read(renderbuffer.object, size, internalformat, samples, texels)
     }
 
-    fn surface_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32,
+    fn surface_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32,
         texels: (u32, u32)) -> Result<u32, i32> {
         let surface = self.contexts.get(context).and_then(|c| c.surfaces.get(name)).ok_or(ENOENT)?;
-        self.depth_read(surface.depth_stencil, size, internalformat, texels)
+        self.depth_read(surface.depth_stencil, size, internalformat, samples, texels)
+    }
+
+    fn surface_samples_read(&mut self, context: u32, name: u32, size: [u32; 2]) -> Result<u32, i32> {
+        let surface = self.contexts.get(context).and_then(|c| c.surfaces.get(name)).ok_or(ENOENT)?;
+        let (object, format) = surface.window.as_ref().map(|window| window.samples).filter(|s| s.0 != 0).ok_or(ENOENT)?;
+        self.color_read(object, size, format, 1)
     }
 
     fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {

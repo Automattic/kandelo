@@ -21,9 +21,9 @@
 //! executor of the new host reports it lost, and the guest sees a reset,
 //! which is what happened to it.
 //!
-//! Carried: surfaces with one sample (a pbuffer with its color, a window
-//! with the BOs it names, both with their depth and stencil), buffers with
-//! their stores,
+//! Carried: surfaces (a pbuffer with its color, a window with the BOs it
+//! names and, if it is multisampled, its color samples, both with their
+//! depth and stencil), buffers with their stores,
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
 //! context, and which program is in use, 2D and cube map textures with
 //! their parameters (one that is a BO sibling, and one whose every image
@@ -37,6 +37,13 @@
 //! framebuffer object are bound. The stores, the texels, the pixels of the
 //! renderbuffers and the depth and stencil of the surfaces of one context
 //! are at most `CONTENT_BYTES` together.
+//!
+//! A multisampled storage is carried with one value for each pixel: the
+//! resolve of its samples, which is all a renderer reads back. No blit
+//! writes a multisampled image (ES 3.0.6 §4.3.3), so a `FramebufferTexels`
+//! record gives that value to every sample of the pixel. The resolve of
+//! the storage is the same in the new host; a later draw that covers part
+//! of a pixel blends with equal samples.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -54,14 +61,14 @@ use alloc::vec::Vec;
 
 use kgpu_stream::{
     AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT,
-    Command, DrawState, FramebufferAttach,
+    Command, DrawState, FramebufferAttach, FramebufferTexels,
     MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, RenderbufferStorageMultisample, STREAM_HEADER_SIZE, StateBlock,
     TexImage, TexStorage,
     TexSubImage, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
-use super::{Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, MAX_TEXTURES_PER_CONTEXT, Point, Twin};
+use super::{BoSurface, Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, MAX_TEXTURES_PER_CONTEXT, Point, Twin};
 
 /// The most records one stream of a checkpoint holds: far below
 /// `kgpu_stream::MAX_RECORDS`, so its bytes stay small.
@@ -73,7 +80,7 @@ pub(crate) const STREAM_BYTES: usize =
 
 /// The most bytes the stores of the buffers, the texels of the textures and
 /// the pixels of the renderbuffers and the depth and stencil of the surfaces
-/// of one carried context hold together. The shell keeps at most 2 GiB of
+/// and the color samples of the windows of one carried context hold together. The shell keeps at most 2 GiB of
 /// snapshot bytes for the device, and a context past this budget is not
 /// carried.
 const CONTENT_BYTES: u64 = 256 << 20;
@@ -114,10 +121,13 @@ pub(crate) struct Program {
 /// `Carried::storages` that is not empty, by its renderbuffer: the
 /// `width * height * 4` RGBA8 bytes of a color, or the tight rows of the
 /// texels of `Storage::texels`, and those texels of the depth and stencil of
-/// each surface of `Carried::depths`, by its surface.
+/// each surface of `Carried::depths`, by its surface, and the
+/// `width * height * 4` RGBA8 bytes of the color of each window of
+/// `Carried::colors`, by its surface.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
+    pub colors: BTreeMap<u32, u32>,
     pub depths: BTreeMap<u32, u32>,
     pub stores: BTreeMap<u32, u32>,
     pub programs: BTreeMap<u32, Program>,
@@ -243,11 +253,13 @@ impl Image {
 
 /// The storage that a `RenderbufferStorage` gave a renderbuffer, or that a
 /// surface has for its color or for its depth and stencil: its internal
-/// format, its width and its height.
+/// format, its width and its height, and its samples for each pixel (0 for
+/// a storage that is not multisampled).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Storage {
     pub internalformat: u32,
     pub size: [i32; 2],
+    pub samples: i32,
 }
 
 impl Storage {
@@ -255,10 +267,10 @@ impl Storage {
     /// normalized color, depth, or depth and stencil. `None` for a storage
     /// that `streams` does not write. No texture has stencil alone, so no
     /// record writes a storage of `STENCIL_INDEX8`.
-    fn of(internalformat: u32, size: [i32; 2]) -> Option<Storage> {
+    fn of(internalformat: u32, size: [i32; 2], samples: i32) -> Option<Storage> {
         let color =
             matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
-        (color || fb::has_depth(internalformat)).then_some(Storage { internalformat, size })
+        (color || fb::has_depth(internalformat)).then_some(Storage { internalformat, size, samples })
     }
 
     /// The row that ES 3.0.6 Table 3.2 gives first for the internal format
@@ -280,27 +292,33 @@ impl Storage {
     }
 
     /// The storage of the depth and stencil of a surface of `size` with
-    /// `depth_bits` and `stencil_bits`, in the format that a renderer gives
-    /// it. `None` for a surface with neither.
-    fn of_surface((depth_bits, stencil_bits): (u8, u8), size: [u32; 2]) -> Option<Storage> {
+    /// `depth_bits` and `stencil_bits` and `samples`, in the format that a
+    /// renderer gives it. `None` for a surface with neither.
+    fn of_surface((depth_bits, stencil_bits): (u8, u8), size: [u32; 2], samples: i32) -> Option<Storage> {
         let internalformat = match (depth_bits, stencil_bits) {
             (0, _) => return None,
             (_, 0) => tex::DEPTH_COMPONENT24,
             _ => tex::DEPTH24_STENCIL8,
         };
-        Some(Storage { internalformat, size: size.map(|side| side as i32) })
+        Some(Storage { internalformat, size: size.map(|side| side as i32), samples })
     }
 
     /// The commands that give the pixels at entry `buffer` to the image of
-    /// this storage that framebuffer `draw` holds. No record writes the
-    /// pixels of a renderbuffer or of a surface, so they come from
-    /// `texture` through a blit from `framebuffer`, two names that no
-    /// object of the context has. A blit converts a color to the format of
-    /// the image, and takes depth and stencil only from a texture of the
-    /// same format.
-    fn written(self, buffer: u32, texture: u32, framebuffer: u32, draw: u32) -> impl Iterator<Item = Command> {
-        let Storage { internalformat, size: [width, height] } = self;
+    /// this storage that framebuffer `draw` holds. The pixels of a storage
+    /// with one sample come from `texture` through a blit from
+    /// `framebuffer`, two names that no object of the context has. A blit
+    /// converts a color to the format of the image, and takes depth and
+    /// stencil only from a texture of the same format, so the pixels are
+    /// exact. No blit writes a multisampled image (ES 3.0.6 §4.3.3): each
+    /// sample of a pixel of one gets the texel of the pixel.
+    fn written(self, buffer: u32, texture: u32, framebuffer: u32, draw: u32) -> Vec<Command> {
+        let Storage { internalformat, size: [width, height], samples } = self;
         let (level, buffer_offset) = (0, 0);
+        if samples != 0 {
+            let (format, type_) = self.texels().unwrap_or((tex::RGBA, tex::UNSIGNED_BYTE));
+            let texels = FramebufferTexels { framebuffer: draw, format, type_, width, height, buffer, buffer_offset };
+            return alloc::vec![Command::FramebufferTexels(texels)];
+        }
         let upload = match self.texels() {
             Some((format, type_)) => {
                 let (target, depth) = (tex::TEXTURE_2D, 1);
@@ -334,6 +352,7 @@ impl Storage {
                 Command::FramebufferDestroy { framebuffer },
                 Command::TextureDestroy { texture },
             ])
+            .collect()
     }
 
     /// The attachment points that an image of this storage takes, each with
@@ -476,11 +495,23 @@ impl Carried {
     /// which leaves its depth and stencil undefined (EGL 1.5 §3.10.1), so
     /// such a window has none here.
     pub fn depths(&self, live: &Live) -> Vec<(u32, Storage)> {
-        let pbuffers = self.pbuffers().iter().map(|p| (p.surface, (p.depth_bits, p.stencil_bits), [p.width, p.height]));
+        let pbuffers = self.pbuffers().iter().map(|p| (p.surface, (p.depth_bits, p.stencil_bits), [p.width, p.height], 0));
         let drawn = live.bo_surfaces.iter().filter(|(_, window)| window.color.is_some());
-        let windows = drawn.map(|(&surface, window)| (surface, window.depth, window.size));
-        let storage = |(surface, bits, size)| Some((surface, Storage::of_surface(bits, size)?));
+        let windows = drawn.map(|(&surface, window)| (surface, window.depth, window.size, i32::from(window.samples)));
+        let storage = |(surface, bits, size, samples)| Some((surface, Storage::of_surface(bits, size, samples)?));
         pbuffers.chain(windows).filter_map(storage).collect()
+    }
+
+    /// The storage of the color samples of each multisampled window that
+    /// has a color buffer, with its surface. A swap leaves them undefined
+    /// too.
+    pub fn colors(&self, live: &Live) -> Vec<(u32, Storage)> {
+        let multisampled = live.bo_surfaces.iter().filter(|(_, window)| window.color.is_some() && window.samples != 0);
+        let storage = |(&surface, window): (&u32, &BoSurface)| {
+            let (size, samples) = (window.size.map(|side| side as i32), i32::from(window.samples));
+            (surface, Storage { internalformat: fb::RGBA8, size, samples })
+        };
+        multisampled.map(storage).collect()
     }
 
     /// Each image that `streams` writes, with its texture, face and level.
@@ -723,10 +754,12 @@ impl Carried {
                 self.buffers.remove(&framebuffer);
             }
             Command::RenderbufferStorage { renderbuffer, internalformat, width, height } => {
-                self.storages.insert(renderbuffer, Storage::of(internalformat, [width, height]));
+                self.storages.insert(renderbuffer, Storage::of(internalformat, [width, height], 0));
             }
-            Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample { renderbuffer, .. })
-            | Command::RenderbufferFromImage { renderbuffer, .. } => {
+            Command::RenderbufferStorageMultisample(r) => {
+                self.storages.insert(r.renderbuffer, Storage::of(r.internalformat, [r.width, r.height], r.samples));
+            }
+            Command::RenderbufferFromImage { renderbuffer, .. } => {
                 self.storages.insert(renderbuffer, None);
             }
             // The storage of a BO takes the place of its own.
@@ -769,6 +802,7 @@ impl Carried {
             | Command::BufferRead { .. }
             | Command::BlitFramebuffer(_)
             | Command::InvalidateFramebuffer(_)
+            | Command::FramebufferTexels(_)
             | Command::Draw { .. }
             | Command::DrawIndexed { .. }
             | Command::DrawInstanced { .. }
@@ -785,11 +819,13 @@ impl Carried {
         let stores = live.stores.values().map(|store| u64::from(store.size));
         let texels = self.images().map(|(_, _, _, image)| image.bytes());
         let depths = self.depths(live);
-        let pixels = self.storages().chain(depths.iter().copied()).map(|(_, storage)| storage.bytes());
-        // The pixels of a surface come back through a framebuffer object,
-        // and the pixels of a renderbuffer through two.
-        let surfaces = usize::from(self.pbuffer_count != 0 || !depths.is_empty());
-        let scratch = if self.storages().next().is_some() { 2 } else { surfaces };
+        let own = || self.storages().chain(depths.iter().copied());
+        let pixels = own().chain(self.colors(live)).map(|(_, storage)| storage.bytes());
+        // The pixels of a storage with one sample come back through a
+        // texture and a framebuffer object, and a renderbuffer is attached
+        // to one more to get its pixels.
+        let blitted = self.pbuffer_count != 0 || own().any(|(_, storage)| storage.samples == 0);
+        let scratch = usize::from(blitted) + usize::from(self.storages().next().is_some());
         !self.unknown
             && self.unwritten.is_empty()
             && self.storages.values().all(Option::is_some)
@@ -797,10 +833,8 @@ impl Carried {
             && stores.chain(texels).chain(pixels).sum::<u64>() <= CONTENT_BYTES
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
-            && live.bo_surfaces.values().all(|window| window.samples == 0)
-            && (scratch == 0
-                || (live.framebuffers.objects.len() + scratch <= MAX_FRAMEBUFFERS_PER_CONTEXT
-                    && live.textures.len() < MAX_TEXTURES_PER_CONTEXT))
+            && live.framebuffers.objects.len() + scratch <= MAX_FRAMEBUFFERS_PER_CONTEXT
+            && (!blitted || live.textures.len() < MAX_TEXTURES_PER_CONTEXT)
     }
 
     /// The streams that make the context again, with `contents` read back
@@ -819,12 +853,14 @@ impl Carried {
         let [framebuffer, target] = [free.next().unwrap_or(0), free.next().unwrap_or(0)];
         let depths: BTreeMap<u32, Storage> = self.depths(live).into_iter().collect();
         let depth = |surface: u32| Some((*depths.get(&surface)?, *contents.depths.get(&surface)?));
+        let colors: BTreeMap<u32, Storage> = self.colors(live).into_iter().collect();
+        let color = |surface: u32| Some((*colors.get(&surface)?, *contents.colors.get(&surface)?));
         for (p, &at) in self.pbuffers().iter().zip(&contents.pbuffers) {
             let Pbuffer { surface, width, height, format, depth_bits, stencil_bits } = *p;
             out.room(18, 2);
             out.command(Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits, format });
             out.command(Command::SurfaceBind { surface });
-            let color = Storage { internalformat: fb::RGBA8, size: [width as i32, height as i32] };
+            let color = Storage { internalformat: fb::RGBA8, size: [width as i32, height as i32], samples: 0 };
             for (storage, at) in [(color, at)].into_iter().chain(depth(surface)) {
                 let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
                 for command in storage.written(buffer, texture, framebuffer, 0) {
@@ -833,19 +869,24 @@ impl Carried {
             }
         }
         for (&surface, window) in &live.bo_surfaces {
-            out.room(11, 3);
+            out.room(11, 4);
             let anchor = out.entry(Entry::Bo { bo: window.anchor, access: KGPU_ACCESS_READ });
             let (depth_bits, stencil_bits) = window.depth;
-            out.command(Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples: 0 });
+            out.command(Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples: window.samples });
             if let Some(color) = window.color {
                 let buffer = out.entry(Entry::Bo { bo: color, access: KGPU_ACCESS_WRITE });
                 out.command(Command::SurfaceColor { surface, buffer });
             }
-            let Some((storage, at)) = depth(surface) else { continue };
+            let held: Vec<(Storage, u32)> = color(surface).into_iter().chain(depth(surface)).collect();
+            if held.is_empty() {
+                continue;
+            }
             out.command(Command::SurfaceBind { surface });
-            let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
-            for command in storage.written(buffer, texture, framebuffer, 0) {
-                out.command(command);
+            for (storage, at) in held {
+                let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
+                for command in storage.written(buffer, texture, framebuffer, 0) {
+                    out.command(command);
+                }
             }
         }
         for (&buffer, store) in &live.stores {
@@ -942,8 +983,13 @@ impl Carried {
                 out.command(Command::RenderbufferFromBo { renderbuffer, buffer });
             }
             let Some(&Some(storage)) = self.storages.get(&renderbuffer) else { continue };
-            let Storage { internalformat, size: [width, height] } = storage;
-            out.command(Command::RenderbufferStorage { renderbuffer, internalformat, width, height });
+            let Storage { internalformat, size: [width, height], samples } = storage;
+            out.command(match samples {
+                0 => Command::RenderbufferStorage { renderbuffer, internalformat, width, height },
+                _ => Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample {
+                    renderbuffer, samples, internalformat, width, height,
+                }),
+            });
             let Some(&at) = contents.renderbuffers.get(&renderbuffer) else { continue };
             out.room(12, 1);
             let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });

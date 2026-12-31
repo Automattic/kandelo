@@ -101,6 +101,7 @@ pub const SCISSOR_TEST: u32 = 0x0c11;
 pub const SIGNALED: u32 = 0x9119;
 pub const STENCIL: u32 = 0x1802;
 pub const STENCIL_ATTACHMENT: u32 = 0x8d20;
+pub const STENCIL_BUFFER_BIT: u32 = 0x0400;
 pub const STENCIL_TEST: u32 = 0x0b90;
 pub const SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 pub const SYNC_STATUS: u32 = 0x9114;

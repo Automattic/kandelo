@@ -196,7 +196,11 @@
 //!   live framebuffer objects, or 0 for the bound surface, which must
 //!   then exist. A blit reads every color BO of its read framebuffer and
 //!   writes every one of its draw framebuffer; an invalidation writes its
-//!   framebuffer's. Whether a blit's buffers, sample counts and
+//!   framebuffer's. A `FramebufferTexels` (stream version 25) obeys
+//!   `FramebufferTexels::valid`, names a live framebuffer object or the
+//!   bound surface, reads its texels from a READ entry that holds them,
+//!   and writes its framebuffer's color BOs as an invalidation does.
+//!   Whether a blit's buffers, sample counts and
 //!   rectangles fit each other (ES 3.0.6 §4.3.3) the guest driver
 //!   decides, as it decides completeness. A
 //!   `ReadPixels` or `ReadPixelsToBuffer` of OpenGL ES 3.0's integer or
@@ -569,8 +573,9 @@ impl Surfaces {
                     return Err(EINVAL);
                 }
             }
-            Command::InvalidateFramebuffer(i) => {
-                if i.framebuffer == 0 && self.bound == 0 {
+            Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+            | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+                if framebuffer == 0 && self.bound == 0 {
                     return Err(EINVAL);
                 }
             }
@@ -1056,9 +1061,11 @@ fn apply_bo(
                 plan.wrote(bo)?;
             }
         }
-        // Invalidating makes the contents undefined: a write.
-        Command::InvalidateFramebuffer(i) => {
-            let (colors, anchor) = named_target_bos(surfaces, framebuffers, plan, i.framebuffer)?;
+        // Invalidating makes the contents undefined, and texels take their
+        // place: a write.
+        Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+        | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+            let (colors, anchor) = named_target_bos(surfaces, framebuffers, plan, framebuffer)?;
             if let Some(anchor) = anchor {
                 listed(view, anchor, false)?;
             }
@@ -1734,9 +1741,10 @@ fn apply_framebuffer(
                 }
             }
         }
-        Command::InvalidateFramebuffer(i) => {
-            if i.framebuffer != 0 {
-                live_framebuffer(framebuffers, i.framebuffer)?;
+        Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+        | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+            if framebuffer != 0 {
+                live_framebuffer(framebuffers, framebuffer)?;
             }
         }
         Command::TextureDestroy { texture } => detach_everywhere(framebuffers, fb::TEXTURE, texture, out)?,
@@ -3131,8 +3139,12 @@ impl<B: Backend> Executor<B> {
         for (surface, storage) in live.carried.depths(live) {
             let size = storage.size.map(|side| side as u32);
             let texels = storage.texels().ok_or(EPROTO)?;
-            let at = self.backend.surface_depth_read(context, surface, size, storage.internalformat, texels)?;
+            let at = self.backend.surface_depth_read(context, surface, size, storage.internalformat, storage.samples, texels)?;
             contents.depths.insert(surface, at);
+        }
+        for (surface, storage) in live.carried.colors(live) {
+            let size = storage.size.map(|side| side as u32);
+            contents.colors.insert(surface, self.backend.surface_samples_read(context, surface, size)?);
         }
         for (&buffer, store) in live.stores.iter().filter(|(_, store)| store.size != 0) {
             let twin = if store.twins[Twin::Other as usize] { Twin::Other } else { Twin::Element };
@@ -3162,9 +3174,12 @@ impl<B: Backend> Executor<B> {
             let size = storage.size.map(|side| side as u32);
             let at = match storage.texels() {
                 Some(texels) => {
-                    self.backend.renderbuffer_depth_read(context, renderbuffer, size, storage.internalformat, texels)?
+                    let (internalformat, samples) = (storage.internalformat, storage.samples);
+                    self.backend.renderbuffer_depth_read(context, renderbuffer, size, internalformat, samples, texels)?
                 }
-                None => self.backend.renderbuffer_read(context, renderbuffer, size)?,
+                None => {
+                    self.backend.renderbuffer_read(context, renderbuffer, size, storage.internalformat, storage.samples)?
+                }
             };
             contents.renderbuffers.insert(renderbuffer, at);
         }
@@ -4432,6 +4447,7 @@ impl<B: Backend> Executor<B> {
                 Command::RenderbufferStorageMultisample(r) => {
                     self.backend.renderbuffer_storage_multisample(context, &r).map_err(errno)?
                 }
+                Command::FramebufferTexels(t) => self.framebuffer_texels(view, &t)?,
                 Command::FramebufferBind { framebuffer } => {
                     self.backend.bind_framebuffer(context, framebuffer)
                 }
@@ -5652,6 +5668,13 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             if !i.valid() {
                 return Err(EINVAL);
             }
+        }
+        Command::FramebufferTexels(t) => {
+            if !t.valid() {
+                return Err(EINVAL);
+            }
+            let need = tex::es3_tight_bytes(t.width, t.height, 1, t.format, t.type_).ok_or(EINVAL)?;
+            source_holds(view, t.buffer, t.buffer_offset, need)?;
         }
         Command::SetState(block) => {
             if block.scissor_box.is_some_and(|[_, _, w, h]| w < 0 || h < 0) {

@@ -1733,7 +1733,7 @@ stream passes every check that a guest stream passes, and a stream that
 fails one loses only its context.
 
 A checkpoint carries a context only when it can carry everything the
-context holds. It carries surfaces with one sample (a pbuffer with its
+context holds. It carries surfaces (a pbuffer with its
 color, a window with the buffer objects it names, each with its depth and
 stencil), GL buffers
 with their stores, programs with the value of each uniform, which program
@@ -1758,14 +1758,14 @@ RGBA bytes and packs them into texels of the type of the image, which is
 exact. WebGL 2 attaches no luminance or alpha image to a framebuffer
 object, so the WebGL backend first draws such an image into an RGBA8
 texture. A texture with a storage gets a storage again. A renderbuffer is
-carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or RG8
-with one sample. The executor reads its pixels back as RGBA bytes. No
-record writes the pixels of a renderbuffer, so the streams give them to a
-texture and blit that into the renderbuffer, which converts each pixel to
-the format of the renderbuffer.
+carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or
+RG8. The executor reads its pixels back as RGBA bytes. The streams give
+the pixels of a storage with one sample to a texture and blit that into
+the renderbuffer, which converts each pixel to the format of the
+renderbuffer.
 A renderbuffer is also carried when its storage is `DEPTH_COMPONENT16`,
 `DEPTH_COMPONENT24`, `DEPTH_COMPONENT32F`, `DEPTH24_STENCIL8` or
-`DEPTH32F_STENCIL8` with one sample. WebGL 2 reads no depth and no stencil
+`DEPTH32F_STENCIL8`. WebGL 2 reads no depth and no stencil
 with `readPixels`. The WebGL backend blits the depth into a texture of the
 same format and draws the bits of each depth, as the float that a shader
 samples, into an RGBA8 texture. No WebGL 2 shader samples a stencil index,
@@ -1782,11 +1782,27 @@ as `DEPTH_COMPONENT24` or `DEPTH24_STENCIL8`, and the streams blit them
 into the surface while it is bound. A window has no color buffer only
 after a swap, which leaves its depth and stencil undefined (EGL 1.5
 §3.10.1), so the checkpoint holds none for such a window.
+A multisampled renderbuffer and a multisampled window are carried with one
+value for each pixel. WebGL 2 reads no single sample, so the WebGL backend
+resolves the storage into a scratch renderbuffer of the same format with
+one sample and reads that: a color is the resolve of its samples, and a
+depth and a stencil index are the ones that the renderer picks for the
+pixel (ES 3.0.6 §4.3.3). The color samples of a window are read this way
+too, and its color buffer object, which holds what the last resolve left,
+is not written. No blit writes a multisampled image, so the streams hold a
+`FramebufferTexels` record (stream version 25) for each one, and the
+backend draws its texels: every sample of a pixel gets the value of the
+pixel. The picture that a resolve gives is the same in the new host. A
+later draw that covers part of a pixel blends with equal samples, so that
+pixel can differ from the one the first host would give. The draw writes a
+depth through `gl_FragDepth`, a 32-bit float: depths 0 and 1 and every
+depth of a float format are exact, and the renderer converts any other
+depth of 16 or 24 bits.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from
 another record, an image of a GL object, a renderbuffer with a storage of
-another format or of several samples, a window with several samples, an
+another format, an
 active query, GL buffer stores, texels, pixels of renderbuffers and depth
 and stencil of surfaces that pass 256 MiB together, programs whose interface tables
 pass 256 KiB together, or more than 8192 images and parameters of textures
@@ -7376,7 +7392,7 @@ Inside Kandelo, its boundaries are:
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 3`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 3`), and the command stream (`KGPU_STREAM_VERSION = 25`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
 | WebGL 2 backend (`crates/gpu-executor/src/webgl`, in the executor) | GL objects for each surface and texture, each context's bound surface, viewport, clear values, scissor, write masks and dither, what the GL context holds, and the presenter's drawing; it decides nothing a guest can observe |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
@@ -7833,7 +7849,7 @@ alpha bytes still go through a draw. dma-buf images keep their four
 32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
 
 **OpenGL ES 3.0 streams (stream version 24).** The executor accepts
-stream versions 23 and 24 (`KGPU_STREAM_MIN_VERSION` to
+stream versions 23 to 25 (`KGPU_STREAM_MIN_VERSION` to
 `KGPU_STREAM_VERSION`): a GL program links the driver statically, so a
 program linked before version 24 keeps writing version 23 streams and
 keeps running. A version never changes the encoding of a record an
@@ -8032,6 +8048,19 @@ its frame BO, which it lists as a write, and is `EINVAL` for a
 single-sampled window or one with no frame attached. The executor
 counts the storage against the device budget as one plane of depth and
 stencil and one of color, each times the sample count.
+
+Version 25 adds `FramebufferTexels` (op 96): texels from an entry of the
+buffer table for every sample of each pixel of a framebuffer object, or of
+the bound surface for 0. `RGBA` bytes go to the color that draw buffer 0
+names, `DEPTH_COMPONENT` texels to the depth, and `DEPTH_STENCIL` texels
+to the depth and the stencil; the pair is `RGBA` with `UNSIGNED_BYTE` or
+the pair of a depth or depth-stencil format (ES 3.0.6 Table 3.2). No
+fragment operation applies. OpenGL ES 3.0 writes a multisampled image only
+with a draw or a clear, so the backend draws the texels, with the draws of
+the `FLOAT_32_UNSIGNED_INT_24_8_REV` upload for depth and stencil. The
+guest driver writes no such record; the streams of a machine checkpoint do
+(Machine checkpoint and restore). For BO accounting the record writes the
+color BOs of its framebuffer, as an invalidation does.
 
 **wlroots' extensions (Rust GPU slice 7 Task 1, ruling J3).** wlroots'
 GLES2 renderer refuses to start without `EGL_EXT_platform_base`,

@@ -307,6 +307,21 @@ pub trait Backend {
     /// the scissor, then blits that copy `src` onto `dst` as above, and
     /// lets the images go. The bound target is unchanged.
     fn blit_framebuffer(&mut self, context: u32, blit: &BlitFramebuffer) -> Result<(), i32>;
+    /// Give every sample of each pixel of the color that draw buffer 0 of
+    /// framebuffer object `framebuffer` names (0: the color of the bound
+    /// surface) the texel of that pixel: `size` is the width and the height
+    /// of the RGBA8 texels at `src`, in tight rows, bottom row first, from
+    /// the origin of the framebuffer. No fragment operation applies. The
+    /// executor has checked the record (`FramebufferTexels::valid`), the
+    /// framebuffer and the bytes of `src`; a platform refusal waits for
+    /// `check`.
+    fn framebuffer_color(&mut self, context: u32, framebuffer: u32, size: [i32; 2], src: &[Extent]) -> Result<(), i32>;
+    /// As `framebuffer_color`, for the depth and the stencil of the
+    /// framebuffer in rectangle `rect` (x, y, width, height): `depth` is
+    /// the depth of each pixel, in rows, bottom row first, and `stencil`
+    /// its stencil index. With no `stencil` only the depth is written.
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+        stencil: Option<&[u8]>) -> Result<(), i32>;
     /// Make the attachments `invalidate.attachments` names (bit `i` for
     /// `fb::ATTACHMENTS[i]`) of framebuffer object `invalidate.framebuffer`
     /// (0: the bound surface's color, depth and stencil) undefined in its
@@ -832,22 +847,31 @@ pub trait Backend {
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
     -> Result<u32, i32>;
     /// Append the `size[0] * size[1] * 4` RGBA8 bytes of the pixels of
-    /// `renderbuffer` of `context`, whose storage is unsigned normalized
-    /// color with one sample, bottom row first, to the snapshot bytes the
-    /// shell keeps: where they begin there.
-    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2]) -> Result<u32, i32>;
+    /// `renderbuffer` of `context`, whose storage is `internalformat`, an
+    /// unsigned normalized color, with `samples` samples (0 for a storage
+    /// that is not multisampled), bottom row first, to the snapshot bytes
+    /// the shell keeps: where they begin there. A pixel of a multisampled
+    /// storage is the resolve of its samples (ES 3.0.6 §4.3.3).
+    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32, samples: i32)
+        -> Result<u32, i32>;
     /// Append the tight rows of the depth and the stencil of the pixels of
     /// `renderbuffer` of `context`, whose storage is `internalformat` with
-    /// one sample, as texels of the format and type `texels` (a pair that
-    /// `tex::SIZED_PAIRS` gives `internalformat`), bottom row first, to the
-    /// snapshot bytes the shell keeps: where they begin there.
+    /// `samples` samples, as texels of the format and type `texels` (a
+    /// pair that `tex::SIZED_PAIRS` gives `internalformat`), bottom row
+    /// first, to the snapshot bytes the shell keeps: where they begin
+    /// there. A pixel of a multisampled storage is the resolve of its
+    /// samples.
     fn renderbuffer_depth_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32,
-        texels: (u32, u32)) -> Result<u32, i32>;
+        samples: i32, texels: (u32, u32)) -> Result<u32, i32>;
     /// As `renderbuffer_depth_read`, for the depth and the stencil of
-    /// surface `surface` of `context`, a pbuffer or a window with one
-    /// sample, in the order they are stored.
-    fn surface_depth_read(&mut self, context: u32, surface: u32, size: [u32; 2], internalformat: u32,
+    /// surface `surface` of `context`, a pbuffer or a window, in the order
+    /// they are stored.
+    fn surface_depth_read(&mut self, context: u32, surface: u32, size: [u32; 2], internalformat: u32, samples: i32,
         texels: (u32, u32)) -> Result<u32, i32>;
+    /// As `renderbuffer_read`, for the resolve of the color samples of
+    /// multisampled window `surface` of `context`, in the order they are
+    /// stored. The color BO of the window is not written.
+    fn surface_samples_read(&mut self, context: u32, surface: u32, size: [u32; 2]) -> Result<u32, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
@@ -855,7 +879,8 @@ pub trait Backend {
     /// started with, in place of the memory group's backing: an offset
     /// there that `bo_read`, `surface_read`, `store_read`, `source_read`,
     /// `texture_read`, `renderbuffer_read`, `renderbuffer_depth_read`,
-    /// `surface_depth_read` or `snapshot_keep` answered, and
+    /// `surface_depth_read`, `surface_samples_read` or `snapshot_keep`
+    /// answered, and
     /// at most the bytes that call appended. The executor then runs the
     /// streams of a checkpoint (`crate::carry`).
     fn snapshot_source(&mut self, on: bool);
@@ -1396,6 +1421,19 @@ pub enum Call {
         context: u32,
         storage: RenderbufferStorageMultisample,
     },
+    FramebufferColor {
+        context: u32,
+        framebuffer: u32,
+        size: [i32; 2],
+        src: Vec<Extent>,
+    },
+    FramebufferDepthStencil {
+        context: u32,
+        framebuffer: u32,
+        rect: [i32; 4],
+        depth: Vec<f32>,
+        stencil: Option<Vec<u8>>,
+    },
     BindFramebuffer {
         context: u32,
         framebuffer: u32,
@@ -1430,6 +1468,8 @@ pub enum Call {
         renderbuffer: u32,
         width: u32,
         height: u32,
+        internalformat: u32,
+        samples: i32,
     },
     RenderbufferDepthRead {
         context: u32,
@@ -1437,6 +1477,7 @@ pub enum Call {
         width: u32,
         height: u32,
         internalformat: u32,
+        samples: i32,
         texels: (u32, u32),
     },
     SurfaceDepthRead {
@@ -1445,7 +1486,14 @@ pub enum Call {
         width: u32,
         height: u32,
         internalformat: u32,
+        samples: i32,
         texels: (u32, u32),
+    },
+    SurfaceSamplesRead {
+        context: u32,
+        surface: u32,
+        width: u32,
+        height: u32,
     },
     SourceRead {
         context: u32,
@@ -2161,6 +2209,16 @@ impl Backend for RecordingBackend {
         self.record(Call::BlitFramebuffer { context, blit: *blit })?;
         Ok(())
     }
+    fn framebuffer_color(&mut self, context: u32, framebuffer: u32, size: [i32; 2], src: &[Extent]) -> Result<(), i32> {
+        self.record(Call::FramebufferColor { context, framebuffer, size, src: src.to_vec() })?;
+        Ok(())
+    }
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+        stencil: Option<&[u8]>) -> Result<(), i32> {
+        let (depth, stencil) = (depth.to_vec(), stencil.map(<[u8]>::to_vec));
+        self.record(Call::FramebufferDepthStencil { context, framebuffer, rect, depth, stencil })?;
+        Ok(())
+    }
     fn invalidate_framebuffer(&mut self, context: u32, invalidate: &InvalidateFramebuffer) -> Result<(), i32> {
         self.record(Call::InvalidateFramebuffer { context, invalidate: *invalidate })?;
         Ok(())
@@ -2212,23 +2270,29 @@ impl Backend for RecordingBackend {
         let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
-    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2]) -> Result<u32, i32> {
+    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32, samples: i32)
+        -> Result<u32, i32> {
         let [width, height] = size;
-        self.record(Call::RenderbufferRead { context, renderbuffer, width, height })?;
+        self.record(Call::RenderbufferRead { context, renderbuffer, width, height, internalformat, samples })?;
+        self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
+    }
+    fn surface_samples_read(&mut self, context: u32, surface: u32, size: [u32; 2]) -> Result<u32, i32> {
+        let [width, height] = size;
+        self.record(Call::SurfaceSamplesRead { context, surface, width, height })?;
         self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
     }
     fn renderbuffer_depth_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32,
-        texels: (u32, u32)) -> Result<u32, i32> {
+        samples: i32, texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size;
-        self.record(Call::RenderbufferDepthRead { context, renderbuffer, width, height, internalformat, texels })?;
+        self.record(Call::RenderbufferDepthRead { context, renderbuffer, width, height, internalformat, samples, texels })?;
         let (format, type_) = texels;
         let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, format, type_).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
-    fn surface_depth_read(&mut self, context: u32, surface: u32, size: [u32; 2], internalformat: u32,
+    fn surface_depth_read(&mut self, context: u32, surface: u32, size: [u32; 2], internalformat: u32, samples: i32,
         texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size;
-        self.record(Call::SurfaceDepthRead { context, surface, width, height, internalformat, texels })?;
+        self.record(Call::SurfaceDepthRead { context, surface, width, height, internalformat, samples, texels })?;
         let (format, type_) = texels;
         let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, format, type_).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])

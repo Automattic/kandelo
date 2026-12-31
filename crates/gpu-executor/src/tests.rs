@@ -1926,6 +1926,89 @@ fn encode(commands: &[Command]) -> Vec<u8> {
 }
 
 #[test]
+fn framebuffer_texels_reach_the_backend_as_color_or_as_depth_and_stencil() {
+    use kgpu_stream::FramebufferTexels;
+    let surface = Command::SurfaceCreate { surface: 5, width: 2, height: 2, depth_bits: 24, stencil_bits: 8, format: 0 };
+    let color = FramebufferTexels {
+        framebuffer: 1, format: tex::RGBA, type_: tex::UNSIGNED_BYTE, width: 2, height: 1, buffer: 0, buffer_offset: 4,
+    };
+    let both = FramebufferTexels { framebuffer: 0, format: tex::DEPTH_STENCIL, type_: tex::UNSIGNED_INT_24_8, ..color };
+    let depth = FramebufferTexels { format: tex::DEPTH_COMPONENT, type_: tex::UNSIGNED_SHORT, height: 2, ..both };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x4000, 0);
+    guest[0x3004..0x3008].copy_from_slice(&0xFFFF_FF5Au32.to_le_bytes());
+    guest[0x3008..0x300C].copy_from_slice(&0x0000_0007u32.to_le_bytes());
+    let s = encode(&[
+        surface,
+        Command::SurfaceBind { surface: 5 },
+        Command::FramebufferCreate { framebuffer: 1 },
+        Command::FramebufferTexels(color),
+        Command::FramebufferTexels(both),
+        Command::FramebufferTexels(depth),
+    ]);
+    let src = [ext(0x3000, 12)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let texels: Vec<&Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::FramebufferColor { .. } | Call::FramebufferDepthStencil { .. }))
+        .collect();
+    // The color goes to the backend where it lies. The executor splits
+    // each texel of depth, and a type that has no stencil writes none.
+    assert_eq!(texels, [
+        &Call::FramebufferColor { context: 7, framebuffer: 1, size: [2, 1], src: vec![ext(0x3004, 8)] },
+        &Call::FramebufferDepthStencil {
+            context: 7, framebuffer: 0, rect: [0, 0, 2, 1], depth: vec![1.0, 0.0], stencil: Some(vec![0x5A, 0x07]),
+        },
+        &Call::FramebufferDepthStencil {
+            context: 7, framebuffer: 0, rect: [0, 0, 2, 2], depth: vec![65370.0 / 65535.0, 1.0, 7.0 / 65535.0, 0.0], stencil: None,
+        },
+    ]);
+    // Neither binds a framebuffer: the record names its own.
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::BindFramebuffer { .. })));
+    // Texels past `COPY_CHUNK_BYTES` reach the backend in runs of rows.
+    let tall = FramebufferTexels { width: 4096, height: 33, buffer_offset: 0, ..depth };
+    let wide = Command::SurfaceCreate { surface: 6, width: 4096, height: 33, depth_bits: 24, stencil_bits: 0, format: 0 };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().guest.resize(0x3000 + 4096 * 33 * 2, 0);
+    let s = encode(&[wide, Command::SurfaceBind { surface: 6 }, Command::FramebufferTexels(tall)]);
+    let rows = [ext(0x3000, 4096 * 33 * 2)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &rows)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let runs: Vec<([i32; 4], usize)> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::FramebufferDepthStencil { rect, depth, .. } => Some((*rect, depth.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [([0, 0, 4096, 32], 4096 * 32), ([0, 32, 4096, 1], 4096)]);
+
+    // Each violation faults the context before anything runs: texels of
+    // the surface with none bound, of an unknown framebuffer, of a pair
+    // that the record does not take, of no size, and past their entry.
+    let faults = |commands: &[Command], status| {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let lost = completion(CompletionKind::ContextLost, 7, 1, status);
+        assert_eq!(run_with(&mut exec, 1, &encode(commands), &[(KGPU_ACCESS_READ, &src)]), lost, "{commands:?}");
+        assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    };
+    let bound = |texels: FramebufferTexels| [surface, Command::SurfaceBind { surface: 5 }, Command::FramebufferTexels(texels)];
+    faults(&[Command::FramebufferTexels(both)], EINVAL);
+    faults(&[Command::FramebufferTexels(color)], ENOENT);
+    faults(&bound(FramebufferTexels { format: tex::RGB, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { width: 0, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { buffer_offset: 8, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { buffer: 1, ..both }), EINVAL);
+}
+
+#[test]
 fn attach_unknown_object_faults() {
     use kgpu_stream::fb;
     let fb_create = Command::FramebufferCreate { framebuffer: 1 };
@@ -5711,7 +5794,8 @@ fn a_restored_context_gets_its_renderbuffers_with_their_color() {
         Call::RenderbufferStorage { context: 1, renderbuffer: 10, internalformat: fb::RGBA8, width: 0, height: 4 },
     ];
     let mut exec = restored_from(&mut frozen);
-    let read = Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2 };
+    let read =
+        Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2, internalformat: fb::RGB565, samples: 0 };
     assert_eq!(frozen.backend().calls.iter().filter(|call| matches!(call, Call::RenderbufferRead { .. })).count(), 1);
     assert!(frozen.backend().calls.contains(&read));
     assert_eq!(exec.handle_record(&restore, &[]), ready);
@@ -5749,7 +5833,7 @@ fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
         let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
         let mut exec = restored_from(&mut frozen);
         let read = Call::RenderbufferDepthRead {
-            context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, texels: (format, type_),
+            context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 0, texels: (format, type_),
         };
         assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
@@ -5790,6 +5874,162 @@ fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
         };
         assert!(calls.contains(&Call::BlitFramebuffer { context: 1, blit }), "{internalformat:#x}");
     }
+}
+
+/// `call` with its texels at the start of the snapshot bytes: where they
+/// lie is different in each checkpoint.
+fn anywhere(call: Call) -> Call {
+    match call {
+        Call::FramebufferColor { context, framebuffer, size, src } => {
+            let src = src.into_iter().map(|extent| ext(0, extent.len)).collect();
+            Call::FramebufferColor { context, framebuffer, size, src }
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_multisampled_renderbuffers_with_a_texel_for_each_pixel() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_) in [
+        (fb::RGB565, tex::RGBA, tex::UNSIGNED_BYTE),
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8),
+    ] {
+        let storage =
+            kgpu_stream::RenderbufferStorageMultisample { renderbuffer: 9, samples: 4, internalformat, width: 4, height: 2 };
+        let mut frozen = frozen_with(&[rb_create(9), Command::RenderbufferStorageMultisample(storage)]);
+        let mut exec = restored_from(&mut frozen);
+        // A checkpoint keeps the resolve of the samples of each pixel.
+        let read = match format {
+            tex::RGBA => Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 4 },
+            _ => Call::RenderbufferDepthRead {
+                context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 4, texels: (format, type_),
+            },
+        };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // Each sample of a pixel gets that texel, through framebuffer
+        // object 2, which the context does not have: object 1 carried the
+        // color of the pbuffer.
+        let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+            let texels = |call: &&Call| match call {
+                Call::RenderbufferStorageMultisample { .. } | Call::FramebufferColor { .. } => true,
+                Call::FramebufferDepthStencil { .. } => true,
+                Call::FramebufferAttach { attach, .. } => attach.name == 9,
+                Call::BlitFramebuffer { blit, .. } => blit.draw != 0,
+                _ => false,
+            };
+            exec.backend().calls.iter().filter(texels).cloned().map(anywhere).collect()
+        };
+        let state = made(&exec);
+        assert_eq!(state[0], Call::RenderbufferStorageMultisample { context: 1, storage }, "{internalformat:#x}");
+        let points: Vec<u32> = state[1..state.len() - 1]
+            .iter()
+            .map(|call| match call {
+                Call::FramebufferAttach { attach, .. } if (attach.framebuffer, attach.kind) == (2, fb::RENDERBUFFER) => {
+                    attach.attachment
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let written = match (format, state.last()) {
+            (tex::RGBA, Some(Call::FramebufferColor { context: 1, framebuffer: 2, size: [4, 2], src })) => {
+                assert_eq!(points, [fb::COLOR_ATTACHMENT0]);
+                src.iter().map(|extent| extent.len).sum::<u32>() == 32
+            }
+            (tex::DEPTH_COMPONENT, Some(Call::FramebufferDepthStencil { framebuffer: 2, rect, depth, stencil, .. })) => {
+                assert_eq!(points, [fb::DEPTH_ATTACHMENT]);
+                (*rect, depth.len(), stencil) == ([0, 0, 4, 2], 8, &None)
+            }
+            (_, Some(Call::FramebufferDepthStencil { framebuffer: 2, rect, depth, stencil, .. })) => {
+                assert_eq!(points, [fb::DEPTH_ATTACHMENT, fb::STENCIL_ATTACHMENT]);
+                (*rect, depth.len(), stencil) == ([0, 0, 4, 2], 8, &Some(vec![0; 8]))
+            }
+            _ => false,
+        };
+        assert!(written, "{internalformat:#x} {state:?}");
+        // The next checkpoint carries it again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        assert_eq!(made(&again), state, "{internalformat:#x}");
+    }
+    // A multisampled renderbuffer gets its texels through one framebuffer
+    // object, beside the one that carries the color of the pbuffer, and
+    // the table has room for one more only.
+    let color = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::RGBA8, width: 4, height: 2,
+    };
+    let mut full: Vec<Command> = (1..MAX_FRAMEBUFFERS_PER_CONTEXT as u32)
+        .filter(|&name| name != 7)
+        .map(|framebuffer| Command::FramebufferCreate { framebuffer })
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    full.extend([rb_create(9), Command::RenderbufferStorageMultisample(color)]);
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+    // A multisampled storage of a format that no checkpoint writes loses
+    // its context.
+    let stencil = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::STENCIL_INDEX8, width: 4, height: 2,
+    };
+    let mut exec = restored_from(&mut frozen_with(&[rb_create(9), Command::RenderbufferStorageMultisample(stencil)]));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+}
+
+#[test]
+fn a_restored_context_gets_its_multisampled_windows_with_a_texel_for_each_pixel() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let mut frozen = frozen_with(&[
+        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
+        Command::SurfaceColor { surface: 9, buffer: 2 },
+        // A window with no color buffer is one after a swap, whose samples
+        // are undefined.
+        Command::SurfaceBo { surface: 10, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
+    ]);
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<&Call> = frozen
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::SurfaceDepthRead { .. } | Call::SurfaceSamplesRead { .. }))
+        .collect();
+    assert_eq!(reads, [
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, samples: 4,
+            texels: (tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8),
+        },
+        &Call::SurfaceSamplesRead { context: 1, surface: 9, width: 4, height: 4 },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let window = |call: &&Call| match call {
+            Call::SurfaceBo { surface: 9 | 10, .. } | Call::BindSurface { surface: 9 | 10, .. } => true,
+            Call::FramebufferColor { .. } | Call::FramebufferDepthStencil { .. } => true,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(window).cloned().map(anywhere).collect()
+    };
+    // The texels go to the samples of the window while it is bound, and
+    // its color BO stays as the last resolve left it.
+    let state = made(&exec);
+    assert!(matches!(state[0], Call::SurfaceBo { surface: 9, anchor: 3, depth_bits: 24, stencil_bits: 8, samples: 4, .. }));
+    assert_eq!(state[1], Call::BindSurface { context: 1, surface: 9 });
+    assert!(matches!(&state[2], Call::FramebufferColor { context: 1, framebuffer: 0, size: [4, 4], src } if src[0].len == 64));
+    let depth = Call::FramebufferDepthStencil {
+        context: 1, framebuffer: 0, rect: [0, 0, 4, 4], depth: vec![0.0; 16], stencil: Some(vec![0; 16]),
+    };
+    assert_eq!(state[3], depth);
+    assert!(matches!(state[4], Call::SurfaceBo { surface: 10, samples: 4, .. }));
+    assert_eq!(state.len(), 5);
+    assert!(!exec.backend().calls.iter().any(|call| matches!(call, Call::SurfaceResolve { .. })));
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again), state);
 }
 
 #[test]
@@ -5834,10 +6074,12 @@ fn a_restored_context_gets_its_surfaces_with_their_depth_and_stencil() {
     let (depth, both) = ((tex::DEPTH_COMPONENT, tex::UNSIGNED_INT), (tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8));
     assert_eq!(reads, [
         &Call::SurfaceDepthRead {
-            context: 1, surface: 8, width: 4, height: 2, internalformat: tex::DEPTH_COMPONENT24, texels: depth,
+            context: 1, surface: 8, width: 4, height: 2, internalformat: tex::DEPTH_COMPONENT24, samples: 0,
+            texels: depth,
         },
         &Call::SurfaceDepthRead {
-            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, texels: both,
+            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, samples: 0,
+            texels: both,
         },
     ]);
     assert_eq!(exec.handle_record(&restore, &[]), ready);
@@ -5967,9 +6209,6 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     for uncarried in [
         Command::TextureCreate { texture: 9, target: tex::TEXTURE_3D },
         rb_storage(6, fb::STENCIL_INDEX8, 4, 4),
-        Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
-            renderbuffer: 6, samples: 4, internalformat: fb::RGBA8, width: 4, height: 4,
-        }),
     ] {
         let mut exec = restored_from(&mut frozen_with(&[uncarried]));
         assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");
@@ -9271,7 +9510,7 @@ fn es3_texture_params_reach_the_backend() {
         run(&mut exec, 7, 1, &s).status
     };
     let v23 = kgpu_stream::KGPU_STREAM_MIN_VERSION;
-    let v24 = kgpu_stream::KGPU_STREAM_VERSION;
+    let v24 = 24;
     assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, 1, v23), EINVAL);
     assert_eq!(runs(tex::TEXTURE_MAX_LOD, 0, v23), EINVAL);
     assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, -1i32 as u32, v24), EINVAL);

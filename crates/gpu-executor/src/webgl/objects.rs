@@ -116,12 +116,14 @@ pub struct Renderbuffer {
 /// stencil the device's storage for the anchor, neither owned by the surface.
 /// A multisampled window draws into the device's color samples for the anchor
 /// instead, and `resolved` is its framebuffer of the BO's texture alone, which
-/// a resolve writes and reads and copies read (0: none).
+/// a resolve writes and reads and copies read (0: none). `samples` is the
+/// renderbuffer object of those color samples and its format (0: none).
 pub struct Window {
     pub color: Option<u32>,
     pub width: i32,
     pub height: i32,
     pub resolved: u32,
+    pub samples: (u32, u32),
 }
 
 pub struct Surface {

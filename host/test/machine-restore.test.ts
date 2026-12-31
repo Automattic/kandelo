@@ -564,21 +564,23 @@ async function paintedCopyPrints(checkpoint: Awaited<ReturnType<typeof paintedCh
 
 it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer object", async () => {
   const { checkpoint, pid } = await paintedCheckpoint([]);
-  // The index of the executor names the BO and one stream of the context.
+  // The index of the executor names the BO and one stream of each of the
+  // two contexts.
   // Then the 64x64 BO, the color of the 64x64 pbuffer of the context, the
   // store of its GL buffer, the two sources and the interface table of its
   // program, the texel of its texture, the stream, and the record that
   // names it.
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 4))
-    .toEqual([16 + 20 + 12, 64 * 64 * 4, 64 * 64 * 4, 64 * 64 * 4]);
+    .toEqual([16 + 20 + 12 + 12, 64 * 64 * 4, 64 * 64 * 4, 64 * 64 * 4]);
   expect(Array.from(new Float32Array(checkpoint.device![4]!.slice().buffer))).toEqual([-1, -1, 3, -1, -1, 3]);
-  expect(checkpoint.device).toHaveLength(22);
+  expect(checkpoint.device).toHaveLength(32);
   // The context reads the pixel it drew, and clears with the color it set
   // before the freeze. It then draws the triangle of its buffer with its
   // program, in the color of the uniform it set before the freeze, and
   // reads the texel it gave its texture.
   expect(await paintedCopyPrints(checkpoint, pid)).toBe(
     "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nsampled 77 77 77 99\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\n"
       + "kept 204 153 102 255\n",
   );
 
@@ -588,13 +590,19 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
   const { device, ...withoutDevice } = structuredClone(checkpoint);
   const withoutIndex = { ...structuredClone(withoutDevice), device: [device![0]!.subarray(1), ...device!.slice(1)] };
   for (const restored of [withoutDevice, withoutIndex]) {
-    expect(await paintedCopyPrints(restored, pid)).toBe("status 0x507\nkept 0 0 0 0\n");
+    expect(await paintedCopyPrints(restored, pid)).toBe("status 0x507\nmultisample-status 0x507\nkept 0 0 0 0\n");
   }
 }, 120_000);
 
 it("loses a GL context that holds what the checkpoint does not carry, and keeps the GPU buffer object", async () => {
   const { checkpoint, pid } = await paintedCheckpoint(["half-float"]);
-  // The index names the BO and no stream.
-  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([16 + 20, 64 * 64 * 4]);
-  expect(await paintedCopyPrints(checkpoint, pid)).toBe("status 0x507\nkept 51 102 153 255\n");
+  // The index names the BO and the stream of the ES3 context, which is
+  // carried: its ten runs follow the BO.
+  expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 2)).toEqual([16 + 20 + 12, 64 * 64 * 4]);
+  expect(checkpoint.device).toHaveLength(12);
+  expect(await paintedCopyPrints(checkpoint, pid)).toBe(
+    "status 0x507\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\n"
+      + "kept 51 102 153 255\n",
+  );
 }, 120_000);

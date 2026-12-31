@@ -162,6 +162,7 @@ pub fn scratch_framebuffer(slot: &mut u32) -> Result<u32, i32> {
     if *slot == 0 { Err(ENOMEM) } else { Ok(*slot) }
 }
 
+#[derive(Clone, Copy)]
 struct LevelCopy {
     program: u32,
     vertex_array: u32,
@@ -241,14 +242,8 @@ impl Copies {
         })
     }
 
-    /// Draw image (`face`, `level`) of the texture `from` (of `target`, with
-    /// `params`) into an RGBA8 texture, for a luminance or alpha format
-    /// WebGL 2 cannot attach, and run `then` while that texture is the color
-    /// of the bound framebuffer. The draw takes red and alpha exactly from
-    /// the 8-bit texels.
-    #[allow(clippy::too_many_arguments)]
-    pub fn level_by_draw<T>(&mut self, held: &mut Held, from: u32, target: u32, params: &[(u32, Param)], face: u32,
-        level: i32, width: i32, height: i32, then: impl FnOnce() -> T) -> Result<T, i32> {
+    /// The level copy, built the first time.
+    fn level_copy(&mut self) -> Result<LevelCopy, i32> {
         if self.level.is_none() {
             let vertex_array = gl::createVertexArray();
             if vertex_array == 0 {
@@ -259,7 +254,98 @@ impl Copies {
             let uniforms = ["uFlat", "uCube", "uFace", "uSize"].map(|name| gl::uniform_location(program, name));
             self.level = Some(LevelCopy { program, vertex_array, sampler, uniforms });
         }
-        let Some(copy) = &self.level else { return Err(EIO) };
+        self.level.ok_or(EIO)
+    }
+
+    /// Give every sample of each pixel of the color of `framebuffer` its
+    /// texel of the `width` x `height` RGBA8 texels at `src`. No blit
+    /// writes a multisampled image (ES 3.0.6 §4.3.3), so the texels go
+    /// into a scratch texture that the level copy draws.
+    pub fn color_by_draw(&mut self, held: &mut Held, framebuffer: u32, width: i32, height: i32, src: Source<'_>)
+        -> Result<(), i32> {
+        let copy = self.level_copy()?;
+        let scratch = gl::createTexture();
+        if scratch == 0 {
+            return Err(ENOMEM);
+        }
+        held.unbind_all();
+        held.fixed = None;
+        gl::activeTexture(TEXTURE0);
+        gl::bindTexture(TEXTURE_2D, scratch);
+        gl::pixelStorei(UNPACK_ALIGNMENT, 1);
+        let uploaded = gl::tex_image_2d(TEXTURE_2D, 0, RGBA8, width, height, RGBA, UNSIGNED_BYTE, src);
+        held.bind_sampler(0, copy.sampler);
+        gl::bindFramebuffer(FRAMEBUFFER, framebuffer);
+        gl::viewport(0, 0, width, height);
+        DRAW_CAPS.into_iter().for_each(|cap| gl::disable(cap));
+        gl::colorMask(1, 1, 1, 1);
+        gl::useProgram(copy.program);
+        gl::bindVertexArray(copy.vertex_array);
+        let [flat, cubemap, face_at, _] = copy.uniforms;
+        int(flat, 0);
+        int(cubemap, 1);
+        int(face_at, -1);
+        if uploaded.is_ok() {
+            gl::drawArrays(TRIANGLES, 0, 3);
+        }
+        held.bind_sampler(0, 0);
+        gl::bindTexture(TEXTURE_2D, 0);
+        gl::bindFramebuffer(FRAMEBUFFER, held.sentinel);
+        gl::useProgram(0);
+        gl::bindVertexArray(0);
+        gl::deleteTexture(scratch);
+        uploaded
+    }
+
+    /// A renderbuffer object with one sample that holds the resolve of the
+    /// multisampled renderbuffer object `from`, whose storage is `width` x
+    /// `height` of `format`. WebGL 2 reads no multisampled image, and
+    /// resolves one only into the same format, rectangle for rectangle.
+    /// The caller deletes the object.
+    pub fn resolved(&mut self, held: &mut Held, from: u32, format: u32, width: i32, height: i32) -> Result<u32, i32> {
+        let (read, draw) = (scratch_framebuffer(&mut self.read)?, scratch_framebuffer(&mut self.draw)?);
+        let to = gl::createRenderbuffer();
+        if to == 0 {
+            return Err(ENOMEM);
+        }
+        let (attachment, mask) = match (kgpu_stream::fb::has_depth(format), kgpu_stream::fb::has_stencil(format)) {
+            (true, true) => (DEPTH_STENCIL_ATTACHMENT, DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT),
+            (true, false) => (DEPTH_ATTACHMENT, DEPTH_BUFFER_BIT),
+            _ => (COLOR_ATTACHMENT0, COLOR_BUFFER_BIT),
+        };
+        held.bind_renderbuffer(to);
+        gl::renderbufferStorage(RENDERBUFFER, format, width, height);
+        let ends = [(READ_FRAMEBUFFER, read, from), (DRAW_FRAMEBUFFER, draw, to)];
+        let attach = |held: &mut Held, (target, framebuffer, image): (u32, u32, u32)| {
+            let bound = held.bind_framebuffer(target, framebuffer);
+            if bound {
+                gl::framebufferRenderbuffer(target, attachment, RENDERBUFFER, image);
+            }
+            bound
+        };
+        if attach(held, ends[0]) && attach(held, ends[1]) {
+            held.fixed = None;
+            gl::disable(SCISSOR_TEST);
+            gl::blitFramebuffer(0, 0, width, height, 0, 0, width, height, mask, NEAREST);
+        }
+        for (target, framebuffer, _) in ends {
+            if held.holds_framebuffer(target, framebuffer) {
+                gl::framebufferRenderbuffer(target, attachment, RENDERBUFFER, 0);
+            }
+        }
+        held.bind_sentinel();
+        Ok(to)
+    }
+
+    /// Draw image (`face`, `level`) of the texture `from` (of `target`, with
+    /// `params`) into an RGBA8 texture, for a luminance or alpha format
+    /// WebGL 2 cannot attach, and run `then` while that texture is the color
+    /// of the bound framebuffer. The draw takes red and alpha exactly from
+    /// the 8-bit texels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn level_by_draw<T>(&mut self, held: &mut Held, from: u32, target: u32, params: &[(u32, Param)], face: u32,
+        level: i32, width: i32, height: i32, then: impl FnOnce() -> T) -> Result<T, i32> {
+        let copy = self.level_copy()?;
         let framebuffer = scratch_framebuffer(&mut self.draw)?;
         let scratch = gl::createTexture();
         if scratch == 0 {
@@ -327,6 +413,52 @@ impl Copies {
     /// `ENOTSUP`, with nothing written, if the image cannot be attached.
     pub fn depth_stencil_by_draw(&mut self, held: &mut Held, own: &Texture, r: &crate::backend::DepthStencilRegion,
         depth: &[u8], stencil: &[u8]) -> Result<(), i32> {
+        let framebuffer = scratch_framebuffer(&mut self.depth_stencil_target)?;
+        let level_range = |base: i32, max: i32| {
+            gl::bindTexture(own.target, own.object);
+            gl::texParameteri(own.target, TEXTURE_BASE_LEVEL, base);
+            gl::texParameteri(own.target, TEXTURE_MAX_LEVEL, max);
+            gl::bindTexture(own.target, 0);
+        };
+        held.unbind_all();
+        level_range(r.level, r.level);
+        let attach = || {
+            gl::bindFramebuffer(FRAMEBUFFER, framebuffer);
+            if own.target == TEXTURE_2D_ARRAY {
+                gl::framebufferTextureLayer(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, own.object, r.level, r.layer);
+            } else {
+                gl::framebufferTexture2D(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, r.target, own.object, r.level);
+            }
+            gl::checkFramebufferStatus(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE
+        };
+        let detach = || gl::framebufferTexture2D(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, TEXTURE_2D, 0, 0);
+        let result = self.depth_stencil_drawn(held, [r.x, r.y, r.width, r.height], depth, Some(stencil), attach, detach);
+        // The level range the texture object held, which `texture_param` set.
+        level_range(param_of(&own.params, TEXTURE_BASE_LEVEL, 0), param_of(&own.params, TEXTURE_MAX_LEVEL, 1000));
+        result
+    }
+
+    /// Give every sample of each pixel of rectangle `rect` of the depth of
+    /// `framebuffer` its depth of `depth`, and with `stencil` every sample
+    /// of its stencil that index, with the draws of `depth_stencil_by_draw`:
+    /// no blit writes a multisampled image (ES 3.0.6 §4.3.3).
+    pub fn framebuffer_depth_stencil_by_draw(&mut self, held: &mut Held, framebuffer: u32, rect: [i32; 4],
+        depth: &[u8], stencil: Option<&[u8]>) -> Result<(), i32> {
+        // A framebuffer that is not complete refuses the draws, which the
+        // check of the run reports.
+        let bind = || {
+            gl::bindFramebuffer(FRAMEBUFFER, framebuffer);
+            true
+        };
+        self.depth_stencil_drawn(held, rect, depth, stencil, bind, || {})
+    }
+
+    /// Draw `depth` and, if any, `stencil` into rectangle `rect` (x, y,
+    /// width, height) of the framebuffer that `bind` binds at FRAMEBUFFER.
+    /// `bind` answers whether that framebuffer is complete: `ENOTSUP`, with
+    /// nothing written, if not. `unbind` runs while it is still bound.
+    fn depth_stencil_drawn(&mut self, held: &mut Held, rect: [i32; 4], depth: &[u8], stencil: Option<&[u8]>,
+        bind: impl FnOnce() -> bool, unbind: impl FnOnce()) -> Result<(), i32> {
         if self.depth_stencil.is_none() {
             let vertex_array = gl::createVertexArray();
             if vertex_array == 0 {
@@ -337,7 +469,6 @@ impl Copies {
             self.depth_stencil = Some(DepthStencilDraw { program, vertex_array, uniforms });
         }
         let Some(draw) = &self.depth_stencil else { return Err(EIO) };
-        let framebuffer = scratch_framebuffer(&mut self.depth_stencil_target)?;
         let textures = [gl::createTexture(), gl::createTexture()];
         if textures.contains(&0) {
             textures.into_iter().for_each(|texture| gl::deleteTexture(texture));
@@ -345,49 +476,35 @@ impl Copies {
         }
         held.unbind_all();
         held.fixed = None;
-        let level_range = |base: i32, max: i32| {
-            gl::bindTexture(own.target, own.object);
-            gl::texParameteri(own.target, TEXTURE_BASE_LEVEL, base);
-            gl::texParameteri(own.target, TEXTURE_MAX_LEVEL, max);
-            gl::bindTexture(own.target, 0);
-        };
-        level_range(r.level, r.level);
+        let [_, _, width, height] = rect;
         // The depths on unit 0 and the stencil indices on unit 1, read with
         // texelFetch, which needs no filter but a complete texture: NEAREST, as
         // R32F and integer textures are complete only without filtering.
         gl::pixelStorei(UNPACK_ALIGNMENT, 1);
         let mut result = Ok(());
-        for (unit, internalformat, format, type_, pixels) in
-            [(0, R32F, RED, FLOAT, depth), (1, R8UI, RED_INTEGER, UNSIGNED_BYTE, stencil)]
-        {
+        let sources = [(0, R32F, RED, FLOAT, Some(depth)), (1, R8UI, RED_INTEGER, UNSIGNED_BYTE, stencil)];
+        for (unit, internalformat, format, type_, pixels) in sources {
+            let Some(pixels) = pixels else { continue };
             gl::activeTexture(TEXTURE0 + unit);
             gl::bindTexture(TEXTURE_2D, textures[unit as usize]);
             let src = Source::Bytes(pixels);
-            result = result
-                .and(gl::tex_image_2d(TEXTURE_2D, 0, internalformat, r.width, r.height, format, type_, src));
+            result = result.and(gl::tex_image_2d(TEXTURE_2D, 0, internalformat, width, height, format, type_, src));
             gl::texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32);
             gl::texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32);
         }
-        gl::bindFramebuffer(FRAMEBUFFER, framebuffer);
-        if own.target == TEXTURE_2D_ARRAY {
-            gl::framebufferTextureLayer(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, own.object, r.level, r.layer);
+        if bind() {
+            draw_depth_stencil(draw, rect, stencil.is_some());
         } else {
-            gl::framebufferTexture2D(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, r.target, own.object, r.level);
-        }
-        if gl::checkFramebufferStatus(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE {
             result = result.and(Err(ENOTSUP));
-        } else {
-            draw_depth_stencil(draw, r);
         }
-        gl::framebufferTexture2D(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, TEXTURE_2D, 0, 0);
+        unbind();
         gl::bindFramebuffer(FRAMEBUFFER, held.sentinel);
         gl::useProgram(0);
         gl::bindVertexArray(0);
+        gl::activeTexture(TEXTURE0 + 1);
         gl::bindTexture(TEXTURE_2D, 0);
         gl::activeTexture(TEXTURE0);
         gl::bindTexture(TEXTURE_2D, 0);
-        // The level range the texture object held, which `texture_param` set.
-        level_range(param_of(&own.params, TEXTURE_BASE_LEVEL, 0), param_of(&own.params, TEXTURE_MAX_LEVEL, 1000));
         textures.into_iter().for_each(|texture| gl::deleteTexture(texture));
         result
     }
@@ -492,26 +609,33 @@ impl Copies {
     }
 }
 
-fn draw_depth_stencil(draw: &DepthStencilDraw, r: &crate::backend::DepthStencilRegion) {
+/// The draws of a depth-stencil upload into rectangle `rect` (x, y, width,
+/// height) of the bound framebuffer: the depth, and with `stencil` the
+/// stencil indices.
+fn draw_depth_stencil(draw: &DepthStencilDraw, rect: [i32; 4], stencil: bool) {
+    let [x, y, width, height] = rect;
     let [depth_at, stencil_at, origin, bit_at] = draw.uniforms;
-    gl::viewport(r.x, r.y, r.width, r.height);
+    gl::viewport(x, y, width, height);
     DRAW_CAPS.into_iter().for_each(|cap| switch(cap, cap == SCISSOR_TEST));
-    gl::scissor(r.x, r.y, r.width, r.height);
+    gl::scissor(x, y, width, height);
     gl::colorMask(0, 0, 0, 0);
     gl::useProgram(draw.program);
     gl::bindVertexArray(draw.vertex_array);
     int(depth_at, 0);
     int(stencil_at, 1);
-    gl::uniform(origin, INT_VEC2, &[r.x as u32, r.y as u32]);
+    gl::uniform(origin, INT_VEC2, &[x as u32, y as u32]);
     // Depth: written only with the depth test on.
     gl::enable(DEPTH_TEST);
     gl::depthFunc(ALWAYS);
     gl::depthMask(1);
     int(bit_at, -1);
     gl::drawArrays(TRIANGLES, 0, 3);
-    // Stencil: cleared, then each bit plane through its writemask.
     gl::disable(DEPTH_TEST);
     gl::depthMask(0);
+    if !stencil {
+        return;
+    }
+    // Stencil: cleared, then each bit plane through its writemask.
     gl::stencilMask(0xff);
     gl::clearBufferiv(STENCIL, 0, [0u32; 4].as_ptr());
     gl::enable(STENCIL_TEST);

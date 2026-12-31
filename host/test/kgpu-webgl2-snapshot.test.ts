@@ -109,10 +109,10 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     paint(b, [1, 0, 0, 1], [0, 0, 1, 0.5]);
     const drawn = read();
     expect(drawn.slice(0, 4)).toEqual([255, 0, 0, 255]);
-    expect(b.renderbufferRead(1, 2, 4, 2)).toBe(0);
+    expect(b.renderbufferRead(1, 2, 4, 2, RGB565, 0)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
     expect(read(), 'a read for a checkpoint leaves the renderbuffer as it was').toEqual(drawn);
-    expect(b.renderbufferRead(1, 9, 4, 2), 'no such renderbuffer').toBe(-ENOENT);
+    expect(b.renderbufferRead(1, 9, 4, 2, RGB565, 0), 'no such renderbuffer').toBe(-ENOENT);
     expect(gl.getError()).toBe(0);
   });
 
@@ -142,11 +142,11 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
       expect(frozen.b.clear(1, mask)).toBe(0);
     }
     const texels = [most, most, most, corner, most, most, most, most].flat();
-    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type)).toBe(0);
-    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type), 'a read leaves the renderbuffer as it was')
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 0)).toBe(0);
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 0), 'a read leaves the renderbuffer as it was')
       .toBe(texels.length);
     expect(frozen.b.kept().map(run => Array.from(run))).toEqual([texels, texels]);
-    expect(frozen.b.renderbufferDepthRead(1, 9, 4, 2, internal, format, type), 'no such renderbuffer').toBe(-ENOENT);
+    expect(frozen.b.renderbufferDepthRead(1, 9, 4, 2, internal, format, type, 0), 'no such renderbuffer').toBe(-ENOENT);
     expect(frozen.gl.getError()).toBe(0);
     // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
     // upload the texels into a texture and blit it into the renderbuffer.
@@ -157,8 +157,132 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.createFramebuffer(1, 6)).toBe(0);
     for (const point of points) expect(b.framebufferAttach(1, 6, point, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
     expect(b.blitFramebuffer(1, 6, 3, 0, 0, 4, 2, 0, 0, 4, 2, mask, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
-    expect(b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type)).toBe(0);
+    expect(b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 0)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('gives a multisampled renderbuffer of a second renderer the resolve of the color of the first one', () => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      expect(b.renderbufferStorageMultisample(1, 2, 4, RGB565, 4, 2)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      expect(b.framebufferAttach(1, 3, COLOR_ATTACHMENT0, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.bindFramebuffer(1, 3);
+    frozen.b.clearColor(1, 0, 1, 0, 1);
+    expect(frozen.b.clear(1, COLOR_BIT)).toBe(0);
+    paint(frozen.b, [1, 0, 0, 1], [0, 0, 1, 1]);
+    const [left, rest, corner] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    const drawn = [left, left, rest, corner, left, left, rest, rest].flat();
+    // WebGL 2 reads no multisampled image: the read goes through a resolve.
+    expect(frozen.b.renderbufferRead(1, 2, 4, 2, RGB565, 4)).toBe(0);
+    expect(frozen.b.renderbufferRead(1, 2, 4, 2, RGB565, 4), 'a read leaves the renderbuffer as it was').toBe(drawn.length);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([drawn, drawn]);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // give each sample of a pixel its texel: no blit writes the samples.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.framebufferColor(1, 3, 4, 2, new Uint8Array(drawn))).toBe(0);
+    expect(b.renderbufferRead(1, 2, 4, 2, RGB565, 4)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
+    expect(b.framebufferColor(1, 9, 4, 2, new Uint8Array(drawn)), 'no such framebuffer').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['16 bits of depth', DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT, [[0x00, 0x40], [0xff, 0xff]]],
+    ['24 bits of depth and 8 of stencil', DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8,
+      [[0xa5, 0x00, 0x00, 0x40], [0x0f, 0xff, 0xff, 0xff]]],
+  ])('gives a multisampled renderbuffer of %s of a second renderer a texel for each pixel', (_name, internal, format, type, [most, corner]) => {
+    const stencil = format === DEPTH_STENCIL;
+    const points = stencil ? [DEPTH_ATTACHMENT, STENCIL_ATTACHMENT] : [DEPTH_ATTACHMENT];
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      expect(b.renderbufferStorageMultisample(1, 2, 4, internal, 4, 2)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      for (const point of points) expect(b.framebufferAttach(1, 3, point, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.bindFramebuffer(1, 3);
+    for (const [rect, depth, index] of [[[0, 0, 4, 2], 0.25, 0xa5], [[3, 0, 1, 1], 1, 0x0f]] as const) {
+      frozen.b.setEnabled(1, SCISSOR_TEST, true);
+      frozen.b.scissor(1, ...rect);
+      frozen.b.clearDepth(1, depth);
+      frozen.b.clearStencil(1, index);
+      expect(frozen.b.clear(1, stencil ? DEPTH_BIT | STENCIL_BIT : DEPTH_BIT)).toBe(0);
+    }
+    const texels = [most, most, most, corner, most, most, most, most].flat();
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 4)).toBe(0);
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 4), 'a read leaves the renderbuffer as it was')
+      .toBe(texels.length);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([texels, texels]);
+    expect(frozen.gl.getError()).toBe(0);
+    // The executor splits the texels of the checkpoint, and the renderer
+    // draws the depth and the stencil into every sample: the top row, then
+    // the bottom row, as the executor gives the rows of a large storage.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    const indices = (row: number[]) => (stencil ? Uint8Array.from(row) : null);
+    expect(b.framebufferDepthStencil(1, 3, 0, 1, 4, 1, Float32Array.of(0.25, 0.25, 0.25, 0.25), indices([0xa5, 0xa5, 0xa5, 0xa5])))
+      .toBe(0);
+    expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 1, Float32Array.of(0.25, 0.25, 0.25, 1), indices([0xa5, 0xa5, 0xa5, 0x0f])))
+      .toBe(0);
+    expect(b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type, 4)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 1, Float32Array.of(0), null), 'a depth for each pixel').toBe(-EINVAL);
+    expect(b.framebufferDepthStencil(1, 9, 0, 0, 1, 1, Float32Array.of(0), null), 'no such framebuffer').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('gives a multisampled window of a second renderer a texel for each pixel, and leaves its color BO', () => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.boCreate(4, 4, 2, false)).toBe(0);
+      expect(b.surfaceBo(1, 5, 3, 4, 2, false, 24, 8, 4)).toBe(0);
+      expect(b.surfaceColor(1, 5, 4)).toBe(0);
+      b.bindSurface(1, 5);
+    };
+    const depthRead = (b: ReturnType<typeof renderer>['b']) =>
+      b.surfaceDepthRead(1, 5, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, 4);
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.clearColor(1, 0, 1, 0, 1);
+    frozen.b.clearDepth(1, 0.25);
+    frozen.b.clearStencil(1, 0xa5);
+    expect(frozen.b.clear(1, COLOR_BIT | DEPTH_BIT | STENCIL_BIT)).toBe(0);
+    paint(frozen.b, [1, 0, 0, 1], [0, 0, 1, 0.5]);
+    const [left, rest, corner] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 128]];
+    const drawn = [left, left, rest, corner, left, left, rest, rest].flat();
+    const blank = new Array(4 * 2 * 4).fill(0);
+    // The draws went to the samples: a read of the window gives its color
+    // BO, which no resolve has written.
+    expect(frozen.read()).toEqual(blank);
+    expect(frozen.b.surfaceSamplesRead(1, 5, 4, 2)).toBe(0);
+    expect(depthRead(frozen.b)).toBe(drawn.length);
+    const [color, texels] = frozen.b.kept();
+    expect(Array.from(color!)).toEqual(drawn);
+    expect(new Set(new Uint32Array(texels!.slice().buffer))).toEqual(new Set([0x400000a5]));
+    expect(frozen.read(), 'a read for a checkpoint leaves the color BO as it was').toEqual(blank);
+    expect(frozen.b.surfaceSamplesRead(1, 9, 4, 2), 'no such surface').toBe(-ENOENT);
+    frozen.window();
+    expect(frozen.b.surfaceSamplesRead(1, 1, 4, 2), 'a window with one sample').toBe(-ENOENT);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // give the texels to the samples of the bound window.
+    const { b, read, gl } = renderer(3, false);
+    made(b);
+    expect(b.framebufferColor(1, 0, 4, 2, color!)).toBe(0);
+    expect(b.framebufferDepthStencil(1, 0, 0, 0, 4, 2, new Float32Array(8).fill(0.25), new Uint8Array(8).fill(0xa5))).toBe(0);
+    expect(read()).toEqual(blank);
+    expect(b.surfaceSamplesRead(1, 5, 4, 2)).toBe(0);
+    expect(depthRead(b)).toBe(drawn.length);
+    expect(b.kept()).toEqual([color, texels]);
+    expect(b.surfaceResolve(1, 5)).toBe(0);
+    expect(read(), 'a resolve gives the color BO the samples').toEqual(drawn);
     expect(gl.getError()).toBe(0);
   });
 
@@ -177,7 +301,7 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
       b.bindSurface(1, 5);
     };
     const read = (b: ReturnType<typeof renderer>['b']) =>
-      b.surfaceDepthRead(1, 5, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8);
+      b.surfaceDepthRead(1, 5, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, 0);
     const frozen = renderer(3, false);
     made(frozen.b);
     for (const [rect, depth, index] of [[[0, 0, 4, 2], 0.25, 0xa5], [[3, 0, 1, 1], 1, 0x0f]] as const) {
@@ -192,7 +316,7 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(new Set(new Uint32Array(texels.slice().buffer))).toEqual(new Set([0x400000a5, 0xffffff0f]));
     expect(read(frozen.b), 'a read leaves the surface as it was').toBe(texels.length);
     expect(frozen.b.kept()[1]).toEqual(texels);
-    expect(frozen.b.surfaceDepthRead(1, 9, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8), 'no such surface')
+    expect(frozen.b.surfaceDepthRead(1, 9, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, 0), 'no such surface')
       .toBe(-ENOENT);
     expect(frozen.gl.getError()).toBe(0);
     // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
