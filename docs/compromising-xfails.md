@@ -195,6 +195,7 @@ These XFAILs are **not** kernel-functionality gaps — don't put effort into the
 | `tls_get_new-dtv` | DTV management across dlopened modules. Out of scope. |
 | `strings/ffsll` (sortix) | Wasm32 test bug: `long` (32-bit) vs `long long` (64-bit) constant mismatch. |
 | `devctl/*` (sortix) | Sortix-specific syscall, not in musl. |
+| `sys_mman/O_CLOEXEC`, `O_CLOFORK`, `O_WRONLY` (sortix) | Only for typed memory objects, an option of POSIX that Kandelo does not have. |
 | `sched_get_priority_max/min` 1-3 (POSIX SKIP) | Requires SCHED_SPORADIC, essentially unused. |
 
 ---

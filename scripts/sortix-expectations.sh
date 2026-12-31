@@ -23,6 +23,11 @@
 # Format: "header/symbol" matching the test path under tests/sortix/os-test/include/
 INCLUDE_EXPECTED_FAIL=(
     "devctl/posix_devctl" "devctl/size_t"      # device control (Sortix/2024, not in musl)
+    # POSIX has these in <sys/mman.h> only for typed memory objects, which
+    # Kandelo does not have (_POSIX_TYPED_MEMORY_OBJECTS is -1). The header
+    # does not define them, because programs take O_WRONLY as the sign that
+    # they have <fcntl.h>, and then miss open().
+    "sys_mman/O_CLOEXEC" "sys_mman/O_CLOFORK" "sys_mman/O_WRONLY"
 )
 
 BASIC_EXPECTED_FAIL=(
@@ -81,6 +86,7 @@ UDP_EXPECTED_FAIL=(
 xfail_expected_reason() {
     case "$1" in
         include/devctl/*) echo "outcome:missing_header" ;;
+        include/sys_mman/O_*) echo "outcome:undeclared" ;;
         basic/devctl/posix_devctl) echo "build:wasm not found" ;;
         basic/pthread/pthread_setcanceltype) echo 'output:^CPU loop returned after asynchronous cancellation request$' ;;
         basic/syslog/closelog) echo "output:openlog: ENOENT" ;;
