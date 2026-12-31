@@ -543,7 +543,7 @@ export class BrowserMachine extends Machine<MainToKernelMessage> {
         const err = new Error(`Worker supervisor error: ${e.message}`);
         this.failActiveComputer(err);
         this.endFailedWorkers();
-        console.error(`[BrowserComputer] ${err.message}`);
+        this.reportWorkerFailure(err.message, "worker supervisor");
       };
     }
     worker.onerror = (e: ErrorEvent) => {

@@ -550,8 +550,8 @@ export abstract class Machine<Own extends { type: string }> {
 
   /** Tell people of a kernel Worker that cannot say it itself. It is no output of
    * a program. */
-  protected reportWorkerFailure(message: string): void {
-    const diagnostic: HostDiagnostic = { pid: 0, source: "kernel worker", message: `[${this.hostName}] ${message}` };
+  protected reportWorkerFailure(message: string, source = "kernel worker"): void {
+    const diagnostic: HostDiagnostic = { pid: 0, source, message: `[${this.hostName}] ${message}` };
     console.error(diagnostic.message);
     this.report(diagnostic);
   }
