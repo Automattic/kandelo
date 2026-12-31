@@ -98,6 +98,7 @@ pub const RGBA_INTEGER: u32 = 0x8d99;
 pub const SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809e;
 pub const SAMPLE_COVERAGE: u32 = 0x80a0;
 pub const SCISSOR_TEST: u32 = 0x0c11;
+pub const SHORT: u32 = 0x1402;
 pub const SIGNALED: u32 = 0x9119;
 pub const STENCIL: u32 = 0x1802;
 pub const STENCIL_ATTACHMENT: u32 = 0x8d20;

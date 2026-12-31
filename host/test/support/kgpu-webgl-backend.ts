@@ -83,7 +83,7 @@ export interface TestBackend {
   extension(name: string): boolean;
   /** The runs of contents that `boRead`, `surfaceRead`, `storeRead`,
    * `textureRead`, `textureDepthRead`, `renderbufferRead`, `renderbufferDepthRead`,
-   * `renderbufferFloatRead`,
+   * `renderbufferTexelRead`,
    * `surfaceDepthRead` and `surfaceSamplesRead` have appended, in order. */
   kept(): Uint8Array[];
 }

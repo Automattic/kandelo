@@ -3201,7 +3201,7 @@ impl<B: Backend> Executor<B> {
                     let (internalformat, samples) = (storage.internalformat, storage.samples);
                     self.backend.renderbuffer_depth_read(context, renderbuffer, size, internalformat, samples, texels)?
                 }
-                Some(texels) => self.backend.renderbuffer_float_read(context, renderbuffer, size, texels)?,
+                Some(texels) => self.backend.renderbuffer_texel_read(context, renderbuffer, size, texels)?,
                 None => {
                     self.backend.renderbuffer_read(context, renderbuffer, size, storage.internalformat, storage.samples)?
                 }

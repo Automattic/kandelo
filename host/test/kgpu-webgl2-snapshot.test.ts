@@ -19,6 +19,7 @@ const TEXTURE = 0x1702, DEPTH_BIT = 0x100, STENCIL_BIT = 0x400, DEPTH_ATTACHMENT
 const DEPTH_COMPONENT = 0x1902, DEPTH_COMPONENT16 = 0x81a5, DEPTH_COMPONENT24 = 0x81a6, UNSIGNED_SHORT = 0x1403;
 const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, UNSIGNED_INT_24_8 = 0x84fa;
 const RGBA16F = 0x881a, HALF_FLOAT = 0x140b, HALF_FLOAT_OES = 0x8d61;
+const RGBA8UI = 0x8d7c, RGBA_INTEGER = 0x8d99, COLOR = 0x1800, CLEAR_UINT = 2;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -217,9 +218,9 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(frozen.b.clear(1, COLOR_BIT)).toBe(0);
     const texels = new Uint8Array(4 * 2 * 8), view = new DataView(texels.buffer);
     for (let at = 0; at < 4 * 2 * 4; at++) view.setFloat16(at * 2, [0.5, 1.5, -2, 3][at % 4]!, true);
-    expect(frozen.b.renderbufferFloatRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(frozen.b.renderbufferTexelRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
     expect(frozen.b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
-    expect(frozen.b.renderbufferFloatRead(1, 9, 4, 2, RGBA, HALF_FLOAT), 'no such renderbuffer').toBe(-ENOENT);
+    expect(frozen.b.renderbufferTexelRead(1, 9, 4, 2, RGBA, HALF_FLOAT), 'no such renderbuffer').toBe(-ENOENT);
     expect(frozen.gl.getError()).toBe(0);
     // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
     // upload the texels into a texture and blit it into the renderbuffer.
@@ -230,7 +231,36 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.createFramebuffer(1, 6)).toBe(0);
     expect(b.framebufferAttach(1, 6, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
     expect(b.blitFramebuffer(1, 6, 3, 0, 0, 4, 2, 0, 0, 4, 2, COLOR_BIT, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
-    expect(b.renderbufferFloatRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(b.renderbufferTexelRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('gives a renderbuffer of unsigned integers of a second renderer the integers of the first one', () => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      expect(b.renderbufferStorage(1, 2, RGBA8UI, 4, 2)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      expect(b.framebufferAttach(1, 3, COLOR_ATTACHMENT0, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+      b.bindFramebuffer(1, 3);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    expect(frozen.b.clearBuffer(1, COLOR, 0, CLEAR_UINT, [1, 20, 200, 255], 0, 0)).toBe(0);
+    const texels = new Uint8Array(4 * 2 * 4).map((_, at) => [1, 20, 200, 255][at % 4]!);
+    expect(frozen.b.renderbufferTexelRead(1, 2, 4, 2, RGBA_INTEGER, UNSIGNED_BYTE)).toBe(0);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // upload the texels into a texture and blit it into the renderbuffer.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 5, TEXTURE_2D, 0, RGBA8UI, 4, 2, RGBA_INTEGER, UNSIGNED_BYTE, texels)).toBe(0);
+    expect(b.createFramebuffer(1, 6)).toBe(0);
+    expect(b.framebufferAttach(1, 6, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    expect(b.blitFramebuffer(1, 6, 3, 0, 0, 4, 2, 0, 0, 4, 2, COLOR_BIT, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
+    expect(b.renderbufferTexelRead(1, 2, 4, 2, RGBA_INTEGER, UNSIGNED_BYTE)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
     expect(gl.getError()).toBe(0);
   });

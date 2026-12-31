@@ -1771,10 +1771,18 @@ RG8. The executor reads its pixels back as RGBA bytes. A renderbuffer with
 one sample is also carried when its storage holds floats: R16F, RG16F,
 RGBA16F, R32F, RG32F, RGBA32F or R11F_G11F_B10F. The executor reads its
 pixels back as RGBA floats and keeps them as half floats, or as floats for
-a storage of 32-bit floats, and each holds the value of the pixel. The streams give
+a storage of 32-bit floats, and each holds the value of the pixel. A
+renderbuffer with one sample is also carried when its storage holds
+integers (each `I` and `UI` format, and `RGB10_A2UI`), or is `RGB10_A2` or
+`SRGB8_ALPHA8`. WebGL 2 reads integers as four 32-bit words for a pixel,
+and the executor keeps each component in the bits that the format has. It
+reads `RGB10_A2` as packed 2-10-10-10 words and `SRGB8_ALPHA8` as bytes,
+which are the values that the storage holds. The streams give
 the pixels of a storage with one sample to a texture and blit that into
 the renderbuffer, which converts each pixel to the format of the
-renderbuffer.
+renderbuffer. The texture of floats, of integers, of `RGB10_A2` or of
+`SRGB8_ALPHA8` has the format of the renderbuffer, so the blit converts
+nothing.
 A renderbuffer is also carried when its storage is `DEPTH_COMPONENT16`,
 `DEPTH_COMPONENT24`, `DEPTH_COMPONENT32F`, `DEPTH24_STENCIL8` or
 `DEPTH32F_STENCIL8`. WebGL 2 reads no depth and no stencil

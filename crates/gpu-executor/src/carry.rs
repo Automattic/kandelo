@@ -276,29 +276,40 @@ pub(crate) struct Storage {
 
 impl Storage {
     /// The storage of `internalformat` that a record made: unsigned
-    /// normalized color, floats with one sample, depth, or depth and
-    /// stencil. `None` for a storage that `streams` does not write. No
-    /// texture has stencil alone, so no record writes a storage of
-    /// `STENCIL_INDEX8`, and a `FramebufferTexels` takes no floats.
+    /// normalized color, floats, integers, `RGB10_A2` or `SRGB8_ALPHA8`
+    /// with one sample, depth, or depth and stencil. `None` for a storage
+    /// that `streams` does not write. No texture has stencil alone, so no
+    /// record writes a storage of `STENCIL_INDEX8`, and a
+    /// `FramebufferTexels` takes bytes and depth only.
     fn of(internalformat: u32, size: [i32; 2], samples: i32) -> Option<Storage> {
         let color =
             matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
-        let floats = samples == 0 && tex::sized(internalformat).is_some_and(|sized| sized.kind == tex::Kind::Float);
-        (color || floats || fb::has_depth(internalformat)).then_some(Storage { internalformat, size, samples })
+        let floats = tex::sized(internalformat).is_some_and(|sized| sized.kind == tex::Kind::Float);
+        let texels = samples == 0 && (floats || Storage::exact(internalformat));
+        (color || texels || fb::has_depth(internalformat)).then_some(Storage { internalformat, size, samples })
+    }
+
+    /// Whether a color storage of `internalformat` holds what the RGBA8
+    /// bytes of a read do not: integers, 10 bits for a component, or sRGB
+    /// values, which a blit from a linear texture would encode again.
+    fn exact(internalformat: u32) -> bool {
+        fb::is_integer(internalformat) || matches!(internalformat, tex::RGB10_A2 | tex::SRGB8_ALPHA8)
     }
 
     /// The row of ES 3.0.6 Table 3.2 that names the texels of a storage of
-    /// depth, its first, or of floats, its first of half floats or of
-    /// floats, which hold each value of the storage. `None` for an unsigned
-    /// normalized color.
+    /// depth, of integers, of `RGB10_A2` or of `SRGB8_ALPHA8`, its first,
+    /// or of floats, its first of half floats or of floats, which hold each
+    /// value of the storage. `None` for any other unsigned normalized
+    /// color.
     fn pair(&self) -> Option<&'static (u32, u32, u32, u32)> {
-        let named =
-            |pair: &&(u32, u32, u32, u32)| fb::has_depth(pair.0) || matches!(pair.2, tex::HALF_FLOAT | tex::FLOAT);
+        let named = |pair: &&(u32, u32, u32, u32)| {
+            fb::has_depth(pair.0) || Storage::exact(pair.0) || matches!(pair.2, tex::HALF_FLOAT | tex::FLOAT)
+        };
         tex::SIZED_PAIRS.iter().filter(|pair| pair.0 == self.internalformat).find(named)
     }
 
     /// The format and the type of its texels in the snapshot bytes, for a
-    /// storage of depth or of floats. `None` for an unsigned normalized
+    /// storage that `pair` names. `None` for any other unsigned normalized
     /// color, which is RGBA8 bytes there.
     pub fn texels(&self) -> Option<(u32, u32)> {
         self.pair().map(|&(_, format, type_, _)| (format, type_))

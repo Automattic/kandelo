@@ -5998,22 +5998,16 @@ fn a_restored_context_gets_its_depth_textures_with_their_depth_and_stencil() {
     }
 }
 
-#[test]
-fn a_restored_context_gets_its_renderbuffers_of_floats() {
+/// A renderbuffer of each `(internalformat, format, type, bytes of a
+/// texel)` comes back from texels of the format and the type, through two
+/// checkpoints.
+fn renderbuffers_come_back_from_texels(storages: &[(u32, u32, u32, u32)]) {
     let restore = control(SubmissionKind::ContextRestore, 1);
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
-    for (internalformat, format, type_, texel) in [
-        (fb::R16F, tex::RED, tex::HALF_FLOAT, 2),
-        (fb::RG16F, tex::RG, tex::HALF_FLOAT, 4),
-        (fb::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 8),
-        (tex::R32F, tex::RED, tex::FLOAT, 4),
-        (tex::RG32F, tex::RG, tex::FLOAT, 8),
-        (tex::RGBA32F, tex::RGBA, tex::FLOAT, 16),
-        (tex::R11F_G11F_B10F, tex::RGB, tex::HALF_FLOAT, 6),
-    ] {
+    for &(internalformat, format, type_, texel) in storages {
         let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
         let mut exec = restored_from(&mut frozen);
-        let read = Call::RenderbufferFloatRead { context: 1, renderbuffer: 9, width: 4, height: 2, texels: (format, type_) };
+        let read = Call::RenderbufferTexelRead { context: 1, renderbuffer: 9, width: 4, height: 2, texels: (format, type_) };
         assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
         // The texels come through texture 1, which the context does not
@@ -6036,12 +6030,45 @@ fn a_restored_context_gets_its_renderbuffers_of_floats() {
         let mut again = restored_from(&mut exec);
         assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
     }
-    // No record gives floats to the samples of a multisampled storage.
+}
+
+/// No record gives texels of `internalformat` to the samples of a
+/// multisampled storage, so its context is lost.
+fn multisampled_renderbuffer_loses_its_context(internalformat: u32) {
+    let restore = control(SubmissionKind::ContextRestore, 1);
     let multisampled = Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
-        renderbuffer: 9, samples: 4, internalformat: fb::RGBA16F, width: 4, height: 2,
+        renderbuffer: 9, samples: 4, internalformat, width: 4, height: 2,
     });
     let mut exec = restored_from(&mut frozen_with(&[rb_create(9), multisampled]));
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_of_floats() {
+    renderbuffers_come_back_from_texels(&[
+        (fb::R16F, tex::RED, tex::HALF_FLOAT, 2),
+        (fb::RG16F, tex::RG, tex::HALF_FLOAT, 4),
+        (fb::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 8),
+        (tex::R32F, tex::RED, tex::FLOAT, 4),
+        (tex::RG32F, tex::RG, tex::FLOAT, 8),
+        (tex::RGBA32F, tex::RGBA, tex::FLOAT, 16),
+        (tex::R11F_G11F_B10F, tex::RGB, tex::HALF_FLOAT, 6),
+    ]);
+    multisampled_renderbuffer_loses_its_context(fb::RGBA16F);
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_of_integers_of_ten_bits_and_of_srgb() {
+    let integers: Vec<(u32, u32, u32, u32)> =
+        tex::SIZED_PAIRS.iter().copied().filter(|pair| fb::is_integer(pair.0) && pair.1 != tex::RGB_INTEGER).collect();
+    assert_eq!(integers.len(), 19);
+    renderbuffers_come_back_from_texels(&integers);
+    renderbuffers_come_back_from_texels(&[
+        (tex::RGB10_A2, tex::RGBA, tex::UNSIGNED_INT_2_10_10_10_REV, 4),
+        (tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ]);
+    multisampled_renderbuffer_loses_its_context(tex::RGB10_A2);
+    multisampled_renderbuffer_loses_its_context(tex::SRGB8_ALPHA8);
 }
 
 /// `call` with its texels at the start of the snapshot bytes: where they

@@ -133,6 +133,10 @@ const US_565 = 0x8363, US_4444 = 0x8033, US_5551 = 0x8034;
  * EXT_color_buffer_float is enabled (`getExtension`), reads them only as
  * RGBA/FLOAT, and neither clamps a clear nor converts their values. */
 const HALF_FLOAT = 0x140b, RGBA16F = 0x881a, FLOAT = 0x1406;
+/** WebGL 2's sized RGBA8UI. WebGL 2 clears a color buffer of unsigned
+ * integers only with clearBufferuiv, reads it only as
+ * RGBA_INTEGER/UNSIGNED_INT, and blits it only to another integer buffer. */
+const RGBA8UI = 0x8d7c;
 const ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, COPY_READ_BUFFER = 0x8f36, COPY_WRITE_BUFFER = 0x8f37;
 const PIXEL_PACK_BUFFER = 0x88eb;
 const TRANSFORM_FEEDBACK_BUFFER = 0x8c8e, RASTERIZER_DISCARD = 0x8c89;
@@ -454,6 +458,8 @@ export interface DoubleRenderbuffer {
   pixels: Uint8Array | null; depth: Float32Array | null; stencil: Uint8Array | null; deleted: boolean;
   /** RGBA16F: four float components a pixel, kept as halves round. */
   floats?: Float32Array | null;
+  /** RGBA8UI: four unsigned integer components a pixel, of 8 bits. */
+  integers?: Uint8Array | null;
   /** RENDERBUFFER_SAMPLES: 0 for single-sampled storage. */
   samples?: number;
 }
@@ -848,12 +854,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     renderbufferStorage(target: number, format: number, width: number, height: number) {
       if (target !== RENDERBUFFER || !renderbuffer) return fail(INVALID_OPERATION);
       const formats = [RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16, STENCIL_INDEX8,
-        RGBA16F];
+        RGBA16F, RGBA8UI];
       if (!formats.includes(format)) return fail(INVALID_ENUM);
       if (width < 0 || height < 0) return fail(INVALID_VALUE);
       renderbuffer.width = width; renderbuffer.height = height; renderbuffer.format = format; renderbuffer.samples = 0;
-      renderbuffer.pixels = renderbuffer.depth = renderbuffer.stencil = renderbuffer.floats = null;
+      renderbuffer.pixels = renderbuffer.depth = renderbuffer.stencil = renderbuffer.floats = renderbuffer.integers = null;
       if (format === RGBA16F) renderbuffer.floats = new Float32Array(width * height * 4);
+      if (format === RGBA8UI) renderbuffer.integers = new Uint8Array(width * height * 4);
       if (COLOR_BITS[format]) renderbuffer.pixels = new Uint8Array(width * height * 4);
       if ([DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16].includes(format)) renderbuffer.depth = new Float32Array(width * height);
       if (format === DEPTH24_STENCIL8 || format === STENCIL_INDEX8) renderbuffer.stencil = new Uint8Array(width * height);
@@ -907,7 +914,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         // A half-float image renders only sized (RGBA16F) and only with
         // EXT_color_buffer_float.
         const renderable = RENDERABLE_TEXTURE.has(`${image.format}/${image.type}`)
-          || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat);
+          || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat)
+          || (image.format === RGBAI && image.type === UNSIGNED_BYTE);
         // A depth texture (DEPTH_COMPONENT) holds depth, a depth-stencil
         // one (DEPTH_STENCIL) depth and stencil, as WebGL 2 attaches them.
         const ok = point === 'color' ? renderable
@@ -915,7 +923,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           : image.format === DS;
         return { width: image.width, height: image.height, ok };
       }
-      const ok = point === 'color' ? !!a.pixels || (!!a.floats && colorBufferFloat) : point === 'depth' ? !!a.depth : !!a.stencil;
+      const ok = point === 'color' ? !!a.pixels || (!!a.floats && colorBufferFloat) || !!a.integers
+        : point === 'depth' ? !!a.depth : !!a.stencil;
       return { width: a.width, height: a.height, ok: ok && !a.deleted };
     },
     checkFramebufferStatus(target: number): number {
@@ -931,13 +940,22 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       return FRAMEBUFFER_COMPLETE;
     },
     /** A framebuffer's color buffer (the read framebuffer's by default),
-     * read and written as RGBA8. */
-    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
+     * read and written as RGBA8, as floats, or as unsigned integers of 8
+     * bits (`integer`). */
+    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; integer?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
       const color = fb?.color;
       if (!color) return null;
+      const integers = (width: number, height: number, bytes: Uint8Array) => ({
+        width, height, integer: true,
+        get: (x: number, y: number) => Array.from(bytes.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)),
+        set(x: number, y: number, rgba: number[], mask: boolean[]) {
+          for (let c = 0; c < 4; c++) if (mask[c]) bytes[(y * width + x) * 4 + c] = rgba[c]!;
+        },
+      });
       if (isImageRef(color)) {
         const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
+        if (image.format === RGBAI) return integers(image.width, image.height, image.data);
         const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.
@@ -962,6 +980,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         };
       }
       const rb = color, bits = COLOR_BITS[rb.format];
+      if (rb.integers) return integers(rb.width, rb.height, rb.integers);
       if (rb.floats) {
         const floats = rb.floats, at = (x: number, y: number) => (y * rb.width + x) * 4;
         return {
@@ -1529,9 +1548,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       const src = mask & COLOR_BUFFER_BIT ? gl.colorTarget(readFramebuffer) : null;
       const dst = mask & COLOR_BUFFER_BIT ? gl.colorTarget(drawFramebuffer) : null;
-      // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits, and
-      // the double has no integer formats: fixed and floating point blit
-      // to each other (half-float review I1).
+      // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits: fixed
+      // and floating point blit to each other (half-float review I1).
+      if (src && dst && !!src.integer !== !!dst.integer) return fail(INVALID_OPERATION);
       const a = readFramebuffer?.color ?? null, b = drawFramebuffer?.color ?? null;
       if (src && dst && sameImage(a, b)) return fail(INVALID_OPERATION);
       const values = (point: 'depth' | 'stencil', bit: number) => {
@@ -1722,6 +1741,18 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         throw new Error('kgpu WebGL 2 double models clearBufferfv of COLOR 0 and DEPTH only');
       }
     },
+    /** glClearBuffer of color attachment 0 of unsigned integers, whose
+     * values are not clamped; WebGL 2 refuses it for any other buffer. */
+    clearBufferuiv(buffer: number, drawbuffer: number, values: Uint32Array) {
+      if (buffer !== 0x1800 || drawbuffer !== 0) throw new Error('kgpu WebGL 2 double models clearBufferuiv of COLOR 0 only');
+      if (gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      const color = gl.colorTarget(drawFramebuffer);
+      if (!color?.integer) return fail(INVALID_OPERATION);
+      for (let y = 0; y < color.height; y++) for (let x = 0; x < color.width; x++) {
+        const outside = x < scissor[0] || y < scissor[1] || x >= scissor[0] + scissor[2] || y >= scissor[1] + scissor[3];
+        if (!scissorTest || !outside) color.set(x, y, Array.from(values), colorMask);
+      }
+    },
     /** glClearBuffer of the stencil, as glClear of it with the value given. */
     clearBufferiv(buffer: number, drawbuffer: number, values: Int32Array) {
       if (buffer !== 0x1802 || drawbuffer !== 0) throw new Error('kgpu WebGL 2 double models clearBufferiv of STENCIL only');
@@ -1770,10 +1801,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // A read buffer of NONE reads nothing (ES 3.0.6 §4.3.2).
       const color = readFramebuffer?.read === false ? null : gl.colorTarget();
       // ES 3.0.6 §4.3.2: RGBA/UNSIGNED_BYTE from a fixed-point buffer,
-      // RGBA/FLOAT (into a Float32Array) from a floating-point one.
-      if (!color || format !== RGBA || type !== (color.float ? FLOAT : UNSIGNED_BYTE)) { fail(INVALID_OPERATION); return false; }
-      if (color.float) {
-        if (!(out instanceof Float32Array)) { fail(INVALID_OPERATION); return false; }
+      // RGBA/FLOAT (into a Float32Array) from a floating-point one,
+      // RGBA_INTEGER/UNSIGNED_INT (into a Uint32Array) from one of unsigned
+      // integers.
+      const [named, as] = color?.integer ? [RGBAI, UI] : [RGBA, color?.float ? FLOAT : UNSIGNED_BYTE];
+      if (!color || format !== named || type !== as) { fail(INVALID_OPERATION); return false; }
+      if (color.float || color.integer) {
+        if (!(out instanceof (color.float ? Float32Array : Uint32Array))) { fail(INVALID_OPERATION); return false; }
         if (w < 0 || h < 0 || out.length < w * h * 4) { fail(INVALID_VALUE); return false; }
         for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
           const sx = x + col, sy = y + row;

@@ -309,8 +309,8 @@ exports! {
     be_renderbufferDepthRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
         format: u32, type_: u32, samples: i32) =>
         |b| b.renderbuffer_depth_read(context, renderbuffer, [width, height], internalformat, samples, (format, type_));
-    be_renderbufferFloatRead(context: u32, renderbuffer: u32, width: u32, height: u32, format: u32, type_: u32) =>
-        |b| b.renderbuffer_float_read(context, renderbuffer, [width, height], (format, type_));
+    be_renderbufferTexelRead(context: u32, renderbuffer: u32, width: u32, height: u32, format: u32, type_: u32) =>
+        |b| b.renderbuffer_texel_read(context, renderbuffer, [width, height], (format, type_));
     be_surfaceDepthRead(context: u32, surface: u32, width: u32, height: u32, internalformat: u32, format: u32,
         type_: u32, samples: i32) =>
         |b| b.surface_depth_read(context, surface, [width, height], internalformat, samples, (format, type_));
