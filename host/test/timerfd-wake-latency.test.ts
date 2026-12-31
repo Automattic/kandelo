@@ -23,6 +23,8 @@ describe("timerfd expiry wakes blocked waiters", () => {
     });
     // Record each case's wake latency with the run's evidence.
     console.log(result.stdout.match(/TIMERFD_WAKE(_STRESS)? .*/g)?.join("\n"));
+    // A failure names the case and how late its median was.
+    expect(result.stdout.match(/^TIMERFD_WAKE case=.* SLOW$/gm) ?? []).toEqual([]);
     expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("TIMERFD_WAKE_PASS");
     expect(result.stdout.match(/TIMERFD_WAKE case=\S+ .* ok$/gm)).toHaveLength(11);

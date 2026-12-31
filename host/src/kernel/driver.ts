@@ -998,8 +998,7 @@ export class KernelDriver {
         (resource: bigint, token: bigint) => number;
       const status = woken(resource, token);
       if (status !== 0) throw new MemoryGroupProtocolFault(`The kernel does not know group memory wait ${token}: errno ${-status}`);
-      this.#collectWaitCompletionsWithinKernelEntry(entry);
-      this.#settleWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry, true);
       return undefined;
     });
   }
@@ -2612,9 +2611,6 @@ export class KernelDriver {
         entry.deferProtocolEffect(() => { this.channelListeners.relisten(channel); });
       }
     }
-
-    this.#armKernelWaitTimer((this.#kernelInstanceForEntry(entry).exports
-      .kernel_wait_next_timeout_ns as () => bigint)());
   }
 
   /** Keep the one host timer at the kernel's earliest park deadline. */
@@ -2630,21 +2626,30 @@ export class KernelDriver {
     this.#kernelWaitTimer = this.#registerTimeout(() => {
       this.#kernelWaitTimer = undefined;
       this.#runOrDeferKernelEntry("kernel wait deadline", (timerEntry) => {
-        this.#collectWaitCompletionsWithinKernelEntry(timerEntry);
-        // The deadline may have been that of a timerfd, for which others wait.
-        this.#settleWithinKernelEntry(timerEntry);
+        this.#settleWithinKernelEntry(timerEntry, true);
         return undefined;
       });
     }, delayMs);
   }
 
-  /** Do what the kernel has left for this host, until nothing is. */
-  #settleWithinKernelEntry(entry: KernelWorkerEntryContext): void {
-    const settle = this.#kernelInstanceForEntry(entry).exports.kernel_settle as (completing: number) => number;
-    for (let left; (left = settle(0)) !== 0;) {
+  /** Do what the kernel has left for this host, until nothing is. `due`: there
+   * are waits to look at that no call has changed, as when a deadline passed. */
+  #settleWithinKernelEntry(entry: KernelWorkerEntryContext, due = false): void {
+    const { kernel_settle, kernel_wait_next_timeout_ns } = this.#kernelInstanceForEntry(entry).exports;
+    if (due) this.#collectWaitCompletionsWithinKernelEntry(entry);
+    let collected = due;
+    for (let left; (left = (kernel_settle as (completing: number) => number)(0)) !== 0;) {
       if ((left & SETTLED.notices) !== 0) this.#drainDeviceNoticesWithinKernelEntry(entry);
-      if ((left & SETTLED.completions) !== 0) this.#collectWaitCompletionsWithinKernelEntry(entry);
+      if ((left & SETTLED.completions) !== 0) {
+        this.#collectWaitCompletionsWithinKernelEntry(entry);
+        collected = true;
+      }
     }
+    // WHY only now: after a timerfd's deadline the kernel asks for one more
+    // look, at once, until it has settled. Asked before that, each deadline
+    // cost a second timer, and browsers make a timer that a timer sets wait for
+    // 4 ms or more. Programs woke 3 to 8 ms late.
+    if (collected) this.#armKernelWaitTimer((kernel_wait_next_timeout_ns as () => bigint)());
   }
 
   /** What the child of `FORK` launch `program` needs. */

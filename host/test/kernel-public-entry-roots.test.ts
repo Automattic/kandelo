@@ -12,8 +12,7 @@ import {
   allocateKernelScratchRegion,
   KernelScratchError,
 } from "../src/kernel/scratch";
-import {
-} from "../src/generated/abi";
+import { SETTLED } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { retryKernelEntryResult } from "../src/kernel/entry-retry";
 
@@ -49,6 +48,8 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
       "kernel_pty_master_read",
       "kernel_settle",
       "kernel_reap_job",
+      "kernel_drain_wait_completions",
+      "kernel_wait_next_timeout_ns",
     ],
   );
   const instance = createKernelEntryGatedInstance(rawInstance, gate);
@@ -95,6 +96,36 @@ describe("KernelDriver public kernel-entry roots", () => {
     harness.implementations.kernel_reap_job = () => -16;
     expect(() => harness.worker.reapOwnedJobExitedProcesses(new Set([41]))).toThrow("Cannot reap the processes 41 of a job: errno 16");
   });
+  it("asks for the next deadline once for each that has passed, after it has settled", () => {
+    vi.useFakeTimers();
+    try {
+      const harness = makeRootHarness(4), calls: string[] = [];
+      // An expired timerfd: the kernel wants another look at once until it has settled.
+      let expired = false, left = 0;
+      harness.implementations.kernel_drain_wait_completions = () => { calls.push("collect"); return 0; };
+      harness.implementations.kernel_settle = () => {
+        calls.push("settle");
+        expired = false;
+        const work = left;
+        left = 0;
+        return work;
+      };
+      harness.implementations.kernel_wait_next_timeout_ns = () => { calls.push("deadline"); return expired ? 0n : 2_000_000n; };
+      left = SETTLED.completions;
+      harness.worker.testAuthority.settleForTest();
+      expect(vi.getTimerCount()).toBe(1);
+      calls.length = 0;
+      expired = true;
+      vi.advanceTimersByTime(2);
+      expect(calls).toEqual(["collect", "settle", "deadline"]);
+      expect(vi.getTimerCount(), "one timer for the next deadline").toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(calls, "and none before it").toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([4, 8] as const)("passes on what is written to the terminal of a process (wasm%s)", async (pointerWidth) => {
     const harness = makeRootHarness(pointerWidth);
     const written = [Uint8Array.of(1, 2, 3), new Uint8Array(4096).fill(7)];
