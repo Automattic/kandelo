@@ -1,0 +1,1 @@
+**Programs in the CI container hear signals that come early.** If a job was cancelled in the moment before a program had started in Kandelo, the signal was lost, and the program ran on without anybody to wait for it. It now gets the signal, or ends with the one that waited for it.
