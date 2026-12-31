@@ -1329,7 +1329,7 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
 /// - The preallocated child PID remains unchanged
 /// - `state = ProcessState::Running`
 /// - `exit_status = 0`
-/// - Empty lock table, pipes, dir_streams, memory (per POSIX)
+/// - Empty lock table, pipes, memory (per POSIX)
 /// - Sockets are cloned from parent (POSIX: child inherits open fds including sockets)
 /// - `signals.pending = 0` (via `SignalState::from_parts`)
 fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Errno> {
@@ -1704,7 +1704,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.pipes.clear();
     child.sockets = sockets;
     child.cwd = cwd;
-    child.dir_streams.clear();
     child.signals = signals;
     child.main_thread_signals = PerThreadSignalState::new();
     child.memory = memory.into();
@@ -2147,7 +2146,6 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.pipes.clear();
     process.sockets = SocketTable::new();
     process.cwd = cwd;
-    process.dir_streams.clear();
     process.signals = signals;
     process.main_thread_signals = main_thread_signals;
     process.memory = memory.into();

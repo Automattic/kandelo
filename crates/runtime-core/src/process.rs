@@ -14,15 +14,6 @@ use crate::signal::{PerThreadSignalState, SignalState};
 use crate::socket::SocketTable;
 use crate::terminal::TerminalState;
 
-/// A handle to an open directory stream for readdir iteration.
-pub struct DirStream {
-    pub host_handle: i64,
-    pub path: crate::ofd::OfdPath,
-    pub position: u64, // entry counter (for telldir/seekdir)
-    /// Synthetic "." / ".." state: 0 = emit ".", 1 = emit "..", 2 = host entries
-    pub synth_dot_state: u8,
-}
-
 /// How far [`HostIO::host_lstat_components`] got.
 ///
 /// `count` names were looked up, their metadata written in order. The walk
@@ -1097,7 +1088,6 @@ pub struct Process {
     pub sockets: SocketTable,
     pub epoll_waits: Vec<(u32, crate::epoll::WaitLease)>,
     pub cwd: crate::ofd::OfdPath,
-    pub dir_streams: crate::IoBuffer<Option<DirStream>>,
     /// Process-directed pending signals and process-wide dispositions. The
     /// blocked mask remains the main thread's mask for historical ABI reasons.
     pub signals: SignalState,
@@ -1509,7 +1499,6 @@ impl Process {
             sockets: SocketTable::new(),
             epoll_waits: Vec::new(),
             cwd: crate::ofd::OfdPath::root(),
-            dir_streams: crate::IoBuffer::new(),
             signals: SignalState::new(),
             main_thread_signals: PerThreadSignalState::new(),
             memory: ProcessMemory::new(),
@@ -4145,10 +4134,9 @@ mod tests {
     }
 
     #[test]
-    fn remove_process_emits_all_uninherited_directory_handles() {
+    fn remove_process_emits_an_uninherited_directory_handle() {
         use crate::fd::FdTable;
         use crate::ofd::{FileType, OfdTable};
-        use crate::process::DirStream;
         use crate::process_table::ProcessTable;
 
         let mut table = ProcessTable::new();
@@ -4167,16 +4155,9 @@ mod tests {
             .fd_table
             .alloc(crate::fd::OpenFileDescRef(ofd_idx), 0)
             .unwrap();
-        process.dir_streams.try_reserve(1).unwrap();
-        process.dir_streams.push(Some(DirStream {
-            host_handle: 8,
-            path: crate::ofd::OfdPath::copy_from(b"/var").unwrap(),
-            position: 0,
-            synth_dot_state: 0,
-        }));
 
         let removed = table.remove_process(pid).expect("remove process");
-        assert_eq!(removed.host_dir_closes, alloc::vec![7, 8]);
+        assert_eq!(removed.host_dir_closes, alloc::vec![7]);
         assert_eq!(removed.host_closes, alloc::vec![92]);
     }
 

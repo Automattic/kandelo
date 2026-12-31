@@ -297,7 +297,6 @@ impl<Host: crate::process::HostIO + ?Sized> ProcessRemovalIo for Host {
 
 struct ProcessRemovalResources {
     ofds: crate::ofd::OfdTable,
-    directories: crate::IoBuffer<Option<crate::process::DirStream>>,
     sockets: crate::socket::SocketTable,
 }
 
@@ -310,7 +309,6 @@ impl ProcessRemovalResources {
         for (_, ofd) in self.ofds.iter() {
             if ofd.dir_host_handle >= 0 { io.close_directory(ofd.dir_host_handle); }
         }
-        for directory in self.directories.iter().flatten() { io.close_directory(directory.host_handle); }
         for (_, ofd) in self.ofds.iter() {
             if ofd.file_type == FileType::Regular && crate::executable_backing::is_executable_handle(ofd.host_handle) {
                 let effects = crate::descriptor_backing::release_for_ofd_effects(ofd.file_type, ofd.host_handle);
@@ -1276,7 +1274,6 @@ impl ProcessTable {
         let had_framebuffer_binding = proc.fb_binding.is_some();
         let resources = ProcessRemovalResources {
             ofds: core::mem::replace(&mut proc.ofd_table, crate::ofd::OfdTable::new()),
-            directories: core::mem::take(&mut proc.dir_streams),
             sockets: core::mem::replace(&mut proc.sockets, crate::socket::SocketTable::new()),
         };
         if retain_limbo_leader && proc.pgid == pid && self.group_has_member(pid) {
@@ -5148,7 +5145,7 @@ mod tests {
                 locks,
                 &mut host,
                 parent_pid,
-                56,
+                kandelo_shared::Syscall::Recvfrom as u32,
                 fd,
                 None,
             )
@@ -5335,7 +5332,7 @@ mod tests {
                 locks,
                 &mut host,
                 parent_pid,
-                56,
+                kandelo_shared::Syscall::Recvfrom as u32,
                 peer_fd,
                 None,
             )

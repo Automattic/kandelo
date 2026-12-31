@@ -25,8 +25,6 @@ pub enum BlockingRetryOperation {
     Pwrite,
     Accept,
     Connect,
-    Send,
-    Recv,
     Sendto,
     Recvfrom,
     Sendmsg,
@@ -58,8 +56,6 @@ impl BlockingRetryOperation {
             79 | 87 | 88 | extended_syscalls::SYS_FALLOCATE => Ok(Self::FileMetadata),
             53 => Ok(Self::Accept),
             54 => Ok(Self::Connect),
-            55 => Ok(Self::Send),
-            56 => Ok(Self::Recv),
             62 => Ok(Self::Sendto),
             63 => Ok(Self::Recvfrom),
             64
@@ -95,8 +91,6 @@ impl BlockingRetryOperation {
                 | Self::Pwrite
                 | Self::Accept
                 | Self::Connect
-                | Self::Send
-                | Self::Recv
                 | Self::Sendto
                 | Self::Recvfrom
                 | Self::Sendmsg
@@ -283,8 +277,6 @@ impl BlockingRetryTarget {
                     | BlockingRetryOperation::Write
                     | BlockingRetryOperation::Pread
                     | BlockingRetryOperation::Pwrite
-                    | BlockingRetryOperation::Send
-                    | BlockingRetryOperation::Recv
                     | BlockingRetryOperation::Sendto
                     | BlockingRetryOperation::Recvfrom
                     | BlockingRetryOperation::Sendmsg
@@ -938,8 +930,6 @@ mod tests {
     #[test]
     fn socket_operations_keep_exact_token_families() {
         for (syscall, operation) in [
-            (55, BlockingRetryOperation::Send),
-            (56, BlockingRetryOperation::Recv),
             (62, BlockingRetryOperation::Sendto),
             (63, BlockingRetryOperation::Recvfrom),
         ] {

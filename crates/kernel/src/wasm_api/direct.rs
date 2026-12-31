@@ -797,8 +797,6 @@ const SYS_FLOCK: u32 = kandelo_shared::abi::extended_syscalls::SYS_FLOCK;
 const SYS_SIGPROCMASK: u32 = Syscall::Sigprocmask as u32;
 const SYS_READV: u32 = Syscall::Readv as u32;
 const SYS_WRITEV: u32 = Syscall::Writev as u32;
-const SYS_SEND: u32 = Syscall::Send as u32;
-const SYS_RECV: u32 = Syscall::Recv as u32;
 const SYS_SENDTO: u32 = Syscall::Sendto as u32;
 const SYS_RECVFROM: u32 = Syscall::Recvfrom as u32;
 const SYS_SENDMSG: u32 = Syscall::Sendmsg as u32;
@@ -1058,8 +1056,8 @@ enum Transfer {
 fn transfer(nr: u32) -> Option<Transfer> {
     match nr {
         SYS_ACCEPT | SYS_ACCEPT4 => Some(Transfer::Receive),
-        SYS_READ | SYS_READV | SYS_RECV | SYS_RECVFROM | SYS_RECVMSG => Some(Transfer::Receive),
-        SYS_WRITE | SYS_WRITEV | SYS_SEND | SYS_SENDTO | SYS_SENDMSG => Some(Transfer::Send),
+        SYS_READ | SYS_READV | SYS_RECVFROM | SYS_RECVMSG => Some(Transfer::Receive),
+        SYS_WRITE | SYS_WRITEV | SYS_SENDTO | SYS_SENDMSG => Some(Transfer::Send),
         _ => None,
     }
 }
@@ -1067,7 +1065,7 @@ fn transfer(nr: u32) -> Option<Transfer> {
 /// The `MSG_*` flags of a socket call.
 fn message_flags(nr: u32, args: &[i64; 6]) -> u32 {
     match nr {
-        SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM => args[3] as u32,
+        SYS_SENDTO | SYS_RECVFROM => args[3] as u32,
         SYS_SENDMSG | SYS_RECVMSG => args[2] as u32,
         _ => 0,
     }
@@ -2194,7 +2192,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
             | SYS_COPY_FILE_RANGE | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
-            | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
+            | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SENDTO | SYS_RECVFROM
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
             | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP
             | SYS_GETSID | SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID | SYS_UMASK

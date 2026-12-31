@@ -1046,7 +1046,7 @@ mod tests {
             c,
             1,
             WaitKind::Transfer {
-                operation: BlockingRetryOperation::Recv,
+                operation: BlockingRetryOperation::Recvfrom,
             },
             alloc::vec![WakeSource::Pipe(2)],
             None,
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(
             woken[0].kind,
             WaitKind::Transfer {
-                operation: BlockingRetryOperation::Recv
+                operation: BlockingRetryOperation::Recvfrom
             }
         );
     }

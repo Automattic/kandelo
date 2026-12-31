@@ -70,8 +70,6 @@ pub fn restartable_after_handler(call: InterruptedCall) -> bool {
             | Syscall::Readv
             | Syscall::Writev
             | Syscall::Accept
-            | Syscall::Send
-            | Syscall::Recv
             | Syscall::Sendto
             | Syscall::Recvfrom
             | Syscall::Sendmsg

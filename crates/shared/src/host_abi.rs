@@ -5,7 +5,7 @@
 //! calling `kernel_handle_channel`. The host still owns the memory copies and
 //! platform scheduling; Rust owns the ABI-sensitive syscall argument shapes.
 
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 
 use crate::abi::extended_syscalls as extra_syscalls;
 use crate::process_layout;
@@ -88,8 +88,6 @@ pub enum SyscallArgSize {
 /// byte count explicitly rather than relying on the host's default convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyscallArgCopyOutLength {
-    /// Read a little-endian `u32` field from another staged argument.
-    U32Field { arg_index: u8, offset: u32 },
     /// Bound a successful syscall return value, then multiply it by a fixed
     /// byte width.
     ///
@@ -121,14 +119,6 @@ pub struct SyscallArgDesc {
 }
 
 impl SyscallArgDesc {
-    const fn with_copy_out_u32_field(mut self, arg_index: u8, offset: u32) -> Self {
-        self.copy_out_length = Some(SyscallArgCopyOutLength::U32Field {
-            arg_index,
-            offset,
-        });
-        self
-    }
-
     const fn with_copy_out_return_value(mut self, multiplier: u32, max_value: u32) -> Self {
         self.copy_out_length = Some(SyscallArgCopyOutLength::ReturnValue {
             multiplier,
@@ -390,20 +380,6 @@ pub const SYSCALL_ARG_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     entry!(Syscall::Getcwd as u32, [desc!(0, Out, arg!(1), required)]),
     entry!(Syscall::Chdir as u32, [desc!(0, In, cstring!(), required)]),
     entry!(
-        Syscall::Opendir as u32,
-        [desc!(0, In, cstring!(), required)]
-    ),
-    entry!(
-        Syscall::Readdir as u32,
-        [
-            desc!(1, Out, fixed!(16), required),
-            desc!(2, Out, arg!(3), required).with_copy_out_u32_field(
-                1,
-                offset_of!(crate::WasmDirent, d_namlen) as u32,
-            ),
-        ]
-    ),
-    entry!(
         Syscall::Sigaction as u32,
         [
             desc!(1, In, fixed!(16), nullable),
@@ -444,8 +420,6 @@ pub const SYSCALL_ARG_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         ]
     ),
     entry!(Syscall::Connect as u32, [desc!(1, In, arg!(2), required)]),
-    entry!(Syscall::Send as u32, [desc!(1, In, arg!(2), required)]),
-    entry!(Syscall::Recv as u32, [desc!(1, Out, arg!(2), required)]),
     entry!(
         Syscall::Getsockopt as u32,
         [
@@ -486,24 +460,6 @@ pub const SYSCALL_ARG_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     entry!(Syscall::Pread as u32, [desc!(1, Out, arg!(2), required)]),
     entry!(Syscall::Pwrite as u32, [desc!(1, In, arg!(2), required)]),
     entry!(Syscall::Openat as u32, [desc!(1, In, cstring!(), required)]),
-    entry!(
-        Syscall::Tcgetattr as u32,
-        [desc!(
-            1,
-            Out,
-            fixed!(crate::ioctl_contract::TERMIOS_SIZE),
-            required
-        )]
-    ),
-    entry!(
-        Syscall::Tcsetattr as u32,
-        [desc!(
-            2,
-            In,
-            fixed!(crate::ioctl_contract::TERMIOS_SIZE),
-            required
-        )]
-    ),
     entry!(
         Syscall::Uname as u32,
         [desc!(0, Out, fixed!(390), required)]
@@ -1959,65 +1915,14 @@ mod tests {
     }
 
     #[test]
-    fn exceptional_copy_out_lengths_are_bounded_by_staged_records() {
-        let readdir = find(Syscall::Readdir as u32);
-        let name = readdir
-            .args
-            .iter()
-            .find(|arg| arg.arg_index == 2)
-            .expect("missing readdir name output");
-        assert_eq!(
-            name.copy_out_length,
-            Some(SyscallArgCopyOutLength::U32Field {
-                arg_index: 1,
-                offset: offset_of!(crate::WasmDirent, d_namlen) as u32,
-            })
-        );
-
+    fn exceptional_copy_out_lengths_are_bounded() {
         for entry in SYSCALL_ARG_DESCRIPTORS {
             for desc in entry.args {
-                let Some(copy_out_length) = desc.copy_out_length else {
+                let Some(SyscallArgCopyOutLength::ReturnValue { multiplier, max_value }) = desc.copy_out_length else {
                     continue;
                 };
-                assert_eq!(
-                    desc.direction,
-                    SyscallArgDirection::Out,
-                    "syscall {} arg {} copy-out override must describe output",
-                    entry.syscall_number,
-                    desc.arg_index,
-                );
-                let (arg_index, offset) = match copy_out_length {
-                    SyscallArgCopyOutLength::U32Field { arg_index, offset } => {
-                        (arg_index, offset)
-                    }
-                    SyscallArgCopyOutLength::ReturnValue {
-                        multiplier,
-                        max_value,
-                    } => {
-                        assert_ne!(multiplier, 0);
-                        assert_ne!(max_value, 0);
-                        assert!(multiplier.checked_mul(max_value).is_some());
-                        continue;
-                    }
-                };
-                assert!(
-                    matches!(desc.size, SyscallArgSize::Arg { .. }),
-                    "syscall {} arg {} copy-out override needs an explicit caller capacity",
-                    entry.syscall_number,
-                    desc.arg_index,
-                );
-                let source = entry
-                    .args
-                    .iter()
-                    .find(|candidate| candidate.arg_index == arg_index)
-                    .expect("copy-out length source must be staged");
-                let SyscallArgSize::Fixed { size } = source.size else {
-                    panic!("copy-out u32 source must have a fixed staged size");
-                };
-                assert!(
-                    offset.checked_add(size_of::<u32>() as u32).is_some_and(|end| end <= size),
-                    "copy-out u32 field must fit its staged source",
-                );
+                assert_eq!(desc.direction, SyscallArgDirection::Out, "syscall {} arg {}", entry.syscall_number, desc.arg_index);
+                assert!(multiplier.checked_mul(max_value).is_some_and(|bytes| bytes != 0));
             }
         }
     }

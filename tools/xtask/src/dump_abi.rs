@@ -3844,7 +3844,6 @@ pub(crate) fn render_ts_module() -> String {
         "export type ChannelScalarSlotKind =\n\
          \x20 | \"i32\"\n\
          \x20 | \"u32\"\n\
-         \x20 | \"exact-u32\"\n\
          \x20 | \"process-size\"\n\
          \x20 | \"process-address\"\n\
          \x20 | \"i64\"\n\
@@ -3933,7 +3932,6 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str("  | { type: \"process-layout\"; wasm32Size: number; wasm64Size: number }\n");
     out.push_str("  | { type: \"kernel-dereferenced\" };\n\n");
     out.push_str("export type SyscallArgCopyOutLengthSpec =\n");
-    out.push_str("  | { type: \"u32-field\"; argIndex: number; offset: number }\n");
     out.push_str(
         "  | { type: \"return-value\"; multiplier: number; maxValue: number };\n\n",
     );
@@ -4162,11 +4160,6 @@ fn ts_syscall_arg_copy_out_length(
     use shared::host_abi::SyscallArgCopyOutLength;
 
     match length {
-        SyscallArgCopyOutLength::U32Field { arg_index, offset } => {
-            format!(
-                "{{ type: \"u32-field\", argIndex: {arg_index}, offset: {offset} }}"
-            )
-        }
         SyscallArgCopyOutLength::ReturnValue {
             multiplier,
             max_value,
@@ -7764,11 +7757,6 @@ fn syscall_arg_copy_out_length_json(
 
     let mut m: JsonMap = BTreeMap::new();
     match length {
-        SyscallArgCopyOutLength::U32Field { arg_index, offset } => {
-            m.insert("type".into(), json!("u32-field"));
-            m.insert("argIndex".into(), json!(arg_index));
-            m.insert("offset".into(), json!(offset));
-        }
         SyscallArgCopyOutLength::ReturnValue {
             multiplier,
             max_value,

@@ -383,7 +383,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 103] = [
+    pub const SYSCALLS: [u32; 101] = [
         crate::abi::extended_syscalls::SYS_COPY_FILE_RANGE,
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
@@ -424,8 +424,6 @@ pub mod direct_entry {
         // connected within the computer; every other socket takes the channel.
         Syscall::Readv as u32,
         Syscall::Writev as u32,
-        Syscall::Send as u32,
-        Syscall::Recv as u32,
         Syscall::Sendto as u32,
         Syscall::Recvfrom as u32,
         Syscall::Sendmsg as u32,
@@ -1531,6 +1529,11 @@ pub mod spawn_contract {
 }
 
 /// Syscall numbers for the POSIX kernel interface.
+///
+/// A number that was removed is never given to another call: 25 to 27, 42 to 45,
+/// 55, 56, 68, 70, 71, 73, 76, 106, 107 and 116 to 118 went with program ABI 57.
+/// The kernel answers them, like every number it does not know, with `ENOSYS` and
+/// a line in its log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Syscall {
@@ -1558,9 +1561,6 @@ pub enum Syscall {
     Access = 22,
     Getcwd = 23,
     Chdir = 24,
-    Opendir = 25,
-    Readdir = 26,
-    Closedir = 27,
     Getpid = 28,
     Getppid = 29,
     Getuid = 30,
@@ -1575,7 +1575,6 @@ pub enum Syscall {
     Alarm = 39,
     ClockGettime = 40,
     Nanosleep = 41,
-    Isatty = 42,
     Mmap = 46,
     Munmap = 47,
     Brk = 48,
@@ -1585,8 +1584,6 @@ pub enum Syscall {
     Listen = 52,
     Accept = 53,
     Connect = 54,
-    Send = 55,
-    Recv = 56,
     Shutdown = 57,
     Getsockopt = 58,
     Setsockopt = 59,
@@ -1598,15 +1595,10 @@ pub enum Syscall {
     Pwrite = 65,
     Time = 66,
     Gettimeofday = 67,
-    Usleep = 68,
     Openat = 69,
-    Tcgetattr = 70,
-    Tcsetattr = 71,
     Ioctl = 72,
-    Signal = 73,
     Umask = 74,
     Uname = 75,
-    Sysconf = 76,
     Dup3 = 77,
     Pipe2 = 78,
     Ftruncate = 79,
@@ -1636,8 +1628,6 @@ pub enum Syscall {
     Select = 103,
     Setuid = 104,
     Setgid = 105,
-    Seteuid = 106,
-    Setegid = 107,
     Getrusage = 108,
     Realpath = 109,
     Sigsuspend = 110,
@@ -1646,9 +1636,6 @@ pub enum Syscall {
     Fpathconf = 113,
     Getsockname = 114,
     Getpeername = 115,
-    Rewinddir = 116,
-    Telldir = 117,
-    Seekdir = 118,
     Getdents64 = 122,
     ClockGetres = 123,
     ClockNanosleep = 124,
@@ -1698,9 +1685,6 @@ impl Syscall {
             22 => Some(Syscall::Access),
             23 => Some(Syscall::Getcwd),
             24 => Some(Syscall::Chdir),
-            25 => Some(Syscall::Opendir),
-            26 => Some(Syscall::Readdir),
-            27 => Some(Syscall::Closedir),
             28 => Some(Syscall::Getpid),
             29 => Some(Syscall::Getppid),
             30 => Some(Syscall::Getuid),
@@ -1715,7 +1699,6 @@ impl Syscall {
             39 => Some(Syscall::Alarm),
             40 => Some(Syscall::ClockGettime),
             41 => Some(Syscall::Nanosleep),
-            42 => Some(Syscall::Isatty),
             46 => Some(Syscall::Mmap),
             47 => Some(Syscall::Munmap),
             48 => Some(Syscall::Brk),
@@ -1725,8 +1708,6 @@ impl Syscall {
             52 => Some(Syscall::Listen),
             53 => Some(Syscall::Accept),
             54 => Some(Syscall::Connect),
-            55 => Some(Syscall::Send),
-            56 => Some(Syscall::Recv),
             57 => Some(Syscall::Shutdown),
             58 => Some(Syscall::Getsockopt),
             59 => Some(Syscall::Setsockopt),
@@ -1738,15 +1719,10 @@ impl Syscall {
             65 => Some(Syscall::Pwrite),
             66 => Some(Syscall::Time),
             67 => Some(Syscall::Gettimeofday),
-            68 => Some(Syscall::Usleep),
             69 => Some(Syscall::Openat),
-            70 => Some(Syscall::Tcgetattr),
-            71 => Some(Syscall::Tcsetattr),
             72 => Some(Syscall::Ioctl),
-            73 => Some(Syscall::Signal),
             74 => Some(Syscall::Umask),
             75 => Some(Syscall::Uname),
-            76 => Some(Syscall::Sysconf),
             77 => Some(Syscall::Dup3),
             78 => Some(Syscall::Pipe2),
             79 => Some(Syscall::Ftruncate),
@@ -1776,8 +1752,6 @@ impl Syscall {
             103 => Some(Syscall::Select),
             104 => Some(Syscall::Setuid),
             105 => Some(Syscall::Setgid),
-            106 => Some(Syscall::Seteuid),
-            107 => Some(Syscall::Setegid),
             108 => Some(Syscall::Getrusage),
             109 => Some(Syscall::Realpath),
             110 => Some(Syscall::Sigsuspend),
@@ -1786,9 +1760,6 @@ impl Syscall {
             113 => Some(Syscall::Fpathconf),
             114 => Some(Syscall::Getsockname),
             115 => Some(Syscall::Getpeername),
-            116 => Some(Syscall::Rewinddir),
-            117 => Some(Syscall::Telldir),
-            118 => Some(Syscall::Seekdir),
             122 => Some(Syscall::Getdents64),
             123 => Some(Syscall::ClockGetres),
             124 => Some(Syscall::ClockNanosleep),

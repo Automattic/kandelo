@@ -3262,7 +3262,7 @@ pub fn handle_is_live(handle: i64) -> bool {
 }
 
 /// A directory OFD holds one inode pin per owning process. Iteration uses
-/// the OFD's own shared cookie, independently of the legacy opendir stream.
+/// the OFD's own shared cookie.
 pub(crate) fn open_directory_handle(path: &crate::ofd::OfdPath) -> Result<i64, Errno> {
     mounted::open_directory_handle(path, None)
 }

@@ -1,5 +1,7 @@
 /* Syscall numbers for wasm32-kandelo.
  * These MUST match the kernel's Syscall enum in crates/shared/src/lib.rs.
+ * Program ABI 57 removed calls 25 to 27, 42 to 45, 55, 56, 68, 70, 71, 73, 76,
+ * 106, 107 and 116 to 118. Their numbers are never given to another call.
  */
 
 #define __NR_open            1
@@ -26,9 +28,6 @@
 #define __NR_access         22
 #define __NR_getcwd         23
 #define __NR_chdir          24
-#define __NR_opendir        25
-#define __NR_readdir        26
-#define __NR_closedir       27
 #define __NR_getpid         28
 #define __NR_getppid        29
 #define __NR_getuid         30
@@ -43,7 +42,6 @@
 #define __NR_alarm          39
 #define __NR_clock_gettime  40
 #define __NR_nanosleep      41
-#define __NR_isatty         42
 #define __NR_mmap           46
 #define __NR_munmap         47
 #define __NR_brk            48
@@ -53,8 +51,6 @@
 #define __NR_listen         52
 #define __NR_accept         53
 #define __NR_connect        54
-#define __NR_send           55
-#define __NR_recv           56
 #define __NR_shutdown       57
 #define __NR_getsockopt     58
 #define __NR_setsockopt     59
@@ -66,15 +62,10 @@
 #define __NR_pwrite         65
 #define __NR_time           66
 #define __NR_gettimeofday   67
-#define __NR_usleep         68
 #define __NR_openat         69
-#define __NR_tcgetattr      70
-#define __NR_tcsetattr      71
 #define __NR_ioctl          72
-#define __NR_signal         73
 #define __NR_umask          74
 #define __NR_uname          75
-#define __NR_sysconf        76
 #define __NR_dup3           77
 #define __NR_pipe2          78
 #define __NR_ftruncate      79
@@ -104,8 +95,6 @@
 #define __NR_select        103
 #define __NR_setuid        104
 #define __NR_setgid        105
-#define __NR_seteuid       106
-#define __NR_setegid       107
 #define __NR_getrusage     108
 #define __NR_realpath      109
 #define __NR_sigsuspend    110
@@ -114,9 +103,6 @@
 #define __NR_fpathconf     113
 #define __NR_getsockname   114
 #define __NR_getpeername   115
-#define __NR_rewinddir     116
-#define __NR_telldir       117
-#define __NR_seekdir       118
 
 /*
  * Stub syscall numbers — used by musl internally but not implemented
