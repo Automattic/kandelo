@@ -510,9 +510,33 @@ impl Copies {
     }
 }
 
+/// What `Copies::depth_stencil_read` reads: a renderbuffer object, or
+/// image `level` of face `face` of a texture object.
+#[derive(Clone, Copy)]
+pub enum DepthSource {
+    Renderbuffer(u32),
+    Image { texture: u32, face: u32, level: i32 },
+}
+
+impl DepthSource {
+    /// Attach it to point `attachment` of the framebuffer bound to
+    /// `target`, or detach it.
+    fn attach(self, target: u32, attachment: u32, on: bool) {
+        match self {
+            DepthSource::Renderbuffer(object) => {
+                gl::framebufferRenderbuffer(target, attachment, RENDERBUFFER, if on { object } else { 0 })
+            }
+            DepthSource::Image { texture, face, level } if on => {
+                gl::framebufferTexture2D(target, attachment, face, texture, level)
+            }
+            DepthSource::Image { .. } => gl::framebufferTexture2D(target, attachment, TEXTURE_2D, 0, 0),
+        }
+    }
+}
+
 impl Copies {
-    /// Read the depth and the stencil index of each pixel of the
-    /// renderbuffer object `from`, whose storage is `width` x `height` of the depth
+    /// Read the depth and the stencil index of each pixel of
+    /// `from`, whose storage is `width` x `height` of the depth
     /// or depth-stencil format `format` with one sample: for each,
     /// `width * height` RGBA8 pixels, bottom row first, that hold the four
     /// bytes of the depth as a float, or the stencil index in red. The
@@ -523,8 +547,8 @@ impl Copies {
     /// same format, which a draw samples (`DEPTH_STENCIL_READ_FRAGMENT`).
     /// No WebGL 2 shader samples a stencil index, so the stencil test reads
     /// it, one bit for each draw.
-    pub fn depth_stencil_read(&mut self, held: &mut Held, from: u32, format: u32, texels: (u32, u32), width: i32,
-        height: i32) -> Result<[alloc::vec::Vec<u8>; 2], i32> {
+    pub fn depth_stencil_read(&mut self, held: &mut Held, from: DepthSource, format: u32, texels: (u32, u32),
+        width: i32, height: i32) -> Result<[alloc::vec::Vec<u8>; 2], i32> {
         if self.depth_stencil_read.is_none() {
             let vertex_array = gl::createVertexArray();
             if vertex_array == 0 {
@@ -561,12 +585,12 @@ impl Copies {
         gl::texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST as i32);
         gl::texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST as i32);
         gl::bindFramebuffer(READ_FRAMEBUFFER, source);
-        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, attachment, RENDERBUFFER, from);
+        from.attach(READ_FRAMEBUFFER, attachment, true);
         gl::bindFramebuffer(DRAW_FRAMEBUFFER, copied);
         gl::framebufferTexture2D(DRAW_FRAMEBUFFER, attachment, TEXTURE_2D, copy, 0);
         gl::disable(SCISSOR_TEST);
         gl::blitFramebuffer(0, 0, width, height, 0, 0, width, height, DEPTH_BUFFER_BIT, NEAREST);
-        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, attachment, RENDERBUFFER, 0);
+        from.attach(READ_FRAMEBUFFER, attachment, false);
         gl::framebufferTexture2D(DRAW_FRAMEBUFFER, attachment, TEXTURE_2D, 0, 0);
         gl::bindFramebuffer(FRAMEBUFFER, target);
         gl::framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, color, 0);
@@ -584,7 +608,7 @@ impl Copies {
         if stencil {
             // No draw here writes depth or stencil: the depth test is off,
             // and the stencil writemask is 0.
-            gl::framebufferRenderbuffer(FRAMEBUFFER, attachment, RENDERBUFFER, from);
+            from.attach(FRAMEBUFFER, attachment, true);
             gl::clearBufferfv(COLOR, 0, [0u32; 4].as_ptr());
             gl::enable(BLEND);
             gl::blendEquationSeparate(FUNC_ADD, FUNC_ADD);
@@ -598,7 +622,7 @@ impl Copies {
                 gl::drawArrays(TRIANGLES, 0, 3);
             }
             gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut out[1]);
-            gl::framebufferRenderbuffer(FRAMEBUFFER, attachment, RENDERBUFFER, 0);
+            from.attach(FRAMEBUFFER, attachment, false);
         }
         gl::framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
         gl::bindFramebuffer(FRAMEBUFFER, held.sentinel);

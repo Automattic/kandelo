@@ -1745,12 +1745,14 @@ that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
 are bound. A texture is carried when it is a sibling of a buffer object,
 or when each of its images holds unsigned normalized red, green, blue,
-alpha or luminance, or half floats. Such an image has the internal format
+alpha or luminance, half floats, or depth with or without stencil. Such an
+image has the internal format
 RGBA, RGB, red, red-green, luminance, alpha or luminance-alpha with texels
 of bytes or of packed shorts (5-6-5, 4-4-4-4, 5-5-5-1), the internal
 format RGBA, red or red-green with texels of half floats, or the sized
-format RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, R8, RG8, R16F, RG16F or
-RGBA16F. A
+format RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, R8, RG8, R16F, RG16F,
+RGBA16F, DEPTH_COMPONENT16, DEPTH_COMPONENT24, DEPTH_COMPONENT32F,
+DEPTH24_STENCIL8 or DEPTH32F_STENCIL8. A
 `TextureImage`, `TexImage` or `TexStorage` record makes it, or a
 `TextureCopy` record with a sized format, or with an unsized format from a
 window. A copy into an image of an unsized format from a pbuffer or a
@@ -1758,7 +1760,9 @@ framebuffer object is not carried, because the image takes the components
 of its source. The executor reads each image back from the renderer as
 RGBA bytes and packs them into texels of the type of the image, which is
 exact. It reads an image of half floats back as RGBA floats, and each
-float is the value of one half float. WebGL 2 attaches no luminance or alpha image to a framebuffer
+float is the value of one half float. It reads the depth and the stencil
+of a depth texture with the read that a depth renderbuffer has, and the
+streams upload them as texels of the format of the texture. WebGL 2 attaches no luminance or alpha image to a framebuffer
 object, so the WebGL backend first draws such an image into an RGBA8
 texture. A texture with a storage gets a storage again. A renderbuffer is
 carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or

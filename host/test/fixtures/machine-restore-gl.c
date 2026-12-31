@@ -17,7 +17,8 @@
  * texture of RGB 5-6-5 shorts, a texture of luminance-alpha bytes and a
  * texture of RGBA half floats one texel. It makes an ES3 context with a framebuffer object of 4 samples
  * for each pixel, clears its color with that clear color, its depth to
- * 0.25 and its stencil to 0xa5, and makes the first context current again.
+ * 0.25 and its stencil to 0xa5, clears a texture of 16 bits of depth to
+ * 0.25, and makes the first context current again.
  * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
  * argument "stencil" the first context also holds a renderbuffer of
@@ -57,7 +58,11 @@
  * the samples at the same two depths and with
  * the same two stencil tests, and prints "multisample-farther r g b a",
  * "multisample-nearer r g b a", "multisample-other r g b a" and
- * "multisample-same r g b a". The program then makes one more context,
+ * "multisample-same r g b a". With a texture of 16 bits of depth, which
+ * it cleared to 0.25 before the freeze, as the depth of the framebuffer
+ * object of the resolve, it draws at the same two depths and prints
+ * "depth-texture-farther r g b a" and "depth-texture-nearer r g b a".
+ * The program then makes one more context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
  *
@@ -162,8 +167,10 @@ static int print_resolved(const char *name, GLuint samples, GLuint resolved) {
  * triangle in the color of the uniform into its framebuffer object `fb`:
  * the color and the depth and stencil of `fb` have 4 samples for each
  * pixel, cleared to the color (0.4, 0.6, 0.8, 1), the depth 0.25 and the
- * stencil 0xa5. */
-static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, EGLContext *context, GLuint *fb) {
+ * stencil 0xa5. `depth` is a texture of 16 bits of depth of the same size,
+ * cleared to the depth 0.25. */
+static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, EGLContext *context, GLuint *fb,
+                        GLuint *depth) {
   const EGLint surface_attribs[] = {EGL_WIDTH, SAMPLED, EGL_HEIGHT, SAMPLED, EGL_NONE};
   *surface = eglCreatePbufferSurface(dpy, config, surface_attribs);
   const EGLint context_attribs[] = {
@@ -190,6 +197,16 @@ static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, E
   glClearDepthf(0.25f);
   glClearStencil(0xa5);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  GLuint scratch;
+  glGenTextures(1, depth);
+  glBindTexture(GL_TEXTURE_2D, *depth);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, SAMPLED, SAMPLED);
+  glGenFramebuffers(1, &scratch);
+  glBindFramebuffer(GL_FRAMEBUFFER, scratch);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, *depth, 0);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glBindFramebuffer(GL_FRAMEBUFFER, *fb);
+  glDeleteFramebuffers(1, &scratch);
   glGenBuffers(1, &buffer);
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
   const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
@@ -315,8 +332,8 @@ int main(int argc, char **argv) {
   glFinish();
   EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
   EGLContext first_context = eglGetCurrentContext(), sampled_context;
-  GLuint samples;
-  if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples)) return 1;
+  GLuint samples, depth_texture;
+  if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples, &depth_texture)) return 1;
   if (!eglMakeCurrent(dpy, first_surface, first_surface, first_context)) return fail("eglMakeCurrent", eglGetError());
 
   printf("ready\n");
@@ -422,6 +439,17 @@ int main(int argc, char **argv) {
     glStencilFunc(GL_EQUAL, 0xa5, 0xff);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_resolved("multisample-same", samples, resolved)) return 1;
+    glDisable(GL_STENCIL_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, resolved);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_texture, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthRangef(0.3f, 0.3f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("depth-texture-farther")) return 1;
+    glDepthRangef(0.2f, 0.2f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("depth-texture-nearer")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

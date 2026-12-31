@@ -5894,6 +5894,48 @@ fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
 }
 
 #[test]
+fn a_restored_context_gets_its_depth_textures_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_, texel) in [
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, 2),
+        (tex::DEPTH_COMPONENT24, tex::DEPTH_COMPONENT, tex::UNSIGNED_INT, 4),
+        (tex::DEPTH_COMPONENT32F, tex::DEPTH_COMPONENT, tex::FLOAT, 4),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8, 4),
+        (tex::DEPTH32F_STENCIL8, tex::DEPTH_STENCIL, tex::FLOAT_32_UNSIGNED_INT_24_8_REV, 8),
+    ] {
+        let image = tex_image(9, tex::TEXTURE_2D, internalformat, format, type_, tex::NO_BUFFER);
+        let mut frozen = frozen_with(&[
+            texture_2d(9),
+            Command::TexImage(image),
+            texture_2d(10),
+            Command::TexStorage(storage_2d(10, 1, internalformat, 2)),
+        ]);
+        let read = |texture| Call::TextureDepthRead {
+            context: 1, texture, face: tex::TEXTURE_2D, level: 0, width: 2, height: 2, internalformat,
+            texels: (format, type_),
+        };
+        let mut exec = restored_from(&mut frozen);
+        assert!([9, 10].iter().all(|&texture| frozen.backend().calls.contains(&read(texture))), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        let uploaded = exec.backend().calls.iter().any(|call| match call {
+            Call::TextureImage { image, src: Some(src), .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (9, internalformat, format, type_)
+                    && src.iter().map(|extent| extent.len).sum::<u32>() == 2 * 2 * texel
+            }
+            Call::DepthStencilSubImage { .. } => type_ == tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        assert!(exec.backend().calls.contains(&Call::TexStorage { context: 1, storage: storage_2d(10, 1, internalformat, 2) }));
+        // The next checkpoint carries them again.
+        let mut again = restored_from(&mut exec);
+        assert!([9, 10].iter().all(|&texture| exec.backend().calls.contains(&read(texture))), "{internalformat:#x}");
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+    }
+}
+
+#[test]
 fn a_restored_context_gets_its_renderbuffers_of_floats() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));

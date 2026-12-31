@@ -73,7 +73,7 @@ use crate::backend::{
 };
 use crate::scanout::ScanoutDecode;
 use consts::*;
-use copies::{Copies, scratch_framebuffer};
+use copies::{Copies, DepthSource, scratch_framebuffer};
 use gl::Source;
 use held::{ATTRIBS, Held, ValueKind};
 use objects::*;
@@ -178,17 +178,12 @@ impl WebglBackend {
         self.alive()?;
         let Self { held, copies, .. } = self;
         let resolved = if samples == 0 { None } else { Some(copies.resolved(held, from, internalformat, width, height)?) };
-        let read = copies.depth_stencil_read(held, resolved.unwrap_or(from), internalformat, texels, width, height);
+        let from = DepthSource::Renderbuffer(resolved.unwrap_or(from));
+        let read = copies.depth_stencil_read(held, from, internalformat, texels, width, height);
         if let Some(resolved) = resolved {
             held.delete_renderbuffer(resolved);
         }
-        let [depth, stencil] = read?;
-        let mut rows = alloc::vec![0; depth.len() / 4 * texel];
-        let pixels = depth.as_chunks().0.iter().zip(stencil.as_chunks::<4>().0);
-        for ((depth, stencil), out) in pixels.zip(rows.chunks_exact_mut(texel)) {
-            crate::depth_stencil::join_texel(f32::from_le_bytes(*depth), stencil[0], texels.1, out);
-        }
-        gl::snapshot_keep(&rows)
+        depth_rows(read?, texel, texels.1)
     }
 
     /// Append the RGBA8 pixels of the color renderbuffer object `from` to
@@ -406,6 +401,18 @@ impl WebglBackend {
         }
         Ok(uniforms)
     }
+}
+
+/// Append the depth and the stencil that `Copies::depth_stencil_read` read
+/// to the snapshot bytes, as tight rows of texels of `type_`, each of
+/// `texel` bytes.
+fn depth_rows([depth, stencil]: [Vec<u8>; 2], texel: usize, type_: u32) -> Result<u32, i32> {
+    let mut rows = alloc::vec![0; depth.len() / 4 * texel];
+    let pixels = depth.as_chunks().0.iter().zip(stencil.as_chunks::<4>().0);
+    for ((depth, stencil), out) in pixels.zip(rows.chunks_exact_mut(texel)) {
+        crate::depth_stencil::join_texel(f32::from_le_bytes(*depth), stencil[0], type_, out);
+    }
+    gl::snapshot_keep(&rows)
 }
 
 /// The format GL pairs with a glReadPixels type the executor checked (ES
@@ -1889,6 +1896,28 @@ impl Backend for WebglBackend {
         gl::texParameteri(target, TEXTURE_MAX_LEVEL, max);
         self.held.bind_sentinel();
         at
+    }
+
+    fn texture_depth_read(&mut self, context: u32, name: u32, face: u32, level: i32, size: [u32; 2], internalformat: u32,
+        texels: (u32, u32)) -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
+        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, texels.0, texels.1).ok_or(EINVAL)? as usize;
+        self.alive()?;
+        let texture = self.bound_texture(context, name)?;
+        let (object, target) = (texture.object, texture.target);
+        let base = param_of(&texture.params, TEXTURE_BASE_LEVEL, 0);
+        let max = param_of(&texture.params, TEXTURE_MAX_LEVEL, 1000);
+        // A framebuffer is complete with the base level of a texture, and
+        // with another level only when the texture has every mipmap.
+        gl::texParameteri(target, TEXTURE_BASE_LEVEL, level);
+        gl::texParameteri(target, TEXTURE_MAX_LEVEL, level);
+        let Self { held, copies, .. } = self;
+        let from = DepthSource::Image { texture: object, face, level };
+        let read = copies.depth_stencil_read(held, from, internalformat, texels, width, height);
+        held.bind_texture(target, object);
+        gl::texParameteri(target, TEXTURE_BASE_LEVEL, base);
+        gl::texParameteri(target, TEXTURE_MAX_LEVEL, max);
+        depth_rows(read?, texel, texels.1)
     }
 
     fn renderbuffer_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32)

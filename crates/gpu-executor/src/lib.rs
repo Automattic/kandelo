@@ -3169,7 +3169,12 @@ impl<B: Backend> Executor<B> {
         for (texture, face, level, image) in live.carried.images().filter(|image| !image.3.size.contains(&0)) {
             let [width, height] = image.size.map(|side| side as u32);
             let texels = (image.format, image.type_);
-            let at = self.backend.texture_read(context, texture, face, level, [width, height], texels)?;
+            let at = match image.internalformat {
+                depth if fb::has_depth(depth) => {
+                    self.backend.texture_depth_read(context, texture, face, level, [width, height], depth, texels)?
+                }
+                _ => self.backend.texture_read(context, texture, face, level, [width, height], texels)?,
+            };
             contents.images.insert((texture, face, level), at);
         }
         for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {

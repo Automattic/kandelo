@@ -163,6 +163,45 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(gl.getError()).toBe(0);
   });
 
+  it.each([
+    ['16 bits of depth', DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT, [[0x00, 0x40], [0xff, 0xff]]],
+    ['24 bits of depth', DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT, [[0x40, 0x00, 0x00, 0x40], [0xff, 0xff, 0xff, 0xff]]],
+    ['24 bits of depth and 8 of stencil', DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8,
+      [[0xa5, 0x00, 0x00, 0x40], [0x0f, 0xff, 0xff, 0xff]]],
+  ])('gives a texture of %s of a second renderer the depth and stencil of the first one', (_name, internal, format, type, [most, corner]) => {
+    const stencil = format === DEPTH_STENCIL;
+    const frozen = renderer(3, false);
+    expect(frozen.b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(frozen.b.textureImage(1, 2, TEXTURE_2D, 0, internal, 4, 2, format, type, null)).toBe(0);
+    expect(frozen.b.createFramebuffer(1, 3)).toBe(0);
+    for (const point of stencil ? [DEPTH_ATTACHMENT, STENCIL_ATTACHMENT] : [DEPTH_ATTACHMENT]) {
+      expect(frozen.b.framebufferAttach(1, 3, point, TEXTURE, 2, TEXTURE_2D, 0)).toBe(0);
+    }
+    frozen.b.bindFramebuffer(1, 3);
+    for (const [rect, depth, index] of [[[0, 0, 4, 2], 0.25, 0xa5], [[3, 0, 1, 1], 1, 0x0f]] as const) {
+      frozen.b.setEnabled(1, SCISSOR_TEST, true);
+      frozen.b.scissor(1, ...rect);
+      frozen.b.clearDepth(1, depth);
+      frozen.b.clearStencil(1, index);
+      expect(frozen.b.clear(1, stencil ? DEPTH_BIT | STENCIL_BIT : DEPTH_BIT)).toBe(0);
+    }
+    const texels = [most, most, most, corner, most, most, most, most].flat();
+    expect(frozen.b.textureDepthRead(1, 2, TEXTURE_2D, 0, 4, 2, internal, format, type)).toBe(0);
+    expect(frozen.b.textureDepthRead(1, 2, TEXTURE_2D, 0, 4, 2, internal, format, type), 'a read leaves the texture as it was')
+      .toBe(texels.length);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([texels, texels]);
+    expect(frozen.b.textureDepthRead(1, 9, TEXTURE_2D, 0, 4, 2, internal, format, type), 'no such texture').toBe(-ENOENT);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // upload the texels into the texture.
+    const { b, gl } = renderer(3, false);
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 4, 2, format, type, new Uint8Array(texels))).toBe(0);
+    expect(b.textureDepthRead(1, 2, TEXTURE_2D, 0, 4, 2, internal, format, type)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(gl.getError()).toBe(0);
+  });
+
   it('gives a renderbuffer of RGBA half floats of a second renderer the floats of the first one', () => {
     const made = (b: ReturnType<typeof renderer>['b']) => {
       expect(b.extension('EXT_color_buffer_float')).toBe(true);

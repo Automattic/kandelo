@@ -847,6 +847,12 @@ pub trait Backend {
     /// the snapshot bytes the shell keeps: where they begin there.
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
     -> Result<u32, i32>;
+    /// As `texture_read`, for an image of the depth or depth-stencil format
+    /// `internalformat`: its depth and its stencil, as texels of the format
+    /// and type `texels` (the pair that `tex::SIZED_PAIRS` gives
+    /// `internalformat` first).
+    fn texture_depth_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2],
+        internalformat: u32, texels: (u32, u32)) -> Result<u32, i32>;
     /// Append the `size[0] * size[1] * 4` RGBA8 bytes of the pixels of
     /// `renderbuffer` of `context`, whose storage is `internalformat`, an
     /// unsigned normalized color, with `samples` samples (0 for a storage
@@ -886,7 +892,7 @@ pub trait Backend {
     /// While `on`, every extent names bytes of the snapshot the shell was
     /// started with, in place of the memory group's backing: an offset
     /// there that `bo_read`, `surface_read`, `store_read`, `source_read`,
-    /// `texture_read`, `renderbuffer_read`, `renderbuffer_depth_read`,
+    /// `texture_read`, `texture_depth_read`, `renderbuffer_read`, `renderbuffer_depth_read`,
     /// `renderbuffer_float_read`,
     /// `surface_depth_read`, `surface_samples_read` or `snapshot_keep`
     /// answered, and
@@ -1470,6 +1476,16 @@ pub enum Call {
         level: i32,
         width: u32,
         height: u32,
+        texels: (u32, u32),
+    },
+    TextureDepthRead {
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        width: u32,
+        height: u32,
+        internalformat: u32,
         texels: (u32, u32),
     },
     RenderbufferRead {
@@ -2284,6 +2300,14 @@ impl Backend for RecordingBackend {
         let [width, height] = size;
         self.record(Call::TextureRead { context, texture, face, level, width, height, texels })?;
         let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
+        self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
+    }
+    fn texture_depth_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2],
+        internalformat: u32, texels: (u32, u32)) -> Result<u32, i32> {
+        let [width, height] = size;
+        self.record(Call::TextureDepthRead { context, texture, face, level, width, height, internalformat, texels })?;
+        let (format, type_) = texels;
+        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, format, type_).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
     fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32, samples: i32)

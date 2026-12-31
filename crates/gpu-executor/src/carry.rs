@@ -215,13 +215,15 @@ struct Attrib {
 }
 
 /// An image of a texture that holds unsigned normalized red, green, blue,
-/// alpha or luminance, or half floats of red, of red and green or of all
-/// four: its width and height, its internal format, and the format and the
-/// type of its texels in the snapshot bytes, a pair of `tex::PIXEL_FORMATS`.
+/// alpha or luminance, half floats of red, of red and green or of all
+/// four, or depth with or without stencil: its width and height, its
+/// internal format, and the format and the type of its texels in the
+/// snapshot bytes, a pair of `tex::PIXEL_FORMATS`, or for depth the pair
+/// that `tex::SIZED_PAIRS` gives the internal format first.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Image {
     pub size: [i32; 2],
-    internalformat: u32,
+    pub internalformat: u32,
     pub format: u32,
     pub type_: u32,
 }
@@ -242,6 +244,10 @@ impl Image {
             tex::R16F => (tex::RED, tex::HALF_FLOAT_OES),
             tex::RG16F => (tex::RG, tex::HALF_FLOAT_OES),
             tex::RGBA16F => (tex::RGBA, tex::HALF_FLOAT_OES),
+            depth if fb::has_depth(depth) => {
+                let &(_, format, type_, _) = tex::SIZED_PAIRS.iter().find(|pair| pair.0 == depth)?;
+                (format, type_)
+            }
             _ if tex::FORMATS.contains(&internalformat) => (internalformat, type_),
             _ => return None,
         };
@@ -251,7 +257,9 @@ impl Image {
     /// The bytes of its tight rows.
     fn bytes(&self) -> u64 {
         let [width, height] = self.size;
-        tex::tight_bytes(width, height, self.format, self.type_).unwrap_or(0)
+        let texel = tex::bytes_per_pixel(self.format, self.type_)
+            .or_else(|| tex::es3_pixel_bytes(self.internalformat, self.format, self.type_));
+        width as u64 * height as u64 * u64::from(texel.unwrap_or(0))
     }
 }
 
