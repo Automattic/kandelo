@@ -567,8 +567,15 @@ void __wasm_posix_signal_checkpoint(void)
  * general syscall dispatcher.  This ensures fork instrumentation only covers
  * fork callers, not every function that makes any syscall. */
 
-void __fork_handler(int);
-void __wasm_posix_after_fork_child(void);
+/* libc's own (musl's src/signal/block.c, thread/__lock.c, exit/abort_lock.c and
+ * libc/musl-overlay/src/process/wasm32posix). */
+void __block_all_sigs(void *set);
+void __restore_sigs(void *set);
+void __lock(volatile int *lock);
+extern volatile int __abort_lock[1];
+void __post_Fork(int ret);
+struct __pthread *__wasm_posix_before_fork(sigset_t *set);
+int __wasm_posix_after_fork(int ret, sigset_t *set, struct __pthread *next);
 
 /* _Fork/fork/vfork MUST NOT be inlined. wasm-fork-instrument discovers
  * the call chain around kernel_fork. At -O2, LLVM inlines these wrappers into every caller
@@ -580,27 +587,6 @@ void __wasm_posix_after_fork_child(void);
  * as distinct non-inlined functions preserves both the fork call graph
  * and the observable side effect of the kernel_fork import. */
 
-static int __wasm_posix_finish_fork(long ret)
-{
-    if (ret == 0) {
-        __wasm_posix_after_fork_child();
-    } else {
-        /*
-         * WHY: fork transaction allocation and cleanup are consumed by the
-         * process Worker rather than this libc trampoline, so the host leaves
-         * caught signals kernel-pending. Re-enter through one ordinary channel
-         * completion before returning to user code; this invokes any handler
-         * without a reentrant host-to-Wasm call.
-         */
-        __wasm_posix_signal_checkpoint();
-    }
-    if (ret < 0) {
-        *__errno_location() = (int)(-ret);
-        return -1;
-    }
-    return (int)ret;
-}
-
 static int __wasm_posix_finish_vfork(long ret)
 {
     /*
@@ -611,6 +597,12 @@ static int __wasm_posix_finish_vfork(long ret)
      * state; _exit needs no libc-side child reinitialization.
      */
     if (ret != 0) {
+        /*
+         * WHY: the process Worker makes the system calls of a fork, not this
+         * libc, so the host leaves caught signals kernel-pending. An ordinary
+         * system call runs their handlers before user code goes on, without a
+         * host-to-Wasm call back into it.
+         */
         __wasm_posix_signal_checkpoint();
     }
     if (ret < 0) {
@@ -620,20 +612,32 @@ static int __wasm_posix_finish_vfork(long ret)
     return (int)ret;
 }
 
+/* As musl's. No handler runs between the fork and the child's own thread ID, and
+ * no other thread is in abort() or changes what SIGABRT does. The system call
+ * that restores the signal mask runs the handlers of signals that came
+ * meanwhile. */
 __attribute__((noinline))
 int _Fork(void)
 {
-    return __wasm_posix_finish_fork(
-        (long)kernel_fork(WASM_POSIX_FORK_MODE_FORK));
+    sigset_t set;
+    __block_all_sigs(&set);
+    __lock(__abort_lock);
+    int ret = kernel_fork(WASM_POSIX_FORK_MODE_FORK);
+    __post_Fork(ret);
+    __restore_sigs(&set);
+    if (ret < 0) {
+        *__errno_location() = -ret;
+        return -1;
+    }
+    return ret;
 }
 
 __attribute__((noinline))
 int fork(void)
 {
-    __fork_handler(-1);
-    int ret = _Fork();
-    __fork_handler(!ret);
-    return ret;
+    sigset_t set;
+    struct __pthread *next = __wasm_posix_before_fork(&set);
+    return __wasm_posix_after_fork(_Fork(), &set, next);
 }
 
 __attribute__((noinline))

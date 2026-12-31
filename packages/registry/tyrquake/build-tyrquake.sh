@@ -86,7 +86,7 @@ echo "==> Cross-compiling tyr-quake (wasm32, software renderer)..."
 # fbdev/OSS conventions instead of the darwin (framework) path. USE_X86_ASM=N
 # selects the C rasterizer fallbacks (the .S files are x86-only). LIBS="-lm"
 # only: wasm32posix-cc auto-injects channel_syscall.c + musl libc.a, so passing
-# -lc would duplicate fork/_Fork/__syscall_cp; libm is not auto-linked.
+# -lc would duplicate __syscall_cp; libm is not auto-linked.
 QUAKE_VID_TARGET="${QUAKE_VID_TARGET:-fbdev}"
 QUAKE_IN_TARGET="${QUAKE_IN_TARGET:-fbdev}"
 QUAKE_SND_TARGET="${QUAKE_SND_TARGET:-kandelo}"
