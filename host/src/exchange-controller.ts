@@ -304,6 +304,13 @@ export class ExchangeController {
         this.#tell(MACHINE_REQUEST.cancelOffer, id);
       },
     };
+    // It can be aborted at any time from here on, and may be already.
+    const { signal } = options;
+    if (signal?.aborted) {
+      batch.cancel();
+      throw new ExchangeOfferError("aborted", "offer aborted");
+    }
+    signal?.addEventListener("abort", () => batch.cancel(), { once: true });
     if (!offered.committed) {
       // Pending: wait for a consumer, bounded by the caller's patience.
       await new Promise<void>((resolve, reject) => {
@@ -313,20 +320,19 @@ export class ExchangeController {
         }, options.consumerTimeoutMs ?? DEFAULT_CONSUMER_TIMEOUT_MS);
         const onAbort = () => {
           clearTimeout(timeout);
-          batch.cancel();
           reject(new ExchangeOfferError("aborted", "offer aborted"));
         };
-        options.signal?.addEventListener("abort", onAbort, { once: true });
+        signal?.addEventListener("abort", onAbort, { once: true });
         state.commit = () => {
           clearTimeout(timeout);
-          options.signal?.removeEventListener("abort", onAbort);
+          signal?.removeEventListener("abort", onAbort);
           state.fail = undefined;
           resolve();
         };
         // The kernel could not commit it (it settles without committing).
         state.fail = (error) => {
           clearTimeout(timeout);
-          options.signal?.removeEventListener("abort", onAbort);
+          signal?.removeEventListener("abort", onAbort);
           state.commit = undefined;
           reject(error);
         };
@@ -334,8 +340,6 @@ export class ExchangeController {
     }
     // Its FIFOs are there now.
     for (const source of sources) void this.#feed(source);
-    // Aborting after the batch is visible cancels it.
-    options.signal?.addEventListener("abort", () => batch.cancel(), { once: true });
     return batch;
   }
 

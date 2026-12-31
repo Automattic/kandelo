@@ -1,0 +1,1 @@
+**Aborting a file offer always cancels it.** When the `signal` of `exchange.offer()` was aborted while the kernel was still making the offer, the files were offered all the same.
