@@ -2668,7 +2668,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 194,
+      "required_host_adapter_version": 195,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2884,7 +2884,6 @@
       "kernel_get_process_state",
       "kernel_give_back_thread_slot",
       "kernel_handle_channel",
-      "kernel_hold_if_stopped",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
       "kernel_host_program_layout",
@@ -2927,7 +2926,6 @@
       "kernel_retirement_checks_module32_ptr",
       "kernel_rootfs_export_image",
       "kernel_rootfs_storage_digest",
-      "kernel_serve_call",
       "kernel_session_attach",
       "kernel_session_host",
       "kernel_session_join",
@@ -2961,7 +2959,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 194,
+    "version": 195,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4951,11 +4949,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_hold_if_stopped",
-      "signature": "(i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_host_adapter_manifest_len",
       "signature": "() -> (i32)"
     },
@@ -5368,11 +5361,6 @@
       "kind": "func",
       "name": "kernel_send",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_serve_call",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

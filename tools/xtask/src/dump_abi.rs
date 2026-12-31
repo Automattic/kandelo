@@ -5381,7 +5381,7 @@ fn channel_request_wire() -> Value {
     })
 }
 
-/// `kernel_serve_call`: its options and its answers.
+/// How the kernel serves one request: the options and the answers.
 fn serve_call_wire() -> Value {
     use shared::abi::serve_call::*;
     json!({

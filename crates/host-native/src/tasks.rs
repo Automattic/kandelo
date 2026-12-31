@@ -27,22 +27,6 @@ pub enum Event {
     Link(crate::links::News),
 }
 
-/// A request the kernel keeps until it can be finished.
-pub struct Parked {
-    pub generation: u64,
-    /// Set if the thread waits only for its process to go on.
-    pub held: Option<Held>,
-}
-
-/// Where a thread of a stopped process waits.
-#[derive(Clone, Copy)]
-pub enum Held {
-    /// Its request has not been served.
-    Request,
-    /// The answer is in its channel, but it does not know.
-    Answer,
-}
-
 /// Where a thread starts.
 pub enum Start {
     Main(Startup),
@@ -64,9 +48,10 @@ struct Task {
     channel: u64,
     /// The kernel's id of its slot. The main thread has none.
     slot: Option<u32>,
-    parked: Option<Parked>,
-    /// Tells the listener that the request it announced was answered.
-    answered: Sender<()>,
+    /// The kernel keeps its request until it can answer.
+    waits: bool,
+    /// Tells the listener to look at the channel again.
+    look: Sender<()>,
     listener: JoinHandle<()>,
     thread: JoinHandle<()>,
 }
@@ -143,10 +128,9 @@ impl Tasks {
         Ok(self.task(tid)?.pid)
     }
 
-    /// The memory of a thread's program, and where its channel is there.
-    pub fn channel(&self, tid: u32) -> Result<(SharedMemory, u64)> {
-        let task = self.task(tid)?;
-        Ok((task.memory.clone(), task.channel))
+    /// Where a thread has its channel.
+    pub fn channel(&self, tid: u32) -> Result<u64> {
+        Ok(self.task(tid)?.channel)
     }
 
     /// Whether any thread of process `pid` is left.
@@ -184,7 +168,7 @@ impl Tasks {
                 let result = guest.run(channel, start);
                 let _ = send.send(Event::Ended(tid, result));
             })?;
-        let (answered, wait) = std::sync::mpsc::channel();
+        let (look, wait) = std::sync::mpsc::channel();
         let (shared, send) = (memory.clone(), self.send.clone());
         let listener = thread::Builder::new()
             .name(format!("channel {tid}"))
@@ -196,8 +180,8 @@ impl Tasks {
                 memory,
                 channel,
                 slot,
-                parked: None,
-                answered,
+                waits: false,
+                look,
                 listener,
                 thread,
             },
@@ -210,41 +194,30 @@ impl Tasks {
         let describe = |(tid, task): (&u32, &Task)| {
             let pending = atomic_status(&task.memory, task.channel).load(Ordering::Acquire) == ChannelStatus::Pending as u32;
             let call = read(&task.memory, task.channel + SYSCALL_OFFSET as u64, 4).map_or(0, |bytes| u32_at(&bytes, 0));
-            let does = match (&task.parked, pending) {
-                (Some(_), _) => format!("waits in the kernel in call {call}"),
-                (None, true) => format!("has asked for call {call}"),
-                (None, false) => format!("runs after call {call}"),
+            let does = match (task.waits, pending) {
+                (true, _) => format!("waits in the kernel in call {call}"),
+                (false, true) => format!("has asked for call {call}"),
+                (false, false) => format!("runs after call {call}"),
             };
             format!("thread {tid} of process {} {does}", task.pid)
         };
         self.tasks.iter().map(describe).collect::<Vec<_>>().join(", ")
     }
 
-    pub fn park(&mut self, tid: u32, parked: Parked) -> Result<()> {
-        self.tasks
-            .get_mut(&tid)
-            .context("a request without a thread")?
-            .parked = Some(parked);
-        Ok(())
+    /// The kernel keeps the request of thread `tid`.
+    pub fn waits(&mut self, tid: u32) {
+        if let Some(task) = self.tasks.get_mut(&tid) {
+            task.waits = true;
+        }
     }
 
-    /// The request that the kernel has finished now.
-    pub fn unpark(&mut self, tid: u32, generation: u64) -> Result<Parked> {
-        self.tasks
-            .get_mut(&tid)
-            .and_then(|task| {
-                task.parked
-                    .take_if(|parked| parked.generation == generation)
-            })
-            .context("completion did not match a parked request")
-    }
-
-    /// Let the guest see the answer that is in the channel.
-    pub fn answer(&self, tid: u32) -> Result<()> {
-        let task = self.task(tid)?;
-        task.publish(ChannelStatus::Complete)?;
-        let _ = task.answered.send(());
-        Ok(())
+    /// The channel of thread `tid` may have a request for the kernel, or gets
+    /// one next. The thread can be gone.
+    pub fn look_again(&mut self, tid: u32) {
+        if let Some(task) = self.tasks.get_mut(&tid) {
+            task.waits = false;
+            let _ = task.look.send(());
+        }
     }
 
     /// Put away a thread that has left the guest. Returns its slot, which
@@ -255,7 +228,7 @@ impl Tasks {
             .remove(&tid)
             .context("an unknown guest thread ended")?;
         task.publish(ChannelStatus::Teardown)?;
-        drop(task.answered);
+        drop(task.look);
         for thread in [task.thread, task.listener] {
             thread
                 .join()
@@ -283,13 +256,13 @@ impl Task {
 
 /// Announce every request in `channel`. The guest wakes one waiter when it
 /// posts a request, which is this one: the guest itself waits only while a
-/// request is pending, and then this waits for the pump's answer.
+/// request is pending, and then this waits until the pump says to look again.
 fn listen(
     memory: &SharedMemory,
     channel: u64,
     tid: u32,
     events: &Sender<Event>,
-    answered: &Receiver<()>,
+    look: &Receiver<()>,
 ) {
     loop {
         let status = atomic_status(memory, channel).load(Ordering::Acquire);
@@ -297,7 +270,7 @@ fn listen(
             return;
         }
         if status == ChannelStatus::Pending as u32 {
-            if events.send(Event::Request(tid)).is_err() || answered.recv().is_err() {
+            if events.send(Event::Request(tid)).is_err() || look.recv().is_err() {
                 return;
             }
         } else if memory.atomic_wait32(channel, status, None).is_err() {

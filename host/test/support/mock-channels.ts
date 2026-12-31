@@ -155,8 +155,8 @@ export function modeledChannels(memory: WebAssembly.Memory, modeled: () => Recor
     if (bound < 0) return bound;
     const scratch = new DataView(memory.buffer, Number(room));
     new Uint8Array(memory.buffer, Number(room), CH_DATA).set(new Uint8Array(program.buffer, channel, CH_DATA));
-    if (kernel.kernel_serve_call) {
-      const served = Number(kernel.kernel_serve_call(room, CH_DATA, pid, tid, 0));
+    if (kernel.serve_call) {
+      const served = Number(kernel.serve_call(room, CH_DATA, pid, tid, 0));
       if (served < 0) return served;
       if (served >= SERVE_CALL.ended) return left.events;
     } else {

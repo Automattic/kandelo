@@ -1414,10 +1414,8 @@ pub mod wait_completion_wire {
     /// decided it. The host must not publish it again: it only retires its
     /// own bookkeeping for the request (and re-listens on the channel).
     pub const FLAG_PUBLISHED: u32 = 4;
-    /// This was no system call: the process of the thread was stopped
-    /// (`kernel_hold_if_stopped`), and goes on now. The host does with the
-    /// thread what it held back. Or the thread is one of a memory group and has
-    /// its answer: the host looks for its next request.
+    /// The process of the thread was stopped and goes on now, or the thread has
+    /// its answer: the host looks at its channel again.
     pub const FLAG_CONTINUED: u32 = 8;
     /// No wait at all: process `pid` ended. `value` is its exit status, or
     /// 128 and the signal that ended it, and `tid` is the parent it had. The
@@ -4007,7 +4005,9 @@ pub mod abi {
     ///     (`machine_request_wire::FIRST_HOST_REQUEST`).
     /// 194: a thread of a replaced program may ask once more after it was told to
     ///     leave (`channel_request::LISTEN`).
-    pub const HOST_ADAPTER_VERSION: u32 = 194;
+    /// 195: the kernel alone serves requests: `kernel_serve_call` and
+    ///     `kernel_hold_if_stopped` are gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 195;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4111,7 +4111,7 @@ pub mod abi {
         }
     }
 
-    /// `kernel_serve_call` serves one request of a program: the whole of what
+    /// How the kernel serves one request of a program: the whole of what
     /// the kernel does for it, in one entry. It answers 0, the number of a
     /// caught signal whose delivery record it left at `channel::SIG_BASE`,
     /// `ENDED` plus the signal that ended the process, or a negative errno if
@@ -4220,7 +4220,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_group_place_reserve"),
         HostAdapterKernelExport::optional("kernel_group_place_stop"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
-        HostAdapterKernelExport::required("kernel_hold_if_stopped"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_host_program_layout"),
@@ -4276,7 +4275,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
-        HostAdapterKernelExport::required("kernel_serve_call"),
         HostAdapterKernelExport::required("kernel_session_attach"),
         HostAdapterKernelExport::required("kernel_session_host"),
         HostAdapterKernelExport::required("kernel_session_join"),
