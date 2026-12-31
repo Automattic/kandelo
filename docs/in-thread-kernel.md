@@ -885,6 +885,15 @@ Worker it owns.
 - `createWorker` has returned when the engine refuses a Worker. The supervisor
   then answers `refused`, not `error`: nothing ran, so `fork` and `vfork` can
   still fail with `EAGAIN`, and the memory can be used again at once.
+  Some refusals come later, as an `error` event: Node has no file descriptor
+  left (`ERR_WORKER_INIT_FAILED`), or a browser could not load the script. So
+  the supervisor has to know whether a Worker ran anything. Its messages cannot
+  say it, since an engine may deliver an `error` before a message that the
+  Worker sent earlier. Each launch has one shared word instead
+  (`createWorkerBeginning`): the Worker marks it with its life lock held and
+  before it runs anything, and the supervisor marks it when the Worker fails or
+  ends. Whoever is first decides. A Worker that the supervisor gave up never
+  begins, and its launch is answered `refused`.
 - A launch therefore takes the supervisor and the spare Worker several
   messages, after both may have been idle for long. On WebKit an idle worker
   can ignore its messages for a second after the first

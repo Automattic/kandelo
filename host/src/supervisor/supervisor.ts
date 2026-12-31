@@ -20,6 +20,7 @@ import type { WorkerAdapter, WorkerHandle } from "../shared/worker-adapter";
 import type { DirectKernelPreparation } from "../direct/direct-workers";
 import { DirectLockObserver } from "../direct/direct-lock-observer";
 import { createWorkerQuiescence, type WorkerQuiescence } from "../program/worker-quiescence";
+import { giveUpWorkerThatNeverBegan } from "./life-lock";
 import {
   isInstancesDrainedMessage, isLifeLockHeldMessage,
   type KernelPortMessage,
@@ -60,6 +61,8 @@ interface Supervised {
   readonly direct: SupervisedWorkerDirect | undefined;
   /** The Worker is known to be gone: its exit or error event. */
   gone: boolean;
+  /** Whether a request waits for its life lock. */
+  watched: boolean;
   /**
    * The Worker can no longer run kernel code: its life lock was released.
    * It may still be alive, draining and posting its terminal fence.
@@ -123,10 +126,12 @@ export function runWorkerSupervisor(
     poisonIfHolder(record.direct);
   };
 
-  /** The Worker said it holds its life lock (`kandelo_life_lock_held`). */
+  /** The Worker said that it holds its life lock (`kandelo_life_lock_held`),
+   * or it failed and that message is late, or lost with it. */
   const watchLifeLock = (record: Supervised): void => {
     const direct = record.direct;
-    if (direct === undefined || options.locks === undefined) return;
+    if (direct === undefined || options.locks === undefined || record.watched) return;
+    record.watched = true;
     // Queued behind the Worker's own hold, so the grant comes exactly when
     // the Worker can no longer run kernel code: it ended (however it ended,
     // with or without an event) or its process activation finished. Only
@@ -143,6 +148,9 @@ export function runWorkerSupervisor(
   };
 
   const create = (id: number, kernelPort: MessagePort, direct: SupervisedWorkerDirect | undefined): void => {
+    // This is no crash: nothing ran, so a fork can still fail.
+    const refused = (failure: Error): void =>
+      post({ type: "refused", id, message: failure.message, name: failure.name, stack: failure.stack });
     let handle: WorkerHandle;
     try {
       // The Worker reads its init from the kernel Worker on this port; the
@@ -151,14 +159,12 @@ export function runWorkerSupervisor(
         { type: "kandelo_kernel_port", port: kernelPort } satisfies KernelPortMessage, [kernelPort]);
     } catch (error) {
       kernelPort.close();
-      // The kernel's createWorker returned already. This is no crash: nothing
-      // ran, so a fork can still fail.
-      const failure = error instanceof Error ? error : new Error(String(error));
-      post({ type: "refused", id, message: failure.message, name: failure.name, stack: failure.stack });
+      // The kernel's createWorker returned already.
+      refused(error instanceof Error ? error : new Error(String(error)));
       return;
     }
     const record: Supervised = {
-      id, handle, direct, gone: false, outOfKernel: false, terminating: false, exited: false,
+      id, handle, direct, gone: false, watched: false, outOfKernel: false, terminating: false, exited: false,
       fence: createWorkerQuiescence(), drained: createWorkerQuiescence(),
     };
     workers.set(id, record);
@@ -179,8 +185,20 @@ export function runWorkerSupervisor(
       // fork_resume_connect hands its generator channel this way).
       post({ type: "message", id, message }, relayedTransferables(message));
     });
+    // Some refusals come only now: Node has no file descriptor left, or a
+    // browser could not load the script. The Worker never had the boot area
+    // or a lock, which it takes only once it has begun.
+    const neverBegan = (): boolean =>
+      direct !== undefined && !record.terminating && giveUpWorkerThatNeverBegan(direct.beginning);
     handle.on("error", (error: Error) => {
       gone(record);
+      if (neverBegan()) {
+        workers.delete(id);
+        refused(error);
+        void end(record);
+        return;
+      }
+      watchLifeLock(record);
       post({ type: "error", id, message: error.message, name: error.name, stack: error.stack });
     });
     handle.on("exit", (code: number) => {
@@ -188,6 +206,13 @@ export function runWorkerSupervisor(
       record.exited = true;
       // With Web Locks its life lock says it, which in a browser is later.
       if (direct !== undefined && options.locks === undefined) observer?.giveBootAreaBack(direct.owner);
+      if (workers.get(id) !== record) return; // It was refused.
+      if (neverBegan()) {
+        workers.delete(id);
+        refused(new Error(`The Worker ended before it began (exit code ${code})`));
+        return;
+      }
+      watchLifeLock(record);
       post({ type: "exit", id, code });
       if (!record.terminating) workers.delete(id);
     });

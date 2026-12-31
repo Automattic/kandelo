@@ -16,6 +16,8 @@ export interface SupervisedWorkerDirect {
   owner: number;
   /** Web Lock the Worker holds while it can run kernel code. */
   lifeLock: string;
+  /** Settles whether the Worker runs anything (`createWorkerBeginning`). */
+  beginning: Int32Array;
 }
 
 export type KernelToSupervisorMessage =
@@ -37,7 +39,7 @@ export type SupervisorToKernelMessage =
   /** Worker `id` posted `message`. */
   | { type: "message"; id: number; message: unknown }
   | { type: "error"; id: number; message: string; name?: string; stack?: string }
-  /** The engine made no Worker for `id`. Nothing else about it follows. */
+  /** Worker `id` was not made, or failed before it ran anything. Nothing else about it follows. */
   | { type: "refused"; id: number; message: string; name?: string; stack?: string }
   | { type: "exit"; id: number; code: number }
   /** The terminate requested for `id` finished. */
