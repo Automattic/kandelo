@@ -132,6 +132,9 @@ pub fn start(
     if record.value(wire::PROCESSORS) != 0 {
         syscalls::set_online_cpus(record.value(wire::PROCESSORS).min(u32::MAX.into()) as u32);
     }
+    if record.value(wire::MOST_TASKS) != 0 {
+        table.limit_tasks(record.number(wire::MOST_TASKS, "the number of processes and threads")?);
+    }
     let width = |flag, bytes| if record.has(flag) { bytes } else { 0 };
     syscall_trace::log_calls(width(wire::LOG_CALLS_32, 4) | width(wire::LOG_CALLS_64, 8));
     set_budgets(&record)?;
@@ -478,7 +481,7 @@ mod tests {
         let good = record(&[]);
         for length in [0, 1, good.len() - 1] {
             let refusal = begin(&good[..length]).unwrap_err();
-            assert_eq!((refusal.errno, refusal.reason.contains("152")), (Errno::EINVAL, true), "{}", refusal.reason);
+            assert_eq!((refusal.errno, refusal.reason.contains("160")), (Errno::EINVAL, true), "{}", refusal.reason);
         }
         for (more, errno, reason) in [
             (&[(wire::FLAGS, 1 << 40)][..], Errno::EINVAL, "unknown flags 0x10000000000"),
@@ -488,6 +491,7 @@ mod tests {
             (&[(wire::GROUP_BYTES, 1 << 30)], Errno::EINVAL, "memory for memory groups"),
             (&[(wire::GROUP_BYTES, u64::MAX), (wire::GROUPS, 1)], Errno::EINVAL, "memory for memory groups"),
             (&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 1 << 32)], Errno::EINVAL, "number of memory groups"),
+            (&[(wire::MOST_TASKS, 1 << 32)], Errno::EINVAL, "number of processes and threads"),
             (&[(wire::SOUND, 9)], Errno::EINVAL, "way to play sound"),
             (&[(wire::FLAGS, wire::DISK_MUST_EXIST)], Errno::EINVAL, "only a saved computer has a disk"),
             (&[(wire::FLAGS, wire::SAVED_COMPUTER)], Errno::EINVAL, "needs an image, or a disk"),

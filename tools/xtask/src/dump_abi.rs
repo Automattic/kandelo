@@ -5466,6 +5466,7 @@ fn computer_start_wire() -> Value {
             "groups": wire::GROUPS,
             "sound": wire::SOUND,
             "programContract": wire::PROGRAM_CONTRACT,
+            "mostTasks": wire::MOST_TASKS,
         },
         "bytes": wire::RECORD_BYTES,
         "flags": {

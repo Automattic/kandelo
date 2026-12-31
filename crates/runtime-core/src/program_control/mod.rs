@@ -29,7 +29,7 @@ mod tests;
 use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
 use ending::{Program, Step};
 use launching::Launch;
-pub use launching::{Backend, Found, LaunchKernel, Order, Place};
+pub use launching::{Backend, Found, LaunchKernel, NotOpen, Order, Place};
 use memory::Memories;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::program_control::{

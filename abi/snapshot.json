@@ -1404,7 +1404,7 @@
     }
   },
   "computer_start_wire": {
-    "bytes": 152,
+    "bytes": 160,
     "fields": {
       "buildEpoch": 10,
       "buildSeed": 9,
@@ -1416,6 +1416,7 @@
       "imageLength": 4,
       "kernelPages": 2,
       "metadataBytes": 3,
+      "mostTasks": 19,
       "processors": 1,
       "programContract": 15,
       "sound": 14
@@ -2661,7 +2662,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 213,
+      "required_host_adapter_version": 214,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2949,7 +2950,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 213,
+    "version": 214,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

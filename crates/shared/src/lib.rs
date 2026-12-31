@@ -816,7 +816,11 @@ pub mod computer_start_wire {
     /// because it is stamped on the finished kernel file, so no code in it can
     /// know its own.
     pub const PROGRAM_CONTRACT: usize = 15;
-    pub const FIELDS: usize = 19;
+    /// How many processes and threads may live at once. Each needs a thread of
+    /// the host, and an engine can have a limit that it does not tell. 0 if the
+    /// host knows of none.
+    pub const MOST_TASKS: usize = 19;
+    pub const FIELDS: usize = 20;
     pub const RECORD_BYTES: usize = 8 * FIELDS;
 
     pub const HAS_IMAGE_DIGEST: u64 = 1 << 0;
@@ -4057,7 +4061,9 @@ pub mod abi {
     ///     threads made no more calls (`program_control::outcome`).
     /// 213: a program can hand out its functions by index, and its resume map
     ///     then lists none (`program_extensions::fork_functions_v1`).
-    pub const HOST_ADAPTER_VERSION: u32 = 213;
+    /// 214: the start record says how many processes and threads may live at
+    ///     once (`MOST_TASKS`).
+    pub const HOST_ADAPTER_VERSION: u32 = 214;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

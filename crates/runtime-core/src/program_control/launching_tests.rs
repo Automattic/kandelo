@@ -15,7 +15,7 @@ pub(super) struct NoLaunches {
 }
 
 impl LaunchKernel for NoLaunches {
-    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> { Ok((order.caller_pid, REQUEST)) }
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), NotOpen> { Ok((order.caller_pid, REQUEST)) }
     fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> {
         Ok(Found { target: TARGET, backend: Backend::Own })
     }
@@ -39,7 +39,7 @@ const TARGET: u32 = 6;
 /// A kernel that does what a test says and writes down what it was asked.
 struct Fake {
     /// What the next calls answer. The last one stays.
-    open: Vec<Result<(u32, u32), Errno>>,
+    open: Vec<Result<(u32, u32), NotOpen>>,
     find: Vec<Result<Backend, Errno>>,
     place: Place,
     ended: bool,
@@ -55,7 +55,7 @@ fn next<T: Copy>(answers: &mut Vec<T>) -> T {
 }
 
 impl LaunchKernel for Fake {
-    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), NotOpen> {
         assert_eq!((order.pid, order.caller_pid, order.caller_tid), (0, PARENT, PARENT + 90));
         if self.place.makes_child() { next(&mut self.open) } else { Ok((PARENT, REQUEST)) }
     }
@@ -184,7 +184,7 @@ fn a_program_starts_once_it_is_prepared_and_committed() {
 #[test]
 fn a_program_that_is_still_arriving_is_asked_for_again() {
     let (mut machine, effects) = Machine::new(|kernel| {
-        kernel.open = vec![Err(Errno::EAGAIN), Ok((CHILD, REQUEST))];
+        kernel.open = vec![Err(NotOpen::Arriving), Ok((CHILD, REQUEST))];
         kernel.find = vec![Err(Errno::EAGAIN), Err(Errno::EAGAIN), Ok(Backend::Own)];
     });
     const AWAIT: (u32, u32) = (effect::AWAIT_CONTENT, 0);
@@ -196,6 +196,13 @@ fn a_program_that_is_still_arriving_is_asked_for_again() {
         effects = machine.tell(&[(fact::CONTENT, 1, 0)]);
     }
     assert_eq!(effects, [PREPARE]);
+}
+
+#[test]
+fn no_room_for_a_child_is_no_wait_for_bytes() {
+    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EAGAIN))]);
+    assert_eq!((effects, machine.over()), (vec![], true));
+    assert_eq!(machine.kernel.answers, [Err(Errno::EAGAIN)]);
 }
 
 #[test]
@@ -221,7 +228,7 @@ fn it_waits_as_long_as_bytes_are_on_their_way_and_not_much_longer() {
 #[test]
 fn every_failure_reaches_the_caller_and_takes_the_child_back() {
     // Before there is a child there is nothing to give up.
-    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(Errno::EACCES)]);
+    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EACCES))]);
     assert_eq!((effects, machine.over()), (vec![], true));
     assert_eq!(machine.kernel.answers, [Err(Errno::EACCES)]);
 
@@ -441,7 +448,7 @@ fn a_fork_that_fails_takes_its_child_back() {
         assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Err(Errno::ENOMEM)][..], true));
         let (machine, effects) = Machine::new(|kernel| {
             kernel.place = place;
-            kernel.open = vec![Err(Errno::EAGAIN)];
+            kernel.open = vec![Err(NotOpen::Refused(Errno::EAGAIN))];
         });
         assert_eq!((effects, machine.over()), (vec![], true));
         assert_eq!(machine.kernel.answers, [Err(Errno::EAGAIN)]);

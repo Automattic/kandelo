@@ -85,6 +85,7 @@ export interface ComputerConfig {
   directSyscalls?: boolean;
   /** Threads that a program can have if it does not say. */
   defaultThreadSlots?: number;
+  mostTasks?: number;
   exchange?: KernelConfig["exchange"];
 }
 
@@ -132,6 +133,7 @@ export async function startComputer<Image extends LaunchedImage>(
   const kernel = new KernelDriver({
     maxProcessPages: config.maxMemoryPages,
     defaultThreadSlots: config.defaultThreadSlots,
+    mostTasks: config.mostTasks,
     kernelMaxPages: config.kernelMaxPages,
     rootfsMetadataBytes: config.rootfsMetadataBytes,
     directSyscalls: config.directSyscalls,
