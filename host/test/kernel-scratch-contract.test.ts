@@ -800,6 +800,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#onGroupMemoryWoken::kernel-export-direct-use::woken(resource, token)",
   ),
+  // A thread by pid and number, and why its Worker ended.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.workerLeft::kernel-export-direct-use::left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause))",
+  ),
   // Memory groups by number, and the place of a program in one by pid and image
   // generation. No kernel pointer crosses these.
   reviewedScalarKernelExportCall(
