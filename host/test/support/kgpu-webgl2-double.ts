@@ -723,6 +723,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let colorMask = [true, true, true, true];
   let depthMask = true;
   let depthFunc = 0x0201;
+  const stencilKeeps = { [FRONT]: true, [BACK]: true } as Record<number, boolean>;
   let depthRange = [0, 1];
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
@@ -1993,7 +1994,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     stencilFuncSeparate(face: number, func: number, ref: number, mask: number) {
       for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilFunc[f] = [func, ref, mask >>> 0];
     },
-    stencilOpSeparate(_face: number, _fail: number, _zfail: number, _zpass: number) {},
+    stencilOpSeparate(face: number, fail: number, zfail: number, zpass: number) {
+      for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilKeeps[f] = [fail, zfail, zpass].every(op => op === 0x1e00);
+    },
     stencilMask(mask: number) { stencilMask[FRONT] = stencilMask[BACK] = mask >>> 0; },
     cullFace(_mode: number) {},
     frontFace(_mode: number) {},
@@ -2095,8 +2098,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * one vec4 uniform, one vec4 varying the vertex shader copies from
      * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
      * which reads texel (0, 0) of level 0 of an image of bytes or packed
-     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test, the depth
-     * test and the color and depth masks apply; with blending, the stencil test or culling enabled, or
+     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test, a stencil
+     * test that keeps the stencil, the depth test and the color and depth masks apply; with
+     * blending, a stencil operation other than KEEP or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
      * pixels. The executor's read of depth and stencil is the exception:
      * its stencil draws pass the test and add as it sets them. A pixel is written when its center is inside the triangle
@@ -2135,7 +2139,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         });
         return true;
       }
-      if (mode !== 4 || [BLEND, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
+      const writesStencil = caps.has(STENCIL_TEST) && !(stencilKeeps[FRONT] && stencilKeeps[BACK]);
+      if (mode !== 4 || writesStencil || [BLEND, CULL_FACE].some(c => caps.has(c))) return false;
       // The executor's copy of a level of a 2D texture
       // (crates/gpu-executor/src/webgl/copies.rs `level_by_draw`): each
       // pixel takes the texel at its position in the base level.
@@ -2195,6 +2200,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (!color || color.float) return false;
       const [vx, vy, vw, vh] = viewportBox;
       const tested = caps.has(DEPTH_TEST) ? gl.values(fb.depth, 'depth') : null;
+      const compares = (func: number, a: number, b: number) =>
+        [false, a < b, a === b, a <= b, a > b, a !== b, a >= b, true][func - 0x0200]!;
+      const stencilled = caps.has(STENCIL_TEST) ? gl.values(fb.stencil, 'stencil') : null;
+      const [stencilCompare, stencilRef, stencilValueMask] = stencilFunc[FRONT]!;
       for (let instance = 0; instance < instances; instance++) for (let t = 0; t + 2 < count; t += 3) {
         const verts = [0, 1, 2].map(k => {
           const v = index(t + k), p = fetch(positionAt, v, instance);
@@ -2212,11 +2221,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           const w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
           const w2 = 1 - w0 - w1;
           if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-          // A framebuffer with no depth buffer passes every fragment.
+          // A framebuffer with no stencil or depth buffer passes every
+          // fragment.
+          const held = stencilled?.get(y * color.width + x) ?? 0;
+          if (stencilled && !compares(stencilCompare!, stencilRef! & stencilValueMask!, held & stencilValueMask!)) continue;
           if (tested) {
-            const z = Math.fround(w0 * a.z + w1 * b.z + w2 * c.z), held = tested.get(y * color.width + x);
-            const passes = [false, z < held, z === held, z <= held, z > held, z !== held, z >= held, true][depthFunc - 0x0200];
-            if (!passes) continue;
+            const z = Math.fround(w0 * a.z + w1 * b.z + w2 * c.z);
+            if (!compares(depthFunc, z, tested.get(y * color.width + x))) continue;
             if (depthMask) tested.set(y * color.width + x, z);
           }
           const rgba = [0, 1, 2, 3].map(k => unorm(w0 * a.c[k]! + w1 * b.c[k]! + w2 * c.c[k]!));

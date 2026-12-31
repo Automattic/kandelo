@@ -4,12 +4,14 @@
  *
  * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
  * as an EGLImage and makes a renderbuffer its sibling, the color of a
- * framebuffer object. It gives a GL buffer the vertices of a triangle that
+ * framebuffer object. Its pbuffer has 24 bits of depth and 8 of stencil.
+ * It gives a GL buffer the vertices of a triangle that
  * covers the target, links a program, sets its color uniform and uses it,
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
  * color, clears an RGBA4 renderbuffer of one pixel with it and a
- * renderbuffer of 16 bits of depth to the depth 0.25, gives a
+ * renderbuffer of 16 bits of depth to the depth 0.25, clears the depth of
+ * its pbuffer to 0.25 and the stencil to 0xa5, gives a
  * texture, each face of a cube map texture, a texture of RGB bytes, a
  * texture of RGB 5-6-5 shorts and a texture of luminance-alpha bytes one
  * texel, prints "ready", and waits for a byte on its standard input. The
@@ -33,7 +35,12 @@
  * framebuffer object it draws the triangle at the depth 0.3, which the
  * depth test refuses, and prints "farther r g b a": the color of the
  * renderbuffer. It draws at the depth 0.2 and prints "nearer r g b a":
- * the color of the uniform. No framebuffer object takes a luminance-alpha
+ * the color of the uniform. It clears the color of its pbuffer, draws
+ * into it at the same two depths and prints "surface-farther r g b a" and
+ * "surface-nearer r g b a". It clears the color again, draws with a stencil
+ * test that passes where the stencil is 0xa4 and prints "other r g b a":
+ * the clear color. It draws where the stencil is 0xa5 and prints
+ * "same r g b a": the color of the uniform. No framebuffer object takes a luminance-alpha
  * texture, so it draws the triangle into the first texture with a program
  * that samples the luminance-alpha texture, and prints "sampled r g b a".
  * The program then makes a second context,
@@ -129,7 +136,8 @@ int main(int argc, char **argv) {
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) return fail("eglInitialize", eglGetError());
   const EGLint config_attribs[] = {
       EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE,
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+      EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE,
   };
   EGLConfig config;
   EGLint count = 0;
@@ -172,6 +180,9 @@ int main(int argc, char **argv) {
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
   glClearDepthf(0.25f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glClearStencil(0xa5);
+  glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
   glBindFramebuffer(GL_FRAMEBUFFER, bound);
   glDeleteFramebuffers(1, &scratch);
   const unsigned char texel[4] = {10, 20, 30, 40};
@@ -247,8 +258,26 @@ int main(int argc, char **argv) {
     glDepthRangef(0.2f, 0.2f);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("nearer")) return 1;
-    glDisable(GL_DEPTH_TEST);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDepthRangef(0.3f, 0.3f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("surface-farther")) return 1;
+    glDepthRangef(0.2f, 0.2f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("surface-nearer")) return 1;
+    glDisable(GL_DEPTH_TEST);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 0xa4, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("other")) return 1;
+    glStencilFunc(GL_EQUAL, 0xa5, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("same")) return 1;
+    glDisable(GL_STENCIL_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     glUseProgram(program_of("precision mediump float; uniform sampler2D gray; void main() { gl_FragColor = texture2D(gray, vec2(0.5)); }"));
     glBindTexture(GL_TEXTURE_2D, gray);

@@ -169,6 +169,22 @@ impl WebglBackend {
         Ok((state, &mut self.held))
     }
 
+    /// Append the depth and the stencil of the renderbuffer object `from`
+    /// to the snapshot bytes, as `Backend::renderbuffer_depth_read` does.
+    fn depth_read(&mut self, from: u32, size: [u32; 2], internalformat: u32, texels: (u32, u32)) -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
+        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, texels.0, texels.1).ok_or(EINVAL)? as usize;
+        self.alive()?;
+        let Self { held, copies, .. } = self;
+        let [depth, stencil] = copies.depth_stencil_read(held, from, internalformat, texels, width, height)?;
+        let mut rows = alloc::vec![0; depth.len() / 4 * texel];
+        let pixels = depth.as_chunks().0.iter().zip(stencil.as_chunks::<4>().0);
+        for ((depth, stencil), out) in pixels.zip(rows.chunks_exact_mut(texel)) {
+            crate::depth_stencil::join_texel(f32::from_le_bytes(*depth), stencil[0], texels.1, out);
+        }
+        gl::snapshot_keep(&rows)
+    }
+
     /// The context's texture `name`, bound to its target for GL work.
     fn bound_texture(&mut self, context: u32, name: u32) -> Result<&mut Texture, i32> {
         let (state, held) = self.context(context)?;
@@ -1826,18 +1842,14 @@ impl Backend for WebglBackend {
 
     fn renderbuffer_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32,
         texels: (u32, u32)) -> Result<u32, i32> {
-        let [width, height] = size.map(|side| side as i32);
-        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, texels.0, texels.1).ok_or(EINVAL)? as usize;
-        self.alive()?;
-        let Self { contexts, held, copies, .. } = self;
-        let object = contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?.object;
-        let [depth, stencil] = copies.depth_stencil_read(held, object, internalformat, texels, width, height)?;
-        let mut rows = alloc::vec![0; depth.len() / 4 * texel];
-        let pixels = depth.as_chunks().0.iter().zip(stencil.as_chunks::<4>().0);
-        for ((depth, stencil), out) in pixels.zip(rows.chunks_exact_mut(texel)) {
-            crate::depth_stencil::join_texel(f32::from_le_bytes(*depth), stencil[0], texels.1, out);
-        }
-        gl::snapshot_keep(&rows)
+        let renderbuffer = self.contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?;
+        self.depth_read(renderbuffer.object, size, internalformat, texels)
+    }
+
+    fn surface_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32,
+        texels: (u32, u32)) -> Result<u32, i32> {
+        let surface = self.contexts.get(context).and_then(|c| c.surfaces.get(name)).ok_or(ENOENT)?;
+        self.depth_read(surface.depth_stencil, size, internalformat, texels)
     }
 
     fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {

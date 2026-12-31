@@ -21,8 +21,9 @@
 //! executor of the new host reports it lost, and the guest sees a reset,
 //! which is what happened to it.
 //!
-//! Carried: surfaces with no depth and no stencil (a pbuffer with its
-//! color, a window with the BOs it names), buffers with their stores,
+//! Carried: surfaces with one sample (a pbuffer with its color, a window
+//! with the BOs it names, both with their depth and stencil), buffers with
+//! their stores,
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
 //! context, and which program is in use, 2D and cube map textures with
 //! their parameters (one that is a BO sibling, and one whose every image
@@ -33,8 +34,9 @@
 //! their draw buffers and their read buffer, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
 //! clear color, the clear-time and draw-time state, and which surface and
-//! framebuffer object are bound. The stores, the texels and the pixels of
-//! the renderbuffers of one context are at most `CONTENT_BYTES` together.
+//! framebuffer object are bound. The stores, the texels, the pixels of the
+//! renderbuffers and the depth and stencil of the surfaces of one context
+//! are at most `CONTENT_BYTES` together.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -70,7 +72,8 @@ pub(crate) const STREAM_BYTES: usize =
     STREAM_HEADER_SIZE + STREAM_RECORDS * (RECORD_HEADER_SIZE + MAX_PAYLOAD_SIZE as usize);
 
 /// The most bytes the stores of the buffers, the texels of the textures and
-/// the pixels of the renderbuffers of one carried context hold together. The shell keeps at most 2 GiB of
+/// the pixels of the renderbuffers and the depth and stencil of the surfaces
+/// of one carried context hold together. The shell keeps at most 2 GiB of
 /// snapshot bytes for the device, and a context past this budget is not
 /// carried.
 const CONTENT_BYTES: u64 = 256 << 20;
@@ -110,10 +113,12 @@ pub(crate) struct Program {
 /// texture, face and level, and the pixels of each storage of
 /// `Carried::storages` that is not empty, by its renderbuffer: the
 /// `width * height * 4` RGBA8 bytes of a color, or the tight rows of the
-/// texels of `Storage::texels`.
+/// texels of `Storage::texels`, and those texels of the depth and stencil of
+/// each surface of `Carried::depths`, by its surface.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
+    pub depths: BTreeMap<u32, u32>,
     pub stores: BTreeMap<u32, u32>,
     pub programs: BTreeMap<u32, Program>,
     pub images: BTreeMap<(u32, u32, i32), u32>,
@@ -236,8 +241,9 @@ impl Image {
     }
 }
 
-/// The storage that a `RenderbufferStorage` gave a renderbuffer: its
-/// internal format, its width and its height.
+/// The storage that a `RenderbufferStorage` gave a renderbuffer, or that a
+/// surface has for its color or for its depth and stencil: its internal
+/// format, its width and its height.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Storage {
     pub internalformat: u32,
@@ -271,6 +277,83 @@ impl Storage {
     fn bytes(&self) -> u64 {
         let [width, height] = self.size;
         width as u64 * height as u64 * self.pair().map_or(4, |pair| u64::from(pair.3))
+    }
+
+    /// The storage of the depth and stencil of a surface of `size` with
+    /// `depth_bits` and `stencil_bits`, in the format that a renderer gives
+    /// it. `None` for a surface with neither.
+    fn of_surface((depth_bits, stencil_bits): (u8, u8), size: [u32; 2]) -> Option<Storage> {
+        let internalformat = match (depth_bits, stencil_bits) {
+            (0, _) => return None,
+            (_, 0) => tex::DEPTH_COMPONENT24,
+            _ => tex::DEPTH24_STENCIL8,
+        };
+        Some(Storage { internalformat, size: size.map(|side| side as i32) })
+    }
+
+    /// The commands that give the pixels at entry `buffer` to the image of
+    /// this storage that framebuffer `draw` holds. No record writes the
+    /// pixels of a renderbuffer or of a surface, so they come from
+    /// `texture` through a blit from `framebuffer`, two names that no
+    /// object of the context has. A blit converts a color to the format of
+    /// the image, and takes depth and stencil only from a texture of the
+    /// same format.
+    fn written(self, buffer: u32, texture: u32, framebuffer: u32, draw: u32) -> impl Iterator<Item = Command> {
+        let Storage { internalformat, size: [width, height] } = self;
+        let (level, buffer_offset) = (0, 0);
+        let upload = match self.texels() {
+            Some((format, type_)) => {
+                let (target, depth) = (tex::TEXTURE_2D, 1);
+                Command::TexImage(TexImage {
+                    texture, target, level, internalformat, width, height, depth, format, type_, buffer, buffer_offset,
+                })
+            }
+            None => {
+                let (face, internalformat) = (tex::TEXTURE_2D, tex::RGBA);
+                let (format, type_) = (tex::RGBA, tex::UNSIGNED_BYTE);
+                Command::TextureImage(TextureImage {
+                    texture, face, level, internalformat, width, height, format, type_, buffer, buffer_offset,
+                })
+            }
+        };
+        let blit = BlitFramebuffer {
+            read: framebuffer,
+            draw,
+            src: [0, 0, width, height],
+            dst: [0, 0, width, height],
+            mask: self.points().fold(0, |mask, (_, bit)| mask | bit),
+            filter: tex::NEAREST,
+            resolve: BlitResolve::default(),
+        };
+        let made = [Command::TextureCreate { texture, target: tex::TEXTURE_2D }, upload];
+        made.into_iter()
+            .chain([Command::FramebufferCreate { framebuffer }])
+            .chain(self.attached(framebuffer, fb::TEXTURE, texture, tex::TEXTURE_2D))
+            .chain([
+                Command::BlitFramebuffer(blit),
+                Command::FramebufferDestroy { framebuffer },
+                Command::TextureDestroy { texture },
+            ])
+    }
+
+    /// The attachment points that an image of this storage takes, each with
+    /// its bit of a blit mask.
+    fn points(self) -> impl Iterator<Item = (u32, u32)> {
+        [
+            (fb::COLOR_ATTACHMENT0, CLEAR_COLOR_BIT, self.texels().is_none()),
+            (fb::DEPTH_ATTACHMENT, CLEAR_DEPTH_BIT, fb::has_depth(self.internalformat)),
+            (fb::STENCIL_ATTACHMENT, CLEAR_STENCIL_BIT, fb::has_stencil(self.internalformat)),
+        ]
+        .into_iter()
+        .filter_map(|(attachment, bit, held)| held.then_some((attachment, bit)))
+    }
+
+    /// The commands that attach object `name` of `kind` and `target` to
+    /// each point of `points` of `framebuffer`.
+    fn attached(self, framebuffer: u32, kind: u32, name: u32, target: u32) -> impl Iterator<Item = Command> {
+        self.points().map(move |(attachment, _)| {
+            Command::FramebufferAttach(FramebufferAttach { framebuffer, attachment, kind, name, target, level: 0 })
+        })
     }
 }
 
@@ -388,6 +471,18 @@ impl Carried {
         &self.pbuffers[..self.pbuffer_count]
     }
 
+    /// The storage of the depth and stencil of each surface that has them,
+    /// with its surface. A window has no color buffer only after a swap,
+    /// which leaves its depth and stencil undefined (EGL 1.5 §3.10.1), so
+    /// such a window has none here.
+    pub fn depths(&self, live: &Live) -> Vec<(u32, Storage)> {
+        let pbuffers = self.pbuffers().iter().map(|p| (p.surface, (p.depth_bits, p.stencil_bits), [p.width, p.height]));
+        let drawn = live.bo_surfaces.iter().filter(|(_, window)| window.color.is_some());
+        let windows = drawn.map(|(&surface, window)| (surface, window.depth, window.size));
+        let storage = |(surface, bits, size)| Some((surface, Storage::of_surface(bits, size)?));
+        pbuffers.chain(windows).filter_map(storage).collect()
+    }
+
     /// Each image that `streams` writes, with its texture, face and level.
     pub fn images(&self) -> impl Iterator<Item = (u32, u32, i32, Image)> {
         self.textures.iter().flat_map(|(&texture, recorded)| {
@@ -489,7 +584,6 @@ impl Carried {
                     self.pbuffers[at] = self.pbuffers[self.pbuffer_count];
                 }
             }
-            Command::SurfaceBo { depth_bits, stencil_bits, .. } => self.unknown |= (depth_bits | stencil_bits) != 0,
             Command::ProgramDestroy { program } => {
                 if let Some((_, table)) = self.tables.remove(&program) {
                     self.table_bytes -= table.len();
@@ -640,7 +734,8 @@ impl Carried {
                 self.storages.remove(&renderbuffer);
             }
 
-            Command::SurfaceColor { .. }
+            Command::SurfaceBo { .. }
+            | Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
             | Command::SurfaceResolve { .. }
             | Command::TextureCreate { .. }
@@ -689,10 +784,12 @@ impl Carried {
     pub fn carries(&self, live: &Live) -> bool {
         let stores = live.stores.values().map(|store| u64::from(store.size));
         let texels = self.images().map(|(_, _, _, image)| image.bytes());
-        let pixels = self.storages().map(|(_, storage)| storage.bytes());
-        // The color of a pbuffer comes back through a framebuffer object,
+        let depths = self.depths(live);
+        let pixels = self.storages().chain(depths.iter().copied()).map(|(_, storage)| storage.bytes());
+        // The pixels of a surface come back through a framebuffer object,
         // and the pixels of a renderbuffer through two.
-        let scratch = if self.storages().next().is_some() { 2 } else { usize::from(self.pbuffer_count != 0) };
+        let surfaces = usize::from(self.pbuffer_count != 0 || !depths.is_empty());
+        let scratch = if self.storages().next().is_some() { 2 } else { surfaces };
         !self.unknown
             && self.unwritten.is_empty()
             && self.storages.values().all(Option::is_some)
@@ -701,7 +798,6 @@ impl Carried {
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
             && live.bo_surfaces.values().all(|window| window.samples == 0)
-            && self.pbuffers().iter().all(|p| (p.depth_bits | p.stencil_bits) == 0)
             && (scratch == 0
                 || (live.framebuffers.objects.len() + scratch <= MAX_FRAMEBUFFERS_PER_CONTEXT
                     && live.textures.len() < MAX_TEXTURES_PER_CONTEXT))
@@ -716,69 +812,40 @@ impl Carried {
             out.command(Command::RequireEs3Limits);
         }
         // No object of the context has these names, so the texture and the
-        // framebuffer objects that carry the color of a pbuffer or of a
+        // framebuffer objects that carry the pixels of a surface or of a
         // renderbuffer take them.
         let texture = (1..).find(|name| !live.textures.contains_key(name)).unwrap_or(0);
         let mut free = (1..).filter(|name| !live.framebuffers.objects.contains_key(name));
         let [framebuffer, target] = [free.next().unwrap_or(0), free.next().unwrap_or(0)];
+        let depths: BTreeMap<u32, Storage> = self.depths(live).into_iter().collect();
+        let depth = |surface: u32| Some((*depths.get(&surface)?, *contents.depths.get(&surface)?));
         for (p, &at) in self.pbuffers().iter().zip(&contents.pbuffers) {
-            let (width, height) = (p.width as i32, p.height as i32);
-            out.room(9, 1);
-            let buffer = out.entry(Entry::Data { at, len: p.width * p.height * 4 });
-            for command in [
-                Command::SurfaceCreate {
-                    surface: p.surface,
-                    width: p.width,
-                    height: p.height,
-                    depth_bits: 0,
-                    stencil_bits: 0,
-                    format: p.format,
-                },
-                Command::TextureCreate { texture, target: tex::TEXTURE_2D },
-                Command::TextureImage(TextureImage {
-                    texture,
-                    face: tex::TEXTURE_2D,
-                    level: 0,
-                    internalformat: tex::RGBA,
-                    width,
-                    height,
-                    format: tex::RGBA,
-                    type_: tex::UNSIGNED_BYTE,
-                    buffer,
-                    buffer_offset: 0,
-                }),
-                Command::FramebufferCreate { framebuffer },
-                Command::FramebufferAttach(FramebufferAttach {
-                    framebuffer,
-                    attachment: fb::COLOR_ATTACHMENT0,
-                    kind: fb::TEXTURE,
-                    name: texture,
-                    target: tex::TEXTURE_2D,
-                    level: 0,
-                }),
-                Command::SurfaceBind { surface: p.surface },
-                Command::BlitFramebuffer(BlitFramebuffer {
-                    read: framebuffer,
-                    draw: 0,
-                    src: [0, 0, width, height],
-                    dst: [0, 0, width, height],
-                    mask: CLEAR_COLOR_BIT,
-                    filter: tex::NEAREST,
-                    resolve: BlitResolve::default(),
-                }),
-                Command::FramebufferDestroy { framebuffer },
-                Command::TextureDestroy { texture },
-            ] {
-                out.command(command);
+            let Pbuffer { surface, width, height, format, depth_bits, stencil_bits } = *p;
+            out.room(18, 2);
+            out.command(Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits, format });
+            out.command(Command::SurfaceBind { surface });
+            let color = Storage { internalformat: fb::RGBA8, size: [width as i32, height as i32] };
+            for (storage, at) in [(color, at)].into_iter().chain(depth(surface)) {
+                let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
+                for command in storage.written(buffer, texture, framebuffer, 0) {
+                    out.command(command);
+                }
             }
         }
         for (&surface, window) in &live.bo_surfaces {
-            out.room(2, 2);
+            out.room(11, 3);
             let anchor = out.entry(Entry::Bo { bo: window.anchor, access: KGPU_ACCESS_READ });
-            out.command(Command::SurfaceBo { surface, anchor, depth_bits: 0, stencil_bits: 0, samples: 0 });
+            let (depth_bits, stencil_bits) = window.depth;
+            out.command(Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples: 0 });
             if let Some(color) = window.color {
                 let buffer = out.entry(Entry::Bo { bo: color, access: KGPU_ACCESS_WRITE });
                 out.command(Command::SurfaceColor { surface, buffer });
+            }
+            let Some((storage, at)) = depth(surface) else { continue };
+            out.command(Command::SurfaceBind { surface });
+            let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
+            for command in storage.written(buffer, texture, framebuffer, 0) {
+                out.command(command);
             }
         }
         for (&buffer, store) in &live.stores {
@@ -878,63 +945,13 @@ impl Carried {
             let Storage { internalformat, size: [width, height] } = storage;
             out.command(Command::RenderbufferStorage { renderbuffer, internalformat, width, height });
             let Some(&at) = contents.renderbuffers.get(&renderbuffer) else { continue };
-            // No record writes the pixels of a renderbuffer, so they come
-            // from a texture through a blit. A blit converts a color to the
-            // format of the renderbuffer, and takes depth and stencil only
-            // from a texture of the same format.
             out.room(12, 1);
             let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
-            let (level, buffer_offset) = (0, 0);
-            let upload = match storage.texels() {
-                Some((format, type_)) => {
-                    let (target, depth) = (tex::TEXTURE_2D, 1);
-                    Command::TexImage(TexImage {
-                        texture, target, level, internalformat, width, height, depth, format, type_, buffer,
-                        buffer_offset,
-                    })
-                }
-                None => {
-                    let (face, internalformat) = (tex::TEXTURE_2D, tex::RGBA);
-                    let (format, type_) = (tex::RGBA, tex::UNSIGNED_BYTE);
-                    Command::TextureImage(TextureImage {
-                        texture, face, level, internalformat, width, height, format, type_, buffer, buffer_offset,
-                    })
-                }
-            };
-            let points: Vec<(u32, u32)> = [
-                (fb::COLOR_ATTACHMENT0, CLEAR_COLOR_BIT, storage.texels().is_none()),
-                (fb::DEPTH_ATTACHMENT, CLEAR_DEPTH_BIT, fb::has_depth(internalformat)),
-                (fb::STENCIL_ATTACHMENT, CLEAR_STENCIL_BIT, fb::has_stencil(internalformat)),
-            ]
-            .into_iter()
-            .filter_map(|(attachment, bit, held)| held.then_some((attachment, bit)))
-            .collect();
-            let attach = |framebuffer, kind, name, target| {
-                points.iter().map(move |&(attachment, _)| {
-                    Command::FramebufferAttach(FramebufferAttach { framebuffer, attachment, kind, name, target, level })
-                })
-            };
-            let blit = BlitFramebuffer {
-                read: framebuffer,
-                draw: target,
-                src: [0, 0, width, height],
-                dst: [0, 0, width, height],
-                mask: points.iter().fold(0, |mask, &(_, bit)| mask | bit),
-                filter: tex::NEAREST,
-                resolve: BlitResolve::default(),
-            };
-            let commands = [Command::TextureCreate { texture, target: tex::TEXTURE_2D }, upload]
+            let commands = [Command::FramebufferCreate { framebuffer: target }]
                 .into_iter()
-                .chain([Command::FramebufferCreate { framebuffer }])
-                .chain(attach(framebuffer, fb::TEXTURE, texture, tex::TEXTURE_2D))
-                .chain([Command::FramebufferCreate { framebuffer: target }])
-                .chain(attach(target, fb::RENDERBUFFER, renderbuffer, fb::RENDERBUFFER))
-                .chain([
-                    Command::BlitFramebuffer(blit),
-                    Command::FramebufferDestroy { framebuffer: target },
-                    Command::FramebufferDestroy { framebuffer },
-                    Command::TextureDestroy { texture },
-                ]);
+                .chain(storage.attached(target, fb::RENDERBUFFER, renderbuffer, fb::RENDERBUFFER))
+                .chain(storage.written(buffer, texture, framebuffer, target))
+                .chain([Command::FramebufferDestroy { framebuffer: target }]);
             for command in commands {
                 out.command(command);
             }

@@ -306,6 +306,8 @@ exports! {
     be_renderbufferDepthRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
         format: u32, type_: u32) =>
         |b| b.renderbuffer_depth_read(context, renderbuffer, [width, height], internalformat, (format, type_));
+    be_surfaceDepthRead(context: u32, surface: u32, width: u32, height: u32, internalformat: u32, format: u32,
+        type_: u32) => |b| b.surface_depth_read(context, surface, [width, height], internalformat, (format, type_));
     be_sourceRead(context: u32, program: u32, fragment: u32) => |b| b.source_read(context, program, fragment != 0).map(|(at, _)| at);
     // Word `word` of the value, or `u32::MAX` for an inactive location.
     be_uniformRead(context: u32, program: u32, location: u32, type_: u32, word: u32) => |b| {

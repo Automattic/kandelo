@@ -5793,6 +5793,81 @@ fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
 }
 
 #[test]
+fn a_restored_context_gets_its_surfaces_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let mut frozen = frozen_with(&[
+        Command::SurfaceCreate { surface: 8, width: 4, height: 2, depth_bits: 24, stencil_bits: 0, format: 0 },
+        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
+        Command::SurfaceColor { surface: 9, buffer: 2 },
+        // A window with no color buffer is one after a swap, whose depth
+        // and stencil are undefined.
+        Command::SurfaceBo { surface: 10, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
+    ]);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let surface = |call: &&Call| match call {
+            Call::CreateSurface { surface: 8, .. } | Call::SurfaceBo { surface: 9, .. } => true,
+            Call::BindSurface { surface: 8 | 9, .. } => true,
+            Call::TextureImage { image, .. } => image.format != tex::RGBA,
+            Call::BlitFramebuffer { blit, .. } => blit.mask != CLEAR_COLOR_BIT,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(surface).cloned().collect()
+    };
+    // The texels of each surface come through texture 1 and framebuffer
+    // object 1, which the context does not have, while the surface is
+    // bound. The window has the size of its anchor.
+    let upload_image = |internalformat, (format, type_): (u32, u32), height| TextureImage {
+        texture: 1, face: tex::TEXTURE_2D, level: 0, internalformat, width: 4, height, format, type_, buffer: 0,
+        buffer_offset: 0,
+    };
+    let blit = |height, mask| Call::BlitFramebuffer {
+        context: 1,
+        blit: kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 0, src: [0, 0, 4, height], dst: [0, 0, 4, height], mask, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        },
+    };
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<&Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::SurfaceDepthRead { .. })).collect();
+    let (depth, both) = ((tex::DEPTH_COMPONENT, tex::UNSIGNED_INT), (tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8));
+    assert_eq!(reads, [
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 8, width: 4, height: 2, internalformat: tex::DEPTH_COMPONENT24, texels: depth,
+        },
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, texels: both,
+        },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let state = made(&exec);
+    let made_at = |surface| {
+        let makes = |call: &Call| {
+            matches!(call, Call::CreateSurface { surface: s, .. } | Call::SurfaceBo { surface: s, .. } if *s == surface)
+        };
+        state.iter().position(makes).unwrap()
+    };
+    let (pbuffer, window) = (made_at(8), made_at(9));
+    assert!(matches!(state[pbuffer], Call::CreateSurface { depth_bits: 24, stencil_bits: 0, width: 4, height: 2, .. }));
+    assert_eq!(state[pbuffer + 1], Call::BindSurface { context: 1, surface: 8 });
+    let uploads = |call: &Call, image: TextureImage, bytes| {
+        matches!(call, Call::TextureImage { image: made, src: Some(src), .. }
+            if *made == TextureImage { buffer: made.buffer, ..image } && src[0].len == bytes)
+    };
+    assert!(uploads(&state[pbuffer + 2], upload_image(tex::DEPTH_COMPONENT24, depth, 2), 32));
+    assert_eq!(state[pbuffer + 3], blit(2, CLEAR_DEPTH_BIT));
+    assert!(matches!(state[window], Call::SurfaceBo { anchor: 3, depth_bits: 24, stencil_bits: 8, .. }));
+    assert_eq!(state[window + 1], Call::BindSurface { context: 1, surface: 9 });
+    assert!(uploads(&state[window + 2], upload_image(tex::DEPTH24_STENCIL8, both, 4), 64));
+    assert_eq!(state[window + 3], blit(4, CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT));
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again).len(), state.len());
+}
+
+#[test]
 fn a_restored_context_gets_the_faces_of_its_cube_maps() {
     let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
     let face = |face, level, size, buffer| TextureImage {
@@ -5895,8 +5970,6 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
         Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
             renderbuffer: 6, samples: 4, internalformat: fb::RGBA8, width: 4, height: 4,
         }),
-        Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
-        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[uncarried]));
         assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");

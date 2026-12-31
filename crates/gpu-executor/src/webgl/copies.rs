@@ -395,7 +395,7 @@ impl Copies {
 
 impl Copies {
     /// Read the depth and the stencil index of each pixel of the
-    /// renderbuffer `from`, whose storage is `width` x `height` of the depth
+    /// renderbuffer object `from`, whose storage is `width` x `height` of the depth
     /// or depth-stencil format `format` with one sample: for each,
     /// `width * height` RGBA8 pixels, bottom row first, that hold the four
     /// bytes of the depth as a float, or the stencil index in red. The

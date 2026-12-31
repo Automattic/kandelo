@@ -1733,8 +1733,9 @@ stream passes every check that a guest stream passes, and a stream that
 fails one loses only its context.
 
 A checkpoint carries a context only when it can carry everything the
-context holds. It carries surfaces with no depth and no stencil (a pbuffer
-with its color, a window with the buffer objects it names), GL buffers
+context holds. It carries surfaces with one sample (a pbuffer with its
+color, a window with the buffer objects it names, each with its depth and
+stencil), GL buffers
 with their stores, programs with the value of each uniform, which program
 is in use, 2D and cube map textures and samplers with their parameters,
 renderbuffers that are siblings of a buffer object or have a storage of
@@ -1776,12 +1777,18 @@ unsigned normalized depth to the nearest of its 16 or 24 bits. The streams
 upload the texels into a texture of the format of the renderbuffer and
 blit depth and stencil into the renderbuffer. No texture has stencil
 alone, so a renderbuffer with a storage of `STENCIL_INDEX8` is not carried.
+The depth and stencil of a pbuffer and of a window are read the same way,
+as `DEPTH_COMPONENT24` or `DEPTH24_STENCIL8`, and the streams blit them
+into the surface while it is bound. A window has no color buffer only
+after a swap, which leaves its depth and stencil undefined (EGL 1.5
+§3.10.1), so the checkpoint holds none for such a window.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from
 another record, an image of a GL object, a renderbuffer with a storage of
-another format or of several samples, a surface with depth or stencil, an active query, GL buffer stores
-and texels that pass 256 MiB together, programs whose interface tables
+another format or of several samples, a window with several samples, an
+active query, GL buffer stores, texels, pixels of renderbuffers and depth
+and stencil of surfaces that pass 256 MiB together, programs whose interface tables
 pass 256 KiB together, or more than 8192 images and parameters of textures
 and samplers is not in the checkpoint, and is lost in the new host.
 

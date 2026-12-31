@@ -163,6 +163,55 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
   });
 
   it.each([
+    ['a pbuffer', false],
+    ['a window', true],
+  ])('gives %s of a second renderer the depth and stencil of the first one', (_name, window) => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      if (window) {
+        expect(b.boCreate(4, 4, 2, false)).toBe(0);
+        expect(b.surfaceBo(1, 5, 3, 4, 2, false, 24, 8, 0)).toBe(0);
+        expect(b.surfaceColor(1, 5, 4)).toBe(0);
+      } else {
+        expect(b.createSurface(1, 5, 4, 2, 24, 8, false)).toBe(0);
+      }
+      b.bindSurface(1, 5);
+    };
+    const read = (b: ReturnType<typeof renderer>['b']) =>
+      b.surfaceDepthRead(1, 5, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8);
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    for (const [rect, depth, index] of [[[0, 0, 4, 2], 0.25, 0xa5], [[3, 0, 1, 1], 1, 0x0f]] as const) {
+      frozen.b.setEnabled(1, SCISSOR_TEST, true);
+      frozen.b.scissor(1, ...rect);
+      frozen.b.clearDepth(1, depth);
+      frozen.b.clearStencil(1, index);
+      expect(frozen.b.clear(1, DEPTH_BIT | STENCIL_BIT)).toBe(0);
+    }
+    expect(read(frozen.b)).toBe(0);
+    const texels = frozen.b.kept()[0]!;
+    expect(new Set(new Uint32Array(texels.slice().buffer))).toEqual(new Set([0x400000a5, 0xffffff0f]));
+    expect(read(frozen.b), 'a read leaves the surface as it was').toBe(texels.length);
+    expect(frozen.b.kept()[1]).toEqual(texels);
+    expect(frozen.b.surfaceDepthRead(1, 9, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8), 'no such surface')
+      .toBe(-ENOENT);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // upload the texels into a texture and blit it into the bound surface.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 5, TEXTURE_2D, 0, DEPTH24_STENCIL8, 4, 2, DEPTH_STENCIL, UNSIGNED_INT_24_8, texels)).toBe(0);
+    expect(b.createFramebuffer(1, 6)).toBe(0);
+    for (const point of [DEPTH_ATTACHMENT, STENCIL_ATTACHMENT]) {
+      expect(b.framebufferAttach(1, 6, point, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    }
+    expect(b.blitFramebuffer(1, 6, 0, 0, 0, 4, 2, 0, 0, 4, 2, DEPTH_BIT | STENCIL_BIT, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
+    expect(read(b)).toBe(0);
+    expect(b.kept()).toEqual([texels]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
     ['other data', 0],
     ['elements', 1],
   ])('reads the store of a buffer of %s into snapshot bytes', (_name, twin) => {

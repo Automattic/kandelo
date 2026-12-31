@@ -665,6 +665,9 @@ struct BoSurface {
     anchor: u32,
     color: Option<u32>,
     samples: u8,
+    /// Its depth and stencil bits, and the width and height of its anchor.
+    depth: (u8, u8),
+    size: [u32; 2],
 }
 
 /// A context's window surfaces by surface name.
@@ -806,7 +809,9 @@ fn apply_bo(
             if access & KGPU_ACCESS_READ == 0 {
                 return Err(EACCES);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None, samples });
+            let size = bos.get(&bo).map_or([0; 2], |bo| [bo.width, bo.height]);
+            let window = BoSurface { anchor: bo, color: None, samples, depth: (depth_bits, stencil_bits), size };
+            plan.bo_surfaces.to_mut().insert(surface, window);
             let key = (bo, u32::from(depth_bits), u32::from(stencil_bits), u32::from(samples));
             if (key.1 | key.2 | key.3) != 0 && !plan.depth.contains(&key) {
                 plan.depth.try_reserve(1).map_err(|_| ENOMEM)?;
@@ -823,14 +828,15 @@ fn apply_bo(
             plan.wrote(color)?;
         }
         Command::SurfaceColor { surface, buffer } => {
-            let Some(&BoSurface { anchor, samples, .. }) = plan.bo_surfaces.get(&surface) else {
+            let Some(&window) = plan.bo_surfaces.get(&surface) else {
                 return Err(EINVAL);
             };
+            let anchor = window.anchor;
             // Stream version 18: the detach a swap ends with (ruling F19).
             // The window then names no BO, so no later bind of it writes
             // the frame the display shows.
             if buffer == kgpu_stream::SURFACE_COLOR_NONE {
-                plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: None, samples });
+                plan.bo_surfaces.to_mut().insert(surface, BoSurface { color: None, ..window });
                 return Ok(());
             }
             let (bo, access) = entry_bo(view, buffer)?;
@@ -842,7 +848,7 @@ fn apply_bo(
             if bo == anchor || size(bo).is_none() || size(bo) != size(anchor) {
                 return Err(EINVAL);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo), samples });
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { color: Some(bo), ..window });
             // The window renders into it from now on.
             plan.wrote(bo)?;
         }
@@ -3121,6 +3127,12 @@ impl<B: Backend> Executor<B> {
         let mut contents = carry::Contents::default();
         for p in live.carried.pbuffers() {
             contents.pbuffers.push(self.backend.surface_read(context, p.surface, p.width, p.height)?);
+        }
+        for (surface, storage) in live.carried.depths(live) {
+            let size = storage.size.map(|side| side as u32);
+            let texels = storage.texels().ok_or(EPROTO)?;
+            let at = self.backend.surface_depth_read(context, surface, size, storage.internalformat, texels)?;
+            contents.depths.insert(surface, at);
         }
         for (&buffer, store) in live.stores.iter().filter(|(_, store)| store.size != 0) {
             let twin = if store.twins[Twin::Other as usize] { Twin::Other } else { Twin::Element };
