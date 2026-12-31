@@ -3358,7 +3358,7 @@ pub fn open_prepared_exec_target(
     } else {
         PathResolveOptions::FOLLOW
     };
-    let resolved = resolve_at_path(proc, host, dirfd, path, options)?.path;
+    let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_at_path(proc, host, dirfd, path, options)?;
 
     if let Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) =
         crate::procfs::match_procfs(&resolved, proc.pid)
@@ -3410,6 +3410,10 @@ pub fn open_prepared_exec_target(
         return open_prepared_exec_target_kernel_fs(proc, &resolved, flags, KernelExecFs::Rootfs, renew);
     }
 
+    // As in `hostdir::refuse_special`, but no file of this kind can be executed.
+    if stat.is_some_and(|stat| matches!(stat.st_mode & S_IFMT, S_IFIFO | wasm_posix_shared::mode::S_IFSOCK)) {
+        return Err(Errno::EACCES);
+    }
     let open_flags = O_RDONLY | if flags & AT_SYMLINK_NOFOLLOW != 0 { O_NOFOLLOW } else { 0 };
     prepare_exec_description(proc, &resolved, |proc| {
         let handle = crate::hostdir::open(host, &resolved, open_flags, 0)?;
@@ -4051,6 +4055,9 @@ pub fn sys_open(
 
     let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
 
+    if let Some(stat) = &resolved_stat {
+        crate::hostdir::refuse_special(host, &resolved, stat)?;
+    }
     open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 
@@ -4073,6 +4080,10 @@ fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, 
             Ok(stat) => stat,
             Err(error) => { let _ = host.host_close(handle); return Err(error); }
         };
+        if let Err(error) = crate::hostdir::refuse_special(host, &resolved, &stat) {
+            let _ = host.host_close(handle);
+            return Err(error);
+        }
         if oflags & O_DIRECTORY != 0 || stat.st_mode & S_IFMT == S_IFDIR { description.file_type = FileType::Directory; }
         if stat.st_ino != 0 { description.file_id = Some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino }); }
         Ok(handle)
@@ -18293,6 +18304,9 @@ pub fn sys_openat(
 
     let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
 
+    if let Some(stat) = &resolved_stat {
+        crate::hostdir::refuse_special(host, &resolved, stat)?;
+    }
     open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 

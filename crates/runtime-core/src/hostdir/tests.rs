@@ -83,14 +83,14 @@ fn open_file(host: &mut ScriptedHost, flags: u32, missing: bool) -> Result<(i64,
 fn a_file_another_writer_makes_first_is_opened_and_not_called_ours() {
     let mut host = ScriptedHost::new(&[Err(Errno::EEXIST), Ok(7)]);
     assert_eq!(open_file(&mut host, O_RDWR | O_CREAT, true), Ok((7, false)));
-    assert_eq!(host.calls, [Call::Open(O_RDWR | EXCLUSIVE), Call::Open(O_RDWR)]);
+    assert_eq!(host.calls, [Call::Open(O_RDWR | EXCLUSIVE), Call::Open(O_RDWR | O_NONBLOCK)]);
 }
 
 #[test]
 fn a_file_that_goes_away_before_the_open_is_created() {
     let mut host = ScriptedHost::new(&[Err(Errno::ENOENT), Ok(7)]);
     assert_eq!(open_file(&mut host, O_RDWR | O_CREAT, false), Ok((7, true)));
-    assert_eq!(host.calls, [Call::Open(O_RDWR), Call::Open(O_RDWR | EXCLUSIVE)]);
+    assert_eq!(host.calls, [Call::Open(O_RDWR | O_NONBLOCK), Call::Open(O_RDWR | EXCLUSIVE)]);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_name_that_never_settles_ends_the_open() {
 fn the_host_does_not_truncate_by_itself() {
     let mut host = ScriptedHost::new(&[Ok(7)]);
     assert_eq!(open_file(&mut host, O_WRONLY | O_TRUNC, false), Ok((7, false)));
-    assert_eq!(host.calls, [Call::Open(O_WRONLY), Call::Truncate(7)]);
+    assert_eq!(host.calls, [Call::Open(O_WRONLY | O_NONBLOCK), Call::Truncate(7)]);
 
     // What was just created is empty, and a FIFO or a device has no length.
     let mut host = ScriptedHost::new(&[Ok(7)]);
@@ -120,7 +120,23 @@ fn the_host_does_not_truncate_by_itself() {
     let mut host = ScriptedHost::new(&[Ok(7)]);
     host.mode = wasm_posix_shared::mode::S_IFIFO;
     open_file(&mut host, O_WRONLY | O_TRUNC, false).unwrap();
-    assert_eq!(host.calls, [Call::Open(O_WRONLY)]);
+    assert_eq!(host.calls, [Call::Open(O_WRONLY | O_NONBLOCK)]);
+}
+
+#[test]
+fn a_pipe_or_socket_of_the_host_is_refused() {
+    use wasm_posix_shared::mode::S_IFCHR;
+    let mut host = ScriptedHost::new(&[]);
+    for (kind, expected) in [
+        (S_IFREG, Ok(())),
+        (S_IFDIR, Ok(())),
+        (S_IFCHR, Ok(())),
+        (S_IFIFO, Err(Errno::ENXIO)),
+        (S_IFSOCK, Err(Errno::ENXIO)),
+    ] {
+        let stat = WasmStat { st_mode: kind | 0o644, ..zero_stat() };
+        assert_eq!(refuse_special(&mut host, b"/mnt/file", &stat), expected);
+    }
 }
 
 #[test]
@@ -129,7 +145,7 @@ fn a_file_opened_for_reading_is_truncated_through_a_second_handle() {
     assert_eq!(open_file(&mut host, O_RDONLY | O_TRUNC, false), Ok((7, false)));
     assert_eq!(
         host.calls,
-        [Call::Open(O_RDONLY), Call::Open(O_WRONLY | O_NOFOLLOW), Call::Truncate(8), Call::Close(8)],
+        [Call::Open(O_RDONLY | O_NONBLOCK), Call::Open(O_WRONLY | O_NOFOLLOW | O_NONBLOCK), Call::Truncate(8), Call::Close(8)],
     );
 
     // The name was given to another file in between: leave that one alone.
@@ -138,7 +154,7 @@ fn a_file_opened_for_reading_is_truncated_through_a_second_handle() {
     assert_eq!(open_file(&mut host, O_RDONLY | O_TRUNC, false), Err(Errno::EIO));
     assert_eq!(
         host.calls,
-        [Call::Open(O_RDONLY), Call::Open(O_WRONLY | O_NOFOLLOW), Call::Close(8), Call::Close(7)],
+        [Call::Open(O_RDONLY | O_NONBLOCK), Call::Open(O_WRONLY | O_NOFOLLOW | O_NONBLOCK), Call::Close(8), Call::Close(7)],
     );
 }
 
@@ -181,7 +197,7 @@ fn nothing_changes_a_read_only_mount() {
     // A program may name a file it can create and only read it.
     let host = &mut ScriptedHost::new(&[Ok(7)]);
     assert_eq!(open_or_create(host, b"/fixed/old", O_RDONLY | O_CREAT, 0o644, false), Ok((7, false)));
-    assert_eq!(host.calls, [Call::Open(O_RDONLY)]);
+    assert_eq!(host.calls, [Call::Open(O_RDONLY | O_NONBLOCK)]);
     // And one that has gone meanwhile is not made.
     let host = &mut ScriptedHost::new(&[Err(Errno::ENOENT)]);
     assert_eq!(open_or_create(host, b"/fixed/old", O_RDONLY | O_CREAT, 0o644, false), Err(Errno::ENOENT));

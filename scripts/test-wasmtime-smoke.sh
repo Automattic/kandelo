@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older" "$work/saved-busy"; rm -- "$work/server-output" "$work/busy-stderr" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/crash.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/special" "$work/saved" "$work/older" "$work/saved-busy"; rm -- "$work/server-output" "$work/busy-stderr" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/special-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/crash.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -28,6 +28,7 @@ wasm32posix-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
 wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
 wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm"
+wasm32posix-cc -O2 host/test/fixtures/host-special-files.c -o "$work/special-files.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
 wasm32posix-cc -O2 host/test/fixtures/crash-each-way.c -o "$work/crash.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/crash.wasm" -o "$work/crash.wasm"
@@ -249,6 +250,15 @@ if [ "$status" -ne 0 ] || [ "$(cat "$work/shared/from-host")" != $'host\nguest' 
     exit 1
 fi
 echo "Wasmtime guest read and wrote a directory of this machine"
+mkdir "$work/special"
+mkfifo "$work/special/pipe"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/special-files.wasm" \
+    --mount "/special=$work/special" -- host-special-files /special > "$work/stdout" || true
+if [ "$(cat "$work/stdout")" != refused ]; then
+    echo "Wasmtime guest was not refused a named pipe of this machine: $(cat "$work/stdout")" >&2
+    exit 1
+fi
+echo "Wasmtime guest was refused a named pipe of this machine"
 rm "$work/spawn.kandelo-disk"
 "$runner" image "$work/spawn.kandelo-disk" "$work/shared-files.wasm"
 mkdir "$work/shared/mapped"

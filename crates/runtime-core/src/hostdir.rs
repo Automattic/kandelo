@@ -68,10 +68,10 @@ pub use versions::content_version;
 
 use alloc::vec::Vec;
 use wasm_posix_shared::flags::{
-    O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_TRUNC, O_WRONLY,
+    O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY,
 };
 use wasm_posix_shared::machine_request_wire::{CHANGED, REMOVED};
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
@@ -279,6 +279,21 @@ pub fn open_or_create(
     with_parent(host, path, |host, dir, name| open_in(host, dir, name, flags, mode, missing))
 }
 
+/// A pipe or socket of the host cannot be opened. The host's own open would
+/// wait for whoever has the other end, in the thread that serves every
+/// program. Look before the open: even one that does not wait would end the
+/// wait of a program on the host at the other end.
+pub fn refuse_special(host: &mut dyn HostIO, path: &[u8], stat: &WasmStat) -> Result<(), Errno> {
+    let kind = match stat.st_mode & S_IFMT {
+        S_IFIFO => "a named pipe",
+        S_IFSOCK => "a socket",
+        _ => return Ok(()),
+    };
+    crate::kmsg::klog(host, crate::kmsg::KlogSite::HostSpecialFileRefused, format_args!(
+        "{} is {kind} of the host, which programs cannot open", path.escape_ascii()));
+    Err(Errno::ENXIO)
+}
+
 fn open_in(
     host: &mut dyn HostIO,
     dir: i64,
@@ -294,7 +309,9 @@ fn open_in(
         let attempt = if create {
             host.host_openat(dir, name, existing | O_CREAT | O_EXCL, mode)
         } else {
-            host.host_openat(dir, name, existing, 0)
+            // A pipe may have taken the name after `refuse_special` looked, and
+            // a device may wait for its line.
+            host.host_openat(dir, name, existing | O_NONBLOCK, 0)
         };
         match attempt {
             Err(Errno::EEXIST) if create && flags & O_EXCL == 0 => {
@@ -336,7 +353,7 @@ fn truncate_opened(
     if flags & O_ACCMODE != O_RDONLY {
         return ftruncate(host, handle, 0);
     }
-    let writable = host.host_openat(dir, name, O_WRONLY | O_NOFOLLOW, 0)?;
+    let writable = host.host_openat(dir, name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0)?;
     let result = host.host_fstat(writable).and_then(|other| {
         if (other.st_dev, other.st_ino) != (stat.st_dev, stat.st_ino) {
             return Err(Errno::EIO);

@@ -1,0 +1,1 @@
+**A named pipe in a mounted host directory no longer stops the computer.** A program that opened one without a partner, such as `cat pipe`, stopped every program for good, on Node.js and under Wasmtime. Opening a named pipe or socket of the host now fails with `ENXIO`, and the kernel log says why. Listing, renaming and removing it work as before.
