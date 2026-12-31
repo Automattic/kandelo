@@ -77,7 +77,6 @@ export interface LazyFileAddresses {
 /** Settings that both hosts have. */
 export interface ComputerConfig {
   memoryGroups?: MemoryGroupMachineOptions;
-  maxWorkers: number;
   /** The most memory a process may have, in pages. */
   maxMemoryPages?: number;
   /**
@@ -138,9 +137,6 @@ export async function startComputer<Image extends LaunchedImage>(
   const services = io.network = new ServiceNetwork(io.network);
   let memories: ProcessMemories | undefined;
   const kernel = new CentralizedKernelWorker({
-    maxWorkers: config.maxWorkers,
-    dataBufferSize: 65536,
-    useSharedMemory: true,
     maxProcessPages: config.maxMemoryPages,
     defaultThreadSlots: config.defaultThreadSlots,
     kernelMaxPages: config.kernelMaxPages,

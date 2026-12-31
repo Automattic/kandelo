@@ -8,8 +8,7 @@ import { readMachineFile, writeMachineFile } from "../support/machine-requests";
 
 const { image, kernelWasm, destination } = workerData as { image: Uint8Array; kernelWasm: ArrayBuffer; destination: string };
 try {
-  const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
-    useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO());
+  const worker = new CentralizedKernelWorker({ kernelMaxPages: 1024 }, new NodePlatformIO());
   configureRootfsOverlayFromImage(worker, { imageLength: image.length, nosuid: false,
     imageRead: (offset, output) => {
       const source = image.subarray(offset, offset + output.length);

@@ -214,7 +214,6 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     maxWorkers: 8,
     enableTcpNetwork: true,
     // InnoDB writes log files in 1MB+ chunks; increase from 64KB default
-    dataBufferSize: engineArgs.some(a => a.includes("InnoDB")) ? 2 * 1024 * 1024 : undefined,
     onStdout: (pid, data) => {
       const text = appendOutput(data);
       appendProcessOutput(pid, "stdout", text);

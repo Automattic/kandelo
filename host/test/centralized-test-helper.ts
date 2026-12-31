@@ -588,7 +588,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   });
   const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
     {
-      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, maxProcessPages: options.maxPages ?? MAX_PAGES,
+      maxProcessPages: options.maxPages ?? MAX_PAGES,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       publishTcpListeners: options.publishTcpListeners,
       // A kgpu display machine, as every machine is. This path runs ordinary

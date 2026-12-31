@@ -129,7 +129,7 @@ async function execute() {
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
   const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({
-    maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
+    kernelMaxPages: 1024, kgpu,
     memoryGroups: fixtureGroupBudget(2048 * 65536),
     // The programs that fork resume on demand, as SDK programs do by default.
     forkResumeServiceWorker: createNodeForkResumeServiceWorker,

@@ -25,7 +25,7 @@ describe("kernel shared-mapping lazy boundaries", () => {
     let memoryChanges = 0;
     let parks = 0;
     const kernel = createWasmPosixKernelTestHarness({
-      config: { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
+      config: {},
       io: new NodeTimeProvider(),
       callbacks: {
         getProcessMemory: () => processMemory,

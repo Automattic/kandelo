@@ -18,7 +18,7 @@ import { beginProcessWorkerExecution, createProcessWorkerStartupPermit, createWo
  */
 export async function decidingKernel(): Promise<ProgramDriverKernel> {
   const real = new CentralizedKernelWorker(
-    { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, new NodePlatformIO(),
+    {}, new NodePlatformIO(),
   );
   const bytes = readFileSync(resolveBinary("kernel.wasm"));
   await real.init(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);

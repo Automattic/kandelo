@@ -19,9 +19,6 @@ async function reusableKernel(): Promise<ReusableKernelExports> {
   };
   const kernel = createWasmPosixKernelTestHarness({
     config: {
-      maxWorkers: 1,
-      dataBufferSize: 65_536,
-      useSharedMemory: true,
     },
     io: new NodeTimeProvider(),
     engine: {

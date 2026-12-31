@@ -21,7 +21,7 @@ const program = groupedFixture(readFileSync(new URL('../../abi/program-fixtures/
 
 async function harness() {
   const io = new NodeTimeProvider();
-  const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, memoryGroups: fixtureGroupBudget(512 * 65536) };
+  const config = { memoryGroups: fixtureGroupBudget(512 * 65536) };
   // The kernel reads and answers a program's requests in its memory.
   let worker!: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
   const kernel = new WasmPosixKernel(config, io, {

@@ -97,9 +97,6 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    *  SDK's default, up to this cap. Memory starts smaller and grows on
    *  demand. */
   maxPages?: number;
-  /** Size of the data buffer for syscall data transfer (default: 65536).
-   *  Increase for programs that do large pwrite() calls (e.g. InnoDB). */
-  dataBufferSize?: number;
   /** Attach a real-TCP backend in the worker so wasm programs can dial
    *  external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
@@ -520,11 +517,10 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         this.worker.once("error", errorHandler);
         this.worker.once("exit", exitHandler);
 
-        const maxWorkers = this.options.maxWorkers ?? DEFAULT_MAX_WORKERS;
         const maxPages = this.options.maxPages ?? NODE_MAX_PAGES;
         const maxProcessMemoryBytes =
           this.options.maxProcessMemoryBytes
-          ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
+          ?? (this.options.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE;
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
         const { options } = this;
         const savedComputer = options.experimentalResizablePersistencePath;
@@ -551,7 +547,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
               totalBytes: options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
               maximumGroups: options.memoryGroups?.maximumGroups ?? DESKTOP_MEMORY_PROFILE.memoryGroupMaximumGroups,
             },
-            maxWorkers,
             maxMemoryPages: maxPages,
             rootfsMetadataBytes: options.rootfsMetadataBytes,
             kernelMaxPages: options.kernelMaxPages === undefined ? undefined : selectKernelMaxPages(options.kernelMaxPages),
@@ -577,7 +572,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             publishTcpListeners: options.publishTcpListeners,
             kgpuWebGL2Factory: options.kgpuWebGL2Factory,
             displayPort: options.displayPort,
-            dataBufferSize: options.dataBufferSize,
             imageBuildDeterminism: validImageBuildDeterminism(options.imageBuildDeterminism),
             cpuCount: options.cpuCount ?? (building ? 1 : availableParallelism()),
             machineUsage: options.machineUsage ?? (building ? undefined : "host"),

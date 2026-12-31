@@ -12,7 +12,7 @@ export async function initialAddressSpaceBytes(programPath: string): Promise<num
 
 async function programLayout(program: Uint8Array): Promise<ProcessLayout> {
   const worker = new CentralizedKernelWorker(
-    { maxWorkers: 1, dataBufferSize: 65_536, useSharedMemory: true },
+    {},
     new NodePlatformIO(),
   );
   const kernel = readFileSync(resolveBinary("kernel.wasm"));

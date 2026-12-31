@@ -616,7 +616,7 @@ const io = new NodePlatformIO();
 const workerAdapter = new NodeWorkerAdapter();
 
 const kernelWorker = new CentralizedKernelWorker(
-  { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+  {},
   io,
   {
     onLaunch: () => {
@@ -785,13 +785,12 @@ runBtn.addEventListener("click", async () => {
 
 ```typescript
 const kernel = new BrowserKernel({
-  maxWorkers?: number,         // Max concurrent workers (default: 4)
+  maxWorkers?: number,         // Processes of the largest size that fit into the default memory budget (default: 4)
   maxMemoryPages?: number,     // Max Wasm pages per process (default: 16384 = 1GB)
   env?: string[],              // Environment variables
   onStdout?: (data: Uint8Array) => void,
   onStderr?: (data: Uint8Array) => void,
   onListenTcp?: (pid, port) => void,      // Called when a port gets its first listening process
-  threadModule?: WebAssembly.Module,       // Pre-compiled module for threads
 });
 
 // Boot the kernel from a VFS image (fetches kernel wasm if not provided).
@@ -908,24 +907,6 @@ scope. The origin-wide Kandelo theme preference is separate UI state and is
 not part of the bridge or machine. See
 [Directory-scoped production hosting](browser-support.md#directory-scoped-production-hosting)
 for the complete hosting and troubleshooting contract.
-
-### Thread support in browser UI and labs
-
-For programs that create threads (MariaDB, Redis), pre-compile the thread module on the main thread to get optimized code:
-
-```typescript
-import { patchWasmForThread } from "../../../../host/src/worker-main";
-
-const programBytes = await fetch(programUrl).then(r => r.arrayBuffer());
-const threadPatchedBytes = patchWasmForThread(programBytes);
-const threadModule = await WebAssembly.compile(threadPatchedBytes);
-
-const kernel = new BrowserKernel({
-  maxWorkers: 8,
-  threadModule,
-  // ...
-});
-```
 
 ### Interactive terminal surfaces
 

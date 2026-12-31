@@ -72,7 +72,6 @@ export interface NodePlatform {
   /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
    * the display's frames go (Task 8b). */
   displayPort?: MessagePort;
-  dataBufferSize?: number;
   /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /** See `NodeKernelHostOptions.cpuCount`. */
