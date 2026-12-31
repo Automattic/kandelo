@@ -41,9 +41,14 @@ const GETZCNT: i32 = 15;
 const SETVAL: i32 = 16;
 const SETALL: i32 = 17;
 
+// semop flags
+const SEM_UNDO: u32 = 0o10000;
+
 // Limits
 const MSGMNB: u32 = 16384; // default max bytes in queue
 const SEMMSL: usize = 32; // max semaphores per set
+const SEMVMX: i32 = 32767; // max value of a semaphore
+const SEMAEM: i32 = 32767; // max adjustment, in either direction
 
 fn ipc_has_perm(uid: u32, gid: u32, owner_uid: u32, owner_gid: u32, mode: u32, perm: u32) -> bool {
     if uid == 0 || perm == 0 {
@@ -162,12 +167,77 @@ struct SemSet {
     cgid: u32,
     nsems: u32,
     values: IoBuffer<SemValue>,
+    /// Never one of 0. They go with the set.
+    adjustments: IoBuffer<SemAdjustment>,
     otime: i64,
     ctime: i64,
     seq: i32,
 }
 
+/// What the end of a process adds to a semaphore, to take back what it did
+/// with `SEM_UNDO` (`semadj` in POSIX).
+#[derive(Clone, Copy)]
+struct SemAdjustment {
+    pid: u32,
+    num: u16,
+    value: i16,
+}
+
 impl SemSet {
+    /// Note what process `pid` wants taken back of `sops`, all or nothing.
+    fn adjust(&mut self, pid: u32, sops: &[SemOp]) -> Result<(), Errno> {
+        let undoes = |op: &&SemOp| op.flg as u32 & SEM_UNDO != 0 && op.op != 0;
+        let of = |sem: u16| move |known: &SemAdjustment| known.pid == pid && known.num == sem;
+        for op in sops.iter().filter(undoes) {
+            let known = self.adjustments.iter().copied().find(of(op.num)).map_or(0, |known| known.value as i32);
+            let more: i32 = sops.iter().filter(undoes).filter(|other| other.num == op.num).map(|op| op.op as i32).sum();
+            if !(-SEMAEM..=SEMAEM).contains(&(known - more)) {
+                return Err(Errno::ERANGE);
+            }
+        }
+        self.adjustments.try_reserve(sops.iter().filter(undoes).count()).map_err(|_| Errno::ENOSPC)?;
+        for op in sops.iter().filter(undoes) {
+            match self.adjustments.iter_mut().find(|known| of(op.num)(known)) {
+                // In between it can be out of range, but not in the end.
+                Some(known) => known.value = known.value.wrapping_sub(op.op),
+                None => self.adjustments.push(SemAdjustment { pid, num: op.num, value: op.op.wrapping_neg() }),
+            }
+        }
+        self.forget_adjustments(|known| known.value == 0);
+        Ok(())
+    }
+
+    fn forget_adjustments(&mut self, goes: impl Fn(&SemAdjustment) -> bool) {
+        let mut kept = 0;
+        for index in 0..self.adjustments.len() {
+            let known = self.adjustments[index];
+            if !goes(&known) {
+                self.adjustments[kept] = known;
+                kept += 1;
+            }
+        }
+        self.adjustments.truncate(kept);
+    }
+
+    /// Process `pid` has ended: take back what it wants taken back.
+    fn undo(&mut self, pid: u32) {
+        let mut changed = false;
+        for index in 0..self.adjustments.len() {
+            let known = self.adjustments[index];
+            if known.pid == pid {
+                let sem = &mut self.values[known.num as usize];
+                sem.val = (sem.val as i32 + known.value as i32).clamp(0, SEMVMX) as u16;
+                sem.pid = pid;
+                changed = true;
+            }
+        }
+        if changed {
+            self.forget_adjustments(|known| known.pid == pid);
+            self.otime = crate::current_time_secs();
+            note_source_ready(WakeSource::SemaphoreSet(self.generation));
+        }
+    }
+
     /// The first of `sops`, which name semaphores of this set, that cannot be
     /// done now.
     fn waits_for(&self, sops: &[SemOp]) -> Option<SemOp> {
@@ -1034,6 +1104,7 @@ impl IpcTable {
                 cgid: gid,
                 nsems,
                 values,
+                adjustments: IoBuffer::new(),
                 otime: 0,
                 ctime: crate::current_time_secs(),
                 seq,
@@ -1160,6 +1231,7 @@ impl IpcTable {
             }
             return Err(Errno::EAGAIN);
         }
+        s.adjust(pid, sops)?;
 
         // Second pass: apply atomically
         for op in sops {
@@ -1175,6 +1247,11 @@ impl IpcTable {
         s.otime = crate::current_time_secs();
 
         Ok(())
+    }
+
+    /// Process `pid` has ended: take back what it did with `SEM_UNDO`.
+    pub fn process_ended(&mut self, pid: u32) {
+        self.sem_sets.for_each_mut(|set| set.undo(pid));
     }
 
     /// Semaphore control operations.
@@ -1241,6 +1318,7 @@ impl IpcTable {
                     return Err(Errno::ERANGE);
                 }
                 s.values[semnum as usize].val = arg as u16;
+                s.forget_adjustments(|known| known.num as i32 == semnum);
                 note_source_ready(WakeSource::SemaphoreSet(s.generation));
                 s.ctime = crate::current_time_secs();
                 Ok(SemCtlResult::Ok)
@@ -1318,6 +1396,7 @@ impl IpcTable {
         for (i, &v) in values.iter().enumerate() {
             s.values[i].val = v;
         }
+        s.forget_adjustments(|_| true);
         note_source_ready(WakeSource::SemaphoreSet(s.generation));
         s.ctime = crate::current_time_secs();
         Ok(())
@@ -1612,16 +1691,27 @@ impl IpcTable {
 
 use core::cell::UnsafeCell;
 
+#[cfg(not(test))]
 struct IpcTableCell(UnsafeCell<IpcTable>);
+#[cfg(not(test))]
 unsafe impl Sync for IpcTableCell {}
 
+#[cfg(not(test))]
 static IPC_TABLE: IpcTableCell = IpcTableCell(UnsafeCell::new(IpcTable::new()));
+// Native unit tests run in parallel, and the end of any process looks here.
+#[cfg(test)]
+std::thread_local! {
+    static IPC_TABLE: UnsafeCell<IpcTable> = const { UnsafeCell::new(IpcTable::new()) };
+}
 
 /// Get a mutable reference to the global IPC table.
 ///
 /// # Safety
 /// Must only be called from a single-threaded context (Wasm is single-threaded).
 pub unsafe fn global_ipc_table() -> &'static mut IpcTable {
+    #[cfg(test)]
+    return unsafe { &mut *IPC_TABLE.with(|table| table.get()) };
+    #[cfg(not(test))]
     unsafe { &mut *IPC_TABLE.0.get() }
 }
 
@@ -2459,6 +2549,73 @@ mod tests {
         };
         assert_eq!(v0, 10);
         assert_eq!(v1, 5);
+    }
+
+    /// A set with these values, and what each has now.
+    fn semaphores(table: &mut IpcTable, values: &[u16]) -> i32 {
+        let set = table.semget(IPC_PRIVATE, values.len() as u32, IPC_CREAT | 0o600, 1, 0, 0).unwrap();
+        table.semctl_set_all(set, values, 0, 0).unwrap();
+        set
+    }
+
+    fn values(table: &mut IpcTable, set: i32) -> Vec<u16> {
+        match table.semctl(set, 0, GETALL, 1, 0, 0, 0).unwrap() {
+            SemCtlResult::All(values) => values.to_vec(),
+            other => panic!("GETALL gave {other:?}"),
+        }
+    }
+
+    fn undone(num: u16, op: i16) -> SemOp {
+        SemOp { num, op, flg: SEM_UNDO as u16 }
+    }
+
+    #[test]
+    fn the_end_of_a_process_takes_back_what_it_did_with_sem_undo() {
+        let mut table = IpcTable::new();
+        let set = semaphores(&mut table, &[5, 0, 1]);
+        let plain = SemOp { num: 0, op: -1, flg: 0 };
+        table.semop(set, &[undone(0, -2), undone(1, 3), undone(2, -1), undone(2, 1)], 100, 0, 0).unwrap();
+        table.semop(set, &[plain, undone(0, -1)], 100, 0, 0).unwrap();
+        table.semop(set, &[undone(0, -1)], 200, 0, 0).unwrap();
+        assert_eq!(values(&mut table, set), [0, 3, 1]);
+        // Somebody else took two of those that process 100 gave.
+        table.semop(set, &[SemOp { num: 1, op: -2, flg: 0 }], 300, 0, 0).unwrap();
+        table.process_ended(100);
+        assert_eq!(values(&mut table, set), [3, 0, 1]);
+        assert!(matches!(table.semctl(set, 0, GETPID, 1, 0, 0, 0), Ok(SemCtlResult::Value(100))));
+        table.process_ended(100);
+        assert_eq!(values(&mut table, set), [3, 0, 1]);
+        table.process_ended(200);
+        assert_eq!(values(&mut table, set), [4, 0, 1]);
+    }
+
+    #[test]
+    fn new_values_leave_nothing_to_take_back() {
+        let mut table = IpcTable::new();
+        let set = semaphores(&mut table, &[5, 5]);
+        table.semop(set, &[undone(0, -1), undone(1, -1)], 100, 0, 0).unwrap();
+        table.semctl(set, 0, SETVAL, 1, 9, 0, 0).unwrap();
+        table.process_ended(100);
+        assert_eq!(values(&mut table, set), [9, 5]);
+        table.semop(set, &[undone(0, -1), undone(1, -1)], 100, 0, 0).unwrap();
+        table.semctl_set_all(set, &[7, 7], 0, 0).unwrap();
+        table.process_ended(100);
+        assert_eq!(values(&mut table, set), [7, 7]);
+    }
+
+    #[test]
+    fn an_adjustment_out_of_range_changes_nothing() {
+        let mut table = IpcTable::new();
+        let set = semaphores(&mut table, &[0, 1]);
+        for _ in 0..2 {
+            table.semop(set, &[undone(0, 16000)], 100, 0, 0).unwrap();
+            table.semop(set, &[SemOp { num: 0, op: -16000, flg: 0 }], 100, 0, 0).unwrap();
+        }
+        let more = table.semop(set, &[undone(1, -1), undone(0, 16000)], 100, 0, 0);
+        assert_eq!(more, Err(Errno::ERANGE));
+        assert_eq!(values(&mut table, set), [0, 1]);
+        table.process_ended(100);
+        assert_eq!(values(&mut table, set), [0, 1]);
     }
 
     #[test]
