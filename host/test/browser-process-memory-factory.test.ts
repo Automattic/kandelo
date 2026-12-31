@@ -128,7 +128,8 @@ describe("browser process memory allocation realm", () => {
     const factory = new BrowserProcessMemoryFactory();
     const pending = gate.run("fork construction", () => factory.allocate(request));
     const outcome = pending.catch(error => error);
-    AllocationWorker.instances[0].onerror!({ message: "Process memory factory was destroyed" } as ErrorEvent);
+    AllocationWorker.instances[0].onerror!(
+      Object.assign(new Event("error"), { message: "Process memory factory was destroyed" }) as ErrorEvent);
     const destroyed = gate.closeAndRunAfterDrain(() => {});
     const cancellation = gate.closedAdmissionCancellation("pending memory construction");
     factory.dispose(cancellation);

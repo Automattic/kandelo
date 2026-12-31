@@ -18,7 +18,10 @@ export function createBrowserForkResumeServiceWorker(): ForkResumeServiceWorker 
         reported = true;
         failed(reason);
       };
-      worker.addEventListener("error", (event) => report(event.message || "error"));
+      worker.addEventListener("error", (event) => {
+        event.preventDefault(); // It ends this helper, not the kernel's Worker.
+        report(event.message || "error");
+      });
       worker.addEventListener("messageerror", () => report("a message could not be read"));
     },
     terminate: () => worker.terminate(),

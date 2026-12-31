@@ -405,6 +405,12 @@ export class ProgramDriver<Info extends ProgramImage> {
         this.#report([{ kind: FACT.fence, program, task, a: FENCE.proven }]);
       }
     });
+    // One that is gone sends none any more.
+    worker.worker?.on("exit", () => {
+      if (!worker.workerQuiescence.settled && this.#endings.has(program)) {
+        this.#report([{ kind: FACT.fence, program, task, a: FENCE.never }]);
+      }
+    });
     return FENCE.noneYet;
   }
 

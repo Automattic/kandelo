@@ -123,7 +123,10 @@ export class BrowserProcessMemoryFactory {
               undefined, refused);
           }
         };
-        worker.onerror = (event) => finish(new Error(event.message));
+        worker.onerror = (event) => {
+          event.preventDefault(); // It ends this helper, not the kernel's Worker.
+          finish(new Error(event.message));
+        };
         worker.onmessageerror = () => finish(new Error("Cannot receive process memory"));
         timer = setTimeout(() => {
           finish(new Error("Process memory construction timed out"));

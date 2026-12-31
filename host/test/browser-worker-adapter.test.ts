@@ -11,7 +11,7 @@ class MockBrowserWorker {
   url: string | URL;
   options: any;
   onmessage: ((e: { data: unknown }) => void) | null = null;
-  onerror: ((e: { message: string }) => void) | null = null;
+  onerror: ((e: Event & { message: string }) => void) | null = null;
   sentMessages: unknown[] = [];
   terminated = false;
 
@@ -34,8 +34,11 @@ class MockBrowserWorker {
     this.onmessage?.({ data });
   }
 
-  simulateError(message: string) {
-    this.onerror?.({ message });
+  /** Whether the browser would report the error again in this Worker's owner. */
+  simulateError(message: string): boolean {
+    const event = Object.assign(new Event("error", { cancelable: true }), { message });
+    this.onerror?.(event);
+    return !event.defaultPrevented;
   }
 }
 
@@ -262,7 +265,7 @@ describe("BrowserWorkerAdapter", () => {
       adapter.createWorker({ pid: 1 });
       vi.runAllTimers();
       const [, failedEarly, failsLater, ...loaded] = constructed;
-      failedEarly.simulateError("worker entry failed to load");
+      expect(failedEarly.simulateError("worker entry failed to load")).toBe(false);
       const disposal = adapter.dispose();
 
       // A spare that already failed has no entry to answer.
@@ -323,7 +326,7 @@ describe("BrowserWorkerAdapter", () => {
       const errors: Error[] = [];
 
       handle.on("error", (err) => errors.push(err));
-      lastMockWorker!.simulateError("something went wrong");
+      expect(lastMockWorker!.simulateError("something went wrong")).toBe(false);
 
       expect(errors).toHaveLength(1);
       expect(errors[0]).toBeInstanceOf(Error);

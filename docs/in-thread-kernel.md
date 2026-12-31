@@ -894,6 +894,10 @@ Worker it owns.
   before it runs anything, and the supervisor marks it when the Worker fails or
   ends. Whoever is first decides. A Worker that the supervisor gave up never
   begins, and its launch is answered `refused`.
+- The kernel waits for a host's word about every Worker without a time limit,
+  so the host must notice each end, also one without a word.
+  `host/test/ends-at-each-step.test.ts` takes Workers away at each step of
+  their start and at their last message.
 - A launch therefore takes the supervisor and the spare Worker several
   messages, after both may have been idle for long. On WebKit an idle worker
   can ignore its messages for a second after the first

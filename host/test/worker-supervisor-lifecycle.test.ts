@@ -165,12 +165,24 @@ describe("a Worker that fails", () => {
     const { worker, fromSupervisor, beginning } = supervise(false, locks);
     Atomics.store(beginning, 0, 1);
     worker.emit("error", new Error("crash"));
-    expect(kinds(fromSupervisor)).toEqual(["error"]);
+    expect(kinds(fromSupervisor)).toEqual(["error", "exit"]);
     // Its life lock tells when it can no longer have the boot area.
     expect(asked).toEqual(["life-7"]);
     worker.emit("message", { type: "kandelo_life_lock_held" });
     expect(asked).toHaveLength(1);
     expect(giveUpWorkerThatNeverBegan(beginning)).toBe(false);
+  });
+
+  // In a browser it lives on after an error.
+  it.each([false, true])("is ended after a crash, on JavaScriptCore once its instances are gone (%s)", async (afterFence) => {
+    const { worker, beginning } = supervise(afterFence);
+    Atomics.store(beginning, 0, 1);
+    worker.emit("error", new Error("crash"));
+    await settle();
+    expect(worker.terminated).toBe(afterFence ? 0 : 1);
+    worker.emit("message", { type: "kandelo_instances_drained" });
+    await settle();
+    expect(worker.terminated).toBe(1);
   });
 
   it("is no refusal if the kernel had asked for its end", async () => {

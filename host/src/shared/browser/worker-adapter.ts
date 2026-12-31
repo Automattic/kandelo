@@ -15,7 +15,10 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
       (failed) => {
         const worker = this.constructWorker();
         // The taking launch's handle replaces this listener.
-        worker.onerror = failed;
+        worker.onerror = (event) => {
+          event.preventDefault();
+          failed();
+        };
         postSparePreparation(worker, this.sparePreparation);
         return worker;
       },
@@ -72,7 +75,10 @@ function retireSpare(worker: Worker): Promise<void> {
     worker.onmessage = (event: MessageEvent) => {
       if (isSpareWorkerRetiredMessage(event.data)) end();
     };
-    worker.onerror = end;
+    worker.onerror = (event) => {
+      event.preventDefault();
+      end();
+    };
     worker.postMessage(SPARE_WORKER_RETIRE);
   });
 }
@@ -118,6 +124,9 @@ class BrowserWorkerHandle implements WorkerHandle {
       for (const h of this.handlers.get("message") ?? []) h(e.data);
     };
     worker.onerror = (e: ErrorEvent) => {
+      // Handled here. Otherwise the browser reports it again in whoever owns
+      // this realm, where it counts as an error of the realm's own.
+      e.preventDefault();
       // A script that does not load gives an event without a text.
       const message = e.message || "The Worker's script did not load";
       for (const h of this.handlers.get("error") ?? []) h(new Error(message));

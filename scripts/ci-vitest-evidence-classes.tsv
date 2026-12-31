@@ -69,6 +69,7 @@ host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product
 host/test/compiler-inputs.test.ts	prepared-product
 host/test/composer-file.test.ts	prepared-product
+host/test/computer-loses-its-workers.test.ts	prepared-product
 host/test/computer-worker.test.ts	source-only
 host/test/concurrent-launch.test.ts	prepared-product
 host/test/connected-names-kernel.test.ts	prepared-product
@@ -118,6 +119,7 @@ host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
 host/test/dylink.test.ts	prepared-product
 host/test/embedded-modules.test.ts	source-only
+host/test/ends-at-each-step.test.ts	prepared-product
 host/test/enosys-report.test.ts	prepared-product
 host/test/environment-lifecycle.test.ts	prepared-product
 host/test/epoll-pwait-sigmask.test.ts	prepared-product
