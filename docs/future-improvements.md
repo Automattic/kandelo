@@ -582,6 +582,18 @@ room can be gone again when it needs it. Then add 1,152 pages to
 
 **Files:** `crates/runtime-core/src/zstd.rs`
 
+### Wake on time for a repeating timer of 1 or 2 ms
+
+In browsers, a program that waits for a `timerfd` of 1 ms wakes 2 to 5 ms late. With
+a period of 2 ms it is 1 to 2 ms late in some runs and up to 4 ms in others, mostly in
+Chromium. The host sets its one timer again from inside
+the last one, and after five such steps browsers make each wait at least 4 ms. Setting
+it from another task should help, but `setImmediate` of
+`host/src/kernel/browser/immediate-polyfill.ts` does not do: under load it goes through
+a timer itself. Use a message channel of its own, and measure in all three browsers.
+
+**Files:** `host/src/kernel/driver.ts` (`#armKernelWaitTimer`)
+
 ### Ask the kernel again without a timer
 
 A host call that finds the kernel in the middle of a step is made again after

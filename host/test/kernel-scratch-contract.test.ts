@@ -723,7 +723,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // 0, and returns bits for the host. It accepts no pointer and borrows no
   // kernel memory.
   reviewedScalarKernelExportCall(
-    "host/src/kernel/driver.ts::KernelDriver.#settleWithinKernelEntry::kernel-export-direct-use::settle(0)",
+    "host/src/kernel/driver.ts::KernelDriver.#settleWithinKernelEntry::kernel-export-direct-use::(kernel_settle as (completing: number) => number)(0)",
   ),
   // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
   reviewedScalarKernelExportCall(
@@ -778,7 +778,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
   reviewedScalarKernelExportCall(
-    "host/src/kernel/driver.ts::KernelDriver.#collectWaitCompletionsWithinKernelEntry::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports .kernel_wait_next_timeout_ns as () => bigint)()",
+    "host/src/kernel/driver.ts::KernelDriver.#settleWithinKernelEntry::kernel-export-direct-use::(kernel_wait_next_timeout_ns as () => bigint)()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel/driver.ts::KernelDriver.soundPlayed::kernel-export-direct-use::reconcile()",
