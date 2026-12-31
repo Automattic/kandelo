@@ -1,0 +1,1 @@
+The time of day no longer goes back by a fraction of a millisecond when a thread is paused while it reads the clock and the computer's clock is being slowed down.

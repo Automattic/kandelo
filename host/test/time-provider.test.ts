@@ -64,6 +64,26 @@ describe.each([
     expect(fourth).toBeGreaterThanOrEqual(third);
   });
 
+  it("never goes backwards when the thread is paused between its two clocks", () => {
+    const provider = createProvider();
+    const start = performance.now();
+    const base = Date.now() + 100;
+    // A system clock that runs 10 percent slower than the timer, and is read after a pause.
+    let pauseMs = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      const until = performance.now() + pauseMs;
+      while (performance.now() < until) { /* spin */ }
+      return Math.floor(base + (performance.now() - start) * 0.9);
+    });
+    let last = asNanoseconds(provider.clockGettime(0));
+    for (let round = 0; round < 40; round++) {
+      pauseMs = round % 2 === 0 ? 3 : 0;
+      const next = asNanoseconds(provider.clockGettime(0));
+      expect(next).toBeGreaterThanOrEqual(last);
+      last = next;
+    }
+  });
+
   it("never goes backwards while the system clock goes forwards", () => {
     const provider = createProvider();
     // A system clock that runs 10 percent slower, then faster, than the timer.
