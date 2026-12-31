@@ -5103,10 +5103,9 @@ on a Node host with `enableUdpNetwork`.
 
 This remains partial IPv4 multicast support. The default interface follows
 the active backend, including `10.89.*` sessions; explicit interface-address
-validation still recognizes only loopback and the `10.88.*` virtual range.
-Bind receivers to the wildcard address: binding a multicast group address
-is not implemented. `IP_MULTICAST_TTL` is stored but is not propagated or
-enforced by virtual transports. IPv6 multicast remains unsupported.
+validation recognizes only loopback and the machine's network address.
+No router is within a network session, so `IP_MULTICAST_TTL` matters only at
+0, which keeps a datagram on the machine. IPv6 multicast remains unsupported.
 
 The listening sockets are the only record of the ports on which a machine
 listens. Whenever one begins or ends to listen, the kernel compares them with
@@ -5185,11 +5184,11 @@ association, shutdown, close, and pathname changes wake blocked writers and
 writable readiness waiters so they can observe either capacity or the new
 immediate error.
 
-IPv4 limited broadcast (`255.255.255.255`) is permission-gated: a datagram
-send without `SO_BROADCAST` fails with `EACCES`. Kandelo does not provide raw
-broadcast delivery, so enabling the option only passes that gate; the send then
-reaches the active routing/backend boundary. Directed broadcast addresses are
-not modeled.
+An IPv4 broadcast, to `255.255.255.255` or to the network's own broadcast
+address, needs `SO_BROADCAST`; without it the send fails with `EACCES`. In a
+network session the session delivers it. Otherwise the machine is alone on its
+link, and the kernel delivers it to every socket of the machine on that port.
+A datagram for the machine's own network address never leaves the kernel.
 
 For AF_INET, AF_INET6, and AF_UNIX datagrams, Linux's input `MSG_TRUNC`
 extension reports the original datagram length while copying no more than the
@@ -5295,7 +5294,7 @@ is replaced; its ports and event listeners do not retain a retired kernel.
 
 The kernel looks at a name before it asks anyone (`crates/runtime-core/src/host_names.rs`). It reads the decimal one-, two-, three- and four-part IPv4 forms itself, refuses malformed or overflowing ones, enforces ASCII host-label syntax and DNS length limits, and accepts one trailing root dot. It resolves the names of a session's machines, and asks the host for the rest. The Node TCP backend uses the host's resolver. The browser HTTP fetch/TLS bridges make up an IPv4 address for a name. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
-Whatever carries it, the way to the internet is a link of the machine's own behind a NAT gateway, the shape QEMU's user-mode networking gives a guest (`crates/runtime-core/src/netif.rs`). The host says only whether there is one and whether it takes datagrams. The guest owns `10.0.2.15/24` on it, and what it sends to that address stays in the machine; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast and broadcast everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
+Whatever carries it, the way to the internet is a link of the machine's own behind a NAT gateway, the shape QEMU's user-mode networking gives a guest (`crates/runtime-core/src/netif.rs`). The host says only whether there is one and whether it takes datagrams. The guest owns `10.0.2.15/24` on it, and what it sends to that address stays in the machine; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. No other machine is on this link, so multicast and broadcast reach only the machine's own sockets, and the send succeeds, as on a real link with nobody else on it. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
