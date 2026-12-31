@@ -107,6 +107,24 @@ test("the partial image boots as its own machine with only its activities", asyn
   expect(errors).toEqual([]);
 });
 
+// `/etc/kandelo/demo.json` of the shell names a size for Node.js and none for
+// the shell itself.
+for (const [profile, requires, mebibytes] of [["shell", undefined, 1024], ["node", "node-browser-bundle", 256]] as const) {
+  test(`a program of ${profile} may use ${mebibytes} MiB of memory`, async ({ page }) => {
+    test.skip(manifest?.image !== "shell" || (requires !== undefined && !manifest.packages.includes(requires)),
+      `needs a partial shell with ${requires ?? "a terminal"}`);
+    test.setTimeout(360_000);
+    await page.goto(`/?vfs=${encodeURIComponent(PARTIAL_URL)}&profile=${profile}`);
+    await ready(page);
+    // In KiB. The top of a program's memory holds what it shares with the
+    // kernel, so its own ends a little below.
+    const limit = await runTerminalCommand(page, "ulimit -v");
+    const kibibytes = Number(limit.output.trim().split("\n").at(-1));
+    expect(kibibytes, limit.output).toBeLessThanOrEqual(mebibytes * 1024);
+    expect(kibibytes, limit.output).toBeGreaterThan(mebibytes * 1024 * 0.9);
+  });
+}
+
 test("a new computer keeps its files, and one from before KIFS v3 is refused and kept", async ({ page }) => {
   test.skip(manifest?.image !== "shell", "checks the built shell's filesystem capacity");
   test.setTimeout(240_000);
