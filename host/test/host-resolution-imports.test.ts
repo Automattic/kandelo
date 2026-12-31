@@ -213,6 +213,15 @@ describe("host storage and resolution import seams", () => {
     expect(onHostDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ source: "storage-capacity" }));
   });
 
+  it.each([["EDQUOT", -28], ["ENOSPC", -28], ["EIO", -5]])("tells a program why a host file failed: %s", (code, errno) => {
+    const { kernel, memory } = kernelHarness();
+    const fail = () => { throw Object.assign(new Error("fixture file failure"), { code }); };
+    Object.assign(kernel, { io: { ftruncate: fail, fsync: fail } });
+    const imports = importsOf(kernel, memory);
+    expect(imports.env.host_ftruncate(7n, 4n)).toBe(errno);
+    expect(imports.env.host_fsync(7n)).toBe(errno);
+  });
+
   it("reports ENOSYS from every resolution import until a resolution is installed", () => {
     const { kernel, memory } = kernelHarness();
     const imports = importsOf(kernel, memory);

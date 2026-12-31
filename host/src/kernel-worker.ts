@@ -78,10 +78,10 @@ import {
 import { ownerProgramAnswer } from "./owner-program";
 
 import { LongTimeouts } from "./long-timeout";
+import { negErrno } from "./host-file-records";
 import type { HostMountRoot } from "./vfs/host-lookups";
 import {
   getWasmPosixKernelRuntimeAccess,
-  storageErrno,
   WasmPosixKernel,
   type KernelPointer,
 } from "./kernel";
@@ -1773,7 +1773,7 @@ export class CentralizedKernelWorker {
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return status;
       }),
-    }, storageErrno);
+    }, negErrno);
     this.#kernel.setDisk({
       files,
       note: report,
