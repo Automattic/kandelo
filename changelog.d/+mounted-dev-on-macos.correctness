@@ -1,0 +1,1 @@
+**Programs can use devices of a mounted `/dev` on macOS.** With the `/dev` of a Mac mounted into a computer on Node.js, every file in it failed to open with `EOVERFLOW`. `/dev/null`, `/dev/zero` and `/dev/random` work now, as they do under Wasmtime.

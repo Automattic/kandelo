@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  nativeStat,
   stampNativeStatusChange,
   synthesizePosixMode,
 } from "../../src/platform/native-metadata";
@@ -93,6 +94,14 @@ describe.runIf(posixHost)("stampNativeStatusChange", () => {
 // writes its SQLite database, uploads, and cache into it), honoring only the
 // read-only attribute Windows does expose. These inputs are exactly what Node
 // reports on Windows.
+describe("nativeStat", () => {
+  it("takes the negative number that macOS gives the file system of /dev", () => {
+    const root = tempRoot();
+    const native = Object.assign(statSync(root, { bigint: true }), { dev: -969619425n });
+    expect(nativeStat(native).dev).toBe(2n ** 64n - 969619425n);
+  });
+});
+
 describe("synthesizePosixMode", () => {
   it("gives writable directories full rwx for owner, group, and other", () => {
     expect(synthesizePosixMode(S_IFDIR | 0o666)).toBe(S_IFDIR | 0o777);
