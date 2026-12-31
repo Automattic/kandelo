@@ -7,7 +7,7 @@ import { ComputerWorker, type ComputerParts } from "../computer-worker";
 import type { ExportRootfsImageToFileMessage } from "../../owner/messages";
 import { PcmTransportMode } from "../../audio/pcm-transport";
 import { Session as InspectorSession } from "node:inspector";
-import { type StagedRootfsImageStorage } from "../../vfs/staged-rootfs-image";
+import { type StagedRootfsImageStorage, type TemporaryImageStorage } from "../../vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { readSyscallCounts } from "../../owner/process-answers";
 import { MACHINE_REQUEST, readTexts } from "../../shared/request-record";
@@ -24,6 +24,7 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -148,10 +149,22 @@ function programFiles(platform: NodePlatform): ProgramFiles {
   };
 }
 
+/** The file has no name once it is open, so the system removes it whatever ends this process. */
+function openTemporaryStorage(): TemporaryImageStorage {
+  const directory = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
+  try {
+    return openNodeDeferredByteStorage(directory);
+  } finally {
+    rmdirSync(directory);
+  }
+}
+
 /** The host directories of a machine whose kernel serves `/`. */
 function mountHostDirectories(platform: NodePlatform): HostDirectories {
-  sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
-  const seeds = copySessionSeedTrees(platform.sessionSeedTrees ?? [], sessionDir);
+  const trees = platform.sessionSeedTrees ?? [];
+  // Only for these: a process that is killed cannot remove it.
+  if (trees.length > 0) sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
+  const seeds = sessionDir === null ? [] : copySessionSeedTrees(trees, sessionDir);
   return new HostDirectories([...seeds, ...(platform.extraMounts ?? [])], new NodeTimeProvider(), programFiles(platform));
 }
 
@@ -242,7 +255,7 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
   if (platform.enableTcpNetwork) io.network = new TcpNetworkBackend({ udp: platform.enableUdpNetwork });
   else if (platform.offlineEgressLink) io.network = new OfflineEgressBackend();
   const fromRepository = image !== undefined && lazyFiles.closedAssets === undefined && platform.lazyAssetSources === undefined;
-  if (image !== undefined && savedComputer !== undefined) resolvedStore = openNodeDeferredByteStorage(sessionDir!);
+  if (image !== undefined && savedComputer !== undefined) resolvedStore = openTemporaryStorage();
 
   return {
     supervisor: {
@@ -390,10 +403,7 @@ const computer: ComputerWorker<LaunchedImage, InitMessage, KernelToMainMessage> 
   prepare,
   started: () => computer.post({ type: "ready" }),
   startFailed: cleanupSessionDir,
-  openTemporary: () => {
-    if (sessionDir === null) throw new Error("Rootfs snapshot requires a session directory");
-    return openNodeDeferredByteStorage(sessionDir);
-  },
+  openTemporary: openTemporaryStorage,
   writeFile: writeNewFile,
   async ending() {
     await reportMemory();
