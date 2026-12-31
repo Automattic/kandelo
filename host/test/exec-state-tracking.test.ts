@@ -370,10 +370,7 @@ describe("exec host-state transition", () => {
       expect(worker.processes.has(7)).toBe(true);
       expect(worker.processes.get(7).channels).toEqual([]);
       expect(worker.isExecHandoffActive(7)).toBe(true);
-      expectGateFailureCause(
-        () => worker.attachThreadChannel(pendingAttachment, 512),
-        "replacing its image",
-      );
+      expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("replacing its image");
       expect(worker.processes.has(8)).toBe(true);
       expect(worker.activeChannels).toEqual([otherChannel]);
       expect(worker.channelTids.has("7:256")).toBe(false);
