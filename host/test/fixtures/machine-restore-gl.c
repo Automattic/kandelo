@@ -18,8 +18,9 @@
  * texture of RGBA half floats one texel. It makes an ES3 context with a framebuffer object of 4 samples
  * for each pixel, clears its color with that clear color, its depth to
  * 0.25 and its stencil to 0xa5, clears a texture of 16 bits of depth to
- * 0.25 and an RGBA8UI renderbuffer of one pixel to (1, 20, 200, 255), and
- * makes the first context current again.
+ * 0.25 and an RGBA8UI renderbuffer of one pixel to (1, 20, 200, 255),
+ * gives a 3D texture of RGBA bytes two layers of one texel, and makes the
+ * first context current again.
  * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
  * argument "stencil" the first context also holds a renderbuffer of
@@ -64,7 +65,9 @@
  * object of the resolve, it draws at the same two depths and prints
  * "depth-texture-farther r g b a" and "depth-texture-nearer r g b a".
  * It reads the RGBA8UI renderbuffer through a framebuffer object and
- * prints "integers r g b a", the integers of the pixel.
+ * prints "integers r g b a", the integers of the pixel. It attaches the
+ * second layer of the 3D texture and prints "layer r g b a": the texel it
+ * gave that layer.
  * The program then makes one more context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -172,9 +175,10 @@ static int print_resolved(const char *name, GLuint samples, GLuint resolved) {
  * pixel, cleared to the color (0.4, 0.6, 0.8, 1), the depth 0.25 and the
  * stencil 0xa5. `depth` is a texture of 16 bits of depth of the same size,
  * cleared to the depth 0.25. `integers` is an RGBA8UI renderbuffer of one
- * pixel, cleared to (1, 20, 200, 255). */
+ * pixel, cleared to (1, 20, 200, 255). `volume` is a 3D texture of RGBA
+ * bytes with the layers (11, 12, 13, 14) and (21, 22, 23, 24). */
 static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, EGLContext *context, GLuint *fb,
-                        GLuint *depth, GLuint *integers) {
+                        GLuint *depth, GLuint *integers, GLuint *volume) {
   const EGLint surface_attribs[] = {EGL_WIDTH, SAMPLED, EGL_HEIGHT, SAMPLED, EGL_NONE};
   *surface = eglCreatePbufferSurface(dpy, config, surface_attribs);
   const EGLint context_attribs[] = {
@@ -218,6 +222,10 @@ static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, E
   glClearBufferuiv(GL_COLOR, 0, cleared);
   glBindFramebuffer(GL_FRAMEBUFFER, *fb);
   glDeleteFramebuffers(1, &scratch);
+  const unsigned char layers[8] = {11, 12, 13, 14, 21, 22, 23, 24};
+  glGenTextures(1, volume);
+  glBindTexture(GL_TEXTURE_3D, *volume);
+  glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 1, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, layers);
   glGenBuffers(1, &buffer);
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
   const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
@@ -343,8 +351,9 @@ int main(int argc, char **argv) {
   glFinish();
   EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
   EGLContext first_context = eglGetCurrentContext(), sampled_context;
-  GLuint samples, depth_texture, integers;
-  if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples, &depth_texture, &integers)) return 1;
+  GLuint samples, depth_texture, integers, volume;
+  if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples, &depth_texture, &integers, &volume))
+    return 1;
   if (!eglMakeCurrent(dpy, first_surface, first_surface, first_context)) return fail("eglMakeCurrent", eglGetError());
 
   printf("ready\n");
@@ -467,6 +476,8 @@ int main(int argc, char **argv) {
     glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, integer_pixel);
     if (glGetError() != GL_NO_ERROR) return fail("glReadPixels", 0);
     printf("integers %u %u %u %u\n", integer_pixel[0], integer_pixel[1], integer_pixel[2], integer_pixel[3]);
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, volume, 0, 1);
+    if (print_pixel("layer")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

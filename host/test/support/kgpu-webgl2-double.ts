@@ -464,8 +464,9 @@ export interface DoubleRenderbuffer {
   samples?: number;
 }
 type Renderbuffer = DoubleRenderbuffer;
-/** A texture image attached: `level` of `face`. */
-interface TextureImageRef { texture: DoubleTexture; face: number; level: number }
+/** A texture image attached: `level` of `face`, or `layer` of that level
+ * of a 3D or 2D array texture, whose `face` is its target. */
+interface TextureImageRef { texture: DoubleTexture; face: number; level: number; layer?: number }
 type Attached = Renderbuffer | TextureImageRef;
 /** `drawn` and `read`: whether glDrawBuffers left color attachment 0
  * drawn, and glReadBuffer read (the double models one color attachment). */
@@ -475,7 +476,8 @@ interface Framebuffer {
 const isImageRef = (a: Attached | null): a is TextureImageRef => !!a && 'texture' in a;
 /** Whether two attachments are one image. */
 const sameImage = (a: Attached | null, b: Attached | null): boolean =>
-  a === b || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level);
+  a === b || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level
+    && a.layer === b.layer);
 
 /** `v` (a byte) as a component of `bits` bits reads back (Table 4.4's round
  * to nearest both ways); a component the format lacks reads as 1.0 (alpha)
@@ -899,6 +901,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       gl.attachTo(fb, attachment, texture ? { texture, face: textarget, level } : null);
     },
+    framebufferTextureLayer(target: number, attachment: number, texture: DoubleTexture | null, level: number, layer: number) {
+      const fb = boundTo(target);
+      if (!fb || texture?.deleted) return fail(INVALID_OPERATION);
+      if (texture && texture.target !== TEXTURE_3D && texture.target !== TEXTURE_2D_ARRAY) return fail(INVALID_OPERATION);
+      if (level < 0 || level > 13 || layer < 0) return fail(INVALID_VALUE);
+      gl.attachTo(fb, attachment, texture ? { texture, face: texture.target, level, layer } : null);
+    },
     attachTo(fb: Framebuffer, attachment: number, image: Attached | null) {
       if (attachment === COLOR_ATTACHMENT0) fb.color = image;
       else if (attachment === DEPTH_ATTACHMENT) fb.depth = image;
@@ -955,27 +964,30 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (isImageRef(color)) {
         const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
-        if (image.format === RGBAI) return integers(image.width, image.height, image.data);
+        const layer = color.layer ?? 0, plane = image.data.length / (image.depth ?? 1);
+        if (layer >= (image.depth ?? 1)) return null;
+        const texels = image.data.subarray(layer * plane, (layer + 1) * plane);
+        if (image.format === RGBAI) return integers(image.width, image.height, texels);
         const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.
           const at = (x: number, y: number) => (y * image.width + x) * bpp;
-          const get = (x: number, y: number) => unpackHalf(image.data.subarray(at(x, y), at(x, y) + bpp), image.format);
+          const get = (x: number, y: number) => unpackHalf(texels.subarray(at(x, y), at(x, y) + bpp), image.format);
           return {
             width: image.width, height: image.height, float: true, get,
             set(x, y, rgba, mask) {
               const old = get(x, y);
-              image.data.set(packHalf(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format), at(x, y));
+              texels.set(packHalf(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format), at(x, y));
             },
           };
         }
         const at = (x: number, y: number) => (y * image.width + x) * bpp;
-        const get = (x: number, y: number) => unpackPixel(image.data.subarray(at(x, y), at(x, y) + bpp), image.format, image.type);
+        const get = (x: number, y: number) => unpackPixel(texels.subarray(at(x, y), at(x, y) + bpp), image.format, image.type);
         return {
           width: image.width, height: image.height, get,
           set(x, y, rgba, mask) {
             const old = get(x, y);
-            image.data.set(packPixel(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format, image.type), at(x, y));
+            texels.set(packPixel(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format, image.type), at(x, y));
           },
         };
       }

@@ -299,8 +299,8 @@ exports! {
     be_snapshotRelease() => |b| b.snapshot_release();
     be_surfaceRead(context: u32, name: u32, width: u32, height: u32) => |b| b.surface_read(context, name, width, height);
     be_storeRead(context: u32, buffer: u32, which: u32, size: u32) => |b| b.store_read(context, buffer, twin(which), size);
-    be_textureRead(context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32, format: u32,
-        type_: u32) => |b| b.texture_read(context, texture, face, level, [width, height], (format, type_));
+    be_textureRead(context: u32, texture: u32, face: u32, level: i32, layer: i32, width: u32, height: u32, format: u32,
+        type_: u32) => |b| b.texture_read(context, texture, face, level, layer, [width, height], (format, type_));
     be_textureDepthRead(context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32,
         internalformat: u32, format: u32, type_: u32) =>
         |b| b.texture_depth_read(context, texture, face, level, [width, height], internalformat, (format, type_));

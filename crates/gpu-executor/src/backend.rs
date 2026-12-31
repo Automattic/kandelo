@@ -838,15 +838,16 @@ pub trait Backend {
     /// `UniformData` carries them: `false` for a location the link found
     /// inactive.
     fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32>;
-    /// Append the tight rows of image `level` of face `face`
-    /// (`tex::TEXTURE_2D` or a cube face) of texture `texture` of
-    /// `context`, an image of `size`, as texels of the format and type
+    /// Append the tight rows of layer `layer` of image `level` of face
+    /// `face` (`tex::TEXTURE_2D` or a cube face, whose one layer is 0, or
+    /// the target of a 3D or 2D array texture) of texture `texture` of
+    /// `context`, a layer of `size`, as texels of the format and type
     /// `texels` (a pair of `tex::PIXEL_FORMATS` of unsigned normalized red,
     /// green, blue or alpha, or of half floats), in the order a
     /// `TextureImage` takes them, to
     /// the snapshot bytes the shell keeps: where they begin there.
-    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
-    -> Result<u32, i32>;
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, layer: i32, size: [u32; 2],
+        texels: (u32, u32)) -> Result<u32, i32>;
     /// As `texture_read`, for an image of the depth or depth-stencil format
     /// `internalformat`: its depth and its stencil, as texels of the format
     /// and type `texels` (the pair that `tex::SIZED_PAIRS` gives
@@ -1477,6 +1478,7 @@ pub enum Call {
         texture: u32,
         face: u32,
         level: i32,
+        layer: i32,
         width: u32,
         height: u32,
         texels: (u32, u32),
@@ -2298,10 +2300,10 @@ impl Backend for RecordingBackend {
         out.fill(location);
         Ok(true)
     }
-    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
-    -> Result<u32, i32> {
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, layer: i32, size: [u32; 2],
+        texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size;
-        self.record(Call::TextureRead { context, texture, face, level, width, height, texels })?;
+        self.record(Call::TextureRead { context, texture, face, level, layer, width, height, texels })?;
         let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }

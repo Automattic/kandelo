@@ -3184,15 +3184,17 @@ impl<B: Backend> Executor<B> {
             contents.programs.insert(program, carry::Program { vertex, fragment, table, uniforms });
         }
         for (texture, face, level, image) in live.carried.images().filter(|image| !image.3.size.contains(&0)) {
-            let [width, height] = image.size.map(|side| side as u32);
+            let [width, height, layers] = image.size.map(|side| side as u32);
             let texels = (image.format, image.type_);
-            let at = match image.internalformat {
-                depth if fb::has_depth(depth) => {
-                    self.backend.texture_depth_read(context, texture, face, level, [width, height], depth, texels)?
-                }
-                _ => self.backend.texture_read(context, texture, face, level, [width, height], texels)?,
-            };
-            contents.images.insert((texture, face, level), at);
+            for layer in 0..layers as i32 {
+                let at = match image.internalformat {
+                    depth if fb::has_depth(depth) => {
+                        self.backend.texture_depth_read(context, texture, face, level, [width, height], depth, texels)?
+                    }
+                    _ => self.backend.texture_read(context, texture, face, level, layer, [width, height], texels)?,
+                };
+                contents.images.insert((texture, face, level, layer), at);
+            }
         }
         for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
             let size = storage.size.map(|side| side as u32);

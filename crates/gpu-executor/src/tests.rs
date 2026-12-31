@@ -5408,7 +5408,8 @@ fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
     let reads: Vec<Call> =
         frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
     let read = |level, width, height| Call::TextureRead {
-        context: 1, texture: 9, face: tex::TEXTURE_2D, level, width, height, texels: (tex::RGBA, tex::UNSIGNED_BYTE),
+        context: 1, texture: 9, face: tex::TEXTURE_2D, level, layer: 0, width, height,
+        texels: (tex::RGBA, tex::UNSIGNED_BYTE),
     };
     assert_eq!(reads, [
         read(0, 4, 2),
@@ -5813,6 +5814,92 @@ fn a_restored_context_gets_its_copies_with_the_components_of_their_source() {
     let mut again = restored_from(&mut exec);
     assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
     assert_eq!(copies(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_3d_and_2d_array_textures_with_each_layer() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    for target in [tex::TEXTURE_3D, tex::TEXTURE_2D_ARRAY] {
+        let image = volume_image(target, 2, 2, 4, tex::NO_BUFFER);
+        let packed = TexImage {
+            texture: 12, internalformat: tex::RGBA4, type_: tex::UNSIGNED_SHORT_4_4_4_4,
+            ..volume_image(target, 1, 1, 1, tex::NO_BUFFER)
+        };
+        let storage =
+            kgpu_stream::TexStorage { texture: 10, target, levels: 2, internalformat: tex::RGBA8, width: 4, height: 2, depth: 4 };
+        let layer = kgpu_stream::FramebufferAttachLayer {
+            framebuffer: 9, attachment: fb::COLOR_ATTACHMENT0, texture: 12, level: 0, layer: 0,
+        };
+        let mut frozen = frozen_with(&[
+            Command::TextureCreate { texture: 9, target },
+            Command::TexImage(TexImage { texture: 9, ..image }),
+            Command::GenerateMipmap { texture: 9 },
+            Command::TextureCreate { texture: 10, target },
+            Command::TexStorage(storage),
+            // A layer of 4-4-4-4 texels is the source of a copy.
+            Command::TextureCreate { texture: 12, target },
+            Command::TexImage(packed),
+            Command::FramebufferCreate { framebuffer: 9 },
+            Command::FramebufferAttachLayer(layer),
+            Command::FramebufferBind { framebuffer: 9 },
+            texture_2d(11),
+            Command::TextureCopy(copied(11)),
+        ]);
+        // The depth of a 3D image halves with each level, and each level
+        // of a 2D array has every layer. Each layer is one read, and one
+        // upload into an image that has no texels yet.
+        let layers: i32 = if target == tex::TEXTURE_3D { 2 } else { 4 };
+        let mut images: Vec<(u32, i32, [i32; 3], u32)> = vec![(9, 0, [2, 2, 4], 16), (9, 1, [1, 1, layers], 4)];
+        if target == tex::TEXTURE_3D {
+            images.push((9, 2, [1, 1, 1], 4));
+        }
+        images.extend([(10, 0, [4, 2, 4], 32), (10, 1, [2, 1, layers], 8), (12, 0, [1, 1, 1], 2)]);
+        let each_layer: Vec<(u32, i32, i32, [i32; 2], u32)> = images
+            .iter()
+            .flat_map(|&(texture, level, [width, height, depth], bytes)| {
+                (0..depth).map(move |layer| (texture, level, layer, [width, height], bytes))
+            })
+            .collect();
+        let read = |call: &Call| match *call {
+            Call::TextureRead { texture, face, level, layer, width, height, texels: (format, type_), .. } => {
+                let bytes = width * height * tex::bytes_per_pixel(format, type_).unwrap();
+                (face == target).then_some((texture, level, layer, [width, height].map(|side| side as i32), bytes))
+            }
+            _ => None,
+        };
+        let empty = |exec: &Executor<RecordingBackend>| -> Vec<(u32, i32, [i32; 3])> {
+            let image = |call: &Call| match call {
+                Call::TexImage3d { image: i, src: None, .. } => Some((i.texture, i.level, [i.width, i.height, i.depth])),
+                _ => None,
+            };
+            exec.backend().calls.iter().filter_map(image).collect()
+        };
+        let uploaded = |exec: &Executor<RecordingBackend>| -> Vec<(u32, i32, i32, [i32; 2], u32)> {
+            let layer = |call: &Call| match call {
+                Call::TexSubImage3d { image: i, src, .. } if i.depth == 1 => {
+                    Some((i.texture, i.level, i.z, [i.width, i.height], src[0].len))
+                }
+                _ => None,
+            };
+            exec.backend().calls.iter().filter_map(layer).collect()
+        };
+        // Texture 10 has a storage, which makes its images.
+        let without_storage: Vec<(u32, i32, [i32; 3])> =
+            images.iter().filter(|image| image.0 != 10).map(|&(texture, level, size, _)| (texture, level, size)).collect();
+        let mut exec = restored_from(&mut frozen);
+        let reads: Vec<(u32, i32, i32, [i32; 2], u32)> = frozen.backend().calls.iter().filter_map(read).collect();
+        assert_eq!(reads, each_layer, "{target:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)), "{target:#x}");
+        assert_eq!(empty(&exec), without_storage, "{target:#x}");
+        assert_eq!(uploaded(&exec), each_layer, "{target:#x}");
+        assert!(exec.backend().calls.contains(&Call::TexStorage { context: 1, storage }), "{target:#x}");
+        let copy = (11, tex::RGBA, tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, 2);
+        assert!(written(&exec).contains(&copy), "{target:#x}");
+        // The next checkpoint carries them again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)), "{target:#x}");
+        assert_eq!(uploaded(&again), each_layer, "{target:#x}");
+    }
 }
 
 #[test]
@@ -6381,6 +6468,20 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
         let mut exec = restored_from(&mut frozen_with(&gone));
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{unwritten:?}");
     }
+    // No draw of the renderer samples a layer, so an image of depth or of
+    // luminance of a 3D or 2D array texture is not written.
+    let depth = tex::DEPTH_COMPONENT16;
+    let layered = [
+        tex_image(9, tex::TEXTURE_2D_ARRAY, depth, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, tex::NO_BUFFER),
+        tex_image(9, tex::TEXTURE_3D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER),
+    ];
+    for image in layered {
+        let made = [Command::TextureCreate { texture: 9, target: image.target }, Command::TexImage(image)];
+        let mut exec = restored_from(&mut frozen_with(&made[..1]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{image:?}");
+        let mut exec = restored_from(&mut frozen_with(&made));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{image:?}");
+    }
     // No copy into an image of RGBA takes the components of half floats.
     let copy = [
         rb_create(8),
@@ -6422,17 +6523,12 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
 fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let restore = control(SubmissionKind::ContextRestore, 1);
-    for uncarried in [
-        Command::TextureCreate { texture: 9, target: tex::TEXTURE_3D },
-        rb_storage(6, fb::STENCIL_INDEX8, 4, 4),
-    ] {
-        let mut exec = restored_from(&mut frozen_with(&[uncarried]));
-        assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");
-        assert!(!exec.backend().calls.contains(&Call::CreateContext { context: 1 }), "{uncarried:?}");
-        // It stays lost until the kernel destroys it.
-        let s = clear_again(1);
-        assert_eq!(exec.handle_record(&submit_listing(1, 1, &s, &[]), &s), Some(completion(CompletionKind::ContextLost, 1, 1, EIO)));
-    }
+    let mut exec = restored_from(&mut frozen_with(&[rb_storage(6, fb::STENCIL_INDEX8, 4, 4)]));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    assert!(!exec.backend().calls.contains(&Call::CreateContext { context: 1 }));
+    // It stays lost until the kernel destroys it.
+    let s = clear_again(1);
+    assert_eq!(exec.handle_record(&submit_listing(1, 1, &s, &[]), &s), Some(completion(CompletionKind::ContextLost, 1, 1, EIO)));
     // The color of a pbuffer comes back through a framebuffer object, and
     // the table has no room for one more.
     let full: Vec<Command> =

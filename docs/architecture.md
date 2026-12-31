@@ -1737,7 +1737,7 @@ context holds. It carries surfaces (a pbuffer with its
 color, a window with the buffer objects it names, each with its depth and
 stencil), GL buffers
 with their stores, programs with the value of each uniform, which program
-is in use, 2D and cube map textures and samplers with their parameters,
+is in use, textures and samplers with their parameters,
 renderbuffers that are siblings of a buffer object or have a storage of
 color or of depth, framebuffer objects with their attachments, their draw buffers and
 their read buffer, the vertex array state, the texture and the sampler
@@ -1765,7 +1765,13 @@ float is the value of one half float. It reads the depth and the stencil
 of a depth texture with the read that a depth renderbuffer has, and the
 streams upload them as texels of the format of the texture. WebGL 2 attaches no luminance or alpha image to a framebuffer
 object, so the WebGL backend first draws such an image into an RGBA8
-texture. A texture with a storage gets a storage again. A renderbuffer is
+texture. A texture with a storage gets a storage again. An image of a 3D
+or 2D array texture is carried with each of its layers: the WebGL backend
+attaches one layer after the other to a framebuffer object and reads it,
+and the streams make the image with no texels and upload each layer into
+it. No draw of the backend
+samples a layer, so such a texture is not carried when an image of it
+holds depth, luminance or alpha. A renderbuffer is
 carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or
 RG8. The executor reads its pixels back as RGBA bytes. A renderbuffer with
 one sample is also carried when its storage holds floats: R16F, RG16F,
@@ -1820,8 +1826,7 @@ depth of a float format are exact, and the renderer converts any other
 depth of 16 or 24 bits.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
-3D or 2D array texture, a texture with an image of another format or from
-another record, an image of a GL object, a renderbuffer with a storage of
+texture with an image of another format or from another record, an image of a GL object, a renderbuffer with a storage of
 another format, an
 active query, GL buffer stores, texels, pixels of renderbuffers and depth
 and stencil of surfaces that pass 256 MiB together, programs whose interface tables

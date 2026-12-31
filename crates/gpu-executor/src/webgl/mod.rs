@@ -1833,8 +1833,8 @@ impl Backend for WebglBackend {
         u32::try_from(at).map_err(|_| at)
     }
 
-    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
-    -> Result<u32, i32> {
+    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, layer: i32, size: [u32; 2],
+        texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
         let (format, type_) = texels;
         let texel = kgpu_stream::tex::bytes_per_pixel(format, type_).ok_or(EINVAL)? as usize;
@@ -1882,7 +1882,11 @@ impl Backend for WebglBackend {
         // with another level only when the texture has every mipmap.
         gl::texParameteri(target, TEXTURE_BASE_LEVEL, level);
         gl::texParameteri(target, TEXTURE_MAX_LEVEL, level);
-        gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
+        if matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) {
+            gl::framebufferTextureLayer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, object, level, layer);
+        } else {
+            gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
+        }
         gl::readBuffer(COLOR_ATTACHMENT0);
         let at = if texels == (RGBA, UNSIGNED_BYTE) {
             gl::pixelStorei(PACK_ALIGNMENT, 4);
