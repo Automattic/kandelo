@@ -167,6 +167,12 @@ interface StartHooks<Image> {
   refused(error: unknown, started: Started<Image>): void;
 }
 
+/** A process ended before its program started. The status is missing if it was
+ * reaped, too, and nobody here heard of its end. */
+interface EndedFirst {
+  readonly ended: number | undefined;
+}
+
 /** The first program of a process, once it is its program. */
 interface FirstLaunch {
   readonly program: PreparedProgram;
@@ -274,23 +280,24 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * Start a program in `fresh`, which the kernel takes in as the memory of its
    * process. All of this is one turn, so whatever ends the process later ends a
    * program that is there, as it ends any other. Nothing here has to ask again
-   * whether the process lives. Resolves to the exit status of a process that
-   * ended before. `refused` is called if the engine makes no Worker.
+   * whether the process lives. Resolves to how the process ended if it did
+   * before; then the caller gives `fresh` back. `refused` is called if the
+   * engine makes no Worker.
    */
   #start(
     start: Start, fresh: FreshProcessMemory, options: Parameters<KernelDriver["registerProcess"]>[3],
     { starting, refused }: StartHooks<Image>,
-  ): Promise<Started<Image> | number> {
+  ): Promise<Started<Image> | EndedFirst> {
     const host = this.#host, kernel = this.#kernel;
     const { pid } = start, { memory, layout: { ptrWidth, channelOffset }, place } = fresh;
     return host.programs.enterKernel(() => {
       // A process that ended has no place in its group any more.
       const state = place && kernel.programState(pid);
-      if (typeof state === "number") return state;
+      if (state !== undefined && state !== "runs") return { ended: state === "gone" ? undefined : state };
       const opened = place?.open();
       const taken = opened ? kernel.registerGroupProgram(place!, options)
         : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
-      if ("ended" in taken) return taken.ended;
+      if ("ended" in taken) return taken;
       const started = this.#describe(start, channelOffset, taken.secureExec, opened);
       const { image, worker } = started;
       host.publish(pid, image);
@@ -404,7 +411,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         libraries: kernel.sharedLibraries.forProgram(targetModule, fresh.place !== undefined),
         init: { argv, env },
       }, fresh, {}, { refused: (error) => { refusal = { error }; } });
-      if (typeof result === "number") throw new Error(`Pid ${pid} ended before its program started`);
+      if ("ended" in result) throw new Error(`Pid ${pid} ended before its program started`);
       started = result;
       if (refusal) throw refusal.error;
       return pid!;
@@ -558,7 +565,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       }, fresh!, {}, {
         refused: (error, { worker }) => host.failStart(pid, worker, "posix_spawn Worker start", error),
       });
-      if (typeof started === "number") {
+      if ("ended" in started) {
         await memoryLease.release();
         host.programs.unstarted(pid);
       }
@@ -665,8 +672,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const host = this.#host, kernel = this.#kernel;
     const old = oldImage!;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
-    const { memory, memoryLease, layout, place } = fresh!;
-    let started: Started<Image> | number | undefined;
+    const { memoryLease, layout, place } = fresh!;
+    let started: Started<Image> | EndedFirst | undefined;
     try {
       await host.programs.replaced(pid, old, this.#retireOldImage(pid, old));
       const startupPermit = createProcessWorkerStartupPermit();
@@ -679,16 +686,20 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         starting: () => host.threads.forgetModule(pid),
         refused: (error, { worker }) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
-      if (typeof started === "number") {
+      if ("ended" in started) {
         await memoryLease.release();
-        await host.programs.exited(pid, started, undefined, old);
+        // Whoever knew of the end before has told it.
+        if (started.ended !== undefined) await host.programs.exited(pid, started.ended, undefined, old);
       } else await host.programs.succeeded(pid, old);
     } catch (error) {
       // A kernel trap can leave the commit point uncertain. Never return to
       // the caller: invalidate the old image and report a signal death.
       host.intentionallyTerminated.add(old.worker);
-      if (host.images.get(pid) !== old) await host.programs.succeeded(pid, old);
-      else if (started === undefined) await host.programs.abandoned(pid, { memory, memoryLease });
+      const made = this.#made(pid, fresh!);
+      const runs = made === host.images.get(pid) || (started && "image" in started);
+      if (runs) await host.programs.succeeded(pid, old);
+      // The old image can be gone as well, if the process ended meanwhile.
+      else if (started === undefined) await host.programs.abandoned(pid, made);
       this.#execFailed(pid, error);
     }
   }
@@ -733,7 +744,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       },
       refused: hooks.refused,
     });
-    if (typeof started !== "number") return true;
+    if (!("ended" in started)) return true;
     await this.#abandonForked({ pid, forked } as KernelLaunch<Image>, fresh, new Error(`Child ${pid} ended before it ran`));
     return false;
   }
@@ -752,7 +763,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * one can. Its parent then waits for it. */
   async #endedOnTheWay({ pid, forked }: KernelLaunch<Image>): Promise<boolean> {
     return forked!.child !== undefined
-      && typeof await retryKernelEntryResult(() => this.#kernel.programState(pid)) === "number";
+      && await retryKernelEntryResult(() => this.#kernel.programState(pid)) !== "runs";
   }
 
   /** Give back what the launch of a child made. */

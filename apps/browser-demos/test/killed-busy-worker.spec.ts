@@ -47,7 +47,7 @@ test.afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 /** Each mode and how many Workers it has at once, the parent's included. */
 const modes = {
   loop: 2, recursion: 2, "thread-loop": 3, wait: 2, fork: 3, "side-module": 2, "shared-library": 2,
-  exec: 3, "thread-exec": 3, "thread-exit": 3,
+  exec: 3, "exec-killed": 3, "thread-exec": 3, "thread-exit": 3,
 } as const;
 
 for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
@@ -70,10 +70,11 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
     page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
-    const result = await page.evaluate(async ({ url, mode }) => {
+    const { diagnostics, ...result } = await page.evaluate(async ({ url, mode }) => {
       const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
-      const state = { stdout: "", stderr: "" };
+      const state = { stdout: "", stderr: "", diagnostics: [] as string[] };
       const kernel = new BrowserComputer({
+        onHostDiagnostic: ({ message }: { message: string }) => { state.diagnostics.push(message); },
         onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       });
@@ -108,12 +109,14 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
           left = await running();
         }
         const { libraries } = await internals(kernel).getWasmModuleCacheStats();
-        return { ...state, status, most, left, compiledLibraries: libraries?.compiles };
+        return Object.assign(state, { status, most, left, compiledLibraries: libraries?.compiles });
       } finally {
         await kernel.destroy();
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, mode });
     expect(result, warnings.join("\n")).toMatchObject({ status: 0, stdout: "gone\n", stderr: "" });
+    // Also that nothing was in use any more when the computer was destroyed.
+    expect(diagnostics).toEqual([]);
     expect(result.compiledLibraries)
       .toBe(mode === "side-module" || mode === "shared-library" ? 1 : 0);
     expect(result.most).toBeGreaterThanOrEqual(modes[mode]);

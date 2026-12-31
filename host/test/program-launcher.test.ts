@@ -47,6 +47,20 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     expect(h.memories.live.memories).toBe(1);
   });
 
+  it("ends with the status that the host heard when it was reaped already", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    h.answers.reaped = true;
+    const launch = h[kind]();
+    h.callbacks.onExit!(CHILD, 137);
+    expect(await launch).toBe(0);
+    expect(h.exits).toEqual([[CHILD, 137]]);
+    expect(h.workers).toEqual([]);
+    expect(h.log).not.toContain(`kernel ends ${CHILD}`);
+    expect(h.memories.live.memories).toBe(1);
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it("gives everything back when the kernel does not take its memory", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
@@ -336,6 +350,28 @@ describe("exec", () => {
     expect(h.exits).toEqual([[PARENT, 143]]);
     expect(h.workers).toEqual([]);
     expect(h.memories.live.memories).toBe(0);
+  });
+
+  // The kernel says that the process is gone, or cannot say anything.
+  it.each(["reaped", "refused"])("gives the new memory back when the process ended while its old program left: %s", async (answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    const exec = h.exec();
+    await vi.waitFor(() => expect(h.log).toContain(`replaced ${PARENT}`));
+    // The program's Worker has not left yet, so exec waits for it.
+    const ended = h.runtime.programs.terminate(PARENT, 137);
+    h.answers.reaped = true;
+    if (answer === "refused") {
+      vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => { throw new Error("no such process"); }) as never);
+    }
+    h.quiesce(h.parent);
+    await exec;
+    await ended;
+    expect(h.exits).toEqual([[PARENT, 137]]);
+    expect(h.workers).toEqual([]);
+    expect(h.runtime.images.size).toBe(0);
+    expect(h.memories.live.memories).toBe(0);
+    expect(h.messages.filter(({ type }) => type === "host_diagnostic")).toHaveLength(answer === "refused" ? 1 : 0);
   });
 
   it("ends the process when the new image cannot be started", async () => {
