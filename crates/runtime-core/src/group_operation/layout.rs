@@ -22,6 +22,23 @@ impl ProcessTable {
             .ok_or(Errno::EFAULT)
     }
 
+    /// Every live task of the caller's image with its completion channel.
+    /// Fork copies the pages these span instead of aliasing them.
+    fn group_fork_channels(
+        &mut self,
+        caller: ReceiptRecord,
+    ) -> Result<crate::IoBuffer<(ReceiptRecord, u32)>, Errno> {
+        let members = {
+            let (store, parent) = self.memory_groups().storage_owner(caller)?;
+            store.image_member_receipts(parent)?
+        };
+        let mut channels = crate::IoBuffer::try_with_capacity(members.len())?;
+        for member in members.iter().copied() {
+            channels.push((member, self.group_task_channel(member)?));
+        }
+        Ok(channels)
+    }
+
     pub(super) fn group_caller_word(
         &mut self,
         receipt: ReceiptRecord,
@@ -64,7 +81,9 @@ impl ProcessTable {
             None => process.thread_root,
         };
         let main = u32::try_from(process.main_channel_addr).ok().filter(|main| *main != 0).ok_or(Errno::EFAULT)?;
-        self.memory_groups().prepare_storage_fork(caller, child, epoch, host)?;
+        let channels = self.group_fork_channels(caller)?;
+        let written = self.get(caller.pid).ok_or(Errno::ESRCH)?.words_the_kernel_writes()?;
+        self.memory_groups().prepare_storage_fork(caller, child, epoch, &channels, main, &written, host)?;
         // The call in the copied mailbox is the parent's.
         let (store, admission) = self.memory_groups().storage_owner(child)?;
         store.initialize_fork_channel(&mut HostMemory { resource: store.resource(), host }, admission, main)?;

@@ -101,6 +101,8 @@ impl ProcessTable {
         let (processes, tasks, wanted) = match request.kind {
             Kind::Fork => {
                 let table = pages(u64::from(memory.group_virtual_maximum().ok_or(Errno::EOPNOTSUPP)?) * 4);
+                // With copy-on-write that is far too much: at worst it waits
+                // for a program that is about to leave anyway.
                 let copied = self.memory_groups_ref().storage(group)?.private_pages(caller)?;
                 // And what its thread has of its own.
                 (1, 1, copied + table + u64::from(PAGES_PER_THREAD_SLOT))
