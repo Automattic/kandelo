@@ -33,8 +33,8 @@
 //! Which parts a record carries depends on its kind: a `Submit` has a
 //! stream and buffers; `BoCreate` and `BoDestroy` a payload
 //! (`BoCreatePayload`, `BoDestroyPayload`); `Display` buffers and a
-//! payload; `ContextCreate` and `ContextDestroy` nothing beyond the
-//! header. BO records belong to no context: their `context` and `seqno`
+//! payload; `ContextCreate`, `ContextDestroy` and `ContextRestore` nothing
+//! beyond the header. BO records belong to no context: their `context` and `seqno`
 //! are 0. A buffer entry is guest memory (`bo` 0, READ/WRITE
 //! extents), a CPU-tier BO (READ/WRITE extents and its `bo`), or a kgpu BO
 //! (`KGPU_ACCESS_BO`, no extents, its `bo`).
@@ -43,10 +43,16 @@
 //! (docs/plans/2026-11-29-rust-gpu-slice5-plan.md, ruling G7); a host or
 //! executor that does not yet implement a kind refuses it as malformed.
 //!
+//! Protocol 3 adds `ContextRestore`: a machine that was restored in a new
+//! host (`runtime_core::freeze`) kept this context, and the executor of
+//! the new host makes it again from the device contents of the checkpoint.
+//! It answers `ContextReady`, or `ContextLost` for a context those contents
+//! do not hold.
+//!
 //! Decoding treats input as hostile: every count is bounded, all arithmetic
 //! is checked, and malformed input yields a `RecordError`, never a panic.
 
-pub const KGPU_PROTOCOL_VERSION: u32 = 2;
+pub const KGPU_PROTOCOL_VERSION: u32 = 3;
 
 pub const KGPU_ACCESS_READ: u32 = 1;
 pub const KGPU_ACCESS_WRITE: u32 = 2;
@@ -566,6 +572,7 @@ pub enum SubmissionKind {
     BoCreate = 4,
     BoDestroy = 5,
     Display = 6,
+    ContextRestore = 7,
 }
 
 impl SubmissionKind {
@@ -577,6 +584,7 @@ impl SubmissionKind {
             4 => Some(Self::BoCreate),
             5 => Some(Self::BoDestroy),
             6 => Some(Self::Display),
+            7 => Some(Self::ContextRestore),
             _ => None,
         }
     }
@@ -1177,7 +1185,7 @@ mod tests {
 
     #[test]
     fn v2_kinds_and_constants() {
-        assert_eq!(KGPU_PROTOCOL_VERSION, 2);
+        assert_eq!(KGPU_PROTOCOL_VERSION, 3);
         assert_eq!(KGPU_ACCESS_BO, 4);
         for (kind, raw) in [
             (SubmissionKind::Submit, 1),
@@ -1186,11 +1194,12 @@ mod tests {
             (SubmissionKind::BoCreate, 4),
             (SubmissionKind::BoDestroy, 5),
             (SubmissionKind::Display, 6),
+            (SubmissionKind::ContextRestore, 7),
         ] {
             assert_eq!(kind as u32, raw);
             assert_eq!(SubmissionKind::from_u32(raw), Some(kind));
         }
-        assert_eq!(SubmissionKind::from_u32(7), None);
+        assert_eq!(SubmissionKind::from_u32(8), None);
     }
 
     fn header(kind: SubmissionKind) -> SubmissionHeader {
@@ -1349,6 +1358,7 @@ mod tests {
             SubmissionKind::Submit,
             SubmissionKind::ContextCreate,
             SubmissionKind::ContextDestroy,
+            SubmissionKind::ContextRestore,
         ] {
             assert_eq!(
                 encode_submission(&mut buf, &header(kind), &[], &[], &[1, 2, 3, 4]),

@@ -42,6 +42,11 @@ export interface GlBytes {
   plane(which: number): Uint8Array;
   /** Keep a readback until its run's check. */
   stage(context: number, seqno: bigint, entry: number, at: number, bytes: Uint8Array): void;
+  /** Append to the snapshot bytes of a checkpoint: where `bytes` begin. */
+  keep(bytes: Uint8Array): number;
+  /** The run of the snapshot bytes the worker was started with that begins
+   * at `at`, or a negative errno. */
+  kept(at: number): Uint8Array | number;
 }
 
 export interface GlImports {
@@ -58,8 +63,8 @@ export interface GlOptions {
 
 /** Where an upload's bytes are (crates/gpu-executor `webgl::gl::Source`), with
  * `len` their count, the plane, or the offset in the unpack buffer. */
-const SRC_NONE = 0, SRC_GUEST = 1, SRC_EXECUTOR = 2, SRC_PLANE = 3, SRC_BUFFER = 4;
-const UNSIGNED_BYTE = 0x1401;
+const SRC_NONE = 0, SRC_GUEST = 1, SRC_EXECUTOR = 2, SRC_PLANE = 3, SRC_BUFFER = 4, SRC_SNAPSHOT = 5;
+const RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, SHADER_TYPE = 0x8b4f;
 /** The error flags one executor check drains (crates/gpu-executor
  * `MAX_ERROR_FLAGS`); a 17th faults the device. */
 const MAX_CHECK_FLAGS = 16;
@@ -152,6 +157,11 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
     if (src === SRC_NONE) call(null);
     else if (src === SRC_EXECUTOR) call(pixelView(own(ptr, len), type));
     else if (src === SRC_PLANE) call(pixelView(bytes.plane(len), type));
+    else if (src === SRC_SNAPSHOT) {
+      const kept = bytes.kept(len >>> 0);
+      if (typeof kept === "number") return kept;
+      call(pixelView(kept, type));
+    }
     else if (src === SRC_GUEST) {
       const gathered = bytes.gather(ptr >>> 0, len);
       if (typeof gathered === "number") return gathered;
@@ -260,6 +270,11 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
       gl.getBufferSubData(target, offset, out);
       bytes.stage(owner, seqno, entry, at, out);
     },
+    getBufferSubDataToSnapshot: (target: number, size: number) => {
+      const out = new Uint8Array(size);
+      gl.getBufferSubData(target, 0, out);
+      return bytes.keep(out);
+    },
 
     createVertexArray: () => name(gl.createVertexArray()),
     deleteVertexArray: (n: number) => gl.deleteVertexArray(drop(n)),
@@ -286,7 +301,20 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
     createProgram: () => name(gl.createProgram()),
     deleteProgram: (n: number) => gl.deleteProgram(drop(n)),
     attachShader: (program: number, shader: number) => gl.attachShader(objects[program], objects[shader]),
-    detachShader: (program: number, shader: number) => gl.detachShader(objects[program], objects[shader]),
+    getShaderSourceToSnapshot: (program: number, type: number, lenPtr: number) => {
+      const shader = gl.getAttachedShaders(objects[program])?.find(s => gl.getShaderParameter(s, SHADER_TYPE) === type);
+      const source = encoder.encode((shader && gl.getShaderSource(shader)) ?? "");
+      new DataView(bytes.memory.buffer).setUint32(lenPtr >>> 0, source.byteLength, true);
+      return bytes.keep(source);
+    },
+    getUniform: (program: number, location: number, float: number, ptr: number, cap: number) => {
+      const value: unknown = gl.getUniform(objects[program], objects[location]);
+      const words = typeof value === "object" ? Array.from(value as ArrayLike<number | boolean>, Number) : [Number(value)];
+      if (words.length > cap) return 0;
+      const out = new DataView(bytes.memory.buffer, ptr >>> 0, cap * 4);
+      words.forEach((word, i) => float ? out.setFloat32(i * 4, word, true) : out.setUint32(i * 4, word >>> 0, true));
+      return words.length;
+    },
     bindAttribLocation: (n: number, index: number, ptr: number, len: number) =>
       gl.bindAttribLocation(objects[n], index, text(ptr, len)),
     transformFeedbackVaryings: (n: number, ptr: number, len: number, mode: number) =>
@@ -382,7 +410,12 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
       bytes.stage(owner, seqno, entry, at, out);
     },
     readPixelsHere: (x: number, y: number, w: number, h: number, format: number, type: number, ptr: number,
-      len: number) => gl.readPixels(x, y, w, h, format, type, own(ptr, len)),
+      len: number) => gl.readPixels(x, y, w, h, format, type, pixelView(own(ptr, len), type)),
+    readPixelsToSnapshot: (x: number, y: number, w: number, h: number) => {
+      const out = new Uint8Array(w * h * 4);
+      gl.readPixels(x, y, w, h, RGBA, UNSIGNED_BYTE, out);
+      return bytes.keep(out);
+    },
     readPixelsToBuffer: (x: number, y: number, w: number, h: number, format: number, type: number, offset: number) =>
       gl.readPixels(x, y, w, h, format, type, offset),
 

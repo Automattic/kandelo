@@ -1926,6 +1926,94 @@ fn encode(commands: &[Command]) -> Vec<u8> {
 }
 
 #[test]
+fn framebuffer_texels_reach_the_backend_as_color_or_as_depth_and_stencil() {
+    use kgpu_stream::FramebufferTexels;
+    let surface = Command::SurfaceCreate { surface: 5, width: 2, height: 2, depth_bits: 24, stencil_bits: 8, format: 0 };
+    let color = FramebufferTexels {
+        framebuffer: 1, format: tex::RGBA, type_: tex::UNSIGNED_BYTE, width: 2, height: 1, buffer: 0, buffer_offset: 4,
+    };
+    let both = FramebufferTexels { framebuffer: 0, format: tex::DEPTH_STENCIL, type_: tex::UNSIGNED_INT_24_8, ..color };
+    let depth = FramebufferTexels { format: tex::DEPTH_COMPONENT, type_: tex::UNSIGNED_SHORT, height: 2, ..both };
+    let stencil = FramebufferTexels { format: tex::STENCIL_INDEX, type_: tex::UNSIGNED_BYTE, ..both };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x4000, 0);
+    guest[0x3004..0x3008].copy_from_slice(&0xFFFF_FF5Au32.to_le_bytes());
+    guest[0x3008..0x300C].copy_from_slice(&0x0000_0007u32.to_le_bytes());
+    let s = encode(&[
+        surface,
+        Command::SurfaceBind { surface: 5 },
+        Command::FramebufferCreate { framebuffer: 1 },
+        Command::FramebufferTexels(color),
+        Command::FramebufferTexels(both),
+        Command::FramebufferTexels(depth),
+        Command::FramebufferTexels(stencil),
+    ]);
+    let src = [ext(0x3000, 12)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let texels: Vec<&Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::FramebufferColor { .. } | Call::FramebufferDepthStencil { .. }))
+        .collect();
+    // The color goes to the backend where it lies. The executor splits
+    // each texel of depth, and a type that has no stencil writes none. A
+    // texel of stencil alone is one byte, and writes no depth.
+    let depths = Some(vec![65370.0 / 65535.0, 1.0, 7.0 / 65535.0, 0.0]);
+    assert_eq!(texels, [
+        &Call::FramebufferColor { context: 7, framebuffer: 1, size: [2, 1], src: vec![ext(0x3004, 8)] },
+        &Call::FramebufferDepthStencil {
+            context: 7, framebuffer: 0, rect: [0, 0, 2, 1], depth: Some(vec![1.0, 0.0]), stencil: Some(vec![0x5A, 0x07]),
+        },
+        &Call::FramebufferDepthStencil { context: 7, framebuffer: 0, rect: [0, 0, 2, 2], depth: depths, stencil: None },
+        &Call::FramebufferDepthStencil {
+            context: 7, framebuffer: 0, rect: [0, 0, 2, 1], depth: None, stencil: Some(vec![0x5A, 0xFF]),
+        },
+    ]);
+    // Neither binds a framebuffer: the record names its own.
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::BindFramebuffer { .. })));
+    // Texels past `COPY_CHUNK_BYTES` reach the backend in runs of rows.
+    let tall = FramebufferTexels { width: 4096, height: 33, buffer_offset: 0, ..depth };
+    let wide = Command::SurfaceCreate { surface: 6, width: 4096, height: 33, depth_bits: 24, stencil_bits: 0, format: 0 };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().guest.resize(0x3000 + 4096 * 33 * 2, 0);
+    let s = encode(&[wide, Command::SurfaceBind { surface: 6 }, Command::FramebufferTexels(tall)]);
+    let rows = [ext(0x3000, 4096 * 33 * 2)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &rows)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let runs: Vec<([i32; 4], usize)> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::FramebufferDepthStencil { rect, depth: Some(depth), .. } => Some((*rect, depth.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs, [([0, 0, 4096, 32], 4096 * 32), ([0, 32, 4096, 1], 4096)]);
+
+    // Each violation faults the context before anything runs: texels of
+    // the surface with none bound, of an unknown framebuffer, of a pair
+    // that the record does not take, of no size, and past their entry.
+    let faults = |commands: &[Command], status| {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let lost = completion(CompletionKind::ContextLost, 7, 1, status);
+        assert_eq!(run_with(&mut exec, 1, &encode(commands), &[(KGPU_ACCESS_READ, &src)]), lost, "{commands:?}");
+        assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    };
+    let bound = |texels: FramebufferTexels| [surface, Command::SurfaceBind { surface: 5 }, Command::FramebufferTexels(texels)];
+    faults(&[Command::FramebufferTexels(both)], EINVAL);
+    faults(&[Command::FramebufferTexels(color)], ENOENT);
+    faults(&bound(FramebufferTexels { format: tex::RGB, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { width: 0, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { buffer_offset: 8, ..both }), EINVAL);
+    faults(&bound(FramebufferTexels { buffer: 1, ..both }), EINVAL);
+}
+
+#[test]
 fn attach_unknown_object_faults() {
     use kgpu_stream::fb;
     let fb_create = Command::FramebufferCreate { framebuffer: 1 };
@@ -4885,6 +4973,1757 @@ fn bo_create_destroy_device_table() {
     // Each ran as a device run, checked on both sides (review I1).
     assert_eq!(exec.backend().checks, vec![1, 2, 3]);
     assert!(!exec.device_faulted());
+}
+
+#[test]
+fn a_restored_device_gives_each_bo_the_contents_its_checkpoint_kept() {
+    let mut frozen = recording();
+    frozen.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]);
+    frozen.handle_record(&bo_create(5, 8, 8, XBGR8888), &[]);
+    frozen.handle_record(&bo_create(7, 4, 4, ARGB8888), &[]);
+    let index = frozen.snapshot().unwrap();
+    assert_eq!(frozen.backend().calls[3..], [
+        Call::BoRead { bo: 3, width: 64, height: 32 },
+        Call::BoRead { bo: 5, width: 8, height: 8 },
+        Call::BoRead { bo: 7, width: 4, height: 4 },
+    ]);
+    assert!(!frozen.device_faulted());
+
+    let mut exec = recording();
+    assert!(!exec.restore(&index[..index.len() - 1]), "bytes that are no index");
+    assert!(exec.restore(&index));
+    // The replay of the kernel: BO 5 with another size, BO 7 not at all.
+    exec.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]);
+    exec.handle_record(&bo_create(5, 8, 4, XBGR8888), &[]);
+    create(&mut exec, 1);
+    exec.handle_record(&bo_create(7, 4, 4, ARGB8888), &[]);
+    let kept: Vec<_> =
+        exec.backend().calls.iter().filter(|call| matches!(call, Call::BoFill { .. } | Call::SnapshotRelease)).collect();
+    assert_eq!(kept, [&Call::BoFill { bo: 3, width: 64, height: 32, rgb_only: false, at: 0 }, &Call::SnapshotRelease]);
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn a_snapshot_that_the_renderer_refuses_faults_the_device() {
+    let mut frozen = recording();
+    frozen.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]);
+    let index = frozen.snapshot().unwrap();
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::BoRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+
+    let mut exec = recording();
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::BoFill { .. }).then_some(0x0501));
+    assert!(exec.restore(&index));
+    assert_eq!(exec.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]), None);
+    assert!(exec.device_faulted());
+}
+
+/// The stream of a context that a checkpoint carries, for a submit of
+/// `submit_listing` whose BO entries are an anchor, a frame and a BO for a
+/// sibling: a 4x4 pbuffer, a window, a framebuffer object on a renderbuffer
+/// that is a sibling, state, and the window and the object bound.
+fn carried_stream(context: u32) -> Vec<u8> {
+    stream(context, |e| {
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        for command in [
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 },
+            Command::SurfaceColor { surface: WINDOW, buffer: 2 },
+            rb_create(6),
+            Command::RenderbufferFromBo { renderbuffer: 6, buffer: 3 },
+            Command::FramebufferCreate { framebuffer: 7 },
+            attach(7, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 6, fb::RENDERBUFFER),
+        ] {
+            e.command(&command).unwrap();
+        }
+        // Two records: the second leaves the box of the first as it is.
+        e.set_state(&StateBlock { scissor_box: Some([1, 1, 2, 2]), ..StateBlock::default() }).unwrap();
+        e.set_state(&StateBlock { scissor_test: Some(true), ..StateBlock::default() }).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear_color(0.2, 0.4, 0.6, 1.0).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.command(&Command::FramebufferBind { framebuffer: 7 }).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    })
+}
+
+/// An executor with BOs 3, 4 and 5 whose context 1 ran `carried_stream`,
+/// then `more`.
+fn frozen_with(more: &[Command]) -> Executor<RecordingBackend> {
+    let mut frozen = recording();
+    with_bos(&mut frozen, &[3, 4, 5]);
+    create(&mut frozen, 1);
+    let listed = [(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4), (KGPU_ACCESS_WRITE, 5)];
+    let s = carried_stream(1);
+    assert_eq!(frozen.answer(&submit_listing(1, 1, &s, &listed), &s), retired(1, 1));
+    if !more.is_empty() {
+        let mut s = vec![0u8; 1 << 19];
+        let mut e = Encoder::new(&mut s, 1);
+        more.iter().for_each(|command| e.command(command).unwrap());
+        let len = e.finish().unwrap();
+        s.truncate(len);
+        assert_eq!(frozen.answer(&submit_listing(1, 2, &s, &listed), &s), retired(1, 2));
+    }
+    frozen
+}
+
+/// A new executor that was started with the checkpoint of `frozen`, after
+/// the kernel's replay made the BOs again.
+fn restored_from(frozen: &mut Executor<RecordingBackend>) -> Executor<RecordingBackend> {
+    let index = frozen.snapshot().unwrap();
+    assert!(!frozen.device_faulted());
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &[3, 4, 5]);
+    exec
+}
+
+#[test]
+fn a_restored_context_is_made_again_from_its_checkpoint() {
+    let mut frozen = frozen_with(&[]);
+    let mut exec = restored_from(&mut frozen);
+    assert!(frozen.backend().calls.contains(&Call::SurfaceRead { context: 1, surface: 1, width: 4, height: 4 }));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let made = exec.backend().calls.iter().position(|call| *call == Call::CreateContext { context: 1 }).unwrap();
+    let calls = &exec.backend().calls[made..];
+    assert_eq!(calls[1], Call::SnapshotSource { on: true });
+    // The color of the pbuffer comes from the snapshot bytes, after the
+    // three BOs of 64 bytes each.
+    assert!(calls.iter().any(|call| matches!(call,
+        Call::TextureImage { context: 1, src: Some(src), .. } if src[..] == [ext(192, 64)])));
+    for call in [
+        Call::SurfaceBo {
+            context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 0,
+            stencil_bits: 0, samples: 0,
+        },
+        Call::SurfaceColor { context: 1, surface: WINDOW, bo: Some(4) },
+        Call::RenderbufferFromBo { context: 1, renderbuffer: 6, bo: 5 },
+        Call::Scissor { context: 1, x: 1, y: 1, w: 2, h: 2 },
+        Call::Viewport { context: 1, x: 0, y: 0, w: 4, h: 4 },
+        Call::ClearColor { context: 1, rgba: [0.2, 0.4, 0.6, 1.0] },
+        Call::BindSurface { context: 1, surface: WINDOW },
+        Call::BindFramebuffer { context: 1, framebuffer: 7 },
+        Call::SnapshotSource { on: false },
+    ] {
+        assert!(calls.contains(&call), "{call:?} in {calls:?}");
+    }
+    // The context holds what the frozen one held: the framebuffer object
+    // on the sibling is the target, and every object has its name.
+    let s = stream(1, |e| {
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        for command in [
+            Command::FramebufferDestroy { framebuffer: 7 },
+            Command::RenderbufferDestroy { renderbuffer: 6 },
+            Command::SurfaceDestroy { surface: WINDOW },
+            Command::SurfaceDestroy { surface: 1 },
+        ] {
+            e.command(&command).unwrap();
+        }
+    });
+    assert_eq!(exec.answer(&submit_listing(1, 1, &s, &[(KGPU_ACCESS_WRITE, 5)]), &s), retired(1, 1));
+    assert!(exec.backend().calls.contains(&Call::SnapshotRelease));
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn a_restored_context_is_carried_by_the_next_checkpoint() {
+    let mut exec = restored_from(&mut frozen_with(&[]));
+    exec.handle_record(&control(SubmissionKind::ContextRestore, 1), &[]);
+    let mut again = restored_from(&mut exec);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+#[test]
+fn a_restored_context_whose_buffer_table_is_past_one_stream_takes_several() {
+    let mut frozen = recording();
+    let bos: Vec<u32> = (1..=100).collect();
+    with_bos(&mut frozen, &bos);
+    create(&mut frozen, 1);
+    // Fifty windows, each with an anchor and a frame: a hundred entries.
+    for window in 0..50 {
+        let s = stream(1, |e| {
+            e.command(&Command::SurfaceBo { surface: window + 1, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
+            e.command(&Command::SurfaceColor { surface: window + 1, buffer: 2 }).unwrap();
+        });
+        let listed = [(KGPU_ACCESS_READ, 2 * window + 1), (KGPU_ACCESS_WRITE, 2 * window + 2)];
+        let seqno = u64::from(window) + 1;
+        assert_eq!(frozen.answer(&submit_listing(1, seqno, &s, &listed), &s), retired(1, seqno));
+    }
+    let index = frozen.snapshot().unwrap();
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &bos);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let colors = exec.backend().calls.iter().filter(|call| matches!(call, Call::SurfaceColor { .. })).count();
+    assert_eq!(colors, 50);
+    // Two streams, each with its record, after the hundred BOs.
+    assert_eq!(index.len(), 16 + 100 * 20 + 2 * 12);
+}
+
+#[test]
+fn a_restored_context_gets_its_programs_with_their_uniform_values() {
+    let restore = control(SubmissionKind::ContextRestore, 7);
+    let restored_from = |frozen: &mut Executor<RecordingBackend>| {
+        let index = frozen.snapshot().unwrap();
+        let mut exec = recording();
+        exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+        assert!(exec.restore(&index));
+        exec
+    };
+    let mut frozen = recording();
+    create(&mut frozen, 7);
+    let attributes = [(0, "_kpos")];
+    let uniforms = [(0, "_ku", uni::FLOAT_VEC2), (3, "_ks", uni::SAMPLER_2D)];
+    let memory = program_memory(&mut frozen, &attributes, &uniforms);
+    // Program 6 is gone at the checkpoint.
+    let commands = [
+        Command::ProgramUse { program: 0 },
+        create_program(5, 1, 2),
+        create_program(6, 1, 2),
+        Command::ProgramDestroy { program: 6 },
+        Command::ProgramUse { program: 5 },
+    ];
+    assert_eq!(run_program(&mut frozen, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<Call> = frozen
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::SourceRead { .. } | Call::UniformRead { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(reads, [
+        Call::SourceRead { context: 7, program: 5, fragment: false },
+        Call::SourceRead { context: 7, program: 5, fragment: true },
+        Call::UniformRead { context: 7, program: 5, location: 0, type_: uni::FLOAT_VEC2 },
+        Call::UniformRead { context: 7, program: 5, location: 3, type_: uni::SAMPLER_2D },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 7, 0, 0)));
+    let made: Vec<Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::CreateProgram { .. } | Call::Uniform { .. } | Call::UseProgram { .. }))
+        .cloned()
+        .collect();
+    // The sources are the first two bytes of the snapshot, and the recorder
+    // answers each uniform with its location in every word.
+    assert_eq!(made, [
+        Call::CreateProgram {
+            context: 7,
+            program: 5,
+            vertex: vec![ext(0, 1)],
+            fragment: vec![ext(1, 1)],
+            attributes: vec![(0, "_kpos".to_string())],
+            uniforms: vec![(0, "_ku".to_string()), (3, "_ks".to_string())],
+            varyings: vec![],
+            mode: 0,
+            blocks: vec![],
+        },
+        Call::Uniform { context: 7, program: 5, location: 0, count: 1, type_: uni::FLOAT_VEC2, values: vec![0, 0] },
+        Call::Uniform { context: 7, program: 5, location: 3, count: 1, type_: uni::SAMPLER_2D, values: vec![3] },
+        Call::UseProgram { context: 7, program: 5 },
+    ]);
+    // The next checkpoint carries the program again, and the context
+    // holds it under its name, in use.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 7, 0, 0)));
+    let memory = program_memory(&mut again, &attributes, &uniforms);
+    assert_eq!(run_program(&mut again, 1, &[create_program(5, 1, 2)], &memory).status, EEXIST);
+
+    // Interface tables past the budget of one context: it is not carried.
+    let mut frozen = recording();
+    create(&mut frozen, 7);
+    let names: Vec<String> = (0..300).map(|i| format!("_k{}{i}", "a".repeat(1000))).collect();
+    let uniforms: Vec<(u32, &str, u32)> = (0..).zip(&names).map(|(l, name)| (l, name.as_str(), uni::FLOAT)).collect();
+    let memory = program_memory(&mut frozen, &attributes, &uniforms);
+    assert_eq!(run_program(&mut frozen, 1, &[create_program(5, 1, 300)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 7, 0, EIO)));
+    assert!(!frozen.backend().calls.iter().any(|call| matches!(call, Call::SourceRead { .. })));
+}
+
+/// A `BufferData` that names no bytes.
+fn store(buffer: u32, size: u32, usage: u32, target: u32) -> Command {
+    Command::BufferData { buffer, size, usage, src: buf::NO_SOURCE, target, src_offset: 0 }
+}
+
+#[test]
+fn a_restored_context_gets_its_buffers_with_their_stores() {
+    let mut frozen = frozen_with(&[
+        Command::BufferCreate { buffer: 9 },
+        store(9, 8, buf::STREAM_DRAW, buf::ELEMENT_ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 10 },
+        store(10, 8, buf::STATIC_DRAW, buf::ELEMENT_ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 11 },
+        store(11, 4, buf::STATIC_DRAW, buf::ARRAY_BUFFER),
+        // The copy gives buffer 10 its other-data twin too.
+        Command::BufferCopy { read: 10, write: 11, read_offset: 0, write_offset: 0, size: 4 },
+        Command::BufferCreate { buffer: 12 },
+        store(12, 0, buf::STATIC_DRAW, buf::ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 13 },
+    ]);
+    let mut exec = restored_from(&mut frozen);
+    let (other, element) = (Twin::Other, Twin::Element);
+    let reads: Vec<Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::StoreRead { .. })).cloned().collect();
+    assert_eq!(reads, [
+        Call::StoreRead { context: 1, buffer: 9, twin: element, size: 8 },
+        Call::StoreRead { context: 1, buffer: 10, twin: other, size: 8 },
+        Call::StoreRead { context: 1, buffer: 11, twin: other, size: 4 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let made: Vec<Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::CreateBuffer { .. } | Call::BufferData { .. }))
+        .cloned()
+        .collect();
+    // The stores come from the snapshot bytes, after the three BOs and
+    // the pbuffer of 64 bytes each. A buffer with no twin gets none.
+    let data = |buffer, twin, size, usage, src| Call::BufferData { context: 1, buffer, twin, size, usage, src };
+    assert_eq!(made, [
+        Call::CreateBuffer { context: 1, buffer: 9, twin: element },
+        data(9, element, 8, buf::STREAM_DRAW, Some(vec![ext(256, 8)])),
+        Call::CreateBuffer { context: 1, buffer: 10, twin: other },
+        data(10, other, 8, buf::STATIC_DRAW, Some(vec![ext(264, 8)])),
+        Call::CreateBuffer { context: 1, buffer: 11, twin: other },
+        data(11, other, 4, buf::STATIC_DRAW, Some(vec![ext(272, 4)])),
+        Call::CreateBuffer { context: 1, buffer: 12, twin: other },
+        data(12, other, 0, buf::STATIC_DRAW, None),
+    ]);
+    // The next checkpoint carries them again, and a store that the
+    // renderer refuses to read faults the device.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::StoreRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+    // Each buffer has its name and the size of its store.
+    let s = stream(1, |e| {
+        e.command(&Command::BufferCopy { read: 9, write: 10, read_offset: 0, write_offset: 0, size: 8 }).unwrap();
+        (9..=13).for_each(|buffer| e.command(&Command::BufferDestroy { buffer }).unwrap());
+    });
+    assert_eq!(exec.answer(&submit_listing(1, 1, &s, &[]), &s), retired(1, 1));
+}
+
+#[test]
+fn a_restored_context_gets_its_vertex_array_state() {
+    let integers = kgpu_stream::AttribIPointer { index: 1, buffer: 9, size: 2, type_: vtx::INT, stride: 8, offset: 0 };
+    let mut frozen = frozen_with(&[
+        Command::BufferCreate { buffer: 9 },
+        Command::BufferCreate { buffer: 10 },
+        Command::AttribPointer(pointer(0, 10)),
+        Command::AttribPointer(pointer(0, 9)),
+        Command::AttribEnable { index: 0, enabled: true },
+        Command::AttribIPointer(integers),
+        Command::AttribDivisor { index: 1, divisor: 3 },
+        Command::AttribCurrentI { index: 1, unsigned: true, value: [1, 2, 3, 4] },
+        Command::AttribCurrent { index: 2, value: [0.25, 0.5, -2.0, 1.0] },
+        // Array 3 is detached and the buffer of array 4 is gone: each reads
+        // no buffer, and only a detach disables the array.
+        Command::AttribPointer(pointer(3, 9)),
+        Command::AttribEnable { index: 3, enabled: true },
+        Command::AttribDetach { index: 3 },
+        Command::AttribPointer(pointer(4, 10)),
+        Command::AttribEnable { index: 4, enabled: true },
+        Command::BufferDestroy { buffer: 10 },
+        Command::AttribEnable { index: 5, enabled: true },
+        Command::AttribEnable { index: 5, enabled: false },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let set = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let attrib = |call: &&Call| {
+            matches!(
+                call,
+                Call::AttribPointer { .. }
+                    | Call::AttribIPointer { .. }
+                    | Call::AttribEnable { .. }
+                    | Call::AttribDivisor { .. }
+                    | Call::AttribCurrent { .. }
+                    | Call::AttribCurrentI { .. }
+                    | Call::AttribDetach { .. }
+            )
+        };
+        exec.backend().calls.iter().filter(attrib).cloned().collect()
+    };
+    let state = [
+        Call::AttribPointer { context: 1, pointer: pointer(0, 9) },
+        Call::AttribEnable { context: 1, index: 0, enabled: true },
+        Call::AttribIPointer { context: 1, pointer: integers },
+        Call::AttribDivisor { context: 1, index: 1, divisor: 3 },
+        Call::AttribCurrentI { context: 1, index: 1, unsigned: true, value: [1, 2, 3, 4] },
+        Call::AttribCurrent { context: 1, index: 2, value: [0.25, 0.5, -2.0, 1.0] },
+        Call::AttribEnable { context: 1, index: 4, enabled: true },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&exec), state);
+    // The next checkpoint carries the state again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&again), state);
+}
+
+/// A `TextureImage` of RGBA bytes that names no bytes.
+fn rgba(texture: u32, level: i32, width: i32, height: i32) -> Command {
+    let image = image(texture, tex::TEXTURE_2D, width, height, tex::NO_BUFFER);
+    Command::TextureImage(TextureImage { level, internalformat: tex::RGBA, format: tex::RGBA, ..image })
+}
+
+fn texture_2d(texture: u32) -> Command {
+    Command::TextureCreate { texture, target: tex::TEXTURE_2D }
+}
+
+#[test]
+fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
+    let mut frozen = frozen_with(&[
+        texture_2d(9),
+        rgba(9, 0, 4, 2),
+        Command::GenerateMipmap { texture: 9 },
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::NEAREST },
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        // Texture 10 had an image before it became a sibling of BO 4.
+        texture_2d(10),
+        rgba(10, 0, 1, 1),
+        Command::TextureFromBo { texture: 10, buffer: 2 },
+        texture_2d(11),
+        rgba(11, 0, 0, 0),
+        texture_2d(12),
+        rgba(12, 0, 1, 1),
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 9 },
+        Command::TextureBind { unit: 1, target: tex::TEXTURE_2D, texture: 10 },
+        Command::TextureBindBlack { unit: 2, target: tex::TEXTURE_2D, kind: 1 },
+        Command::TextureBind { unit: 3, target: tex::TEXTURE_2D, texture: 12 },
+        Command::TextureDestroy { texture: 12 },
+        Command::SamplerBind { unit: 0, sampler: 0 },
+        // No BO is the target, so only the sibling in a unit names BO 4.
+        Command::SurfaceBind { surface: 1 },
+        Command::FramebufferBind { framebuffer: 0 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
+    let read = |level, width, height| Call::TextureRead {
+        context: 1, texture: 9, face: tex::TEXTURE_2D, level, layer: 0, width, height,
+        texels: (tex::RGBA, tex::UNSIGNED_BYTE),
+    };
+    assert_eq!(reads, [
+        read(0, 4, 2),
+        read(1, 2, 1),
+        read(2, 1, 1),
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    // The texture that carries the color of the pbuffer is gone first.
+    let calls = &exec.backend().calls;
+    let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
+    let made: Vec<Call> = calls[scratch + 1..]
+        .iter()
+        .filter_map(|call| match call {
+            Call::TextureImage { context, image, src } => Some(Call::TextureImage {
+                context: *context,
+                image: TextureImage { buffer: 0, ..*image },
+                src: src.clone(),
+            }),
+            Call::CreateTexture { .. }
+            | Call::TextureParam { .. }
+            | Call::TextureFromBo { .. }
+            | Call::TextureBind { .. }
+            | Call::TextureBindBlack { .. } => Some(call.clone()),
+            _ => None,
+        })
+        .collect();
+    // The texels come from the snapshot bytes, after the three BOs and the
+    // pbuffer of 64 bytes each. An empty image has none.
+    let level = |texture, level, width, height, src| {
+        let Command::TextureImage(image) = rgba(texture, level, width, height) else { unreachable!() };
+        Call::TextureImage { context: 1, image: TextureImage { buffer: 0, ..image }, src }
+    };
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_2D };
+    assert_eq!(made, [
+        create(9),
+        level(9, 0, 4, 2, Some(vec![ext(256, 32)])),
+        level(9, 1, 2, 1, Some(vec![ext(288, 8)])),
+        level(9, 2, 1, 1, Some(vec![ext(296, 4)])),
+        Call::TextureParam { context: 1, texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        create(10),
+        Call::TextureFromBo { context: 1, texture: 10, bo: 4 },
+        create(11),
+        level(11, 0, 0, 0, None),
+        Call::TextureBind { context: 1, unit: 0, target: tex::TEXTURE_2D, texture: 9 },
+        Call::TextureBind { context: 1, unit: 1, target: tex::TEXTURE_2D, texture: 10 },
+        Call::TextureBindBlack { context: 1, unit: 2, target: tex::TEXTURE_2D, kind: 1 },
+        Call::TextureBind { context: 1, unit: 3, target: tex::TEXTURE_2D, texture: 0 },
+    ]);
+    // The next checkpoint carries them again, and texels that the renderer
+    // refuses to read fault the device.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::TextureRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+}
+
+#[test]
+fn a_restored_context_gets_its_samplers_with_their_parameters() {
+    let param = |sampler, value| Command::SamplerParam { sampler, pname: tex::TEXTURE_MIN_FILTER, value };
+    let mut frozen = frozen_with(&[
+        Command::SamplerCreate { sampler: 9 },
+        param(9, tex::NEAREST),
+        param(9, tex::LINEAR),
+        Command::SamplerCreate { sampler: 10 },
+        Command::SamplerCreate { sampler: 11 },
+        param(11, tex::NEAREST),
+        Command::SamplerBind { unit: 0, sampler: 9 },
+        Command::SamplerBind { unit: 1, sampler: 10 },
+        Command::SamplerBind { unit: 1, sampler: 0 },
+        Command::SamplerBind { unit: 2, sampler: 10 },
+        Command::SamplerBind { unit: 3, sampler: 11 },
+        Command::SamplerDestroy { sampler: 11 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let sampler = |call: &&Call| {
+            matches!(call, Call::CreateSampler { .. } | Call::SamplerParam { .. } | Call::SamplerBind { .. })
+        };
+        exec.backend().calls.iter().filter(sampler).cloned().collect()
+    };
+    let state = [
+        Call::CreateSampler { context: 1, sampler: 9 },
+        Call::SamplerParam { context: 1, sampler: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        Call::CreateSampler { context: 1, sampler: 10 },
+        Call::SamplerBind { context: 1, unit: 0, sampler: 9 },
+        Call::SamplerBind { context: 1, unit: 2, sampler: 10 },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&again), state);
+    // The parameters of its samplers are at the budget of one context, and
+    // the end of a sampler gives room for one more.
+    let full = (1..=4096).flat_map(|sampler| {
+        let mag = Command::SamplerParam { sampler, pname: tex::TEXTURE_MAG_FILTER, value: tex::NEAREST };
+        [Command::SamplerCreate { sampler }, param(sampler, tex::NEAREST), mag]
+    });
+    let more = Command::SamplerParam { sampler: 2, pname: tex::TEXTURE_WRAP_S, value: tex::CLAMP_TO_EDGE };
+    let past: Vec<Command> = full.clone().chain([more]).collect();
+    let mut exec = restored_from(&mut frozen_with(&past));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+    let within: Vec<Command> = full.chain([Command::SamplerDestroy { sampler: 1 }, more]).collect();
+    let mut exec = restored_from(&mut frozen_with(&within));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+fn copied(texture: u32) -> TextureCopy {
+    TextureCopy {
+        texture, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 1, height: 1,
+        flip_y: false,
+    }
+}
+
+/// The calls that made the textures of a restored context again, after
+/// the texture that carries the color of the pbuffer is gone. The texels
+/// follow each other in the snapshot bytes, so each call names where its
+/// texels begin from those of the first image.
+fn textures_made(exec: &Executor<RecordingBackend>) -> Vec<Call> {
+    let calls = &exec.backend().calls;
+    let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
+    let texture = |call: &&Call| {
+        matches!(
+            call,
+            Call::CreateTexture { .. }
+                | Call::TextureImage { .. }
+                | Call::TexStorage { .. }
+                | Call::TextureSubImage { .. }
+                | Call::TextureParam { .. }
+                | Call::TextureBind { .. }
+        )
+    };
+    let mut made: Vec<Call> = calls[scratch + 1..].iter().filter(texture).cloned().collect();
+    let mut first = None;
+    for call in &mut made {
+        let src = match call {
+            Call::TextureImage { src: Some(src), .. } | Call::TextureSubImage { src, .. } => src,
+            _ => continue,
+        };
+        src[0].offset -= *first.get_or_insert(src[0].offset);
+    }
+    made
+}
+
+fn storage_2d(texture: u32, levels: i32, internalformat: u32, size: i32) -> kgpu_stream::TexStorage {
+    kgpu_stream::TexStorage {
+        texture, target: tex::TEXTURE_2D, levels, internalformat, width: size, height: size, depth: 1,
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_sized_images_and_its_storage() {
+    let sized = |texture, internalformat, width, height| {
+        let image = tex_image(texture, tex::TEXTURE_2D, internalformat, tex::RGBA, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+        TexImage { width, height, ..image }
+    };
+    let storage = storage_2d(10, 2, tex::RGBA8, 4);
+    let mut frozen = frozen_with(&[
+        // The maximum level ends the images that the renderer makes.
+        texture_2d(9),
+        Command::TexImage(sized(9, tex::RGBA8, 4, 2)),
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MAX_LEVEL, value: 1 },
+        Command::GenerateMipmap { texture: 9 },
+        // A storage takes the place of each image, has its two images, and
+        // gets no more.
+        texture_2d(10),
+        Command::TexImage(TexImage { level: 3, ..sized(10, tex::RGBA8, 1, 1) }),
+        Command::TexStorage(storage),
+        Command::GenerateMipmap { texture: 10 },
+        texture_2d(11),
+        Command::TexImage(sized(11, tex::RGBA, 1, 1)),
+        // The renderer makes the smaller images from that of the base level.
+        texture_2d(12),
+        Command::TexImage(TexImage { level: 1, ..sized(12, tex::RGBA8, 2, 2) }),
+        Command::TextureParam { texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
+        Command::GenerateMipmap { texture: 12 },
+        // A copy into an image of RGBA8, and one of RGBA from a window.
+        texture_2d(13),
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGBA8, ..copied(13) }),
+        Command::FramebufferBind { framebuffer: 0 },
+        texture_2d(14),
+        Command::TextureCopy(TextureCopy { flip_y: true, ..copied(14) }),
+        // Images of RGB bytes, with and without a storage.
+        texture_2d(15),
+        Command::TextureImage(image(15, tex::TEXTURE_2D, 2, 1, tex::NO_BUFFER)),
+        texture_2d(16),
+        Command::TexStorage(storage_2d(16, 1, tex::RGB8, 1)),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    // Each image has its own entry of the stream, after the three of the
+    // surfaces.
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_2D };
+    let image = |texture, level, internalformat, width, height, buffer, at| Call::TextureImage {
+        context: 1,
+        image: TextureImage { level, buffer, ..texture_image(&sized(texture, internalformat, width, height)) },
+        src: Some(vec![ext(at, width as u32 * height as u32 * 4)]),
+    };
+    let sub = |level, width, height, buffer, at| Call::TextureSubImage {
+        context: 1,
+        image: TextureSubImage {
+            texture: 10, face: tex::TEXTURE_2D, level, x: 0, y: 0, width, height, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer, buffer_offset: 0,
+        },
+        src: vec![ext(at, width as u32 * height as u32 * 4)],
+    };
+    let state = [
+        create(9),
+        image(9, 0, tex::RGBA8, 4, 2, 3, 0),
+        image(9, 1, tex::RGBA8, 2, 1, 4, 32),
+        Call::TextureParam { context: 1, texture: 9, pname: tex::TEXTURE_MAX_LEVEL, value: 1 },
+        create(10),
+        Call::TexStorage { context: 1, storage },
+        sub(0, 4, 4, 5, 40),
+        sub(1, 2, 2, 6, 104),
+        create(11),
+        image(11, 0, tex::RGBA, 1, 1, 7, 120),
+        create(12),
+        image(12, 1, tex::RGBA8, 2, 2, 8, 124),
+        image(12, 2, tex::RGBA8, 1, 1, 9, 140),
+        Call::TextureParam { context: 1, texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
+        create(13),
+        image(13, 0, tex::RGBA8, 1, 1, 10, 144),
+        create(14),
+        image(14, 0, tex::RGBA, 1, 1, 11, 148),
+        create(15),
+        Call::TextureImage {
+            context: 1,
+            image: crate::tests::image(15, tex::TEXTURE_2D, 2, 1, 12),
+            src: Some(vec![ext(152, 6)]),
+        },
+        create(16),
+        Call::TexStorage { context: 1, storage: storage_2d(16, 1, tex::RGB8, 1) },
+        Call::TextureSubImage {
+            context: 1,
+            image: TextureSubImage {
+                texture: 16, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 1, height: 1, format: tex::RGB,
+                type_: tex::UNSIGNED_BYTE, buffer: 13, buffer_offset: 0,
+            },
+            src: vec![ext(158, 3)],
+        },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&again), state);
+}
+
+/// The texture, the internal format (0 for a storage), the format, the
+/// type and the bytes of each image that a restore writes.
+fn written(exec: &Executor<RecordingBackend>) -> Vec<(u32, u32, u32, u32, u32)> {
+    let image = |call: Call| match call {
+        Call::TextureImage { image: i, src: Some(src), .. } => {
+            Some((i.texture, i.internalformat, i.format, i.type_, src[0].len))
+        }
+        Call::TextureSubImage { image: i, src, .. } => Some((i.texture, 0, i.format, i.type_, src[0].len)),
+        _ => None,
+    };
+    textures_made(exec).into_iter().filter_map(image).collect()
+}
+
+#[test]
+fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_half_floats_and_floats() {
+    let (short_565, short_4444, short_5551) =
+        (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
+    let mut frozen = frozen_with(&[
+        texture_2d(9),
+        Command::TextureImage(image_of(9, tex::RGB, short_565, 2, 1)),
+        texture_2d(10),
+        Command::TextureImage(image_of(10, tex::RGBA, short_4444, 2, 1)),
+        texture_2d(11),
+        Command::TextureImage(image_of(11, tex::RGBA, short_5551, 2, 1)),
+        texture_2d(12),
+        Command::TextureImage(image_of(12, tex::RED, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(13),
+        Command::TextureImage(image_of(13, tex::RG, tex::UNSIGNED_BYTE, 2, 1)),
+        // A sized image gets texels of the type of its own format, whatever
+        // the type of the texels that made it.
+        texture_2d(14),
+        Command::TexImage(tex_image(14, tex::TEXTURE_2D, tex::RGB565, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER)),
+        texture_2d(15),
+        Command::TexStorage(storage_2d(15, 1, tex::RG8, 1)),
+        texture_2d(16),
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGB5_A1, ..copied(16) }),
+        texture_2d(17),
+        Command::TextureImage(image_of(17, tex::LUMINANCE, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(18),
+        Command::TextureImage(image_of(18, tex::ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(19),
+        Command::TextureImage(image_of(19, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(20),
+        Command::TextureImage(image_of(20, tex::RGBA, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(21),
+        Command::TextureImage(image_of(21, tex::RED, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(22),
+        Command::TextureImage(image_of(22, tex::RG, tex::HALF_FLOAT_OES, 2, 1)),
+        texture_2d(23),
+        Command::TexImage(tex_image(23, tex::TEXTURE_2D, tex::RGBA16F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER)),
+        texture_2d(24),
+        Command::TexStorage(storage_2d(24, 1, tex::R16F, 1)),
+        texture_2d(25),
+        Command::TexImage(tex_image(25, tex::TEXTURE_2D, tex::RGBA32F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER)),
+        texture_2d(26),
+        Command::TexStorage(storage_2d(26, 1, tex::R32F, 1)),
+        texture_2d(27),
+        Command::TexImage(tex_image(27, tex::TEXTURE_2D, tex::RG32F, tex::RG, tex::FLOAT, tex::NO_BUFFER)),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let state = [
+        (9, tex::RGB, tex::RGB, short_565, 4),
+        (10, tex::RGBA, tex::RGBA, short_4444, 4),
+        (11, tex::RGBA, tex::RGBA, short_5551, 4),
+        // The executor gives the renderer a sized format for red and for
+        // red-green.
+        (12, tex::R8, tex::RED, tex::UNSIGNED_BYTE, 2),
+        (13, tex::RG8, tex::RG, tex::UNSIGNED_BYTE, 4),
+        (14, tex::RGB565, tex::RGB, short_565, 8),
+        (15, 0, tex::RG, tex::UNSIGNED_BYTE, 2),
+        (16, tex::RGB5_A1, tex::RGBA, short_5551, 2),
+        (17, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, 2),
+        (18, tex::ALPHA, tex::ALPHA, tex::UNSIGNED_BYTE, 2),
+        (19, tex::LUMINANCE_ALPHA, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 4),
+        // The executor gives the renderer a sized format for half floats,
+        // and the type that WebGL 2 has for them.
+        (20, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 16),
+        (21, tex::R16F, tex::RED, tex::HALF_FLOAT, 4),
+        (22, tex::RG16F, tex::RG, tex::HALF_FLOAT, 8),
+        (23, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 32),
+        (24, 0, tex::RED, tex::HALF_FLOAT, 2),
+        (25, tex::RGBA32F, tex::RGBA, tex::FLOAT, 64),
+        (26, 0, tex::RED, tex::FLOAT, 4),
+        (27, tex::RG32F, tex::RG, tex::FLOAT, 32),
+    ];
+    let mut exec = restored_from(&mut frozen);
+    let read = |call: &Call| match *call {
+        Call::TextureRead { texture, texels: (format, type_), .. } => Some((texture, (format, tex::webgl_type(type_)))),
+        _ => None,
+    };
+    let reads: Vec<(u32, (u32, u32))> = frozen.backend().calls.iter().filter_map(read).collect();
+    assert_eq!(reads, state.map(|(texture, _, format, type_, _)| (texture, (format, type_))));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_images_of_integers_of_rgb10_a2_and_of_srgb8_alpha8() {
+    let packed = tex::UNSIGNED_INT_2_10_10_10_REV;
+    // The internal format, and the format, the type and the bytes of one
+    // of its texels.
+    let formats = [
+        (tex::R8I, tex::RED_INTEGER, tex::BYTE, 1),
+        (tex::R8UI, tex::RED_INTEGER, tex::UNSIGNED_BYTE, 1),
+        (tex::R16I, tex::RED_INTEGER, tex::SHORT, 2),
+        (tex::R16UI, tex::RED_INTEGER, tex::UNSIGNED_SHORT, 2),
+        (tex::R32I, tex::RED_INTEGER, tex::INT, 4),
+        (tex::R32UI, tex::RED_INTEGER, tex::UNSIGNED_INT, 4),
+        (tex::RG8I, tex::RG_INTEGER, tex::BYTE, 2),
+        (tex::RG8UI, tex::RG_INTEGER, tex::UNSIGNED_BYTE, 2),
+        (tex::RG16I, tex::RG_INTEGER, tex::SHORT, 4),
+        (tex::RG16UI, tex::RG_INTEGER, tex::UNSIGNED_SHORT, 4),
+        (tex::RG32I, tex::RG_INTEGER, tex::INT, 8),
+        (tex::RG32UI, tex::RG_INTEGER, tex::UNSIGNED_INT, 8),
+        (tex::RGBA8I, tex::RGBA_INTEGER, tex::BYTE, 4),
+        (tex::RGBA8UI, tex::RGBA_INTEGER, tex::UNSIGNED_BYTE, 4),
+        (tex::RGBA16I, tex::RGBA_INTEGER, tex::SHORT, 8),
+        (tex::RGBA16UI, tex::RGBA_INTEGER, tex::UNSIGNED_SHORT, 8),
+        (tex::RGBA32I, tex::RGBA_INTEGER, tex::INT, 16),
+        (tex::RGBA32UI, tex::RGBA_INTEGER, tex::UNSIGNED_INT, 16),
+        (tex::RGB10_A2UI, tex::RGBA_INTEGER, packed, 4),
+        (tex::RGB10_A2, tex::RGBA, packed, 4),
+        (tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ];
+    // Each format has an image of 2x2 texels, then a storage of one texel.
+    let image = |at: usize| 9 + 2 * at as u32;
+    let made: Vec<Command> = formats
+        .iter()
+        .enumerate()
+        .flat_map(|(at, &(internalformat, format, type_, _))| {
+            [
+                texture_2d(image(at)),
+                Command::TexImage(tex_image(image(at), tex::TEXTURE_2D, internalformat, format, type_, tex::NO_BUFFER)),
+                texture_2d(image(at) + 1),
+                Command::TexStorage(storage_2d(image(at) + 1, 1, internalformat, 1)),
+            ]
+        })
+        .collect();
+    let state: Vec<(u32, u32, u32, u32, u32)> = formats
+        .iter()
+        .enumerate()
+        .flat_map(|(at, &(internalformat, format, type_, bytes))| {
+            [(image(at), internalformat, format, type_, 4 * bytes), (image(at) + 1, 0, format, type_, bytes)]
+        })
+        .collect();
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let mut frozen = frozen_with(&made);
+    let mut exec = restored_from(&mut frozen);
+    let read = |call: &Call| match *call {
+        Call::TextureRead { texture, texels, .. } => Some((texture, texels)),
+        _ => None,
+    };
+    let reads: Vec<(u32, (u32, u32))> = frozen.backend().calls.iter().filter_map(read).collect();
+    let texels: Vec<(u32, (u32, u32))> = state.iter().map(|&(texture, _, format, type_, _)| (texture, (format, type_))).collect();
+    assert_eq!(reads, texels);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_copies_with_the_components_of_their_source() {
+    let (short_565, short_4444, short_5551) =
+        (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
+    let copy = |texture, internalformat| Command::TextureCopy(TextureCopy { internalformat, ..copied(texture) });
+    let mut frozen = frozen_with(&[
+        // Framebuffer object 7 holds a sibling of a BO.
+        texture_2d(20),
+        copy(20, tex::RGBA),
+        // The read buffer of framebuffer object 9 is a renderbuffer of
+        // RGBA4, then a texture of 5-5-5-1 texels.
+        rb_create(8),
+        rb_storage(8, fb::RGBA4, 1, 1),
+        texture_2d(10),
+        Command::TextureImage(image_of(10, tex::RGBA, short_5551, 1, 1)),
+        Command::FramebufferCreate { framebuffer: 9 },
+        attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER),
+        attach(9, fb::COLOR_ATTACHMENT1, fb::TEXTURE, 10, tex::TEXTURE_2D),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(21),
+        copy(21, tex::RGBA),
+        texture_2d(22),
+        copy(22, tex::RGB),
+        texture_2d(23),
+        copy(23, tex::LUMINANCE),
+        Command::FramebufferBuffers { framebuffer: 9, draw: 0b0001, read: fb::COLOR_ATTACHMENT1 },
+        texture_2d(24),
+        copy(24, tex::RGBA),
+        // The window.
+        Command::FramebufferBind { framebuffer: 0 },
+        texture_2d(25),
+        copy(25, tex::RGB),
+        // A texture that is a sibling of BO 5.
+        texture_2d(11),
+        Command::TextureFromBo { texture: 11, buffer: 2 },
+        attach(9, fb::COLOR_ATTACHMENT1, fb::TEXTURE, 11, tex::TEXTURE_2D),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(26),
+        copy(26, tex::RGBA),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let state = [
+        (20, tex::RGBA, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+        (21, tex::RGBA, tex::RGBA, short_4444, 2),
+        (22, tex::RGB, tex::RGB, short_565, 2),
+        (23, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, 1),
+        (24, tex::RGBA, tex::RGBA, short_5551, 2),
+        (25, tex::RGB, tex::RGB, tex::UNSIGNED_BYTE, 3),
+        (26, tex::RGBA, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ];
+    let copies = |exec: &Executor<RecordingBackend>| -> Vec<(u32, u32, u32, u32, u32)> {
+        written(exec).into_iter().filter(|image| (20..=26).contains(&image.0)).collect()
+    };
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(copies(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(copies(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_3d_and_2d_array_textures_with_each_layer() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    for target in [tex::TEXTURE_3D, tex::TEXTURE_2D_ARRAY] {
+        let image = volume_image(target, 2, 2, 4, tex::NO_BUFFER);
+        let packed = TexImage {
+            texture: 12, internalformat: tex::RGBA4, type_: tex::UNSIGNED_SHORT_4_4_4_4,
+            ..volume_image(target, 1, 1, 1, tex::NO_BUFFER)
+        };
+        let storage =
+            kgpu_stream::TexStorage { texture: 10, target, levels: 2, internalformat: tex::RGBA8, width: 4, height: 2, depth: 4 };
+        let layer = kgpu_stream::FramebufferAttachLayer {
+            framebuffer: 9, attachment: fb::COLOR_ATTACHMENT0, texture: 12, level: 0, layer: 0,
+        };
+        let mut frozen = frozen_with(&[
+            Command::TextureCreate { texture: 9, target },
+            Command::TexImage(TexImage { texture: 9, ..image }),
+            Command::GenerateMipmap { texture: 9 },
+            Command::TextureCreate { texture: 10, target },
+            Command::TexStorage(storage),
+            // A layer of 4-4-4-4 texels is the source of a copy.
+            Command::TextureCreate { texture: 12, target },
+            Command::TexImage(packed),
+            Command::FramebufferCreate { framebuffer: 9 },
+            Command::FramebufferAttachLayer(layer),
+            Command::FramebufferBind { framebuffer: 9 },
+            texture_2d(11),
+            Command::TextureCopy(copied(11)),
+        ]);
+        // The depth of a 3D image halves with each level, and each level
+        // of a 2D array has every layer. Each layer is one read, and one
+        // upload into an image that has no texels yet.
+        let layers: i32 = if target == tex::TEXTURE_3D { 2 } else { 4 };
+        let mut images: Vec<(u32, i32, [i32; 3], u32)> = vec![(9, 0, [2, 2, 4], 16), (9, 1, [1, 1, layers], 4)];
+        if target == tex::TEXTURE_3D {
+            images.push((9, 2, [1, 1, 1], 4));
+        }
+        images.extend([(10, 0, [4, 2, 4], 32), (10, 1, [2, 1, layers], 8), (12, 0, [1, 1, 1], 2)]);
+        let each_layer: Vec<(u32, i32, i32, [i32; 2], u32)> = images
+            .iter()
+            .flat_map(|&(texture, level, [width, height, depth], bytes)| {
+                (0..depth).map(move |layer| (texture, level, layer, [width, height], bytes))
+            })
+            .collect();
+        let read = |call: &Call| match *call {
+            Call::TextureRead { texture, face, level, layer, width, height, texels: (format, type_), .. } => {
+                let bytes = width * height * tex::bytes_per_pixel(format, type_).unwrap();
+                (face == target).then_some((texture, level, layer, [width, height].map(|side| side as i32), bytes))
+            }
+            _ => None,
+        };
+        let empty = |exec: &Executor<RecordingBackend>| -> Vec<(u32, i32, [i32; 3])> {
+            let image = |call: &Call| match call {
+                Call::TexImage3d { image: i, src: None, .. } => Some((i.texture, i.level, [i.width, i.height, i.depth])),
+                _ => None,
+            };
+            exec.backend().calls.iter().filter_map(image).collect()
+        };
+        let uploaded = |exec: &Executor<RecordingBackend>| -> Vec<(u32, i32, i32, [i32; 2], u32)> {
+            let layer = |call: &Call| match call {
+                Call::TexSubImage3d { image: i, src, .. } if i.depth == 1 => {
+                    Some((i.texture, i.level, i.z, [i.width, i.height], src[0].len))
+                }
+                _ => None,
+            };
+            exec.backend().calls.iter().filter_map(layer).collect()
+        };
+        // Texture 10 has a storage, which makes its images.
+        let without_storage: Vec<(u32, i32, [i32; 3])> =
+            images.iter().filter(|image| image.0 != 10).map(|&(texture, level, size, _)| (texture, level, size)).collect();
+        let mut exec = restored_from(&mut frozen);
+        let reads: Vec<(u32, i32, i32, [i32; 2], u32)> = frozen.backend().calls.iter().filter_map(read).collect();
+        assert_eq!(reads, each_layer, "{target:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)), "{target:#x}");
+        assert_eq!(empty(&exec), without_storage, "{target:#x}");
+        assert_eq!(uploaded(&exec), each_layer, "{target:#x}");
+        assert!(exec.backend().calls.contains(&Call::TexStorage { context: 1, storage }), "{target:#x}");
+        let copy = (11, tex::RGBA, tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, 2);
+        assert!(written(&exec).contains(&copy), "{target:#x}");
+        // The next checkpoint carries them again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)), "{target:#x}");
+        assert_eq!(uploaded(&again), each_layer, "{target:#x}");
+    }
+}
+
+#[test]
+fn a_restored_context_gets_the_draw_and_read_buffers_of_its_framebuffer_objects() {
+    let buffers = |framebuffer, draw, read| Command::FramebufferBuffers { framebuffer, draw, read };
+    let mut frozen = frozen_with(&[
+        Command::FramebufferCreate { framebuffer: 9 },
+        buffers(9, 0b0001, fb::READ_NONE),
+        buffers(9, 0b0101, fb::COLOR_ATTACHMENT0 + 2),
+        // A new object with the name of a deleted one has the buffers of a
+        // new object.
+        Command::FramebufferCreate { framebuffer: 10 },
+        buffers(10, 0b0010, fb::READ_NONE),
+        Command::FramebufferDestroy { framebuffer: 10 },
+        Command::FramebufferCreate { framebuffer: 10 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let set = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        exec.backend().calls.iter().filter(|call| matches!(call, Call::FramebufferBuffers { .. })).cloned().collect()
+    };
+    let state = [Call::FramebufferBuffers { context: 1, framebuffer: 9, draw: 0b0101, read: fb::COLOR_ATTACHMENT0 + 2 }];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_with_their_color() {
+    let mut frozen = frozen_with(&[
+        rb_create(9),
+        rb_storage(9, fb::RGB565, 4, 2),
+        // A storage of no pixels has nothing to read.
+        rb_create(10),
+        rb_storage(10, fb::RGBA8, 0, 4),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    // The pixels come through framebuffer objects 1 and 2, which the
+    // context does not have.
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let renderbuffer = |call: &&Call| match call {
+            Call::RenderbufferStorage { .. } => true,
+            Call::BlitFramebuffer { blit, .. } => blit.draw != 0,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(renderbuffer).cloned().collect()
+    };
+    let blit = kgpu_stream::BlitFramebuffer {
+        read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask: CLEAR_COLOR_BIT, filter: tex::NEAREST,
+        resolve: kgpu_stream::BlitResolve::default(),
+    };
+    let state = [
+        Call::RenderbufferStorage { context: 1, renderbuffer: 9, internalformat: fb::RGB565, width: 4, height: 2 },
+        Call::BlitFramebuffer { context: 1, blit },
+        Call::RenderbufferStorage { context: 1, renderbuffer: 10, internalformat: fb::RGBA8, width: 0, height: 4 },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    let read =
+        Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2, internalformat: fb::RGB565, samples: 0 };
+    assert_eq!(frozen.backend().calls.iter().filter(|call| matches!(call, Call::RenderbufferRead { .. })).count(), 1);
+    assert!(frozen.backend().calls.contains(&read));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again), state);
+    // A storage that no checkpoint writes loses its context while its
+    // renderbuffer has it.
+    let floats = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::RGBA16F, width: 4, height: 4,
+    };
+    let unwritten = [rb_create(9), Command::RenderbufferStorageMultisample(floats)];
+    let mut exec = restored_from(&mut frozen_with(&unwritten));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+    for after in [rb_storage(9, fb::RGBA4, 4, 4), Command::RenderbufferDestroy { renderbuffer: 9 }] {
+        let mut exec = restored_from(&mut frozen_with(&[unwritten[0], unwritten[1], after]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{after:?}");
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_, texel, mask) in [
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, 2, CLEAR_DEPTH_BIT),
+        (tex::DEPTH_COMPONENT24, tex::DEPTH_COMPONENT, tex::UNSIGNED_INT, 4, CLEAR_DEPTH_BIT),
+        (tex::DEPTH_COMPONENT32F, tex::DEPTH_COMPONENT, tex::FLOAT, 4, CLEAR_DEPTH_BIT),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8, 4, CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT),
+        (
+            tex::DEPTH32F_STENCIL8,
+            tex::DEPTH_STENCIL,
+            tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            8,
+            CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT,
+        ),
+    ] {
+        let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
+        let mut exec = restored_from(&mut frozen);
+        let read = Call::RenderbufferDepthRead {
+            context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 0, texels: (format, type_),
+        };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // The texels come through texture 1, which the context does not
+        // have, in the format of the renderbuffer, and through framebuffer
+        // objects 1 and 2.
+        let calls = &exec.backend().calls;
+        let uploaded = calls.iter().any(|call| match call {
+            Call::TextureImage { image, src, .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (1, internalformat, format, type_)
+                    && src.as_ref().is_some_and(|src| src.iter().map(|extent| extent.len).sum::<u32>() == 4 * 2 * texel)
+            }
+            Call::DepthStencilSubImage { .. } => type_ == tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        let points = |framebuffer, kind, name| {
+            let attached = calls.iter().filter_map(move |call| match call {
+                Call::FramebufferAttach { attach, .. }
+                    if (attach.framebuffer, attach.kind, attach.name) == (framebuffer, kind, name) =>
+                {
+                    Some(attach.attachment)
+                }
+                _ => None,
+            });
+            // The color of the pbuffer came through the same names.
+            attached.fold(0, |mask, attachment| match attachment {
+                fb::DEPTH_ATTACHMENT => mask | CLEAR_DEPTH_BIT,
+                fb::STENCIL_ATTACHMENT => mask | CLEAR_STENCIL_BIT,
+                _ => mask,
+            })
+        };
+        assert_eq!(points(1, fb::TEXTURE, 1), mask, "{internalformat:#x}");
+        assert_eq!(points(2, fb::RENDERBUFFER, 9), mask, "{internalformat:#x}");
+        let blit = kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        };
+        assert!(calls.contains(&Call::BlitFramebuffer { context: 1, blit }), "{internalformat:#x}");
+    }
+    // No texture has stencil alone, so no blit brings the pixels of a
+    // renderbuffer of it: each gets its texel through framebuffer object 2.
+    let internalformat = fb::STENCIL_INDEX8;
+    let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
+    let mut exec = restored_from(&mut frozen);
+    let read = Call::RenderbufferDepthRead {
+        context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 0,
+        texels: (tex::STENCIL_INDEX, tex::UNSIGNED_BYTE),
+    };
+    assert!(frozen.backend().calls.contains(&read));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let calls = &exec.backend().calls;
+    let attached: Vec<u32> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::FramebufferAttach { attach, .. } if attach.name == 9 => Some(attach.attachment),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attached, [fb::STENCIL_ATTACHMENT]);
+    let written = Call::FramebufferDepthStencil {
+        context: 1, framebuffer: 2, rect: [0, 0, 4, 2], depth: None, stencil: Some(vec![0; 8]),
+    };
+    assert!(calls.contains(&written));
+    assert!(!calls.iter().any(|call| matches!(call, Call::BlitFramebuffer { blit, .. } if blit.draw == 2)));
+}
+
+#[test]
+fn a_restored_context_gets_its_depth_textures_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_, texel) in [
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, 2),
+        (tex::DEPTH_COMPONENT24, tex::DEPTH_COMPONENT, tex::UNSIGNED_INT, 4),
+        (tex::DEPTH_COMPONENT32F, tex::DEPTH_COMPONENT, tex::FLOAT, 4),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8, 4),
+        (tex::DEPTH32F_STENCIL8, tex::DEPTH_STENCIL, tex::FLOAT_32_UNSIGNED_INT_24_8_REV, 8),
+    ] {
+        let image = tex_image(9, tex::TEXTURE_2D, internalformat, format, type_, tex::NO_BUFFER);
+        let mut frozen = frozen_with(&[
+            texture_2d(9),
+            Command::TexImage(image),
+            texture_2d(10),
+            Command::TexStorage(storage_2d(10, 1, internalformat, 2)),
+        ]);
+        let read = |texture| Call::TextureDepthRead {
+            context: 1, texture, face: tex::TEXTURE_2D, level: 0, width: 2, height: 2, internalformat,
+            texels: (format, type_),
+        };
+        let mut exec = restored_from(&mut frozen);
+        assert!([9, 10].iter().all(|&texture| frozen.backend().calls.contains(&read(texture))), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        let uploaded = exec.backend().calls.iter().any(|call| match call {
+            Call::TextureImage { image, src: Some(src), .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (9, internalformat, format, type_)
+                    && src.iter().map(|extent| extent.len).sum::<u32>() == 2 * 2 * texel
+            }
+            Call::DepthStencilSubImage { .. } => type_ == tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        assert!(exec.backend().calls.contains(&Call::TexStorage { context: 1, storage: storage_2d(10, 1, internalformat, 2) }));
+        // The next checkpoint carries them again.
+        let mut again = restored_from(&mut exec);
+        assert!([9, 10].iter().all(|&texture| exec.backend().calls.contains(&read(texture))), "{internalformat:#x}");
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+    }
+}
+
+/// A renderbuffer of each `(internalformat, format, type, bytes of a
+/// texel)` comes back from texels of the format and the type, through two
+/// checkpoints.
+fn renderbuffers_come_back_from_texels(storages: &[(u32, u32, u32, u32)]) {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for &(internalformat, format, type_, texel) in storages {
+        let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
+        let mut exec = restored_from(&mut frozen);
+        let read = Call::RenderbufferTexelRead { context: 1, renderbuffer: 9, width: 4, height: 2, texels: (format, type_) };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // The texels come through texture 1, which the context does not
+        // have, in the format of the renderbuffer.
+        let calls = &exec.backend().calls;
+        let uploaded = calls.iter().any(|call| match call {
+            Call::TextureImage { image, src: Some(src), .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (1, internalformat, format, type_)
+                    && src.iter().map(|extent| extent.len).sum::<u32>() == 4 * 2 * texel
+            }
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        let blit = kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask: CLEAR_COLOR_BIT, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        };
+        assert!(calls.contains(&Call::BlitFramebuffer { context: 1, blit }), "{internalformat:#x}");
+        // The next checkpoint carries it again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+    }
+}
+
+/// No record gives texels of `internalformat` to the samples of a
+/// multisampled storage, so its context is lost.
+fn multisampled_renderbuffer_loses_its_context(internalformat: u32) {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let multisampled = Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat, width: 4, height: 2,
+    });
+    let mut exec = restored_from(&mut frozen_with(&[rb_create(9), multisampled]));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_of_floats() {
+    renderbuffers_come_back_from_texels(&[
+        (fb::R16F, tex::RED, tex::HALF_FLOAT, 2),
+        (fb::RG16F, tex::RG, tex::HALF_FLOAT, 4),
+        (fb::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 8),
+        (tex::R32F, tex::RED, tex::FLOAT, 4),
+        (tex::RG32F, tex::RG, tex::FLOAT, 8),
+        (tex::RGBA32F, tex::RGBA, tex::FLOAT, 16),
+        (tex::R11F_G11F_B10F, tex::RGB, tex::HALF_FLOAT, 6),
+    ]);
+    multisampled_renderbuffer_loses_its_context(fb::RGBA16F);
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_of_integers_of_ten_bits_and_of_srgb() {
+    let integers: Vec<(u32, u32, u32, u32)> =
+        tex::SIZED_PAIRS.iter().copied().filter(|pair| fb::is_integer(pair.0) && pair.1 != tex::RGB_INTEGER).collect();
+    assert_eq!(integers.len(), 19);
+    renderbuffers_come_back_from_texels(&integers);
+    renderbuffers_come_back_from_texels(&[
+        (tex::RGB10_A2, tex::RGBA, tex::UNSIGNED_INT_2_10_10_10_REV, 4),
+        (tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ]);
+    multisampled_renderbuffer_loses_its_context(tex::RGB10_A2);
+    multisampled_renderbuffer_loses_its_context(tex::SRGB8_ALPHA8);
+}
+
+/// `call` with its texels at the start of the snapshot bytes: where they
+/// lie is different in each checkpoint.
+fn anywhere(call: Call) -> Call {
+    match call {
+        Call::FramebufferColor { context, framebuffer, size, src } => {
+            let src = src.into_iter().map(|extent| ext(0, extent.len)).collect();
+            Call::FramebufferColor { context, framebuffer, size, src }
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_multisampled_renderbuffers_with_a_texel_for_each_pixel() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_) in [
+        (fb::RGB565, tex::RGBA, tex::UNSIGNED_BYTE),
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8),
+        (fb::STENCIL_INDEX8, tex::STENCIL_INDEX, tex::UNSIGNED_BYTE),
+    ] {
+        let storage =
+            kgpu_stream::RenderbufferStorageMultisample { renderbuffer: 9, samples: 4, internalformat, width: 4, height: 2 };
+        let mut frozen = frozen_with(&[rb_create(9), Command::RenderbufferStorageMultisample(storage)]);
+        let mut exec = restored_from(&mut frozen);
+        // A checkpoint keeps the resolve of the samples of each pixel.
+        let read = match format {
+            tex::RGBA => Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 4 },
+            _ => Call::RenderbufferDepthRead {
+                context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, samples: 4, texels: (format, type_),
+            },
+        };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // Each sample of a pixel gets that texel, through framebuffer
+        // object 2, which the context does not have: object 1 carried the
+        // color of the pbuffer.
+        let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+            let texels = |call: &&Call| match call {
+                Call::RenderbufferStorageMultisample { .. } | Call::FramebufferColor { .. } => true,
+                Call::FramebufferDepthStencil { .. } => true,
+                Call::FramebufferAttach { attach, .. } => attach.name == 9,
+                Call::BlitFramebuffer { blit, .. } => blit.draw != 0,
+                _ => false,
+            };
+            exec.backend().calls.iter().filter(texels).cloned().map(anywhere).collect()
+        };
+        let state = made(&exec);
+        assert_eq!(state[0], Call::RenderbufferStorageMultisample { context: 1, storage }, "{internalformat:#x}");
+        let points: Vec<u32> = state[1..state.len() - 1]
+            .iter()
+            .map(|call| match call {
+                Call::FramebufferAttach { attach, .. } if (attach.framebuffer, attach.kind) == (2, fb::RENDERBUFFER) => {
+                    attach.attachment
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let written = match (format, state.last()) {
+            (tex::RGBA, Some(Call::FramebufferColor { context: 1, framebuffer: 2, size: [4, 2], src })) => {
+                assert_eq!(points, [fb::COLOR_ATTACHMENT0]);
+                src.iter().map(|extent| extent.len).sum::<u32>() == 32
+            }
+            (tex::DEPTH_COMPONENT, Some(Call::FramebufferDepthStencil { framebuffer: 2, rect, depth, stencil, .. })) => {
+                assert_eq!(points, [fb::DEPTH_ATTACHMENT]);
+                (*rect, depth, stencil) == ([0, 0, 4, 2], &Some(vec![0.0; 8]), &None)
+            }
+            (tex::STENCIL_INDEX, Some(Call::FramebufferDepthStencil { framebuffer: 2, rect, depth, stencil, .. })) => {
+                assert_eq!(points, [fb::STENCIL_ATTACHMENT]);
+                (*rect, depth, stencil) == ([0, 0, 4, 2], &None, &Some(vec![0; 8]))
+            }
+            (_, Some(Call::FramebufferDepthStencil { framebuffer: 2, rect, depth, stencil, .. })) => {
+                assert_eq!(points, [fb::DEPTH_ATTACHMENT, fb::STENCIL_ATTACHMENT]);
+                (*rect, depth, stencil) == ([0, 0, 4, 2], &Some(vec![0.0; 8]), &Some(vec![0; 8]))
+            }
+            _ => false,
+        };
+        assert!(written, "{internalformat:#x} {state:?}");
+        // The next checkpoint carries it again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        assert_eq!(made(&again), state, "{internalformat:#x}");
+    }
+    // A multisampled renderbuffer gets its texels through one framebuffer
+    // object, beside the one that carries the color of the pbuffer, and
+    // the table has room for one more only.
+    let color = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::RGBA8, width: 4, height: 2,
+    };
+    let mut full: Vec<Command> = (1..MAX_FRAMEBUFFERS_PER_CONTEXT as u32)
+        .filter(|&name| name != 7)
+        .map(|framebuffer| Command::FramebufferCreate { framebuffer })
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    full.extend([rb_create(9), Command::RenderbufferStorageMultisample(color)]);
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+}
+
+#[test]
+fn a_restored_context_gets_its_multisampled_windows_with_a_texel_for_each_pixel() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let mut frozen = frozen_with(&[
+        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
+        Command::SurfaceColor { surface: 9, buffer: 2 },
+        // A window with no color buffer is one after a swap, whose samples
+        // are undefined.
+        Command::SurfaceBo { surface: 10, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
+    ]);
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<&Call> = frozen
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::SurfaceDepthRead { .. } | Call::SurfaceSamplesRead { .. }))
+        .collect();
+    assert_eq!(reads, [
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, samples: 4,
+            texels: (tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8),
+        },
+        &Call::SurfaceSamplesRead { context: 1, surface: 9, width: 4, height: 4 },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let window = |call: &&Call| match call {
+            Call::SurfaceBo { surface: 9 | 10, .. } | Call::BindSurface { surface: 9 | 10, .. } => true,
+            Call::FramebufferColor { .. } | Call::FramebufferDepthStencil { .. } => true,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(window).cloned().map(anywhere).collect()
+    };
+    // The texels go to the samples of the window while it is bound, and
+    // its color BO stays as the last resolve left it.
+    let state = made(&exec);
+    assert!(matches!(state[0], Call::SurfaceBo { surface: 9, anchor: 3, depth_bits: 24, stencil_bits: 8, samples: 4, .. }));
+    assert_eq!(state[1], Call::BindSurface { context: 1, surface: 9 });
+    assert!(matches!(&state[2], Call::FramebufferColor { context: 1, framebuffer: 0, size: [4, 4], src } if src[0].len == 64));
+    let depth = Call::FramebufferDepthStencil {
+        context: 1, framebuffer: 0, rect: [0, 0, 4, 4], depth: Some(vec![0.0; 16]), stencil: Some(vec![0; 16]),
+    };
+    assert_eq!(state[3], depth);
+    assert!(matches!(state[4], Call::SurfaceBo { surface: 10, samples: 4, .. }));
+    assert_eq!(state.len(), 5);
+    assert!(!exec.backend().calls.iter().any(|call| matches!(call, Call::SurfaceResolve { .. })));
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_surfaces_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let mut frozen = frozen_with(&[
+        Command::SurfaceCreate { surface: 8, width: 4, height: 2, depth_bits: 24, stencil_bits: 0, format: 0 },
+        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
+        Command::SurfaceColor { surface: 9, buffer: 2 },
+        // A window with no color buffer is one after a swap, whose depth
+        // and stencil are undefined.
+        Command::SurfaceBo { surface: 10, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
+    ]);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let surface = |call: &&Call| match call {
+            Call::CreateSurface { surface: 8, .. } | Call::SurfaceBo { surface: 9, .. } => true,
+            Call::BindSurface { surface: 8 | 9, .. } => true,
+            Call::TextureImage { image, .. } => image.format != tex::RGBA,
+            Call::BlitFramebuffer { blit, .. } => blit.mask != CLEAR_COLOR_BIT,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(surface).cloned().collect()
+    };
+    // The texels of each surface come through texture 1 and framebuffer
+    // object 1, which the context does not have, while the surface is
+    // bound. The window has the size of its anchor.
+    let upload_image = |internalformat, (format, type_): (u32, u32), height| TextureImage {
+        texture: 1, face: tex::TEXTURE_2D, level: 0, internalformat, width: 4, height, format, type_, buffer: 0,
+        buffer_offset: 0,
+    };
+    let blit = |height, mask| Call::BlitFramebuffer {
+        context: 1,
+        blit: kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 0, src: [0, 0, 4, height], dst: [0, 0, 4, height], mask, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        },
+    };
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<&Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::SurfaceDepthRead { .. })).collect();
+    let (depth, both) = ((tex::DEPTH_COMPONENT, tex::UNSIGNED_INT), (tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8));
+    assert_eq!(reads, [
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 8, width: 4, height: 2, internalformat: tex::DEPTH_COMPONENT24, samples: 0,
+            texels: depth,
+        },
+        &Call::SurfaceDepthRead {
+            context: 1, surface: 9, width: 4, height: 4, internalformat: tex::DEPTH24_STENCIL8, samples: 0,
+            texels: both,
+        },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let state = made(&exec);
+    let made_at = |surface| {
+        let makes = |call: &Call| {
+            matches!(call, Call::CreateSurface { surface: s, .. } | Call::SurfaceBo { surface: s, .. } if *s == surface)
+        };
+        state.iter().position(makes).unwrap()
+    };
+    let (pbuffer, window) = (made_at(8), made_at(9));
+    assert!(matches!(state[pbuffer], Call::CreateSurface { depth_bits: 24, stencil_bits: 0, width: 4, height: 2, .. }));
+    assert_eq!(state[pbuffer + 1], Call::BindSurface { context: 1, surface: 8 });
+    let uploads = |call: &Call, image: TextureImage, bytes| {
+        matches!(call, Call::TextureImage { image: made, src: Some(src), .. }
+            if *made == TextureImage { buffer: made.buffer, ..image } && src[0].len == bytes)
+    };
+    assert!(uploads(&state[pbuffer + 2], upload_image(tex::DEPTH_COMPONENT24, depth, 2), 32));
+    assert_eq!(state[pbuffer + 3], blit(2, CLEAR_DEPTH_BIT));
+    assert!(matches!(state[window], Call::SurfaceBo { anchor: 3, depth_bits: 24, stencil_bits: 8, .. }));
+    assert_eq!(state[window + 1], Call::BindSurface { context: 1, surface: 9 });
+    assert!(uploads(&state[window + 2], upload_image(tex::DEPTH24_STENCIL8, both, 4), 64));
+    assert_eq!(state[window + 3], blit(4, CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT));
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again).len(), state.len());
+}
+
+#[test]
+fn a_restored_context_gets_the_faces_of_its_cube_maps() {
+    let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
+    let face = |face, level, size, buffer| TextureImage {
+        level,
+        internalformat: tex::RGBA,
+        format: tex::RGBA,
+        ..image(9, face, size, size, buffer)
+    };
+    let storage = kgpu_stream::TexStorage { target: tex::TEXTURE_CUBE_MAP, ..storage_2d(10, 1, tex::RGBA8, 1) };
+    let mut frozen = frozen_with(&[
+        // The renderer makes the smaller images of each face.
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP },
+        Command::TextureImage(face(first, 0, 2, tex::NO_BUFFER)),
+        Command::TextureImage(face(last, 0, 2, tex::NO_BUFFER)),
+        Command::GenerateMipmap { texture: 9 },
+        // A storage has an image of each face.
+        Command::TextureCreate { texture: 10, target: tex::TEXTURE_CUBE_MAP },
+        Command::TexStorage(storage),
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 9 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_CUBE_MAP };
+    let made = |of, level, size: i32, buffer, at| Call::TextureImage {
+        context: 1,
+        image: face(of, level, size, buffer),
+        src: Some(vec![ext(at, (size * size * 4) as u32)]),
+    };
+    let mut state = vec![
+        create(9),
+        made(first, 0, 2, 3, 0),
+        made(first, 1, 1, 4, 16),
+        made(last, 0, 2, 5, 20),
+        made(last, 1, 1, 6, 36),
+        create(10),
+        Call::TexStorage { context: 1, storage },
+    ];
+    state.extend((first..=last).zip(0..).map(|(face, nth)| Call::TextureSubImage {
+        context: 1,
+        image: TextureSubImage {
+            texture: 10, face, level: 0, x: 0, y: 0, width: 1, height: 1, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer: 7 + nth, buffer_offset: 0,
+        },
+        src: vec![ext(40 + 4 * u64::from(nth), 4)],
+    }));
+    state.push(Call::TextureBind { context: 1, unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 9 });
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&again), state);
+}
+
+#[test]
+fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGB16F, tex::RGB, tex::HALF_FLOAT, tex::NO_BUFFER);
+    let storage = storage_2d(9, 1, tex::RGB16F, 1);
+    // No framebuffer object of the renderer takes an image of integers of
+    // red, green and blue, or of `SRGB8`.
+    let integers = tex_image(9, tex::TEXTURE_2D, tex::RGB8UI, tex::RGB_INTEGER, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let srgb = tex_image(9, tex::TEXTURE_2D, tex::SRGB8, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    for unwritten in [
+        Command::TexImage(floats),
+        Command::TexStorage(storage),
+        Command::TexImage(integers),
+        Command::TexImage(srgb),
+        Command::GenerateMipmap { texture: 9 },
+    ] {
+        let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten]));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{unwritten:?}");
+        // A later image of RGBA bytes does not make the texture one that a
+        // checkpoint writes, and its end does.
+        let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten, rgba(9, 0, 1, 1)]));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{unwritten:?}");
+        let gone = [texture_2d(9), unwritten, Command::TextureDestroy { texture: 9 }, texture_2d(9), rgba(9, 0, 1, 1)];
+        let mut exec = restored_from(&mut frozen_with(&gone));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{unwritten:?}");
+    }
+    // No draw of the renderer samples a layer, so an image of depth or of
+    // luminance of a 3D or 2D array texture is not written.
+    let depth = tex::DEPTH_COMPONENT16;
+    let layered = [
+        tex_image(9, tex::TEXTURE_2D_ARRAY, depth, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, tex::NO_BUFFER),
+        tex_image(9, tex::TEXTURE_3D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER),
+    ];
+    for image in layered {
+        let made = [Command::TextureCreate { texture: 9, target: image.target }, Command::TexImage(image)];
+        let mut exec = restored_from(&mut frozen_with(&made[..1]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{image:?}");
+        let mut exec = restored_from(&mut frozen_with(&made));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{image:?}");
+    }
+    // No copy into an image of RGBA takes the components of half floats.
+    let copy = [
+        rb_create(8),
+        rb_storage(8, fb::RGBA16F, 1, 1),
+        Command::FramebufferCreate { framebuffer: 9 },
+        attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(9),
+        Command::TextureCopy(copied(9)),
+    ];
+    let mut exec = restored_from(&mut frozen_with(&copy[..6]));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let mut exec = restored_from(&mut frozen_with(&copy));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // Nor does one take those of an image of `SRGB8_ALPHA8`, which the
+    // texels of the image name as bytes.
+    let encoded = tex_image(8, tex::TEXTURE_2D, tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    for source in [
+        [rb_create(8), rb_storage(8, tex::SRGB8_ALPHA8, 1, 1), attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER)],
+        [texture_2d(8), Command::TexImage(encoded), attach(9, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 8, tex::TEXTURE_2D)],
+    ] {
+        let [object, pixels, attached] = source;
+        let copy = [
+            object,
+            pixels,
+            Command::FramebufferCreate { framebuffer: 9 },
+            attached,
+            Command::FramebufferBind { framebuffer: 9 },
+            texture_2d(9),
+            Command::TextureCopy(copied(9)),
+        ];
+        let mut exec = restored_from(&mut frozen_with(&copy[..6]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{object:?}");
+        let mut exec = restored_from(&mut frozen_with(&copy));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{object:?}");
+    }
+    // Nor does one from a framebuffer object with no read buffer.
+    let unread = [
+        Command::FramebufferBuffers { framebuffer: 7, draw: 0b0001, read: fb::READ_NONE },
+        texture_2d(9),
+        Command::TextureCopy(copied(9)),
+    ];
+    let mut exec = restored_from(&mut frozen_with(&unread[..2]));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let mut exec = restored_from(&mut frozen_with(&unread));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The images of its textures are past the budget of one context.
+    let levels = tex::MAX_LEVEL_2D + 1;
+    let many: Vec<Command> = (1..=8192 / levels as u32 + 1)
+        .flat_map(|texture| [texture_2d(texture)].into_iter().chain((0..levels).map(move |level| rgba(texture, level, 1, 1))))
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&many));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The texels of its textures are past the budget of one context.
+    let large: Vec<Command> = (1..=5).flat_map(|texture| [texture_2d(texture), rgba(texture, 0, 4096, 4096)]).collect();
+    let mut exec = restored_from(&mut frozen_with(&large));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+}
+
+#[test]
+fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    // No checkpoint writes a multisampled storage of floats.
+    let floats = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 6, samples: 4, internalformat: fb::RGBA16F, width: 4, height: 4,
+    };
+    let mut exec = restored_from(&mut frozen_with(&[Command::RenderbufferStorageMultisample(floats)]));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    assert!(!exec.backend().calls.contains(&Call::CreateContext { context: 1 }));
+    // It stays lost until the kernel destroys it.
+    let s = clear_again(1);
+    assert_eq!(exec.handle_record(&submit_listing(1, 1, &s, &[]), &s), Some(completion(CompletionKind::ContextLost, 1, 1, EIO)));
+    // The color of a pbuffer comes back through a framebuffer object, and
+    // the table has no room for one more.
+    let full: Vec<Command> =
+        (1..=MAX_FRAMEBUFFERS_PER_CONTEXT as u32).filter(|&name| name != 7).map(|framebuffer| Command::FramebufferCreate { framebuffer }).collect();
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The stores of its buffers are past the budget of one context.
+    let large: Vec<Command> = (1..=5)
+        .flat_map(|buffer| [Command::BufferCreate { buffer }, store(buffer, buf::MAX_SIZE, buf::STATIC_DRAW, buf::ARRAY_BUFFER)])
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&large));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // An object that is gone at the checkpoint holds nothing.
+    let gone =
+        [Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP }, Command::TextureDestroy { texture: 9 }];
+    let mut exec = restored_from(&mut frozen_with(&gone));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+#[test]
+fn a_context_of_a_checkpoint_that_is_refused_is_lost_and_no_other() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    // No checkpoint, or one that the executor refused.
+    let mut exec = recording();
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The replay did not make a BO that a stream names.
+    let mut frozen = frozen_with(&[]);
+    let index = frozen.snapshot().unwrap();
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &[3, 4]);
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    assert!(exec.backend().calls.contains(&Call::DestroyContext { context: 1 }));
+    // Bytes that are no stream of this executor.
+    let mut exec = restored_from(&mut frozen);
+    let bytes = exec.backend().snapshot.len();
+    exec.backend_mut().snapshot[bytes - 200..].fill(0xff);
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // A renderer that refuses a call of a stream.
+    let mut exec = restored_from(&mut frozen);
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::SurfaceColor { .. }).then_some(0x0502));
+    assert_eq!(exec.handle_record(&restore, &[]), None);
+    assert_eq!(exec.take_immediate(), [completion(CompletionKind::ContextLost, 1, 0, EIO)]);
+    assert!(!exec.device_faulted());
+    // A context that the replay names twice.
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EEXIST)));
+    // The context of another process is not touched.
+    create(&mut exec, 2);
+    let s = clear_and_read(2);
+    assert_eq!(exec.answer(&submit(2, 1, s.len(), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 64)])]), &s), retired(2, 1));
 }
 
 #[test]
@@ -8124,7 +9963,7 @@ fn es3_texture_params_reach_the_backend() {
         run(&mut exec, 7, 1, &s).status
     };
     let v23 = kgpu_stream::KGPU_STREAM_MIN_VERSION;
-    let v24 = kgpu_stream::KGPU_STREAM_VERSION;
+    let v24 = 24;
     assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, 1, v23), EINVAL);
     assert_eq!(runs(tex::TEXTURE_MAX_LOD, 0, v23), EINVAL);
     assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, -1i32 as u32, v24), EINVAL);

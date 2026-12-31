@@ -311,6 +311,7 @@ host/test/kgpu-webgl2-half-float.test.ts	prepared-product
 host/test/kgpu-webgl2-images.test.ts	prepared-product
 host/test/kgpu-webgl2-occlusion.test.ts	prepared-product
 host/test/kgpu-webgl2-resolve.test.ts	prepared-product
+host/test/kgpu-webgl2-snapshot.test.ts	prepared-product
 host/test/kgpu-webgl2-window-msaa.test.ts	prepared-product
 host/test/kifs-v3-guest.test.ts	prepared-product
 host/test/kifs-v3-image.test.ts	prepared-product

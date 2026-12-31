@@ -306,6 +306,36 @@ pub extern "C" fn ge_pending() -> u32 {
     unsafe { &*EXECUTOR.0.get() }.pending()
 }
 
+/// Read the contents of the device into the shell's snapshot bytes, for a
+/// machine checkpoint (`Executor::snapshot`), and write the index of them
+/// to `out_ptr` (`cap` bytes). The shell calls it when it has handled every
+/// record forwarded to it. Returns the bytes written, `-EFAULT` if the
+/// range is not inside a live allocation, `-ENOSPC` if the index does not
+/// fit `cap`, or `GE_DEVICE_FAULT`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_snapshot(out_ptr: u32, cap: u32) -> i32 {
+    if !inside_allocation(out_ptr, cap) {
+        return EFAULT;
+    }
+    let Some(index) = unsafe { &mut *EXECUTOR.0.get() }.snapshot() else { return DEVICE_FAULT };
+    if index.len() > cap as usize {
+        return -(Errno::ENOSPC as i32);
+    }
+    // SAFETY: `inside_allocation` proved `cap` bytes at `out_ptr`.
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, index.len()) };
+    out.copy_from_slice(&index);
+    index.len() as i32
+}
+
+/// Take the index of the checkpoint this machine was restored from
+/// (`Executor::restore`), `len` bytes at `ptr`, before the first record:
+/// 0, `-EFAULT` for a bad range, or `-EINVAL` for bytes that are no index.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_restore(ptr: u32, len: u32) -> i32 {
+    let Some(index) = region(ptr, len) else { return EFAULT };
+    if unsafe { &mut *EXECUTOR.0.get() }.restore(index) { 0 } else { -(Errno::EINVAL as i32) }
+}
+
 /// The replay being fed (`ge_replay_feed`), and the last failure's message.
 static REPLAYER: Global<Option<crate::replay::Replayer>> = Global(UnsafeCell::new(None));
 static REPLAY_MESSAGE: Global<alloc::string::String> = Global(UnsafeCell::new(alloc::string::String::new()));

@@ -18,6 +18,13 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 25 adds `FramebufferTexels`, which gives every sample of each
+//! pixel of a framebuffer the texel of an upload. OpenGL ES 3.0 writes a
+//! multisampled image only with a draw or a clear (a blit into one is an
+//! error, ES 3.0.6 §4.3.3), so no record of version 24 gives one the
+//! contents it had; a machine checkpoint writes this record for each
+//! multisampled image of a context (`gpu-executor`'s `carry`).
+//!
 //! Version 24 begins OpenGL ES 3.0. Decoders accept every version from
 //! `KGPU_STREAM_MIN_VERSION` to `KGPU_STREAM_VERSION`: a GL program links
 //! the driver statically, so programs already linked keep writing version
@@ -287,7 +294,7 @@
 #![cfg_attr(not(test), no_std)]
 
 /// The version this crate's encoder writes.
-pub const KGPU_STREAM_VERSION: u16 = 24;
+pub const KGPU_STREAM_VERSION: u16 = 25;
 /// The oldest version decoders accept (see the version 24 note above).
 pub const KGPU_STREAM_MIN_VERSION: u16 = 23;
 
@@ -393,6 +400,7 @@ pub const CLEAR_BUFFER_PAYLOAD_SIZE: u32 = 36;
 pub const BLIT_FRAMEBUFFER_PAYLOAD_SIZE: u32 = 68;
 pub const INVALIDATE_FRAMEBUFFER_PAYLOAD_SIZE: u32 = 24;
 pub const RENDERBUFFER_STORAGE_MULTISAMPLE_PAYLOAD_SIZE: u32 = 20;
+pub const FRAMEBUFFER_TEXELS_PAYLOAD_SIZE: u32 = 28;
 pub const ATTRIB_DETACH_PAYLOAD_SIZE: u32 = 4;
 /// Five words, then `draw::FEEDBACK_POINTS` ranges of three.
 pub const FEEDBACK_DRAW_PAYLOAD_SIZE: u32 = 4 * (5 + 3 * draw::FEEDBACK_POINTS as u32);
@@ -1057,6 +1065,10 @@ pub mod tex {
     pub const RGBA_INTEGER: u32 = 0x8D99;
     pub const DEPTH_COMPONENT: u32 = 0x1902;
     pub const DEPTH_STENCIL: u32 = 0x84F9;
+    /// The format of stencil indices alone. No OpenGL ES 3.0 upload takes
+    /// it (ES 3.1 §8.4.2 pairs it with `UNSIGNED_BYTE`); a
+    /// `FramebufferTexels` record does.
+    pub const STENCIL_INDEX: u32 = 0x1901;
 
     /// ES 3.0.6 Table 3.4: every pixel type an OpenGL ES 3.0 upload names.
     pub const ES3_TYPES: [u32; 16] = [
@@ -3004,6 +3016,9 @@ pub enum Op {
     /// window read the color BO, so the guest driver resolves before
     /// them, and before a swap hands the BO over.
     SurfaceResolve = 95,
+    /// Give every sample of each pixel of a framebuffer's images the texel
+    /// of an upload (`FramebufferTexels`, version 25).
+    FramebufferTexels = 96,
 }
 
 impl Op {
@@ -3092,6 +3107,7 @@ impl Op {
             93 => Some(Op::QueryEnd),
             94 => Some(Op::SurfaceBoMultisample),
             95 => Some(Op::SurfaceResolve),
+            96 => Some(Op::FramebufferTexels),
             _ => None,
         }
     }
@@ -3131,6 +3147,7 @@ impl Op {
             | Op::QueryEnd
             | Op::SurfaceBoMultisample
             | Op::SurfaceResolve => 24,
+            Op::FramebufferTexels => 25,
             _ => 23,
         }
     }
@@ -3220,6 +3237,7 @@ impl Op {
             Op::QueryEnd => QUERY_END_PAYLOAD_SIZE,
             Op::SurfaceBoMultisample => SURFACE_BO_MULTISAMPLE_PAYLOAD_SIZE,
             Op::SurfaceResolve => SURFACE_RESOLVE_PAYLOAD_SIZE,
+            Op::FramebufferTexels => FRAMEBUFFER_TEXELS_PAYLOAD_SIZE,
         }
     }
 }
@@ -3342,6 +3360,7 @@ pub enum Command {
     BlitFramebuffer(BlitFramebuffer),
     InvalidateFramebuffer(InvalidateFramebuffer),
     RenderbufferStorageMultisample(RenderbufferStorageMultisample),
+    FramebufferTexels(FramebufferTexels),
     /// Four words in this order.
     UniformBufferBind { index: u32, buffer: u32, offset: u32, size: u32 },
     /// One word.
@@ -3865,6 +3884,49 @@ impl RenderbufferStorageMultisample {
     }
 }
 
+/// `FramebufferTexels`'s payload (stream version 25): seven words in this
+/// order. `framebuffer` is a framebuffer object, or 0 for the bound
+/// surface. Entry `buffer` holds, from `buffer_offset`, `width` by `height`
+/// texels of `format` and `type_` in tight rows, bottom row first: the
+/// pixels of the framebuffer from its origin. `RGBA` texels go to every
+/// sample of the color that its draw buffer 0 names, `DEPTH_COMPONENT`
+/// texels to every sample of its depth, and `DEPTH_STENCIL` texels to every
+/// sample of its depth and of its stencil, and `STENCIL_INDEX` texels to
+/// every sample of its stencil. No fragment operation applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FramebufferTexels {
+    pub framebuffer: u32,
+    pub format: u32,
+    pub type_: u32,
+    pub width: i32,
+    pub height: i32,
+    pub buffer: u32,
+    pub buffer_offset: u32,
+}
+
+impl FramebufferTexels {
+    /// The bytes of one texel: 4 of `RGBA` bytes, 1 of a `STENCIL_INDEX`
+    /// byte, or those of the pair of a depth or a depth-stencil format (ES
+    /// 3.0.6 Table 3.2). `None` for a pair that the record does not take.
+    pub fn texel_bytes(&self) -> Option<u32> {
+        match (self.format, self.type_) {
+            (tex::RGBA, tex::UNSIGNED_BYTE) => return Some(4),
+            (tex::STENCIL_INDEX, tex::UNSIGNED_BYTE) => return Some(1),
+            _ => {}
+        }
+        let depth = |&&(internalformat, format, type_, _): &&(u32, u32, u32, u32)| {
+            fb::has_depth(internalformat) && (format, type_) == (self.format, self.type_)
+        };
+        tex::SIZED_PAIRS.iter().find(depth).map(|pair| pair.3)
+    }
+
+    /// Whether the size and the pair are ones a renderer can be given.
+    pub fn valid(&self) -> bool {
+        let size = 1..=limits::MAX_RENDERBUFFER_SIZE;
+        size.contains(&self.width) && size.contains(&self.height) && self.texel_bytes().is_some()
+    }
+}
+
 /// `TextureImage`'s payload: ten little-endian words in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureImage {
@@ -4358,6 +4420,10 @@ impl<'a> Encoder<'a> {
             Command::RenderbufferStorageMultisample(r) => self.words(
                 Op::RenderbufferStorageMultisample,
                 &[r.renderbuffer, r.samples as u32, r.internalformat, r.width as u32, r.height as u32],
+            ),
+            Command::FramebufferTexels(t) => self.words(
+                Op::FramebufferTexels,
+                &[t.framebuffer, t.format, t.type_, t.width as u32, t.height as u32, t.buffer, t.buffer_offset],
             ),
             Command::AttribDetach { index } => self.words(Op::AttribDetach, &[index]),
             Command::QueryBegin { target } => self.words(Op::QueryBegin, &[target]),
@@ -4955,6 +5021,15 @@ impl<'a> RecordIter<'a> {
                 }
             }
             Op::SurfaceResolve => Command::SurfaceResolve { surface: u32_at(p, 0) },
+            Op::FramebufferTexels => Command::FramebufferTexels(FramebufferTexels {
+                framebuffer: u32_at(p, 0),
+                format: u32_at(p, 4),
+                type_: u32_at(p, 8),
+                width: i32_at(p, 12),
+                height: i32_at(p, 16),
+                buffer: u32_at(p, 20),
+                buffer_offset: u32_at(p, 24),
+            }),
             Op::SurfaceColor => Command::SurfaceColor { surface: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::TextureFromBo => Command::TextureFromBo { texture: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::RenderbufferFromBo => Command::RenderbufferFromBo { renderbuffer: u32_at(p, 0), buffer: u32_at(p, 4) },
@@ -6277,7 +6352,7 @@ mod tests {
         let mut v22 = buf[..n].to_vec();
         v22[4..6].copy_from_slice(&22u16.to_le_bytes());
         assert_eq!(decode(&v22).err(), Some(StreamError::BadVersion));
-        assert_eq!((KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION), (23, 24));
+        assert_eq!((KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION), (23, 25));
     }
 
     #[test]
@@ -6785,6 +6860,49 @@ mod tests {
             let got: Vec<_> = decode(&v23).unwrap().records.collect();
             assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
         }
+    }
+
+    #[test]
+    fn a_framebuffer_texels_record_round_trips_in_version_25_only() {
+        let texels = FramebufferTexels {
+            framebuffer: 4, format: tex::DEPTH_STENCIL, type_: tex::UNSIGNED_INT_24_8, width: 9, height: 1, buffer: 2,
+            buffer_offset: 12,
+        };
+        let op = Op::FramebufferTexels;
+        assert_eq!((op as u16, op.since(), op.payload_size()), (96, 25, 28));
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::FramebufferTexels(texels)).unwrap();
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::FramebufferTexels(texels))]);
+        let mut v24 = buf[..n].to_vec();
+        v24[4..6].copy_from_slice(&24u16.to_le_bytes());
+        let got: Vec<_> = decode(&v24).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: 96 })]);
+    }
+
+    #[test]
+    fn a_framebuffer_texels_record_takes_rgba_bytes_stencil_bytes_and_the_pairs_of_depth() {
+        let texels = FramebufferTexels {
+            framebuffer: 0, format: tex::RGBA, type_: tex::UNSIGNED_BYTE, width: 1, height: 1, buffer: 0, buffer_offset: 0,
+        };
+        let bytes = |format, type_| FramebufferTexels { format, type_, ..texels }.texel_bytes();
+        assert_eq!(bytes(tex::RGBA, tex::UNSIGNED_BYTE), Some(4));
+        assert_eq!(bytes(tex::STENCIL_INDEX, tex::UNSIGNED_BYTE), Some(1));
+        assert_eq!(bytes(tex::STENCIL_INDEX, tex::UNSIGNED_INT_24_8), None);
+        assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT), Some(2));
+        assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::UNSIGNED_INT), Some(4));
+        assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::FLOAT), Some(4));
+        assert_eq!(bytes(tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8), Some(4));
+        assert_eq!(bytes(tex::DEPTH_STENCIL, tex::FLOAT_32_UNSIGNED_INT_24_8_REV), Some(8));
+        assert_eq!(bytes(tex::RGB, tex::UNSIGNED_BYTE), None);
+        assert_eq!(bytes(tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4), None);
+        assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::UNSIGNED_BYTE), None);
+        assert!(texels.valid());
+        assert!(!FramebufferTexels { width: 0, ..texels }.valid());
+        assert!(!FramebufferTexels { height: limits::MAX_RENDERBUFFER_SIZE + 1, ..texels }.valid());
+        assert!(!FramebufferTexels { format: tex::RGB, ..texels }.valid());
     }
 
     #[test]

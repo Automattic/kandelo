@@ -133,6 +133,10 @@ const US_565 = 0x8363, US_4444 = 0x8033, US_5551 = 0x8034;
  * EXT_color_buffer_float is enabled (`getExtension`), reads them only as
  * RGBA/FLOAT, and neither clamps a clear nor converts their values. */
 const HALF_FLOAT = 0x140b, RGBA16F = 0x881a, FLOAT = 0x1406;
+/** WebGL 2's sized RGBA8UI. WebGL 2 clears a color buffer of unsigned
+ * integers only with clearBufferuiv, reads it only as
+ * RGBA_INTEGER/UNSIGNED_INT, and blits it only to another integer buffer. */
+const RGBA8UI = 0x8d7c;
 const ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, COPY_READ_BUFFER = 0x8f36, COPY_WRITE_BUFFER = 0x8f37;
 const PIXEL_PACK_BUFFER = 0x88eb;
 const TRANSFORM_FEEDBACK_BUFFER = 0x8c8e, RASTERIZER_DISCARD = 0x8c89;
@@ -210,6 +214,36 @@ export const SIZED_PAIRS: readonly (readonly [internalformat: number, format: nu
   [0x81a5, D, US, 2], [0x81a6, D, UI, 4], [0x81a5, D, UI, 4], [0x8cac, D, FL, 4],
   [0x88f0, DS, UI_248, 4], [0x8cad, DS, F32_UI248, 8],
 ];
+/** The depth or the stencil of each pixel of a buffer. */
+interface PixelValues { get(i: number): number; set(i: number, value: number): void }
+/** The depth or the stencil of each texel of a depth or depth-stencil
+ * image of unsigned normalized depth, read from and written into its
+ * texels: the nearest of its 16 bits (UNSIGNED_SHORT) or 24 bits
+ * (UNSIGNED_INT of DEPTH_COMPONENT24, and UNSIGNED_INT_24_8). The double
+ * models no blit of floating-point depth. */
+function depthTexels(image: DoubleImage, kind: 'depth' | 'stencil'): PixelValues | null {
+  if (image.format !== D && image.format !== DS) return null;
+  const view = new DataView(image.data.buffer, image.data.byteOffset);
+  if (kind === 'stencil') {
+    // Little-endian: the low byte of the word that holds the stencil.
+    return image.format === DS ? { get: i => view.getUint8(i * 4), set: (i, value) => view.setUint8(i * 4, value) } : null;
+  }
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  if (image.type === US) {
+    return {
+      get: i => Math.fround(view.getUint16(i * 2, true) / 0xffff),
+      set: (i, value) => view.setUint16(i * 2, Math.round(clamp(value) * 0xffff), true),
+    };
+  }
+  return {
+    get: i => Math.fround((view.getUint32(i * 4, true) >>> 8) / 0xffffff),
+    set: (i, value) => {
+      const bits = Math.round(clamp(value) * 0xffffff);
+      const low = image.type === UI_248 ? view.getUint8(i * 4) : bits >>> 16;
+      view.setUint32(i * 4, ((bits << 8) | low) >>> 0, true);
+    },
+  };
+}
 /** The bytes per pixel of Table 3.2 row (internalformat, format, type). */
 const sizedPair = (internalformat: number, format: number, type: number): number | undefined =>
   SIZED_PAIRS.find(([i, f, t]) => i === internalformat && f === format && t === type)?.[3];
@@ -301,6 +335,7 @@ export interface DoubleProgram {
  * array element. */
 export interface DoubleUniformLocation { program: DoubleProgram; name: string; base: string; index: number }
 const VERTEX_SHADER = 0x8b31, FRAGMENT_SHADER = 0x8b30, COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82;
+const SHADER_TYPE = 0x8b4f;
 // Transform feedback's buffer modes, and WebGL 2's minimum (and every
 // engine's) count of separate buffers.
 const INTERLEAVED_ATTRIBS = 0x8c8c, SEPARATE_ATTRIBS = 0x8c8d, MAX_SEPARATE_ATTRIBS = 4;
@@ -423,12 +458,15 @@ export interface DoubleRenderbuffer {
   pixels: Uint8Array | null; depth: Float32Array | null; stencil: Uint8Array | null; deleted: boolean;
   /** RGBA16F: four float components a pixel, kept as halves round. */
   floats?: Float32Array | null;
+  /** RGBA8UI: four unsigned integer components a pixel, of 8 bits. */
+  integers?: Uint8Array | null;
   /** RENDERBUFFER_SAMPLES: 0 for single-sampled storage. */
   samples?: number;
 }
 type Renderbuffer = DoubleRenderbuffer;
-/** A texture image attached: `level` of `face`. */
-interface TextureImageRef { texture: DoubleTexture; face: number; level: number }
+/** A texture image attached: `level` of `face`, or `layer` of that level
+ * of a 3D or 2D array texture, whose `face` is its target. */
+interface TextureImageRef { texture: DoubleTexture; face: number; level: number; layer?: number }
 type Attached = Renderbuffer | TextureImageRef;
 /** `drawn` and `read`: whether glDrawBuffers left color attachment 0
  * drawn, and glReadBuffer read (the double models one color attachment). */
@@ -436,6 +474,10 @@ interface Framebuffer {
   color: Attached | null; depth: Attached | null; stencil: Attached | null; deleted: boolean; drawn?: boolean; read?: boolean;
 }
 const isImageRef = (a: Attached | null): a is TextureImageRef => !!a && 'texture' in a;
+/** Whether two attachments are one image. */
+const sameImage = (a: Attached | null, b: Attached | null): boolean =>
+  a === b || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level
+    && a.layer === b.layer);
 
 /** `v` (a byte) as a component of `bits` bits reads back (Table 4.4's round
  * to nearest both ways); a component the format lacks reads as 1.0 (alpha)
@@ -505,6 +547,8 @@ function unpackPixel(bytes: Uint8Array, format: number, type: number): number[] 
   if (format === RGB) return [...bytes.subarray(0, 3), 255];
   if (format === LUMINANCE) return [bytes[0]!, bytes[0]!, bytes[0]!, 255];
   if (format === LUMINANCE_ALPHA) return [bytes[0]!, bytes[0]!, bytes[0]!, bytes[1]!];
+  if (format === R) return [bytes[0]!, 0, 0, 255];
+  if (format === RG_) return [bytes[0]!, bytes[1]!, 0, 255];
   return [0, 0, 0, bytes[0]!];
 }
 
@@ -520,8 +564,13 @@ const COPY_BITS: Record<string, number[]> = {
   [`${ALPHA}/${UNSIGNED_BYTE}`]: [0, 0, 0, 8],
 };
 
+/** The components of an image of each integer format that WebGL 2
+ * renders to. */
+const INTEGER_COMPONENTS: Readonly<Record<number, number>> = { [RI]: 1, [RGI]: 2, [RGBAI]: 4 };
+const RGB10_A2 = 0x8059;
+
 const RENDERABLE_TEXTURE = new Set([`${RGBA}/${UNSIGNED_BYTE}`, `${RGB}/${UNSIGNED_BYTE}`, `${RGBA}/${US_4444}`,
-  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`]);
+  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`, `${R}/${UNSIGNED_BYTE}`, `${RG_}/${UNSIGNED_BYTE}`]);
 
 const params = new URL(import.meta.url).searchParams;
 // `?lose=first-clear` on this module's URL loses the context during its
@@ -686,6 +735,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let scissor: [number, number, number, number] = [0, 0, 0, 0];
   let colorMask = [true, true, true, true];
   let depthMask = true;
+  let depthFunc = 0x0201;
+  const stencilKeeps = { [FRONT]: true, [BACK]: true } as Record<number, boolean>;
+  let depthRange = [0, 1];
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
   let lost = false;
@@ -809,12 +861,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     renderbufferStorage(target: number, format: number, width: number, height: number) {
       if (target !== RENDERBUFFER || !renderbuffer) return fail(INVALID_OPERATION);
       const formats = [RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16, STENCIL_INDEX8,
-        RGBA16F];
+        RGBA16F, RGBA8UI];
       if (!formats.includes(format)) return fail(INVALID_ENUM);
       if (width < 0 || height < 0) return fail(INVALID_VALUE);
       renderbuffer.width = width; renderbuffer.height = height; renderbuffer.format = format; renderbuffer.samples = 0;
-      renderbuffer.pixels = renderbuffer.depth = renderbuffer.stencil = renderbuffer.floats = null;
+      renderbuffer.pixels = renderbuffer.depth = renderbuffer.stencil = renderbuffer.floats = renderbuffer.integers = null;
       if (format === RGBA16F) renderbuffer.floats = new Float32Array(width * height * 4);
+      if (format === RGBA8UI) renderbuffer.integers = new Uint8Array(width * height * 4);
       if (COLOR_BITS[format]) renderbuffer.pixels = new Uint8Array(width * height * 4);
       if ([DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16].includes(format)) renderbuffer.depth = new Float32Array(width * height);
       if (format === DEPTH24_STENCIL8 || format === STENCIL_INDEX8) renderbuffer.stencil = new Uint8Array(width * height);
@@ -853,6 +906,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       gl.attachTo(fb, attachment, texture ? { texture, face: textarget, level } : null);
     },
+    framebufferTextureLayer(target: number, attachment: number, texture: DoubleTexture | null, level: number, layer: number) {
+      const fb = boundTo(target);
+      if (!fb || texture?.deleted) return fail(INVALID_OPERATION);
+      if (texture && texture.target !== TEXTURE_3D && texture.target !== TEXTURE_2D_ARRAY) return fail(INVALID_OPERATION);
+      if (level < 0 || level > 13 || layer < 0) return fail(INVALID_VALUE);
+      gl.attachTo(fb, attachment, texture ? { texture, face: texture.target, level, layer } : null);
+    },
     attachTo(fb: Framebuffer, attachment: number, image: Attached | null) {
       if (attachment === COLOR_ATTACHMENT0) fb.color = image;
       else if (attachment === DEPTH_ATTACHMENT) fb.depth = image;
@@ -866,9 +926,14 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         const image = a.texture.images.get(`${a.face}:${a.level}`);
         if (!image || a.texture.deleted) return { width: 0, height: 0, ok: false };
         // A half-float image renders only sized (RGBA16F) and only with
-        // EXT_color_buffer_float.
+        // EXT_color_buffer_float, as an image of R32F, RG32F or RGBA32F
+        // does. An image of integers of red, of red and green or of all
+        // four renders, and one of RGB10_A2.
         const renderable = RENDERABLE_TEXTURE.has(`${image.format}/${image.type}`)
-          || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat);
+          || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat)
+          || (image.type === FLOAT && [0x822e, 0x8230, 0x8814].includes(image.sized!) && colorBufferFloat)
+          || INTEGER_COMPONENTS[image.format] !== undefined
+          || (image.type === UI_2101010 && image.sized === RGB10_A2);
         // A depth texture (DEPTH_COMPONENT) holds depth, a depth-stencil
         // one (DEPTH_STENCIL) depth and stencil, as WebGL 2 attaches them.
         const ok = point === 'color' ? renderable
@@ -876,7 +941,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           : image.format === DS;
         return { width: image.width, height: image.height, ok };
       }
-      const ok = point === 'color' ? !!a.pixels || (!!a.floats && colorBufferFloat) : point === 'depth' ? !!a.depth : !!a.stencil;
+      const ok = point === 'color' ? !!a.pixels || (!!a.floats && colorBufferFloat) || !!a.integers
+        : point === 'depth' ? !!a.depth : !!a.stencil;
       return { width: a.width, height: a.height, ok: ok && !a.deleted };
     },
     checkFramebufferStatus(target: number): number {
@@ -888,41 +954,95 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (images.some(i => !i.ok || i.width === 0 || i.height === 0)) return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       if (images.some(i => i.width !== images[0]!.width || i.height !== images[0]!.height)) return FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
       // WebGL 2: depth and stencil attachments must be the same image.
-      if (framebuffer.depth && framebuffer.stencil && framebuffer.depth !== framebuffer.stencil) return FRAMEBUFFER_UNSUPPORTED;
+      if (framebuffer.depth && framebuffer.stencil && !sameImage(framebuffer.depth, framebuffer.stencil)) return FRAMEBUFFER_UNSUPPORTED;
       return FRAMEBUFFER_COMPLETE;
     },
     /** A framebuffer's color buffer (the read framebuffer's by default),
-     * read and written as RGBA8. */
-    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
+     * read and written as RGBA8, as floats, as integers (`integer`, and
+     * `signed` for those of a signed type), or as the four fields of a
+     * word of RGB10_A2 (`packed`). */
+    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; integer?: boolean; signed?: boolean; packed?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
       const color = fb?.color;
       if (!color) return null;
+      const integers = (width: number, height: number, bytes: Uint8Array) => ({
+        width, height, integer: true,
+        get: (x: number, y: number) => Array.from(bytes.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)),
+        set(x: number, y: number, rgba: number[], mask: boolean[]) {
+          for (let c = 0; c < 4; c++) if (mask[c]) bytes[(y * width + x) * 4 + c] = rgba[c]!;
+        },
+      });
       if (isImageRef(color)) {
         const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
-        const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+        const layer = color.layer ?? 0, plane = image.data.length / (image.depth ?? 1);
+        if (layer >= (image.depth ?? 1)) return null;
+        const texels = image.data.subarray(layer * plane, (layer + 1) * plane);
+        const components = INTEGER_COMPONENTS[image.format];
+        if (components !== undefined || image.type === UI_2101010) {
+          // Integers: the components that the format has, of the type of
+          // the image, and (0, 0, 1) for the others. A word of 10, 10, 10
+          // and 2 bits holds four, the first in its lowest bits.
+          const word = image.type === UI_2101010, signed = [B, S, I].includes(image.type);
+          const unit = word || image.type === I || image.type === UI ? 4 : image.type === S || image.type === US ? 2 : 1;
+          const count = word ? 1 : components!;
+          const view = new DataView(texels.buffer, texels.byteOffset, texels.byteLength);
+          const at = (x: number, y: number, c: number) => ((y * image.width + x) * count + c) * unit;
+          const read = (o: number) => (unit === 1 ? (signed ? view.getInt8(o) : view.getUint8(o))
+            : unit === 2 ? (signed ? view.getInt16(o, true) : view.getUint16(o, true))
+            : signed ? view.getInt32(o, true) : view.getUint32(o, true));
+          const write = (o: number, value: number) => (unit === 1 ? view.setUint8(o, value)
+            : unit === 2 ? view.setUint16(o, value, true) : view.setUint32(o, value, true));
+          const fields = (w: number) => [w & 1023, (w >>> 10) & 1023, (w >>> 20) & 1023, w >>> 30];
+          const get = (x: number, y: number) => (word ? fields(read(at(x, y, 0)))
+            : [0, 0, 0, 1].map((unset, c) => (c < count ? read(at(x, y, c)) : unset)));
+          return {
+            width: image.width, height: image.height, integer: components !== undefined, signed, packed: components === undefined, get,
+            set(x, y, rgba, mask) {
+              const [r, g, b, a] = get(x, y).map((old, c) => (mask[c] ? rgba[c]! : old)) as [number, number, number, number];
+              if (word) return write(at(x, y, 0), (r | g << 10 | b << 20 | a << 30) >>> 0);
+              [r, g, b, a].slice(0, count).forEach((value, c) => write(at(x, y, c), value));
+            },
+          };
+        }
+        if (image.type === FLOAT) {
+          // 32-bit floats: the components that the format has, and
+          // (0, 0, 1) for the others.
+          const count = texels.length / (image.width * image.height) / 4;
+          const floats = new DataView(texels.buffer, texels.byteOffset, texels.byteLength);
+          const at = (x: number, y: number, c: number) => ((y * image.width + x) * count + c) * 4;
+          return {
+            width: image.width, height: image.height, float: true,
+            get: (x, y) => [0, 0, 0, 1].map((unset, c) => (c < count ? floats.getFloat32(at(x, y, c), true) : unset)),
+            set(x, y, rgba, mask) {
+              for (let c = 0; c < count; c++) if (mask[c]) floats.setFloat32(at(x, y, c), rgba[c]!, true);
+            },
+          };
+        }
+        const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.
           const at = (x: number, y: number) => (y * image.width + x) * bpp;
-          const get = (x: number, y: number) => unpackHalf(image.data.subarray(at(x, y), at(x, y) + bpp), image.format);
+          const get = (x: number, y: number) => unpackHalf(texels.subarray(at(x, y), at(x, y) + bpp), image.format);
           return {
             width: image.width, height: image.height, float: true, get,
             set(x, y, rgba, mask) {
               const old = get(x, y);
-              image.data.set(packHalf(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format), at(x, y));
+              texels.set(packHalf(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format), at(x, y));
             },
           };
         }
         const at = (x: number, y: number) => (y * image.width + x) * bpp;
-        const get = (x: number, y: number) => unpackPixel(image.data.subarray(at(x, y), at(x, y) + bpp), image.format, image.type);
+        const get = (x: number, y: number) => unpackPixel(texels.subarray(at(x, y), at(x, y) + bpp), image.format, image.type);
         return {
           width: image.width, height: image.height, get,
           set(x, y, rgba, mask) {
             const old = get(x, y);
-            image.data.set(packPixel(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format, image.type), at(x, y));
+            texels.set(packPixel(old.map((v, c) => (mask[c] ? rgba[c]! : v)), image.format, image.type), at(x, y));
           },
         };
       }
       const rb = color, bits = COLOR_BITS[rb.format];
+      if (rb.integers) return integers(rb.width, rb.height, rb.integers);
       if (rb.floats) {
         const floats = rb.floats, at = (x: number, y: number) => (y * rb.width + x) * 4;
         return {
@@ -942,9 +1062,16 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         },
       };
     },
-    /** A renderbuffer's depth or stencil values, if `a` has them. */
-    values(a: Attached | null, kind: 'depth' | 'stencil') {
-      return a && !isImageRef(a) ? a[kind] : null;
+    /** The depth or stencil values of `a`, if it has them: those of a
+     * renderbuffer, or the texels of a depth or depth-stencil image. */
+    values(a: Attached | null, kind: 'depth' | 'stencil'): PixelValues | null {
+      if (!a) return null;
+      if (isImageRef(a)) {
+        const image = a.texture.images.get(`${a.face}:${a.level}`);
+        return image ? depthTexels(image, kind) : null;
+      }
+      const values = a[kind];
+      return values && { get: i => values[i]!, set: (i, value) => { values[i] = value; } };
     },
     // The 1x1 default framebuffer is not modelled: the backend must render
     // into its own framebuffers. Clears ignore the viewport.
@@ -1459,7 +1586,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         || gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       const samples = (fb: Framebuffer | null) =>
         Math.max(0, ...[fb?.color, fb?.depth, fb?.stencil].map(a => (a && !isImageRef(a) ? a.samples ?? 0 : 0)));
-      const format = (a: Attached | null | undefined) => (a && !isImageRef(a) ? a.format : -1);
+      const format = (a: Attached | null | undefined) =>
+        (isImageRef(a ?? null) ? (a as TextureImageRef).texture.images.get(`${(a as TextureImageRef).face}:${(a as TextureImageRef).level}`)?.sized
+          : a?.format) ?? -1;
       // A texture image's sized format, for the multisample rule: kgpu BO
       // storage is RGB8 or RGBA8 given with its unsized pair.
       const colorFormat = (a: Attached | null | undefined) => {
@@ -1481,13 +1610,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       const src = mask & COLOR_BUFFER_BIT ? gl.colorTarget(readFramebuffer) : null;
       const dst = mask & COLOR_BUFFER_BIT ? gl.colorTarget(drawFramebuffer) : null;
-      // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits, and
-      // the double has no integer formats: fixed and floating point blit
-      // to each other (half-float review I1).
+      // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits: fixed
+      // and floating point blit to each other (half-float review I1).
+      if (src && dst && !!src.integer !== !!dst.integer) return fail(INVALID_OPERATION);
       const a = readFramebuffer?.color ?? null, b = drawFramebuffer?.color ?? null;
-      const same = a === b
-        || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level);
-      if (src && dst && same) return fail(INVALID_OPERATION);
+      if (src && dst && sameImage(a, b)) return fail(INVALID_OPERATION);
       const values = (point: 'depth' | 'stencil', bit: number) => {
         const from = gl.values(readFramebuffer?.[point] ?? null, point);
         const to = gl.values(drawFramebuffer?.[point] ?? null, point);
@@ -1515,7 +1642,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
               ? texel.map(v => Math.round(Math.min(Math.max(v, 0), 1) * 255)) : texel.map(v => v / 255);
             dst.set(x, y, value, [true, true, true, true]);
           }
-          for (const v of [depth, stencil]) if (v) v.to[y * draw.width + x] = v.from[sy * read.width + sx]!;
+          for (const v of [depth, stencil]) if (v) v.to.set(y * draw.width + x, v.from.get(sy * read.width + sx));
         }
       }
     },
@@ -1640,13 +1767,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       const depth = gl.values(fb.depth, 'depth');
       if (mask & DEPTH_BUFFER_BIT && depth && depthMask) {
-        each(i => { depth[i] = clearDepth; });
+        each(i => depth.set(i, clearDepth));
       }
       const stencil = gl.values(fb.stencil, 'stencil');
       if (mask & STENCIL_BUFFER_BIT && stencil) {
         // Masked to the buffer's 8 bits, through the front writemask.
         const write = stencilMask[FRONT]! & 0xff, value = clearStencil & 0xff;
-        each(i => { stencil[i] = (stencil[i]! & ~write) | (value & write); });
+        each(i => stencil.set(i, (stencil.get(i) & ~write) | (value & write)));
       }
     },
     drawBuffers(buffers: number[]) {
@@ -1675,6 +1802,26 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       } else {
         throw new Error('kgpu WebGL 2 double models clearBufferfv of COLOR 0 and DEPTH only');
       }
+    },
+    /** glClearBuffer of color attachment 0 of unsigned integers, whose
+     * values are not clamped; WebGL 2 refuses it for any other buffer. */
+    clearBufferuiv(buffer: number, drawbuffer: number, values: Uint32Array) {
+      if (buffer !== 0x1800 || drawbuffer !== 0) throw new Error('kgpu WebGL 2 double models clearBufferuiv of COLOR 0 only');
+      if (gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      const color = gl.colorTarget(drawFramebuffer);
+      if (!color?.integer) return fail(INVALID_OPERATION);
+      for (let y = 0; y < color.height; y++) for (let x = 0; x < color.width; x++) {
+        const outside = x < scissor[0] || y < scissor[1] || x >= scissor[0] + scissor[2] || y >= scissor[1] + scissor[3];
+        if (!scissorTest || !outside) color.set(x, y, Array.from(values), colorMask);
+      }
+    },
+    /** glClearBuffer of the stencil, as glClear of it with the value given. */
+    clearBufferiv(buffer: number, drawbuffer: number, values: Int32Array) {
+      if (buffer !== 0x1802 || drawbuffer !== 0) throw new Error('kgpu WebGL 2 double models clearBufferiv of STENCIL only');
+      const saved = clearStencil;
+      clearStencil = values[0]!;
+      gl.clear(STENCIL_BUFFER_BIT);
+      clearStencil = saved;
     },
     /** WebGL 2's extensions the double models: EXT_color_buffer_float
      * only; every other name is absent (null). */
@@ -1716,10 +1863,26 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // A read buffer of NONE reads nothing (ES 3.0.6 §4.3.2).
       const color = readFramebuffer?.read === false ? null : gl.colorTarget();
       // ES 3.0.6 §4.3.2: RGBA/UNSIGNED_BYTE from a fixed-point buffer,
-      // RGBA/FLOAT (into a Float32Array) from a floating-point one.
-      if (!color || format !== RGBA || type !== (color.float ? FLOAT : UNSIGNED_BYTE)) { fail(INVALID_OPERATION); return false; }
-      if (color.float) {
-        if (!(out instanceof Float32Array)) { fail(INVALID_OPERATION); return false; }
+      // RGBA/FLOAT (into a Float32Array) from a floating-point one,
+      // RGBA_INTEGER/UNSIGNED_INT (into a Uint32Array) from one of unsigned
+      // integers, RGBA_INTEGER/INT (into an Int32Array) from one of signed
+      // integers, and RGBA/UNSIGNED_INT_2_10_10_10_REV (a word a pixel,
+      // into a Uint32Array) from one of RGB10_A2.
+      if (color?.packed) {
+        if (format !== RGBA || type !== UI_2101010 || !(out instanceof Uint32Array)) { fail(INVALID_OPERATION); return false; }
+        if (w < 0 || h < 0 || out.length < w * h) { fail(INVALID_VALUE); return false; }
+        for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
+          const sx = x + col, sy = y + row;
+          if (sx < 0 || sy < 0 || sx >= color.width || sy >= color.height) continue;
+          const [r, g, b, a] = color.get(sx, sy) as [number, number, number, number];
+          out[row * w + col] = (r | g << 10 | b << 20 | a << 30) >>> 0;
+        }
+        return true;
+      }
+      const [named, as] = color?.integer ? [RGBAI, color.signed ? I : UI] : [RGBA, color?.float ? FLOAT : UNSIGNED_BYTE];
+      if (!color || format !== named || type !== as) { fail(INVALID_OPERATION); return false; }
+      if (color.float || color.integer) {
+        if (!(out instanceof (color.float ? Float32Array : color.signed ? Int32Array : Uint32Array))) { fail(INVALID_OPERATION); return false; }
         if (w < 0 || h < 0 || out.length < w * h * 4) { fail(INVALID_VALUE); return false; }
         for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
           const sx = x + col, sy = y + row;
@@ -1756,7 +1919,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       [shader.compiled, shader.log] = glslang([], [[`s.${STAGE[shader.type]}`, shader.source]]);
     },
     getShaderParameter(shader: DoubleShader, pname: number): unknown {
-      if (pname !== COMPILE_STATUS) throw new Error('kgpu WebGL 2 double models only COMPILE_STATUS');
+      if (pname === SHADER_TYPE) return shader.type;
+      if (pname !== COMPILE_STATUS) throw new Error('kgpu WebGL 2 double models only COMPILE_STATUS and SHADER_TYPE');
       return shader.compiled;
     },
     getShaderInfoLog: (shader: DoubleShader): string => shader.log,
@@ -1771,11 +1935,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (program.shaders.some(s => s === shader || s.type === shader.type)) return fail(INVALID_OPERATION);
       program.shaders.push(shader);
     },
-    detachShader(program: DoubleProgram, shader: DoubleShader) {
-      const at = program.shaders.indexOf(shader);
-      if (at < 0) return fail(INVALID_OPERATION);
-      program.shaders.splice(at, 1);
-    },
+    getAttachedShaders: (program: DoubleProgram): DoubleShader[] => [...program.shaders],
+    getShaderSource: (shader: DoubleShader): string => shader.source,
     bindAttribLocation(program: DoubleProgram, index: number, name: string) {
       if (program.deleted || index < 0 || index >= MAX_VERTEX_ATTRIBS || name.length > 1024) return fail(INVALID_VALUE);
       if (/^(gl_|_?webgl_)/.test(name)) return fail(INVALID_OPERATION);
@@ -1866,6 +2027,19 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const array = size > 1 || reflected!.endsWith('[0]') || m !== null;
       return { program, name, base: array ? base.replace(/\[0\]$/, '') : reflected!, index: array ? index : -1 };
     },
+    /** WebGL's result types: a number or boolean for one component, a typed
+     * array for several, and an array of booleans for a boolean vector. */
+    getUniform(program: DoubleProgram, location: DoubleUniformLocation): unknown {
+      const { base, index } = location;
+      const type = program.types.get(base) ?? program.types.get(`${base}[0]`);
+      const [cls, components] = UNIFORM_TYPES[type ?? 0] ?? ['?', 0];
+      const values = program.values.get(index < 0 ? base : `${base}[${index}]`) ?? new Array<number>(components).fill(0);
+      if (cls === 'b') return components === 1 ? values[0] !== 0 : values.map(v => v !== 0);
+      if (components === 1) return values[0];
+      if (cls === 'i') return Int32Array.from(values);
+      if (cls === 'u') return Uint32Array.from(values);
+      return Float32Array.from(values);
+    },
     getUniformBlockIndex(program: DoubleProgram, name: string): number {
       if (!program.linked) { fail(INVALID_OPERATION); return INVALID_INDEX; }
       const index = program.blocks.findIndex(b => b.name === name);
@@ -1928,15 +2102,18 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (mix(srcRgb, dstRgb) || mix(dstRgb, srcRgb)) fail(INVALID_OPERATION);
     },
     blendColor(_r: number, _g: number, _b: number, _a: number) {},
-    depthFunc(_func: number) {},
+    depthFunc(func: number) { depthFunc = func; },
     depthRange(near: number, far: number) {
       // WebGL 1.0 §6.12, kept by WebGL 2.
-      if (near > far) fail(INVALID_OPERATION);
+      if (near > far) return fail(INVALID_OPERATION);
+      depthRange = [near, far];
     },
     stencilFuncSeparate(face: number, func: number, ref: number, mask: number) {
       for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilFunc[f] = [func, ref, mask >>> 0];
     },
-    stencilOpSeparate(_face: number, _fail: number, _zfail: number, _zpass: number) {},
+    stencilOpSeparate(face: number, fail: number, zfail: number, zpass: number) {
+      for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilKeeps[f] = [fail, zfail, zpass].every(op => op === 0x1e00);
+    },
     stencilMask(mask: number) { stencilMask[FRONT] = stencilMask[BACK] = mask >>> 0; },
     cullFace(_mode: number) {},
     frontFace(_mode: number) {},
@@ -2037,18 +2214,98 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * gl_Position from one vec4 input, and a fragment shader that writes
      * one vec4 uniform, one vec4 varying the vertex shader copies from
      * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
-     * which reads texel (0, 0) of level 0 of an RGBA/UNSIGNED_BYTE image
-     * ((0, 0, 0, 1) for no texture or another format). Only the scissor test and color mask
-     * apply; with blending, depth or stencil tests or culling enabled, or
+     * which reads texel (0, 0) of level 0 of an image of bytes, packed
+     * shorts or half floats ((0, 0, 0, 1) for no texture). Only the scissor test, a stencil
+     * test that keeps the stencil, the depth test and the color and depth masks apply; with
+     * blending, a stencil operation other than KEEP or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
-     * pixels. A pixel is written when its center is inside the triangle
+     * pixels. The executor's read of depth and stencil is the exception:
+     * its stencil draws pass the test and add as it sets them. So is its
+     * upload of depth and stencil, whose draws write the depth and replace
+     * the stencil of each pixel of the scissor box. A pixel is written when its center is inside the triangle
      * or on an edge. Each instance draws in turn, an array with a divisor
      * reading element floor(instance / divisor). */
     rasterize(program: DoubleProgram, mode: number, first: number, count: number, type: number | null, offset: number,
       fb: Framebuffer, textures: Map<string, DoubleTexture | null> = new Map(), instances = 1): boolean {
-      if (mode !== 4 || [BLEND, DEPTH_TEST, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
       const vs = program.executable?.vertex ?? '';
       const fs = program.executable?.fragment ?? '';
+      // The executor's read of depth and stencil for a checkpoint
+      // (crates/gpu-executor/src/webgl/copies.rs `depth_stencil_read`):
+      // each pixel takes the bytes of the depth of its texel, or adds one
+      // bit where the stencil test finds that bit set.
+      if (mode === 4 && fs.includes('floatBitsToUint(texelFetch(uDepth')) {
+        const target = gl.colorTarget(fb), bit = program.values.get('uBit')?.[0] ?? 0;
+        if (!target || target.float) return false;
+        const pixels = (write: (i: number, x: number, y: number) => void) => {
+          for (let y = 0; y < target.height; y++) for (let x = 0; x < target.width; x++) write(y * target.width + x, x, y);
+        };
+        if (bit < 0) {
+          const sampled = textures.get('uDepth');
+          const image = sampled?.images.get(`${TEXTURE_2D}:${sampled.params.get(TEXTURE_BASE_LEVEL) ?? 0}`);
+          const depth = image && depthTexels(image, 'depth');
+          if (!depth || [BLEND, DEPTH_TEST, STENCIL_TEST].some(c => caps.has(c))) return false;
+          pixels((i, x, y) => {
+            target.set(x, y, Array.from(new Uint8Array(new Float32Array([depth.get(i)]).buffer)), colorMask);
+          });
+          return true;
+        }
+        const stencil = gl.values(fb.stencil, 'stencil'), [func, ref, mask] = stencilFunc[FRONT]!;
+        const tested = caps.has(BLEND) && caps.has(STENCIL_TEST) && !caps.has(DEPTH_TEST) && func === 0x0202;
+        if (!stencil || !tested) return false;
+        pixels((i, x, y) => {
+          if ((stencil.get(i) & mask!) !== (ref! & mask!)) return;
+          target.set(x, y, target.get(x, y).map(v => Math.min(255, v + (1 << bit))), colorMask);
+        });
+        return true;
+      }
+      // The executor's upload of depth and stencil
+      // (crates/gpu-executor/src/webgl/copies.rs `depth_stencil_drawn`):
+      // each pixel of the scissor box takes the depth of its texel, or, in
+      // the draw of a bit, the stencil reference through the writemask
+      // where its texel has that bit.
+      if (mode === 4 && fs.includes('gl_FragDepth = texelFetch(uDepth, p, 0).r')) {
+        const bit = program.values.get('uBit')?.[0] ?? 0, [ox, oy] = program.values.get('uOrigin') ?? [0, 0];
+        const size = gl.imageOf((fb.color ?? fb.depth ?? fb.stencil)!, 'color');
+        const texels = (name: string) => textures.get(name)?.images.get(`${TEXTURE_2D}:0`);
+        const box = (image: DoubleImage, write: (pixel: number, texel: number) => void) => {
+          for (let y = scissor[1]; y < scissor[1] + scissor[3]; y++) for (let x = scissor[0]; x < scissor[0] + scissor[2]; x++) {
+            const [tx, ty] = [x - ox!, y - oy!];
+            if (x < size.width && y < size.height && tx < image.width && ty < image.height) write(y * size.width + x, ty * image.width + tx);
+          }
+        };
+        if (bit < 0) {
+          const depth = gl.values(fb.depth, 'depth'), image = texels('uDepth');
+          const written = scissorTest && caps.has(DEPTH_TEST) && !caps.has(STENCIL_TEST) && depthFunc === 0x0207 && depthMask;
+          if (!depth || !image || !written) return false;
+          const floats = new Float32Array(image.data.slice().buffer);
+          box(image, (pixel, texel) => depth.set(pixel, floats[texel]!));
+          return true;
+        }
+        const stencil = gl.values(fb.stencil, 'stencil'), image = texels('uStencil');
+        const [func, ref] = stencilFunc[FRONT]!, mask = stencilMask[FRONT]! & 0xff;
+        const replaced = scissorTest && caps.has(STENCIL_TEST) && !caps.has(DEPTH_TEST) && func === 0x0207 && !stencilKeeps[FRONT];
+        if (!stencil || !image || !replaced) return false;
+        box(image, (pixel, texel) => {
+          if (image.data[texel]! & (1 << bit)) stencil.set(pixel, (stencil.get(pixel) & ~mask) | (ref! & mask));
+        });
+        return true;
+      }
+      const writesStencil = caps.has(STENCIL_TEST) && !(stencilKeeps[FRONT] && stencilKeeps[BACK]);
+      if (mode !== 4 || writesStencil || [BLEND, CULL_FACE].some(c => caps.has(c))) return false;
+      // The executor's copy of a level of a 2D texture
+      // (crates/gpu-executor/src/webgl/copies.rs `level_by_draw`): each
+      // pixel takes the texel at its position in the base level.
+      if (fs.includes('texelFetch(uFlat, ivec2(gl_FragCoord.xy), 0)') && (program.values.get('uFace')?.[0] ?? 0) < 0) {
+        const flat = textures.get('uFlat'), target = gl.colorTarget(fb);
+        const image = flat?.images.get(`${TEXTURE_2D}:${flat.params.get(TEXTURE_BASE_LEVEL) ?? 0}`);
+        if (!image || !target || target.float || image.type === HALF_FLOAT) return false;
+        const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+          const at = (y * image.width + x) * bpp;
+          target.set(x, y, unpackPixel(image.data.subarray(at, at + bpp), image.format, image.type), colorMask);
+        }
+        return true;
+      }
       const input = (name: string) => vs.match(new RegExp(`layout\\(location=(\\d+)\\) in highp vec4 ${name};`));
       const position = vs.match(/\(gl_Position = (\w+)\);/);
       const sampler = fs.match(/\(_gFragColor = texture\((\w+), vec2\([^)]*\)\)\);/);
@@ -2073,8 +2330,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       let colorAt: number | null = null, uniform: number[] | null = null;
       if (sampler) {
         const image = textures.get(sampler[1]!)?.images.get(`${TEXTURE_2D}:0`);
-        uniform = image && image.format === RGBA && image.type === UNSIGNED_BYTE
-          ? [...image.data.subarray(0, 4)].map(b => b / 255) : [0, 0, 0, 1];
+        const texel = image?.data.subarray(0, PIXEL_FORMATS[`${image.format}/${image.type}`]);
+        uniform = !image || !texel ? [0, 0, 0, 1]
+          : image.type === HALF_FLOAT ? unpackHalf(texel, image.format)
+          : unpackPixel(texel, image.format, image.type).map(b => b / 255);
       } else if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
         uniform = program.values.get(out[1]!) ?? [0, 0, 0, 0];
       } else {
@@ -2093,10 +2352,16 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // Floating-point targets are checked and recorded, not rasterized.
       if (!color || color.float) return false;
       const [vx, vy, vw, vh] = viewportBox;
+      const tested = caps.has(DEPTH_TEST) ? gl.values(fb.depth, 'depth') : null;
+      const compares = (func: number, a: number, b: number) =>
+        [false, a < b, a === b, a <= b, a > b, a !== b, a >= b, true][func - 0x0200]!;
+      const stencilled = caps.has(STENCIL_TEST) ? gl.values(fb.stencil, 'stencil') : null;
+      const [stencilCompare, stencilRef, stencilValueMask] = stencilFunc[FRONT]!;
       for (let instance = 0; instance < instances; instance++) for (let t = 0; t + 2 < count; t += 3) {
         const verts = [0, 1, 2].map(k => {
           const v = index(t + k), p = fetch(positionAt, v, instance);
           return { x: vx + (p[0]! / p[3]! + 1) * vw / 2, y: vy + (p[1]! / p[3]! + 1) * vh / 2,
+            z: depthRange[0]! + (p[2]! / p[3]! + 1) * (depthRange[1]! - depthRange[0]!) / 2,
             c: uniform ?? fetch(colorAt!, v, instance) };
         });
         const [a, b, c] = verts as [typeof verts[0], typeof verts[0], typeof verts[0]];
@@ -2109,6 +2374,15 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           const w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
           const w2 = 1 - w0 - w1;
           if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          // A framebuffer with no stencil or depth buffer passes every
+          // fragment.
+          const held = stencilled?.get(y * color.width + x) ?? 0;
+          if (stencilled && !compares(stencilCompare!, stencilRef! & stencilValueMask!, held & stencilValueMask!)) continue;
+          if (tested) {
+            const z = Math.fround(w0 * a.z + w1 * b.z + w2 * c.z);
+            if (!compares(depthFunc, z, tested.get(y * color.width + x))) continue;
+            if (depthMask) tested.set(y * color.width + x, z);
+          }
           const rgba = [0, 1, 2, 3].map(k => unorm(w0 * a.c[k]! + w1 * b.c[k]! + w2 * c.c[k]!));
           samplesPassed++;
           color.set(x, y, rgba, colorMask);

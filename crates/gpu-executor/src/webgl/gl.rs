@@ -83,6 +83,10 @@ unsafe extern "C" {
     /// `getBufferSubData` into a readback for byte `at` of entry `entry` of
     /// submission `seqno`.
     pub safe fn getBufferSubData(target: u32, offset: u32, context: u32, seqno: u64, entry: u32, at: u32, len: u32);
+    /// `getBufferSubData` of the first `size` bytes of `target`'s buffer,
+    /// appended to the snapshot bytes the shell keeps for a checkpoint:
+    /// where they begin there, or a negative errno.
+    pub safe fn getBufferSubDataToSnapshot(target: u32, size: u32) -> i32;
 
     pub safe fn createVertexArray() -> u32;
     pub safe fn deleteVertexArray(vertex_array: u32);
@@ -106,7 +110,15 @@ unsafe extern "C" {
     pub safe fn createProgram() -> u32;
     pub safe fn deleteProgram(program: u32);
     pub safe fn attachShader(program: u32, shader: u32);
-    pub safe fn detachShader(program: u32, shader: u32);
+    /// `getShaderSource` of the shader of type `type_` that is attached to
+    /// `program`, appended to the snapshot bytes the shell keeps for a
+    /// checkpoint: where it begins there, or a negative errno. Writes its
+    /// length in bytes to `len`.
+    safe fn getShaderSourceToSnapshot(program: u32, type_: u32, len: *mut u32) -> i32;
+    /// `getUniform`: writes each component of the value to `out` as a
+    /// word, a float's bits if `float` is 1 and an integer otherwise (a
+    /// boolean is 0 or 1), and answers how many, or 0 past `cap` words.
+    safe fn getUniform(program: u32, location: u32, float: u32, out: *mut u32, cap: usize) -> usize;
     safe fn bindAttribLocation(program: u32, index: u32, name: *const u8, len: usize);
     /// The names are separated by newlines.
     safe fn transformFeedbackVaryings(program: u32, names: *const u8, len: usize, mode: u32);
@@ -185,6 +197,9 @@ unsafe extern "C" {
         entry: u32, at: u32, len: u32);
     /// `readPixels` into this module's memory.
     safe fn readPixelsHere(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: *mut u8, len: usize);
+    /// `readPixels` of RGBA bytes, appended to the snapshot bytes the shell
+    /// keeps for a checkpoint: where they begin there, or a negative errno.
+    pub safe fn readPixelsToSnapshot(x: i32, y: i32, w: i32, h: i32) -> i32;
     /// `readPixels` into the buffer bound to PIXEL_PACK_BUFFER.
     pub safe fn readPixelsToBuffer(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, offset: u32);
 
@@ -228,6 +243,16 @@ unsafe extern "C" {
     safe fn diag(ptr: *const u8, len: usize);
     /// Fails the worker: this module found its own state broken.
     safe fn defect(ptr: *const u8, len: usize) -> !;
+    /// No upload reads the snapshot bytes the shell was started with any
+    /// more (`Source::Snapshot`): it lets them go.
+    pub safe fn snapshotRelease();
+    /// Append bytes of this module's memory to the snapshot bytes the shell
+    /// keeps for a checkpoint: where they begin there, or a negative errno.
+    safe fn snapshotKeep(ptr: *const u8, len: usize) -> i32;
+    /// 1: from now on an extent names bytes of the snapshot the shell was
+    /// started with (`Source::Guest`, `readGuest`), each a run that one
+    /// call appended or the start of it. 0: the group backing again.
+    pub safe fn snapshotSource(on: u32);
     pub safe fn captureWrite(ptr: *const u8, len: usize);
     pub safe fn captureCopy(offset: u64, len: u32);
     pub safe fn replayBacking(bytes: u64) -> i32;
@@ -248,6 +273,8 @@ pub enum Source<'a> {
     Plane(u32),
     /// In the buffer bound to PIXEL_UNPACK_BUFFER, from this offset.
     Buffer(u32),
+    /// In the snapshot bytes the shell was started with, from this offset.
+    Snapshot(u32),
 }
 
 impl<'a> Source<'a> {
@@ -261,6 +288,7 @@ impl<'a> Source<'a> {
             Source::Bytes(b) => (2, b.as_ptr(), b.len()),
             Source::Plane(plane) => (3, core::ptr::null(), plane as usize),
             Source::Buffer(offset) => (4, core::ptr::null(), offset as usize),
+            Source::Snapshot(at) => (5, core::ptr::null(), at as usize),
         }
     }
 }
@@ -314,6 +342,17 @@ pub fn invalidate_sub_framebuffer(target: u32, attachments: &[u32], x: i32, y: i
 pub fn read_pixels_here(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: &mut [u8]) {
     readPixelsHere(x, y, w, h, format, type_, out.as_mut_ptr(), out.len());
 }
+pub fn read_floats_here(x: i32, y: i32, w: i32, h: i32, out: &mut [f32]) {
+    readPixelsHere(x, y, w, h, super::consts::RGBA, super::consts::FLOAT, out.as_mut_ptr().cast(), size_of_val(out));
+}
+pub fn read_words_here(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: &mut [u32]) {
+    readPixelsHere(x, y, w, h, format, type_, out.as_mut_ptr().cast(), size_of_val(out));
+}
+pub fn snapshot_keep(bytes: &[u8]) -> Result<u32, i32> {
+    let at = snapshotKeep(bytes.as_ptr(), bytes.len());
+    u32::try_from(at).map_err(|_| at)
+}
+
 pub fn read_guest(src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
     status(readGuest(src.as_ptr(), src.len(), out.as_mut_ptr(), out.len()))
 }
@@ -326,6 +365,20 @@ pub fn transform_feedback_varyings(program: u32, names: &[&str], mode: u32) {
 }
 pub fn uniform_location(program: u32, name: &str) -> u32 {
     getUniformLocation(program, name.as_ptr(), name.len())
+}
+/// Where the source of the shader of type `type_` of `program` begins in the
+/// snapshot bytes, and its length.
+pub fn source_to_snapshot(program: u32, type_: u32) -> Result<(u32, u32), i32> {
+    let mut len = 0;
+    let at = getShaderSourceToSnapshot(program, type_, &mut len);
+    u32::try_from(at).map(|at| (at, len)).map_err(|_| at)
+}
+/// Read the value of the uniform at `location` of `program`, of GL type
+/// `type_` (`kgpu_stream::uni::TYPES`), into `out`: whether WebGL gave as
+/// many words as `out` holds.
+pub fn uniform_words(program: u32, location: u32, type_: u32, out: &mut [u32]) -> bool {
+    let float = matches!(type_, 0x1406 | 0x8b50..=0x8b52 | 0x8b5a..=0x8b5c | 0x8b65..=0x8b6a);
+    getUniform(program, location, u32::from(float), out.as_mut_ptr(), out.len()) == out.len()
 }
 pub fn uniform_block_index(program: u32, name: &str) -> u32 {
     getUniformBlockIndex(program, name.as_ptr(), name.len())

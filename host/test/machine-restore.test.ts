@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { groupedFixture } from "./support/grouped-fixture";
+import { assertFreshGpuExecutor } from "./support/kgpu-executor-fresh";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // A frozen machine (docs/architecture.md, "Machine freeze") copied out of
@@ -19,6 +21,7 @@ let timer: ReturnType<typeof compileSdkFixture>;
 let file: ReturnType<typeof compileSdkFixture>;
 let input: ReturnType<typeof compileSdkFixture>;
 let flipper: ReturnType<typeof compileSdkFixture>;
+let painter: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 let groupedImage: Uint8Array;
 const READER = "/bin/reader";
@@ -40,6 +43,7 @@ beforeAll(async () => {
   } finally {
     reader.cleanup();
   }
+  assertFreshGpuExecutor(fileURLToPath(new URL("../..", import.meta.url)));
   const image = KandeloImageFs.create();
   try {
     image.mkdir("/tmp", 0o1777);
@@ -54,6 +58,12 @@ beforeAll(async () => {
   file = compileSdkFixture(new URL("./fixtures/machine-restore-file.c", import.meta.url), [], { forkInstrument: true });
   input = compileSdkFixture(new URL("./fixtures/machine-restore-input.c", import.meta.url), [], { forkInstrument: true });
   flipper = compileSdkFixture(new URL("../../programs/kgpu-kms-dumb.c", import.meta.url), [], { forkInstrument: true });
+  painter = compileSdkFixture(
+    new URL("./fixtures/machine-restore-gl.c", import.meta.url),
+    ["libEGL.a", "libGLESv2.a", "libgbm.a", "libdrm.a"]
+      .map((archive) => fileURLToPath(new URL(`../../sysroot/lib/${archive}`, import.meta.url))),
+    { forkInstrument: true },
+  );
 }, 600_000);
 
 afterAll(() => {
@@ -64,6 +74,7 @@ afterAll(() => {
   file?.cleanup();
   input?.cleanup();
   flipper?.cleanup();
+  painter?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -111,6 +122,8 @@ describe.each([
     } finally {
       await source.destroy();
     }
+    // No GPU worker ran, so the checkpoint holds nothing of a device.
+    expect(checkpoint.device).toBeUndefined();
 
     let second = "";
     const target = new NodeKernelHost({
@@ -473,6 +486,8 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
   } finally {
     await source.destroy();
   }
+  // A host without a renderer stores no contents: the index names no BO.
+  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([16]);
 
   let second = "";
   let exited!: (status: number) => void;
@@ -491,4 +506,103 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
   }
   expect(second).toContain("kms ok");
   expect((first + second).split("\n").filter((line) => line.startsWith("flip "))).toHaveLength(120);
+}, 120_000);
+
+const GL_MACHINE = {
+  maxWorkers: 8, directSyscalls: true, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS,
+  kgpuWebGL2Factory: new URL("./support/kgpu-webgl2-double.ts", import.meta.url).href,
+};
+
+/** Run the GL fixture with `args` until it waits, freeze its machine and
+ * copy it: the checkpoint and the pid of the program. */
+async function paintedCheckpoint(args: string[]) {
+  let first = "";
+  const source = new NodeKernelHost({
+    ...GL_MACHINE, rootfsImage: groupedImage, onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+  });
+  await source.init();
+  let pid!: number;
+  try {
+    const bytes = groupedFixture(readFileSync(painter.programPath));
+    void source.spawn(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [painter.programPath, ...args],
+      {
+        onStarted: (started) => { pid = started; },
+        memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16, gpu: true }),
+      },
+    ).catch(() => {});
+    while (!first.includes("ready\n")) await new Promise((resolve) => setTimeout(resolve, 5));
+    await source.freeze(20_000);
+    const checkpoint = await source.checkpoint();
+    expect(first).toBe("drawn 51 102 153 255\nready\n");
+    return { checkpoint, pid };
+  } finally {
+    await source.destroy();
+  }
+}
+
+/** What the GL fixture prints in a new host that restores `checkpoint`. */
+async function paintedCopyPrints(checkpoint: Awaited<ReturnType<typeof paintedCheckpoint>>["checkpoint"], pid: number) {
+  let second = "";
+  let exited!: (status: number) => void;
+  const exit = new Promise<number>((resolve) => { exited = resolve; });
+  const target = new NodeKernelHost({
+    ...GL_MACHINE, rootfsImage: groupedImage, restore: { checkpoint, timeoutMs: 20_000 },
+    onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+    onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+  });
+  try {
+    await target.init();
+    await target.thaw();
+    target.appendStdinData(pid, new TextEncoder().encode("\n"));
+    expect(await exit, second).toBe(0);
+  } finally {
+    await target.destroy();
+  }
+  return second;
+}
+
+it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer object", async () => {
+  const { checkpoint, pid } = await paintedCheckpoint([]);
+  // The index of the executor names the BO and one stream of each of the
+  // two contexts.
+  // Then the 64x64 BO, the color of the 64x64 pbuffer of the context, the
+  // store of its GL buffer, the two sources and the interface table of its
+  // program, the texel of its texture, the stream, and the record that
+  // names it.
+  expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 4))
+    .toEqual([16 + 20 + 12 + 12, 64 * 64 * 4, 64 * 64 * 4, 64 * 64 * 4]);
+  expect(Array.from(new Float32Array(checkpoint.device![4]!.slice().buffer))).toEqual([-1, -1, 3, -1, -1, 3]);
+  expect(checkpoint.device).toHaveLength(43);
+  // The context reads the pixel it drew, and clears with the color it set
+  // before the freeze. It then draws the triangle of its buffer with its
+  // program, in the color of the uniform it set before the freeze, and
+  // reads the texel it gave its texture.
+  expect(await paintedCopyPrints(checkpoint, pid)).toBe(
+    "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfloats 0.400 0.600 0.800 1.000\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nstencil-other 102 153 204 255\nstencil-same 204 153 102 255\nsampled 77 77 77 99\nhalf-float 51 102 153 255\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\nfloat-texel 0.250 100000.500 -3.000 1.000\ninteger-texel -1 2 -32768 32767\nten-bit-texel 1 1023 512 3\nsrgb-texel 10 128 200 77\n"
+      + "kept 204 153 102 255\n",
+  );
+
+  // Two more copies start with an empty device, as after a reset: one has
+  // no device contents, and the executor refuses the index of the other.
+  // GL_CONTEXT_LOST_KHR: the program makes a new context.
+  const { device, ...withoutDevice } = structuredClone(checkpoint);
+  const withoutIndex = { ...structuredClone(withoutDevice), device: [device![0]!.subarray(1), ...device!.slice(1)] };
+  for (const restored of [withoutDevice, withoutIndex]) {
+    expect(await paintedCopyPrints(restored, pid)).toBe("status 0x507\nmultisample-status 0x507\nkept 0 0 0 0\n");
+  }
+}, 120_000);
+
+it("loses a GL context that holds what the checkpoint does not carry, and keeps the GPU buffer object", async () => {
+  const { checkpoint, pid } = await paintedCheckpoint(["image"]);
+  // The index names the BO and the stream of the ES3 context, which is
+  // carried: its eighteen runs follow the BO.
+  expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 2)).toEqual([16 + 20 + 12, 64 * 64 * 4]);
+  expect(checkpoint.device).toHaveLength(20);
+  expect(await paintedCopyPrints(checkpoint, pid)).toBe(
+    "status 0x507\n"
+      + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\nfloat-texel 0.250 100000.500 -3.000 1.000\ninteger-texel -1 2 -32768 32767\nten-bit-texel 1 1023 512 3\nsrgb-texel 10 128 200 77\n"
+      + "kept 51 102 153 255\n",
+  );
 }, 120_000);

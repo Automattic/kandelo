@@ -101,6 +101,12 @@ export interface GpuWorkerInit {
    * the spec stops it there. Off in production: only a development
    * build's spec hook sets it, through `testHooks.capture`. */
   capture?: { channel: string };
+  /** The device contents of the machine checkpoint this machine was
+   * restored from (`KgpuSnapshot.snapshot` of the frozen host's worker).
+   * The executor of the first worker after the restore gives them to the
+   * buffer objects that the kernel creates again, and makes from them the
+   * GL contexts that the kernel names again. */
+  snapshot?: Uint8Array[];
 }
 
 /** Regression replays (slice 7 J8): start a GPU worker with no kernel that
@@ -159,6 +165,23 @@ export interface KgpuReadback {
    * dropped or a reordered readback faults the session instead of letting
    * a completion's `aux` count the wrong bytes (Task 2 review M1). */
   ordinal: number;
+}
+
+/**
+ * The device contents for a machine checkpoint, on the session port.
+ * `KgpuHost` asks with `{ type: "snapshot" }` once every record of the
+ * frozen machine is in the submission ring. The GPU worker answers when its
+ * executor has handled them all and holds no unfinished work: `snapshot`
+ * is the executor's index of the contents (crates/gpu-executor
+ * `snapshot`), then each run of contents in the order the executor read
+ * or wrote them, every buffer transferred. The bytes are opaque to both
+ * hosts.
+ */
+export const KGPU_SNAPSHOT = "snapshot" as const;
+
+export interface KgpuSnapshot {
+  type: typeof KGPU_SNAPSHOT;
+  snapshot: Uint8Array[];
 }
 
 /**

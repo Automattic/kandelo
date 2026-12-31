@@ -294,6 +294,44 @@ exports! {
         |b| b.surface_color(context, name, (bo != kgpu_stream::SURFACE_COLOR_NONE).then_some(bo));
     be_surfaceResolve(context: u32, name: u32) => |b| b.surface_resolve(context, name);
     be_zeroBo(bo: u32) => |b| b.zero_bo(bo);
+    be_boRead(bo: u32, width: u32, height: u32) => |b| b.bo_read(bo, width, height).map(|at| at.unwrap_or(u32::MAX));
+    be_boFill(bo: u32, width: u32, height: u32, rgb: u32, at: u32) => |b| b.bo_fill(bo, width, height, rgb != 0, at);
+    be_snapshotRelease() => |b| b.snapshot_release();
+    be_surfaceRead(context: u32, name: u32, width: u32, height: u32) => |b| b.surface_read(context, name, width, height);
+    be_storeRead(context: u32, buffer: u32, which: u32, size: u32) => |b| b.store_read(context, buffer, twin(which), size);
+    be_textureRead(context: u32, texture: u32, face: u32, level: i32, layer: i32, width: u32, height: u32, format: u32,
+        type_: u32) => |b| b.texture_read(context, texture, face, level, layer, [width, height], (format, type_));
+    be_textureDepthRead(context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32,
+        internalformat: u32, format: u32, type_: u32) =>
+        |b| b.texture_depth_read(context, texture, face, level, [width, height], internalformat, (format, type_));
+    be_renderbufferRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
+        samples: i32) => |b| b.renderbuffer_read(context, renderbuffer, [width, height], internalformat, samples);
+    be_renderbufferDepthRead(context: u32, renderbuffer: u32, width: u32, height: u32, internalformat: u32,
+        format: u32, type_: u32, samples: i32) =>
+        |b| b.renderbuffer_depth_read(context, renderbuffer, [width, height], internalformat, samples, (format, type_));
+    be_renderbufferTexelRead(context: u32, renderbuffer: u32, width: u32, height: u32, format: u32, type_: u32) =>
+        |b| b.renderbuffer_texel_read(context, renderbuffer, [width, height], (format, type_));
+    be_surfaceDepthRead(context: u32, surface: u32, width: u32, height: u32, internalformat: u32, format: u32,
+        type_: u32, samples: i32) =>
+        |b| b.surface_depth_read(context, surface, [width, height], internalformat, samples, (format, type_));
+    be_surfaceSamplesRead(context: u32, surface: u32, width: u32, height: u32) =>
+        |b| b.surface_samples_read(context, surface, [width, height]);
+    be_framebufferColor(context: u32, framebuffer: u32, width: i32, height: i32, ptr: u32, len: u32) =>
+        |b| b.framebuffer_color(context, framebuffer, [width, height], &guest(ptr, len));
+    be_framebufferDepthStencil(context: u32, framebuffer: u32, x: i32, y: i32, width: i32, height: i32,
+        depth: *const f32, depth_bytes: usize, stencil: *const u8, stencils: usize) => |b| {
+        let depth = (!depth.is_null()).then(|| unsafe { slice(depth, depth_bytes / 4) });
+        let stencil = (!stencil.is_null()).then(|| unsafe { slice(stencil, stencils) });
+        b.framebuffer_depth_stencil(context, framebuffer, [x, y, width, height], depth, stencil)
+    };
+    be_sourceRead(context: u32, program: u32, fragment: u32) => |b| b.source_read(context, program, fragment != 0).map(|(at, _)| at);
+    // Word `word` of the value, or `u32::MAX` for an inactive location.
+    be_uniformRead(context: u32, program: u32, location: u32, type_: u32, word: u32) => |b| {
+        let mut out = [0; kgpu_stream::uni::MAX_INLINE as usize];
+        let words = kgpu_stream::uni::values(type_, 1).unwrap_or(0) as usize;
+        b.uniform_read(context, program, location, type_, &mut out[..words])
+            .map(|active| if active { out[word as usize] } else { u32::MAX })
+    };
     be_textureFromBo(context: u32, name: u32, bo: u32) => |b| b.texture_from_bo(context, name, bo);
     be_renderbufferFromBo(context: u32, name: u32, bo: u32) => |b| b.renderbuffer_from_bo(context, name, bo);
     be_imageCreate(context: u32, key: u32, kind: u32, object: u32, face: u32, level: i32, width: i32, height: i32,

@@ -3289,7 +3289,7 @@ export class CentralizedKernelWorker {
    */
   async init(
     kernelWasmBytes: BufferSource, deferRootfsMount = false,
-    frozen?: Pick<MachineCheckpoint, "kernelMemory" | "groupMemories">,
+    frozen?: Pick<MachineCheckpoint, "kernelMemory" | "groupMemories" | "device">,
   ): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
@@ -3313,6 +3313,7 @@ export class CentralizedKernelWorker {
       throw new Error("restoring a machine whose / is a persistent volume is not supported");
     }
     await this.#kernel.init(kernelWasmBytes, frozen?.kernelMemory, frozen?.groupMemories);
+    if (Array.isArray(frozen?.device)) this.#kgpuHost?.restoreFrom(frozen.device);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -4441,7 +4442,26 @@ export class CentralizedKernelWorker {
    * Worker takes the copy, and `holdRestoredFreeze` waits for the threads.
    */
   async checkpointKernelMemory(): Promise<Uint8Array> {
-    await new Promise<void>((resolve, reject) => {
+    await this.#frozenForCheckpoint();
+    // The entry above has returned and every thread is parked, so no kernel
+    // call is in progress: the copy holds the kernel lock free.
+    return new Uint8Array(this.#kernelMemory!.buffer).slice();
+  }
+
+  /**
+   * What the GPU worker of a frozen machine holds and the kernel memory
+   * does not (`KgpuHost.snapshot`), or nothing when no GPU worker runs.
+   * Take it before `checkpointKernelMemory`: the kernel hears of the last
+   * work of the worker before this settles.
+   */
+  async checkpointDevice(): Promise<Uint8Array[] | undefined> {
+    await this.#frozenForCheckpoint();
+    return await this.#kgpuHost?.snapshot() ?? undefined;
+  }
+
+  /** Reject a checkpoint of a machine that is not frozen. */
+  #frozenForCheckpoint(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       this.#runOrDeferKernelEntry("machine checkpoint", (entry) => {
         const complete = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_complete as () => number;
         if (complete() === 0) reject(new Error("the machine is not frozen"));
@@ -4449,9 +4469,6 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     });
-    // The entry above has returned and every thread is parked, so no kernel
-    // call is in progress: the copy holds the kernel lock free.
-    return new Uint8Array(this.#kernelMemory!.buffer).slice();
   }
 
   /**

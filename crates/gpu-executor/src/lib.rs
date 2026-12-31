@@ -196,7 +196,11 @@
 //!   live framebuffer objects, or 0 for the bound surface, which must
 //!   then exist. A blit reads every color BO of its read framebuffer and
 //!   writes every one of its draw framebuffer; an invalidation writes its
-//!   framebuffer's. Whether a blit's buffers, sample counts and
+//!   framebuffer's. A `FramebufferTexels` (stream version 25) obeys
+//!   `FramebufferTexels::valid`, names a live framebuffer object or the
+//!   bound surface, reads its texels from a READ entry that holds them,
+//!   and writes its framebuffer's color BOs as an invalidation does.
+//!   Whether a blit's buffers, sample counts and
 //!   rectangles fit each other (ES 3.0.6 §4.3.3) the guest driver
 //!   decides, as it decides completeness. A
 //!   `ReadPixels` or `ReadPixelsToBuffer` of OpenGL ES 3.0's integer or
@@ -393,6 +397,7 @@
 extern crate alloc;
 
 pub mod backend;
+mod carry;
 pub mod clock;
 mod depth_stencil;
 mod images;
@@ -400,6 +405,7 @@ pub mod intake;
 mod presenter;
 pub mod replay;
 pub mod scanout;
+mod snapshot;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
@@ -419,8 +425,9 @@ use kgpu_stream::{
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
     BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, DISPLAY_BUFFER_NONE, DisplayOp, Extent,
-    KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM, ScanoutSource,
-    SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, kgpu_accounted_bytes, kgpu_bo_rgb_only,
+    BufferSpec, KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM,
+    ScanoutSource, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, encode_submission,
+    kgpu_accounted_bytes, kgpu_bo_rgb_only,
 };
 
 /// The most surfaces one context may hold at once. A guest driver needs one
@@ -566,8 +573,9 @@ impl Surfaces {
                     return Err(EINVAL);
                 }
             }
-            Command::InvalidateFramebuffer(i) => {
-                if i.framebuffer == 0 && self.bound == 0 {
+            Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+            | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+                if framebuffer == 0 && self.bound == 0 {
                     return Err(EINVAL);
                 }
             }
@@ -662,6 +670,9 @@ struct BoSurface {
     anchor: u32,
     color: Option<u32>,
     samples: u8,
+    /// Its depth and stencil bits, and the width and height of its anchor.
+    depth: (u8, u8),
+    size: [u32; 2],
 }
 
 /// A context's window surfaces by surface name.
@@ -803,7 +814,9 @@ fn apply_bo(
             if access & KGPU_ACCESS_READ == 0 {
                 return Err(EACCES);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None, samples });
+            let size = bos.get(&bo).map_or([0; 2], |bo| [bo.width, bo.height]);
+            let window = BoSurface { anchor: bo, color: None, samples, depth: (depth_bits, stencil_bits), size };
+            plan.bo_surfaces.to_mut().insert(surface, window);
             let key = (bo, u32::from(depth_bits), u32::from(stencil_bits), u32::from(samples));
             if (key.1 | key.2 | key.3) != 0 && !plan.depth.contains(&key) {
                 plan.depth.try_reserve(1).map_err(|_| ENOMEM)?;
@@ -820,14 +833,15 @@ fn apply_bo(
             plan.wrote(color)?;
         }
         Command::SurfaceColor { surface, buffer } => {
-            let Some(&BoSurface { anchor, samples, .. }) = plan.bo_surfaces.get(&surface) else {
+            let Some(&window) = plan.bo_surfaces.get(&surface) else {
                 return Err(EINVAL);
             };
+            let anchor = window.anchor;
             // Stream version 18: the detach a swap ends with (ruling F19).
             // The window then names no BO, so no later bind of it writes
             // the frame the display shows.
             if buffer == kgpu_stream::SURFACE_COLOR_NONE {
-                plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: None, samples });
+                plan.bo_surfaces.to_mut().insert(surface, BoSurface { color: None, ..window });
                 return Ok(());
             }
             let (bo, access) = entry_bo(view, buffer)?;
@@ -839,7 +853,7 @@ fn apply_bo(
             if bo == anchor || size(bo).is_none() || size(bo) != size(anchor) {
                 return Err(EINVAL);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo), samples });
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { color: Some(bo), ..window });
             // The window renders into it from now on.
             plan.wrote(bo)?;
         }
@@ -1047,9 +1061,11 @@ fn apply_bo(
                 plan.wrote(bo)?;
             }
         }
-        // Invalidating makes the contents undefined: a write.
-        Command::InvalidateFramebuffer(i) => {
-            let (colors, anchor) = named_target_bos(surfaces, framebuffers, plan, i.framebuffer)?;
+        // Invalidating makes the contents undefined, and texels take their
+        // place: a write.
+        Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+        | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+            let (colors, anchor) = named_target_bos(surfaces, framebuffers, plan, framebuffer)?;
             if let Some(anchor) = anchor {
                 listed(view, anchor, false)?;
             }
@@ -1532,6 +1548,23 @@ impl Point {
 
 type Attached = Option<Point>;
 
+/// What a `TextureCopy` reads, as the stream leaves it at the command: the
+/// bound framebuffer object (0: the bound surface is the source) and what
+/// each of its color attachment points holds.
+#[derive(Clone, Copy, Debug)]
+struct CopySource {
+    framebuffer: u32,
+    colors: [Attached; fb::COLOR_ATTACHMENTS],
+}
+
+impl CopySource {
+    fn of(framebuffers: &Framebuffers) -> CopySource {
+        let points = framebuffers.objects.get(&framebuffers.bound);
+        let colors = core::array::from_fn(|i| points.and_then(|points| points[fb::color_point(i)]));
+        CopySource { framebuffer: framebuffers.bound, colors }
+    }
+}
+
 /// A context's framebuffer objects (name -> each of `fb::ATTACHMENTS`), and
 /// the bound one (0: the bound surface is the target).
 #[derive(Clone, Debug, Default)]
@@ -1725,9 +1758,10 @@ fn apply_framebuffer(
                 }
             }
         }
-        Command::InvalidateFramebuffer(i) => {
-            if i.framebuffer != 0 {
-                live_framebuffer(framebuffers, i.framebuffer)?;
+        Command::InvalidateFramebuffer(kgpu_stream::InvalidateFramebuffer { framebuffer, .. })
+        | Command::FramebufferTexels(kgpu_stream::FramebufferTexels { framebuffer, .. }) => {
+            if framebuffer != 0 {
+                live_framebuffer(framebuffers, framebuffer)?;
             }
         }
         Command::TextureDestroy { texture } => detach_everywhere(framebuffers, fb::TEXTURE, texture, out)?,
@@ -1947,6 +1981,8 @@ struct Live {
     queries: ActiveQueries,
     /// The persistent bytes these tables are accounted at (Ruling F9).
     footprint: usize,
+    /// The state a machine checkpoint carries that no table here holds.
+    carried: carry::Carried,
 }
 
 /// One occlusion query a context has active, from its `QueryBegin` to its
@@ -2075,6 +2111,11 @@ impl ProgramLocations {
         let below = self.bits[..word].iter().map(|w| w.count_ones()).sum::<u32>()
             + (self.bits[word] & ((1u64 << bit) - 1)).count_ones();
         Some(uni::TYPES[self.types[below as usize] as usize].0)
+    }
+
+    /// Each location with its GL type, in increasing order.
+    fn each(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..prog::MAX_UNIFORM_LOCATIONS).filter_map(|location| Some((location, self.type_of(location)?)))
     }
 
     /// Its accounted bytes (Ruling F9).
@@ -2261,12 +2302,36 @@ struct Run {
 /// 17: the renderer is in the executor (`webgl`): the imports are WebGL 2's own
 /// calls (`gl`) and a few host services (`shell`), and `ge_open` says there is
 /// a WebGL 2 context.
-pub const GE_INTERFACE_VERSION: u32 = 17;
+/// 18: a machine checkpoint carries the contents of the BOs (`snapshot`):
+/// `ge_snapshot` and `ge_restore`, `readPixelsToSnapshot`, uploads from the
+/// shell's snapshot bytes, and the shell's `snapshotRelease`.
+/// 19: a machine checkpoint carries contexts (`carry`): the shell's
+/// `snapshotKeep` and `snapshotSource`, and an index with streams.
+/// 20: a checkpoint carries the stores of a context's buffers:
+/// `getBufferSubDataToSnapshot`.
+/// 21: a checkpoint carries the programs of a context:
+/// `getShaderSourceToSnapshot` and `getUniform`, and no `detachShader`.
+/// 22: a checkpoint carries the textures of half floats of a context:
+/// `readPixelsHere` reads floats into aligned bytes.
+pub const GE_INTERFACE_VERSION: u32 = 22;
+
+/// The bytes of the largest submission record that names a stream of a
+/// checkpoint (`carry`): its header, one stream extent, and
+/// `KGPU_MAX_BUFFERS` entries of one extent each.
+const RESTORE_RECORD_BYTES: usize = wasm_posix_shared::kgpu::SUBMISSION_HEADER_SIZE
+    + wasm_posix_shared::kgpu::EXTENT_SIZE
+    + wasm_posix_shared::kgpu::KGPU_MAX_BUFFERS as usize
+        * (wasm_posix_shared::kgpu::BUFFER_HEADER_SIZE + wasm_posix_shared::kgpu::EXTENT_SIZE);
 
 /// The oldest interface whose replays (`replay`) still run. A replay holds calls of
 /// `Executor`, so only a change to what those mean raises this. 16 changed how the
 /// shell hands over records, not the calls they become.
 pub const REPLAY_MIN_INTERFACE: u32 = 15;
+
+/// The oldest kernel-executor protocol whose replays still run. A replay
+/// holds records of the kernel, so only a change to what a record means
+/// raises this. 3 added a record kind, and changed no record of 2.
+pub const REPLAY_MIN_PROTOCOL: u32 = 2;
 
 /// A texture image description (a pair, `type_` nonzero) in WebGL 2's
 /// spelling: the internal format to give it, and the format and type it is
@@ -2457,6 +2522,10 @@ pub struct Executor<B: Backend> {
     /// Every segment id named and not yet deleted, and the next to try.
     segment_ids: BTreeSet<u32>,
     next_segment: u32,
+    /// What the checkpoint this machine was restored from carries of the
+    /// device (`restore`), until the kernel's replay has created its BOs
+    /// and named its contexts.
+    kept: Option<snapshot::Kept>,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -2489,6 +2558,7 @@ impl<B: Backend> Executor<B> {
             window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
             handed_over: false,
+            kept: None,
             presenter: presenter::Presenter { dirty: false, gamma_dirty: false, display: [0, 0], frames: 0 },
             gl_images: BTreeMap::new(),
             offers: Vec::new(),
@@ -2914,7 +2984,9 @@ impl<B: Backend> Executor<B> {
                             if stored {
                                 self.device_bytes += kgpu_accounted_bytes(p.width, p.height);
                             }
-                            self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only, stored });
+                            let bo = Bo { width: p.width, height: p.height, rgb_only, stored };
+                            self.bos.insert(p.bo, bo);
+                            self.bo_contents(p.bo, bo);
                             Ok(())
                         }
                         Err(status) => Err(alloc::format!(
@@ -3009,6 +3081,249 @@ impl<B: Backend> Executor<B> {
         made.map(|()| true)
     }
 
+    /// Give BO `bo`, which the replay after a restore just created, the
+    /// contents its checkpoint kept, if the checkpoint kept a BO of this
+    /// size and format under its id. A refusal faults the device.
+    fn bo_contents(&mut self, id: u32, bo: Bo) {
+        let Some(kept) = self.kept.as_mut().and_then(|kept| kept.bos.remove(&id)) else { return };
+        if !bo.stored || (kept.width, kept.height, kept.rgb_only) != (bo.width, bo.height, bo.rgb_only) {
+            return;
+        }
+        let filled = self.device_run(|exec| {
+            exec.issued();
+            exec.backend.bo_fill(id, bo.width, bo.height, bo.rgb_only, kept.at)
+        });
+        if let Err(status) = filled {
+            self.device_checked(status);
+        }
+    }
+
+    /// Read the contents of every stored BO into the shell's snapshot
+    /// bytes, and write there the streams that make each context again
+    /// (`carry`), for a machine checkpoint: the index of them (`snapshot`),
+    /// or `None` after a device fault. The shell calls it when every record
+    /// it forwarded has been handled, so the bytes hold what those drew.
+    pub fn snapshot(&mut self) -> Option<Vec<u8>> {
+        let bos: Vec<(u32, Bo)> = self.bos.iter().filter(|(_, bo)| bo.stored).map(|(&id, &bo)| (id, bo)).collect();
+        let mut kept = snapshot::Kept::default();
+        for (id, bo) in bos {
+            let read = self.device_run(|exec| {
+                exec.issued();
+                exec.backend.bo_read(id, bo.width, bo.height)
+            });
+            match read {
+                Ok(Some(at)) => {
+                    kept.bos.insert(id, snapshot::KeptBo { width: bo.width, height: bo.height, rgb_only: bo.rgb_only, at });
+                }
+                Ok(None) => {}
+                Err(status) => self.device_checked(status),
+            }
+            if self.device_fault {
+                return None;
+            }
+        }
+        let contexts: Vec<u32> = self.contexts.keys().copied().collect();
+        for context in contexts {
+            let streams = self.device_run(|exec| {
+                exec.issued();
+                exec.context_streams(context)
+            });
+            match streams {
+                Ok(Some(streams)) if kept.room(streams.len()) => {
+                    kept.contexts.insert(context, streams);
+                }
+                Ok(_) => {}
+                Err(status) => self.device_checked(status),
+            }
+            if self.device_fault {
+                return None;
+            }
+        }
+        Some(snapshot::encode(&kept))
+    }
+
+    /// Write the streams that make `context` again to the shell's snapshot
+    /// bytes, each with the submission record that names it: where each
+    /// record is, or `None` for a context that is lost or that holds what
+    /// `carry` does not write.
+    fn context_streams(&mut self, context: u32) -> Result<Option<Vec<snapshot::KeptStream>>, i32> {
+        let Some(State::Live(live)) = self.contexts.get(&context) else { return Ok(None) };
+        if !live.carried.carries(live) {
+            return Ok(None);
+        }
+        let mut contents = carry::Contents::default();
+        for p in live.carried.pbuffers() {
+            contents.pbuffers.push(self.backend.surface_read(context, p.surface, p.width, p.height)?);
+        }
+        for (surface, storage) in live.carried.depths(live) {
+            let size = storage.size.map(|side| side as u32);
+            let texels = storage.texels().ok_or(EPROTO)?;
+            let at = self.backend.surface_depth_read(context, surface, size, storage.internalformat, storage.samples, texels)?;
+            contents.depths.insert(surface, at);
+        }
+        for (surface, storage) in live.carried.colors(live) {
+            let size = storage.size.map(|side| side as u32);
+            contents.colors.insert(surface, self.backend.surface_samples_read(context, surface, size)?);
+        }
+        for (&buffer, store) in live.stores.iter().filter(|(_, store)| store.size != 0) {
+            let twin = if store.twins[Twin::Other as usize] { Twin::Other } else { Twin::Element };
+            contents.stores.insert(buffer, self.backend.store_read(context, buffer, twin, store.size)?);
+        }
+        for (&program, (_, table)) in live.carried.tables() {
+            let vertex = self.backend.source_read(context, program, false)?;
+            let fragment = self.backend.source_read(context, program, true)?;
+            let table = self.backend.snapshot_keep(table)?;
+            let mut uniforms = Vec::new();
+            for (location, type_) in live.locations.get(&program).into_iter().flat_map(ProgramLocations::each) {
+                let mut data = [0; uni::MAX_INLINE as usize];
+                let words = uni::values(type_, 1).ok_or(EPROTO)? as usize;
+                if self.backend.uniform_read(context, program, location, type_, &mut data[..words])? {
+                    uniforms.push((location, type_, data));
+                }
+            }
+            contents.programs.insert(program, carry::Program { vertex, fragment, table, uniforms });
+        }
+        for (texture, face, level, image) in live.carried.images().filter(|image| !image.3.size.contains(&0)) {
+            let [width, height, layers] = image.size.map(|side| side as u32);
+            let texels = (image.format, image.type_);
+            for layer in 0..layers as i32 {
+                let at = match image.internalformat {
+                    depth if fb::has_depth(depth) => {
+                        self.backend.texture_depth_read(context, texture, face, level, [width, height], depth, texels)?
+                    }
+                    _ => self.backend.texture_read(context, texture, face, level, layer, [width, height], texels)?,
+                };
+                contents.images.insert((texture, face, level, layer), at);
+            }
+        }
+        for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
+            let size = storage.size.map(|side| side as u32);
+            let at = match storage.texels() {
+                Some(texels) if fb::has_depth(storage.internalformat) || fb::has_stencil(storage.internalformat) => {
+                    let (internalformat, samples) = (storage.internalformat, storage.samples);
+                    self.backend.renderbuffer_depth_read(context, renderbuffer, size, internalformat, samples, texels)?
+                }
+                Some(texels) => self.backend.renderbuffer_texel_read(context, renderbuffer, size, texels)?,
+                None => {
+                    self.backend.renderbuffer_read(context, renderbuffer, size, storage.internalformat, storage.samples)?
+                }
+            };
+            contents.renderbuffers.insert(renderbuffer, at);
+        }
+        let streams = live.carried.streams(live, &contents);
+        let mut kept = Vec::new();
+        let mut bytes = alloc::vec![0; carry::STREAM_BYTES];
+        for stream in streams {
+            let mut encoder = kgpu_stream::Encoder::new(&mut bytes, context);
+            for command in &stream.commands {
+                encoder.command(command).map_err(|_| EPROTO)?;
+            }
+            let len = encoder.finish().map_err(|_| EPROTO)?;
+            let at = self.backend.snapshot_keep(&bytes[..len])?;
+            let extent = |at: u32, len: u32| [Extent { offset: at.into(), len, pad: 0 }];
+            let data: Vec<[Extent; 1]> = stream
+                .entries
+                .iter()
+                .map(|entry| match *entry {
+                    carry::Entry::Data { at, len } => extent(at, len),
+                    carry::Entry::Bo { .. } => extent(0, 0),
+                })
+                .collect();
+            let buffers: Vec<BufferSpec<'_>> = stream
+                .entries
+                .iter()
+                .zip(&data)
+                .map(|(entry, data)| match *entry {
+                    carry::Entry::Data { .. } => BufferSpec { access: KGPU_ACCESS_READ, bo: 0, extents: data },
+                    carry::Entry::Bo { bo, access } => BufferSpec { access: access | KGPU_ACCESS_BO, bo, extents: &[] },
+                })
+                .collect();
+            let header = SubmissionHeader { kind: SubmissionKind::Submit, context, seqno: 0 };
+            let mut record = [0; RESTORE_RECORD_BYTES];
+            let len = encode_submission(&mut record, &header, &extent(at, len as u32), &buffers, &[]).map_err(|_| EPROTO)?;
+            kept.push(snapshot::KeptStream { at: self.backend.snapshot_keep(&record[..len])?, len: len as u32 });
+        }
+        Ok(Some(kept))
+    }
+
+    /// `ContextRestore`: a restored machine kept `h.context`, and the
+    /// kernel's replay names it. Make it again from the streams its
+    /// checkpoint carries, and answer `ContextReady`. A context the
+    /// checkpoint does not carry, or one whose streams are refused, is
+    /// lost with `EIO`: the device changed under it, as at a reset, and no
+    /// call of the guest is at fault.
+    fn restore_context(&mut self, h: SubmissionHeader) -> Option<Completion> {
+        let Some(streams) = self.kept.as_mut().and_then(|kept| kept.contexts.remove(&h.context)) else {
+            if self.contexts.contains_key(&h.context) {
+                return Some(self.fail(h.context, h.seqno, EEXIST));
+            }
+            self.contexts.insert(h.context, State::Lost);
+            return Some(completion(CompletionKind::ContextLost, h, EIO));
+        };
+        let created = self.create(h);
+        if created.kind != CompletionKind::ContextReady {
+            return Some(created);
+        }
+        self.backend.snapshot_source(true);
+        let restored = streams.into_iter().all(|kept| self.restore_stream(h.context, kept));
+        self.backend.snapshot_source(false);
+        if !restored {
+            self.fault(h.context, h.seqno, EIO);
+        }
+        // The check of the run that made it: a refusal faults it here.
+        self.end_run();
+        for done in &mut self.immediate {
+            if done.context == h.context {
+                done.status = EIO;
+            }
+        }
+        match self.contexts.get(&h.context) {
+            Some(State::Live(_)) => Some(created),
+            _ if self.immediate.iter().any(|done| done.context == h.context) => None,
+            _ => Some(completion(CompletionKind::ContextLost, h, EIO)),
+        }
+    }
+
+    /// Run one stream of a checkpoint for `context`: whether it ran. A
+    /// stream that `submit` refuses has faulted the context.
+    fn restore_stream(&mut self, context: u32, kept: snapshot::KeptStream) -> bool {
+        let extent = |offset: u64, len: u32| [Extent { offset, len, pad: 0 }];
+        let mut record = [0; RESTORE_RECORD_BYTES];
+        let Some(record) = record.get_mut(..kept.len as usize) else { return false };
+        if self.backend.read_guest(&extent(kept.at.into(), kept.len), record).is_err() {
+            return false;
+        }
+        let Ok(view) = decode_submission(record) else { return false };
+        let header = SubmissionHeader { kind: SubmissionKind::Submit, context, seqno: 0 };
+        // `submit` faults the device for a BO it does not hold, which is
+        // right for a record of the kernel and wrong for one of a checkpoint.
+        let known = (0..view.buffer_count())
+            .filter_map(|index| view.buffer(index))
+            .all(|buffer| buffer.access & KGPU_ACCESS_BO == 0 || self.bos.contains_key(&buffer.bo));
+        let (Some(at), 1, true) = (view.stream_extent(0), view.stream_extent_count(), known) else { return false };
+        if view.encoded_len != record.len() || view.header != header || at.len > KGPU_MAX_STREAM {
+            return false;
+        }
+        let mut stream = alloc::vec![0; at.len as usize];
+        if self.backend.read_guest(&extent(at.offset, at.len), &mut stream).is_err() {
+            return false;
+        }
+        self.submit(&view, &stream).kind == CompletionKind::Retired
+    }
+
+    /// Take the index of the checkpoint this machine was restored from,
+    /// before the first record: whether `index` is one. Without one, every
+    /// BO of the replay starts zeroed and every context it names is lost.
+    pub fn restore(&mut self, index: &[u8]) -> bool {
+        match snapshot::decode(index) {
+            Some(kept) => {
+                self.kept = Some(kept);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The BOs a submission lists (ruling G9), each with its access. Every
     /// one must be in the device table: the kernel lists only live kgpu
     /// BOs, created before the submission was queued, so an unknown one
@@ -3061,6 +3376,19 @@ impl<B: Backend> Executor<B> {
         if matches!(header.kind, SubmissionKind::BoCreate | SubmissionKind::BoDestroy) {
             return self.bo_record(&view, stream);
         }
+        if header.kind == SubmissionKind::ContextRestore {
+            self.begin(RunOwner::Context(header.context), header.seqno);
+            if !stream.is_empty() {
+                return Some(self.fail(header.context, header.seqno, EPROTO));
+            }
+            return self.restore_context(header);
+        }
+        // The kernel's replay creates every live BO and names every kept
+        // context before any other record: a BO created later is new, and
+        // starts zeroed.
+        if self.kept.take().is_some() {
+            self.backend.snapshot_release();
+        }
         if header.kind == SubmissionKind::Display {
             // A display record may show a BO the current run rendered: a
             // page flip of a framebuffer-object target, which no swap
@@ -3102,7 +3430,7 @@ impl<B: Backend> Executor<B> {
                 None
             }
             SubmissionKind::BoCreate | SubmissionKind::BoDestroy => unreachable!("handled above"),
-            SubmissionKind::Display => unreachable!("handled above"),
+            SubmissionKind::Display | SubmissionKind::ContextRestore => unreachable!("handled above"),
         }
     }
 
@@ -3305,6 +3633,7 @@ impl<B: Backend> Executor<B> {
                         images: images::ContextImages::default(),
                         queries: Default::default(),
                         footprint: bytes,
+                        carried: carry::Carried::new(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -3455,7 +3784,7 @@ impl<B: Backend> Executor<B> {
             }
         };
         let Planned {
-            commands, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
+            commands, copies, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
             bo_surfaces, siblings, units, writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
@@ -3625,6 +3954,21 @@ impl<B: Backend> Executor<B> {
                 live.images = images;
             }
             live.units = units;
+            let mut tables = interfaces.iter();
+            let mut sources = copies.iter();
+            for command in &commands {
+                if let Command::ProgramCreate(create) = command
+                    && let Some(table) = tables.next()
+                {
+                    live.carried.program(*create, table);
+                }
+                if let Command::TextureCopy(copy) = command
+                    && let Some(source) = sources.next()
+                {
+                    live.carried.copy(copy, source);
+                }
+                live.carried.note(command);
+            }
             for (program, locations) in location_changes {
                 match locations {
                     Some(locations) => live.locations.insert(program, locations),
@@ -4136,6 +4480,7 @@ impl<B: Backend> Executor<B> {
                 Command::RenderbufferStorageMultisample(r) => {
                     self.backend.renderbuffer_storage_multisample(context, &r).map_err(errno)?
                 }
+                Command::FramebufferTexels(t) => self.framebuffer_texels(view, &t)?,
                 Command::FramebufferBind { framebuffer } => {
                     self.backend.bind_framebuffer(context, framebuffer)
                 }
@@ -4943,6 +5288,8 @@ fn pack_end(r: &kgpu_stream::ReadPixelsToBuffer) -> Result<u64, i32> {
 /// table if they change it.
 struct Planned {
     commands: Vec<Command>,
+    /// The source of each `TextureCopy` of `commands`, in order.
+    copies: Vec<CopySource>,
     /// The stream's version (`kgpu_stream::Decoded::version`).
     version: u16,
     surfaces: Surfaces,
@@ -5102,6 +5449,7 @@ fn plan(
         return Err(EPROTO);
     }
     let mut commands = Vec::new();
+    let mut copies = Vec::new();
     let mut records: u32 = 0;
     for item in decoded.records {
         // Stream version 20: the plan of a stream is bounded by its record
@@ -5137,6 +5485,10 @@ fn plan(
             &mut image_plan, device, view.header.context, commands.len(), &command, &textures, &renderbuffers,
             &bo_sibling,
         )?;
+        if let Command::TextureCopy(_) = command {
+            copies.try_reserve(1).map_err(|_| ENOMEM)?;
+            copies.push(CopySource::of(&framebuffers));
+        }
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         if let (Some(object), Some(before)) = (storage, before) {
@@ -5148,6 +5500,7 @@ fn plan(
     }
     Ok(Planned {
         commands,
+        copies,
         version: decoded.version,
         surfaces,
         textures: changed(textures),
@@ -5356,6 +5709,13 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             if !i.valid() {
                 return Err(EINVAL);
             }
+        }
+        Command::FramebufferTexels(t) => {
+            if !t.valid() {
+                return Err(EINVAL);
+            }
+            let need = u64::from(t.texel_bytes().ok_or(EINVAL)?) * t.width as u64 * t.height as u64;
+            source_holds(view, t.buffer, t.buffer_offset, need)?;
         }
         Command::SetState(block) => {
             if block.scissor_box.is_some_and(|[_, _, w, h]| w < 0 || h < 0) {

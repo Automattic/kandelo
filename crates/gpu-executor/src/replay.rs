@@ -153,16 +153,16 @@ impl ReplayHeader {
 
     /// Whether this executor can run what the header was recorded with:
     /// the stream version must be one the executor decodes, as the kernel
-    /// accepts it from an already-linked program; the shell interface one whose
-    /// calls mean the same (`REPLAY_MIN_INTERFACE`); every other version must
-    /// be the current one.
+    /// accepts it from an already-linked program; the kernel-executor protocol
+    /// one whose records mean the same (`REPLAY_MIN_PROTOCOL`); the shell
+    /// interface one whose calls mean the same (`REPLAY_MIN_INTERFACE`).
     pub fn check_versions(&self) -> Result<(), ReplayError> {
         let now = Self::current();
         if !(kgpu_stream::KGPU_STREAM_MIN_VERSION..=now.stream).contains(&self.stream) {
             return Err(ReplayError::Version { what: "stream", recorded: self.stream.into(), current: now.stream.into() });
         }
         for (what, recorded, oldest, current) in [
-            ("kernel-executor protocol", self.protocol, now.protocol, now.protocol),
+            ("kernel-executor protocol", self.protocol, crate::REPLAY_MIN_PROTOCOL as u16, now.protocol),
             ("GPU worker shell interface", self.shell_iface, crate::REPLAY_MIN_INTERFACE as u16, now.shell_iface),
         ] {
             if !(oldest..=current).contains(&recorded) {

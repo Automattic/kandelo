@@ -35,6 +35,9 @@ pub struct Context {
     pub released: bool,
     /// The executor that knew the context is gone (`KgpuDevice::reset`). A
     /// replacement executor never saw it, so destroying it sends nothing.
+    /// A detached context that is not lost is one a restored machine kept
+    /// (`KgpuDevice::restored`): the replay names it to the executor of the
+    /// new host, and its work waits until then.
     pub detached: bool,
     /// Why the context was lost, for `KGPU2_OP_CONTEXT_STATUS` (ruling
     /// G6): 0 while live, else the first loss's negative errno -- the

@@ -62,7 +62,7 @@ impl Intake {
             (0..view.stream_extent_count()).filter_map(|i| view.stream_extent(i)).collect()
         };
         match view.header.kind {
-            SubmissionKind::ContextCreate => {
+            SubmissionKind::ContextCreate | SubmissionKind::ContextRestore => {
                 self.live.insert(context);
             }
             SubmissionKind::ContextDestroy => {
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn a_lost_contexts_stream_is_not_read() {
         let mut intake = Intake::new();
-        intake.push(&record(SubmissionKind::ContextCreate, 1, 0, 0, &[]));
+        intake.push(&record(SubmissionKind::ContextRestore, 1, 0, 0, &[]));
         intake.push(&record(SubmissionKind::ContextCreate, 2, 0, 0, &[]));
         assert!(intake.next().unwrap().is_some() && intake.next().unwrap().is_some());
         let loss = |context| Completion { kind: CompletionKind::ContextLost, context, seqno: 1, status: -5, aux: 0, time_us: 0 };

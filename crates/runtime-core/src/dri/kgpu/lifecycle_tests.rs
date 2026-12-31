@@ -116,10 +116,45 @@ fn a_restored_machine_gets_a_new_worker_at_once_and_counts_no_fault() {
     assert_eq!(orders(), []);
     f.ready(2, SECOND);
     assert_eq!(orders(), [], "the embedder was told of no fault");
-    assert_eq!(f.submit(old, 0).0, Err(Errno::EIO));
+    assert_eq!(f.submit(old, 0).0, Ok(ParkOutcome::Done(0)));
     f.create();
     f.gone(2, 2 * SECOND);
     assert_eq!(orders(), [Told(Restarting, 1)]);
+    assert_eq!(f.submit(old, 0).0, Err(Errno::EIO), "a reset keeps no context");
+}
+
+#[test]
+fn a_restored_machine_keeps_its_contexts_for_the_new_executor() {
+    let mut f = hosted();
+    let kept = f.first_worker();
+    let busy = f.create();
+    let gone = f.create();
+    f.drain();
+    f.submit(busy, 0).0.unwrap();
+    f.table.kgpu_restored(&f.host, SECOND);
+    assert_eq!(f.status(kept), Ok((0, abi::KGPU_RESET_NONE)));
+    assert_eq!(f.submit(kept, 0).0, Err(Errno::EAGAIN), "it waits for the new executor");
+    assert_eq!(f.status(busy), Ok((EIO, abi::KGPU_RESET_UNKNOWN)), "its work in flight is gone");
+    assert_eq!(f.request(DESTROY, &mut destroy_arg(gone)), Ok(ParkOutcome::Done(0)));
+    f.ready(2, SECOND);
+    assert_eq!(records(&f.drain()), [(SubmissionKind::ContextRestore, kept, 0)]);
+    assert_eq!(f.submit(kept, 0).0, Ok(ParkOutcome::Done(0)));
+    // The executor could not make it again.
+    f.lose_with(kept, EIO);
+    assert_eq!(f.status(kept), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+}
+
+#[test]
+fn a_kept_context_is_lost_when_no_executor_comes() {
+    let mut f = hosted();
+    let kept = f.first_worker();
+    f.drain();
+    f.table.kgpu_restored(&f.host, SECOND);
+    orders();
+    f.expire(SECOND + RESTART_SERVE_TIMEOUT_NS);
+    assert_eq!(orders(), [Told(DownTimedOut, 0), Stop(2)]);
+    assert_eq!(f.status(kept), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+    assert_eq!(f.submit(kept, 0).0, Err(Errno::EIO));
 }
 
 #[test]

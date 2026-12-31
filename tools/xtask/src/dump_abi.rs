@@ -6648,6 +6648,7 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_QUERY_END", Op::QueryEnd as u32),
         ("KGPU_OP_SURFACE_BO_MULTISAMPLE", Op::SurfaceBoMultisample as u32),
         ("KGPU_OP_SURFACE_RESOLVE", Op::SurfaceResolve as u32),
+        ("KGPU_OP_FRAMEBUFFER_TEXELS", Op::FramebufferTexels as u32),
         ("KGPU_QUERY_ANY_SAMPLES_PASSED", kgpu_stream::query::ANY_SAMPLES_PASSED),
         ("KGPU_QUERY_ANY_SAMPLES_PASSED_CONSERVATIVE", kgpu_stream::query::ANY_SAMPLES_PASSED_CONSERVATIVE),
         ("KGPU_QUERY_NO_RESULT", kgpu_stream::query::NO_RESULT),
@@ -6966,6 +6967,13 @@ fn render_kgpu_stream_header() -> String {
          };\n\
          /* Version 24: resolve the multisampled window's samples into its color BO. */\n\
          struct __attribute__((packed)) kgpu_surface_resolve { uint32_t surface; };\n\
+         /* Version 25: texels of format and type for every sample of the framebuffer's\n\
+         \x20* pixels (0: the bound surface), from buffer_offset of entry buffer. */\n\
+         struct __attribute__((packed)) kgpu_framebuffer_texels {\n\
+         \tuint32_t framebuffer, format, type;\n\
+         \tint32_t width, height;\n\
+         \tuint32_t buffer, buffer_offset;\n\
+         };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -7054,6 +7062,7 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_query_end", kgpu_stream::QUERY_END_PAYLOAD_SIZE),
         ("kgpu_surface_bo_multisample", kgpu_stream::SURFACE_BO_MULTISAMPLE_PAYLOAD_SIZE),
         ("kgpu_surface_resolve", kgpu_stream::SURFACE_RESOLVE_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_texels", kgpu_stream::FRAMEBUFFER_TEXELS_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

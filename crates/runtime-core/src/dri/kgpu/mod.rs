@@ -91,7 +91,7 @@ mod wait;
 pub use queue::OUTBOX_CAPACITY;
 pub use wait::{KgpuPark, is_kgpu_source};
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::mem::offset_of;
 
@@ -435,9 +435,11 @@ impl KgpuDevice {
     /// Queue what a replacement executor needs of the device state before
     /// any new work (ruling G6).
     ///
-    /// - Contexts: nothing. Every context of the dead executor is lost and
-    ///   detached (`reset`), and a guest that wants one again creates it,
-    ///   learning of the reset through `GL_EXT_robustness`.
+    /// - Contexts: a `ContextRestore` for every context a restored machine
+    ///   kept (`restored`), in id order, after the BOs its surfaces name.
+    ///   After a reset there is none: every context of the dead executor is
+    ///   lost and detached (`reset`), and a guest that wants one again
+    ///   creates it, learning of the reset through `GL_EXT_robustness`.
     /// - BOs: a `BoCreate` for every live kgpu BO, in id order. The new
     ///   executor's storage starts zeroed, as VRAM does after a Linux GPU
     ///   reset: the contents are lost, the buffer is not.
@@ -460,6 +462,18 @@ impl KgpuDevice {
             // the backlog. Out of memory leaves the BO unknown to the
             // executor, and a submission naming it faults the device.
             let _ = self.queue_bo_create(bo, info);
+        }
+        for id in self.contexts.ids() {
+            if !self.contexts.get(id).is_some_and(|context| context.detached && !context.lost) {
+                continue;
+            }
+            // Out of memory leaves the executor without the context, so it
+            // is lost as after a reset.
+            if self.queue_control(SubmissionKind::ContextRestore, id).is_err() {
+                self.lose_detached(id);
+            } else if let Some(context) = self.contexts.get_mut(id) {
+                context.detached = false;
+            }
         }
         // Then the current display state (Task 8a): the scanout (or dark),
         // the color stage and the cursor, after the BOs they name.
@@ -845,7 +859,7 @@ impl KgpuDevice {
     /// (`restart_delay`), or `RESTART_AWAITS_BACKING` when no group has the
     /// GPU, decided at host monotonic time `now_ns`.
     pub fn reset(&mut self, groups: &mut MemoryGroups, now_ns: u64) -> i32 {
-        self.detach_executor(groups, now_ns);
+        self.detach_executor(groups, now_ns, false);
         let handoff = core::mem::replace(&mut self.backing_handoff, false);
         let delay = if self.backing.is_none() {
             RESTART_AWAITS_BACKING
@@ -889,7 +903,7 @@ impl KgpuDevice {
         let mut detached = false;
         if self.backing.is_some() {
             if !self.replay_pending {
-                self.detach_executor(groups, now_ns);
+                self.detach_executor(groups, now_ns, false);
                 self.restarting = true;
                 self.backing_handoff = true;
                 detached = true;
@@ -907,9 +921,12 @@ impl KgpuDevice {
     }
 
     /// The kernel half of losing the executor: everything `reset` documents
-    /// except the restart decision.
-    fn detach_executor(&mut self, groups: &mut MemoryGroups, now_ns: u64) {
-        for (_, work) in core::mem::take(&mut self.in_flight) {
+    /// except the restart decision. With `keep` (a restored machine), a
+    /// live context with no work in flight is detached and not lost.
+    fn detach_executor(&mut self, groups: &mut MemoryGroups, now_ns: u64, keep: bool) {
+        let in_flight = core::mem::take(&mut self.in_flight);
+        let busy: BTreeSet<u32> = in_flight.values().map(|work| work.context).collect();
+        for (_, work) in in_flight {
             work.release(groups);
         }
         self.queue = Outbox::new();
@@ -927,17 +944,14 @@ impl KgpuDevice {
         self.clock_on = false;
         with_shared(|shared| shared.down = true);
         for id in self.contexts.ids() {
-            if let Some(context) = self.contexts.get_mut(id) {
-                context.lost = true;
-                context.released = true;
-                context.detached = true;
-                context.note_loss(-(Errno::EIO as i32));
+            let kept = keep && !busy.contains(&id) && self.contexts.get(id).is_some_and(|context| !context.lost);
+            if kept {
+                if let Some(context) = self.contexts.get_mut(id) {
+                    context.detached = true;
+                }
+            } else {
+                self.lose_detached(id);
             }
-            note(WakeSource::KgpuSeqno {
-                device: DEVICE,
-                context: id,
-                seqno: u64::MAX,
-            });
         }
         // No submission of the dead executor will retire.
         let now = i64::try_from(now_ns).unwrap_or(i64::MAX);
@@ -949,6 +963,31 @@ impl KgpuDevice {
         // device stays down.
         crate::wakeup::push_kgpu_outbox_changed();
         self.detached();
+    }
+
+    /// Context `id` is lost with the executor that knew it.
+    fn lose_detached(&mut self, id: u32) {
+        if let Some(context) = self.contexts.get_mut(id) {
+            context.lost = true;
+            context.released = true;
+            context.detached = true;
+            context.note_loss(-(Errno::EIO as i32));
+        }
+        note(WakeSource::KgpuSeqno {
+            device: DEVICE,
+            context: id,
+            seqno: u64::MAX,
+        });
+    }
+
+    /// No executor comes for the contexts a restored machine kept: they are
+    /// lost, as after a reset.
+    pub(super) fn lose_kept(&mut self) {
+        for id in self.contexts.ids() {
+            if self.contexts.get(id).is_some_and(|context| context.detached && !context.lost) {
+                self.lose_detached(id);
+            }
+        }
     }
 
     /// Decode and check a completion batch without applying any of it.
@@ -1267,8 +1306,15 @@ impl KgpuDevice {
         if u32_at(arg, offset_of!(KgpuSubmit, flags)) & !abi::KGPU_SUBMIT_FLAGS != 0 {
             return Err(Errno::EINVAL);
         }
-        if self.contexts.owned(id, pid)?.lost {
+        let context = self.contexts.owned(id, pid)?;
+        if context.lost {
             return Err(Errno::EIO);
+        }
+        if context.detached {
+            // A restored machine kept the context, and the executor of the
+            // new host has not been told of it yet: the submission waits
+            // for the replay, as a create waits for a restart.
+            return Err(Errno::EAGAIN);
         }
         if (stream_len as usize) < STREAM_HEADER_SIZE
             || stream_len > abi::KGPU_MAX_STREAM
