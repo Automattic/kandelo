@@ -468,8 +468,10 @@ impl<S: PositionedStorage> KifsVolume<S> {
 
     /// What kind of file `inode` is: its mode. `listing` keeps the page that the
     /// last one was in, because the files of a directory mostly follow each
-    /// other. For names that are in the tree, so their inodes are, too, and
-    /// pending edits do not change what kind they are.
+    /// other. One that does not, as with names that are hashes, is looked up alone
+    /// and remembered, so that the next listing need not search for it. For names
+    /// that are in the tree, so their inodes are, too, and pending edits do not
+    /// change what kind they are.
     #[optimize(speed)]
     fn listed_mode(&mut self, inode: u64, listing: &mut Listing) -> Result<u32, Errno> {
         let key = key_prefix(1, inode);
@@ -485,10 +487,23 @@ impl<S: PositionedStorage> KifsVolume<S> {
             let page = Page::open(&listing.inodes, 0)?;
             let (slot, exact) = page.search_from(last + 1, &key)?;
             if exact {
-                listing.last = Some(slot);
+                (listing.last, listing.inode) = (Some(slot), inode);
                 return mode(&page, slot);
             }
-        } else {
+        }
+        if let Some(record) = self.cached_inode(inode).filter(|record| record.links != 0) {
+            let mode = record.mode;
+            listing.inode = inode;
+            return Ok(mode);
+        }
+        #[cfg(test)]
+        LISTING_SEARCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let distance = inode.wrapping_sub(core::mem::replace(&mut listing.inode, inode));
+        if distance > FOLLOWS {
+            let record = self.uncached_inode(inode)?.filter(|record| record.links != 0);
+            return record.map(|record| record.mode).ok_or(Errno::EIO);
+        }
+        if listing.inodes.is_empty() {
             listing.inodes = IoBuffer::try_filled(PAGE_BYTES, 0)?;
         }
         listing.last = None;
@@ -1118,13 +1133,29 @@ impl<S: PositionedStorage> KifsVolume<S> {
     }
 }
 
+/// An inode follows another if its number is at most so much higher: then it is
+/// likely to be on the same index page, which has 5 to 9, and so are those after it.
+const FOLLOWS: u64 = 4;
+
 /// The index page that the inodes of a listed directory were in last, and the
 /// place in it.
-#[derive(Default)]
 struct Listing {
     inodes: IoBuffer<u8>,
     last: Option<usize>,
+    /// The one listed last, and first the directory, which its files follow in an
+    /// image.
+    inode: u64,
 }
+
+impl Listing {
+    fn of(directory: u64) -> Self {
+        Self { inodes: IoBuffer::new(), last: None, inode: directory }
+    }
+}
+
+/// Searches in the tree with which listings learned what kind files are.
+#[cfg(test)]
+static LISTING_SEARCHES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// What a pass over the records does with the blocks of files.
 #[derive(Clone, Copy, PartialEq)]

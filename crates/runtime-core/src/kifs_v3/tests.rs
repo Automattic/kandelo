@@ -1804,3 +1804,48 @@ fn the_room_for_files_is_exact_until_the_disk_is_full() {
     ns.unlink_file(ROOT_INODE, &[1], false, time).unwrap();
     assert_eq!((ns.usage().room_for_files(), ns.inodes_given()), (1, made));
 }
+
+/// Listing a directory says what kind each file is. Files that follow each other
+/// share the index page that one of them needs. Others are remembered: `find`
+/// through a Git repository searched for each object, at every run.
+#[test]
+fn listing_files_in_any_order_again_searches_for_few_of_them() {
+    use core::sync::atomic::Ordering::Relaxed;
+    use wasm_posix_shared::mode::{S_IFDIR, S_IFREG};
+
+    const FILES: usize = 3000;
+    let _normal = crate::io_buffer::test_budget(crate::page_cache::FULL_IO_LIMIT);
+    let time = Timestamp { seconds: 4, nanoseconds: 0 };
+    let (file, directory) = (InodeRecord::new(S_IFREG | 0o644, 0, 0, time), InodeRecord::new(S_IFDIR | 0o755, 0, 0, time));
+    let mut ns = KifsNamespace::format(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID, time).unwrap();
+    ns.enable_group_commit();
+    let ordered = ns.create(ROOT_INODE, b"ordered", directory, None).unwrap();
+    for name in 0..FILES {
+        ns.create(ordered, format!("{name:05}").as_bytes(), file, None).unwrap();
+    }
+    let objects: Vec<u64> = (0..256)
+        .map(|name| ns.create(ROOT_INODE, format!("{name:02x}").as_bytes(), directory, None).unwrap()).collect();
+    for name in 0..FILES {
+        let hash = (name as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ns.create(objects[(hash >> 56) as usize], format!("{hash:016x}").as_bytes(), file, None).unwrap();
+    }
+    ns.sync().unwrap();
+    ns.volume.records = RecordCache::for_image(ns.volume.next_inode());
+    let mut searches = |directories: &[u64]| {
+        let (before, mut files) = (LISTING_SEARCHES.load(Relaxed), 0);
+        for &directory in directories {
+            ns.visit_dirents(directory, None, |_, _, mode| {
+                assert_eq!(mode, S_IFREG | 0o644);
+                files += 1;
+                Ok(true)
+            }).unwrap();
+        }
+        assert_eq!(files, FILES);
+        LISTING_SEARCHES.load(Relaxed) - before
+    };
+    let walks: Vec<_> = (0..5).map(|_| [searches(&[ordered]), searches(&objects)]).collect();
+    println!("searches for {FILES} files in order and in any order: {walks:?}");
+    assert!(walks.iter().all(|walk| walk[0] <= FILES / 4), "{walks:?}");
+    // At first the table of remembered inodes still grows.
+    assert!(walks[2..].iter().all(|walk| walk[1] <= FILES / 4), "{walks:?}");
+}
