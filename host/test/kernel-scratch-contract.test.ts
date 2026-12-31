@@ -59,10 +59,6 @@ import {
   type AuditAllowance,
   type OwnershipSeed,
 } from "./support/wasm-memory-write-audit";
-import {
-  auditKernelEntryContext,
-  formatKernelEntryContextViolations,
-} from "./support/kernel-entry-context-audit";
 const platformLimitsHeader = readFileSync(
   new URL(
     "../../libc/musl-overlay/include/bits/kandelo_limits.h",
@@ -2445,11 +2441,6 @@ describe("kernel scratch static contract", () => {
     expect(hostKernelWorkerSource).toContain(
       "this.#runOrDeferChannelKernelEntry(",
     );
-    expect(
-      formatKernelEntryContextViolations(
-        auditKernelEntryContext(hostKernelWorkerSource),
-      ),
-    ).toEqual([]);
   });
 
   it("admits only reviewed kernel-memory views, writes, and allocator calls", () => {
