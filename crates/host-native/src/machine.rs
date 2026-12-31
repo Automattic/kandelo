@@ -33,7 +33,7 @@ use wasmtime::{
 use crate::links::{self, Links, News, Session};
 use crate::programs::Programs;
 use crate::tasks::{Event, Launch, Start, Tasks};
-use crate::user::{Action, Kernel, User};
+use crate::user::{Kernel, User};
 use crate::{
     deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, check, link_kernel, read, u32_at, u64_at, wasm_memory, write,
@@ -231,30 +231,11 @@ impl Machine {
         if let Some(session) = startup.session.take() {
             self.begin_session(session)?;
         }
-        let bytes = std::fs::read(path)?;
-        let module = Module::new(&self.engine, &bytes)?;
-        let forks = forks::Program::read(&bytes)?;
-        self.store.data_mut().program = bytes;
-        let pid = self.checked("kernel_create_process", ())? as u32;
-        if self.user.actions.iter().any(|action| matches!(action, Action::Input(..))) {
-            self.checked("kernel_install_host_stdin_pipe", pid)?;
-        }
-        // The kernel reads the program and says what memory it needs.
-        let name = b"program";
-        write(&self.memory, self.scratch.into(), name)?;
-        self.checked(
-            "kernel_process_attach_exe_handle",
-            (pid, PROGRAM_HANDLE, self.scratch, name.len() as u32),
-        )?;
-        let limits = (process_memory::DEFAULT_MAX_PAGES, process_memory::DEFAULT_THREAD_SLOTS);
-        self.checked(
-            "kernel_host_program_layout",
-            (pid, limits.0, limits.1, self.scratch, LAYOUT_BYTES),
-        )?;
-        let prepared = self
-            .make_program(module, forks, Start::Main(startup))?
-            .map_err(|errno| anyhow::anyhow!("no memory for the program (errno {})", errno as u32))?;
-        self.start(pid, prepared)?;
+        // The kernel reads it, as it would read a file of the guest.
+        self.store.data_mut().program = std::fs::read(path)?;
+        let (user, kernel) = self.user();
+        let pid = user.run(kernel, PROGRAM_HANDLE as u64, &startup.argv, &startup.env)?;
+        self.launch()?;
         self.serve(pid)
     }
 
@@ -591,7 +572,9 @@ impl Machine {
             }
             let (user, kernel) = self.user();
             user.take_notices(kernel)?;
-            if self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none()) {
+            if self.user.has_program()
+                && self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none())
+            {
                 let status = self.call("kernel_get_process_exit_status", root)?;
                 ensure!(self.user.is_done(), "the guest exited before the user was done");
                 self.stop()?;

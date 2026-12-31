@@ -21,8 +21,10 @@ use wasm_posix_shared::statfs_flags::ST_NOSUID;
 use wasm_posix_shared::{Errno, WasmDirent, WasmStat, WasmStatfs, pathconf};
 use wasmtime::{Caller, Linker};
 
-use crate::{KernelHost, PROGRAM_HANDLE, memory_range, read, write};
+use crate::{KernelHost, memory_range, read, write};
 
+/// Above the handles of the standard streams.
+const FIRST_HANDLE: i64 = 1000;
 /// The native mode of a file the guest creates. The kernel keeps the guest's
 /// own mode, and this program must be able to open the file again.
 const NATIVE_FILE_MODE: u32 = 0o600;
@@ -194,7 +196,7 @@ pub struct Directories {
 impl Directories {
     fn issue(&mut self, file: OwnedFd) -> i64 {
         self.issued += 1;
-        let handle = PROGRAM_HANDLE + self.issued;
+        let handle = FIRST_HANDLE + self.issued;
         let open = Open {
             file: File::from(file),
             listing: None,
@@ -466,6 +468,10 @@ pub fn link(linker: &mut Linker<KernelHost>) -> anyhow::Result<()> {
         "host_fstatfs",
         |kernel: Kernel<'_>, handle: i64, out: u32| -> i32 {
             done32((|| {
+                if handle == crate::PROGRAM_HANDLE {
+                    // It is in no file system. The kernel takes its usual one.
+                    return Err(Errno::ENOSYS);
+                }
                 let statfs = kernel.data().directories.statfs(handle)?;
                 let bytes = wire!(
                     statfs,

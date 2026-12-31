@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use machine::Machine;
 use tasks::Start;
-use wasm_posix_shared::{platform_limits, process_memory};
+use wasm_posix_shared::process_memory;
 
 use wasm_posix_shared::{
     ChannelStatus, Errno, ProcessMemoryAccess, Syscall, WasmStat,
@@ -43,7 +43,7 @@ use wasm_posix_shared::{
         extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
     channel::*,
-    clock, direct_entry,
+    clock, direct_entry, machine_request_wire::run_program,
     mode, syscall_submit, wasi,
 };
 use wasmtime::{
@@ -54,7 +54,7 @@ use wasmtime::{
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
 /// The kernel opens the program this runner starts as this file.
-const PROGRAM_HANDLE: i64 = 1000;
+const PROGRAM_HANDLE: i64 = run_program::FIRST_IMAGE_HANDLE as i64;
 /// When a guest counts as hanging. An unoptimized runner compiles programs
 /// within this, and a busy machine makes that many times slower.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -267,26 +267,6 @@ impl Startup {
             .map(|arg| Ok(arg?.as_bytes().to_vec()))
             .collect::<Result<Vec<_>>>()?;
         ensure!(!argv.is_empty(), "guest command requires argv0");
-        ensure!(
-            argv.len() <= platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT,
-            "too many guest arguments"
-        );
-        ensure!(
-            env.len() <= platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
-            "too many guest environment entries"
-        );
-        let mut size = (argv.len() + env.len() + 2) * size_of::<u32>();
-        for entry in argv.iter().chain(&env) {
-            ensure!(
-                entry.len() <= platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES,
-                "guest argument or environment entry is too large"
-            );
-            size += entry.len() + 1;
-        }
-        ensure!(
-            size <= platform_limits::ARG_MAX_BYTES,
-            "guest startup metadata exceeds ARG_MAX"
-        );
         Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, saved, compact, user, session })
     }
 }
