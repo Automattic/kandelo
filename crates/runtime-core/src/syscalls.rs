@@ -850,7 +850,7 @@ fn handle_fb_ioctl(proc: &Process, request: u32, buf: &mut [u8]) -> Result<(), E
 /// First primary open acquires master only after descriptor/sidecar
 /// admission. Aliases keep the same DRM file and grant identity.
 fn install_dri_state_on_open(description: &mut crate::ofd::OpenFileDesc,
-    dev: VirtualDevice, pid: u32, host: &mut dyn HostIO) -> Result<(), Errno> {
+    dev: VirtualDevice, pid: u32) -> Result<(), Errno> {
     let state = match dev {
         VirtualDevice::DriRenderD128 => Some(crate::ofd::DriOfdState::RenderNode(crate::ofd::DriFdState::default())),
         VirtualDevice::DriCard0 => Some(crate::ofd::DriOfdState::Card {
@@ -864,14 +864,10 @@ fn install_dri_state_on_open(description: &mut crate::ofd::OpenFileDesc,
     if let Some(crate::ofd::DriOfdState::Card { kms, .. }) = description.dri_state.as_deref_mut() {
         let ofd_id = description.ofd_id;
         let holds_master = crate::dri::master::current().is_none()
-            && crate::dri::master::try_set_master(pid as i32, ofd_id).is_ok();
+            && crate::dri::master::try_set_master(pid, ofd_id).is_ok();
         let mut kms = kms.borrow_mut();
         kms.holds_master = holds_master; kms.was_master = holds_master;
         kms.master_object = crate::dri::master::current().map(|grant| grant.ofd_id);
-        if holds_master {
-            let grant = crate::dri::master::current().expect("admitted DRM master grant");
-            host.kms_set_master(pid as i32, grant.ofd_id.0, grant.lease_id);
-        }
     }
     Ok(())
 }
@@ -926,10 +922,9 @@ pub fn give_up_shared_memory(proc: &mut Process, host: &mut dyn HostIO) -> bool 
     shared
 }
 
-fn release_process_dri_mappings(proc: &mut Process, host: &mut dyn HostIO) {
-    let pid = proc.pid as i32;
+fn release_process_dri_mappings(proc: &mut Process) {
     let effects = collect_dri_mapping_releases(core::mem::take(&mut proc.memory.dri_bindings));
-    apply_dri_release_effects(pid, effects, host);
+    apply_dri_release_effects(effects);
 }
 
 /// Drop the `/dev/fb0` binding when munmap, exec, or exit discards its
@@ -957,7 +952,7 @@ pub fn release_exec_image_state(proc: &mut Process, host: &mut dyn HostIO) {
     proc.leave_shared_memory();
     // Device state belongs to surviving open descriptions, not the discarded
     // Wasm image. A final PCM CLOEXEC close leaves its tail to the audio clock.
-    release_process_dri_mappings(proc, host);
+    release_process_dri_mappings(proc);
 }
 
 /// Commit the exec-defined state transition without cloning descriptor-backed
@@ -1152,22 +1147,17 @@ fn publish_dri_handle(
 
 /// Release a per-fd handle (DESTROY_DUMB / GEM_CLOSE): drops the
 /// handle from the fd's namespace, decrefs the bo, and if the
-/// refcount hits zero asks the host to free the backing.
+/// refcount hits zero its storage goes.
 fn release_dri_handle(
     proc: &mut Process,
-    host: &mut dyn HostIO,
     ofd_idx: usize,
     handle: u32,
 ) -> Result<(), Errno> {
-    let pid = proc.pid as i32;
     let bo_id = {
         let dri = dri_state_mut(proc, ofd_idx)?;
         dri.gem.borrow_mut().handles.remove(&handle).ok_or(Errno::ENOENT)?
     };
-    let new_count = crate::dri::with_registry(|r| r.decref(bo_id));
-    if new_count == Some(0) {
-        apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(bo_id), host);
-    }
+    crate::dri::with_registry(|r| r.decref(bo_id));
     Ok(())
 }
 
@@ -1486,7 +1476,7 @@ pub(crate) fn handle_dri_ioctl_target(
             let req: WpkDrmModeDestroyDumb =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             // drm_mode_destroy_dumb -> drm_gem_handle_delete: EINVAL.
-            release_dri_handle(proc, host, ofd_idx, req.handle)
+            release_dri_handle(proc, ofd_idx, req.handle)
                 .map_err(|e| if e == Errno::ENOENT { Errno::EINVAL } else { e })
         }
         DRM_IOCTL_GEM_CLOSE => {
@@ -1495,7 +1485,7 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             let req: WpkDrmGemClose =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            release_dri_handle(proc, host, ofd_idx, req.handle)
+            release_dri_handle(proc, ofd_idx, req.handle)
                 .map_err(|e| if e == Errno::ENOENT { Errno::EINVAL } else { e })
         }
         DRM_IOCTL_PRIME_HANDLE_TO_FD => {
@@ -1751,61 +1741,41 @@ fn handle_input_ioctl(
 }
 
 /// Run DRI-specific cleanup for a freshly-freed OFD: release the
-/// per-fd GEM handle map (decref every bo, free host backing on the
-/// last drop) and release a prime-bo capability cookie if any.
+/// per-fd GEM handle map (decref every bo) and release a prime-bo
+/// capability cookie if any.
 ///
 /// Called from `sys_close` after `dec_ref` has freed the OFD slot
 /// (the caller is responsible for serializing). No-op for OFDs
 /// without DRI state.
 pub fn dri_release_ofd_state(
     pid: i32,
-    host: &mut dyn HostIO,
     ofd_idx: usize,
     state: Option<crate::IoBox<crate::ofd::DriOfdState>>,
 ) {
     visit_dri_release_effects(pid, ofd_idx, state,
-        |effect| apply_dri_release_effect(pid, effect, host));
+        apply_dri_release_effect);
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DriReleaseEffect {
-    /// A bo's last reference went. The host holds nothing of a bo (a dumb
-    /// bo's storage is its memory-group object, a kgpu bo's the
-    /// executor's, told through `kgpu::note_bo_released`), so applying it
-    /// reaches no host; removal effects still record it.
+    /// A bo's last reference went, and with it all there was of it: a dumb
+    /// bo's storage is its memory-group object, a kgpu bo's the executor's,
+    /// told through `kgpu::note_bo_released`.
     DestroyBo(u32),
     HideCursor { fb_id: u32 },
-    DropMaster { file_id: u64, lease_id: u64 },
 }
 
 /// Apply each effect in order. See [`apply_dri_release_effect`].
-pub fn apply_dri_release_effects(pid: i32, effects: Vec<DriReleaseEffect>, host: &mut dyn HostIO) {
+pub fn apply_dri_release_effects(effects: Vec<DriReleaseEffect>) {
     for effect in effects {
-        apply_dri_release_effect(pid, effect, host);
+        apply_dri_release_effect(effect);
     }
 }
 
-/// Ask the host to release the host-side state of one object the kernel has
-/// already retired, and stop the kernel if the host could not.
-///
-/// Production GL and DRI run synchronously in the kernel worker, so the host
-/// answers in the same call (`shared::dri_cleanup_status`). The kernel object
-/// is gone either way: the syscall that retired it (`close`, `munmap`,
-/// `exit`, `DRM_IOCTL_MODE_RMFB`, ...) has no POSIX failure for this, and the
-/// kernel goes on to reuse the address range or file it named. A host that
-/// did not finish still holds state the kernel can no longer reach -- a
-/// mapping that would copy a reused range into the buffer, a final writeback
-/// that never reached it, a GPU object nothing will delete. That is a
-/// host-internal fault, not a recoverable condition, so the kernel stops
-/// (a trap, surfaced as the kernel's fatal fault on every host) instead of
-/// recording the loss and continuing.
-///
-/// The production host reports its own faults by throwing out of the import
-/// with the precise reason before it can return a status, so reaching the
-/// panic here means a host answered outside the contract.
-pub fn apply_dri_release_effect(pid: i32, effect: DriReleaseEffect, host: &mut (impl HostIO + ?Sized)) {
-    let status = match effect {
-        DriReleaseEffect::DestroyBo(_) => wasm_posix_shared::dri_cleanup_status::COMPLETE,
+/// What is left to do for an object the kernel has already retired.
+pub fn apply_dri_release_effect(effect: DriReleaseEffect) {
+    match effect {
+        DriReleaseEffect::DestroyBo(_) => {}
         // Cleanup can be delivered after another image was installed: hide
         // only a plane that is still disabled. Only a display machine has a
         // cursor plane to present (`HostIO::kms_cursor_supported`).
@@ -1814,37 +1784,8 @@ pub fn apply_dri_release_effect(pid: i32, effect: DriReleaseEffect, host: &mut (
                 && kms::cursor_plane().is_some_and(|state| state.fb_id == 0) {
                 crate::dri::atomic::note_hidden_cursor();
             }
-            wasm_posix_shared::dri_cleanup_status::COMPLETE
         }
-        DriReleaseEffect::DropMaster { file_id, lease_id } => host.kms_drop_master(pid, file_id, lease_id),
-    };
-    if let Err(fault) = check_dri_cleanup_outcome(pid, &effect, status) {
-        panic!("{fault}");
     }
-}
-
-/// `Ok` only for `dri_cleanup_status::COMPLETE`; otherwise the fatal
-/// diagnostic, naming the operation, the object, its owner pid and the
-/// host's answer.
-pub fn check_dri_cleanup_outcome(
-    pid: i32,
-    effect: &DriReleaseEffect,
-    status: i32,
-) -> Result<(), alloc::string::String> {
-    if status == wasm_posix_shared::dri_cleanup_status::COMPLETE {
-        return Ok(());
-    }
-    let (owner, object) = match *effect {
-        DriReleaseEffect::DestroyBo(bo) => (pid, alloc::format!("destroy of BO {bo}")),
-        DriReleaseEffect::HideCursor { fb_id } => (pid, alloc::format!("kms_cursor hide of framebuffer {fb_id}")),
-        DriReleaseEffect::DropMaster { file_id, lease_id } => {
-            (pid, alloc::format!("kms_drop_master of master grant {lease_id} (file {file_id})"))
-        }
-    };
-    Err(alloc::format!(
-        "fatal DRI cleanup fault: {object} for pid {owner}: host answered {status} instead of completing; \
-         the kernel already retired the object, so the host holds state nothing can release"
-    ))
 }
 
 /// Each live mapping owns one BO reference independently of descriptors.
@@ -1899,11 +1840,7 @@ pub fn collect_dri_release_effects(
                 // Retire this file's grant before releasing its image. Weak
                 // cursor ownership never keeps a closed DRM file alive.
                 if kms.holds_master {
-                    if let Some(grant) = kms.master_identity.and_then(crate::dri::master::drop_master) {
-                        effects.push(DriReleaseEffect::DropMaster {
-                            file_id: grant.ofd_id.0, lease_id: grant.lease_id,
-                        });
-                    }
+                    kms.master_identity.and_then(crate::dri::master::drop_master);
                 }
                 if let Some(owner) = kms.master_identity {
                     kms::release_blobs(owner);
@@ -3698,7 +3635,7 @@ fn record_device_first_open(host: &mut dyn HostIO, device: VirtualDevice, pid: u
 
 fn publish_virtual_device_fd(proc: &mut Process, host: &mut dyn HostIO, device: VirtualDevice, status_flags: u32, fd_flags: u32, resolved: Vec<u8>) -> Result<i32, Errno> {
     let fd = proc.open_descriptor(FileType::CharDevice, status_flags, &resolved, fd_flags, |proc, description| {
-        install_dri_state_on_open(description, device, proc.pid, host)?;
+        install_dri_state_on_open(description, device, proc.pid)?;
         install_input_state_on_open(description, device)?;
         match device {
             VirtualDevice::Fb0 => acquire_fb0_or_busy(proc.pid)?,
@@ -4326,7 +4263,7 @@ pub fn drain_deferred_scm_rights_releases(
         if let Some(handle) = released.secondary_host_close {
             let _ = host.host_close(handle);
         }
-        apply_dri_release_effects(0, released.dri_effects, host);
+        apply_dri_release_effects(released.dri_effects);
     }
 }
 
@@ -4847,7 +4784,7 @@ fn release_ofd_reference_with_preclosed(
         // DRI per-fd cleanup runs first: drop GEM handles, framebuffers,
         // KMS master, and prime-bo cookies so close-time bo destroy is
         // observed before any FileType-specific release path runs.
-        dri_release_ofd_state(proc.pid as i32, host, idx, dri_state_for_release);
+        dri_release_ofd_state(proc.pid as i32, idx, dri_state_for_release);
         match file_type {
             FileType::Pipe => {
                 if host_handle >= 0 {
@@ -11712,7 +11649,7 @@ fn cleanup_process_for_exit(
     // releases /dev/fb0 ownership instead of leaving it with the zombie.
     release_process_fb_binding(proc, host);
     proc.leave_shared_memory();
-    release_process_dri_mappings(proc, host);
+    release_process_dri_mappings(proc);
 
     // Snapshot the sparse table because sys_close mutates it. RLIMIT_NOFILE
     // and F_DUPFD can place live descriptors above the default 1024 slots.
@@ -11732,6 +11669,8 @@ fn cleanup_process_for_exit(
             let _ = host.host_close(stream.host_handle);
         }
     }
+
+    crate::dri::master::process_ended(proc.pid);
 
     // A process can retain process-owned records even after its last lockable
     // descriptor was replaced. Exit is the final unconditional cleanup point.
@@ -13343,7 +13282,6 @@ impl DeviceUnmapPlan {
                 release_process_fb_binding(proc, host);
             }
         }
-        let pid = proc.pid as i32;
         for binding in &proc.memory.dri_bindings {
             let mut removed = 0usize;
             for &(addr, end) in self.ranges.as_slice() {
@@ -13353,9 +13291,7 @@ impl DeviceUnmapPlan {
                 removed += removed_end - removed_start;
             }
             if removed == binding.len {
-                if crate::dri::with_registry(|registry| registry.decref(binding.bo_id)) == Some(0) {
-                    apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(binding.bo_id), host);
-                }
+                crate::dri::with_registry(|registry| registry.decref(binding.bo_id));
             }
         }
         proc.memory.dri_bindings = core::mem::take(&mut self.fragments);
@@ -25797,12 +25733,6 @@ pub(crate) mod tests {
         pub(crate) base_blobs: std::collections::HashMap<u64, Vec<u8>>,
         /// The bytes of `base_blobs` are still on their way.
         pub(crate) blobs_pending: bool,
-        /// Recorded `(pid, crtc_id, fb_id)` for every `kms_set_fb` call so
-        /// SETCRTC/PAGE_FLIP scanout latching can be asserted against.
-        /// Status every DRI/GL cleanup import answers. Defaults to COMPLETE.
-        dri_cleanup_status: i32,
-        /// Order of DRI/GL cleanup import calls.
-        dri_cleanup_calls: Vec<&'static str>,
     }
 
     impl MockHostIO {
@@ -25927,8 +25857,6 @@ pub(crate) mod tests {
                 prepared_exec_bytes: None,
                 base_blobs: std::collections::HashMap::new(),
                 blobs_pending: false,
-                dri_cleanup_status: 0,
-                dri_cleanup_calls: Vec::new(),
             }
         }
 
@@ -26668,10 +26596,6 @@ pub(crate) mod tests {
         fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> {
             if self.refuse_host_opens { Err(Errno::ENOSYS) } else { Ok(()) }
         }
-        fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {
-            self.dri_cleanup_calls.push("drop_master");
-            self.dri_cleanup_status
-        }
         fn proc_write_bytes(&mut self, pid: i32, ptr: u64, bytes: &[u8]) -> i32 {
             if bytes.len() != 0 && self.proc_write_denied.as_ref().is_some_and(|r| ptr < r.end && r.start < ptr.saturating_add(bytes.len() as u64)) { return -(Errno::EFAULT as i32); }
             let Some(offset) = Self::proc_range(&self.proc_memory, ptr, bytes.len()) else {
@@ -26797,96 +26721,18 @@ pub(crate) mod tests {
         assert_eq!(sys_fsync(proc, &mut host, unrelated), Ok(()));
     }
 
-    mod dri_cleanup_status {
-        use super::*;
-        use wasm_posix_shared::dri_cleanup_status::COMPLETE;
-
-        fn every_host_effect() -> Vec<DriReleaseEffect> {
-            alloc::vec![
-                DriReleaseEffect::DropMaster { file_id: 4, lease_id: 12 },
-            ]
-        }
-
-        /// Apply one effect against a host answering `status`, returning the
-        /// panic message if the kernel stopped.
-        fn stop_message(effect: DriReleaseEffect, status: i32) -> Option<String> {
-            let mut host = MockHostIO::new();
-            host.dri_cleanup_status = status;
-            let outcome = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-                apply_dri_release_effect(7, effect, &mut host);
-            }));
-            outcome.err().map(|payload| match payload.downcast::<String>() {
-                Ok(message) => *message,
-                Err(payload) => payload.downcast::<&str>().map(|s| String::from(*s)).unwrap_or_default(),
-            })
-        }
-
-        #[test]
-        fn completed_cleanup_lets_the_kernel_continue() {
-            let mut host = MockHostIO::new();
-            host.dri_cleanup_status = COMPLETE;
-            for effect in every_host_effect() {
-                apply_dri_release_effect(7, effect, &mut host);
-            }
-            assert_eq!(host.dri_cleanup_calls, ["drop_master"]);
-        }
-
-        // The kernel has already retired the object and will reuse its
-        // address range or identity space. A host that answers anything but
-        // COMPLETE still holds state the kernel can no longer reach, which is
-        // a host-internal fault: the kernel must stop, not record and go on.
-        #[test]
-        fn every_unfinished_cleanup_stops_the_kernel_naming_operation_pid_object_and_status() {
-            let expected = [
-                "kms_drop_master of master grant 12 (file 4) for pid 7",
-            ];
-            // 1 was the retired "host retained" answer; -EIO, -EBUSY and
-            // -ENOSYS host failures; 2 an unknown answer.
-            for status in [1, -(Errno::EIO as i32), -(Errno::EBUSY as i32), -(Errno::ENOSYS as i32), 2] {
-                for (effect, object) in every_host_effect().into_iter().zip(expected) {
-                    let message = stop_message(effect, status)
-                        .unwrap_or_else(|| panic!("status {status} for {object} let the kernel continue"));
-                    assert!(message.starts_with("fatal DRI cleanup fault: "), "{message}");
-                    assert!(message.contains(object), "{message}");
-                    assert!(message.contains(&alloc::format!("host answered {status}")), "{message}");
-                }
-            }
-        }
-
-        #[test]
-        fn hide_cursor_has_no_host_outcome() {
-            let mut host = MockHostIO::new();
-            host.dri_cleanup_status = -(Errno::EIO as i32);
-            apply_dri_release_effect(7, DriReleaseEffect::HideCursor { fb_id: 0 }, &mut host);
-            assert!(host.dri_cleanup_calls.is_empty());
-        }
-
-        #[test]
-        fn destroy_bo_has_no_host_outcome() {
-            // The host holds nothing of a bo: a dumb bo's storage is its
-            // memory-group object and a kgpu bo's the executor's.
-            let mut host = MockHostIO::new();
-            host.dri_cleanup_status = -(Errno::EIO as i32);
-            apply_dri_release_effect(7, DriReleaseEffect::DestroyBo(3), &mut host);
-            assert!(host.dri_cleanup_calls.is_empty());
-        }
-
-        #[test]
-        fn a_bo_munmap_drops_its_binding_without_the_host() {
-            let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            crate::dri::bo::reset_registry();
-            let bo = crate::dri::with_registry(|r| r.try_alloc(4, 4, 32).unwrap().id);
-            let mut proc = Process::new(1);
-            proc.memory.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: bo, bo_offset: 0 }).unwrap();
-            let mut host = MockHostIO::new();
-            host.dri_cleanup_status = -(Errno::EIO as i32);
-            DeviceUnmapPlan::prepare(&proc, 0x20000, 0x10000).unwrap().commit(&mut proc, &mut host);
-            assert!(proc.memory.dri_bindings.is_empty());
-            assert!(crate::dri::with_registry(|r| r.get(bo).is_none()), "the mapping held the last reference");
-            assert!(host.dri_cleanup_calls.is_empty());
-        }
+    #[test]
+    fn a_bo_munmap_drops_its_binding() {
+        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::dri::bo::reset_registry();
+        let bo = crate::dri::with_registry(|r| r.try_alloc(4, 4, 32).unwrap().id);
+        let mut proc = Process::new(1);
+        proc.memory.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: bo, bo_offset: 0 }).unwrap();
+        let mut host = MockHostIO::new();
+        DeviceUnmapPlan::prepare(&proc, 0x20000, 0x10000).unwrap().commit(&mut proc, &mut host);
+        assert!(proc.memory.dri_bindings.is_empty());
+        assert!(crate::dri::with_registry(|r| r.get(bo).is_none()), "the mapping held the last reference");
     }
-
 
     // --- futex: the kernel owns the wait (crate::wait_park) ----------------
     //
@@ -57831,7 +57677,7 @@ impl HostIO for RelSymlinkMock {
         // Collection clears authoritative Rust state before any deferred
         // host effects: the plane no longer presents the old image.
         assert_eq!(crate::dri::atomic::presented_cursor().0, (0, 0, 0, 0, 0, 0));
-        apply_dri_release_effects(proc.pid as i32, deferred, &mut host);
+        apply_dri_release_effects(deferred);
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
@@ -57860,7 +57706,7 @@ impl HostIO for RelSymlinkMock {
             }
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
                 WpkDrmModeSetPlane { fb_id: second, ..set }).unwrap();
-            apply_dri_release_effects(proc.pid as i32, deferred, &mut host);
+            apply_dri_release_effects(deferred);
             assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, second,
                 "old cleanup must not hide the new actual image");
             assert_eq!(bo_refcount(second_bo), Some(3));
@@ -60072,7 +59918,7 @@ impl HostIO for RelSymlinkMock {
     fn kms_host_vblank(proc: &mut Process, tv_sec: u32, tv_usec: u32) -> u64 {
         // No commit in these tests waits for an in-fence, so the tick has no
         // deferred host effects to publish.
-        crate::dri::retire_vblank_over(&mut MockHostIO::new(), [proc], tv_sec, tv_usec)
+        crate::dri::retire_vblank_over([proc], tv_sec, tv_usec)
     }
 
     fn vblank_wake_taken() -> bool {
@@ -66342,9 +66188,8 @@ impl HostIO for RelSymlinkMock {
         sys_ioctl(parent, &mut host, fd, DRM_IOCTL_SET_MASTER, &mut []).unwrap();
         assert!(table.remove_process(pid).unwrap().dri_effects.is_empty(), "another alias keeps the master file live");
         assert!(crate::dri::master::current().is_some());
-        let grant = crate::dri::master::current().unwrap();
-        let removed = table.remove_process(child).unwrap();
-        assert_eq!(removed.dri_effects, alloc::vec![DriReleaseEffect::DropMaster { file_id: grant.ofd_id.0, lease_id: grant.lease_id }]);
+        assert_eq!(crate::dri::master::current().unwrap().pid, 0, "its first owner has ended");
+        assert!(table.remove_process(child).unwrap().dri_effects.is_empty());
         assert!(crate::dri::master::current().is_none());
     }
 

@@ -6163,10 +6163,12 @@ compatibility ledger.
 The host's independent display statistics buffer publishes the current
 DRM master PID in slot 8 (zero when unowned), alongside presentation and
 scanout counters, and the scanout state in slot 9 (1 while the CRTC scans
-out a framebuffer, 0 while it shows nothing). The dedicated kernel worker snapshots this state on
-vblank even when no framebuffer is bound. Node stats-only consumers and
-browser canvas consumers observe the same owner; no guest memory is
-exposed. This is host display metadata, with no kernel/guest ABI change.
+out a framebuffer, 0 while it shows nothing). The kernel says when one of
+these changed (`KIND_DISPLAY_STATUS`), and the kernel worker then copies
+them, also while the GPU device is down. A master that ends owns nothing
+anymore, even if a child still holds its file and with it the grant. Node
+stats-only consumers and browser canvas consumers observe the same owner;
+no guest memory is exposed. This is host display metadata, with no kernel/guest ABI change.
 Browser presentation uses ownership to hand an exited graphical
 application back to its terminal while retaining the display capability
 and canvas sizing for subsequent applications.
@@ -6294,24 +6296,9 @@ the buffer's group object. Kernel close-on-exec and final-reference
 releases still destroy buffers and release master state; trap/exit
 cleanup retains its process teardown backstop. Both Node and browser use this same path.
 
-Those kernel callbacks must finish, or the kernel stops. The kernel
-retires a DRM master grant immediately: `close` and `_exit` have no POSIX
-failure for a host that cannot release it, and the kernel goes on to reuse
-the identity it named. It then calls `host_kms_drop_master`, which runs
-synchronously in the kernel worker and either completes
-(`dri_cleanup_status::COMPLETE`) or reports a fatal host fault. Buffer
-releases reach no host: the host holds nothing of a BO. Whatever the host
-failed to release could never be released again, so it is treated as the
-system breaking down, not as a loss to record. The host reports the fault
-through the kernel callback `onHostFault` with a message naming the
-operation, object, pid and reason (`DriCleanupFault`), then throws out of
-the import. `CentralizedKernelWorker` turns
-`onHostFault` into the same fatal shutdown as a trapped kernel export
-(`onKernelFatal`, a `kernel fatal` diagnostic and worker termination), on
-Node and in the browser alike. A host that returned anything but `COMPLETE`
-would make the kernel trap (`syscalls::apply_dri_release_effect`). The exec
-and exit backstop (`WasmPosixKernel.releaseProcessViews`, which releases
-framebuffer views) follows the same rule.
+None of this needs the host, which holds nothing of a DRM master, a
+framebuffer object or a buffer object. It holds only the view of a
+`/dev/fb0` mapping, which it drops when the program execs or ends.
 
 The browser's optional image-owned `presentation.displayScale` advertises
 a readable virtual monitor for bitmap interfaces. `displayMaxSize` selects
@@ -8316,8 +8303,8 @@ presenter ever sees a kgpu BO.
   memory group it addresses exists, or, after an earlier GPU group ended,
   when the next one gets its backing.
 - **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
-  count, last frame interval, master pid, scanning:
-  `kernel_kms_crtc_scanning`) after each vblank of the GPU worker.
+  count, last frame interval, master pid, scanning) when the kernel's
+  `KIND_DISPLAY_STATUS` notice says that they changed.
   Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
 - **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
   `display_machine_queues_scanout_not_host_import`,

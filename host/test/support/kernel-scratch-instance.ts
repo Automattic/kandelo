@@ -187,6 +187,14 @@ function signatures(
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },
+    kernel_kms_owner_pid: {
+      parameters: [i32],
+      result: i32,
+    },
+    kernel_kms_crtc_scanning: {
+      parameters: [i32],
+      result: i32,
+    },
     kernel_kms_last_frame_us: {
       parameters: [i32],
       result: i64,

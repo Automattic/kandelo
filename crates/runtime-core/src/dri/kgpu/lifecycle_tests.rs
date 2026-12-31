@@ -25,7 +25,7 @@ fn hosted() -> Fixture<impl HostIO> {
 
 fn orders() -> Vec<Order> {
     let state = |status| *[Up, Restarting, DownAtLimit, DownTimedOut].iter().find(|s| **s as i32 == status).unwrap();
-    crate::device_notice::take(usize::MAX).into_iter().map(|n| match (n.kind, n.status) {
+    crate::device_notice::take(usize::MAX).into_iter().filter(|n| n.kind != notice::KIND_DISPLAY_STATUS).map(|n| match (n.kind, n.status) {
         (notice::KIND_GPU_WORKER, notice::GPU_WORKER_START) => Start(n.id),
         (notice::KIND_GPU_WORKER, notice::GPU_WORKER_STOP) => Stop(n.id),
         (notice::KIND_GPU_STATE, status) => Told(state(status), n.id),

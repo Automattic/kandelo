@@ -770,12 +770,12 @@ export class CentralizedKernelWorker {
     | ((pid: number, port: number) => void)
     | undefined;
   /** KMS stats SAB per CRTC. Slots [0..4] are the GPU worker's presented
-   *  frames (frame count, timestamp, width, height, draw µs); slots [5,6]
-   *  come from kernel-side `kernel_kms_commit_count` /
-   *  `kernel_kms_last_frame_us`; slot 7 = active presenter (4 = the kgpu
-   *  presenter, 0 = none); slot 8 = DRM master pid; slot 9 = scanout state
-   *  (1 = the CRTC scans out a framebuffer, 0 = it shows nothing: never lit,
-   *  or dark); slots 10-15 the presented mode and the rectangle it fills. */
+   *  frames (frame count, timestamp, width, height, draw µs); slots 5 and 6
+   *  the kernel's count of commits and µs between the last two; slot 7 =
+   *  active presenter (4 = the kgpu presenter, 0 = none); slot 8 = DRM master
+   *  pid; slot 9 = scanout state (1 = the CRTC scans out a framebuffer, 0 =
+   *  it shows nothing: never lit, or dark); slots 10-15 the presented mode
+   *  and the rectangle it fills. */
   private kmsStatsViews = new Map<number, Int32Array>();
   constructor(
     private config: KernelConfig,
@@ -844,9 +844,8 @@ export class CentralizedKernelWorker {
       onHostDiagnostic: (diagnostic: HostDiagnostic): void => {
         this.callbacks.onHostDiagnostic?.(diagnostic);
       },
-      // A host-internal fault (for example a DRI release the host could not
-      // finish after Rust retired the object) means host state no longer
-      // matches the kernel's. Latch the same fatal shutdown a trapped export
+      // A host-internal fault means host state no longer matches the
+      // kernel's. Latch the same fatal shutdown a trapped export
       // gets, before the reporter throws: a catch between the fault and the
       // kernel boundary cannot then turn it into a recoverable result.
       onHostFault: (fault: Error): void => {
@@ -882,18 +881,6 @@ export class CentralizedKernelWorker {
     });
     this.#kernel.setKernelWake((events) => this.#onKernelWake(events), (ms) => this.#onKernelAlarm(ms));
     this.#kernel.setGroupMemoryWoken((resource, token) => this.#onGroupMemoryWoken(resource, token));
-    // A display machine writes the panes' master slot (8) after each
-    // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
-    // flip is pending, so a master that exits is followed by no vblank:
-    // publish the kernel's release (and every other change) at once, or
-    // the app, which waits for the slot to clear before it hands the
-    // display to another program, waits out its deadline (slice 6 Task 8,
-    // Task 5 review I1).
-    if (config.kgpu !== undefined) {
-      this.#kernel.kms.onMasterPidChange = pid => {
-        for (const stats of this.kmsStatsViews.values()) if (stats.length > 8) Atomics.store(stats, 8, pid ?? 0);
-      };
-    }
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
     this.#kernelEntryGate.setFatalHandler((error) => {
@@ -1899,7 +1886,7 @@ export class CentralizedKernelWorker {
   /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
    * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
    * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
-   * kernel's slots (5, 6, 8, 9) are written at each vblank.
+   * kernel's slots (5, 6, 8, 9) are written when it says that they changed.
    *
    * Slots 10-15 (Rust GPU slice 6 Task 4) are the CRTC's mode (w, h) and
    * the rectangle of the frame it fills (x, y, w, h), as the executor's
@@ -1923,25 +1910,24 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** After the GPU worker's vblank, in the same kernel entry: write stats slots
-   * 5, 6, 8 and 9 (commit count, last frame interval, master pid, scanning)
-   * from the kernel. Slots 0-4 and 7 belong to the GPU worker's presenter
-   * (Task 8b). */
-  #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
-    const exports = entry.instance.exports;
-    if (this.kmsStatsViews.size === 0) return;
-    const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
-    const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
-    const scanning = exports.kernel_kms_crtc_scanning as ((id: number) => number) | undefined;
-    const ownerPid = this.#kernel.kms.getMasterPid() ?? 0;
-    for (const [crtcId, stats] of this.kmsStatsViews) {
-      if (stats.length >= 7) {
-        Atomics.store(stats, 5, Number((commitCount?.(crtcId) ?? 0n) & 0x7fffffffn));
-        Atomics.store(stats, 6, Number((lastFrameUs?.(crtcId) ?? 0n) & 0x7fffffffn));
-      }
-      if (stats.length > 8) Atomics.store(stats, 8, ownerPid);
-      if (stats.length > 9) Atomics.store(stats, 9, scanning?.(crtcId) ? 1 : 0);
-    }
+  /** Write what the kernel says of the display of `crtcId` to its stats slots
+   * 5, 6, 8 and 9: commits, last frame interval, master pid and scanning. */
+  #displayStatusWithinKernelEntry(crtcId: number, entry: KernelWorkerEntryContext): void {
+    const stats = this.kmsStatsViews.get(crtcId);
+    if (!stats) return;
+    const exports = this.#kernelInstanceForEntry(entry).exports;
+    const commitCount = exports.kernel_kms_commit_count as (crtcId: number) => bigint;
+    const lastFrameUs = exports.kernel_kms_last_frame_us as (crtcId: number) => bigint;
+    const ownerPid = exports.kernel_kms_owner_pid as (crtcId: number) => number;
+    const scanning = exports.kernel_kms_crtc_scanning as (crtcId: number) => number;
+    // A buffer may have fewer slots, and a slot has 31 bits.
+    const store = (slot: number, value: number): void => {
+      if (slot < stats.length) Atomics.store(stats, slot, value);
+    };
+    store(5, Number(commitCount(crtcId) & 0x7fffffffn));
+    store(6, Number(lastFrameUs(crtcId) & 0x7fffffffn));
+    store(8, ownerPid(crtcId));
+    store(9, scanning(crtcId));
   }
 
   /**
@@ -1984,8 +1970,6 @@ export class CentralizedKernelWorker {
           [generation, lease.exportPointer(0, records.byteLength), records.byteLength]);
       });
       this.#settleWithinKernelEntry(entry);
-      // A display machine's vblanks arrive as completions (Task 8a).
-      if (this.config.kgpu !== undefined) this.#afterDisplayVblank(entry);
       return undefined;
     });
     return status;
@@ -2361,14 +2345,10 @@ export class CentralizedKernelWorker {
    * generation. A stale exec continuation must never clear the replacement
    * image merely because it inherited the same numeric pid.
    */
-  private releaseProcessViews(
-    pid: number,
-    space: ProcessMemorySource,
-    transition: "exit" | "exec" = "exit",
-  ): boolean {
+  private releaseProcessViews(pid: number, space: ProcessMemorySource): boolean {
     const registration = this.processes.get(pid);
     if (!registration || registration.source !== space) return false;
-    this.#kernel.releaseProcessViews(pid, transition);
+    this.#kernel.framebuffers.unbind(pid);
     return true;
   }
 
@@ -3684,6 +3664,8 @@ export class CentralizedKernelWorker {
         } else if (kind === kinds.displaySize) {
           // The GPU worker draws the first CRTC.
           if (id === 1) entry.deferObserverEffect(() => { this.#kgpuHost?.setDisplaySize(status >>> 16, status & 0xffff); });
+        } else if (kind === kinds.displayStatus) {
+          this.#displayStatusWithinKernelEntry(id, entry);
         } else if (kind === kinds.audioState) {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);
@@ -4051,7 +4033,7 @@ export class CentralizedKernelWorker {
     }
     registration.replaced = { mainTold };
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.releaseProcessViews(pid, registration.source, "exec");
+    this.releaseProcessViews(pid, registration.source);
     if (registration.grouped) {
       entry.deferProtocolEffect(() => { void this.memoryGroups.stopProgram(pid, registration.execGeneration); return undefined; });
     }
@@ -4500,18 +4482,18 @@ export class CentralizedKernelWorker {
 
   // ---- DRI/KMS presenter wiring ------------------------------------------
 
-  get kms() {
-    return this.#kernel.kms;
-  }
-
   /** Attach a stats SAB for a CRTC. The GPU worker's presenter writes
    *  slots 0-4 and 7 (`#kgpuFrameStats`); the kernel's commit count, last
    *  frame interval, master pid and scanout state (5, 6, 8, 9) are written
-   *  after each display vblank (`#afterDisplayVblank`). */
+   *  now and each time the kernel says that they changed. */
   attachKmsStats(crtc_id: number, statsSab: SharedArrayBuffer): void {
     this.kmsStatsViews.set(
       crtc_id,
       new Int32Array(statsSab),
     );
+    this.#runOrDeferKernelEntry("attach display stats", (entry) => {
+      this.#displayStatusWithinKernelEntry(crtc_id, entry);
+      return undefined;
+    });
   }
 }
