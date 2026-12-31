@@ -1937,9 +1937,10 @@ mod tests {
         let mut proc = Process::new(42);
         let letter = |proc: &Process| process_state(proc).0;
         assert_eq!(letter(&proc), 'R');
+        proc.cpu.started(42, 0);
         proc.cpu.moved(42, |_| At::Waiting, 0);
         assert_eq!(letter(&proc), 'S');
-        proc.cpu.moved(43, At::Program, 0);
+        proc.cpu.started(43, 0);
         assert_eq!(letter(&proc), 'R');
         assert_eq!(letter(&Process::new(1)), 'S');
     }

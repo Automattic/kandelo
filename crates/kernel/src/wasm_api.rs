@@ -13474,9 +13474,18 @@ fn settle_signal_waits() {
     }
 }
 
-/// Thread `tid` of `pid` is somewhere else now, for its CPU time
-/// (`runtime_core::cpu_time`). Call with the kernel lock held and no reference
-/// into the process table.
+/// The program of thread `tid` of `pid` makes a call, which starts its CPU
+/// clock (`runtime_core::cpu_time`). Call with the kernel lock held and no
+/// reference into the process table.
+fn note_program_call(pid: u32, tid: u32) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get_mut(pid) {
+        crate::cpu_time::thread_calls(proc, &mut WasmHostIO, tid);
+    }
+}
+
+/// Thread `tid` of `pid` is somewhere else now, for its CPU time, as
+/// `note_program_call`.
 fn note_thread_at(pid: u32, tid: u32, at: impl FnOnce(u64) -> crate::cpu_time::At) {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Some(proc) = table.get_mut(pid) {
