@@ -4346,10 +4346,14 @@ export class CentralizedKernelWorker {
   #acceptConnection(port: number, socket: import("net").Socket): void {
     // It may fail before the kernel can hear of it.
     socket.on("error", () => {});
-    const from = (socket.remoteAddress ?? "").replace("::ffff:", "").split(".").map(Number);
-    const address = from.length === 4 ? from : [127, 0, 0, 1];
+    // It has no address any more once it has reset the connection, even if bytes
+    // of it are still here. A server must not take it for someone else.
+    if (socket.remoteAddress === undefined) {
+      socket.destroy();
+      return;
+    }
+    const peer = socket.remoteAddress.split(".").reduce((value, part) => value * 256 + Number(part), 0);
     this.#runOrDeferKernelEntry(`TCP accept port=${port}`, (entry) => {
-      const peer = address.reduce((value, part) => value * 256 + part, 0);
       const handle = this.#acceptWithinKernelEntry(port, peer, socket.remotePort ?? 0, entry);
       if (handle < 0) {
         socket.destroy();
