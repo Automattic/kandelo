@@ -3517,10 +3517,15 @@ after mounting. A mount without certification uses the ordinary stat syscall.
 
 The kernel remembers recently used names and inodes, up to 32,768 of each, which
 take 6 MB, and keeps up to 512 KiB of index pages. The tables grow only as
-programs use more names, and with less memory they stay smaller. On a computer
-that is not saved they stop at 4,096 of each and 128 KiB, because its index
-pages and its changes are in memory already. Every edit updates them under the
-kernel lock, so each thread sees it at once.
+programs use more names, and with less memory they stay smaller. A computer that
+is not saved keeps 128 KiB of index pages, because its changes are in memory
+already, and as many names as it has files, but at least 4,096. Every edit
+updates them under the kernel lock, so each thread sees it at once.
+
+Each name has four places where it can be. When all four hold names that were
+used lately, only one new name in four comes in: a walk uses all files in the
+same order each time, and names that all came in would push each other out
+before the walk returns to them.
 
 A saved computer mounts its own positioned KIFS v3 volume.
 Rust owns the copy-on-write tree of inode records, directory entries and
