@@ -1,0 +1,1 @@
+**A killed program no longer blocks others with a semaphore that it held.** Programs that share a System V semaphore can ask with `SEM_UNDO` that their changes are taken back when they end. Kandelo ignored this, so if one of them crashed or was killed, the next one waited for ever. Now it goes on, as POSIX says.

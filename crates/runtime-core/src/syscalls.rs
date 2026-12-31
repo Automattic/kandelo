@@ -11704,6 +11704,7 @@ fn cleanup_process_for_exit(
     }
 
     crate::dri::master::process_ended(proc.pid);
+    unsafe { crate::ipc::global_ipc_table() }.process_ended(proc.pid);
 
     // A process can retain process-owned records even after its last lockable
     // descriptor was replaced. Exit is the final unconditional cleanup point.
