@@ -9,15 +9,73 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFSOCK};
-use kandelo_shared::{Errno, WasmStat};
+use kandelo_shared::{Errno, WasmStat, device_groups};
 
-/// The reserved groups of the devices that belong to the person at the computer.
-/// The base rootfs declares them in `/etc/group`, and only root and their
-/// members open the devices. `input` has the keyboard, the pointer and the
-/// clipboard, `audio` the sound, `video` the screen.
-pub const INPUT_GID: u32 = 23;
-pub const AUDIO_GID: u32 = 29;
-pub const VIDEO_GID: u32 = 44;
+use crate::syscalls::VirtualDevice;
+
+/// Owner, group and permissions of a device. `stat` shows them, and `open`
+/// checks them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+}
+
+impl Access {
+    /// What a device has when the computer starts. Root owns them all.
+    const fn first(device: VirtualDevice) -> Self {
+        let (gid, mode) = match device {
+            // What a person types, points at and pastes, passwords too.
+            VirtualDevice::InputEvent { .. } | VirtualDevice::Mice | VirtualDevice::Clipboard => {
+                (device_groups::INPUT, 0o660)
+            }
+            // What a person sees. The render node shows nothing.
+            VirtualDevice::Fb0 | VirtualDevice::DriCard0 => (device_groups::VIDEO, 0o660),
+            // What a person hears. Only so many programs can play at once.
+            VirtualDevice::Dsp => (device_groups::AUDIO, 0o660),
+            // The kernel log is readable by everyone and writable by no one: a write
+            // is refused whoever asks, so the mode must not promise otherwise.
+            VirtualDevice::Kmsg => (0, 0o444),
+            _ => (0, 0o666),
+        };
+        Self { uid: 0, gid, mode }
+    }
+}
+
+/// What `chmod` and `chown` changed, by device. It lasts until the computer
+/// ends, as in the device file systems of Linux and the BSDs.
+type Changes = [Option<Access>; 15];
+
+#[cfg(not(test))]
+static CHANGES: spin::Mutex<Changes> = spin::Mutex::new([None; 15]);
+#[cfg(test)]
+std::thread_local! {
+    // Unit tests run side by side, each as a computer of its own.
+    static CHANGES: spin::Mutex<Changes> = const { spin::Mutex::new([None; 15]) };
+}
+
+fn with_change<T>(device: VirtualDevice, run: impl FnOnce(&mut Option<Access>) -> T) -> T {
+    // The handles count down from -1.
+    let index = (-1 - device.host_handle()) as usize;
+    #[cfg(not(test))]
+    return run(&mut CHANGES.lock()[index]);
+    #[cfg(test)]
+    CHANGES.with(|changes| run(&mut changes.lock()[index]))
+}
+
+pub fn access(device: VirtualDevice) -> Access {
+    with_change(device, |change| *change).unwrap_or(Access::first(device))
+}
+
+pub(crate) fn set_access(device: VirtualDevice, access: Access) {
+    with_change(device, |change| *change = Some(access));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_access() {
+    CHANGES.with(|changes| *changes.lock() = [None; 15]);
+}
 
 /// Sentinel host_handle for devfs directory OFDs.
 pub const DEVFS_DIR_HANDLE: i64 = -160;
@@ -128,15 +186,15 @@ pub fn match_devfs_dir(path: &[u8]) -> Option<DevfsEntry> {
 }
 
 /// Match a resolved path to any devfs entry (directory or file) for stat purposes.
-pub fn match_devfs_stat(path: &[u8], uid: u32, gid: u32) -> Option<WasmStat> {
+pub fn match_devfs_stat(path: &[u8]) -> Option<WasmStat> {
     if let Some(_entry) = match_devfs_dir(path) {
         return Some(WasmStat {
             st_dev: DEVFS_DEV,
             st_ino: devfs_ino(path),
             st_mode: S_IFDIR | 0o755,
             st_nlink: 2,
-            st_uid: uid,
-            st_gid: gid,
+            st_uid: 0,
+            st_gid: 0,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -151,18 +209,18 @@ pub fn match_devfs_stat(path: &[u8], uid: u32, gid: u32) -> Option<WasmStat> {
         });
     }
     if bindable_socket_exists(path) {
-        // The node carries no stored attributes of its own: mode, owner and
+        // The node carries no stored attributes of its own: mode and
         // timestamps are not recorded, so it reports what a logging socket
-        // needs (connectable by anyone) and the caller as owner, as the other
-        // devfs nodes do. chmod and chown refuse with EROFS rather than
+        // needs (connectable by anyone). Root owns it, as only root can bind
+        // and unlink it. chmod and chown refuse with EROFS rather than
         // accepting a change nothing would remember.
         return Some(WasmStat {
             st_dev: 5,
             st_ino: devfs_ino(path),
             st_mode: S_IFSOCK | 0o666,
             st_nlink: 1,
-            st_uid: uid,
-            st_gid: gid,
+            st_uid: 0,
+            st_gid: 0,
             st_size: 0,
             st_atime_sec: 0,
             st_atime_nsec: 0,
@@ -408,16 +466,16 @@ mod tests {
 
     #[test]
     fn test_match_devfs_stat() {
-        let st = match_devfs_stat(b"/dev", 0, 0).unwrap();
+        let st = match_devfs_stat(b"/dev").unwrap();
         assert_eq!(st.st_dev, 5);
         assert_eq!(st.st_mode & 0o170000, S_IFDIR);
         assert_eq!(st.st_mode & 0o777, 0o755);
 
-        let st = match_devfs_stat(b"/dev/pts", 1000, 1000).unwrap();
-        assert_eq!(st.st_uid, 1000);
+        let st = match_devfs_stat(b"/dev/pts").unwrap();
+        assert_eq!(st.st_uid, 0);
         assert_eq!(st.st_mode & 0o170000, S_IFDIR);
 
-        assert!(match_devfs_stat(b"/dev/null", 0, 0).is_none());
+        assert!(match_devfs_stat(b"/dev/null").is_none());
     }
 
     #[test]
@@ -551,7 +609,7 @@ mod tests {
             assert_eq!(names, [b"clipboard".as_slice()]);
         }
         assert_eq!(entries[0].1, DT_CHR);
-        let st = match_devfs_stat(b"/dev/kandelo", 0, 0).unwrap();
+        let st = match_devfs_stat(b"/dev/kandelo").unwrap();
         assert_eq!(st.st_mode & 0o170000, S_IFDIR);
     }
 
@@ -565,7 +623,7 @@ mod tests {
         for (_, dtype, _) in entries.iter() {
             assert_eq!(*dtype, DT_CHR);
         }
-        let st = match_devfs_stat(b"/dev/dri", 0, 0).unwrap();
+        let st = match_devfs_stat(b"/dev/dri").unwrap();
         assert_eq!(st.st_mode & 0o170000, S_IFDIR);
     }
 
@@ -582,7 +640,7 @@ mod tests {
         }
         assert!(found, "mice missing from /dev/input listing");
         // /dev/input itself stats as a directory.
-        let st = match_devfs_stat(b"/dev/input", 0, 0).unwrap();
+        let st = match_devfs_stat(b"/dev/input").unwrap();
         assert_eq!(st.st_mode & 0o170000, S_IFDIR);
     }
 

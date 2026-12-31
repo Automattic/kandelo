@@ -274,15 +274,10 @@ ioctl sequence, complete drain, and zero discarded data.
 
 ### Keyboard, pointer, clipboard, sound and screen
 
-Only root and members of a group may open these devices. For others `open` fails
-with `EACCES`.
-
-- `input` (23): `/dev/input/event0`, `event1` and `mice`, and
-  `/dev/kandelo/clipboard`
-- `audio` (29): `/dev/dsp`
-- `video` (44): `/dev/fb0` and `/dev/dri/card0`
-
-`maker` is in all three, so programs started from a terminal can open them.
+Only root and members of the groups `input`, `audio` and `video` may open these
+devices ([which group has which](architecture.md#who-may-open-the-devices)). For
+others `open` fails with `EACCES`. `maker` is in all three, so programs started
+from a terminal can open them.
 
 A program of another user should say why it plays nothing. SDL2 does not: it
 finds no device that it can open and reports `dsp: No such audio device`, not
@@ -291,7 +286,10 @@ finds no device that it can open and reports `dsp: No such audio device`, not
 - A service that needs them runs as a user who is in the group. The image adds
   the user to the group's line in `/etc/group`.
 - A program that a page or a Node.js program starts with `uid` needs
-  `groups: [23, 29, 44]`, or starts through `login`.
+  `groups: Object.values(DEVICE_GROUPS)` (from `@kandelo/host`), or starts through
+  `login`.
+- An image that wants to let everyone in runs `chmod 666` for the device in a
+  boot service.
 - An image with an `/etc/group` of its own needs all three lines. `configureDemoLogin`
   (`images/vfs/lib/demo-login.ts`) adds them.
 
@@ -695,6 +693,7 @@ needs [cross-origin isolation](browser-support.md#required-http-headers).
 |---|---|
 | `NodeComputer` | A computer in a Node.js process |
 | `BrowserComputer` | A computer in a page |
+| `DEVICE_GROUPS` | The IDs of the groups `input`, `audio` and `video`, for `groups` of `spawn` ([what they open](architecture.md#who-may-open-the-devices)) |
 
 The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 `BrowserImageSource`, `BrowserStartOptions`, `GuestTcpConnection`,

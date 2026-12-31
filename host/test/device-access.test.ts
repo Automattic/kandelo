@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { hostKeyPress } from "../src/input/host-input";
+import { DEVICE_GROUPS as DEVICE_GROUP_IDS } from "../src/generated/abi";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { AUDIO_GROUP, DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "./support/device-groups";
@@ -74,6 +75,32 @@ describe.each(DEVICES)("%s", (device, group, gives) => {
     expect(await run(device, options)).toBe(expected);
   }, 60_000);
 });
+
+it("the base rootfs has the groups by the kernel's numbers, with the ordinary account in each", () => {
+  const groups = readFileSync(new URL("../../images/rootfs/etc/group", import.meta.url), "utf8").split("\n");
+  for (const [name, gid] of Object.entries(DEVICE_GROUP_IDS)) expect(groups).toContain(`${name}:x:${gid}:maker`);
+});
+
+it("root can open a device to everyone, and close it again, while the computer runs", async () => {
+  let out = "";
+  const host = new NodeComputer({ onStdout: (_pid, data) => { out += new TextDecoder().decode(data); } });
+  try {
+    await host.start({ from: image });
+    const access = async (options: { uid?: number; gid?: number }, ...args: string[]) => {
+      out = "";
+      const { exit } = await host.spawn("/bin/device-access", ["device-access", "/dev/dsp", ...args], options);
+      return [await exit, out];
+    };
+    const other = { uid: 33, gid: 33 };
+    expect(await access(other, "666")).toEqual([1, "Operation not permitted\n"]);
+    expect(await access({}, "666")).toEqual([0, ""]);
+    expect(await access(other)).toEqual([0, `0:${AUDIO_GROUP} 666 access=1 opened\nREADY\nplays\n`]);
+    expect(await access({}, "600")).toEqual([0, ""]);
+    expect(await access(other)).toEqual([0, `0:${AUDIO_GROUP} 600 access=0 Permission denied\n`]);
+  } finally {
+    await host.destroy();
+  }
+}, 60_000);
 
 it("the render node is open to everyone, because it shows nothing", async () => {
   expect(await run("/dev/dri/renderD128", { uid: 33, gid: 33 })).toContain("666 access=1 opened\n");

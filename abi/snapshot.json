@@ -5,6 +5,7 @@
       "channel_request_wire",
       "computer_request_wire",
       "computer_start_wire",
+      "device_groups",
       "device_notice_wire",
       "export_deny",
       "extension_requests",
@@ -1507,6 +1508,11 @@
     "kandelo.fork.module_state",
     "kandelo.fork.unwind_transport"
   ],
+  "device_groups": {
+    "audio": 29,
+    "input": 23,
+    "video": 44
+  },
   "device_notice_wire": {
     "gpuState": {
       "downAtLimit": 2,
@@ -1812,7 +1818,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 216,
+      "required_host_adapter_version": 217,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2098,7 +2104,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 216,
+    "version": 217,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

@@ -2,6 +2,7 @@
 // the package. Each member here is a promise to them: add one only if somebody
 // outside needs it. All else is behind `internals()`.
 import type { HostDiagnostic } from "../shared/host-diagnostic";
+import { DEVICE_GROUPS as KERNEL_DEVICE_GROUPS } from "../generated/abi";
 import { internals } from "./internals";
 import type { HttpRequest, HttpResponse } from "../networking/in-kernel-http";
 import type { GuestTcpConnection } from "../networking/host-tcp-service";
@@ -32,6 +33,20 @@ export interface ComputerOptions {
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
 }
 
+/**
+ * The IDs of the groups whose members may open the devices of the person who
+ * uses the computer, for `SpawnOptions.groups`. An administrator of the computer
+ * can give a device another group; `stat -c '%g %G' /dev/dsp` says which it has.
+ */
+export const DEVICE_GROUPS: {
+  /** The keyboard, the pointer and the clipboard. */
+  readonly input: number;
+  /** The sound. */
+  readonly audio: number;
+  /** The screen. */
+  readonly video: number;
+} = KERNEL_DEVICE_GROUPS;
+
 /** How to run a program. */
 export interface SpawnOptions {
   env?: string[];
@@ -43,8 +58,8 @@ export interface SpawnOptions {
   /**
    * The process's other groups, at most 32. It has none without this: the
    * computer's `/etc/group` is for programs such as `login`, which read it.
-   * A user other than root needs `input` (23) for the keyboard, the pointer and
-   * the clipboard, `audio` (29) for sound, and `video` (44) for the screen.
+   * A user other than root needs those of `DEVICE_GROUPS` for the keyboard, the
+   * pointer, the clipboard, the sound and the screen.
    */
   groups?: readonly number[];
   /**

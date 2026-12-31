@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DEVICE_GROUPS } from "../../../../host/src/owner/computer";
 import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 
@@ -63,7 +64,7 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
       uid: 1000,
       gid: 1000,
       // Input, sound and screen, as `login` gives them to maker.
-      groups: [23, 29, 44],
+      groups: Object.values(DEVICE_GROUPS),
       env: ["HOME=/home/maker", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "TERM=dumb"],
       cwd: "/home/maker",
       stdin,

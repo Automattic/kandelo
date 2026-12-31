@@ -5518,8 +5518,9 @@ feeds on cancelled gestures, lost capture, blur, or teardown.
 
 ### Who may open the devices
 
-Some devices show, or take, what a person does with the computer, or reach the
-person. They belong to root and a group, with mode `0660`:
+Root owns every device. Most are open to everyone, with mode `0666`. Some show,
+or take, what a person does with the computer, or reach the person. They have a
+group and mode `0660`:
 
 | Group | Devices | What they carry |
 |---|---|---|
@@ -5530,8 +5531,24 @@ person. They belong to root and a group, with mode `0660`:
 `open` checks the owner and mode that `stat` shows, as for a file. The render
 node, `/dev/dri/renderD128`, shows nothing and is open to everyone.
 
-The kernel reserves the numbers (`crates/runtime-core/src/devfs.rs`), and the
-base rootfs declares the groups in `/etc/group` with `maker` as a member.
+Root can change all of that in a running computer, with `chmod`, `chown` and
+`chgrp`. `chmod 666 /dev/dsp` lets every program play sound, and an image whose
+`/etc/group` has other numbers can run `chgrp audio /dev/dsp` when it starts. The
+kernel keeps the change until the computer ends, as the device file systems of
+Linux and the BSDs do (`devfs::Access`). A descriptor that is open already keeps
+working. The directories and links in `/dev`, `/dev/ptmx` and `/dev/tty` cannot
+be changed (`EROFS`).
+
+This table is the one place that lists the numbers. They come from
+`crates/shared` (`device_groups`), an application gets them from
+[`DEVICE_GROUPS`](porting-guide.md#names) of `@kandelo/host`, and the base rootfs
+has them in `/etc/group`, with `maker` as a member. A script should not have
+numbers of its own, because they can be changed. It asks the device:
+
+```sh
+stat -c '%g %G' /dev/dsp    # 29 audio
+```
+
 `login`, `sudo` and the exchange agent give a program the groups of its user
 (`initgroups`). A program that the owner of a computer starts has only those
 that `spawn` was given (`gid` and `groups`). A terminal's keyboard mode is

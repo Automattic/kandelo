@@ -6076,6 +6076,13 @@ What changes between the kernel and its host with
 
 Rebuild the kernel, the host and all programs.
 
+### Host adapter 217
+
+The generated constants have the numbers of the devices' groups
+(`DEVICE_GROUPS`, from `shared::device_groups`). No call and no record changes.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one
