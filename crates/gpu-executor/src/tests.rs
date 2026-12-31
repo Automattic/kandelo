@@ -5662,6 +5662,19 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
     assert_eq!(textures_made(&again), state);
 }
 
+/// The texture, the internal format (0 for a storage), the format, the
+/// type and the bytes of each image that a restore writes.
+fn written(exec: &Executor<RecordingBackend>) -> Vec<(u32, u32, u32, u32, u32)> {
+    let image = |call: Call| match call {
+        Call::TextureImage { image: i, src: Some(src), .. } => {
+            Some((i.texture, i.internalformat, i.format, i.type_, src[0].len))
+        }
+        Call::TextureSubImage { image: i, src, .. } => Some((i.texture, 0, i.format, i.type_, src[0].len)),
+        _ => None,
+    };
+    textures_made(exec).into_iter().filter_map(image).collect()
+}
+
 #[test]
 fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_half_floats() {
     let (short_565, short_4444, short_5551) =
@@ -5703,18 +5716,6 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_
         Command::TexStorage(storage_2d(24, 1, tex::R16F, 1)),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
-    // The texture, the internal format (0 for a storage), the format, the
-    // type and the bytes of each image that a restore writes.
-    let written = |exec: &Executor<RecordingBackend>| -> Vec<(u32, u32, u32, u32, u32)> {
-        let image = |call: Call| match call {
-            Call::TextureImage { image: i, src: Some(src), .. } => {
-                Some((i.texture, i.internalformat, i.format, i.type_, src[0].len))
-            }
-            Call::TextureSubImage { image: i, src, .. } => Some((i.texture, 0, i.format, i.type_, src[0].len)),
-            _ => None,
-        };
-        textures_made(exec).into_iter().filter_map(image).collect()
-    };
     let state = [
         (9, tex::RGB, tex::RGB, short_565, 4),
         (10, tex::RGBA, tex::RGBA, short_4444, 4),
@@ -5750,6 +5751,68 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_and_
     let mut again = restored_from(&mut exec);
     assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
     assert_eq!(written(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_its_copies_with_the_components_of_their_source() {
+    let (short_565, short_4444, short_5551) =
+        (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
+    let copy = |texture, internalformat| Command::TextureCopy(TextureCopy { internalformat, ..copied(texture) });
+    let mut frozen = frozen_with(&[
+        // Framebuffer object 7 holds a sibling of a BO.
+        texture_2d(20),
+        copy(20, tex::RGBA),
+        // The read buffer of framebuffer object 9 is a renderbuffer of
+        // RGBA4, then a texture of 5-5-5-1 texels.
+        rb_create(8),
+        rb_storage(8, fb::RGBA4, 1, 1),
+        texture_2d(10),
+        Command::TextureImage(image_of(10, tex::RGBA, short_5551, 1, 1)),
+        Command::FramebufferCreate { framebuffer: 9 },
+        attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER),
+        attach(9, fb::COLOR_ATTACHMENT1, fb::TEXTURE, 10, tex::TEXTURE_2D),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(21),
+        copy(21, tex::RGBA),
+        texture_2d(22),
+        copy(22, tex::RGB),
+        texture_2d(23),
+        copy(23, tex::LUMINANCE),
+        Command::FramebufferBuffers { framebuffer: 9, draw: 0b0001, read: fb::COLOR_ATTACHMENT1 },
+        texture_2d(24),
+        copy(24, tex::RGBA),
+        // The window.
+        Command::FramebufferBind { framebuffer: 0 },
+        texture_2d(25),
+        copy(25, tex::RGB),
+        // A texture that is a sibling of BO 5.
+        texture_2d(11),
+        Command::TextureFromBo { texture: 11, buffer: 2 },
+        attach(9, fb::COLOR_ATTACHMENT1, fb::TEXTURE, 11, tex::TEXTURE_2D),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(26),
+        copy(26, tex::RGBA),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let state = [
+        (20, tex::RGBA, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+        (21, tex::RGBA, tex::RGBA, short_4444, 2),
+        (22, tex::RGB, tex::RGB, short_565, 2),
+        (23, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, 1),
+        (24, tex::RGBA, tex::RGBA, short_5551, 2),
+        (25, tex::RGB, tex::RGB, tex::UNSIGNED_BYTE, 3),
+        (26, tex::RGBA, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ];
+    let copies = |exec: &Executor<RecordingBackend>| -> Vec<(u32, u32, u32, u32, u32)> {
+        written(exec).into_iter().filter(|image| (20..=26).contains(&image.0)).collect()
+    };
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(copies(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(copies(&again), state);
 }
 
 #[test]
@@ -6274,13 +6337,11 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
-    let copy = copied(9);
     let floats = tex_image(9, tex::TEXTURE_2D, tex::RGBA32F, tex::RGBA, tex::FLOAT, tex::NO_BUFFER);
     let storage = storage_2d(9, 1, tex::RGBA32F, 1);
     for unwritten in [
         Command::TexImage(floats),
         Command::TexStorage(storage),
-        Command::TextureCopy(copy),
         Command::GenerateMipmap { texture: 9 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten]));
@@ -6293,6 +6354,30 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
         let mut exec = restored_from(&mut frozen_with(&gone));
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{unwritten:?}");
     }
+    // No copy into an image of RGBA takes the components of half floats.
+    let copy = [
+        rb_create(8),
+        rb_storage(8, fb::RGBA16F, 1, 1),
+        Command::FramebufferCreate { framebuffer: 9 },
+        attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER),
+        Command::FramebufferBind { framebuffer: 9 },
+        texture_2d(9),
+        Command::TextureCopy(copied(9)),
+    ];
+    let mut exec = restored_from(&mut frozen_with(&copy[..6]));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let mut exec = restored_from(&mut frozen_with(&copy));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // Nor does one from a framebuffer object with no read buffer.
+    let unread = [
+        Command::FramebufferBuffers { framebuffer: 7, draw: 0b0001, read: fb::READ_NONE },
+        texture_2d(9),
+        Command::TextureCopy(copied(9)),
+    ];
+    let mut exec = restored_from(&mut frozen_with(&unread[..2]));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    let mut exec = restored_from(&mut frozen_with(&unread));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
     // The images of its textures are past the budget of one context.
     let levels = tex::MAX_LEVEL_2D + 1;
     let many: Vec<Command> = (1..=8192 / levels as u32 + 1)

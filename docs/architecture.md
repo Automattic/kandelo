@@ -1753,11 +1753,12 @@ format RGBA, red or red-green with texels of half floats, or the sized
 format RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, R8, RG8, R16F, RG16F,
 RGBA16F, DEPTH_COMPONENT16, DEPTH_COMPONENT24, DEPTH_COMPONENT32F,
 DEPTH24_STENCIL8 or DEPTH32F_STENCIL8. A
-`TextureImage`, `TexImage` or `TexStorage` record makes it, or a
-`TextureCopy` record with a sized format, or with an unsized format from a
-window. A copy into an image of an unsized format from a pbuffer or a
-framebuffer object is not carried, because the image takes the components
-of its source. The executor reads each image back from the renderer as
+`TextureImage`, `TexImage`, `TexStorage` or `TextureCopy` record makes
+it. A copy into an image of RGB or RGBA from a framebuffer object gives
+the image the components of its source (OpenGL ES 3.0.6 Table 3.15), so
+the executor records what each `TextureCopy` read: bytes give bytes, and
+packed shorts give 5-6-5 texels for RGB and texels of the type of the
+source for RGBA. The executor reads each image back from the renderer as
 RGBA bytes and packs them into texels of the type of the image, which is
 exact. It reads an image of half floats back as RGBA floats, and each
 float is the value of one half float. It reads the depth and the stencil

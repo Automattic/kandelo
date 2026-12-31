@@ -1548,6 +1548,23 @@ impl Point {
 
 type Attached = Option<Point>;
 
+/// What a `TextureCopy` reads, as the stream leaves it at the command: the
+/// bound framebuffer object (0: the bound surface is the source) and what
+/// each of its color attachment points holds.
+#[derive(Clone, Copy, Debug)]
+struct CopySource {
+    framebuffer: u32,
+    colors: [Attached; fb::COLOR_ATTACHMENTS],
+}
+
+impl CopySource {
+    fn of(framebuffers: &Framebuffers) -> CopySource {
+        let points = framebuffers.objects.get(&framebuffers.bound);
+        let colors = core::array::from_fn(|i| points.and_then(|points| points[fb::color_point(i)]));
+        CopySource { framebuffer: framebuffers.bound, colors }
+    }
+}
+
 /// A context's framebuffer objects (name -> each of `fb::ATTACHMENTS`), and
 /// the bound one (0: the bound surface is the target).
 #[derive(Clone, Debug, Default)]
@@ -3765,7 +3782,7 @@ impl<B: Backend> Executor<B> {
             }
         };
         let Planned {
-            commands, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
+            commands, copies, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
             bo_surfaces, siblings, units, writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
@@ -3936,11 +3953,17 @@ impl<B: Backend> Executor<B> {
             }
             live.units = units;
             let mut tables = interfaces.iter();
+            let mut sources = copies.iter();
             for command in &commands {
                 if let Command::ProgramCreate(create) = command
                     && let Some(table) = tables.next()
                 {
                     live.carried.program(*create, table);
+                }
+                if let Command::TextureCopy(copy) = command
+                    && let Some(source) = sources.next()
+                {
+                    live.carried.copy(copy, source);
                 }
                 live.carried.note(command);
             }
@@ -5263,6 +5286,8 @@ fn pack_end(r: &kgpu_stream::ReadPixelsToBuffer) -> Result<u64, i32> {
 /// table if they change it.
 struct Planned {
     commands: Vec<Command>,
+    /// The source of each `TextureCopy` of `commands`, in order.
+    copies: Vec<CopySource>,
     /// The stream's version (`kgpu_stream::Decoded::version`).
     version: u16,
     surfaces: Surfaces,
@@ -5422,6 +5447,7 @@ fn plan(
         return Err(EPROTO);
     }
     let mut commands = Vec::new();
+    let mut copies = Vec::new();
     let mut records: u32 = 0;
     for item in decoded.records {
         // Stream version 20: the plan of a stream is bounded by its record
@@ -5457,6 +5483,10 @@ fn plan(
             &mut image_plan, device, view.header.context, commands.len(), &command, &textures, &renderbuffers,
             &bo_sibling,
         )?;
+        if let Command::TextureCopy(_) = command {
+            copies.try_reserve(1).map_err(|_| ENOMEM)?;
+            copies.push(CopySource::of(&framebuffers));
+        }
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         if let (Some(object), Some(before)) = (storage, before) {
@@ -5468,6 +5498,7 @@ fn plan(
     }
     Ok(Planned {
         commands,
+        copies,
         version: decoded.version,
         surfaces,
         textures: changed(textures),

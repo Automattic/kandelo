@@ -64,11 +64,11 @@ use kgpu_stream::{
     Command, DrawState, FramebufferAttach, FramebufferTexels,
     MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, RenderbufferStorageMultisample, STREAM_HEADER_SIZE, StateBlock,
     TexImage, TexStorage,
-    TexSubImage, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
+    TexSubImage, TextureCopy, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
-use super::{BoSurface, Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, MAX_TEXTURES_PER_CONTEXT, Point, Twin};
+use super::{BoSurface, CopySource, Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, MAX_TEXTURES_PER_CONTEXT, Point, Twin};
 
 /// The most records one stream of a checkpoint holds: far below
 /// `kgpu_stream::MAX_RECORDS`, so its bytes stay small.
@@ -589,6 +589,54 @@ impl Carried {
         }
     }
 
+    /// A stream of the context ran `copy`, which read `source`.
+    pub fn copy(&mut self, copy: &TextureCopy, source: &CopySource) {
+        let Some(type_) = self.copied(copy, source) else { return self.unwritten(copy.texture) };
+        let size = [copy.width, copy.height];
+        self.image(copy.texture, copy.face, copy.level, size, copy.internalformat, type_);
+    }
+
+    /// The type of the texels of the image that `copy` made from `source`.
+    /// A sized format has its own. A copy from a surface, or into an image
+    /// that is not RGB or RGBA, gives unsigned bytes. A copy into an image
+    /// of RGB or RGBA from a framebuffer object gives the components of
+    /// the image that the read buffer names (ES 3.0.6 Table 3.15): bytes
+    /// from bytes, and from packed shorts 5-6-5 for RGB and the type of the
+    /// source for RGBA. `None` for a source that no row of the table takes,
+    /// or whose components this record does not know.
+    fn copied(&self, copy: &TextureCopy, source: &CopySource) -> Option<u32> {
+        let surface = copy.flip_y || source.framebuffer == 0;
+        if surface || !matches!(copy.internalformat, tex::RGB | tex::RGBA) {
+            return Some(tex::UNSIGNED_BYTE);
+        }
+        let read = self.buffers.get(&source.framebuffer).map_or(fb::COLOR_ATTACHMENT0, |&(_, read)| read);
+        let point = (*source.colors.get(read.wrapping_sub(fb::COLOR_ATTACHMENT0) as usize)?)?;
+        // An object with no image of its own at the point has the storage
+        // of a BO, which is bytes.
+        let read = match point.kind {
+            fb::RENDERBUFFER => match self.storages.get(&point.name) {
+                Some(storage) => {
+                    let Storage { internalformat, size, .. } = (*storage)?;
+                    Image::of(size, internalformat, tex::UNSIGNED_BYTE)?.type_
+                }
+                None => tex::UNSIGNED_BYTE,
+            },
+            _ if self.unwritten.contains(&point.name) => return None,
+            _ => {
+                let image = self.textures.get(&point.name).and_then(|held| held.images.get(&(point.target, point.level)));
+                image.map_or(tex::UNSIGNED_BYTE, |image| image.type_)
+            }
+        };
+        match (copy.internalformat, read) {
+            (_, tex::UNSIGNED_BYTE) => Some(tex::UNSIGNED_BYTE),
+            (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4 | tex::UNSIGNED_SHORT_5_5_5_1) => Some(read),
+            (tex::RGB, tex::UNSIGNED_SHORT_4_4_4_4 | tex::UNSIGNED_SHORT_5_5_5_1 | tex::UNSIGNED_SHORT_5_6_5) => {
+                Some(tex::UNSIGNED_SHORT_5_6_5)
+            }
+            _ => None,
+        }
+    }
+
     /// `texture` has no image and no storage.
     fn empty(&mut self, texture: u32) {
         if let Some(recorded) = self.textures.get_mut(&texture) {
@@ -732,15 +780,6 @@ impl Carried {
             }
             // The storage of a BO takes the place of every image.
             Command::TextureFromBo { texture, .. } => self.empty(texture),
-            // A copy into an image of a sized format gives the components
-            // of that format, and a copy from a window gives unsigned
-            // bytes. Any other copy gives the components of its source.
-            Command::TextureCopy(t) => {
-                if !t.flip_y && tex::FORMATS.contains(&t.internalformat) {
-                    return self.unwritten(t.texture);
-                }
-                self.image(t.texture, t.face, t.level, [t.width, t.height], t.internalformat, tex::UNSIGNED_BYTE);
-            }
             Command::TextureFromImage { texture, .. }
             | Command::TextureOrphan { texture }
             | Command::TextureKeep(TextureKeep { texture, .. }) => self.unwritten(texture),
@@ -792,6 +831,7 @@ impl Carried {
             | Command::SurfaceResolve { .. }
             | Command::TextureCreate { .. }
             | Command::TextureSubImage(_)
+            | Command::TextureCopy(_)
             | Command::TextureCopySub(_)
             | Command::TexSubImage(_)
             | Command::TexCopySub(_)
