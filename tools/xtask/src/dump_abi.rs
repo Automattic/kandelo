@@ -3815,8 +3815,8 @@ pub(crate) fn render_ts_module() -> String {
         size_of::<shared::WasmStatfs>()
     ));
     out.push_str(&format!(
-        "export const STRUCT_SIZE_WPK_DRM_MODE_MODEINFO = {} as const;\n",
-        size_of::<shared::dri::WpkDrmModeModeinfo>()
+        "export const STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO = {} as const;\n",
+        size_of::<shared::dri::KandeloDrmModeModeinfo>()
     ));
     out.push_str(&format!(
         "export const STRUCT_SIZE_WASM_RUSAGE_WIRE = {} as const;\n",
@@ -6751,12 +6751,12 @@ fn wasm_stat_layout() -> Value {
 
 fn marshalled_structs() -> Value {
     use shared::dri::{
-        WpkDrmEventVblank, WpkDrmGemClose, WpkDrmGetCap,
-        WpkDrmGpuBoCreate, WpkDrmModeCardRes, WpkDrmModeCreateDumb, WpkDrmModeCrtcPageFlip,
-        WpkDrmModeDestroyDumb, WpkDrmModeFbCmd2, WpkDrmModeGetConnector, WpkDrmModeGetCrtc,
-        WpkDrmModeGetEncoder, WpkDrmModeMapDumb, WpkDrmModeModeinfo, WpkDrmPrimeHandle,
-        WpkDrmVersion, WpkDrmWaitVblankReply, WpkDrmWaitVblankRequest,
-        WpkDrmModeFbCmd, WpkDrmModeSetPlane,
+        KandeloDrmEventVblank, KandeloDrmGemClose, KandeloDrmGetCap,
+        KandeloDrmGpuBoCreate, KandeloDrmModeCardRes, KandeloDrmModeCreateDumb, KandeloDrmModeCrtcPageFlip,
+        KandeloDrmModeDestroyDumb, KandeloDrmModeFbCmd2, KandeloDrmModeGetConnector, KandeloDrmModeGetCrtc,
+        KandeloDrmModeGetEncoder, KandeloDrmModeMapDumb, KandeloDrmModeModeinfo, KandeloDrmPrimeHandle,
+        KandeloDrmVersion, KandeloDrmWaitVblankReply, KandeloDrmWaitVblankRequest,
+        KandeloDrmModeFbCmd, KandeloDrmModeSetPlane,
     };
     use shared::fbdev::{FbBitfield, FbFixScreenInfo, FbVarScreenInfo};
     use shared::oss::{AudioBufInfo, CountInfo};
@@ -6974,8 +6974,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeCreateDumb".into(),
-        struct_layout!(WpkDrmModeCreateDumb {
+        "KandeloDrmModeCreateDumb".into(),
+        struct_layout!(KandeloDrmModeCreateDumb {
             height,
             width,
             bpp,
@@ -6986,32 +6986,32 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeMapDumb".into(),
-        struct_layout!(WpkDrmModeMapDumb {
+        "KandeloDrmModeMapDumb".into(),
+        struct_layout!(KandeloDrmModeMapDumb {
             handle,
             pad,
             offset
         }),
     );
     structs.insert(
-        "WpkDrmModeDestroyDumb".into(),
-        struct_layout!(WpkDrmModeDestroyDumb { handle }),
+        "KandeloDrmModeDestroyDumb".into(),
+        struct_layout!(KandeloDrmModeDestroyDumb { handle }),
     );
     structs.insert(
-        "WpkDrmGemClose".into(),
-        struct_layout!(WpkDrmGemClose { handle, pad }),
+        "KandeloDrmGemClose".into(),
+        struct_layout!(KandeloDrmGemClose { handle, pad }),
     );
     structs.insert(
-        "WpkDrmPrimeHandle".into(),
-        struct_layout!(WpkDrmPrimeHandle { handle, flags, fd }),
+        "KandeloDrmPrimeHandle".into(),
+        struct_layout!(KandeloDrmPrimeHandle { handle, flags, fd }),
     );
     structs.insert(
-        "WpkDrmGetCap".into(),
-        struct_layout!(WpkDrmGetCap { capability, value }),
+        "KandeloDrmGetCap".into(),
+        struct_layout!(KandeloDrmGetCap { capability, value }),
     );
     structs.insert(
-        "WpkDrmVersion".into(),
-        struct_layout!(WpkDrmVersion {
+        "KandeloDrmVersion".into(),
+        struct_layout!(KandeloDrmVersion {
             version_major,
             version_minor,
             version_patchlevel,
@@ -7024,8 +7024,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmGpuBoCreate".into(),
-        struct_layout!(WpkDrmGpuBoCreate {
+        "KandeloDrmGpuBoCreate".into(),
+        struct_layout!(KandeloDrmGpuBoCreate {
             width,
             height,
             format,
@@ -7033,8 +7033,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeCardRes".into(),
-        struct_layout!(WpkDrmModeCardRes {
+        "KandeloDrmModeCardRes".into(),
+        struct_layout!(KandeloDrmModeCardRes {
             fb_id_ptr,
             crtc_id_ptr,
             connector_id_ptr,
@@ -7050,8 +7050,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeModeinfo".into(),
-        struct_layout!(WpkDrmModeModeinfo {
+        "KandeloDrmModeModeinfo".into(),
+        struct_layout!(KandeloDrmModeModeinfo {
             clock,
             hdisplay,
             hsync_start,
@@ -7070,8 +7070,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeGetCrtc".into(),
-        struct_layout!(WpkDrmModeGetCrtc {
+        "KandeloDrmModeGetCrtc".into(),
+        struct_layout!(KandeloDrmModeGetCrtc {
             set_connectors_ptr,
             count_connectors,
             crtc_id,
@@ -7084,8 +7084,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeGetConnector".into(),
-        struct_layout!(WpkDrmModeGetConnector {
+        "KandeloDrmModeGetConnector".into(),
+        struct_layout!(KandeloDrmModeGetConnector {
             encoders_ptr,
             modes_ptr,
             props_ptr,
@@ -7105,8 +7105,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeGetEncoder".into(),
-        struct_layout!(WpkDrmModeGetEncoder {
+        "KandeloDrmModeGetEncoder".into(),
+        struct_layout!(KandeloDrmModeGetEncoder {
             encoder_id,
             encoder_type,
             crtc_id,
@@ -7114,16 +7114,16 @@ fn marshalled_structs() -> Value {
             possible_clones
         }),
     );
-    structs.insert("WpkDrmModeFbCmd".into(), struct_layout!(WpkDrmModeFbCmd {
+    structs.insert("KandeloDrmModeFbCmd".into(), struct_layout!(KandeloDrmModeFbCmd {
         fb_id, width, height, pitch, bpp, depth, handle
     }));
-    structs.insert("WpkDrmModeSetPlane".into(), struct_layout!(WpkDrmModeSetPlane {
+    structs.insert("KandeloDrmModeSetPlane".into(), struct_layout!(KandeloDrmModeSetPlane {
         plane_id, crtc_id, fb_id, flags, crtc_x, crtc_y, crtc_w, crtc_h,
         src_x, src_y, src_h, src_w
     }));
     structs.insert(
-        "WpkDrmModeFbCmd2".into(),
-        struct_layout!(WpkDrmModeFbCmd2 {
+        "KandeloDrmModeFbCmd2".into(),
+        struct_layout!(KandeloDrmModeFbCmd2 {
             fb_id,
             width,
             height,
@@ -7136,8 +7136,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmModeCrtcPageFlip".into(),
-        struct_layout!(WpkDrmModeCrtcPageFlip {
+        "KandeloDrmModeCrtcPageFlip".into(),
+        struct_layout!(KandeloDrmModeCrtcPageFlip {
             crtc_id,
             fb_id,
             flags,
@@ -7146,8 +7146,8 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmEventVblank".into(),
-        struct_layout!(WpkDrmEventVblank {
+        "KandeloDrmEventVblank".into(),
+        struct_layout!(KandeloDrmEventVblank {
             ev_type,
             length,
             user_data,
@@ -7158,16 +7158,16 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "WpkDrmWaitVblankRequest".into(),
-        struct_layout!(WpkDrmWaitVblankRequest {
+        "KandeloDrmWaitVblankRequest".into(),
+        struct_layout!(KandeloDrmWaitVblankRequest {
             req_type,
             sequence,
             signal
         }),
     );
     structs.insert(
-        "WpkDrmWaitVblankReply".into(),
-        struct_layout!(WpkDrmWaitVblankReply {
+        "KandeloDrmWaitVblankReply".into(),
+        struct_layout!(KandeloDrmWaitVblankReply {
             rep_type,
             sequence,
             tv_sec,
@@ -10415,7 +10415,7 @@ mod tests {
     fn generated_wait_abi_metadata_matches_shared_layouts() {
         let rendered = render_ts_module();
         for expected in [
-            "export const STRUCT_SIZE_WPK_DRM_MODE_MODEINFO = 68 as const;",
+            "export const STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO = 68 as const;",
             "export const STRUCT_SIZE_WASM_RUSAGE_WIRE = 144 as const;",
             "export const WAIT_EVENT_EXITED = 1 as const;",
             "export const WAIT_EVENT_STOPPED = 2 as const;",
@@ -10473,7 +10473,7 @@ mod tests {
                     "channel_data_size": 65536,
                     "channel_header_size": 72,
                     "channel_min_size": 65608,
-                    "magic": 1296781399,
+                    "magic": 1296843851,
                     "manifest_size": 40,
                     "manifest_version": 1,
                     "optional_kernel_features": 0,

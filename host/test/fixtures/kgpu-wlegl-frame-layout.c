@@ -9,13 +9,13 @@
 #include "wayland-native.h"
 #include "wayland-egl-include/wayland-egl-backend.h"
 
-_Static_assert(sizeof(struct wpk_wlegl_frame) == 24, "wpk_wlegl_frame size");
-_Static_assert(offsetof(struct wpk_wlegl_frame, fd) == 0, "fd");
-_Static_assert(offsetof(struct wpk_wlegl_frame, handle) == 4, "handle");
-_Static_assert(offsetof(struct wpk_wlegl_frame, width) == 8, "width");
-_Static_assert(offsetof(struct wpk_wlegl_frame, height) == 12, "height");
-_Static_assert(offsetof(struct wpk_wlegl_frame, owner) == 16, "owner");
-_Static_assert(offsetof(struct wpk_wlegl_frame, bo_owner) == 20, "bo_owner");
+_Static_assert(sizeof(struct kandelo_wlegl_frame) == 24, "kandelo_wlegl_frame size");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, fd) == 0, "fd");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, handle) == 4, "handle");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, width) == 8, "width");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, height) == 12, "height");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, owner) == 16, "owner");
+_Static_assert(offsetof(struct kandelo_wlegl_frame, bo_owner) == 20, "bo_owner");
 _Static_assert(offsetof(struct wl_egl_window, surface) == 40, "wl_egl_window.surface");
 
 int main(void) { return 0; }

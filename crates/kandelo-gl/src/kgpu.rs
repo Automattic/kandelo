@@ -90,7 +90,7 @@ pub trait Device: crate::egl::native::Native {
     /// Whether BO `handle` of `drm` has CPU storage: `MODE_MAP_DUMB`
     /// succeeds only for a CPU-tier BO (a kgpu BO has none, G9).
     fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool;
-    /// `DRM_IOCTL_WPK_CHECK_BO_FORMAT`: `fourcc` names BO `handle`'s storage.
+    /// `DRM_IOCTL_KANDELO_CHECK_BO_FORMAT`: `fourcc` names BO `handle`'s storage.
     fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32>;
     /// The size of dma-buf `fd`'s buffer: `lseek(fd, 0, SEEK_END)`, as on
     /// a Linux dma-buf (then rewound).
@@ -297,7 +297,7 @@ impl Device for KgpuDevice {
 
     fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32> {
         let mut arg = [handle, fourcc];
-        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
+        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
     }
 
     fn dmabuf_size(&mut self, fd: i32) -> Result<u64, i32> {
@@ -575,11 +575,11 @@ mod fake {
         WlPreparePresent { lease: usize, locked: bool },
         WlDispatchRelease { lease: usize },
         WlFinish { lease: usize, present: bool },
-        /// `_wpk_wlegl_release_pending`, with the capsule's `live` lease
+        /// `_kandelo_wlegl_release_pending`, with the capsule's `live` lease
         /// at the call (0 once released).
         WlReleasePending { lease: usize },
         WlSurfaceHold { window: usize },
-        /// `_wpk_wl_surface_release_pending`, with the capsule's hold (0
+        /// `_kandelo_wl_surface_release_pending`, with the capsule's hold (0
         /// once released).
         WlSurfaceRelease { hold: usize },
         WlDiscardInherited { hold: usize, callback: usize, queue: usize },
@@ -748,7 +748,7 @@ mod fake {
         /// allocation (fd, handle), as after a resize the driver missed.
         pub stray: Option<(i32, u32)>,
         /// How many of the next presenting finishes fail without a commit,
-        /// as `_wpk_wlegl_finish(lease, 1)` returns 0 when locking or
+        /// as `_kandelo_wlegl_finish(lease, 1)` returns 0 when locking or
         /// wrapping the front, or the present itself, fails.
         pub fail_presents: u32,
         /// A resize another thread makes between the driver's two
@@ -756,7 +756,7 @@ mod fake {
         /// to this size first (a retarget), then reserves a front of the
         /// new allocation.
         pub resize_at_prepare: Option<(u32, u32)>,
-        /// `wl_surface` holds the driver has (`_wpk_wl_surface_acquire`).
+        /// `wl_surface` holds the driver has (`_kandelo_wl_surface_acquire`).
         pub holds: u32,
     }
 
@@ -776,7 +776,7 @@ mod fake {
 
         /// `wl_egl_window_resize`: refused while a frame is active;
         /// otherwise a new allocation (new fd and handles), announced
-        /// through `_wpk_egl_window_retarget`.
+        /// through `_kandelo_egl_window_retarget`.
         pub fn resize(&mut self, native: usize, width: u32, height: u32) -> bool {
             if self.active || (width, height) == (self.width, self.height) {
                 return false;
@@ -786,7 +786,7 @@ mod fake {
             self.fd += 1;
             self.back += 10;
             self.slots = self.slots.iter().map(|h| h + 10).collect();
-            crate::egl::native::wayland::_wpk_egl_window_retarget(native as *mut core::ffi::c_void) == 1
+            crate::egl::native::wayland::_kandelo_egl_window_retarget(native as *mut core::ffi::c_void) == 1
         }
 
         fn frame(&self, handle: u32) -> crate::egl::native::WlEglFrame {

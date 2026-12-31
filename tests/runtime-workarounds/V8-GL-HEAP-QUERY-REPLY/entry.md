@@ -25,7 +25,7 @@ for both the nested reply and phase receipt on every host.
 
 ## Workaround and its cost
 
-The tagged site is libc/glue/libglesv2_stub.c, _wpk_gl_query_into. It retains
+The tagged site is libc/glue/libglesv2_stub.c, _kandelo_gl_query_into. It retains
 one heap allocation, zeroing and copying replies instead of receiving them
 straight into the application's stack buffer. Compound packets share that
 allocation. Cost is not measured here. This does not add engine detection,

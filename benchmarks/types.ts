@@ -41,7 +41,7 @@ export interface BenchmarkArtifactDirectory {
 }
 
 export interface ForkBenchSymbolReport {
-  hasWpkForkSymbols: boolean;
+  hasKandeloForkSymbols: boolean;
   hasLegacyForkSymbols: boolean;
   matchedSymbols: string[];
   expected: "kandelo_fork_without_legacy" | "unknown";

@@ -1,8 +1,8 @@
 /**
- * PR7 Phase-1 gate: libwpkdraw rasterizes into a caller-owned heap buffer.
+ * PR7 Phase-1 gate: libkandelodraw rasterizes into a caller-owned heap buffer.
  *
- * Spawns programs/wpkdraw_smoke.c under a NodeComputer. The program wraps
- * a heap buffer as a wpk_surface, fills a red rect, and renders "OK" text —
+ * Spawns programs/kandelodraw_smoke.c under a NodeComputer. The program wraps
+ * a heap buffer as a kandelo_surface, fills a red rect, and renders "OK" text —
  * all pure CPU, no compositor and no KMS. It self-reports a sampled rect
  * pixel and the glyph coverage over stdout, which we assert here (there is
  * no framebuffer to read back). Skips if the binary isn't built.
@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { NodeComputer } from "../src/owner/node/computer";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 
-const bin = tryResolveBinary("programs/wpkdraw_smoke.wasm");
+const bin = tryResolveBinary("programs/kandelodraw_smoke.wasm");
 const hasBinary = !!bin;
 
 function loadBytes(path: string): ArrayBuffer {
@@ -20,7 +20,7 @@ function loadBytes(path: string): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
-describe("wpkdraw — CPU raster into a wrapped heap buffer", () => {
+describe("kandelodraw — CPU raster into a wrapped heap buffer", () => {
   it.skipIf(!hasBinary)(
     "fills a red rect and renders glyph coverage",
     async () => {
@@ -32,7 +32,7 @@ describe("wpkdraw — CPU raster into a wrapped heap buffer", () => {
 
       try {
         await host.start({ from: "host" });
-        const code = await (await host.spawn(loadBytes(bin!), ["wpkdraw_smoke"], {})).exit;
+        const code = await (await host.spawn(loadBytes(bin!), ["kandelodraw_smoke"], {})).exit;
         expect(code, out.value).toBe(0);
 
         // Opaque red fill landed in the sampled pixel (ARGB8888).
@@ -91,7 +91,7 @@ describe("wpkdraw — CPU raster into a wrapped heap buffer", () => {
         expect(scaledAscent, out.value).not.toBeNull();
         expect(Number(scaledAscent![1])).toBeGreaterThan(0);
 
-        expect(out.value).toContain("WPKDRAW_SMOKE_OK");
+        expect(out.value).toContain("KANDELODRAW_SMOKE_OK");
       } finally {
         await host.destroy().catch(() => {});
       }

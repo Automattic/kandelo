@@ -14,7 +14,7 @@ static int raw_socket_observer(int domain,int type,int protocol){
 }
 static unsigned native_allocation_fail,native_fail_closure;
 #undef calloc
-void *wpk_native_calloc(size_t count,size_t bytes){
+void *kandelo_native_calloc(size_t count,size_t bytes){
     if(native_allocation_fail||(native_fail_closure&&count==1&&bytes==sizeof(struct wl_closure))){
         native_allocation_fail=native_fail_closure=0;errno=ENOMEM;return NULL;
     }
@@ -25,7 +25,7 @@ static struct wl_event_queue *raw_queue;
 static struct wl_proxy *raw_buffer;
 static uint32_t raw_created_id;
 static int raw_pair[2],raw_mode,raw_callbacks,raw_exit=1,raw_ready,raw_fd_was_open,raw_state_was_unsealed;
-void _wpk_egl_request_native_drain(void){
+void _kandelo_egl_request_native_drain(void){
     assert(!pthread_mutex_trylock(&capture_publication_mutex));pthread_mutex_unlock(&capture_publication_mutex);raw_ready++;
 }
 static void raw_handler(const char *format,va_list args){
@@ -39,10 +39,10 @@ static void raw_handler(const char *format,va_list args){
         if(raw_mode==3&&raw_display->last_error!=EPROTO)raw_state_was_unsealed=1;
         if((raw_mode==1||raw_mode==4)&&raw_display->last_error!=ENOMEM)raw_state_was_unsealed=1;
     }
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
     assert(!raw_fd_was_open&&!raw_state_was_unsealed);
-    assert(wpk_wl_raw_retirements&&wpk_wl_raw_retirements->native_returned);
-    if(raw_mode==4){assert(wpk_wl_raw_retirements->proxy.live);raw_created_id=wl_proxy_get_id(wpk_wl_raw_retirements->proxy.live);}
+    assert(kandelo_wl_raw_retirements&&kandelo_wl_raw_retirements->native_returned);
+    if(raw_mode==4){assert(kandelo_wl_raw_retirements->proxy.live);raw_created_id=wl_proxy_get_id(kandelo_wl_raw_retirements->proxy.live);}
 #endif
     if(raw_exit)pthread_exit(NULL);
 }
@@ -53,11 +53,11 @@ static void *raw_operation(void *unused){
         char path[256];memset(path,'x',sizeof path);path[0]='/';path[sizeof path-1]=0;
         assert(!wl_display_connect(path));
     }else if(raw_mode==1){
-        assert(_wpk_drm_actor_prepare());native_allocation_fail=1;
+        assert(_kandelo_drm_actor_prepare());native_allocation_fail=1;
         struct wl_proxy *proxy=raw_buffer;raw_buffer=NULL;
         wl_proxy_marshal_array_flags(proxy,WL_BUFFER_DESTROY,NULL,1,WL_MARSHAL_FLAG_DESTROY,NULL);
     }else if(raw_mode==4){
-        assert(_wpk_drm_actor_prepare());native_fail_closure=1;
+        assert(_kandelo_drm_actor_prepare());native_fail_closure=1;
         union wl_argument args[1]={{.o=NULL}};
         (void)wl_proxy_marshal_array_flags((void*)raw_display,WL_DISPLAY_GET_REGISTRY,&wl_registry_interface,1,0,args);
     }else if(raw_mode==3)(void)wl_display_dispatch(raw_display);
@@ -78,12 +78,12 @@ int main(int argc,char **argv){
     }
     wl_log_set_handler_client(raw_handler);pthread_t worker;assert(!pthread_create(&worker,NULL,raw_operation,NULL));
     assert(!pthread_join(worker,NULL)&&raw_callbacks==1);
-#ifndef WPK_WL_RAW_ENTRY_ENABLED
+#ifndef KANDELO_WL_RAW_ENTRY_ENABLED
     printf("OBS raw handler exit constructor_fd_open=%d native_state_unsealed=%d\n",raw_fd_was_open,raw_state_was_unsealed);
     assert(raw_fd_was_open||raw_state_was_unsealed);return 42;
 #else
-    assert(raw_ready&&wpk_wl_raw_retirements);raw_exit=0;
-    assert(!_wpk_wl_raw_drain_deferred()&&!wpk_wl_raw_retirements);
+    assert(raw_ready&&kandelo_wl_raw_retirements);raw_exit=0;
+    assert(!_kandelo_wl_raw_drain_deferred()&&!kandelo_wl_raw_retirements);
     assert(raw_callbacks==((raw_mode==0||raw_mode==1||raw_mode==4)?2:1));
     if(raw_mode==4)assert(raw_created_id&&wl_map_lookup_flags(&raw_display->objects,raw_created_id)&WL_MAP_ENTRY_ZOMBIE);
     wl_log_set_handler_client(raw_quiet);

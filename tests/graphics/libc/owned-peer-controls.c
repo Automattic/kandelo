@@ -40,7 +40,7 @@ static struct graphics_peer_file *open_file(uint32_t node){
 static int close_alias(struct graphics_peer_file *file,int fd){assert(fd>=0&&fd<64&&aliases[fd]==file);aliases[fd]=NULL;return release_file(file);}
 static struct graphics_peer_file *acquire_file(int fd,uint32_t flags){
     struct graphics_peer_file *file=fd>=0&&fd<64?aliases[fd]:NULL;if(!file){errno=EBADF;return NULL;}
-    retain_file(file);if(flags&WPK_DRM_OWNED_CONSUME_FD)close_alias(file,fd);return file;
+    retain_file(file);if(flags&KANDELO_DRM_OWNED_CONSUME_FD)close_alias(file,fd);return file;
 }
 static int alias_matches(struct graphics_peer_file *file,int fd){return fd>=0&&fd<64&&aliases[fd]==file;}
 static int duplicate_file(struct graphics_peer_file *file,int previous,int borrowed){
@@ -62,9 +62,9 @@ static int device_ioctl(struct graphics_peer_file *file,uint32_t request,void *b
     if(count)assert(proofs[0].offset==0&&proofs[0].handle==77&&atomic_load(&shared->objects[id].holds));
     words[1]=id;return 0;
 }
-static int bo_info(struct graphics_peer_file *file,uint32_t handle,uint64_t *identity,struct wpk_drm_bo_info *info){
+static int bo_info(struct graphics_peer_file *file,uint32_t handle,uint64_t *identity,struct kandelo_drm_bo_info *info){
     assert(handle==77);*identity=atomic_load(&shared->names[file->identity]);assert(*identity);
-    *info=(struct wpk_drm_bo_info){4096,32,32,128,0x34324258,0,0};return 0;
+    *info=(struct kandelo_drm_bo_info){4096,32,32,128,0x34324258,0,0};return 0;
 }
 static void bo_retain(struct graphics_peer_file *file,uint32_t handle,uint64_t identity){
     assert(handle==77&&shared->objects[identity].file==file->identity);atomic_fetch_add(&shared->objects[identity].holds,1);
@@ -89,47 +89,47 @@ static pthread_cond_t drain_condition=PTHREAD_COND_INITIALIZER;
 static _Thread_local int drainer_thread;
 static int pause_read,drain_paused,drain_continue;
 static unsigned fail_before_release;
-static struct wpk_drm_owner *first_retirement;
+static struct kandelo_drm_owner *first_retirement;
 int control_ioctl(int fd,unsigned long request,...){
-    assert(fd==-1&&request==WPK_DRM_IOCTL_OWNED_RESOURCE);va_list args;va_start(args,request);struct wpk_drm_owned_packet *p=va_arg(args,void *);va_end(args);
+    assert(fd==-1&&request==KANDELO_DRM_IOCTL_OWNED_RESOURCE);va_list args;va_start(args,request);struct kandelo_drm_owned_packet *p=va_arg(args,void *);va_end(args);
     unsigned action=p->action;
-    if(action==WPK_DRM_OWNED_RELEASE&&fail_before_release){fail_before_release=0;errno=EAGAIN;return -1;}
+    if(action==KANDELO_DRM_OWNED_RELEASE&&fail_before_release){fail_before_release=0;errno=EAGAIN;return -1;}
     int rc=graphics_peer_ioctl(&ops,p);
     /* The kernel entry has completed and released its gate; another guest
      * thread may now fork before this drainer observes its C return. */
-    if(action==WPK_DRM_OWNED_READ_LAST&&drainer_thread&&pause_read){
+    if(action==KANDELO_DRM_OWNED_READ_LAST&&drainer_thread&&pause_read){
         assert(!rc);pthread_mutex_lock(&drain_mutex);pause_read=0;drain_paused=1;pthread_cond_broadcast(&drain_condition);
         while(!drain_continue)pthread_cond_wait(&drain_condition,&drain_mutex);
         pthread_mutex_unlock(&drain_mutex);
     }
     return rc;
 }
-static void release(struct wpk_drm_owner **owner){assert(!_wpk_drm_owned_release(owner)&&!*owner);}
-static struct wpk_drm_owner *create(struct wpk_drm_owner *file){struct wpk_drm_owner *bo=NULL;uint32_t handle=0;assert(!_wpk_drm_owned_ioctl(file,CREATE,&handle,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo)&&handle==77&&bo);return bo;}
-static unsigned inspect(struct wpk_drm_owner *file,struct wpk_drm_owner *bo){uint32_t words[2]={77,0};struct wpk_drm_bo_binding proof={0,bo};assert(!_wpk_drm_owned_ioctl_bo(file,INSPECT,words,8,NULL,0,NULL,bo?&proof:NULL,bo?1:0));return words[1];}
+static void release(struct kandelo_drm_owner **owner){assert(!_kandelo_drm_owned_release(owner)&&!*owner);}
+static struct kandelo_drm_owner *create(struct kandelo_drm_owner *file){struct kandelo_drm_owner *bo=NULL;uint32_t handle=0;assert(!_kandelo_drm_owned_ioctl(file,CREATE,&handle,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo)&&handle==77&&bo);return bo;}
+static unsigned inspect(struct kandelo_drm_owner *file,struct kandelo_drm_owner *bo){uint32_t words[2]={77,0};struct kandelo_drm_bo_binding proof={0,bo};assert(!_kandelo_drm_owned_ioctl_bo(file,INSPECT,words,8,NULL,0,NULL,bo?&proof:NULL,bo?1:0));return words[1];}
 static void raw_gem_close(unsigned file){unsigned id=atomic_exchange(&shared->names[file],0);assert(id);atomic_store(&shared->objects[id].named,0);}
 static void init(void){shared=mmap(NULL,sizeof *shared,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);assert(shared!=MAP_FAILED);memset(shared,0,sizeof *shared);}
 static void trigger_retirement(void){
-    struct wpk_drm_owner *fresh=NULL;assert(!_wpk_drm_owned_open(1,&fresh));_wpk_drm_owned_retire(&fresh);assert(!fresh);
+    struct kandelo_drm_owner *fresh=NULL;assert(!_kandelo_drm_owned_open(1,&fresh));_kandelo_drm_owned_retire(&fresh);assert(!fresh);
 }
 static void *drain_on_worker(void *unused){
     (void)unused;drainer_thread=1;
-    if(first_retirement){struct wpk_drm_owner *owner=first_retirement;first_retirement=NULL;_wpk_drm_owned_retire(&owner);assert(!owner);}
+    if(first_retirement){struct kandelo_drm_owner *owner=first_retirement;first_retirement=NULL;_kandelo_drm_owned_retire(&owner);assert(!owner);}
     else trigger_retirement();return NULL;
 }
-static void queue_unknown(struct wpk_drm_owner **owner,unsigned existing,int nonentry){
-    if(nonentry)fail_before_release=1;else graphics_peer_lose_action=WPK_DRM_OWNED_RELEASE;
+static void queue_unknown(struct kandelo_drm_owner **owner,unsigned existing,int nonentry){
+    if(nonentry)fail_before_release=1;else graphics_peer_lose_action=KANDELO_DRM_OWNED_RELEASE;
     /* Initial recovery plus one bounded pass must each remain unknown. */
-    graphics_peer_lose_reads=existing+2;_wpk_drm_owned_retire(owner);
+    graphics_peer_lose_reads=existing+2;_kandelo_drm_owned_retire(owner);
     assert(!*owner&&atomic_load(&allocations)==existing+1&&!graphics_peer_lose_reads);
 }
-static void queue_fork_control(const char *name,struct wpk_drm_owner **file){
+static void queue_fork_control(const char *name,struct kandelo_drm_owner **file){
     int nonentry=!strcmp(name,"queue-fork-nonentry"),multiple=!strcmp(name,"queue-fork-multiple"),unknown=!strcmp(name,"queue-fork-unknown");
     int first=!strcmp(name,"queue-fork-first");
     unsigned queued=1;
-    if(first){first_retirement=*file;*file=NULL;graphics_peer_lose_action=WPK_DRM_OWNED_RELEASE;}
+    if(first){first_retirement=*file;*file=NULL;graphics_peer_lose_action=KANDELO_DRM_OWNED_RELEASE;}
     else queue_unknown(file,0,nonentry);
-    if(multiple){struct wpk_drm_owner *second=NULL;assert(!_wpk_drm_owned_open(1,&second));queue_unknown(&second,1,0);queued++;}
+    if(multiple){struct kandelo_drm_owner *second=NULL;assert(!_kandelo_drm_owned_open(1,&second));queue_unknown(&second,1,0);queued++;}
     pthread_mutex_lock(&drain_mutex);pause_read=1;pthread_mutex_unlock(&drain_mutex);
     pthread_t worker;assert(!pthread_create(&worker,NULL,drain_on_worker,NULL));
     pthread_mutex_lock(&drain_mutex);while(!drain_paused)pthread_cond_wait(&drain_condition,&drain_mutex);pthread_mutex_unlock(&drain_mutex);
@@ -148,35 +148,35 @@ static void queue_fork_control(const char *name,struct wpk_drm_owner **file){
     assert(!pthread_join(worker,NULL)&&!atomic_load(&allocations));
 }
 int main(int argc,char **argv){
-    assert(argc==2);init();const char *name=argv[1];struct wpk_drm_owner *file=NULL,*bo=NULL;
+    assert(argc==2);init();const char *name=argv[1];struct kandelo_drm_owner *file=NULL,*bo=NULL;
     if(!strcmp(name,"cold-fork-unknown")){
-        graphics_peer_lose_action=WPK_DRM_OWNED_OPEN;graphics_peer_lose_reads=1;
-        assert(_wpk_drm_owned_open(1,&file)<0&&file);
-    }else assert(!_wpk_drm_owned_open(1,&file));
+        graphics_peer_lose_action=KANDELO_DRM_OWNED_OPEN;graphics_peer_lose_reads=1;
+        assert(_kandelo_drm_owned_open(1,&file)<0&&file);
+    }else assert(!_kandelo_drm_owned_open(1,&file));
     if(!strncmp(name,"queue-fork-",11)){queue_fork_control(name,&file);}
     else if(!strcmp(name,"fd-reuse")){
-        int fd=_wpk_drm_owned_fd(file,-1,0);assert(fd==10);struct graphics_peer_file *original=aliases[fd];close_alias(original,fd);
+        int fd=_kandelo_drm_owned_fd(file,-1,0);assert(fd==10);struct graphics_peer_file *original=aliases[fd];close_alias(original,fd);
         aliases[fd]=open_file(1);bo=create(file);assert(inspect(file,bo)==1&&shared->objects[1].file==original->identity);
         release(&bo);release(&file);assert(aliases[fd]->refs==1&&atomic_load(&shared->pins)==1);close_alias(aliases[fd],fd);
     }else if(!strcmp(name,"same-file-handle-reuse")){
         bo=create(file);unsigned first=inspect(file,bo);uint64_t mapped=0;
-        assert(!_wpk_drm_owned_map_bo(file,bo,0,4096,0,PROT_READ|PROT_WRITE,MAP_SHARED,&mapped));*(unsigned char *)(uintptr_t)mapped=31;
-        raw_gem_close(1);struct wpk_drm_owner *replacement=create(file);unsigned second=inspect(file,replacement);assert(first!=second);
+        assert(!_kandelo_drm_owned_map_bo(file,bo,0,4096,0,PROT_READ|PROT_WRITE,MAP_SHARED,&mapped));*(unsigned char *)(uintptr_t)mapped=31;
+        raw_gem_close(1);struct kandelo_drm_owner *replacement=create(file);unsigned second=inspect(file,replacement);assert(first!=second);
         assert(inspect(file,bo)==first&&inspect(file,NULL)==second);uint64_t later=0;
-        assert(!_wpk_drm_owned_map_bo(file,bo,0,4096,0,PROT_READ|PROT_WRITE,MAP_SHARED,&later)&&later==mapped&&*(unsigned char *)(uintptr_t)later==31);
+        assert(!_kandelo_drm_owned_map_bo(file,bo,0,4096,0,PROT_READ|PROT_WRITE,MAP_SHARED,&later)&&later==mapped&&*(unsigned char *)(uintptr_t)later==31);
         release(&bo);assert(atomic_load(&shared->names[1])==second&&atomic_load(&shared->objects[second].holds)==1);
         release(&replacement);release(&file);
     }else if(!strcmp(name,"create-lost")){
-        graphics_peer_lose_action=WPK_DRM_OWNED_IOCTL;bo=create(file);assert(atomic_load(&shared->mutations)==1);release(&bo);release(&file);
+        graphics_peer_lose_action=KANDELO_DRM_OWNED_IOCTL;bo=create(file);assert(atomic_load(&shared->mutations)==1);release(&bo);release(&file);
     }else if(!strcmp(name,"dup-lost-reused")){
-        replace_dup=1;graphics_peer_lose_action=WPK_DRM_OWNED_DUP_FD;
-        assert(_wpk_drm_owned_fd(file,-1,0)<0&&errno==EBADF&&atomic_load(&shared->opens)==2);
+        replace_dup=1;graphics_peer_lose_action=KANDELO_DRM_OWNED_DUP_FD;
+        assert(_kandelo_drm_owned_fd(file,-1,0)<0&&errno==EBADF&&atomic_load(&shared->opens)==2);
         release(&file);assert(aliases[10]&&atomic_load(&shared->pins)==1);close_alias(aliases[10],10);
     }else if(!strcmp(name,"release-lost")){
-        bo=create(file);graphics_peer_lose_action=WPK_DRM_OWNED_BO_RELEASE;release(&bo);assert(!atomic_load(&shared->objects[1].holds));release(&file);
+        bo=create(file);graphics_peer_lose_action=KANDELO_DRM_OWNED_BO_RELEASE;release(&bo);assert(!atomic_load(&shared->objects[1].holds));release(&file);
     }else if(!strcmp(name,"fork-parent-first")||!strcmp(name,"fork-child-first")||!strcmp(name,"cold-fork-unknown")||!strcmp(name,"capture-fork-unknown")){
         int capture=!strcmp(name,"capture-fork-unknown");
-        if(capture){graphics_peer_lose_action=WPK_DRM_OWNED_IOCTL;graphics_peer_lose_reads=1;uint32_t handle=0;assert(_wpk_drm_owned_ioctl(file,CREATE,&handle,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo)<0&&bo);}
+        if(capture){graphics_peer_lose_action=KANDELO_DRM_OWNED_IOCTL;graphics_peer_lose_reads=1;uint32_t handle=0;assert(_kandelo_drm_owned_ioctl(file,CREATE,&handle,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo)<0&&bo);}
         else if(strcmp(name,"cold-fork-unknown"))bo=create(file);
         int ready[2],proceed[2];assert(!pipe(ready)&&!pipe(proceed));pid_t child=fork();assert(child>=0);
         if(!child){close(ready[0]);close(proceed[1]);assert(write(ready[1],"r",1)==1);char byte;assert(read(proceed[0],&byte,1)==1);

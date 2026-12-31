@@ -1,7 +1,7 @@
 /*
  * Native unit test for the VT100 core in programs/wlterm/vt100.c.
  *
- * vt100.c depends on wpkdraw only for vt100_render, which these cases never
+ * vt100.c depends on kandelodraw only for vt100_render, which these cases never
  * call; the stubs below satisfy the link, as editor_test.c stubs the SDL2
  * renderer. Driven by host/test/wlterm-vt100-unit.test.ts, compiled with
  * -fsanitize=undefined so an arithmetic overflow aborts instead of passing
@@ -12,18 +12,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
-/* ---- wpkdraw stubs (vt100_render only) ---------------------------------- */
-int wpk_text_width(struct wpk_font *f, const char *s) { (void)f; (void)s; return 8; }
-int wpk_font_height_px(struct wpk_font *f) { (void)f; return 16; }
-int wpk_font_ascent_px(struct wpk_font *f) { (void)f; return 12; }
-void wpk_rect(struct wpk_surface *s, int x, int y, int w, int h, wpk_color c) {
+/* ---- kandelodraw stubs (vt100_render only) ---------------------------------- */
+int kandelo_text_width(struct kandelo_font *f, const char *s) { (void)f; (void)s; return 8; }
+int kandelo_font_height_px(struct kandelo_font *f) { (void)f; return 16; }
+int kandelo_font_ascent_px(struct kandelo_font *f) { (void)f; return 12; }
+void kandelo_rect(struct kandelo_surface *s, int x, int y, int w, int h, kandelo_color c) {
     (void)s; (void)x; (void)y; (void)w; (void)h; (void)c;
 }
-void wpk_text(struct wpk_surface *s, struct wpk_font *f, int x, int y,
-              const char *utf8, wpk_color c) {
+void kandelo_text(struct kandelo_surface *s, struct kandelo_font *f, int x, int y,
+              const char *utf8, kandelo_color c) {
     (void)s; (void)f; (void)x; (void)y; (void)utf8; (void)c;
 }
 

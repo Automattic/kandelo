@@ -1952,7 +1952,7 @@ fn set_display_buffer(op: &mut abi::DisplayOp, buffer: u32) {
     }
 }
 
-/// A kgpu BO was allocated (`WPK_CREATE_GPU_BO` on a display computer); the
+/// A kgpu BO was allocated (`KANDELO_CREATE_GPU_BO` on a display computer); the
 /// device asks the executor for its storage at its next entry.
 pub(crate) fn note_bo_created(bo: BoId, width: u32, height: u32, fourcc: u32) -> Result<(), Errno> {
     with_shared(|shared| {

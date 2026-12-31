@@ -32,7 +32,7 @@ pub type PrimeCookie = u64;
 /// Storage tier of a bo. `CpuShared` bos (`MODE_CREATE_DUMB`) are backed
 /// by a host SAB, LINEAR and CPU-mmap'able.
 ///
-/// `Kgpu` bos (`WPK_CREATE_GPU_BO` on a kgpu display computer, Rust GPU
+/// `Kgpu` bos (`KANDELO_CREATE_GPU_BO` on a kgpu display computer, Rust GPU
 /// slice 5 ruling G9) are device storage the kgpu executor allocates from
 /// the kernel's `BoCreate` record; the kernel worker holds nothing of them,
 /// so the CPU cannot reach their contents.
@@ -61,7 +61,7 @@ pub struct GbmBo {
     pub refcount: u32,
     pub prime_cookie: Option<PrimeCookie>,
     pub tier: BoTier,
-    /// The DRM fourcc a kgpu bo's storage holds (from `WPK_CREATE_GPU_BO`);
+    /// The DRM fourcc a kgpu bo's storage holds (from `KANDELO_CREATE_GPU_BO`);
     /// 0 for a CPU-tier bo, whose bytes any format may describe.
     pub format: u32,
     /// The buffer's implicit fences (`dma_buf.resv`), set and read through

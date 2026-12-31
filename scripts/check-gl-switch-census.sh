@@ -19,7 +19,7 @@ patterns=(
   $'webgl-bridge\thost/src/webgl'
   $'host-gl-imports\thost_gl_'
   $'c-stubs\tgl_abi\\.h|libegl_stub|libglesv2_stub|build-gles-stubs'
-  $'stub-private-egl\twpkEgl[A-Z]'
+  $'stub-private-egl\tkandeloEgl[A-Z]'
   $'display-opt-in\tkms-gl-scanout|"kgpu-display"|\\bgpuDisplay\\b|\\bkgpuDisplay\\b|KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE|OLD_STACK_ACTIVITY_ON_DISPLAY_MACHINE'
   $'presenters\tkms-bitmap-(display|recovery|relay)|dri/cursor-plane|dri/kms-gamma'
   $'kgpu-v1\tkandelo\\.kgpu\\.v1|\\bKGPU_V1\\b|\\bkgpu_v1\\b'

@@ -754,7 +754,7 @@ RUBY_MAKE_ARGS=(
 # unless a script asked for it (-rrubygems).
 #
 # Here miniruby can run: build the wasm32 miniruby and run the same
-# generator, with upstream's MINIRUBY flags, inside a Kandelo machine, so the
+# generator, with upstream's MINIRUBY flags, inside a Kandelo computer, so the
 # instruction sequences are the target's own. builtin_binary.rbbin's own make
 # rule (BUILTIN_BINARY=no) has no prerequisites, so make keeps this file, and
 # builtin.o, which depends on it, is compiled with it.

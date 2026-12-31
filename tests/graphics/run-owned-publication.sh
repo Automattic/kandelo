@@ -5,7 +5,7 @@ mkdir -p "$root/.scratch"
 out="$(mktemp -d "$root/.scratch/owned-publication.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 clang -std=c11 -g -O1 -Wall -Wextra -Werror -Wno-unused-function -pthread \
- -fsanitize=undefined -fno-sanitize-recover=all -DWPK_CAPTURE_GUARD \
+ -fsanitize=undefined -fno-sanitize-recover=all -DKANDELO_CAPTURE_GUARD \
  -I"$root/libc/glue" -I"$root/tests/graphics/libc" \
  "$root/tests/graphics/libc/drm-owned-publication.c" "$root/tests/graphics/libc/native-graphics-optional.c" -o "$out/publication"
 for name in known-child-blocked fork-establish fork-complete fork-recovery-claim fork-recovery-complete fork-recovery-retire fork-completed-claim;do

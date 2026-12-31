@@ -951,7 +951,7 @@ fn read_input_state(
             // corrupted/forged fork stream.
             if ring_len > crate::ofd::INPUT_RING_MAX_BYTES
                 || ring_len % core::mem::size_of::<
-                    wasm_posix_shared::input::WpkInputEvent,
+                    wasm_posix_shared::input::KandeloInputEvent,
                 >() != 0
             {
                 return Err(Errno::EINVAL);

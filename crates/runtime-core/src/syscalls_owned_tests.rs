@@ -159,7 +159,7 @@ fn owned_resource_bo_proof_survives_external_gem_close_and_ordinary_map_is_refus
     close[..4].copy_from_slice(&handle.to_le_bytes());
     sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GEM_CLOSE, &mut close).unwrap();
     assert!(crate::dri::with_registry(|r| r.get(bo).is_some()));
-    let mut check = operation(token, 2, DRM_IOCTL_WPK_CHECK_BO_FORMAT, 20);
+    let mut check = operation(token, 2, DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, 20);
     check.flags = W::BO_BINDINGS;
     for (offset, value) in [(0, handle), (8, 1), (12, 0), (16, captured.source_token)] {
         check.body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -570,7 +570,7 @@ fn owned_resource_malformed_bo_binding_is_rejected_before_any_effect() {
     let token = acquire(&mut proc, &mut host, fd, 1);
     let captured = create(&mut proc, &mut host, token, 1);
     let bo = created_bo(&proc, fd, &captured);
-    let mut packet = operation(token, 2, DRM_IOCTL_WPK_CHECK_BO_FORMAT, 20);
+    let mut packet = operation(token, 2, DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, 20);
     packet.flags = W::BO_BINDINGS;
     for (offset, value) in [
         (0, word(&captured, 16)),

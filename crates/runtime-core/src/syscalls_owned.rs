@@ -156,7 +156,7 @@ fn bo_field(request: u32, offset: u32) -> bool {
     match request {
         DRM_IOCTL_MODE_MAP_DUMB
         | DRM_IOCTL_PRIME_HANDLE_TO_FD
-        | DRM_IOCTL_WPK_CHECK_BO_FORMAT => offset == 0,
+        | DRM_IOCTL_KANDELO_CHECK_BO_FORMAT => offset == 0,
         DRM_IOCTL_MODE_ADDFB2 => matches!(offset, 20 | 24 | 28 | 32),
         DRM_IOCTL_MODE_ADDFB => offset == 24,
         _ => false,
@@ -274,8 +274,8 @@ fn fd_result_offset(request: u32) -> Option<usize> {
 fn bo_result_offset(request: u32) -> Option<usize> {
     use wasm_posix_shared::dri::*;
     match request {
-        DRM_IOCTL_MODE_CREATE_DUMB => Some(core::mem::offset_of!(WpkDrmModeCreateDumb, handle)),
-        DRM_IOCTL_WPK_CREATE_GPU_BO => Some(8),
+        DRM_IOCTL_MODE_CREATE_DUMB => Some(core::mem::offset_of!(KandeloDrmModeCreateDumb, handle)),
+        DRM_IOCTL_KANDELO_CREATE_GPU_BO => Some(8),
         DRM_IOCTL_PRIME_FD_TO_HANDLE => Some(0),
         _ => None,
     }

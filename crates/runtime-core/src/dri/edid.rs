@@ -30,7 +30,7 @@
 //!   space (with the sRGB primaries), DPMS active-off (DPMS Off darkens the
 //!   CRTC).
 
-use wasm_posix_shared::dri::WpkDrmModeModeinfo;
+use wasm_posix_shared::dri::KandeloDrmModeModeinfo;
 
 pub const EDID_LEN: usize = 128;
 
@@ -48,7 +48,7 @@ const FLAG_INTERLACE: u32 = 1 << 4;
 
 /// One 18-byte detailed timing descriptor for `mode` at `mm` millimetres,
 /// or `None` when the timing does not fit the descriptor's fields.
-fn detailed_timing(mode: &WpkDrmModeModeinfo, (mm_w, mm_h): (u32, u32)) -> Option<[u8; 18]> {
+fn detailed_timing(mode: &KandeloDrmModeModeinfo, (mm_w, mm_h): (u32, u32)) -> Option<[u8; 18]> {
     let clock = (mode.clock + 5) / 10; // 10 kHz units
     let hactive = u32::from(mode.hdisplay);
     let vactive = u32::from(mode.vdisplay);
@@ -101,7 +101,7 @@ fn text_descriptor(tag: u8, text: &[u8]) -> [u8; 18] {
 /// The display range limits descriptor (0xFD) covering `modes`: vertical
 /// rate in Hz, horizontal rate in kHz and maximum pixel clock in 10 MHz
 /// steps, rounded outward, with "range limits only" (no timing formula).
-fn range_limits(modes: &[WpkDrmModeModeinfo]) -> [u8; 18] {
+fn range_limits(modes: &[KandeloDrmModeModeinfo]) -> [u8; 18] {
     let (mut min_v, mut max_v, mut min_h, mut max_h, mut max_clock) = (u64::MAX, 0, u64::MAX, 0, 0);
     for mode in modes {
         let (clock, htotal, vtotal) =
@@ -141,7 +141,7 @@ fn chroma(v: f64) -> u16 {
 /// Panics if the first mode cannot be a detailed timing: the preferred mode
 /// is bounded at 3840x2160 (`modes::preferred_mode_size`), so a mode beyond
 /// the descriptor's range is a kernel fault, not a display to describe.
-pub fn build(modes: &[WpkDrmModeModeinfo], mm: (u32, u32)) -> [u8; EDID_LEN] {
+pub fn build(modes: &[KandeloDrmModeModeinfo], mm: (u32, u32)) -> [u8; EDID_LEN] {
     let mut e = [0u8; EDID_LEN];
     e[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
     let letter = |c: u8| u16::from(c - b'A' + 1);
@@ -192,8 +192,8 @@ pub fn build(modes: &[WpkDrmModeModeinfo], mm: (u32, u32)) -> [u8; EDID_LEN] {
 mod tests {
     use super::*;
 
-    fn modes() -> alloc::vec::Vec<WpkDrmModeModeinfo> {
-        let preferred = WpkDrmModeModeinfo {
+    fn modes() -> alloc::vec::Vec<KandeloDrmModeModeinfo> {
+        let preferred = KandeloDrmModeModeinfo {
             clock: 148_500, hdisplay: 1920, hsync_start: 2008, hsync_end: 2052, htotal: 2200,
             vdisplay: 1080, vsync_start: 1084, vsync_end: 1089, vtotal: 1125, vrefresh: 60,
             flags: FLAG_PHSYNC | FLAG_PVSYNC, mode_type: (1 << 3) | (1 << 6), ..Default::default()

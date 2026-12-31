@@ -1338,7 +1338,7 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
 
     fn tempdir(label: &str) -> PathBuf {
         let p = std::env::temp_dir()
-            .join("wpk-xtask-rfetch")
+            .join("kandelo-xtask-rfetch")
             .join(format!("{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();

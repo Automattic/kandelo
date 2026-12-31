@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build libwpkdraw.a (CPU rasterizer + font engine) and install it into a
-# wasm32 sysroot. wpkdraw is pure in-tree source with no upstream tarball
+# Build libkandelodraw.a (CPU rasterizer + font engine) and install it into a
+# wasm32 sysroot. kandelodraw is pure in-tree source with no upstream tarball
 # and no CI-published binary, so it is NOT a `cargo xtask build-deps`
 # package (the resolver only walks packages/registry/). Instead this
 # standalone script is invoked directly by scripts/build-programs.sh, and
@@ -14,8 +14,8 @@
 # resolver-owned work dir, so it writes nothing into the checkout.
 #
 # It installs:
-#     <sysroot>/lib/libwpkdraw.a
-#     <sysroot>/include/wpkdraw/{wpkdraw.h,wpkfont.h}
+#     <sysroot>/lib/libkandelodraw.a
+#     <sysroot>/include/kandelodraw/{kandelodraw.h,kandelofont.h}
 #
 set -euo pipefail
 
@@ -31,14 +31,14 @@ AR="${AR:-llvm-ar}"
 WORK="${BUILD_DIR:-$SRC_ROOT/build}"
 mkdir -p "$WORK/gen"
 
-# --- Embed the font: generate wpk_font_ttf.h from the vendored ttf. The
+# --- Embed the font: generate kandelo_font_ttf.h from the vendored ttf. The
 # .h is git-ignored; the .ttf is the source of truth (see NOTICE.md). Only
 # regenerate when the ttf is newer, so repeat builds are cheap.
 TTF="$VENDOR/Inconsolata-Regular.ttf"
 # Generated into the build dir, never next to the tracked sources.
-TTF_H="$WORK/gen/wpk_font_ttf.h"
+TTF_H="$WORK/gen/kandelo_font_ttf.h"
 if [ ! -f "$TTF_H" ] || [ "$TTF" -nt "$TTF_H" ]; then
-    echo "  Regenerating wpk_font_ttf.h from $(basename "$TTF")..."
+    echo "  Regenerating kandelo_font_ttf.h from $(basename "$TTF")..."
     python3 - "$TTF" "$TTF_H" <<'PY'
 import sys, pathlib
 src = pathlib.Path(sys.argv[1]).read_bytes()
@@ -46,14 +46,14 @@ lines = [",".join(f"0x{b:02x}" for b in src[i:i+16]) for i in range(0, len(src),
 pathlib.Path(sys.argv[2]).write_text(
     "/* Auto-generated from Inconsolata-Regular.ttf — see NOTICE.md. */\n"
     "#pragma once\n"
-    "static const unsigned char wpk_font_ttf[] = {\n"
+    "static const unsigned char kandelo_font_ttf[] = {\n"
     + ",\n".join(lines) + "\n};\n"
 )
 PY
 fi
 
 # Compile flags for a wasm32 static archive. No link flags — these .o files
-# archive into libwpkdraw.a and get linked into the consumer executable by
+# archive into libkandelodraw.a and get linked into the consumer executable by
 # build-programs.sh. -matomics/-mbulk-memory keep them ABI-compatible with
 # the threaded final link.
 CFLAGS=(
@@ -69,19 +69,19 @@ CFLAGS=(
 )
 
 # stb_truetype implementation TU — exactly one place defines the impl.
-cat > "$WORK/wpk_stb_impl.c" <<'EOF'
+cat > "$WORK/kandelo_stb_impl.c" <<'EOF'
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 EOF
 
-echo "  Compiling libwpkdraw (wpkdraw.c, wpkfont.c, stb_truetype)..."
-"$CC" "${CFLAGS[@]}" -c "$WORK/wpk_stb_impl.c"      -o "$WORK/wpk_stb_impl.o"
-"$CC" "${CFLAGS[@]}" -c "$SRC_ROOT/src/wpkdraw.c"   -o "$WORK/wpkdraw.o"
-"$CC" "${CFLAGS[@]}" -c "$SRC_ROOT/src/wpkfont.c"   -o "$WORK/wpkfont.o"
+echo "  Compiling libkandelodraw (kandelodraw.c, kandelofont.c, stb_truetype)..."
+"$CC" "${CFLAGS[@]}" -c "$WORK/kandelo_stb_impl.c"      -o "$WORK/kandelo_stb_impl.o"
+"$CC" "${CFLAGS[@]}" -c "$SRC_ROOT/src/kandelodraw.c"   -o "$WORK/kandelodraw.o"
+"$CC" "${CFLAGS[@]}" -c "$SRC_ROOT/src/kandelofont.c"   -o "$WORK/kandelofont.o"
 
-mkdir -p "$SYSROOT/lib" "$SYSROOT/include/wpkdraw"
-"$AR" rcs "$SYSROOT/lib/libwpkdraw.a" \
-    "$WORK/wpkdraw.o" "$WORK/wpkfont.o" "$WORK/wpk_stb_impl.o"
-cp "$SRC_ROOT/include/wpkdraw/"*.h "$SYSROOT/include/wpkdraw/"
+mkdir -p "$SYSROOT/lib" "$SYSROOT/include/kandelodraw"
+"$AR" rcs "$SYSROOT/lib/libkandelodraw.a" \
+    "$WORK/kandelodraw.o" "$WORK/kandelofont.o" "$WORK/kandelo_stb_impl.o"
+cp "$SRC_ROOT/include/kandelodraw/"*.h "$SYSROOT/include/kandelodraw/"
 
-echo "  libwpkdraw installed: $SYSROOT/lib/libwpkdraw.a ($(wc -c < "$SYSROOT/lib/libwpkdraw.a") bytes)"
+echo "  libkandelodraw installed: $SYSROOT/lib/libkandelodraw.a ($(wc -c < "$SYSROOT/lib/libkandelodraw.a") bytes)"

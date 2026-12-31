@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn input_uevent_prints_the_evdev_bitmaps_in_32_bit_words() {
         let keyboard = content("/sys/devices/virtual/input/input0/uevent");
-        assert!(keyboard.starts_with("PRODUCT=6/1209/1/1\nNAME=\"wpk virtual keyboard\"\n"));
+        assert!(keyboard.starts_with("PRODUCT=6/1209/1/1\nNAME=\"Kandelo virtual keyboard\"\n"));
         assert!(keyboard.contains("\nEV=3\n"));
         assert!(!keyboard.contains("REL="));
 

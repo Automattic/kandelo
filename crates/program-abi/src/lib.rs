@@ -125,7 +125,7 @@
 ///     Wayland stack's other contract changes, structural and semantic:
 ///     the `SO_PEERCRED` option (peer credentials; it used to fail with
 ///     `ENOPROTOOPT`), the evdev `EVIOCGPHYS`/`EVIOCGUNIQ`/`EVIOCGPROP`
-///     ioctl family, `DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE`, a blocking read
+///     ioctl family, `DRM_IOCTL_KANDELO_BIND_FOREIGN_TEXTURE`, a blocking read
 ///     of `/dev/dri/card0` that waits for an event instead of returning 0,
 ///     dma-buf `lseek` on prime fds, epoll registrations keyed on (fd, open
 ///     file description) and inherited across fork/spawn, epoll fds that
@@ -135,7 +135,7 @@
 /// 45: the DRI desktop stack (GPU-tier buffers, layer shell, the toolkit
 ///     ports). The kernel's `host_gl_present` import now returns a status
 ///     (`i32`), a new `host_gbm_gpu_bo_create` import backs
-///     `DRM_IOCTL_WPK_CREATE_GPU_BO` (previously ENOSYS), `GLIO_CREATE_SURFACE`
+///     `DRM_IOCTL_KANDELO_CREATE_GPU_BO` (previously ENOSYS), `GLIO_CREATE_SURFACE`
 ///     attributes grow a target-bo field, a `host_kms_connector_mm` import
 ///     reports the connector's physical size, and the kernel exports
 ///     `kernel_swap_poll_sigmask` / `kernel_restore_poll_sigmask`. Semantic changes ride along:

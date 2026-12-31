@@ -38,8 +38,8 @@
 #include <unistd.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #include "wlcompositor/runtime-path.h"
 /* Entry + theme roots; KLAUNCHER_APPS_DIR / KANDELO_THEME_DIR override them
@@ -61,13 +61,13 @@
 #define KEY_DOWN      0xff54
 
 static struct {
-    wpk_color background, foreground, muted, accent, bar;
+    kandelo_color background, foreground, muted, accent, bar;
 } palette = {
-    .background = WPK_RGB(0x1b, 0x1e, 0x2b),
-    .foreground = WPK_RGB(0xc8, 0xce, 0xdc),
-    .muted = WPK_RGB(0x6a, 0x72, 0x8a),
-    .accent = WPK_RGB(0x4f, 0x8f, 0xdf),
-    .bar = WPK_RGB(0x14, 0x16, 0x20),
+    .background = KANDELO_RGB(0x1b, 0x1e, 0x2b),
+    .foreground = KANDELO_RGB(0xc8, 0xce, 0xdc),
+    .muted = KANDELO_RGB(0x6a, 0x72, 0x8a),
+    .accent = KANDELO_RGB(0x4f, 0x8f, 0xdf),
+    .bar = KANDELO_RGB(0x14, 0x16, 0x20),
 };
 
 struct app {
@@ -89,7 +89,7 @@ static struct {
     enum level level;
 } st;
 
-static int parse_color(const char *s, wpk_color fallback) {
+static int parse_color(const char *s, kandelo_color fallback) {
     if (*s == '#') s++;
     char *end = NULL;
     unsigned long v = strtoul(s, &end, 16);
@@ -308,10 +308,10 @@ static void refilter(void) {
 /* Longest prefix of `text` that renders within `max_w`, with a trailing "..."
  * when it had to cut. Cuts on a UTF-8 boundary so a multi-byte glyph is never
  * split. Writes into `out` and returns it. */
-static const char *fit_text(struct wpk_font *font, const char *text,
+static const char *fit_text(struct kandelo_font *font, const char *text,
                             int max_w, char *out, size_t out_size) {
     snprintf(out, out_size, "%s", text);
-    if (wpk_text_width(font, out) <= max_w) return out;
+    if (kandelo_text_width(font, out) <= max_w) return out;
 
     size_t cut = strlen(out);
     while (cut > 0) {
@@ -319,21 +319,21 @@ static const char *fit_text(struct wpk_font *font, const char *text,
         if (cut + 4 > out_size) continue;
         memcpy(out, text, cut);
         memcpy(out + cut, "...", 4);
-        if (wpk_text_width(font, out) <= max_w) return out;
+        if (kandelo_text_width(font, out) <= max_w) return out;
     }
     out[0] = '\0';
     return out;
 }
 
-static void render(struct wpk_surface *s, struct wpk_font *font) {
-    wpk_clear(s, palette.background);
-    wpk_rect(s, 0, 0, s->w, PROMPT_H, palette.bar);
-    wpk_rect(s, 0, PROMPT_H - 1, s->w, 1, palette.accent);
+static void render(struct kandelo_surface *s, struct kandelo_font *font) {
+    kandelo_clear(s, palette.background);
+    kandelo_rect(s, 0, 0, s->w, PROMPT_H, palette.bar);
+    kandelo_rect(s, 0, PROMPT_H - 1, s->w, 1, palette.accent);
 
-    int baseline = (PROMPT_H + wpk_font_ascent_px(font)) / 2 - 2;
+    int baseline = (PROMPT_H + kandelo_font_ascent_px(font)) / 2 - 2;
     char prompt[80];
     snprintf(prompt, sizeof(prompt), "> %s_", st.query);
-    wpk_text(s, font, 14, baseline, prompt, palette.foreground);
+    kandelo_text(s, font, 14, baseline, prompt, palette.foreground);
 
     int y = PROMPT_H + 4;
     int visible = (s->h - y) / ROW_H;
@@ -347,20 +347,20 @@ static void render(struct wpk_surface *s, struct wpk_font *font) {
     for (int i = st.scroll; i < st.n_match && y + ROW_H <= s->h;
          i++, y += ROW_H) {
         int selected = i == st.selected;
-        if (selected) wpk_rect(s, 6, y, s->w - 12, ROW_H, palette.accent);
+        if (selected) kandelo_rect(s, 6, y, s->w - 12, ROW_H, palette.accent);
         const struct app *a = &st.apps[st.match[i]];
-        int text_y = y + (ROW_H + wpk_font_ascent_px(font)) / 2 - 2;
-        wpk_text(s, font, 16, text_y, a->name,
+        int text_y = y + (ROW_H + kandelo_font_ascent_px(font)) / 2 - 2;
+        kandelo_text(s, font, 16, text_y, a->name,
                  selected ? palette.bar : palette.foreground);
         char exec[sizeof(a->exec) + 4];
-        int name_end = 16 + wpk_text_width(font, a->name);
+        int name_end = 16 + kandelo_text_width(font, a->name);
         fit_text(font, a->exec, s->w - 16 - name_end - 12, exec, sizeof exec);
-        int ew = wpk_text_width(font, exec);
-        wpk_text(s, font, s->w - ew - 16, text_y, exec,
+        int ew = kandelo_text_width(font, exec);
+        kandelo_text(s, font, s->w - ew - 16, text_y, exec,
                  selected ? palette.bar : palette.muted);
     }
     if (st.n_match == 0)
-        wpk_text(s, font, 16, PROMPT_H + 28, "no matches", palette.muted);
+        kandelo_text(s, font, 16, PROMPT_H + 28, "no matches", palette.muted);
 }
 
 static const char help_text[] =
@@ -423,7 +423,7 @@ int main(int argc, char **argv) {
     struct kwl_window *win = kwl_layer_create("launcher", &opts);
     if (!win) { fprintf(stderr, "klauncher: no layer shell\n"); return 1; }
 
-    struct wpk_font *font = wpk_font_load_default(FONT_PX);
+    struct kandelo_font *font = kandelo_font_load_default(FONT_PX);
     if (!font) { fprintf(stderr, "klauncher: no font\n"); return 1; }
 
     render(kwl_window_surface(win), font);
@@ -508,7 +508,7 @@ int main(int argc, char **argv) {
 
     printf("KLAUNCHER_EXIT\n");
     fflush(stdout);
-    wpk_font_destroy(font);
+    kandelo_font_destroy(font);
     kwl_window_destroy(win);
     return 0;
 }

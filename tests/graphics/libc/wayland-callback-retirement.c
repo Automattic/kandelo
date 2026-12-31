@@ -16,8 +16,8 @@ static unsigned callback_target_frees,callback_argument_frees;
 static void callback_native_free(void *pointer){
     if((uintptr_t)pointer==callback_target_address)callback_target_frees++;
     if((uintptr_t)pointer==callback_argument_address)callback_argument_frees++;
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
-    wpk_wl_native_free(pointer);
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
+    kandelo_wl_native_free(pointer);
 #else
     free(pointer);
 #endif
@@ -32,18 +32,18 @@ static int callback_nested,callback_mutate,callback_second_cancel,callback_pendi
 static int callback_restore_fd=-1,callback_restore_release,callback_restore_observed,callback_testcancel_calls;
 static int callback_count,callback_action,callback_dispatcher,callback_child_status=-1,callback_ready,callback_pre_destroy;
 static int callback_explicit_capture,callback_disconnect_adopt;
-static struct wpk_wl_log_scope callback_external_scope;
+static struct kandelo_wl_log_scope callback_external_scope;
 static pthread_mutex_t callback_gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t callback_changed=PTHREAD_COND_INITIALIZER;
 static int callback_waiting;
 static void callback_unlock(void *unused){(void)unused;pthread_mutex_unlock(&callback_gate);}
 static int callback_native_setcancel(int state,int *prior){
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
-    if(callback_pending_restore&&!callback_restore_observed&&state==PTHREAD_CANCEL_ENABLE&&wpk_wl_current_callback&&
-            callback_count==0&&!wpk_wl_current_callback->delivered){
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
+    if(callback_pending_restore&&!callback_restore_observed&&state==PTHREAD_CANCEL_ENABLE&&kandelo_wl_current_callback&&
+            callback_count==0&&!kandelo_wl_current_callback->delivered){
         assert(!pthread_mutex_trylock(&callback_display->mutex));pthread_mutex_unlock(&callback_display->mutex);
         assert(!pthread_mutex_trylock(&capture_publication_mutex));pthread_mutex_unlock(&capture_publication_mutex);
-        callback_restore_fd=wpk_wl_current_callback->closure->args[1].h;assert(fcntl(callback_restore_fd,F_GETFD)>=0);
+        callback_restore_fd=kandelo_wl_current_callback->closure->args[1].h;assert(fcntl(callback_restore_fd,F_GETFD)>=0);
         callback_restore_observed=1;pthread_mutex_lock(&callback_gate);callback_waiting=1;pthread_cond_broadcast(&callback_changed);
         while(!callback_restore_release)pthread_cond_wait(&callback_changed,&callback_gate);
         pthread_mutex_unlock(&callback_gate);
@@ -52,7 +52,7 @@ static int callback_native_setcancel(int state,int *prior){
     return pthread_setcancelstate(state,prior);
 }
 static void callback_native_testcancel(void){callback_testcancel_calls++;pthread_testcancel();}
-void _wpk_egl_request_native_drain(void){
+void _kandelo_egl_request_native_drain(void){
     assert(!pthread_mutex_trylock(&capture_publication_mutex));pthread_mutex_unlock(&capture_publication_mutex);callback_ready++;
 }
 static const struct wl_interface *callback_types[]={&wl_buffer_interface,NULL};
@@ -71,7 +71,7 @@ static void callback_fresh_child(void){
     errno=0;assert(wl_proxy_get_id(callback_target)==0&&errno==ECHILD);
     int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
     struct wl_display *fresh=wl_display_connect_to_fd(pair[0]);assert(fresh&&wl_display_get_fd(fresh)==pair[0]);
-    uint64_t identity;assert(_wpk_wl_display_metadata(fresh,&identity));
+    uint64_t identity;assert(_kandelo_wl_display_metadata(fresh,&identity));
     wl_display_disconnect(fresh);assert(fcntl(pair[0],F_GETFD)<0&&errno==EBADF);close(pair[1]);
 }
 static void callback_user(struct wl_proxy *target,struct wl_proxy *argument,int fd){
@@ -101,14 +101,14 @@ static void callback_user(struct wl_proxy *target,struct wl_proxy *argument,int 
     }
     if(callback_action==1&&!inner)pthread_exit(NULL);
     if(callback_action==2||callback_action==3){
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
-        atomic_store(&wpk_native_fixture_multithread,1);pid_t child=fork();assert(child>=0);
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
+        atomic_store(&kandelo_native_fixture_multithread,1);pid_t child=fork();assert(child>=0);
         if(!child){
-            alarm(5);assert(_wpk_drm_native_fork_epoch()==1);callback_fresh_child();
+            alarm(5);assert(_kandelo_drm_native_fork_epoch()==1);callback_fresh_child();
             if(callback_action==3)_exit(0);
             return; /* Adapter must reject BEFORE upstream clears/walks graph. */
         }
-        atomic_store(&wpk_native_fixture_multithread,0);int status;
+        atomic_store(&kandelo_native_fixture_multithread,0);int status;
         assert(waitpid(child,&status,0)==child&&WIFEXITED(status));callback_child_status=WEXITSTATUS(status);
         assert(callback_child_status==(callback_action==2?125:0));
 #else
@@ -164,8 +164,8 @@ static int single_dispatch_case(void){
     assert(wl_display_dispatch_pending_single(callback_display)==0&&single_count==4);
     assert(wl_display_dispatch_queue_pending_single(callback_display,queue)==1&&single_count==5);
     assert(wl_display_dispatch_queue_pending_single(callback_display,queue)==0&&single_count==5);
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
-    assert(!wpk_wl_callbacks&&!wpk_wl_raw_retirements&&!wpk_wl_find(callback_display)->users);
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
+    assert(!kandelo_wl_callbacks&&!kandelo_wl_raw_retirements&&!kandelo_wl_find(callback_display)->users);
 #endif
     wl_proxy_destroy(on_queue);wl_proxy_destroy(on_default);wl_event_queue_destroy(queue);wl_event_queue_destroy(reader);
     wl_display_disconnect(callback_display);assert(fcntl(callback_pair[0],F_GETFD)<0&&errno==EBADF);
@@ -179,9 +179,9 @@ static int callback_dispatch(const void *implementation,void *target,uint32_t op
 }
 static void *callback_worker(void *unused){
     (void)unused;int prior=0;if(callback_disabled_mask)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&prior);
-    if(callback_explicit_capture)assert(_wpk_wl_log_capture_begin(&callback_external_scope));
+    if(callback_explicit_capture)assert(_kandelo_wl_log_capture_begin(&callback_external_scope));
     assert(wl_display_dispatch(callback_display)==(callback_first_discard?2:1));
-    if(callback_explicit_capture)_wpk_wl_log_capture_end(&callback_external_scope);
+    if(callback_explicit_capture)_kandelo_wl_log_capture_end(&callback_external_scope);
     if(callback_disabled_mask)pthread_setcancelstate(prior,NULL);return NULL;
 }
 static void callback_send(struct wl_proxy *target){
@@ -234,44 +234,44 @@ int main(int argc,char **argv){
     }
     void *result=NULL;assert(!pthread_join(worker,&result));if(callback_action==4||callback_pending_restore)assert(result==PTHREAD_CANCELED);
     assert(callback_count==(callback_pending_restore?0:callback_nested?2:1));
-#ifdef WPK_WL_RAW_ENTRY_ENABLED
+#ifdef KANDELO_WL_RAW_ENTRY_ENABLED
     if(callback_explicit_capture){
-        _wpk_drm_owned_publication_begin();assert(_wpk_wl_log_capture_abandon_locked(&callback_external_scope));_wpk_drm_owned_publication_end();
-        assert(_wpk_wl_log_deliver(&callback_external_scope));
+        _kandelo_drm_owned_publication_begin();assert(_kandelo_wl_log_capture_abandon_locked(&callback_external_scope));_kandelo_drm_owned_publication_end();
+        assert(_kandelo_wl_log_deliver(&callback_external_scope));
     }
     if(callback_disconnect_adopt){
-        assert(callback_action==1&&wpk_wl_callbacks&&wpk_wl_raw_retirements);
+        assert(callback_action==1&&kandelo_wl_callbacks&&kandelo_wl_raw_retirements);
         wl_proxy_destroy(callback_target);assert(!callback_target_frees);
         wl_display_disconnect(callback_display);
-        assert(!wpk_wl_callbacks&&!wpk_wl_raw_retirements&&callback_target_frees==1&&callback_argument_frees==1);
+        assert(!kandelo_wl_callbacks&&!kandelo_wl_raw_retirements&&callback_target_frees==1&&callback_argument_frees==1);
         assert(fcntl(callback_pair[0],F_GETFD)<0&&errno==EBADF);
         char value;assert(write(callback_replacements[0][1],"r",1)==1&&read(callback_replacements[0][0],&value,1)==1&&value=='r');
         close(callback_pair[1]);close(callback_feed[1]);close(callback_replacements[0][0]);close(callback_replacements[0][1]);
         puts("PASS public native disconnect adopts ended listener tail before exact final close");return 0;
     }
 #endif
-#ifndef WPK_WL_RAW_ENTRY_ENABLED
+#ifndef KANDELO_WL_RAW_ENTRY_ENABLED
     if(callback_pre_destroy){assert(callback_target->refcount==(callback_action==1?2:1)&&callback_argument->refcount==1&&!callback_argument_frees);puts("OBS validate_closure_objects clears actual retained arg alias before native tail, ref stranded");return 42;}
     assert((callback_action==1||callback_action==4)&&callback_target->refcount==2&&callback_argument->refcount==1);
     assert(!callback_target_frees&&!callback_argument_frees);
     puts("OBS native callback exit strands actual closure target/argument ref tail outside native mutex");return 42;
 #else
-    if(callback_action==1||callback_action==4||callback_pending_restore){assert(callback_ready&&wpk_wl_callbacks);assert(!_wpk_wl_raw_drain_deferred());}
-    assert(!wpk_wl_callbacks&&!wpk_wl_raw_retirements&&callback_target->refcount==1);
+    if(callback_action==1||callback_action==4||callback_pending_restore){assert(callback_ready&&kandelo_wl_callbacks);assert(!_kandelo_wl_raw_drain_deferred());}
+    assert(!kandelo_wl_callbacks&&!kandelo_wl_raw_retirements&&callback_target->refcount==1);
     if(callback_pre_destroy&&!callback_argument_frees){assert(callback_argument->refcount==1);puts("OBS validate_closure_objects clears actual retained arg alias before native tail, ref stranded");return 42;}
     if(callback_pending_restore){assert(!callback_argument_frees&&callback_argument->refcount==1);wl_proxy_destroy(callback_argument);}
     assert(callback_argument_frees==1&&!callback_target_frees);
-    if(callback_first_discard)assert(wpk_wl_callback_pool_count==1);
+    if(callback_first_discard)assert(kandelo_wl_callback_pool_count==1);
     if(callback_disabled_mask)assert(!callback_testcancel_calls);
     if(callback_pending_restore)assert(callback_testcancel_calls==1);
-    assert(!wpk_wl_find(callback_display)->users);
+    assert(!kandelo_wl_find(callback_display)->users);
     if(callback_pending_restore){
         assert(callback_restore_observed&&callback_restore_fd>=0&&fcntl(callback_restore_fd,F_GETFD)<0&&errno==EBADF);
         int replacement=open("/dev/null",O_RDONLY);assert(replacement>=0);
         if(replacement!=callback_restore_fd){assert(dup2(replacement,callback_restore_fd)==callback_restore_fd);close(replacement);}
-        assert(!_wpk_wl_raw_drain_deferred()&&fcntl(callback_restore_fd,F_GETFD)>=0);close(callback_restore_fd);
+        assert(!_kandelo_wl_raw_drain_deferred()&&fcntl(callback_restore_fd,F_GETFD)>=0);close(callback_restore_fd);
     }
-    assert(!_wpk_wl_raw_drain_deferred()&&callback_count==(callback_pending_restore?0:callback_nested?2:1)&&callback_argument_frees==1);
+    assert(!_kandelo_wl_raw_drain_deferred()&&callback_count==(callback_pending_restore?0:callback_nested?2:1)&&callback_argument_frees==1);
     /* The delivered FD was closed and replaced by user code. Actual tail
      * retirement must leave that new OFD alone in both normal/ended cases. */
     char c;

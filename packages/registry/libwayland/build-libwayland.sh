@@ -151,7 +151,7 @@ echo "==> Compiling shared TUs (util + private + generated protocol)..."
 # platform lifetime behavior; upstream utility source remains unchanged.
 UTIL_WRAPPER="$BUILD_DIR/wayland-util-owned.c"
 cat > "$UTIL_WRAPPER" <<EOF
-#define wl_log _wpk_upstream_wl_log
+#define wl_log _kandelo_upstream_wl_log
 #include "$WLSRC/wayland-util.c"
 #include "$REPO_ROOT/libc/glue/wayland-owned-log.inc"
 EOF
@@ -176,9 +176,9 @@ echo "==> Compiling client TU..."
 # live native handles without probing arbitrary caller pointers.
 CLIENT_WRAPPER="$BUILD_DIR/wayland-client-owned.c"
 cat > "$CLIENT_WRAPPER" <<EOF
-#define wl_display_connect _wpk_upstream_display_connect
-#define wl_display_connect_to_fd _wpk_upstream_display_connect_to_fd
-#define wl_display_disconnect _wpk_upstream_display_disconnect
+#define wl_display_connect _kandelo_upstream_display_connect
+#define wl_display_connect_to_fd _kandelo_upstream_display_connect_to_fd
+#define wl_display_disconnect _kandelo_upstream_display_disconnect
 #include "$REPO_ROOT/libc/glue/wayland-client-raw-prelude.inc"
 #include "$WLSRC/wayland-client.c"
 #include "$REPO_ROOT/libc/glue/wayland-client-raw-undef.inc"

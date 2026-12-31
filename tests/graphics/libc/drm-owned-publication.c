@@ -21,7 +21,7 @@ static pthread_mutex_t hook_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t hook_condition=PTHREAD_COND_INITIALIZER;
 static pthread_t publication_worker;
 static int hook_phase,worker_phase,hook_entered,hook_release,fork_waiting,forking,worker_registered,pause_before,fork_guard_acquired;
-static struct wpk_drm_owner *published_parent,*published_child;
+static struct kandelo_drm_owner *published_parent,*published_child;
 static void pause_publication(void) {
     pthread_mutex_lock(&hook_mutex);hook_entered=1;
     pthread_cond_broadcast(&hook_condition);
@@ -29,7 +29,7 @@ static void pause_publication(void) {
     pthread_mutex_unlock(&hook_mutex);
 }
 static int publication_lock(pthread_mutex_t *mutex) {
-#ifdef WPK_CAPTURE_GUARD
+#ifdef KANDELO_CAPTURE_GUARD
     if(mutex==&capture_publication_mutex){
         int worker=worker_registered&&pthread_equal(pthread_self(),publication_worker);
         if(worker&&pause_before&&worker_phase+1==hook_phase)pause_publication();
@@ -58,7 +58,7 @@ static void snapshot_parent(void) {pthread_mutex_unlock(&hook_mutex);pthread_mut
 static void snapshot_child(void) {pause_io=0;forking=hook_phase=0;pthread_mutex_unlock(&hook_mutex);pthread_mutex_unlock(&peer_mutex);}
 static void *capture_worker(void *unused) {
     (void)unused;publication_worker=pthread_self();worker_registered=1;uint32_t value=5;
-    assert(!_wpk_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&published_child));
+    assert(!_kandelo_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&published_child));
     assert(value==12);return NULL;
 }
 static void *release_worker(void *unused) {
@@ -70,13 +70,13 @@ static void *release_publication(void *unused) {
     hook_release=1;pthread_cond_broadcast(&hook_condition);pthread_mutex_unlock(&hook_mutex);return NULL;
 }
 static void check_custody(void) {
-#ifdef WPK_CAPTURE_GUARD
+#ifdef KANDELO_CAPTURE_GUARD
     if(!published_child){
         if(published_parent)assert(published_parent->references==1&&allocations==1&&live_caps()==1);
         else assert(!allocations&&!live_caps());
         return;
     }
-    struct wpk_drm_owner *parent=published_parent?published_parent:published_child->creation_parent;
+    struct kandelo_drm_owner *parent=published_parent?published_parent:published_child->creation_parent;
     if(parent){
         unsigned references=(published_parent?1u:0u)+(published_child->creation_parent?1u:0u);
         assert(parent->references==references);
@@ -92,10 +92,10 @@ int main(int argc,char **argv) {
      * Its prepare must run AFTER every guest publication guard, just as the
      * real kernel snapshots only after pthread prepare handlers finish. */
     assert(!pthread_atfork(snapshot_prepare,snapshot_parent,snapshot_child));
-    assert(!_wpk_drm_owned_open(1,&published_parent));
+    assert(!_kandelo_drm_owned_open(1,&published_parent));
     if(!strcmp(argv[1],"known-child-blocked")){
         uint32_t value=5;
-        assert(!_wpk_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&published_child));
+        assert(!_kandelo_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&published_child));
         pause_io=1;pthread_t thread;assert(!pthread_create(&thread,NULL,blocked_io,published_parent));
         pthread_mutex_lock(&peer_mutex);while(!io_entered)pthread_cond_wait(&peer_condition,&peer_mutex);pthread_mutex_unlock(&peer_mutex);
         /* Native IO on the parent stays blocked until AFTER child retirement.
@@ -105,7 +105,7 @@ int main(int argc,char **argv) {
         pthread_mutex_lock(&peer_mutex);io_release=1;pthread_cond_broadcast(&peer_condition);pthread_mutex_unlock(&peer_mutex);
         assert(!pthread_join(thread,NULL));release_owner(&published_parent);
     }else{
-#ifdef WPK_CAPTURE_GUARD
+#ifdef KANDELO_CAPTURE_GUARD
         int completed_claim=!strcmp(argv[1],"fork-completed-claim");
         int recovery=completed_claim||!strncmp(argv[1],"fork-recovery-",14);
         if(completed_claim){hook_phase=3;pause_before=1;}
@@ -119,7 +119,7 @@ int main(int argc,char **argv) {
         }
         if(recovery){
             uint32_t value=5;lost_action=3;read_failures=1;
-            assert(_wpk_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&published_child)==-1&&published_child);
+            assert(_kandelo_drm_owned_ioctl(published_parent,0x1234,&value,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&published_child)==-1&&published_child);
             if(!completed_claim)release_owner(&published_parent);
             assert(live_caps()==2);
         }

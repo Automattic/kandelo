@@ -18,19 +18,19 @@ static uint64_t next_identity = 1;
  * identity check and close/dup in one critical section: a comparison followed
  * by an unlocked close would reproduce the very fd-reuse bug being judged.
  * Epoch reconstruction avoids an inherited host mutex or new atfork order. */
-static struct wpk_drm_mutex alias_mutex=WPK_DRM_MUTEX_INITIALIZER;
+static struct kandelo_drm_mutex alias_mutex=KANDELO_DRM_MUTEX_INITIALIZER;
 static _Thread_local unsigned alias_depth;
 static _Thread_local uint64_t alias_epoch;
 static _Thread_local int alias_cancel_state;
 static void alias_enter(void){
-    uint64_t epoch=_wpk_drm_process_generation();assert(epoch);
+    uint64_t epoch=_kandelo_drm_process_generation();assert(epoch);
     if(alias_epoch!=epoch){alias_epoch=epoch;alias_depth=0;}
-    if(!alias_depth){assert(!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&alias_cancel_state));_wpk_drm_mutex_lock(&alias_mutex);}
+    if(!alias_depth){assert(!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&alias_cancel_state));_kandelo_drm_mutex_lock(&alias_mutex);}
     alias_depth++;
 }
 static void alias_leave(void){
     int saved_errno=errno;
-    assert(alias_depth);if(!--alias_depth){_wpk_drm_mutex_unlock(&alias_mutex);assert(!pthread_setcancelstate(alias_cancel_state,NULL));}
+    assert(alias_depth);if(!--alias_depth){_kandelo_drm_mutex_unlock(&alias_mutex);assert(!pthread_setcancelstate(alias_cancel_state,NULL));}
     errno=saved_errno;
 }
 
@@ -96,7 +96,7 @@ int graphics_gbm_fcntl(int fd,int command,...){
 #include <drm/drm_mode.h>
 struct graphics_peer_file {uint64_t identity;unsigned refs;int pin;};
 static struct graphics_peer_file files[128];
-extern int graphics_gbm_native_bo_info(uint32_t,int,struct wpk_drm_bo_info *);
+extern int graphics_gbm_native_bo_info(uint32_t,int,struct kandelo_drm_bo_info *);
 static void forget_alias(int fd){
     struct alias **slot=&aliases;while(*slot&&(*slot)->fd!=fd)slot=&(*slot)->next;
     if(*slot){struct alias *old=*slot;*slot=old->next;free(old);}
@@ -105,14 +105,14 @@ int graphics_gbm_fclose(FILE *file){alias_enter();int fd=fileno(file);int rc=fcl
 int graphics_gbm_same_file(int a,int b){alias_enter();struct alias *left=observe(a),*right=observe(b);int same=left&&right&&left->identity==right->identity;alias_leave();return same;}
 static struct graphics_peer_file *acquire_locked(int fd,uint32_t flags){
     if(graphics_gbm_fail_file_query){graphics_gbm_fail_file_query=0;errno=EIO;return NULL;}
-    if(flags&WPK_DRM_OWNED_EXPECT_SYNC_FILE){errno=EINVAL;return NULL;}
+    if(flags&KANDELO_DRM_OWNED_EXPECT_SYNC_FILE){errno=EINVAL;return NULL;}
     struct alias *source=observe(fd);if(!source)return NULL;uint64_t identity=source->identity;
     struct graphics_peer_file *f=NULL;for(unsigned i=0;i<128;i++)if(files[i].refs&&files[i].identity==identity){f=&files[i];break;}
     if(!f){for(unsigned i=0;i<128;i++)if(!files[i].refs){f=&files[i];break;}assert(f);
         int pin=graphics_gbm_fcntl(fd,F_DUPFD_CLOEXEC,0);if(pin<0)return NULL;
         *f=(struct graphics_peer_file){identity,0,pin};}
     f->refs++;
-    if(flags&WPK_DRM_OWNED_CONSUME_FD)assert(!graphics_gbm_close(fd));return f;
+    if(flags&KANDELO_DRM_OWNED_CONSUME_FD)assert(!graphics_gbm_close(fd));return f;
 }
 static struct graphics_peer_file *gbm_peer_acquire(int fd,uint32_t flags){
     alias_enter();struct graphics_peer_file *file=acquire_locked(fd,flags);alias_leave();return file;
@@ -131,7 +131,7 @@ static int gbm_peer_io(struct graphics_peer_file *f,uint32_t request,void *body,
     if(source&&request==DRM_IOCTL_PRIME_FD_TO_HANDLE)((struct drm_prime_handle *)body)->fd=original;
     errno=saved;return result;
 }
-static int gbm_peer_info(struct graphics_peer_file *f,uint32_t handle,uint64_t *storage,struct wpk_drm_bo_info *info){(void)f;*storage=handle;return graphics_gbm_native_bo_info(handle,-1,info);}
+static int gbm_peer_info(struct graphics_peer_file *f,uint32_t handle,uint64_t *storage,struct kandelo_drm_bo_info *info){(void)f;*storage=handle;return graphics_gbm_native_bo_info(handle,-1,info);}
 static int gbm_peer_bo_release(struct graphics_peer_file *f,uint32_t handle,uint64_t storage){assert(storage==handle);return drmCloseBufferHandle(f->pin,handle);}
 static void *gbm_peer_map(struct graphics_peer_file *f,uint64_t address,uint64_t length,int64_t offset,uint32_t prot,uint32_t flags,uint32_t handle,uint64_t storage){assert(!handle||storage==handle);return mmap((void *)(uintptr_t)address,length,prot,flags,f->pin,offset);}
 static int gbm_peer_poll(struct graphics_peer_file *f,uint32_t events,int32_t timeout,uint32_t *revents){(void)f;(void)events;(void)timeout;(void)revents;errno=ENOSYS;return -1;}
@@ -140,5 +140,5 @@ static int gbm_peer_unmap(void *address,uint64_t length){return graphics_gbm_mun
 static const struct graphics_peer_ops gbm_peer_ops={gbm_peer_open,gbm_peer_acquire,gbm_peer_retain,gbm_peer_release,gbm_peer_dup,gbm_peer_matches,gbm_peer_close,gbm_peer_io,gbm_peer_info,gbm_peer_bo_release,gbm_peer_map,gbm_peer_poll,NULL,NULL,gbm_peer_unmap};
 int graphics_gbm_ioctl(int fd,unsigned long request,...){
     va_list ap;va_start(ap,request);void *arg=va_arg(ap,void *);va_end(ap);
-    assert(fd==-1&&request==WPK_DRM_IOCTL_OWNED_RESOURCE);return graphics_peer_ioctl(&gbm_peer_ops,arg);
+    assert(fd==-1&&request==KANDELO_DRM_IOCTL_OWNED_RESOURCE);return graphics_peer_ioctl(&gbm_peer_ops,arg);
 }

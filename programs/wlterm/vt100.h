@@ -2,11 +2,11 @@
  *
  * In-tree module (only wlterm consumes it in v1; promote to a packaged
  * lib when a second consumer appears). Repurposes the rendering/parsing
- * half of the pre-pivot libwpkterm pseudocode in
+ * half of the pre-pivot libkandeloterm pseudocode in
  * docs/plans/2026-07-20-wpk-shell-plan.md (Phase A) — cell grid,
  * GROUND/ESCAPE/CSI parser, SGR 16-colour palette, cursor motion, ED/EL
  * erase, scrolling regions and index/reverse index, UTF-8 decode,
- * dirty-line render via libwpkdraw, and a keysym→bytes input mapper. NO scrollback, NO alt-screen, NO mouse,
+ * dirty-line render via libkandelodraw, and a keysym→bytes input mapper. NO scrollback, NO alt-screen, NO mouse,
  * NO 256-colour.
  */
 #ifndef WLTERM_VT100_H
@@ -15,8 +15,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-struct wpk_surface;   /* from wpkdraw */
-struct wpk_font;      /* from wpkdraw */
+struct kandelo_surface;   /* from kandelodraw */
+struct kandelo_font;      /* from kandelodraw */
 
 struct vt100;   /* opaque */
 
@@ -42,10 +42,10 @@ int vt100_resize(struct vt100 *t, int cols, int rows);
  * cells per the VT100 subset. */
 void vt100_feed(struct vt100 *t, const char *bytes, size_t len);
 
-/* Render the grid into a libwpkdraw surface with its top-left at (x, y).
+/* Render the grid into a libkandelodraw surface with its top-left at (x, y).
  * Cell size is derived from the (monospace) font. Only dirty lines are
  * repainted; call vt100_mark_dirty_all() first for a full repaint. */
-void vt100_render(struct vt100 *t, struct wpk_surface *s, struct wpk_font *f,
+void vt100_render(struct vt100 *t, struct kandelo_surface *s, struct kandelo_font *f,
                   int x, int y);
 
 void vt100_mark_dirty_all(struct vt100 *t);

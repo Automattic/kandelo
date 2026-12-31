@@ -7,7 +7,7 @@
 //! which mode the connector advertises (`preferred_mode_size`).
 
 use alloc::vec::Vec;
-use wasm_posix_shared::dri::WpkDrmModeModeinfo;
+use wasm_posix_shared::dri::KandeloDrmModeModeinfo;
 
 /// The smallest mode the virtual connector advertises.
 pub const MIN_MODE: (u32, u32) = (640, 480);
@@ -143,10 +143,10 @@ pub fn connector_mm(report: Option<&DisplayReport>) -> (u32, u32) {
 }
 
 /// A synthetic 60 Hz mode of `width` x `height` with `mode_type`.
-fn synthetic_mode(width: u16, height: u16, mode_type: u32) -> WpkDrmModeModeinfo {
+fn synthetic_mode(width: u16, height: u16, mode_type: u32) -> KandeloDrmModeModeinfo {
     let htotal = width + 280;
     let vtotal = height + 45;
-    let mut mode = WpkDrmModeModeinfo {
+    let mut mode = KandeloDrmModeModeinfo {
         clock: (u32::from(htotal) * u32::from(vtotal) * 60 + 500) / 1000,
         hdisplay: width,
         hsync_start: width + 88,
@@ -166,7 +166,7 @@ fn synthetic_mode(width: u16, height: u16, mode_type: u32) -> WpkDrmModeModeinfo
 }
 
 /// The connector's preferred mode for a report: PREFERRED | DRIVER.
-pub fn preferred_mode(report: Option<&DisplayReport>) -> WpkDrmModeModeinfo {
+pub fn preferred_mode(report: Option<&DisplayReport>) -> KandeloDrmModeModeinfo {
     let (width, height) = preferred_mode_size(report);
     // Both fit u16: the range ends at 3840x2160.
     synthetic_mode(width as u16, height as u16, (1 << 3) | (1 << 6))
@@ -174,7 +174,7 @@ pub fn preferred_mode(report: Option<&DisplayReport>) -> WpkDrmModeModeinfo {
 
 /// Keep the host's density-aware preferred mode first, followed by standard
 /// modes. Publishing alternatives must not change a compositor's default.
-pub fn connector_modes(preferred: WpkDrmModeModeinfo) -> Vec<WpkDrmModeModeinfo> {
+pub fn connector_modes(preferred: KandeloDrmModeModeinfo) -> Vec<KandeloDrmModeModeinfo> {
     let mut modes = Vec::new();
     if preferred.hdisplay != 0 && preferred.vdisplay != 0 {
         modes.push(preferred);
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn preserves_preferred_mode_and_removes_duplicate_standard_size() {
         for (width, height) in [(960, 540), (1920, 1080), (1470, 1080)] {
-            let modes = connector_modes(WpkDrmModeModeinfo {
+            let modes = connector_modes(KandeloDrmModeModeinfo {
                 hdisplay: width,
                 vdisplay: height,
                 mode_type: (1 << 3) | (1 << 6),

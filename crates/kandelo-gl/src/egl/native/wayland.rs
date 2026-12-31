@@ -3,21 +3,21 @@
 //! imports (Rust GPU slice 5 Task 10, ruling G12); and the two weak EGL
 //! hooks libwayland-egl calls, defined here.
 //!
-//! Ownership: `WlEglFrame` mirrors `struct wpk_wlegl_frame`
+//! Ownership: `WlEglFrame` mirrors `struct kandelo_wlegl_frame`
 //! (`libc/glue/wayland-native.h`), which has no format or pitch, unlike
-//! `wpk_gbm_frame`; size and offset asserts pin it for wasm32 (review M5),
+//! `kandelo_gbm_frame`; size and offset asserts pin it for wasm32 (review M5),
 //! and the link test compiles the same numbers against the header. The
 //! hooks belong to libwayland-egl and libwayland-client and do not change;
 //! their contracts are `wayland-native.h` and their definitions in
 //! `libc/glue/libwayland-egl.c`. Two facts of those definitions shape the
 //! driver:
 //!
-//! - `_wpk_wlegl_acquire` and `_wpk_wlegl_prepare` describe the window's
+//! - `_kandelo_wlegl_acquire` and `_kandelo_wlegl_prepare` describe the window's
 //!   idle back and mark the window active, which refuses
-//!   `wl_egl_window_resize` and a later `_wpk_wlegl_prepare_present`,
-//!   until `_wpk_wlegl_finish(lease, 0)` ends that metadata frame. The
+//!   `wl_egl_window_resize` and a later `_kandelo_wlegl_prepare_present`,
+//!   until `_kandelo_wlegl_finish(lease, 0)` ends that metadata frame. The
 //!   driver always ends it at once.
-//! - `_wpk_wlegl_prepare_present` reserves a front and dispatches the
+//! - `_kandelo_wlegl_prepare_present` reserves a front and dispatches the
 //!   window's private queue while every front awaits `wl_buffer.release`,
 //!   so it can block for as long as the compositor holds them. The driver
 //!   calls it without the driver lock (`window::reserve_present`).
@@ -41,7 +41,7 @@
 
 use core::ffi::{c_int, c_void};
 
-/// `struct wpk_wlegl_frame`: one buffer of a Wayland window's GBM ring.
+/// `struct kandelo_wlegl_frame`: one buffer of a Wayland window's GBM ring.
 /// `fd` is the window allocation's own DRM file, in whose namespace
 /// `handle` names the BO. The driver lists frames with that fd and handle
 /// and never imports or closes them (ruling G9).
@@ -67,7 +67,7 @@ impl WlEglFrame {
     };
 }
 
-/// The wasm32 layout of `wpk_wlegl_frame` (review M5): four 4-byte fields
+/// The wasm32 layout of `kandelo_wlegl_frame` (review M5): four 4-byte fields
 /// then two pointers. `wlegl_frame_layout_matches_c` in the link test
 /// compiles the same numbers against `wayland-native.h`.
 #[cfg(target_arch = "wasm32")]
@@ -81,13 +81,13 @@ const _: () = {
     assert!(core::mem::offset_of!(WlEglFrame, bo_owner) == 20);
 };
 
-/// `struct wpk_wlegl_retirement` (`libc/glue/wayland-retirement.h`): the
+/// `struct kandelo_wlegl_retirement` (`libc/glue/wayland-retirement.h`): the
 /// lease being released (`live`) and the window it retired (`retired`).
 /// Two pointers, as `GbmRetirement`; it must stay globally reachable until
 /// both clear (`native::WlNode`).
 pub type WlEglRetirement = super::GbmRetirement;
 
-/// `struct wpk_wl_surface_retirement`: a `wl_surface` hold being released,
+/// `struct kandelo_wl_surface_retirement`: a `wl_surface` hold being released,
 /// with the same two-pointer layout.
 pub type WlSurfaceRetirement = super::GbmRetirement;
 
@@ -102,7 +102,7 @@ pub struct WlFrames {
     pub surface: usize,
 }
 
-/// `_wpk_egl_window_retarget`, which `wl_egl_window_resize` calls once it
+/// `_kandelo_egl_window_retarget`, which `wl_egl_window_resize` calls once it
 /// has allocated the new size, from inside its resize operation. Any
 /// window's next use then re-reads its idle back (`window`), so it takes
 /// the new anchor and size between frames. It never blocks and takes no
@@ -111,17 +111,17 @@ pub struct WlFrames {
 /// # Safety
 /// Called by libwayland-egl with its `wl_egl_window`, which is not read.
 #[unsafe(no_mangle)]
-pub extern "C" fn _wpk_egl_window_retarget(_egl_window: *mut c_void) -> c_int {
+pub extern "C" fn _kandelo_egl_window_retarget(_egl_window: *mut c_void) -> c_int {
     super::note_retarget();
     1
 }
 
-/// `_wpk_egl_request_native_drain`, which libwayland-egl calls when a
+/// `_kandelo_egl_request_native_drain`, which libwayland-egl calls when a
 /// frame operation leaves deferred work (`finish_frame_operation`),
 /// possibly under the driver lock. It only sets a flag; the next entry
 /// runs both drain hooks once the lock is released (`gles::call`).
 #[unsafe(no_mangle)]
-pub extern "C" fn _wpk_egl_request_native_drain() {
+pub extern "C" fn _kandelo_egl_request_native_drain() {
     super::request_drain();
 }
 
@@ -132,33 +132,33 @@ mod hooks {
 
     unsafe extern "C" {
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_display_metadata: Option<unsafe extern "C" fn(*const c_void, *mut u64) -> c_int>;
+        pub static _kandelo_wl_display_metadata: Option<unsafe extern "C" fn(*const c_void, *mut u64) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_acquire: Option<
+        pub static _kandelo_wlegl_acquire: Option<
             unsafe extern "C" fn(*const c_void, *const c_void, u64, *mut *mut c_void, *mut WlEglFrame) -> c_int,
         >;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_prepare: Option<unsafe extern "C" fn(*mut c_void, *mut WlEglFrame) -> c_int>;
+        pub static _kandelo_wlegl_prepare: Option<unsafe extern "C" fn(*mut c_void, *mut WlEglFrame) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_prepare_present: Option<unsafe extern "C" fn(*mut c_void, *mut WlEglFrame) -> c_int>;
+        pub static _kandelo_wlegl_prepare_present: Option<unsafe extern "C" fn(*mut c_void, *mut WlEglFrame) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_finish: Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
+        pub static _kandelo_wlegl_finish: Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_release_pending: Option<unsafe extern "C" fn(*mut super::WlEglRetirement) -> c_int>;
+        pub static _kandelo_wlegl_release_pending: Option<unsafe extern "C" fn(*mut super::WlEglRetirement) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_surface_acquire:
+        pub static _kandelo_wl_surface_acquire:
             Option<unsafe extern "C" fn(*const c_void, *mut *const c_void, *mut u64) -> *mut c_void>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_surface_release_pending:
+        pub static _kandelo_wl_surface_release_pending:
             Option<unsafe extern "C" fn(*mut super::WlSurfaceRetirement) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_proxy_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
+        pub static _kandelo_wl_proxy_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_queue_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
+        pub static _kandelo_wl_queue_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
+        pub static _kandelo_wlegl_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wl_log_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
+        pub static _kandelo_wl_log_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
 
         #[linkage = "extern_weak"]
         pub static wl_display_create_queue: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>;
@@ -259,18 +259,18 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     fn wl_linked(&mut self) -> bool {
         // SAFETY: reading weak imports' addresses.
         unsafe {
-            hooks::_wpk_wl_display_metadata.is_some()
-                && hooks::_wpk_wlegl_acquire.is_some()
-                && hooks::_wpk_wlegl_prepare.is_some()
-                && hooks::_wpk_wlegl_prepare_present.is_some()
-                && hooks::_wpk_wlegl_finish.is_some()
-                && hooks::_wpk_wlegl_release_pending.is_some()
-                && hooks::_wpk_wl_surface_acquire.is_some()
-                && hooks::_wpk_wl_surface_release_pending.is_some()
-                && hooks::_wpk_wl_proxy_discard_inherited.is_some()
-                && hooks::_wpk_wl_queue_discard_inherited.is_some()
-                && hooks::_wpk_wlegl_drain_deferred.is_some()
-                && hooks::_wpk_wl_log_drain_deferred.is_some()
+            hooks::_kandelo_wl_display_metadata.is_some()
+                && hooks::_kandelo_wlegl_acquire.is_some()
+                && hooks::_kandelo_wlegl_prepare.is_some()
+                && hooks::_kandelo_wlegl_prepare_present.is_some()
+                && hooks::_kandelo_wlegl_finish.is_some()
+                && hooks::_kandelo_wlegl_release_pending.is_some()
+                && hooks::_kandelo_wl_surface_acquire.is_some()
+                && hooks::_kandelo_wl_surface_release_pending.is_some()
+                && hooks::_kandelo_wl_proxy_discard_inherited.is_some()
+                && hooks::_kandelo_wl_queue_discard_inherited.is_some()
+                && hooks::_kandelo_wlegl_drain_deferred.is_some()
+                && hooks::_kandelo_wl_log_drain_deferred.is_some()
                 && hooks::wl_display_create_queue.is_some()
                 && hooks::wl_proxy_create_wrapper.is_some()
                 && hooks::wl_proxy_wrapper_destroy.is_some()
@@ -285,7 +285,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wl_display_metadata(&mut self, native: usize) -> Option<u64> {
-        let hook = unsafe { hooks::_wpk_wl_display_metadata }?;
+        let hook = unsafe { hooks::_kandelo_wl_display_metadata }?;
         let mut identity = 0u64;
         // SAFETY: the hook compares `native` against libwayland-client's
         // live connections before it dereferences anything.
@@ -294,7 +294,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wlegl_acquire(&mut self, window: usize, display: usize, identity: u64) -> Result<(usize, WlEglFrame), i32> {
-        let hook = unsafe { hooks::_wpk_wlegl_acquire }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_wlegl_acquire }.ok_or(super::ENOSYS)?;
         let (mut lease, mut frame) = (core::ptr::null_mut(), WlEglFrame::EMPTY);
         hooks::clear_errno();
         // SAFETY: the hook looks `window` up among libwayland-egl's live
@@ -304,7 +304,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wlegl_prepare(&mut self, lease: usize) -> Result<WlEglFrame, i32> {
-        let hook = unsafe { hooks::_wpk_wlegl_prepare }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_wlegl_prepare }.ok_or(super::ENOSYS)?;
         let mut frame = WlEglFrame::EMPTY;
         hooks::clear_errno();
         // SAFETY: the hook looks the lease up before using it.
@@ -313,7 +313,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wlegl_prepare_present(&mut self, lease: usize) -> Result<WlEglFrame, i32> {
-        let hook = unsafe { hooks::_wpk_wlegl_prepare_present }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_wlegl_prepare_present }.ok_or(super::ENOSYS)?;
         let mut frame = WlEglFrame::EMPTY;
         hooks::clear_errno();
         // SAFETY: as `wlegl_prepare`. It may dispatch the window's private
@@ -323,7 +323,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wlegl_finish(&mut self, lease: usize, present: bool) -> bool {
-        match unsafe { hooks::_wpk_wlegl_finish } {
+        match unsafe { hooks::_kandelo_wlegl_finish } {
             // SAFETY: as `wlegl_prepare`.
             Some(hook) => unsafe { hook(lease as *mut c_void, present as c_int) != 0 },
             None => false,
@@ -331,7 +331,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wlegl_release_pending(&mut self, capsule: *mut WlEglRetirement) -> i32 {
-        match unsafe { hooks::_wpk_wlegl_release_pending } {
+        match unsafe { hooks::_kandelo_wlegl_release_pending } {
             // SAFETY: `capsule` is a leaked node of the process-global
             // list, owned by the calling sweep. Completion is read from
             // the capsule's fields, as the header requires; the result
@@ -342,7 +342,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wl_surface_hold(&mut self, window: usize) -> Result<usize, i32> {
-        let hook = unsafe { hooks::_wpk_wl_surface_acquire }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_wl_surface_acquire }.ok_or(super::ENOSYS)?;
         // SAFETY: `window` is a live `wl_egl_window` (the acquire found
         // it), whose `surface` field libwayland-egl set at creation.
         let surface = unsafe { (*(window as *const WlEglWindow)).surface };
@@ -355,7 +355,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     }
 
     fn wl_surface_release_pending(&mut self, capsule: *mut WlSurfaceRetirement) -> i32 {
-        match unsafe { hooks::_wpk_wl_surface_release_pending } {
+        match unsafe { hooks::_kandelo_wl_surface_release_pending } {
             // SAFETY: as `wlegl_release_pending`.
             Some(hook) => unsafe { hook(capsule) },
             None => super::WL_RETIRE_ERROR,
@@ -372,22 +372,22 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
         unsafe {
             if callback != 0 {
                 let cb = Callback::from_token(callback);
-                hooks::_wpk_wl_proxy_discard_inherited.unwrap()(hold as *mut c_void, cb.proxy);
+                hooks::_kandelo_wl_proxy_discard_inherited.unwrap()(hold as *mut c_void, cb.proxy);
                 drop(alloc::boxed::Box::from_raw(cb.done));
             }
             if queue != 0 {
-                hooks::_wpk_wl_queue_discard_inherited.unwrap()(hold as *mut c_void, queue as *mut c_void);
+                hooks::_kandelo_wl_queue_discard_inherited.unwrap()(hold as *mut c_void, queue as *mut c_void);
             }
         }
     }
 
     fn wl_drain_deferred(&mut self) -> bool {
         let mut again = false;
-        if let Some(hook) = unsafe { hooks::_wpk_wlegl_drain_deferred } {
+        if let Some(hook) = unsafe { hooks::_kandelo_wlegl_drain_deferred } {
             // SAFETY: cold work, called with no driver lock held.
             again = unsafe { hook() } != 0;
         }
-        if let Some(hook) = unsafe { hooks::_wpk_wl_log_drain_deferred } {
+        if let Some(hook) = unsafe { hooks::_kandelo_wl_log_drain_deferred } {
             // SAFETY: as above.
             unsafe { hook() };
         }

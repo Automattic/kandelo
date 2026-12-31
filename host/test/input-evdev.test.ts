@@ -120,7 +120,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
         ).toBe(0);
 
         // EVIOCGNAME returns the kernel-supplied device names.
-        expect(stdout.value).toContain("kbd_name=wpk virtual keyboard");
+        expect(stdout.value).toContain("kbd_name=Kandelo virtual keyboard");
 
         // EVIOCGABS(ABS_X) on event1 reports canvas_w - 1.
         expect(stdout.value).toMatch(

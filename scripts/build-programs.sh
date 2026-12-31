@@ -152,7 +152,7 @@ find_llvm_bin() {
     exit 1
 }
 
-# LLVM_BIN still serves the in-tree static-library builds below (libwpkdraw,
+# LLVM_BIN still serves the in-tree static-library builds below (libkandelodraw,
 # libkwl), whose build.sh scripts take a raw CC/AR pair.
 LLVM_BIN="$(find_llvm_bin)"
 
@@ -357,19 +357,19 @@ resolve_libcxx_prefix() {
         --target "$host_triple" --quiet -- build-deps --arch "$arch" path libcxx)
 }
 
-# libwpkdraw (PR7): in-tree CPU rasterizer + font engine. Built inline
-# (NOT via the resolver — it walks packages/registry/ only, and wpkdraw is
+# libkandelodraw (PR7): in-tree CPU rasterizer + font engine. Built inline
+# (NOT via the resolver — it walks packages/registry/ only, and kandelodraw is
 # pure in-tree source with no upstream tarball). build.sh installs
-# lib/libwpkdraw.a + include/wpkdraw/ into the sysroot; consumers
-# (wpkdraw_smoke, kwldemo, wlterm, wlcompositor, wlclock, wlpaint)
-# then link libwpkdraw.a and #include
-# <wpkdraw/…> off the sysroot include path. Runs before the flat program
-# loop so the wpkdraw_smoke.c case branch below can link it. See
+# lib/libkandelodraw.a + include/kandelodraw/ into the sysroot; consumers
+# (kandelodraw_smoke, kwldemo, wlterm, wlcompositor, wlclock, wlpaint)
+# then link libkandelodraw.a and #include
+# <kandelodraw/…> off the sysroot include path. Runs before the flat program
+# loop so the kandelodraw_smoke.c case branch below can link it. See
 # docs/plans/2026-07-09-dri-pr7-libkwl-wlterm-plan.md §3.
-WPKDRAW_DIR="$REPO_ROOT/examples/libs/wpkdraw"
-if [ -d "$WPKDRAW_DIR/src" ]; then
-    echo "==> Building libwpkdraw (CPU rasterizer)..."
-    CC="$LLVM_BIN/clang" AR="$LLVM_BIN/llvm-ar" bash "$WPKDRAW_DIR/build.sh" "$SYSROOT"
+KANDELODRAW_DIR="$REPO_ROOT/examples/libs/kandelodraw"
+if [ -d "$KANDELODRAW_DIR/src" ]; then
+    echo "==> Building libkandelodraw (CPU rasterizer)..."
+    CC="$LLVM_BIN/clang" AR="$LLVM_BIN/llvm-ar" bash "$KANDELODRAW_DIR/build.sh" "$SYSROOT"
 fi
 
 # Compile and link flags that take libc++ from a resolved libcxx directory:
@@ -742,11 +742,11 @@ for src in "$REPO_ROOT/programs/"*.c; do
             # headers come from the sysroot).
             build_program "$src" "$OUT_DIR_32" "${GL_ARCHIVES[@]}"
             ;;
-        wpkdraw_smoke.c)
+        kandelodraw_smoke.c)
             # PR7 Phase 1: links the in-tree CPU rasterizer built above.
-            # Headers resolve from $SYSROOT/include/wpkdraw/.
+            # Headers resolve from $SYSROOT/include/kandelodraw/.
             build_program "$src" "$OUT_DIR_32" \
-                "$SYSROOT/lib/libwpkdraw.a"
+                "$SYSROOT/lib/libkandelodraw.a"
             ;;
         kwldemo.c|wlclock.c|wlpaint.c|kbar.c|klauncher.c|knotify.c)
             # Link libkwl — built in a dedicated pass after the
@@ -1179,7 +1179,7 @@ if ls "$REPO_ROOT"/programs/wlcompositor/*.c >/dev/null 2>&1; then
 
     # Server. Link order: dependents (compositor + xdg glue) before
     # dependencies; libffi last so wl_closure_invoke's ffi_call resolves.
-    # libwpkdraw renders the compositor's wallpaper (gradient + wordmark);
+    # libkandelodraw renders the compositor's wallpaper (gradient + wordmark);
     # libEGL/libGLESv2 drive the GPU compositing path (CPU fallback when
     # the host has no WebGL2).
     # The wayland-demo package publishes the server itself; only the test
@@ -1206,7 +1206,7 @@ if ls "$REPO_ROOT"/programs/wlcompositor/*.c >/dev/null 2>&1; then
             "$WLC_GEN/ext-idle-notify-v1-protocol.c" \
             "$WLC_GEN/hyprland-global-shortcuts-v1-protocol.c" \
             "$SYSROOT/lib/libwayland-server.a" \
-            "$SYSROOT/lib/libwpkdraw.a" \
+            "$SYSROOT/lib/libkandelodraw.a" \
             "$SYSROOT/lib/libxkbcommon.a" \
             "$WLC_LIBINPUT/lib/libinput.a" \
             "$WLC_LIBEVDEV/lib/libevdev.a" \
@@ -1304,7 +1304,7 @@ fi
 # drm / ffi archives are already copied into the sysroot and the
 # generated xdg-shell-client-protocol.h exists under local-binaries/
 # wlcompositor-gen (libkwl includes it). build.sh installs lib/libkwl.a +
-# include/kwl.h; the kwldemo consumer then links libkwl + libwpkdraw + the
+# include/kwl.h; the kwldemo consumer then links libkwl + libkandelodraw + the
 # wayland stack. See docs/plans/2026-07-09-dri-pr7-libkwl-wlterm-plan.md §4.
 LIBKWL_DIR="$REPO_ROOT/examples/libs/libkwl"
 KWL_GEN="$REPO_ROOT/local-binaries/wlcompositor-gen"
@@ -1322,7 +1322,7 @@ if [ -d "$LIBKWL_DIR/src" ]; then
     # clock), wlpaint (palette + pointer-drag painting), kbar (the layer-shell
     # status bar) and klauncher (the layer-shell app launcher). Link order:
     # dependents before deps — app + xdg glue, then libkwl (calls
-    # wpk_*/wl_*/xkb_*), then libwpkdraw, then the wayland stack, libffi
+    # kandelo_*/wl_*/xkb_*), then libkandelodraw, then the wayland stack, libffi
     # last so wl_closure_invoke's ffi_call resolves.
     for kwl_app in kwldemo wlclock wlpaint kbar klauncher knotify; do
         [ -f "$REPO_ROOT/programs/$kwl_app.c" ] || continue
@@ -1335,7 +1335,7 @@ if [ -d "$LIBKWL_DIR/src" ]; then
             "$KWL_GEN/xdg-decoration-v1-protocol.c" \
             "$KWL_GEN/wlr-layer-shell-v1-protocol.c" \
             "$SYSROOT/lib/libkwl.a" \
-            "$SYSROOT/lib/libwpkdraw.a" \
+            "$SYSROOT/lib/libkandelodraw.a" \
             "$SYSROOT/lib/libwayland-client.a" \
             "$SYSROOT/lib/libxkbcommon.a" \
             "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a" \
@@ -1350,7 +1350,7 @@ fi
 # wlterm (PR7 Phase 3): a real terminal — a libkwl window + an in-tree VT100
 # core (vt100.c) + a forkpty'd shell. Dedicated pass (like wlcompositor):
 # multi-source link (wlterm.c + vt100.c + the generated xdg-shell glue) plus
-# the libkwl/wpkdraw/wayland/xkb archives, and fork-instrumentation is
+# the libkwl/kandelodraw/wayland/xkb archives, and fork-instrumentation is
 # MANDATORY because forkpty() forks (CLAUDE.md fork policy — must not
 # silently degrade). Files live under programs/wlterm/ so the flat loop skips
 # them. See docs/plans/2026-07-09-dri-pr7-libkwl-wlterm-plan.md §5.
@@ -1369,7 +1369,7 @@ if ls "$REPO_ROOT"/programs/wlterm/*.c >/dev/null 2>&1 &&
         "$KWL_GEN/xdg-decoration-v1-protocol.c" \
         "$KWL_GEN/wlr-layer-shell-v1-protocol.c" \
         "$SYSROOT/lib/libkwl.a" \
-        "$SYSROOT/lib/libwpkdraw.a" \
+        "$SYSROOT/lib/libkandelodraw.a" \
         "$SYSROOT/lib/libwayland-client.a" \
         "$SYSROOT/lib/libxkbcommon.a" \
         "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a" \

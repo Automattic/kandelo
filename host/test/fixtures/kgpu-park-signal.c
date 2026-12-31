@@ -47,7 +47,7 @@
 #define DRM_IOCTL_MODE_GETCONNECTOR  0xc05064a7u
 #define DRM_IOCTL_MODE_ADDFB2        0xc06864b8u
 #define DRM_IOCTL_MODE_ATOMIC        0xc03864bcu
-#define DRM_IOCTL_WPK_CREATE_GPU_BO  0xc01064e0u
+#define DRM_IOCTL_KANDELO_CREATE_GPU_BO  0xc01064e0u
 #define DMA_BUF_IOCTL_IMPORT_SYNC_FILE 0x40086203u
 
 #define DRM_FORMAT_XRGB8888 0x34325258u
@@ -144,8 +144,8 @@ int main(int argc, char **argv) {
   }
 
   struct gpu_bo_create bo = { mode.hdisplay, mode.vdisplay, DRM_FORMAT_XRGB8888, 5 };
-  if (ioctl(fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &bo) < 0) return fail("CREATE_GPU_BO");
-  /* WpkDrmGpuBoCreate answers the handle in `format` and the pitch in `usage`. */
+  if (ioctl(fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &bo) < 0) return fail("CREATE_GPU_BO");
+  /* KandeloDrmGpuBoCreate answers the handle in `format` and the pitch in `usage`. */
   uint32_t handle = bo.format, pitch = bo.usage;
   struct drm_mode_fb_cmd2 fb = { .width = mode.hdisplay, .height = mode.vdisplay, .pixel_format = DRM_FORMAT_XRGB8888 };
   fb.handles[0] = handle;

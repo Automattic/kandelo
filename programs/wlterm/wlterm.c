@@ -3,7 +3,7 @@
  * a forkpty()'d shell. Milestone D′ (PR7 Phase 3).
  *
  *   - kwl_window_create() maps a CSD toplevel against wlcompositor and
- *     gives us a wpk_surface back buffer to draw into.
+ *     gives us a kandelo_surface back buffer to draw into.
  *   - forkpty() spawns a child on a PTY and execs a shell (default `sh`,
  *     or argv[1..] if given); the parent holds the master fd.
  *   - the main loop poll()s { kwl_display_fd(win), pty_master }:
@@ -40,8 +40,8 @@
 #include <unistd.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #include "vt100.h"
 
@@ -179,11 +179,11 @@ int main(int argc, char **argv) {
     struct kwl_window *win = kwl_window_create("wlterm", WIN_W, WIN_H);
     if (!win) { fprintf(stderr, "kwl_window_create failed\n"); return 1; }
 
-    struct wpk_font *font = wpk_font_load_default(FONT_PX);
+    struct kandelo_font *font = kandelo_font_load_default(FONT_PX);
     if (!font) { fprintf(stderr, "font load failed\n"); return 1; }
 
-    int cell_w = wpk_text_width(font, "M");
-    int cell_h = wpk_font_height_px(font);
+    int cell_w = kandelo_text_width(font, "M");
+    int cell_h = kandelo_font_height_px(font);
     if (cell_w <= 0) cell_w = 1;
     if (cell_h <= 0) cell_h = 1;
     int cols = WIN_W / cell_w;
@@ -230,7 +230,7 @@ int main(int argc, char **argv) {
     int fl = fcntl(master, F_GETFL, 0);
     if (fl >= 0) fcntl(master, F_SETFL, fl | O_NONBLOCK);
 
-    struct wpk_surface *s = kwl_window_surface(win);
+    struct kandelo_surface *s = kwl_window_surface(win);
     /* Full first render maps the window and shows the (empty) grid. Every
      * frame re-renders the whole grid because libkwl double-buffers — each
      * back buffer would otherwise carry the frame-before-last's pixels. */
@@ -371,6 +371,6 @@ int main(int argc, char **argv) {
 
     free(g_input);
     vt100_destroy(term);
-    wpk_font_destroy(font);
+    kandelo_font_destroy(font);
     return exit_status;
 }

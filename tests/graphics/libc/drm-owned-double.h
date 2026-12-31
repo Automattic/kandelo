@@ -1,5 +1,5 @@
-#ifndef WPK_OWNED_TRANSPORT_DOUBLE_H
-#define WPK_OWNED_TRANSPORT_DOUBLE_H
+#ifndef KANDELO_OWNED_TRANSPORT_DOUBLE_H
+#define KANDELO_OWNED_TRANSPORT_DOUBLE_H
 #include <sys/ioctl.h>
 #include <stdlib.h>
 int owned_ioctl(int,unsigned long,...);

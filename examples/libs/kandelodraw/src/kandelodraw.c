@@ -1,5 +1,5 @@
-/* wpkdraw 2D primitives — see include/wpkdraw/wpkdraw.h. */
-#include <wpkdraw/wpkdraw.h>
+/* kandelodraw 2D primitives — see include/kandelodraw/kandelodraw.h. */
+#include <kandelodraw/kandelodraw.h>
 
 /* Alpha-blend src over dst, both ARGB8888. */
 static inline uint32_t blend(uint32_t dst, uint32_t src) {
@@ -19,15 +19,15 @@ static inline uint32_t blend(uint32_t dst, uint32_t src) {
 
 static int ui_scale = 1;
 
-void wpk_set_scale(int scale) { ui_scale = scale < 1 ? 1 : scale; }
-int wpk_scale(void) { return ui_scale; }
+void kandelo_set_scale(int scale) { ui_scale = scale < 1 ? 1 : scale; }
+int kandelo_scale(void) { return ui_scale; }
 
 /* The surface's extent in device pixels — what every primitive clips to. */
-static inline int dev_w(const struct wpk_surface *s) { return s->w * s->scale; }
-static inline int dev_h(const struct wpk_surface *s) { return s->h * s->scale; }
+static inline int dev_w(const struct kandelo_surface *s) { return s->w * s->scale; }
+static inline int dev_h(const struct kandelo_surface *s) { return s->h * s->scale; }
 
-struct wpk_surface wpk_surface_wrap(uint32_t *pixels, int w, int h, int stride) {
-    struct wpk_surface s;
+struct kandelo_surface kandelo_surface_wrap(uint32_t *pixels, int w, int h, int stride) {
+    struct kandelo_surface s;
     s.pixels = pixels;
     s.w = w;
     s.h = h;
@@ -36,7 +36,7 @@ struct wpk_surface wpk_surface_wrap(uint32_t *pixels, int w, int h, int stride) 
     return s;
 }
 
-void wpk_clear(struct wpk_surface *s, wpk_color color) {
+void kandelo_clear(struct kandelo_surface *s, kandelo_color color) {
     if (!s || !s->pixels) return;
     int stride_px = s->stride / 4;
     int w = dev_w(s), h = dev_h(s);
@@ -46,20 +46,20 @@ void wpk_clear(struct wpk_surface *s, wpk_color color) {
     }
 }
 
-void wpk_pixel_device(struct wpk_surface *s, int x, int y, wpk_color color) {
+void kandelo_pixel_device(struct kandelo_surface *s, int x, int y, kandelo_color color) {
     if (!s || !s->pixels) return;
     if (x < 0 || y < 0 || x >= dev_w(s) || y >= dev_h(s)) return;
     uint32_t *p = s->pixels + (size_t)y * (s->stride / 4) + x;
     *p = blend(*p, color);
 }
 
-void wpk_pixel(struct wpk_surface *s, int x, int y, wpk_color color) {
+void kandelo_pixel(struct kandelo_surface *s, int x, int y, kandelo_color color) {
     if (!s) return;
-    wpk_rect(s, x, y, 1, 1, color);
+    kandelo_rect(s, x, y, 1, 1, color);
 }
 
-void wpk_rect(struct wpk_surface *s, int x, int y, int w, int h,
-              wpk_color color) {
+void kandelo_rect(struct kandelo_surface *s, int x, int y, int w, int h,
+              kandelo_color color) {
     if (!s || !s->pixels || w <= 0 || h <= 0) return;
     int n = s->scale;
     int x0 = x * n, y0 = y * n, x1 = (x + w) * n, y1 = (y + h) * n;
@@ -76,7 +76,7 @@ void wpk_rect(struct wpk_surface *s, int x, int y, int w, int h,
     } else {
         for (int py = y0; py < y1; py++)
             for (int px = x0; px < x1; px++)
-                wpk_pixel_device(s, px, py, color);
+                kandelo_pixel_device(s, px, py, color);
     }
 }
 
@@ -92,17 +92,17 @@ static inline float clamp01(float v) {
     return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
-static void blend_coverage(struct wpk_surface *s, int x, int y,
-                           wpk_color color, float cov) {
+static void blend_coverage(struct kandelo_surface *s, int x, int y,
+                           kandelo_color color, float cov) {
     if (cov <= 0.0f) return;
     if (cov > 1.0f) cov = 1.0f;
     uint32_t a = (uint32_t)((float)(color >> 24) * cov + 0.5f);
     if (a == 0) return;
-    wpk_pixel_device(s, x, y, (a << 24) | (color & 0x00ffffffu));
+    kandelo_pixel_device(s, x, y, (a << 24) | (color & 0x00ffffffu));
 }
 
-void wpk_line_aa(struct wpk_surface *s, float x0, float y0,
-                 float x1, float y1, float width, wpk_color color) {
+void kandelo_line_aa(struct kandelo_surface *s, float x0, float y0,
+                 float x1, float y1, float width, kandelo_color color) {
     if (!s || !s->pixels || width <= 0.0f) return;
     float n = (float)s->scale;
     x0 *= n; y0 *= n; x1 *= n; y1 *= n; width *= n;
@@ -134,10 +134,10 @@ void wpk_line_aa(struct wpk_surface *s, float x0, float y0,
     }
 }
 
-void wpk_disc_aa(struct wpk_surface *s, float cx, float cy, float r,
-                 wpk_color color) {
+void kandelo_disc_aa(struct kandelo_surface *s, float cx, float cy, float r,
+                 kandelo_color color) {
     /* A zero-length capsule of width 2r IS this disc — same bbox,
-     * clamps and coverage as wpk_line_aa's degenerate case. */
-    wpk_line_aa(s, cx, cy, cx, cy, 2.0f * r, color);
+     * clamps and coverage as kandelo_line_aa's degenerate case. */
+    kandelo_line_aa(s, cx, cy, cx, cy, 2.0f * r, color);
 }
 

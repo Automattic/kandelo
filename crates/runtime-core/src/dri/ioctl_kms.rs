@@ -255,7 +255,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             }
         }
         DRM_IOCTL_MODE_GETRESOURCES => {
-            let req: WpkDrmModeCardRes = read_dri_struct(buf)?;
+            let req: KandeloDrmModeCardRes = read_dri_struct(buf)?;
             // drm_mode_getresources lists this file's framebuffers and the
             // device's objects, copying min(capacity, count) ids per array.
             // Every destination that will be written -- a NULL one
@@ -280,7 +280,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                     write_dri_u32s(host, pid, pointer, &ids[..copied])?;
                 }
             }
-            write_dri_struct(buf, WpkDrmModeCardRes {
+            write_dri_struct(buf, KandeloDrmModeCardRes {
                 count_fbs: fbs.len() as u32,
                 count_crtcs: 1,
                 count_connectors: 1,
@@ -294,17 +294,17 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETCRTC => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeGetCrtc>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeGetCrtc>() {
                 return Err(Errno::EINVAL);
             }
-            let req: WpkDrmModeGetCrtc =
+            let req: KandeloDrmModeGetCrtc =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             if req.crtc_id != kms::CRTC_ID {
                 return Err(Errno::ENOENT);
             }
             let mode = kms::crtc_mode();
             let (x, y) = kms::crtc_offset();
-            let resp = WpkDrmModeGetCrtc {
+            let resp = KandeloDrmModeGetCrtc {
                 crtc_id: kms::CRTC_ID,
                 fb_id: kms::crtc_fb(),
                 x,
@@ -320,15 +320,15 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETENCODER => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeGetEncoder>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeGetEncoder>() {
                 return Err(Errno::EINVAL);
             }
-            let req: WpkDrmModeGetEncoder =
+            let req: KandeloDrmModeGetEncoder =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             if req.encoder_id != kms::ENCODER_ID {
                 return Err(Errno::ENOENT);
             }
-            let resp = WpkDrmModeGetEncoder {
+            let resp = KandeloDrmModeGetEncoder {
                 encoder_id: kms::ENCODER_ID,
                 encoder_type: DRM_MODE_ENCODER_VIRTUAL,
                 // drm_encoder_get_crtc: the current link, none while the
@@ -343,10 +343,10 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETCONNECTOR => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeGetConnector>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeGetConnector>() {
                 return Err(Errno::EINVAL);
             }
-            let req: WpkDrmModeGetConnector =
+            let req: KandeloDrmModeGetConnector =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             if req.connector_id != kms::CONNECTOR_ID {
                 return Err(Errno::ENOENT);
@@ -367,7 +367,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         host,
                         pid,
                         req.modes_ptr,
-                        modes.len() * core::mem::size_of::<WpkDrmModeModeinfo>(),
+                        modes.len() * core::mem::size_of::<KandeloDrmModeModeinfo>(),
                         ProcessMemoryAccess::Write,
                     )
                 })
@@ -381,7 +381,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 let mode_bytes = unsafe {
                     core::slice::from_raw_parts(
                         modes.as_ptr() as *const u8,
-                        modes.len() * core::mem::size_of::<WpkDrmModeModeinfo>(),
+                        modes.len() * core::mem::size_of::<KandeloDrmModeModeinfo>(),
                     )
                 };
                 let rc = host.proc_write_bytes(pid, pointer, mode_bytes);
@@ -400,7 +400,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // output scale (DPI) from; the host reports it with the display
             // and the kernel reports it here as a real connector does.
             let (mm_width, mm_height) = kms::connector_mm();
-            let resp = WpkDrmModeGetConnector {
+            let resp = KandeloDrmModeGetConnector {
                 encoders_ptr: req.encoders_ptr,
                 modes_ptr: req.modes_ptr,
                 props_ptr: req.props_ptr,
@@ -425,7 +425,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_ADDFB2 => {
-            let mut req: WpkDrmModeFbCmd2 = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeFbCmd2 = read_dri_struct(buf)?;
             req.fb_id = kms_add_framebuffer_target(proc, ofd_idx, &req,owned)?;
             write_dri_struct(buf, req);
             Ok(())
@@ -466,7 +466,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETFB => {
-            let req: WpkDrmModeFbCmd = read_dri_struct(buf)?;
+            let req: KandeloDrmModeFbCmd = read_dri_struct(buf)?;
             let fb = kms::framebuffer(req.fb_id).ok_or(Errno::ENOENT)?;
             let (bpp, depth) = match fb.pixel_format {
                 DRM_FORMAT_ARGB8888 | DRM_FORMAT_ABGR8888 => (32, 32),
@@ -475,7 +475,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 _ => return Err(Errno::EINVAL),
             };
             let handle = kms_getfb_handle(proc, ofd_idx, &fb)?;
-            write_dri_struct(buf, WpkDrmModeFbCmd { fb_id: req.fb_id,
+            write_dri_struct(buf, KandeloDrmModeFbCmd { fb_id: req.fb_id,
                 width: fb.width, height: fb.height, pitch: fb.stride, bpp, depth, handle });
             Ok(())
         }
@@ -484,10 +484,10 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // slot (one plane here; the rest zero), the same handle rule as
             // GETFB, and no modifiers (DRM_CAP_ADDFB2_MODIFIERS is 0, so
             // neither DRM_MODE_FB_MODIFIERS nor modifier[] is reported).
-            let req: WpkDrmModeFbCmd2 = read_dri_struct(buf)?;
+            let req: KandeloDrmModeFbCmd2 = read_dri_struct(buf)?;
             let fb = kms::framebuffer(req.fb_id).ok_or(Errno::ENOENT)?;
             let handle = kms_getfb_handle(proc, ofd_idx, &fb)?;
-            let mut reply = WpkDrmModeFbCmd2 {
+            let mut reply = KandeloDrmModeFbCmd2 {
                 fb_id: req.fb_id,
                 width: fb.width,
                 height: fb.height,
@@ -506,14 +506,14 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // drm_driver_legacy_fb_format, then the shared ADDFB2 core so
             // validation cannot diverge. Pairs Linux maps to formats the
             // primary plane does not scan out are refused there (EINVAL).
-            let mut req: WpkDrmModeFbCmd = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeFbCmd = read_dri_struct(buf)?;
             let pixel_format = match (req.bpp, req.depth) {
                 (16, 16) => DRM_FORMAT_RGB565,
                 (32, 24) => DRM_FORMAT_XRGB8888,
                 (32, 32) => DRM_FORMAT_ARGB8888,
                 _ => return Err(Errno::EINVAL),
             };
-            let mut fb2 = WpkDrmModeFbCmd2 {
+            let mut fb2 = KandeloDrmModeFbCmd2 {
                 width: req.width,
                 height: req.height,
                 pixel_format,
@@ -532,7 +532,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_SETPLANE => {
-            let req: WpkDrmModeSetPlane = read_dri_struct(buf)?;
+            let req: KandeloDrmModeSetPlane = read_dri_struct(buf)?;
             if req.plane_id == kms::PRIMARY_PLANE_ID {
                 return kms_set_primary_plane(proc, host, req);
             }
@@ -621,7 +621,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             legacy_commit(host, pid, commit)
         }
         DRM_IOCTL_MODE_SETCRTC => {
-            let req: WpkDrmModeGetCrtc = read_dri_struct(buf)?;
+            let req: KandeloDrmModeGetCrtc = read_dri_struct(buf)?;
             // drm_ioctl_permit checks DRM_MASTER before the handler runs.
             if !kms_file_is_current_master(proc, ofd_idx)? {
                 return Err(Errno::EACCES);
@@ -721,7 +721,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             result
         }
         DRM_IOCTL_MODE_PAGE_FLIP => {
-            let req: WpkDrmModeCrtcPageFlip = read_dri_struct(buf)?;
+            let req: KandeloDrmModeCrtcPageFlip = read_dri_struct(buf)?;
             // drm_ioctl_permit checks DRM_MASTER before the handler runs.
             if !kms_file_is_current_master(proc, ofd_idx)? {
                 return Err(Errno::EACCES);
@@ -790,7 +790,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             handle_drm_wait_vblank(proc, host, ofd_idx, request == DRM_IOCTL_WAIT_VBLANK_WASM64, buf)
         }
         DRM_IOCTL_SET_CLIENT_CAP => {
-            let req: WpkDrmSetClientCap = read_dri_struct(buf)?;
+            let req: KandeloDrmSetClientCap = read_dri_struct(buf)?;
             match req.capability {
                 DRM_CLIENT_CAP_STEREO_3D | DRM_CLIENT_CAP_ASPECT_RATIO if req.value <= 1 => Ok(()),
                 DRM_CLIENT_CAP_UNIVERSAL_PLANES if req.value <= 1 => {
@@ -822,7 +822,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             }
         }
         DRM_IOCTL_MODE_GETPLANERESOURCES => {
-            let mut req: WpkDrmModeGetPlaneRes = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeGetPlaneRes = read_dri_struct(buf)?;
             let planes: &[u32] = if kms_state(proc, ofd_idx)?.universal_planes {
                 if host.kms_cursor_supported() {
                     &[kms::PRIMARY_PLANE_ID, kms::CURSOR_PLANE_ID]
@@ -839,7 +839,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETPLANE => {
-            let mut req: WpkDrmModeGetPlane = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeGetPlane = read_dri_struct(buf)?;
             let (formats, fb_id): (&[u32], u32) = match req.plane_id {
                 kms::PRIMARY_PLANE_ID => (&kms::PRIMARY_PLANE_FORMATS, kms::crtc_fb()),
                 kms::CURSOR_PLANE_ID if host.kms_cursor_supported() =>
@@ -859,7 +859,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_OBJ_GETPROPERTIES => {
-            let mut req: WpkDrmModeObjGetProperties = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeObjGetProperties = read_dri_struct(buf)?;
             if req.obj_id == kms::CURSOR_PLANE_ID && !host.kms_cursor_supported() {
                 return Err(Errno::ENOENT);
             }
@@ -878,7 +878,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_GETPROPERTY => {
-            let mut req: WpkDrmModeGetProperty = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeGetProperty = read_dri_struct(buf)?;
             let prop = kms::property(req.prop_id).ok_or(Errno::ENOENT)?;
             let values = prop.values();
             let copied = values.len().min(req.count_values as usize);
@@ -923,7 +923,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
         DRM_IOCTL_MODE_GETPROPBLOB => {
             // drm_mode_getblob_ioctl: copy only when the caller's length is
             // exactly the blob's, and always report the blob's length.
-            let mut req: WpkDrmModeGetBlob = read_dri_struct(buf)?;
+            let mut req: KandeloDrmModeGetBlob = read_dri_struct(buf)?;
             let data = kms::blob(req.blob_id).ok_or(Errno::ENOENT)?;
             if req.length as usize == data.len() && !data.is_empty() {
                 let pointer = probe_dri_process_pointer(host, pid, req.data, data.len(), ProcessMemoryAccess::Write)?;
@@ -1047,7 +1047,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_OBJ_SETPROPERTY => {
-            let req: WpkDrmModeObjSetProperty = read_dri_struct(buf)?;
+            let req: KandeloDrmModeObjSetProperty = read_dri_struct(buf)?;
             if !kms_file_is_current_master(proc, ofd_idx)? {
                 return Err(Errno::EACCES);
             }
@@ -1057,7 +1057,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             set_property_legacy(proc, host, pid, req.obj_id, req.obj_type, req.prop_id, req.value)
         }
         DRM_IOCTL_MODE_SETPROPERTY => {
-            let req: WpkDrmModeConnectorSetProperty = read_dri_struct(buf)?;
+            let req: KandeloDrmModeConnectorSetProperty = read_dri_struct(buf)?;
             if !kms_file_is_current_master(proc, ofd_idx)? {
                 return Err(Errno::EACCES);
             }
@@ -1136,7 +1136,7 @@ pub(crate) const KMS_MAX_FB_DIMENSION: u32 = 16384;
 /// exactly as on a driver without modifier support. `offsets[0]` is where
 /// a CPU scanout reads the plane (the display record's `offset`).
 fn kms_add_framebuffer_target(
-    proc:&mut Process,ofd_idx:usize,req:&wasm_posix_shared::dri::WpkDrmModeFbCmd2,
+    proc:&mut Process,ofd_idx:usize,req:&wasm_posix_shared::dri::KandeloDrmModeFbCmd2,
     owned:Option<&crate::syscalls::OwnedDriOperands>,
 ) -> Result<u32, Errno> {
     use wasm_posix_shared::dri::*;
@@ -1227,7 +1227,7 @@ fn kms_add_framebuffer_target(
 /// connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
 pub(crate) fn validate_kms_mode(
-    mode: &wasm_posix_shared::dri::WpkDrmModeModeinfo,
+    mode: &wasm_posix_shared::dri::KandeloDrmModeModeinfo,
 ) -> Result<(), Errno> {
     atomic::umode_valid(mode)?;
     atomic::connector_mode_valid(mode)
@@ -1301,7 +1301,7 @@ fn set_property_legacy(
 pub(crate) fn kms_set_primary_plane(
     proc: &mut Process,
     host: &mut dyn HostIO,
-    req: wasm_posix_shared::dri::WpkDrmModeSetPlane,
+    req: wasm_posix_shared::dri::KandeloDrmModeSetPlane,
 ) -> Result<(), Errno> {
     if req.fb_id == 0 {
         return Err(Errno::EINVAL);
@@ -1360,7 +1360,7 @@ pub(crate) fn kms_set_primary_plane(
 /// `drm_crtc_check_viewport`: the mode's active area placed at `(x, y)` must
 /// lie inside the framebuffer, otherwise ENOSPC.
 pub(crate) fn check_crtc_viewport(
-    mode: &wasm_posix_shared::dri::WpkDrmModeModeinfo,
+    mode: &wasm_posix_shared::dri::KandeloDrmModeModeinfo,
     x: u32,
     y: u32,
     fb: &crate::ofd::KmsFb,

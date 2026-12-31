@@ -63,10 +63,10 @@ See [the incremental investigation loop](../profiling.md#incremental-performance
 ## Fork address-space copy mode
 
 Fork copies the parent's whole address space into a new memory. The
-`forkCopy` host option (`NodeMachine`, `BrowserMachine`) selects how:
+`forkCopy` host option (`NodeComputer`, `BrowserComputer`) selects how:
 
 - `"sparse"` (default) skips all-zero pages, so the child commits far less
-  memory. Keep it for memory-bound sessions: browser machines (especially
+  memory. Keep it for memory-bound sessions: computers in a browser (especially
   WebKit), PHP-FPM and other prefork services, and anything near its process
   memory budget.
 - `"dense"` writes every byte. Choose it when fork latency matters more than

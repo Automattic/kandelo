@@ -1330,10 +1330,10 @@ pub(crate) fn handle_dri_ioctl_target(
     match request {
         DRM_IOCTL_VERSION | DRM_IOCTL_VERSION_WASM64 => handle_drm_version(host, pid, request, buf),
         DRM_IOCTL_GET_CAP => {
-            if buf.len() < core::mem::size_of::<WpkDrmGetCap>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmGetCap>() {
                 return Err(Errno::EINVAL);
             }
-            let mut cap: WpkDrmGetCap =
+            let mut cap: KandeloDrmGetCap =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             cap.value = match cap.capability {
                 DRM_CAP_DUMB_BUFFER
@@ -1360,10 +1360,10 @@ pub(crate) fn handle_dri_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_CREATE_DUMB => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeCreateDumb>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeCreateDumb>() {
                 return Err(Errno::EINVAL);
             }
-            let mut req: WpkDrmModeCreateDumb =
+            let mut req: KandeloDrmModeCreateDumb =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             // drm_mode_create_dumb: any nonzero bpp (pitch is the row's
             // bytes, here rounded to 4), so RGB565 and 8/24-bpp buffers are
@@ -1396,11 +1396,11 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             Ok(())
         }
-        DRM_IOCTL_WPK_CREATE_GPU_BO => {
-            if buf.len() < core::mem::size_of::<WpkDrmGpuBoCreate>() {
+        DRM_IOCTL_KANDELO_CREATE_GPU_BO => {
+            if buf.len() < core::mem::size_of::<KandeloDrmGpuBoCreate>() {
                 return Err(Errno::EINVAL);
             }
-            let mut req: WpkDrmGpuBoCreate =
+            let mut req: KandeloDrmGpuBoCreate =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             // On a kgpu display computer (Rust GPU slice 5 ruling G1) a GPU bo
             // is a kgpu bo: executor device storage of one of four 32-bit
@@ -1433,10 +1433,10 @@ pub(crate) fn handle_dri_ioctl_target(
             Err(Errno::ENODEV)
         }
         DRM_IOCTL_MODE_MAP_DUMB => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeMapDumb>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeMapDumb>() {
                 return Err(Errno::EINVAL);
             }
-            let mut req: WpkDrmModeMapDumb =
+            let mut req: KandeloDrmModeMapDumb =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             let bo_id=owned_dri_bo(proc,ofd_idx,req.handle,0,owned)?;
             // kgpu bos have no CPU-side SAB, so they cannot be mapped.
@@ -1459,29 +1459,29 @@ pub(crate) fn handle_dri_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_MODE_DESTROY_DUMB => {
-            if buf.len() < core::mem::size_of::<WpkDrmModeDestroyDumb>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmModeDestroyDumb>() {
                 return Err(Errno::EINVAL);
             }
-            let req: WpkDrmModeDestroyDumb =
+            let req: KandeloDrmModeDestroyDumb =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             // drm_mode_destroy_dumb -> drm_gem_handle_delete: EINVAL.
             release_dri_handle(proc, ofd_idx, req.handle)
                 .map_err(|e| if e == Errno::ENOENT { Errno::EINVAL } else { e })
         }
         DRM_IOCTL_GEM_CLOSE => {
-            if buf.len() < core::mem::size_of::<WpkDrmGemClose>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmGemClose>() {
                 return Err(Errno::EINVAL);
             }
-            let req: WpkDrmGemClose =
+            let req: KandeloDrmGemClose =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             release_dri_handle(proc, ofd_idx, req.handle)
                 .map_err(|e| if e == Errno::ENOENT { Errno::EINVAL } else { e })
         }
         DRM_IOCTL_PRIME_HANDLE_TO_FD => {
-            if buf.len() < core::mem::size_of::<WpkDrmPrimeHandle>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmPrimeHandle>() {
                 return Err(Errno::EINVAL);
             }
-            let mut req: WpkDrmPrimeHandle =
+            let mut req: KandeloDrmPrimeHandle =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             // drm_prime_handle_to_fd_ioctl: only DRM_CLOEXEC (O_CLOEXEC) and
             // DRM_RDWR (O_RDWR) are defined; the dma-buf is read-only
@@ -1508,10 +1508,10 @@ pub(crate) fn handle_dri_ioctl_target(
             Ok(())
         }
         DRM_IOCTL_PRIME_FD_TO_HANDLE => {
-            if buf.len() < core::mem::size_of::<WpkDrmPrimeHandle>() {
+            if buf.len() < core::mem::size_of::<KandeloDrmPrimeHandle>() {
                 return Err(Errno::EINVAL);
             }
-            let mut req: WpkDrmPrimeHandle =
+            let mut req: KandeloDrmPrimeHandle =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
 
             // Look up the prime-fd OFD and clone its prime-bo state.
@@ -1555,9 +1555,9 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             Ok(())
         }
-        DRM_IOCTL_WPK_CHECK_BO_FORMAT => {
-            if buf.len() < core::mem::size_of::<WpkDrmCheckBoFormat>() { return Err(Errno::EINVAL); }
-            let req: WpkDrmCheckBoFormat = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
+        DRM_IOCTL_KANDELO_CHECK_BO_FORMAT => {
+            if buf.len() < core::mem::size_of::<KandeloDrmCheckBoFormat>() { return Err(Errno::EINVAL); }
+            let req: KandeloDrmCheckBoFormat = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             let bo_id=owned_dri_bo(proc,ofd_idx,req.handle,0,owned)?;
             // A kgpu bo's storage is RGBA8 or RGB8 (ruling G9): a claimed
             // format must name the same one, so ARGB and ABGR are each
@@ -1605,12 +1605,12 @@ fn handle_input_ioctl(
             Ok(())
         }
         0x02 if dir == 2 => {
-            if buf.len() < core::mem::size_of::<WpkInputId>() {
+            if buf.len() < core::mem::size_of::<KandeloInputId>() {
                 return Err(Errno::EINVAL);
             }
             let id = crate::input::device_id(input_state(proc, ofd_idx)?.device);
             unsafe {
-                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkInputId, id);
+                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloInputId, id);
             }
             Ok(())
         }
@@ -1647,7 +1647,7 @@ fn handle_input_ioctl(
             }
             let (w, h) = crate::input::pointer_range();
             let abs = match axis {
-                ABS_X => WpkInputAbsinfo {
+                ABS_X => KandeloInputAbsinfo {
                     value: crate::input::absolute_axis(ABS_X),
                     minimum: 0,
                     maximum: (w as i32) - 1,
@@ -1655,7 +1655,7 @@ fn handle_input_ioctl(
                     flat: 0,
                     resolution: 1,
                 },
-                ABS_Y => WpkInputAbsinfo {
+                ABS_Y => KandeloInputAbsinfo {
                     value: crate::input::absolute_axis(ABS_Y),
                     minimum: 0,
                     maximum: (h as i32) - 1,
@@ -1665,12 +1665,12 @@ fn handle_input_ioctl(
                 },
                 _ => return Err(Errno::ENOTTY),
             };
-            if buf.len() < core::mem::size_of::<WpkInputAbsinfo>() {
+            if buf.len() < core::mem::size_of::<KandeloInputAbsinfo>() {
                 return Err(Errno::EINVAL);
             }
             unsafe {
                 core::ptr::write_unaligned(
-                    buf.as_mut_ptr() as *mut WpkInputAbsinfo,
+                    buf.as_mut_ptr() as *mut KandeloInputAbsinfo,
                     abs,
                 );
             }
@@ -5946,7 +5946,7 @@ pub fn sys_read(
                         VirtualDevice::InputEvent { .. } => {
                             use wasm_posix_shared::clock::CLOCK_MONOTONIC;
                             use wasm_posix_shared::input::{
-                                EV_SYN, SYN_DROPPED, WpkInputEvent,
+                                EV_SYN, SYN_DROPPED, KandeloInputEvent,
                             };
                             let usable = (buf.len() / 24) * 24;
                             if usable == 0 {
@@ -5969,7 +5969,7 @@ pub fn sys_read(
                                 let (sec, nsec) = host
                                     .host_clock_gettime(CLOCK_MONOTONIC)
                                     .unwrap_or((0, 0));
-                                let synth = WpkInputEvent {
+                                let synth = KandeloInputEvent {
                                     tv_sec: sec,
                                     tv_usec: (nsec / 1_000) as i32,
                                     _pad: 0,
@@ -58025,7 +58025,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         // drm_copy_field: copy up to the capacity, report the full length.
-        let v_in = WpkDrmVersion {
+        let v_in = KandeloDrmVersion {
             name_len: 64,
             name_ptr: 0x3000,
             date_len: 64,
@@ -58034,12 +58034,12 @@ impl HostIO for RelSymlinkMock {
             desc_ptr: 0x3200,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmVersion>() + 1];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmVersion>() + 1];
         *buf.last_mut().unwrap() = 0xa5;
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmVersion, v_in) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmVersion, v_in) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_VERSION, &mut buf).unwrap();
-        let v_out: WpkDrmVersion =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmVersion) };
+        let v_out: KandeloDrmVersion =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmVersion) };
         assert_eq!(v_out.version_major, 1);
         assert_eq!(v_out.version_minor, 0);
         assert_eq!((v_out.name_len, v_out.date_len, v_out.desc_len),
@@ -58052,9 +58052,9 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(*buf.last().unwrap(), 0xa5);
         // A NULL destination copies nothing but still learns the length
         // (libdrm's first, sizing call).
-        let mut sizing = [0u8; core::mem::size_of::<WpkDrmVersion>()];
+        let mut sizing = [0u8; core::mem::size_of::<KandeloDrmVersion>()];
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_VERSION, &mut sizing).unwrap();
-        let sized: WpkDrmVersion = unsafe { core::ptr::read_unaligned(sizing.as_ptr() as *const WpkDrmVersion) };
+        let sized: KandeloDrmVersion = unsafe { core::ptr::read_unaligned(sizing.as_ptr() as *const KandeloDrmVersion) };
         assert_eq!(sized.name_len, DRM_DRIVER_NAME.len() as u32);
     }
 
@@ -58274,7 +58274,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn dri_nested_u64_pointer_rejects_instead_of_aliasing_low_memory() {
         use wasm_posix_shared::dri::{
-            WpkDrmModeCardRes, WpkDrmModeGetConnector, DRM_IOCTL_MODE_GETCONNECTOR,
+            KandeloDrmModeCardRes, KandeloDrmModeGetConnector, DRM_IOCTL_MODE_GETCONNECTOR,
             DRM_IOCTL_MODE_GETRESOURCES,
         };
         let _g_master = crate::dri::master::lock_for_test();
@@ -58283,17 +58283,17 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
 
-        let resources = WpkDrmModeCardRes {
+        let resources = KandeloDrmModeCardRes {
             crtc_id_ptr: 0x1234,
             connector_id_ptr: 0x0000_0001_0000_5678,
             count_crtcs: 1,
             count_connectors: 1,
             ..Default::default()
         };
-        let mut resource_buf = [0u8; core::mem::size_of::<WpkDrmModeCardRes>()];
+        let mut resource_buf = [0u8; core::mem::size_of::<KandeloDrmModeCardRes>()];
         unsafe {
             core::ptr::write_unaligned(
-                resource_buf.as_mut_ptr() as *mut WpkDrmModeCardRes,
+                resource_buf.as_mut_ptr() as *mut KandeloDrmModeCardRes,
                 resources,
             );
         }
@@ -58309,16 +58309,16 @@ impl HostIO for RelSymlinkMock {
         );
         assert!(host.proc_write_calls.is_empty());
 
-        let connector = WpkDrmModeGetConnector {
+        let connector = KandeloDrmModeGetConnector {
             modes_ptr: 0x0000_0001_0000_5678,
             count_modes: u32::MAX,
             connector_id: crate::dri::kms::CONNECTOR_ID,
             ..Default::default()
         };
-        let mut connector_buf = [0u8; core::mem::size_of::<WpkDrmModeGetConnector>()];
+        let mut connector_buf = [0u8; core::mem::size_of::<KandeloDrmModeGetConnector>()];
         unsafe {
             core::ptr::write_unaligned(
-                connector_buf.as_mut_ptr() as *mut WpkDrmModeGetConnector,
+                connector_buf.as_mut_ptr() as *mut KandeloDrmModeGetConnector,
                 connector,
             );
         }
@@ -58341,14 +58341,14 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeGetConnector>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeGetConnector>()];
         let query = |proc: &mut Process, host: &mut MockHostIO, buf: &mut [u8], req| {
             unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req); }
             sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_GETCONNECTOR, buf)
         };
-        let request = WpkDrmModeGetConnector { connector_id: crate::dri::kms::CONNECTOR_ID, ..Default::default() };
+        let request = KandeloDrmModeGetConnector { connector_id: crate::dri::kms::CONNECTOR_ID, ..Default::default() };
         query(&mut proc, &mut host, &mut buf, request).unwrap();
-        let response: WpkDrmModeGetConnector = unsafe {
+        let response: KandeloDrmModeGetConnector = unsafe {
             core::ptr::read_unaligned(buf.as_ptr() as *const _)
         };
         assert!(response.count_modes > 1);
@@ -58356,11 +58356,11 @@ impl HostIO for RelSymlinkMock {
 
         // An insufficient list is left untouched, and the actual count is
         // returned so libdrm can allocate and retry without a partial list.
-        query(&mut proc, &mut host, &mut buf, WpkDrmModeGetConnector {
+        query(&mut proc, &mut host, &mut buf, KandeloDrmModeGetConnector {
             modes_ptr: 4096, count_modes: 1, ..request
         }).unwrap();
         assert!(host.proc_write_calls.is_empty());
-        let full_request = WpkDrmModeGetConnector {
+        let full_request = KandeloDrmModeGetConnector {
             modes_ptr: 4096, count_modes: response.count_modes,
             encoders_ptr: 8192, count_encoders: 1, ..request
         };
@@ -58372,14 +58372,14 @@ impl HostIO for RelSymlinkMock {
                 && u16::from_le_bytes(mode[14..16].try_into().unwrap()) == 1080
         }));
         host.proc_write_calls.clear();
-        assert_eq!(query(&mut proc, &mut host, &mut buf, WpkDrmModeGetConnector {
+        assert_eq!(query(&mut proc, &mut host, &mut buf, KandeloDrmModeGetConnector {
             encoders_ptr: u64::MAX, ..full_request
         }), Err(Errno::EFAULT));
         assert!(host.proc_write_calls.is_empty());
         // Checking just one mode's range would let the full copy run past
         // the end of process memory.
         let near_end = host.proc_memory.len() as u64 - 68;
-        assert_eq!(query(&mut proc, &mut host, &mut buf, WpkDrmModeGetConnector {
+        assert_eq!(query(&mut proc, &mut host, &mut buf, KandeloDrmModeGetConnector {
             modes_ptr: near_end, ..full_request
         }), Err(Errno::EFAULT));
         assert!(host.proc_write_calls.is_empty());
@@ -58392,32 +58392,32 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmGetCap>()];
-        let cap_in = WpkDrmGetCap {
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmGetCap>()];
+        let cap_in = KandeloDrmGetCap {
             capability: DRM_CAP_DUMB_BUFFER,
             value: 0,
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGetCap, cap_in) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmGetCap, cap_in) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, &mut buf).unwrap();
-        let cap_out: WpkDrmGetCap =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGetCap) };
+        let cap_out: KandeloDrmGetCap =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmGetCap) };
         assert_eq!(cap_out.value, 1);
 
-        let cap_in = WpkDrmGetCap {
+        let cap_in = KandeloDrmGetCap {
             capability: DRM_CAP_PRIME,
             value: 0,
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGetCap, cap_in) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmGetCap, cap_in) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, &mut buf).unwrap();
-        let cap_out: WpkDrmGetCap =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGetCap) };
+        let cap_out: KandeloDrmGetCap =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmGetCap) };
         assert_eq!(cap_out.value, DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT);
 
-        let cap_in = WpkDrmGetCap {
+        let cap_in = KandeloDrmGetCap {
             capability: 0xdead_beef,
             value: 0,
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGetCap, cap_in) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmGetCap, cap_in) };
         assert_eq!(
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, &mut buf),
             Err(Errno::EINVAL),
@@ -58470,7 +58470,7 @@ impl HostIO for RelSymlinkMock {
         cap[0] = DRM_CAP_DUMB_BUFFER as u8;
         sys_ioctl(&mut proc, &mut host, render, DRM_IOCTL_GET_CAP, &mut cap).unwrap();
         kms_ioctl(&mut proc, &mut host, render, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 4, height: 4, bpp: 32, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 4, height: 4, bpp: 32, ..Default::default() }).unwrap();
         crate::dri::kms::reset_for_test();
     }
 
@@ -58500,7 +58500,7 @@ impl HostIO for RelSymlinkMock {
         for invalid in [0, u64::MAX, 65535] {
             for invalid_ids in [false, true] {
                 assert_kms_output_fault(&mut proc, &mut host, fd,
-                    DRM_IOCTL_MODE_OBJ_GETPROPERTIES, WpkDrmModeObjGetProperties {
+                    DRM_IOCTL_MODE_OBJ_GETPROPERTIES, KandeloDrmModeObjGetProperties {
                         props_ptr: if invalid_ids { invalid } else { 0x1000 },
                         prop_values_ptr: if invalid_ids { 0x2000 } else { invalid },
                         count_props: 4, obj_id: kms::CONNECTOR_ID,
@@ -58521,7 +58521,7 @@ impl HostIO for RelSymlinkMock {
         for invalid in [0, u64::MAX, 65535] {
             for invalid_values in [false, true] {
                 assert_kms_output_fault(&mut proc, &mut host, fd,
-                    DRM_IOCTL_MODE_GETPROPERTY, WpkDrmModeGetProperty {
+                    DRM_IOCTL_MODE_GETPROPERTY, KandeloDrmModeGetProperty {
                         values_ptr: if invalid_values { invalid } else { 0x1000 },
                         enum_blob_ptr: if invalid_values { 0x2000 } else { invalid },
                         prop_id: kms::PROP_DPMS, count_values: 4,
@@ -58544,7 +58544,7 @@ impl HostIO for RelSymlinkMock {
                 let mut pointers = [0x1000, 0x2000, 0x3000, 0x4000];
                 pointers[index] = invalid;
                 assert_kms_output_fault(&mut proc, &mut host, fd,
-                    DRM_IOCTL_MODE_GETCONNECTOR, WpkDrmModeGetConnector {
+                    DRM_IOCTL_MODE_GETCONNECTOR, KandeloDrmModeGetConnector {
                         modes_ptr: pointers[0], encoders_ptr: pointers[1],
                         props_ptr: pointers[2], prop_values_ptr: pointers[3],
                         count_modes: u32::MAX, count_encoders: 1, count_props: 4,
@@ -58576,12 +58576,12 @@ impl HostIO for RelSymlinkMock {
 
     const KMS_TEST_CONNECTORS_PTR: u32 = 0x1000;
 
-    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::WpkDrmModeGetCrtc {
+    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::KandeloDrmModeGetCrtc {
         use crate::dri::kms;
         use wasm_posix_shared::dri::*;
         let at = KMS_TEST_CONNECTORS_PTR as usize;
         host.proc_memory[at..at + 4].copy_from_slice(&kms::CONNECTOR_ID.to_le_bytes());
-        WpkDrmModeGetCrtc {
+        KandeloDrmModeGetCrtc {
             set_connectors_ptr: KMS_TEST_CONNECTORS_PTR as u64,
             count_connectors: 1,
             crtc_id: kms::CRTC_ID,
@@ -58594,7 +58594,7 @@ impl HostIO for RelSymlinkMock {
 
     /// The connector's 640x480 mode (the mock host reports no preferred
     /// mode, so it comes first).
-    pub(crate) fn kms_test_mode() -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
+    pub(crate) fn kms_test_mode() -> wasm_posix_shared::dri::KandeloDrmModeModeinfo {
         let mode = crate::dri::modes::connector_modes(Default::default())[0];
         assert_eq!((mode.hdisplay, mode.vdisplay), (640, 480));
         mode
@@ -58622,12 +58622,12 @@ impl HostIO for RelSymlinkMock {
             (DRM_CAP_CURSOR_WIDTH, 64),
             (DRM_CAP_DUMB_PREFERRED_DEPTH, 24),
         ] {
-            let cap = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, WpkDrmGetCap { capability, value: 9 })
+            let cap = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, KandeloDrmGetCap { capability, value: 9 })
                 .unwrap();
             assert_eq!(cap.value, expected, "capability {capability:#x}");
         }
         assert_eq!(
-            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, WpkDrmGetCap { capability: 0xdead, value: 9 })
+            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GET_CAP, KandeloDrmGetCap { capability: 0xdead, value: 9 })
                 .map(|_| ()),
             Err(Errno::EINVAL)
         );
@@ -58641,7 +58641,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let set = |proc: &mut Process, host: &mut MockHostIO, capability, value| {
-            kms_ioctl(proc, host, fd, DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability, value })
+            kms_ioctl(proc, host, fd, DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability, value })
                 .map(|_| ())
         };
         assert_eq!(set(&mut proc, &mut host, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1), Ok(()));
@@ -58664,7 +58664,7 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-        let query = WpkDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 };
+        let query = KandeloDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 };
         let res = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, query).unwrap();
         assert_eq!(res.count_planes, 0);
 
@@ -58673,7 +58673,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_SET_CLIENT_CAP,
-            WpkDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 },
+            KandeloDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 },
         )
         .unwrap();
         let res = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, query).unwrap();
@@ -58685,7 +58685,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane {
+            KandeloDrmModeGetPlane {
                 plane_id: crate::dri::kms::PRIMARY_PLANE_ID,
                 count_format_types: 16,
                 format_type_ptr: 0x2000,
@@ -58707,19 +58707,19 @@ impl HostIO for RelSymlinkMock {
         host.cursor_supported = true;
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_SET_CLIENT_CAP,
-            WpkDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
+            KandeloDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
         let planes = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-            WpkDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 2, pad: 0 }).unwrap();
+            KandeloDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 2, pad: 0 }).unwrap();
         assert_eq!(planes.count_planes, 2, "legacy cursor support must be discoverable by universal-plane clients");
         assert_eq!(last_written_u32s(&host), [crate::dri::kms::PRIMARY_PLANE_ID, 10]);
         let cursor = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane { plane_id: 10, count_format_types: 1,
+            KandeloDrmModeGetPlane { plane_id: 10, count_format_types: 1,
                 format_type_ptr: 0x2000, ..Default::default() }).unwrap();
         assert_eq!(cursor.possible_crtcs, 1);
         assert_eq!(last_written_u32s(&host), [DRM_FORMAT_ARGB8888]);
         assert_eq!((cursor.crtc_id, cursor.fb_id), (0, 0));
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            WpkDrmModeObjGetProperties { props_ptr: 0x3000, prop_values_ptr: 0x4000,
+            KandeloDrmModeObjGetProperties { props_ptr: 0x3000, prop_values_ptr: 0x4000,
                 count_props: 1, obj_id: 10, obj_type: DRM_MODE_OBJECT_PLANE, pad: 0 }).unwrap();
         assert_eq!(u64::from_le_bytes(host.proc_memory[0x4000..0x4008].try_into().unwrap()), DRM_PLANE_TYPE_CURSOR);
         sys_close(&mut proc, &mut host, fd).unwrap();
@@ -58734,33 +58734,33 @@ impl HostIO for RelSymlinkMock {
         host.cursor_supported = true;
         let fd = kms_master_card0(&mut proc, &mut host);
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_SET_CLIENT_CAP,
-            WpkDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
+            KandeloDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
         let before = host.proc_write_calls.len();
         // Linux returns the required total without partially copying a short
         // plane array, so an unused invalid pointer must remain unaccessed.
         let short = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-            WpkDrmModeGetPlaneRes { plane_id_ptr: u64::MAX, count_planes: 1, pad: 0 }).unwrap();
+            KandeloDrmModeGetPlaneRes { plane_id_ptr: u64::MAX, count_planes: 1, pad: 0 }).unwrap();
         assert_eq!(short.count_planes, 2);
         assert_eq!(host.proc_write_calls.len(), before);
         for invalid in [0, u64::MAX, 65532] {
             assert_kms_output_fault(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-                WpkDrmModeGetPlaneRes { plane_id_ptr: invalid, count_planes: 2, pad: 0 });
+                KandeloDrmModeGetPlaneRes { plane_id_ptr: invalid, count_planes: 2, pad: 0 });
         }
         for invalid in [0, u64::MAX, 65534] {
             assert_kms_output_fault(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANE,
-                WpkDrmModeGetPlane { plane_id: kms::CURSOR_PLANE_ID,
+                KandeloDrmModeGetPlane { plane_id: kms::CURSOR_PLANE_ID,
                     count_format_types: 1, format_type_ptr: invalid, ..Default::default() });
         }
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY,
-            WpkDrmModeObjSetProperty { obj_id: kms::CURSOR_PLANE_ID,
+            KandeloDrmModeObjSetProperty { obj_id: kms::CURSOR_PLANE_ID,
                 obj_type: DRM_MODE_OBJECT_PLANE, prop_id: kms::PROP_PLANE_TYPE,
                 value: DRM_PLANE_TYPE_PRIMARY, pad: 0 }).map(|_| ()), Err(Errno::EINVAL));
         host.cursor_supported = false;
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane { plane_id: kms::CURSOR_PLANE_ID,
+            KandeloDrmModeGetPlane { plane_id: kms::CURSOR_PLANE_ID,
                 ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
-            WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
+            KandeloDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
                 ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
@@ -58769,8 +58769,8 @@ impl HostIO for RelSymlinkMock {
         width: u32, height: u32, offset: u32) -> (u32, u32, u32) {
         use wasm_posix_shared::dri::*;
         let dumb = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
-        let mut fb = WpkDrmModeFbCmd2 { width, height,
+            KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
+        let mut fb = KandeloDrmModeFbCmd2 { width, height,
             pixel_format: DRM_FORMAT_ARGB8888, ..Default::default() };
         fb.handles[0] = dumb.handle;
         fb.pitches[0] = dumb.pitch;
@@ -58787,8 +58787,8 @@ impl HostIO for RelSymlinkMock {
     fn kms_light_crtc(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> u32 {
         use wasm_posix_shared::dri::*;
         let dumb = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
-        let mut fb = WpkDrmModeFbCmd2 { width: 640, height: 480,
+            KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
+        let mut fb = KandeloDrmModeFbCmd2 { width: 640, height: 480,
             pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         fb.handles[0] = dumb.handle;
         fb.pitches[0] = dumb.pitch;
@@ -58804,10 +58804,10 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn kms_cursor_plane(proc: &mut Process, host: &mut MockHostIO, fd: i32)
-        -> wasm_posix_shared::dri::WpkDrmModeGetPlane {
+        -> wasm_posix_shared::dri::KandeloDrmModeGetPlane {
         use wasm_posix_shared::dri::*;
         kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane { plane_id: crate::dri::kms::CURSOR_PLANE_ID,
+            KandeloDrmModeGetPlane { plane_id: crate::dri::kms::CURSOR_PLANE_ID,
                 ..Default::default() }).unwrap()
     }
 
@@ -58824,7 +58824,7 @@ impl HostIO for RelSymlinkMock {
         let (fb_id, original, bo) = kms_cursor_fb(&mut proc, &mut host, fd, 64, 64, 0);
         assert!(fb_id > kms::CURSOR_PLANE_ID);
         let get = |proc: &mut Process, host: &mut MockHostIO| kms_ioctl(proc, host,
-            fd, DRM_IOCTL_MODE_GETFB, WpkDrmModeFbCmd { fb_id, ..Default::default() }).unwrap();
+            fd, DRM_IOCTL_MODE_GETFB, KandeloDrmModeFbCmd { fb_id, ..Default::default() }).unwrap();
         let first = get(&mut proc, &mut host);
         let second = get(&mut proc, &mut host);
         assert_eq!((first.width, first.height, first.pitch, first.bpp, first.depth), (64, 64, 256, 32, 32));
@@ -58832,14 +58832,14 @@ impl HostIO for RelSymlinkMock {
         assert_ne!(first.handle, second.handle);
         assert_eq!(bo_refcount(bo), Some(4));
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE,
+            KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE,
                 crtc_id: kms::CRTC_ID, width: 64, height: 64, handle: first.handle,
                 x: -3, y: 9, ..Default::default() }).unwrap();
         let internal = kms_cursor_plane(&mut proc, &mut host, fd);
         assert_eq!(internal.crtc_id, kms::CRTC_ID);
         assert_ne!(internal.fb_id, fb_id);
         let descriptor = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB,
-            WpkDrmModeFbCmd { fb_id: internal.fb_id, ..Default::default() }).unwrap();
+            KandeloDrmModeFbCmd { fb_id: internal.fb_id, ..Default::default() }).unwrap();
         assert_eq!(descriptor.width, 64);
         assert_ne!(descriptor.handle, second.handle);
         // Internal cursor framebuffers are real queryable descriptors, but
@@ -58850,12 +58850,12 @@ impl HostIO for RelSymlinkMock {
         let duplicate = sys_dup(&mut proc, fd).unwrap();
         for handle in [original, first.handle, second.handle, descriptor.handle] {
             kms_ioctl(&mut proc, &mut host, duplicate, DRM_IOCTL_GEM_CLOSE,
-                WpkDrmGemClose { handle, pad: 0 }).unwrap();
+                KandeloDrmGemClose { handle, pad: 0 }).unwrap();
         }
         sys_close(&mut proc, &mut host, duplicate).unwrap();
         assert_eq!(bo_refcount(bo), Some(2)); // user fb + actual cursor
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
+            KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
                 x: 10, y: -20, ..Default::default() }).unwrap();
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, internal.fb_id);
         assert_eq!(crate::dri::atomic::presented_cursor().1, (10, -20));
@@ -58881,7 +58881,7 @@ impl HostIO for RelSymlinkMock {
             let creator = kms_master_card0(&mut proc, &mut host);
             let (fb_id, _, bo) = kms_cursor_fb(&mut proc, &mut host, creator, 64, 64, 0);
             let peer = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-            let query = WpkDrmModeFbCmd { fb_id, handle: 0xa55a, ..Default::default() };
+            let query = KandeloDrmModeFbCmd { fb_id, handle: 0xa55a, ..Default::default() };
             let metadata = kms_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_MODE_GETFB, query).unwrap();
             assert_eq!((metadata.width, metadata.handle), (64, 0));
             assert_eq!(bo_refcount(bo), Some(2));
@@ -58893,7 +58893,7 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(sys_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_MODE_CLOSEFB, &mut close), Err(Errno::ENOENT));
             assert_eq!(sys_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_MODE_RMFB,
                 &mut fb_id.to_le_bytes()), Err(Errno::ENOENT));
-            let set = WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
+            let set = KandeloDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
                 crtc_id: kms::CRTC_ID, fb_id, crtc_x: 23, crtc_y: -4,
                 crtc_w: 64, crtc_h: 64, src_w: 64 << 16, src_h: 64 << 16,
                 ..Default::default() };
@@ -58901,7 +58901,7 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(kms_cursor_plane(&mut proc, &mut host, peer).fb_id, fb_id);
             assert_eq!(bo_refcount(bo), Some(4));
             kms_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_GEM_CLOSE,
-                WpkDrmGemClose { handle: imported.handle, pad: 0 }).unwrap();
+                KandeloDrmGemClose { handle: imported.handle, pad: 0 }).unwrap();
             match cleanup {
                 "rmfb" => sys_ioctl(&mut proc, &mut host, creator, DRM_IOCTL_MODE_RMFB,
                     &mut fb_id.to_le_bytes()).unwrap(),
@@ -58913,10 +58913,10 @@ impl HostIO for RelSymlinkMock {
                 assert_eq!(kms_cursor_plane(&mut proc, &mut host, peer).fb_id, fb_id);
                 let still = kms_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_MODE_GETFB, query).unwrap();
                 kms_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_GEM_CLOSE,
-                    WpkDrmGemClose { handle: still.handle, pad: 0 }).unwrap();
+                    KandeloDrmGemClose { handle: still.handle, pad: 0 }).unwrap();
                 // Disabling ignores geometry and CRTC, as the Linux API does.
                 kms_ioctl(&mut proc, &mut host, peer, DRM_IOCTL_MODE_SETPLANE,
-                    WpkDrmModeSetPlane { crtc_id: u32::MAX, fb_id: 0, ..set }).unwrap();
+                    KandeloDrmModeSetPlane { crtc_id: u32::MAX, fb_id: 0, ..set }).unwrap();
             }
             assert_eq!(kms_cursor_plane(&mut proc, &mut host, peer).fb_id, 0);
             assert_eq!(kms::cursor_plane().unwrap().bo, None);
@@ -58937,7 +58937,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new(); host.cursor_supported = true;
         let fd = kms_master_card0(&mut proc, &mut host);
         let (valid, _, bo) = kms_cursor_fb(&mut proc, &mut host, fd, 64, 64, 0);
-        let set = WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
+        let set = KandeloDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
             crtc_id: kms::CRTC_ID, fb_id: valid, crtc_w: 64, crtc_h: 64,
             src_w: 64 << 16, src_h: 64 << 16, ..Default::default() };
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE, set).unwrap();
@@ -58947,12 +58947,12 @@ impl HostIO for RelSymlinkMock {
         // the no-scaling helper a scaled plane (ERANGE), and the cursor
         // presenter's own limits a padded image (EINVAL).
         let mut invalid = alloc::vec![
-            (WpkDrmModeSetPlane { src_x: 1, ..set }, Errno::ENOSPC),
-            (WpkDrmModeSetPlane { src_w: 63 << 16, ..set }, Errno::ERANGE),
-            (WpkDrmModeSetPlane { crtc_w: 63, ..set }, Errno::ERANGE),
+            (KandeloDrmModeSetPlane { src_x: 1, ..set }, Errno::ENOSPC),
+            (KandeloDrmModeSetPlane { src_w: 63 << 16, ..set }, Errno::ERANGE),
+            (KandeloDrmModeSetPlane { crtc_w: 63, ..set }, Errno::ERANGE),
         ];
         let (padded, _, padded_bo) = kms_cursor_fb(&mut proc, &mut host, fd, 60, 63, 0);
-        invalid.push((WpkDrmModeSetPlane { fb_id: padded, crtc_w: 60, crtc_h: 63,
+        invalid.push((KandeloDrmModeSetPlane { fb_id: padded, crtc_w: 60, crtc_h: 63,
             src_w: 60 << 16, src_h: 63 << 16, ..set }, Errno::EINVAL));
         let presented = crate::dri::atomic::presented_cursor();
         for (request, errno) in invalid {
@@ -58976,17 +58976,17 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         kms_light_crtc(&mut proc, &mut host, fd);
         let (first, handle, bo) = kms_cursor_fb(&mut proc, &mut host, fd, 64, 64, 0);
-        let mut fb = WpkDrmModeFbCmd2 { width: 64, height: 64,
+        let mut fb = KandeloDrmModeFbCmd2 { width: 64, height: 64,
             pixel_format: DRM_FORMAT_ARGB8888, ..Default::default() };
         fb.handles[0] = handle; fb.pitches[0] = 64 * 4;
         let second = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, fb).unwrap().fb_id;
         assert_ne!(first, second);
-        let set = WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
+        let set = KandeloDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
             crtc_id: kms::CRTC_ID, crtc_w: 64, crtc_h: 64,
             src_w: 64 << 16, src_h: 64 << 16, ..Default::default() };
         for fb_id in [first, second] {
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
-                WpkDrmModeSetPlane { fb_id, ..set }).unwrap();
+                KandeloDrmModeSetPlane { fb_id, ..set }).unwrap();
             let ((presented_fb, presented_bo, ..), _) = crate::dri::atomic::presented_cursor();
             assert_eq!(presented_bo, bo, "same actual backing BO");
             assert_eq!(presented_fb, fb_id, "ordinary producer must preserve actual framebuffer identity");
@@ -59012,7 +59012,7 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         let (first, _, first_bo) = kms_cursor_fb(&mut proc, &mut host, fd, 64, 64, 0);
         let (second, _, second_bo) = kms_cursor_fb(&mut proc, &mut host, fd, 64, 64, 0);
-        let set = WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
+        let set = KandeloDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
             crtc_id: kms::CRTC_ID, fb_id: first, crtc_w: 64, crtc_h: 64,
             src_w: 64 << 16, src_h: 64 << 16, ..Default::default() };
         for renew_master in [false, true] {
@@ -59025,7 +59025,7 @@ impl HostIO for RelSymlinkMock {
                 sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_SET_MASTER, &mut []).unwrap();
             }
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
-                WpkDrmModeSetPlane { fb_id: second, ..set }).unwrap();
+                KandeloDrmModeSetPlane { fb_id: second, ..set }).unwrap();
             apply_dri_release_effects(deferred);
             assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, second,
                 "old cleanup must not hide the new actual image");
@@ -59048,10 +59048,10 @@ impl HostIO for RelSymlinkMock {
         let count = dri_state(&proc, ofd).unwrap().gem.borrow().handles.len();
         assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB, &mut [0u8; 27]), Err(Errno::EINVAL));
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB,
-            WpkDrmModeFbCmd { fb_id: u32::MAX, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
+            KandeloDrmModeFbCmd { fb_id: u32::MAX, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
         dri_state_mut(&mut proc, ofd).unwrap().gem.borrow_mut().next_handle = u32::MAX;
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB,
-            WpkDrmModeFbCmd { fb_id, ..Default::default() }).map(|_| ()), Err(Errno::EMFILE));
+            KandeloDrmModeFbCmd { fb_id, ..Default::default() }).map(|_| ()), Err(Errno::EMFILE));
         assert_eq!(dri_state(&proc, ofd).unwrap().gem.borrow().next_handle, u32::MAX);
         assert_eq!(dri_state(&proc, ofd).unwrap().gem.borrow().handles.len(), count);
         assert_eq!(bo_refcount(bo), Some(2));
@@ -59070,12 +59070,12 @@ impl HostIO for RelSymlinkMock {
             let mut host = MockHostIO::new();
             let fd = kms_master_card0(&mut proc, &mut host);
             let (handle, pitch) = if gpu {
-                let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO,
-                    WpkDrmGpuBoCreate { width: 2, height: 2, format: DRM_FORMAT_ABGR8888, usage: 5 }).unwrap();
+                let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO,
+                    KandeloDrmGpuBoCreate { width: 2, height: 2, format: DRM_FORMAT_ABGR8888, usage: 5 }).unwrap();
                 (created.format, created.usage)
             } else {
                 let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                    WpkDrmModeCreateDumb { width: 2, height: 2, bpp: 32, ..Default::default() }).unwrap();
+                    KandeloDrmModeCreateDumb { width: 2, height: 2, bpp: 32, ..Default::default() }).unwrap();
                 (created.handle, created.pitch)
             };
             let bo = crate::dri::bo::next_id_for_test() - 1;
@@ -59091,7 +59091,7 @@ impl HostIO for RelSymlinkMock {
             // allocation still has a fixed native texture extent.
             if gpu { layouts.push((3, 2, 0, DRM_FORMAT_RGB565)); }
             for (width, height, offset, format) in layouts {
-                let mut bytes = alloc::vec![0u8; core::mem::size_of::<WpkDrmModeFbCmd2>()];
+                let mut bytes = alloc::vec![0u8; core::mem::size_of::<KandeloDrmModeFbCmd2>()];
                 for (at, value) in [(0, 0xa55a_beef), (4, width), (8, height),
                     (12, format), (20, handle), (36, pitch), (52, offset)] {
                     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -59105,7 +59105,7 @@ impl HostIO for RelSymlinkMock {
                 assert!(kms_state_mut(&mut proc, ofd).unwrap().fbs.borrow().is_empty());
                 assert_eq!(bo_refcount(bo), Some(1), "rejection must not retain the BO");
             }
-            let mut valid = WpkDrmModeFbCmd2 { width: if gpu { 2 } else { 3 }, height: 2,
+            let mut valid = KandeloDrmModeFbCmd2 { width: if gpu { 2 } else { 3 }, height: 2,
                 pixel_format: if gpu { DRM_FORMAT_ABGR8888 } else { DRM_FORMAT_RGB565 },
                 ..Default::default() };
             valid.handles[0] = handle;
@@ -59128,9 +59128,9 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         // 64 bpp: rows wide enough for every format, half floats included.
         let dumb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 2, height: 2, bpp: 64, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 2, height: 2, bpp: 64, ..Default::default() }).unwrap();
         for pixel_format in crate::dri::kms::PRIMARY_PLANE_FORMATS {
-            let mut request = WpkDrmModeFbCmd2 { width: 2, height: 2, pixel_format, ..Default::default() };
+            let mut request = KandeloDrmModeFbCmd2 { width: 2, height: 2, pixel_format, ..Default::default() };
             request.handles[0] = dumb.handle;
             request.pitches[0] = dumb.pitch;
             let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
@@ -59138,7 +59138,7 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(fb.pixel_format, pixel_format);
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_RMFB, &mut fb.fb_id.to_le_bytes()).unwrap();
         }
-        let mut bad = WpkDrmModeFbCmd2 { width: 2, height: 2, pixel_format: 0xdead_beef, ..Default::default() };
+        let mut bad = KandeloDrmModeFbCmd2 { width: 2, height: 2, pixel_format: 0xdead_beef, ..Default::default() };
         bad.handles[0] = dumb.handle;
         bad.pitches[0] = dumb.pitch;
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, bad).map(|_| ()), Err(Errno::EINVAL));
@@ -59154,9 +59154,9 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         // 3x2 R8 rows are 3 bytes; the dumb object rounds them to 4.
         let dumb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 3, height: 2, bpp: 16, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 3, height: 2, bpp: 16, ..Default::default() }).unwrap();
         for (pixel_format, min_pitch) in [(DRM_FORMAT_R8, 3), (DRM_FORMAT_GR88, 6)] {
-            let mut request = WpkDrmModeFbCmd2 { width: 3, height: 2, pixel_format, ..Default::default() };
+            let mut request = KandeloDrmModeFbCmd2 { width: 3, height: 2, pixel_format, ..Default::default() };
             request.handles[0] = dumb.handle;
             request.pitches[0] = min_pitch;
             let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
@@ -59169,7 +59169,7 @@ impl HostIO for RelSymlinkMock {
         // 10-bit and half-float planes, which the 8-bpc output reduces, at
         // their own minimum pitch.
         for (pixel_format, min_pitch) in [(DRM_FORMAT_XRGB2101010, 4), (DRM_FORMAT_ABGR16161616F, 8)] {
-            let mut request = WpkDrmModeFbCmd2 { width: 1, height: 1, pixel_format, ..Default::default() };
+            let mut request = KandeloDrmModeFbCmd2 { width: 1, height: 1, pixel_format, ..Default::default() };
             request.handles[0] = dumb.handle;
             request.pitches[0] = min_pitch;
             let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
@@ -59196,7 +59196,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            WpkDrmModeObjGetProperties {
+            KandeloDrmModeObjGetProperties {
                 props_ptr: 0x1000,
                 prop_values_ptr: 0x2000,
                 count_props: 4,
@@ -59216,7 +59216,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_GETPROPERTY,
-            WpkDrmModeGetProperty { prop_id: kms::PROP_PLANE_TYPE, ..Default::default() },
+            KandeloDrmModeGetProperty { prop_id: kms::PROP_PLANE_TYPE, ..Default::default() },
         )
         .unwrap();
         assert_eq!(&prop.name[..5], b"type\0");
@@ -59229,7 +59229,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            WpkDrmModeObjGetProperties { obj_id: kms::ENCODER_ID, ..Default::default() },
+            KandeloDrmModeObjGetProperties { obj_id: kms::ENCODER_ID, ..Default::default() },
         );
         assert_eq!(encoder.map(|_| ()), Err(Errno::EINVAL));
         let mismatched = kms_ioctl(
@@ -59237,7 +59237,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            WpkDrmModeObjGetProperties {
+            KandeloDrmModeObjGetProperties {
                 obj_id: kms::CONNECTOR_ID,
                 obj_type: DRM_MODE_OBJECT_PLANE,
                 ..Default::default()
@@ -59255,7 +59255,7 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.cursor_supported = true;
-        let dpms_off = WpkDrmModeConnectorSetProperty {
+        let dpms_off = KandeloDrmModeConnectorSetProperty {
             value: DRM_MODE_DPMS_OFF,
             prop_id: kms::PROP_DPMS,
             connector_id: kms::CONNECTOR_ID,
@@ -59270,7 +59270,7 @@ impl HostIO for RelSymlinkMock {
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, dpms_off).unwrap();
         assert_eq!(kms::property_value(kms::PROP_DPMS), DRM_MODE_DPMS_OFF);
 
-        let cursor = |handle| WpkDrmModeCursor {
+        let cursor = |handle| KandeloDrmModeCursor {
             flags: DRM_MODE_CURSOR_BO,
             crtc_id: kms::CRTC_ID,
             width: 64,
@@ -59297,7 +59297,7 @@ impl HostIO for RelSymlinkMock {
         host.cursor_supported = true;
         let fd = kms_master_card0(&mut proc, &mut host);
         let plain = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-        let dpms = |value| WpkDrmModeObjSetProperty {
+        let dpms = |value| KandeloDrmModeObjSetProperty {
             value,
             prop_id: kms::PROP_DPMS,
             obj_id: kms::CONNECTOR_ID,
@@ -59314,26 +59314,26 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(set(&mut proc, &mut host, fd, dpms(9)), Err(Errno::EINVAL));
         assert_eq!(kms::property_value(kms::PROP_DPMS), DRM_MODE_DPMS_OFF);
 
-        let cursor2 = |proc: &mut Process, host: &mut MockHostIO, req: WpkDrmModeCursor| {
+        let cursor2 = |proc: &mut Process, host: &mut MockHostIO, req: KandeloDrmModeCursor| {
             let mut buf = [0u8; 36];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCursor, req) };
+            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCursor, req) };
             sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_CURSOR2, &mut buf)
         };
-        let hide = WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() };
+        let hide = KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() };
         assert_eq!(cursor2(&mut proc, &mut host, hide), Ok(()));
-        assert_eq!(cursor2(&mut proc, &mut host, WpkDrmModeCursor { flags: 0, ..hide }), Err(Errno::EINVAL));
-        assert_eq!(cursor2(&mut proc, &mut host, WpkDrmModeCursor { flags: 0x4, ..hide }), Err(Errno::EINVAL));
+        assert_eq!(cursor2(&mut proc, &mut host, KandeloDrmModeCursor { flags: 0, ..hide }), Err(Errno::EINVAL));
+        assert_eq!(cursor2(&mut proc, &mut host, KandeloDrmModeCursor { flags: 0x4, ..hide }), Err(Errno::EINVAL));
         assert_eq!(
-            cursor2(&mut proc, &mut host, WpkDrmModeCursor { crtc_id: kms::CRTC_ID + 1, ..hide }),
+            cursor2(&mut proc, &mut host, KandeloDrmModeCursor { crtc_id: kms::CRTC_ID + 1, ..hide }),
             Err(Errno::ENOENT)
         );
         assert_eq!(
-            cursor2(&mut proc, &mut host, WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, ..hide }),
+            cursor2(&mut proc, &mut host, KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, ..hide }),
             Ok(())
         );
 
         assert_eq!(
-            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB, WpkDrmModeGetBlob { blob_id: 1, ..Default::default() })
+            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB, KandeloDrmModeGetBlob { blob_id: 1, ..Default::default() })
                 .map(|_| ()),
             Err(Errno::ENOENT)
         );
@@ -59405,8 +59405,8 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = kms_master_card0(&mut proc, &mut host);
-        let mode = WpkDrmModeModeinfo { hdisplay: 640, vdisplay: 480, vrefresh: 60, ..Default::default() };
-        let without_connectors = WpkDrmModeGetCrtc {
+        let mode = KandeloDrmModeModeinfo { hdisplay: 640, vdisplay: 480, vrefresh: 60, ..Default::default() };
+        let without_connectors = KandeloDrmModeGetCrtc {
             crtc_id: kms::CRTC_ID,
             fb_id: 0,
             mode_valid: 1,
@@ -59423,7 +59423,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() },
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() },
         )
         .unwrap();
         assert_eq!(crtc.mode_valid, 0);
@@ -59435,7 +59435,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() },
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() },
         )
         .unwrap();
         assert_eq!((crtc.mode_valid, crtc.fb_id, crtc.mode.hdisplay), (1, 11, 640));
@@ -59458,10 +59458,10 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() },
+            KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() },
         )
         .unwrap();
-        let mut fb_req = WpkDrmModeFbCmd2 {
+        let mut fb_req = KandeloDrmModeFbCmd2 {
             width: 640,
             height: 480,
             pixel_format: DRM_FORMAT_ARGB8888,
@@ -59475,11 +59475,11 @@ impl HostIO for RelSymlinkMock {
         };
 
         let valid = kms_modeset(&mut host, fb_id);
-        let no_connector = WpkDrmModeGetCrtc { count_connectors: 0, ..valid };
+        let no_connector = KandeloDrmModeGetCrtc { count_connectors: 0, ..valid };
         assert_eq!(setcrtc(&mut proc, &mut host, no_connector), Err(Errno::EINVAL));
-        let no_mode = WpkDrmModeGetCrtc { mode_valid: 0, ..valid };
+        let no_mode = KandeloDrmModeGetCrtc { mode_valid: 0, ..valid };
         assert_eq!(setcrtc(&mut proc, &mut host, no_mode), Err(Errno::EINVAL));
-        let unmapped = WpkDrmModeGetCrtc { set_connectors_ptr: 1 << 32, ..valid };
+        let unmapped = KandeloDrmModeGetCrtc { set_connectors_ptr: 1 << 32, ..valid };
         assert_eq!(setcrtc(&mut proc, &mut host, unmapped), Err(Errno::EFAULT));
         let at = KMS_TEST_CONNECTORS_PTR as usize;
         host.proc_memory[at..at + 4].copy_from_slice(&(kms::CONNECTOR_ID + 1).to_le_bytes());
@@ -59540,7 +59540,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let req = WpkDrmModeCreateDumb {
+        let req = KandeloDrmModeCreateDumb {
             width: 64,
             height: 32,
             bpp: 32,
@@ -59549,8 +59549,8 @@ impl HostIO for RelSymlinkMock {
             pitch: 0,
             size: 0,
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, req) };
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, req) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -59560,8 +59560,8 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
 
-        let out: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let out: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
         assert_eq!(out.handle, 1, "first handle for the fd should be 1");
         assert_eq!(out.pitch, 64 * 4, "ARGB8888 stride is width * 4 bytes");
         assert_eq!(out.size as u32, 64 * 4 * 32);
@@ -59576,24 +59576,24 @@ impl HostIO for RelSymlinkMock {
 
         // drm_mode_create_dumb: bpp 0 and an overflowing bpp are EINVAL;
         // other depths (RGB565, 24-bpp) are allocatable.
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         for (bpp, pitch) in [(16, 128), (24, 192), (8, 64)] {
             let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                WpkDrmModeCreateDumb { width: 64, height: 32, bpp, ..Default::default() }).unwrap();
+                KandeloDrmModeCreateDumb { width: 64, height: 32, bpp, ..Default::default() }).unwrap();
             assert_eq!((created.pitch, created.size), (pitch, u64::from(pitch) * 32), "bpp {bpp}");
         }
         for bpp in [0, u32::MAX - 7, u32::MAX] {
             assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                WpkDrmModeCreateDumb { width: 64, height: 32, bpp, ..Default::default() }).map(|_| ()),
+                KandeloDrmModeCreateDumb { width: 64, height: 32, bpp, ..Default::default() }).map(|_| ()),
                 Err(Errno::EINVAL), "bpp {bpp}");
         }
-        let req = WpkDrmModeCreateDumb {
+        let req = KandeloDrmModeCreateDumb {
             width: 0,
             height: 32,
             bpp: 32,
             ..Default::default()
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, req) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, req) };
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -59607,13 +59607,13 @@ impl HostIO for RelSymlinkMock {
         );
 
         // width=0 → EINVAL.
-        let req = WpkDrmModeCreateDumb {
+        let req = KandeloDrmModeCreateDumb {
             width: 0,
             height: 32,
             bpp: 32,
             ..Default::default()
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, req) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, req) };
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -59627,14 +59627,14 @@ impl HostIO for RelSymlinkMock {
         );
 
         // flags != 0 → EINVAL (no GBM_BO_USE_* in v1).
-        let req = WpkDrmModeCreateDumb {
+        let req = KandeloDrmModeCreateDumb {
             width: 64,
             height: 32,
             bpp: 32,
             flags: 1,
             ..Default::default()
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, req) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, req) };
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -59665,18 +59665,18 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
         // Create a kgpu bo, grab its handle.
-        let req = WpkDrmGpuBoCreate { width: 16, height: 16, format: DRM_FORMAT_XRGB8888, usage: 0 };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
-        let created: WpkDrmGpuBoCreate =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGpuBoCreate) };
+        let req = KandeloDrmGpuBoCreate { width: 16, height: 16, format: DRM_FORMAT_XRGB8888, usage: 0 };
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmGpuBoCreate>()];
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmGpuBoCreate, req) };
+        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &mut buf).unwrap();
+        let created: KandeloDrmGpuBoCreate =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmGpuBoCreate) };
         let handle = created.format; // out handle lives in the format slot
 
         // MAP_DUMB on a kgpu bo is rejected — it has no CPU SAB.
-        let map = WpkDrmModeMapDumb { handle, pad: 0, offset: 0 };
-        let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
-        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
+        let map = KandeloDrmModeMapDumb { handle, pad: 0, offset: 0 };
+        let mut mbuf = [0u8; core::mem::size_of::<KandeloDrmModeMapDumb>()];
+        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut KandeloDrmModeMapDumb, map) };
         assert_eq!(
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB, &mut mbuf).unwrap_err(),
             Errno::EINVAL
@@ -59691,15 +59691,15 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
         // CREATE_DUMB to get a handle.
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 16,
             height: 16,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -59709,22 +59709,22 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
         let handle = created.handle;
 
         // MAP_DUMB on that handle returns an offset that decodes back
         // to a BoId via (offset >> 12).
-        let map = WpkDrmModeMapDumb {
+        let map = KandeloDrmModeMapDumb {
             handle,
             pad: 0,
             offset: 0,
         };
-        let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
-        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
+        let mut mbuf = [0u8; core::mem::size_of::<KandeloDrmModeMapDumb>()];
+        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut KandeloDrmModeMapDumb, map) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB, &mut mbuf).unwrap();
-        let mapped: WpkDrmModeMapDumb =
-            unsafe { core::ptr::read_unaligned(mbuf.as_ptr() as *const WpkDrmModeMapDumb) };
+        let mapped: KandeloDrmModeMapDumb =
+            unsafe { core::ptr::read_unaligned(mbuf.as_ptr() as *const KandeloDrmModeMapDumb) };
         assert_ne!(mapped.offset, 0);
         assert_eq!(mapped.offset & 0xfff, 0, "offset must be page-aligned");
     }
@@ -59736,13 +59736,13 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let map = WpkDrmModeMapDumb {
+        let map = KandeloDrmModeMapDumb {
             handle: 999,
             pad: 0,
             offset: 0,
         };
-        let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
-        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
+        let mut mbuf = [0u8; core::mem::size_of::<KandeloDrmModeMapDumb>()];
+        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut KandeloDrmModeMapDumb, map) };
         assert_eq!(
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB, &mut mbuf).unwrap_err(),
             Errno::ENOENT
@@ -59756,15 +59756,15 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -59774,8 +59774,8 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // Per-fd handle is present.
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
@@ -59789,11 +59789,11 @@ impl HostIO for RelSymlinkMock {
             .contains_key(&created.handle));
 
         // DESTROY_DUMB removes it from the namespace.
-        let req = WpkDrmModeDestroyDumb {
+        let req = KandeloDrmModeDestroyDumb {
             handle: created.handle,
         };
-        let mut dbuf = [0u8; core::mem::size_of::<WpkDrmModeDestroyDumb>()];
-        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut WpkDrmModeDestroyDumb, req) };
+        let mut dbuf = [0u8; core::mem::size_of::<KandeloDrmModeDestroyDumb>()];
+        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut KandeloDrmModeDestroyDumb, req) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -59833,15 +59833,15 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -59851,15 +59851,15 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-        let req = WpkDrmGemClose {
+        let req = KandeloDrmGemClose {
             handle: created.handle,
             pad: 0,
         };
-        let mut gbuf = [0u8; core::mem::size_of::<WpkDrmGemClose>()];
-        unsafe { core::ptr::write_unaligned(gbuf.as_mut_ptr() as *mut WpkDrmGemClose, req) };
+        let mut gbuf = [0u8; core::mem::size_of::<KandeloDrmGemClose>()];
+        unsafe { core::ptr::write_unaligned(gbuf.as_mut_ptr() as *mut KandeloDrmGemClose, req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GEM_CLOSE, &mut gbuf).unwrap();
 
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
@@ -59884,15 +59884,15 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
         // CREATE_DUMB to get a handle.
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 32,
             height: 32,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -59902,17 +59902,17 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // PRIME_HANDLE_TO_FD on that handle.
-        let req = WpkDrmPrimeHandle {
+        let req = KandeloDrmPrimeHandle {
             handle: created.handle,
             flags: wasm_posix_shared::flags::O_CLOEXEC,
             fd: -1,
         };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkDrmPrimeHandle>()];
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, req) };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, req) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -59921,8 +59921,8 @@ impl HostIO for RelSymlinkMock {
             &mut pbuf,
         )
         .unwrap();
-        let out: WpkDrmPrimeHandle =
-            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const WpkDrmPrimeHandle) };
+        let out: KandeloDrmPrimeHandle =
+            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const KandeloDrmPrimeHandle) };
         assert!(out.fd >= 0);
         assert_ne!(out.fd, fd);
 
@@ -59969,15 +59969,15 @@ impl HostIO for RelSymlinkMock {
         let fd_b = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
         // CREATE_DUMB on fd_a.
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 16,
             height: 16,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -59987,17 +59987,17 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // Export via fd_a.
-        let exp = WpkDrmPrimeHandle {
+        let exp = KandeloDrmPrimeHandle {
             handle: created.handle,
             flags: 0,
             fd: -1,
         };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkDrmPrimeHandle>()];
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, exp) };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, exp) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -60006,16 +60006,16 @@ impl HostIO for RelSymlinkMock {
             &mut pbuf,
         )
         .unwrap();
-        let exported: WpkDrmPrimeHandle =
-            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const WpkDrmPrimeHandle) };
+        let exported: KandeloDrmPrimeHandle =
+            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const KandeloDrmPrimeHandle) };
 
         // Import the prime fd on fd_b — same bo, fresh per-fd handle.
-        let imp = WpkDrmPrimeHandle {
+        let imp = KandeloDrmPrimeHandle {
             handle: 0,
             flags: 0,
             fd: exported.fd,
         };
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, imp) };
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, imp) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -60024,8 +60024,8 @@ impl HostIO for RelSymlinkMock {
             &mut pbuf,
         )
         .unwrap();
-        let imported: WpkDrmPrimeHandle =
-            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const WpkDrmPrimeHandle) };
+        let imported: KandeloDrmPrimeHandle =
+            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const KandeloDrmPrimeHandle) };
         assert_eq!(imported.handle, 1, "first handle in fd_b's namespace");
 
         // The imported handle must resolve to the SAME bo as the
@@ -60064,13 +60064,13 @@ impl HostIO for RelSymlinkMock {
         let fd_render = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         let fd_null = sys_open(&mut proc, &mut host, b"/dev/null", O_RDWR, 0).unwrap();
 
-        let imp = WpkDrmPrimeHandle {
+        let imp = KandeloDrmPrimeHandle {
             handle: 0,
             flags: 0,
             fd: fd_null, // not a prime-bo fd
         };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkDrmPrimeHandle>()];
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, imp) };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, imp) };
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -60096,15 +60096,15 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -60114,8 +60114,8 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // Bo exists in the registry with refcount = 1.
         let bo_id = crate::dri::bo::next_id_for_test() - 1;
@@ -60144,7 +60144,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() },
+            KandeloDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() },
         )
         .unwrap();
         let exported = kms_ioctl(
@@ -60152,7 +60152,7 @@ impl HostIO for RelSymlinkMock {
             &mut host,
             fd,
             DRM_IOCTL_PRIME_HANDLE_TO_FD,
-            WpkDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 },
+            KandeloDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 },
         )
         .unwrap();
 
@@ -60182,26 +60182,26 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut buf).unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-        let req = WpkDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkDrmPrimeHandle>()];
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, req) };
+        let req = KandeloDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &mut pbuf).unwrap();
-        let exported: WpkDrmPrimeHandle =
-            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const WpkDrmPrimeHandle) };
+        let exported: KandeloDrmPrimeHandle =
+            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const KandeloDrmPrimeHandle) };
 
         let bo_id = crate::dri::bo::next_id_for_test() - 1;
         let refcount = || crate::dri::with_registry(|r| r.get(bo_id).map(|b| b.refcount));
@@ -60242,7 +60242,7 @@ impl HostIO for RelSymlinkMock {
             let mut host = MockHostIO::new();
             let fd = sys_open(&mut sender, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
             let created = kms_ioctl(&mut sender, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                WpkDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() }).unwrap();
+                KandeloDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() }).unwrap();
             let bo_id = sender.ofd_table.get(sender.fd_table.get(fd).unwrap().ofd_ref.0)
                 .unwrap().dri().unwrap().gem.borrow().handles[&created.handle];
             let mut queued = snapshot_scm_rights_fd(&sender, fd).unwrap();
@@ -60282,12 +60282,12 @@ impl HostIO for RelSymlinkMock {
             let proc = table.get_mut(pid).unwrap();
             let fd = sys_open(proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
             let created = kms_ioctl(proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                WpkDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() }).unwrap();
+                KandeloDrmModeCreateDumb { width: 8, height: 8, bpp: 32, ..Default::default() }).unwrap();
             let bo_id = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0)
                 .unwrap().dri().unwrap().gem.borrow().handles[&created.handle];
             let carried = if prime {
                 kms_ioctl(proc, &mut host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD,
-                    WpkDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 }).unwrap().fd
+                    KandeloDrmPrimeHandle { handle: created.handle, flags: 0, fd: -1 }).unwrap().fd
             } else { fd };
             let (send, _) = sys_socketpair(proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
             let snapshot = snapshot_scm_rights_fd(proc, carried).unwrap();
@@ -60340,15 +60340,15 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -60358,16 +60358,16 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-        let req = WpkDrmPrimeHandle {
+        let req = KandeloDrmPrimeHandle {
             handle: created.handle,
             flags: 0,
             fd: -1,
         };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkDrmPrimeHandle>()];
-        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut WpkDrmPrimeHandle, req) };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
+        unsafe { core::ptr::write_unaligned(pbuf.as_mut_ptr() as *mut KandeloDrmPrimeHandle, req) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -60376,8 +60376,8 @@ impl HostIO for RelSymlinkMock {
             &mut pbuf,
         )
         .unwrap();
-        let exported: WpkDrmPrimeHandle =
-            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const WpkDrmPrimeHandle) };
+        let exported: KandeloDrmPrimeHandle =
+            unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const KandeloDrmPrimeHandle) };
 
         // Bo refcount is 2.
         let bo_id = crate::dri::bo::next_id_for_test() - 1;
@@ -60525,9 +60525,9 @@ impl HostIO for RelSymlinkMock {
 
         // Caller passes zero count/ptr first (probe), then re-issues
         // with allocated buffers. We only assert the count outputs.
-        let req = WpkDrmModeCardRes::default();
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCardRes>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCardRes, req) };
+        let req = KandeloDrmModeCardRes::default();
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCardRes>()];
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCardRes, req) };
         sys_ioctl(
             &mut proc,
             &mut host,
@@ -60536,8 +60536,8 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let out: WpkDrmModeCardRes =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCardRes) };
+        let out: KandeloDrmModeCardRes =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCardRes) };
         assert_eq!(out.count_crtcs, 1);
         assert_eq!(out.count_connectors, 1);
         assert_eq!(out.count_encoders, 1);
@@ -60558,22 +60558,22 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
 
-        let req = WpkDrmModeGetCrtc {
+        let req = KandeloDrmModeGetCrtc {
             crtc_id: 1,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeGetCrtc>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, req) };
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeGetCrtc>()];
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeGetCrtc, req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETCRTC, &mut buf).unwrap();
-        let out: WpkDrmModeGetCrtc =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeGetCrtc) };
+        let out: KandeloDrmModeGetCrtc =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeGetCrtc) };
         assert_eq!(out.crtc_id, 1);
 
-        let req = WpkDrmModeGetCrtc {
+        let req = KandeloDrmModeGetCrtc {
             crtc_id: 99,
             ..Default::default()
         };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, req) };
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeGetCrtc, req) };
         assert_eq!(
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETCRTC, &mut buf).unwrap_err(),
             Errno::ENOENT
@@ -60750,15 +60750,15 @@ impl HostIO for RelSymlinkMock {
         .unwrap();
 
         // CREATE_DUMB.
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 640,
             height: 480,
             bpp: 32,
             ..Default::default()
         };
-        let mut cbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut cbuf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let handle_node = prepare_dri_handle(&mut proc, ofd_idx).unwrap();
@@ -60781,11 +60781,11 @@ impl HostIO for RelSymlinkMock {
             &mut cbuf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // ADDFB2.
-        let mut fb_req = WpkDrmModeFbCmd2 {
+        let mut fb_req = KandeloDrmModeFbCmd2 {
             width: 640,
             height: 480,
             pixel_format: DRM_FORMAT_ARGB8888,
@@ -60793,8 +60793,8 @@ impl HostIO for RelSymlinkMock {
         };
         fb_req.handles[0] = created.handle;
         fb_req.pitches[0] = created.pitch;
-        let mut fbuf = [0u8; core::mem::size_of::<WpkDrmModeFbCmd2>()];
-        unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut WpkDrmModeFbCmd2, fb_req) };
+        let mut fbuf = [0u8; core::mem::size_of::<KandeloDrmModeFbCmd2>()];
+        unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut KandeloDrmModeFbCmd2, fb_req) };
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, &mut fbuf), Err(Errno::ENOMEM));
@@ -60803,15 +60803,15 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(crate::dri::with_registry(|registry| registry.get(1).unwrap().refcount), 1);
         }
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, &mut fbuf).unwrap();
-        let fb_out: WpkDrmModeFbCmd2 =
-            unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const WpkDrmModeFbCmd2) };
+        let fb_out: KandeloDrmModeFbCmd2 =
+            unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const KandeloDrmModeFbCmd2) };
         assert_ne!(fb_out.fb_id, 0);
 
         // SETCRTC.
         let crtc_req = kms_modeset(&mut host, fb_out.fb_id);
-        let mut crtcbuf = [0u8; core::mem::size_of::<WpkDrmModeGetCrtc>()];
+        let mut crtcbuf = [0u8; core::mem::size_of::<KandeloDrmModeGetCrtc>()];
         unsafe {
-            core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, crtc_req)
+            core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut KandeloDrmModeGetCrtc, crtc_req)
         };
         sys_ioctl(
             &mut proc,
@@ -60824,16 +60824,16 @@ impl HostIO for RelSymlinkMock {
 
         // PAGE_FLIP enqueues + bumps the commit counter.
         let commits_before = crate::dri::kms_commit_count(1);
-        let flip = WpkDrmModeCrtcPageFlip {
+        let flip = KandeloDrmModeCrtcPageFlip {
             crtc_id: 1,
             fb_id: fb_out.fb_id,
             flags: DRM_MODE_PAGE_FLIP_EVENT,
             reserved: 0,
             user_data: 0x42,
         };
-        let mut flipbuf = [0u8; core::mem::size_of::<WpkDrmModeCrtcPageFlip>()];
+        let mut flipbuf = [0u8; core::mem::size_of::<KandeloDrmModeCrtcPageFlip>()];
         unsafe {
-            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip)
+            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut KandeloDrmModeCrtcPageFlip, flip)
         };
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let presented = crate::dri::atomic::presented_primary();
@@ -60867,7 +60867,7 @@ impl HostIO for RelSymlinkMock {
 
         // A back-to-back second PAGE_FLIP is EBUSY while one is pending.
         unsafe {
-            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip)
+            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut KandeloDrmModeCrtcPageFlip, flip)
         };
         assert_eq!(
             sys_ioctl(
@@ -60908,7 +60908,7 @@ impl HostIO for RelSymlinkMock {
 
         // With the queue drained, the next PAGE_FLIP succeeds and queues.
         unsafe {
-            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip)
+            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut KandeloDrmModeCrtcPageFlip, flip)
         };
         sys_ioctl(
             &mut proc,
@@ -60948,21 +60948,21 @@ impl HostIO for RelSymlinkMock {
         // Two dumb buffers + fbs — the double-buffer ring.
         let mut fb_ids = [0u32; 2];
         for slot in &mut fb_ids {
-            let create = WpkDrmModeCreateDumb {
+            let create = KandeloDrmModeCreateDumb {
                 width: 640,
                 height: 480,
                 bpp: 32,
                 ..Default::default()
             };
-            let mut cbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+            let mut cbuf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
             unsafe {
-                core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+                core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
             };
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut cbuf).unwrap();
-            let created: WpkDrmModeCreateDumb =
-                unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const WpkDrmModeCreateDumb) };
+            let created: KandeloDrmModeCreateDumb =
+                unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-            let mut fb_req = WpkDrmModeFbCmd2 {
+            let mut fb_req = KandeloDrmModeFbCmd2 {
                 width: 640,
                 height: 480,
                 pixel_format: DRM_FORMAT_ARGB8888,
@@ -60970,37 +60970,37 @@ impl HostIO for RelSymlinkMock {
             };
             fb_req.handles[0] = created.handle;
             fb_req.pitches[0] = created.pitch;
-            let mut fbuf = [0u8; core::mem::size_of::<WpkDrmModeFbCmd2>()];
-            unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut WpkDrmModeFbCmd2, fb_req) };
+            let mut fbuf = [0u8; core::mem::size_of::<KandeloDrmModeFbCmd2>()];
+            unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut KandeloDrmModeFbCmd2, fb_req) };
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, &mut fbuf).unwrap();
-            let fb_out: WpkDrmModeFbCmd2 =
-                unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const WpkDrmModeFbCmd2) };
+            let fb_out: KandeloDrmModeFbCmd2 =
+                unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const KandeloDrmModeFbCmd2) };
             *slot = fb_out.fb_id;
         }
         assert_ne!(fb_ids[0], fb_ids[1]);
 
         // SETCRTC to fb A latches the initial scanout.
         let crtc_req = kms_modeset(&mut host, fb_ids[0]);
-        let mut crtcbuf = [0u8; core::mem::size_of::<WpkDrmModeGetCrtc>()];
-        unsafe { core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, crtc_req) };
+        let mut crtcbuf = [0u8; core::mem::size_of::<KandeloDrmModeGetCrtc>()];
+        unsafe { core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut KandeloDrmModeGetCrtc, crtc_req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETCRTC, &mut crtcbuf).unwrap();
         assert_eq!(crate::dri::atomic::presented_primary().0, fb_ids[0]);
 
         // PAGE_FLIP to fb B must latch the scanout to B immediately.
-        let flip = WpkDrmModeCrtcPageFlip {
+        let flip = KandeloDrmModeCrtcPageFlip {
             crtc_id: 1,
             fb_id: fb_ids[1],
             flags: 0,
             reserved: 0,
             user_data: 0,
         };
-        let mut flipbuf = [0u8; core::mem::size_of::<WpkDrmModeCrtcPageFlip>()];
-        unsafe { core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip) };
+        let mut flipbuf = [0u8; core::mem::size_of::<KandeloDrmModeCrtcPageFlip>()];
+        unsafe { core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut KandeloDrmModeCrtcPageFlip, flip) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut flipbuf).unwrap();
         assert_eq!(crate::dri::atomic::presented_primary().0, fb_ids[1]);
 
         // A rejected flip (EBUSY while one is pending) must NOT latch.
-        let flip_back = WpkDrmModeCrtcPageFlip {
+        let flip_back = KandeloDrmModeCrtcPageFlip {
             crtc_id: 1,
             fb_id: fb_ids[0],
             flags: 0,
@@ -61008,7 +61008,7 @@ impl HostIO for RelSymlinkMock {
             user_data: 0,
         };
         unsafe {
-            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip_back)
+            core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut KandeloDrmModeCrtcPageFlip, flip_back)
         };
         assert_eq!(
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut flipbuf).unwrap_err(),
@@ -61029,13 +61029,13 @@ impl HostIO for RelSymlinkMock {
         kms_master_card0(&mut proc, &mut host);
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
 
-        let crtc_req = WpkDrmModeGetCrtc {
+        let crtc_req = KandeloDrmModeGetCrtc {
             crtc_id: 1,
             ..Default::default()
         };
-        let mut crtcbuf = [0u8; core::mem::size_of::<WpkDrmModeGetCrtc>()];
+        let mut crtcbuf = [0u8; core::mem::size_of::<KandeloDrmModeGetCrtc>()];
         unsafe {
-            core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, crtc_req)
+            core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut KandeloDrmModeGetCrtc, crtc_req)
         };
         assert_eq!(
             sys_ioctl(
@@ -61059,10 +61059,10 @@ impl HostIO for RelSymlinkMock {
             DRM_IOCTL_MODE_CREATE_DUMB,
             // Mode-sized: drm_crtc_check_viewport rejects an fb smaller
             // than the 640x480 mode `kms_scan_out` sets.
-            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() },
+            KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() },
         )
         .unwrap();
-        let mut fb = WpkDrmModeFbCmd2 { width: 640, height: 480, pixel_format: DRM_FORMAT_ARGB8888, ..Default::default() };
+        let mut fb = KandeloDrmModeFbCmd2 { width: 640, height: 480, pixel_format: DRM_FORMAT_ARGB8888, ..Default::default() };
         fb.handles[0] = created.handle;
         fb.pitches[0] = created.pitch;
         let fb = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_ADDFB2, fb).unwrap();
@@ -61203,7 +61203,7 @@ impl HostIO for RelSymlinkMock {
         );
         assert_eq!(kms::crtc_fb(), fb_id);
 
-        let without_mode = WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, fb_id, ..Default::default() };
+        let without_mode = KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, fb_id, ..Default::default() };
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETCRTC, without_mode).unwrap();
         assert_eq!(kms::crtc_fb(), 0);
         assert!(kms::crtc_mode().is_none());
@@ -61218,7 +61218,7 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = kms_master_card0(&mut proc, &mut host);
-        let plane = WpkDrmModeGetPlane {
+        let plane = KandeloDrmModeGetPlane {
             plane_id: kms::PRIMARY_PLANE_ID,
             count_format_types: kms::PRIMARY_PLANE_FORMATS.len() as u32,
             ..Default::default()
@@ -61482,8 +61482,8 @@ impl HostIO for RelSymlinkMock {
     fn kms_fb(proc: &mut Process, host: &mut MockHostIO, fd: i32, width: u32, height: u32, format: u32) -> u32 {
         use wasm_posix_shared::dri::*;
         let created = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width, height, bpp: 32, ..Default::default() }).unwrap();
-        let mut fb = WpkDrmModeFbCmd2 { width, height, pixel_format: format, ..Default::default() };
+            KandeloDrmModeCreateDumb { width, height, bpp: 32, ..Default::default() }).unwrap();
+        let mut fb = KandeloDrmModeFbCmd2 { width, height, pixel_format: format, ..Default::default() };
         fb.handles[0] = created.handle;
         fb.pitches[0] = created.pitch;
         kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_ADDFB2, fb).unwrap().fb_id
@@ -61491,7 +61491,7 @@ impl HostIO for RelSymlinkMock {
 
     fn page_flip(proc: &mut Process, host: &mut MockHostIO, fd: i32, fb_id: u32, flags: u32) -> Result<(), Errno> {
         use wasm_posix_shared::dri::*;
-        kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
+        kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_PAGE_FLIP, KandeloDrmModeCrtcPageFlip {
             crtc_id: crate::dri::kms::CRTC_ID, fb_id, flags, reserved: 0, user_data: 0x77 }).map(|_| ())
     }
 
@@ -61514,10 +61514,10 @@ impl HostIO for RelSymlinkMock {
             DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_PAGE_FLIP_ASYNC] {
             assert_eq!(page_flip(&mut proc, &mut host, fd, next, flags), Err(Errno::EINVAL), "flags {flags:#x}");
         }
-        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
+        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, KandeloDrmModeCrtcPageFlip {
             crtc_id: kms::CRTC_ID, fb_id: next, reserved: 1, ..Default::default() }).map(|_| ()),
             Err(Errno::EINVAL));
-        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
+        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, KandeloDrmModeCrtcPageFlip {
             crtc_id: kms::CRTC_ID + 1, fb_id: next, ..Default::default() }).map(|_| ()),
             Err(Errno::ENOENT));
         assert_eq!(crate::dri::atomic::presented_primary(), presented, "no rejected flip latched");
@@ -61628,7 +61628,7 @@ impl HostIO for RelSymlinkMock {
         // DPMS off is drm_crtc_vblank_off: the waiter wakes and succeeds with
         // the count at which the CRTC stopped, new waits and event-carrying
         // flips are refused, and the queued event is sent prematurely.
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, WpkDrmModeConnectorSetProperty {
+        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, KandeloDrmModeConnectorSetProperty {
             value: DRM_MODE_DPMS_OFF, prop_id: kms::PROP_DPMS, connector_id: kms::CONNECTOR_ID }).unwrap();
         look_at_vblank(&mut proc, &mut host, fd, &mut waiting).unwrap();
         assert_eq!(le_u32(&waiting, 4), now as u32);
@@ -61641,12 +61641,12 @@ impl HostIO for RelSymlinkMock {
 
         // DPMS on restores the counter; a mode-less SETCRTC is the same
         // vblank-off transition.
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, WpkDrmModeConnectorSetProperty {
+        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, KandeloDrmModeConnectorSetProperty {
             value: DRM_MODE_DPMS_ON, prop_id: kms::PROP_DPMS, connector_id: kms::CONNECTOR_ID }).unwrap();
         let mut waiting = wait;
         assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting).is_ok());
         assert_eq!(wait_vblank(&mut proc, &mut host, fd, wait).map(|_| ()), Err(Errno::EINVAL));
         kms::reset_for_test();
@@ -61670,12 +61670,12 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         // A 64x48 NV12 frame in one object: 64x48 luma, 32x24 Cb,Cr pairs.
         let bo = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 64, height: 72, bpp: 8, ..Default::default() }).unwrap();
-        let mut nv12 = WpkDrmModeFbCmd2 { width: 64, height: 48, pixel_format: DRM_FORMAT_NV12, ..Default::default() };
+            KandeloDrmModeCreateDumb { width: 64, height: 72, bpp: 8, ..Default::default() }).unwrap();
+        let mut nv12 = KandeloDrmModeFbCmd2 { width: 64, height: 48, pixel_format: DRM_FORMAT_NV12, ..Default::default() };
         nv12.handles = [bo.handle, bo.handle, 0, 0];
         nv12.pitches = [64, 64, 0, 0];
         nv12.offsets = [0, 64 * 48, 0, 0];
-        let addfb = |proc: &mut Process, host: &mut MockHostIO, req: WpkDrmModeFbCmd2| {
+        let addfb = |proc: &mut Process, host: &mut MockHostIO, req: KandeloDrmModeFbCmd2| {
             kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_ADDFB2, req).map(|fb| fb.fb_id)
         };
         // framebuffer_check runs over every plane the format has first:
@@ -61697,8 +61697,8 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(addfb(&mut proc, &mut host, nv12), Err(Errno::EINVAL));
         // The same 32-bit extent rule holds for a single-plane format.
         let rgb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
-        let mut xrgb = WpkDrmModeFbCmd2 { width: 64, height: 64, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+            KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
+        let mut xrgb = KandeloDrmModeFbCmd2 { width: 64, height: 64, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         xrgb.handles[0] = rgb.handle;
         xrgb.pitches[0] = 0x0400_0000;
         assert_eq!(addfb(&mut proc, &mut host, xrgb), Err(Errno::ERANGE));
@@ -61722,19 +61722,19 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         // A 1024x1024 XRGB8888 object, as kms_addfb_basic allocates.
         let bo = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 1024, height: 1024, bpp: 32, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 1024, height: 1024, bpp: 32, ..Default::default() }).unwrap();
         let small = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 1024, height: 1023, bpp: 32, ..Default::default() }).unwrap();
-        let mut base = WpkDrmModeFbCmd2 { width: 512, height: 512, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+            KandeloDrmModeCreateDumb { width: 1024, height: 1023, bpp: 32, ..Default::default() }).unwrap();
+        let mut base = KandeloDrmModeFbCmd2 { width: 512, height: 512, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         base.handles[0] = bo.handle;
         base.pitches[0] = 1024 * 4;
-        let addfb = |proc: &mut Process, host: &mut MockHostIO, req: WpkDrmModeFbCmd2| {
+        let addfb = |proc: &mut Process, host: &mut MockHostIO, req: KandeloDrmModeFbCmd2| {
             kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_ADDFB2, req).map(|fb| fb.fb_id)
         };
         let rmfb = |proc: &mut Process, host: &mut MockHostIO, fb_id: u32| {
             sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_RMFB, &mut fb_id.to_le_bytes()).unwrap();
         };
-        let reject = |proc: &mut Process, host: &mut MockHostIO, req: WpkDrmModeFbCmd2, why: &str| {
+        let reject = |proc: &mut Process, host: &mut MockHostIO, req: KandeloDrmModeFbCmd2, why: &str| {
             assert_eq!(addfb(proc, host, req), Err(Errno::EINVAL), "{why}");
         };
 
@@ -61743,7 +61743,7 @@ impl HostIO for RelSymlinkMock {
         rmfb(&mut proc, &mut host, fb);
         // no-handle, bad-pitch-*: below the format's minimum pitch, or a
         // pitch whose rows run past the object.
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { handles: [0; 4], ..base }, "no-handle");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { handles: [0; 4], ..base }, "no-handle");
         for pitch in [0, 32, 63, 128, 256, 256 * 4, 999, 64 * 1024] {
             let mut req = base;
             req.pitches[0] = pitch;
@@ -61751,8 +61751,8 @@ impl HostIO for RelSymlinkMock {
         }
         // Unknown flags; modifiers are unsupported (DRM_CAP_ADDFB2_MODIFIERS
         // is 0), so the flag and any nonzero modifier are refused.
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { flags: 1 << 2, ..base }, "unknown flag");
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { flags: DRM_MODE_FB_MODIFIERS, ..base }, "modifiers flag");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { flags: 1 << 2, ..base }, "unknown flag");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { flags: DRM_MODE_FB_MODIFIERS, ..base }, "modifiers flag");
         let mut modifier = base;
         modifier.modifier[0] = 1;
         reject(&mut proc, &mut host, modifier, "addfb25-modifier-no-flag");
@@ -61773,17 +61773,17 @@ impl HostIO for RelSymlinkMock {
         max.height = 1024;
         let fb = addfb(&mut proc, &mut host, max).unwrap();
         rmfb(&mut proc, &mut host, fb);
-        let mut rgb565 = WpkDrmModeFbCmd2 { width: 1024, height: 2048, pixel_format: DRM_FORMAT_RGB565, ..max };
+        let mut rgb565 = KandeloDrmModeFbCmd2 { width: 1024, height: 2048, pixel_format: DRM_FORMAT_RGB565, ..max };
         rgb565.pitches[0] = 1024 * 2;
         let fb = addfb(&mut proc, &mut host, rgb565).unwrap();
         rmfb(&mut proc, &mut host, fb);
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { width: 1025, ..max }, "too-wide");
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { height: 1025, ..max }, "too-high");
-        reject(&mut proc, &mut host, WpkDrmModeFbCmd2 { width: KMS_MAX_FB_DIMENSION + 1, ..max }, "beyond max_width");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { width: 1025, ..max }, "too-wide");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { height: 1025, ..max }, "too-high");
+        reject(&mut proc, &mut host, KandeloDrmModeFbCmd2 { width: KMS_MAX_FB_DIMENSION + 1, ..max }, "beyond max_width");
         let mut too_small = max;
         too_small.handles[0] = small.handle;
         reject(&mut proc, &mut host, too_small, "bo-too-small");
-        let fb = addfb(&mut proc, &mut host, WpkDrmModeFbCmd2 { height: 1020, ..too_small }).unwrap();
+        let fb = addfb(&mut proc, &mut host, KandeloDrmModeFbCmd2 { height: 1020, ..too_small }).unwrap();
         rmfb(&mut proc, &mut host, fb);
 
         // An unknown handle is ENOENT. A plane offset reaches the host,
@@ -61797,16 +61797,16 @@ impl HostIO for RelSymlinkMock {
         let fb = addfb(&mut proc, &mut host, offset).unwrap();
         assert_eq!(kms::framebuffer(fb).unwrap().offset, 4096);
         let info = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB2,
-            WpkDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
+            KandeloDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
         assert_eq!((info.offsets[0], info.flags), (4096, 0));
         rmfb(&mut proc, &mut host, fb);
         let mut past = max;
         past.offsets[0] = 4096;
         reject(&mut proc, &mut host, past, "offset past the object");
         // DRM_MODE_FB_INTERLACED is recorded and reported by GETFB2.
-        let fb = addfb(&mut proc, &mut host, WpkDrmModeFbCmd2 { flags: DRM_MODE_FB_INTERLACED, ..base }).unwrap();
+        let fb = addfb(&mut proc, &mut host, KandeloDrmModeFbCmd2 { flags: DRM_MODE_FB_INTERLACED, ..base }).unwrap();
         let info = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB2,
-            WpkDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
+            KandeloDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
         assert_eq!(info.flags, DRM_MODE_FB_INTERLACED);
         rmfb(&mut proc, &mut host, fb);
         assert!(kms_state(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().fbs.borrow().is_empty());
@@ -61837,34 +61837,34 @@ impl HostIO for RelSymlinkMock {
         };
         // kms_invalid_mode: every malformed timing is refused.
         let broken = [
-            ("zero-clock", WpkDrmModeModeinfo { clock: 0, ..mode }),
-            ("zero-hdisplay", WpkDrmModeModeinfo { hdisplay: 0, ..mode }),
-            ("zero-vdisplay", WpkDrmModeModeinfo { vdisplay: 0, ..mode }),
-            ("bad-hsync-start", WpkDrmModeModeinfo { hsync_start: mode.hdisplay - 1, ..mode }),
-            ("bad-vsync-start", WpkDrmModeModeinfo { vsync_start: mode.vdisplay - 1, ..mode }),
-            ("bad-hsync-end", WpkDrmModeModeinfo { hsync_end: mode.hsync_start - 1, ..mode }),
-            ("bad-vsync-end", WpkDrmModeModeinfo { vsync_end: mode.vsync_start - 1, ..mode }),
-            ("bad-htotal", WpkDrmModeModeinfo { htotal: mode.hsync_end - 1, ..mode }),
-            ("bad-vtotal", WpkDrmModeModeinfo { vtotal: mode.vsync_end - 1, ..mode }),
-            ("clock-too-high", WpkDrmModeModeinfo { clock: mode.clock + 1, ..mode }),
-            ("int-max-clock", WpkDrmModeModeinfo { clock: i32::MAX as u32, ..mode }),
-            ("bad type", WpkDrmModeModeinfo { mode_type: 1, ..mode }),
-            ("bad flag", WpkDrmModeModeinfo { flags: 1 << 10, ..mode }),
-            ("bad aspect", WpkDrmModeModeinfo { flags: 5 << 19, ..mode }),
+            ("zero-clock", KandeloDrmModeModeinfo { clock: 0, ..mode }),
+            ("zero-hdisplay", KandeloDrmModeModeinfo { hdisplay: 0, ..mode }),
+            ("zero-vdisplay", KandeloDrmModeModeinfo { vdisplay: 0, ..mode }),
+            ("bad-hsync-start", KandeloDrmModeModeinfo { hsync_start: mode.hdisplay - 1, ..mode }),
+            ("bad-vsync-start", KandeloDrmModeModeinfo { vsync_start: mode.vdisplay - 1, ..mode }),
+            ("bad-hsync-end", KandeloDrmModeModeinfo { hsync_end: mode.hsync_start - 1, ..mode }),
+            ("bad-vsync-end", KandeloDrmModeModeinfo { vsync_end: mode.vsync_start - 1, ..mode }),
+            ("bad-htotal", KandeloDrmModeModeinfo { htotal: mode.hsync_end - 1, ..mode }),
+            ("bad-vtotal", KandeloDrmModeModeinfo { vtotal: mode.vsync_end - 1, ..mode }),
+            ("clock-too-high", KandeloDrmModeModeinfo { clock: mode.clock + 1, ..mode }),
+            ("int-max-clock", KandeloDrmModeModeinfo { clock: i32::MAX as u32, ..mode }),
+            ("bad type", KandeloDrmModeModeinfo { mode_type: 1, ..mode }),
+            ("bad flag", KandeloDrmModeModeinfo { flags: 1 << 10, ..mode }),
+            ("bad aspect", KandeloDrmModeModeinfo { flags: 5 << 19, ..mode }),
         ];
         for (name, mode) in broken {
-            assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { mode, ..valid }), Err(Errno::EINVAL), "{name}");
+            assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { mode, ..valid }), Err(Errno::EINVAL), "{name}");
         }
         for (name, mode) in [
-            ("uint-max-clock", WpkDrmModeModeinfo { clock: u32::MAX, ..mode }),
-            ("overflow-vrefresh", WpkDrmModeModeinfo { vrefresh: u32::MAX, ..mode }),
+            ("uint-max-clock", KandeloDrmModeModeinfo { clock: u32::MAX, ..mode }),
+            ("overflow-vrefresh", KandeloDrmModeModeinfo { vrefresh: u32::MAX, ..mode }),
         ] {
-            assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { mode, ..valid }), Err(Errno::ERANGE), "{name}");
+            assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { mode, ..valid }), Err(Errno::ERANGE), "{name}");
         }
         assert_eq!(crate::dri::atomic::presented_primary().0, 0);
         // The connector's own mode (type/name/vrefresh are not timing).
-        setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc {
-            mode: WpkDrmModeModeinfo { mode_type: 0, vrefresh: 0, name: [0; 32], ..mode }, ..valid }).unwrap();
+        setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc {
+            mode: KandeloDrmModeModeinfo { mode_type: 0, vrefresh: 0, name: [0; 32], ..mode }, ..valid }).unwrap();
         assert_eq!(kms::crtc_fb(), fb);
         kms::reset_for_test();
     }
@@ -61888,22 +61888,22 @@ impl HostIO for RelSymlinkMock {
         let foreign = kms_fb(&mut proc, &mut host, other, 800, 600, DRM_FORMAT_ARGB8888);
         let valid = kms_modeset(&mut host, foreign);
         // fb -1 with nothing bound yet.
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: u32::MAX, ..valid }), Err(Errno::EINVAL));
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: 0xffff_fff0, ..valid }), Err(Errno::ENOENT));
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { fb_id: u32::MAX, ..valid }), Err(Errno::EINVAL));
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { fb_id: 0xffff_fff0, ..valid }), Err(Errno::ENOENT));
         setcrtc(&mut proc, &mut host, valid).unwrap();
         assert_eq!(kms::crtc_fb(), foreign);
         // fb -1 keeps the bound framebuffer.
-        setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: u32::MAX, ..valid }).unwrap();
+        setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { fb_id: u32::MAX, ..valid }).unwrap();
         assert_eq!(crate::dri::atomic::presented_primary().0, foreign);
         // Offsets are signed 16-bit (ERANGE); one pixel past the fb is
         // ENOSPC. A 640x480 viewport panned to (160, 120) of an 800x600 fb
         // is scanned out: the display presents exactly that region.
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 0x1_0000, ..valid }), Err(Errno::ERANGE));
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 161, ..valid }), Err(Errno::ENOSPC));
-        setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 160, y: 120, ..valid }).unwrap();
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { x: 0x1_0000, ..valid }), Err(Errno::ERANGE));
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { x: 161, ..valid }), Err(Errno::ENOSPC));
+        setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { x: 160, y: 120, ..valid }).unwrap();
         assert_eq!(crate::dri::atomic::presented_primary().1, [160, 120, 640, 480]);
         let panned = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert_eq!((panned.x, panned.y), (160, 120));
         // kms_flip flip-vs-panning: a flip keeps the panning offset, so the
         // new fb must cover the panned viewport too.
@@ -61916,15 +61916,15 @@ impl HostIO for RelSymlinkMock {
         setcrtc(&mut proc, &mut host, valid).unwrap();
         assert_eq!(crate::dri::atomic::presented_primary().1, [0, 0, 640, 480]);
         let small = kms_fb(&mut proc, &mut host, fd, 320, 240, DRM_FORMAT_ARGB8888);
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: small, ..valid }), Err(Errno::ENOSPC));
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { fb_id: small, ..valid }), Err(Errno::ENOSPC));
         // A NULL connector array is EFAULT, not a read of guest address 0.
-        assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { set_connectors_ptr: 0, ..valid }), Err(Errno::EFAULT));
+        assert_eq!(setcrtc(&mut proc, &mut host, KandeloDrmModeGetCrtc { set_connectors_ptr: 0, ..valid }), Err(Errno::EFAULT));
         let crtc = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert_eq!((crtc.fb_id, crtc.x, crtc.y, crtc.mode_valid), (foreign, 0, 0, 1));
         // A non-master cannot modeset (DRM_MASTER, checked first).
         assert_eq!(kms_ioctl(&mut proc, &mut host, other, DRM_IOCTL_MODE_SETCRTC,
-            WpkDrmModeGetCrtc { x: 0x1_0000, ..valid }).map(|_| ()), Err(Errno::EACCES));
+            KandeloDrmModeGetCrtc { x: 0x1_0000, ..valid }).map(|_| ()), Err(Errno::EACCES));
         kms::reset_for_test();
     }
 
@@ -61977,26 +61977,26 @@ impl HostIO for RelSymlinkMock {
             kms_fb(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_XRGB8888)];
         kms_fb(&mut proc, &mut host, other, 64, 64, DRM_FORMAT_XRGB8888);
         let ids_at = 0x2000u64;
-        let query = WpkDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 8, ..Default::default() };
+        let query = KandeloDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 8, ..Default::default() };
         let reply = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETRESOURCES, query).unwrap();
         assert_eq!((reply.count_fbs, reply.count_crtcs, reply.max_width), (2, 1, 16384));
         assert_eq!(last_written_u32s(&host), mine.to_vec(), "only this file's fbs");
         // Capacity 1 copies one id; capacity 0 copies none.
         let writes = host.proc_write_calls.len();
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETRESOURCES,
-            WpkDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 1, ..Default::default() }).unwrap();
+            KandeloDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 1, ..Default::default() }).unwrap();
         assert_eq!(last_written_u32s(&host), alloc::vec![mine[0]]);
         assert_eq!(host.proc_write_calls.len(), writes + 1);
         // A NULL destination with room for an id is EFAULT, with nothing
         // written; a NULL with nothing to copy is fine.
         let writes = host.proc_write_calls.len();
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETRESOURCES,
-            WpkDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 2, count_crtcs: 1, ..Default::default() }).map(|_| ()),
+            KandeloDrmModeCardRes { fb_id_ptr: ids_at, count_fbs: 2, count_crtcs: 1, ..Default::default() }).map(|_| ()),
             Err(Errno::EFAULT));
         assert_eq!(host.proc_write_calls.len(), writes);
         let empty = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         kms_ioctl(&mut proc, &mut host, empty, DRM_IOCTL_MODE_GETRESOURCES,
-            WpkDrmModeCardRes { count_fbs: 4, ..Default::default() }).unwrap();
+            KandeloDrmModeCardRes { count_fbs: 4, ..Default::default() }).unwrap();
         kms::reset_for_test();
     }
 
@@ -62013,9 +62013,9 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         let links = |proc: &mut Process, host: &mut MockHostIO| {
             let encoder = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_GETENCODER,
-                WpkDrmModeGetEncoder { encoder_id: kms::ENCODER_ID, ..Default::default() }).unwrap();
+                KandeloDrmModeGetEncoder { encoder_id: kms::ENCODER_ID, ..Default::default() }).unwrap();
             let connector = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_GETCONNECTOR,
-                WpkDrmModeGetConnector { connector_id: kms::CONNECTOR_ID, ..Default::default() }).unwrap();
+                KandeloDrmModeGetConnector { connector_id: kms::CONNECTOR_ID, ..Default::default() }).unwrap();
             (encoder.crtc_id, connector.encoder_id, encoder.possible_crtcs)
         };
         assert_eq!(links(&mut proc, &mut host), (0, 0, 1));
@@ -62078,8 +62078,8 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = kms_master_card0(&mut proc, &mut host);
         let bo = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
-        let legacy = |bpp, depth| WpkDrmModeFbCmd { width: 64, height: 64, pitch: bo.pitch, bpp, depth,
+            KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
+        let legacy = |bpp, depth| KandeloDrmModeFbCmd { width: 64, height: 64, pitch: bo.pitch, bpp, depth,
             handle: bo.handle, ..Default::default() };
         // kms_addfb_basic legacy-format: drm_driver_legacy_fb_format.
         for (bpp, depth, format) in [(32, 24, DRM_FORMAT_XRGB8888), (32, 32, DRM_FORMAT_ARGB8888),
@@ -62087,7 +62087,7 @@ impl HostIO for RelSymlinkMock {
             let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB, legacy(bpp, depth)).unwrap();
             assert_ne!(fb.fb_id, 0);
             let info = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB2,
-                WpkDrmModeFbCmd2 { fb_id: fb.fb_id, ..Default::default() }).unwrap();
+                KandeloDrmModeFbCmd2 { fb_id: fb.fb_id, ..Default::default() }).unwrap();
             assert_eq!((info.width, info.height, info.pixel_format, info.pitches[0], info.flags),
                 (64, 64, format, bo.pitch, 0));
             assert_ne!(info.handles[0], 0, "the current master receives a handle");
@@ -62099,15 +62099,15 @@ impl HostIO for RelSymlinkMock {
         }
         // The shared ADDFB2 rules apply: a pitch below width * cpp.
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB,
-            WpkDrmModeFbCmd { pitch: 64, ..legacy(32, 24) }).map(|_| ()), Err(Errno::EINVAL));
+            KandeloDrmModeFbCmd { pitch: 64, ..legacy(32, 24) }).map(|_| ()), Err(Errno::EINVAL));
         // GETFB2 is unprivileged metadata; a non-master gets handle 0.
         let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB, legacy(32, 24)).unwrap().fb_id;
         let plain = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let info = kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETFB2,
-            WpkDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
+            KandeloDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
         assert_eq!((info.width, info.handles[0]), (64, 0));
         assert_eq!(kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETFB2,
-            WpkDrmModeFbCmd2 { fb_id: 0xffff_fff0, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
+            KandeloDrmModeFbCmd2 { fb_id: 0xffff_fff0, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
         sys_close(&mut proc, &mut host, plain).unwrap();
         sys_close(&mut proc, &mut host, fd).unwrap();
         kms::reset_for_test();
@@ -62161,7 +62161,7 @@ impl HostIO for RelSymlinkMock {
         let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATEPROPBLOB, [0x2000u32, 0, 6, 0]);
         assert!(created.is_ok(), "readonly blob input refused: {created:?}");
         let blob = created.unwrap()[3];
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB, WpkDrmModeGetBlob { blob_id: blob, length: 6, data: 0x3000 }).unwrap();
+        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB, KandeloDrmModeGetBlob { blob_id: blob, length: 6, data: 0x3000 }).unwrap();
         assert_eq!(&host.proc_memory[0x3000..0x3006], b"source");
         sys_close(&mut proc, &mut host, fd).unwrap(); kms::reset_for_test();
     }
@@ -62189,11 +62189,11 @@ impl HostIO for RelSymlinkMock {
         let blob = create(&mut proc, &mut host, other, 0x2000, 6).unwrap();
         assert_eq!(kms::object_type(blob), Some(DRM_MODE_OBJECT_BLOB));
         let sized = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB,
-            WpkDrmModeGetBlob { blob_id: blob, length: 0, data: 0x3000 }).unwrap();
+            KandeloDrmModeGetBlob { blob_id: blob, length: 0, data: 0x3000 }).unwrap();
         assert_eq!(sized.length, 6);
         assert_eq!(&host.proc_memory[0x3000..0x3006], &[0; 6], "a mismatched length copies nothing");
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB,
-            WpkDrmModeGetBlob { blob_id: blob, length: 6, data: 0x3000 }).unwrap();
+            KandeloDrmModeGetBlob { blob_id: blob, length: 6, data: 0x3000 }).unwrap();
         assert_eq!(&host.proc_memory[0x3000..0x3006], b"kandel");
         // blob-prop-lifetime: only the creating file destroys it (EPERM);
         // an unknown blob is EINVAL; the creator's last close frees it.
@@ -62201,7 +62201,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms_ioctl(&mut proc, &mut host, other, DRM_IOCTL_MODE_DESTROYPROPBLOB, 0xffff_fff0u32).map(|_| ()), Err(Errno::EINVAL));
         kms_ioctl(&mut proc, &mut host, other, DRM_IOCTL_MODE_DESTROYPROPBLOB, blob).unwrap();
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB,
-            WpkDrmModeGetBlob { blob_id: blob, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
+            KandeloDrmModeGetBlob { blob_id: blob, ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
         let kept = create(&mut proc, &mut host, other, 0x2000, 6).unwrap();
         sys_close(&mut proc, &mut host, other).unwrap();
         assert!(kms::blob(kept).is_none());
@@ -62220,10 +62220,10 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         let bo = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 16, height: 16, bpp: 32, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 16, height: 16, bpp: 32, ..Default::default() }).unwrap();
         let export = |proc: &mut Process, host: &mut MockHostIO, flags: u32| {
             kms_ioctl(proc, host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD,
-                WpkDrmPrimeHandle { handle: bo.handle, flags, fd: -1 }).map(|r| r.fd)
+                KandeloDrmPrimeHandle { handle: bo.handle, flags, fd: -1 }).map(|r| r.fd)
         };
         // drm_prime_handle_to_fd_ioctl: only DRM_CLOEXEC | DRM_RDWR.
         for bad in [O_WRONLY, 0x40, O_CLOEXEC | 0x8000] {
@@ -62260,7 +62260,7 @@ impl HostIO for RelSymlinkMock {
         let fd = kms_master_card0(&mut proc, &mut host);
         let shown = kms_fb(&mut proc, &mut host, fd, 640, 480, DRM_FORMAT_XRGB8888);
         let wide = kms_fb(&mut proc, &mut host, fd, 800, 600, DRM_FORMAT_XRGB8888);
-        let set = WpkDrmModeSetPlane { plane_id: kms::PRIMARY_PLANE_ID, crtc_id: kms::CRTC_ID, fb_id: wide,
+        let set = KandeloDrmModeSetPlane { plane_id: kms::PRIMARY_PLANE_ID, crtc_id: kms::CRTC_ID, fb_id: wide,
             crtc_w: 640, crtc_h: 480, src_w: 640 << 16, src_h: 480 << 16, ..Default::default() };
         let setplane = |proc: &mut Process, host: &mut MockHostIO, req| {
             kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_SETPLANE, req).map(|_| ())
@@ -62271,22 +62271,22 @@ impl HostIO for RelSymlinkMock {
         // Primary helper refusals (kms_universal_plane sanity): disabling
         // the primary, partial coverage or positioning, scaling, a source
         // outside the fb, an unknown fb or CRTC.
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { fb_id: 0, ..set }), Err(Errno::EINVAL));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { crtc_x: 100, ..set }), Err(Errno::EINVAL));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { crtc_w: 320, src_w: 320 << 16, ..set }), Err(Errno::EINVAL));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { src_w: 540 << 16, ..set }), Err(Errno::ERANGE));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { src_x: 161 << 16, ..set }), Err(Errno::ENOSPC));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { crtc_x: -1, crtc_w: u32::MAX, ..set }), Err(Errno::ERANGE));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { fb_id: 0xffff_fff0, ..set }), Err(Errno::ENOENT));
-        assert_eq!(setplane(&mut proc, &mut host, WpkDrmModeSetPlane { crtc_id: 9, ..set }), Err(Errno::ENOENT));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { fb_id: 0, ..set }), Err(Errno::EINVAL));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { crtc_x: 100, ..set }), Err(Errno::EINVAL));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { crtc_w: 320, src_w: 320 << 16, ..set }), Err(Errno::EINVAL));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { src_w: 540 << 16, ..set }), Err(Errno::ERANGE));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { src_x: 161 << 16, ..set }), Err(Errno::ENOSPC));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { crtc_x: -1, crtc_w: u32::MAX, ..set }), Err(Errno::ERANGE));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { fb_id: 0xffff_fff0, ..set }), Err(Errno::ENOENT));
+        assert_eq!(setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { crtc_id: 9, ..set }), Err(Errno::ENOENT));
         assert_eq!(kms::crtc_fb(), shown);
         // A covering, unscaled update latches the fb with the source origin
         // as the panning offset.
-        setplane(&mut proc, &mut host, WpkDrmModeSetPlane { src_x: 160 << 16, src_y: 120 << 16, ..set }).unwrap();
+        setplane(&mut proc, &mut host, KandeloDrmModeSetPlane { src_x: 160 << 16, src_y: 120 << 16, ..set }).unwrap();
         assert_eq!(kms::crtc_fb(), wide);
         assert_eq!(crate::dri::atomic::presented_primary().1, [160, 120, 640, 480]);
         let plane = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane { plane_id: kms::PRIMARY_PLANE_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeGetPlane { plane_id: kms::PRIMARY_PLANE_ID, ..Default::default() }).unwrap();
         assert_eq!((plane.fb_id, plane.crtc_id), (wide, kms::CRTC_ID));
         kms::reset_for_test();
     }
@@ -62306,13 +62306,13 @@ impl HostIO for RelSymlinkMock {
         let second = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         for fd in [first, second] {
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_SET_CLIENT_CAP,
-                WpkDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
+                KandeloDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
         }
         // The scanout belongs to the file that stays open, so the CRTC stays
         // lit (and the cursor shown) when the installing file closes.
         let scanout = kms_ioctl(&mut proc, &mut host, second, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
-        let mut scanout_fb = WpkDrmModeFbCmd2 { width: 640, height: 480,
+            KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
+        let mut scanout_fb = KandeloDrmModeFbCmd2 { width: 640, height: 480,
             pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         scanout_fb.handles[0] = scanout.handle;
         scanout_fb.pitches[0] = scanout.pitch;
@@ -62320,7 +62320,7 @@ impl HostIO for RelSymlinkMock {
         let request = kms_modeset(&mut host, scanout_fb);
         kms_ioctl(&mut proc, &mut host, first, DRM_IOCTL_MODE_SETCRTC, request).unwrap();
         let image = kms_ioctl(&mut proc, &mut host, first, DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
+            KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
         let bo = crate::dri::bo::next_id_for_test() - 1;
         // A wlroots-style legacy cursor: CURSOR2 with a hotspot, then motion.
         kms_ioctl(&mut proc, &mut host, first, DRM_IOCTL_MODE_CURSOR2,
@@ -62347,12 +62347,12 @@ impl HostIO for RelSymlinkMock {
         sys_ioctl(&mut proc, &mut host, second, DRM_IOCTL_SET_MASTER, &mut []).unwrap();
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, second).fb_id, shown);
         kms_ioctl(&mut proc, &mut host, second, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x: 7, y: 9, ..Default::default() }).unwrap();
+            KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x: 7, y: 9, ..Default::default() }).unwrap();
         let ((fb, presented_bo, _, _, hot_x, _), (x, y)) = crate::dri::atomic::presented_cursor();
         assert_eq!((presented_bo, x, y, hot_x, fb), (bo, 7, 9, 3, shown));
         // Until it changes the image: the inherited BO is then released.
         kms_ioctl(&mut proc, &mut host, second, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert_eq!(bo_refcount(bo), None);
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, second).fb_id, 0);
         sys_close(&mut proc, &mut host, second).unwrap();
@@ -62385,7 +62385,7 @@ impl HostIO for RelSymlinkMock {
         // GETCRTC reports the legacy ramp size every client sizes its
         // drm_mode_crtc_lut by; the ramp starts as identity (i << 8).
         let crtc = kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert_eq!(crtc.gamma_size, 256);
         kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETGAMMA, lut(kms::CRTC_ID, 256, channels)).unwrap();
         for at in channels {
@@ -62438,7 +62438,7 @@ impl HostIO for RelSymlinkMock {
         let legacy_blob = kms::object_property_value(kms::CRTC_ID, kms::PROP_GAMMA_LUT) as u32;
         assert_ne!(legacy_blob, 0);
         let blob = kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETPROPBLOB,
-            WpkDrmModeGetBlob { blob_id: legacy_blob, length: 2048, data: 0x6000 }).unwrap();
+            KandeloDrmModeGetBlob { blob_id: legacy_blob, length: 2048, data: 0x6000 }).unwrap();
         assert_eq!(blob.length, 2048);
         let entries: Vec<[u16; 4]> = host.proc_memory[0x6000..0x6800].chunks(8)
             .map(|e| core::array::from_fn(|c| u16::from_le_bytes([e[c * 2], e[c * 2 + 1]]))).collect();
@@ -62463,7 +62463,7 @@ impl HostIO for RelSymlinkMock {
         // master only; an unknown blob or one not holding exactly
         // GAMMA_SIZE drm_color_lut entries is EINVAL.
         let set_lut = |proc: &mut Process, host: &mut MockHostIO, fd: i32, value: u64| {
-            kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, WpkDrmModeObjSetProperty {
+            kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, KandeloDrmModeObjSetProperty {
                 value, prop_id: kms::PROP_GAMMA_LUT, obj_id: kms::CRTC_ID, obj_type: DRM_MODE_OBJECT_CRTC, pad: 0,
             }).map(|_| ())
         };
@@ -62535,15 +62535,15 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
 
         // CREATE_DUMB + ADDFB2 path.
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut cbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut cbuf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -62553,10 +62553,10 @@ impl HostIO for RelSymlinkMock {
             &mut cbuf,
         )
         .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-        let mut fb_req = WpkDrmModeFbCmd2 {
+        let mut fb_req = KandeloDrmModeFbCmd2 {
             width: 8,
             height: 8,
             pixel_format: DRM_FORMAT_ARGB8888,
@@ -62564,11 +62564,11 @@ impl HostIO for RelSymlinkMock {
         };
         fb_req.handles[0] = created.handle;
         fb_req.pitches[0] = created.pitch;
-        let mut fbuf = [0u8; core::mem::size_of::<WpkDrmModeFbCmd2>()];
-        unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut WpkDrmModeFbCmd2, fb_req) };
+        let mut fbuf = [0u8; core::mem::size_of::<KandeloDrmModeFbCmd2>()];
+        unsafe { core::ptr::write_unaligned(fbuf.as_mut_ptr() as *mut KandeloDrmModeFbCmd2, fb_req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, &mut fbuf).unwrap();
-        let fb_out: WpkDrmModeFbCmd2 =
-            unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const WpkDrmModeFbCmd2) };
+        let fb_out: KandeloDrmModeFbCmd2 =
+            unsafe { core::ptr::read_unaligned(fbuf.as_ptr() as *const KandeloDrmModeFbCmd2) };
 
         let bo_id = crate::dri::bo::next_id_for_test() - 1;
         // ADDFB2 incref'd the bo (handle held ref + fb held ref = 2).
@@ -62616,16 +62616,16 @@ impl HostIO for RelSymlinkMock {
         let fd_b = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         assert_ne!(fd_a, fd_b);
 
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width: 8,
             height: 8,
             bpp: 32,
             ..Default::default()
         };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
 
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -62635,11 +62635,11 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let on_a: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let on_a: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         unsafe {
-            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(
             &mut proc,
@@ -62649,8 +62649,8 @@ impl HostIO for RelSymlinkMock {
             &mut buf,
         )
         .unwrap();
-        let on_b: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let on_b: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
         // Both fds yield handle == 1 in their own namespace.
         assert_eq!(on_a.handle, 1);
@@ -62679,30 +62679,30 @@ impl HostIO for RelSymlinkMock {
     ) -> (i32, u64, usize) {
         use wasm_posix_shared::dri::*;
         let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let create = WpkDrmModeCreateDumb {
+        let create = KandeloDrmModeCreateDumb {
             width,
             height,
             bpp: 32,
             ..Default::default()
         };
-        let mut cbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
+        let mut cbuf = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
         unsafe {
-            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
+            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut KandeloDrmModeCreateDumb, create)
         };
         sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut cbuf).unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const WpkDrmModeCreateDumb) };
+        let created: KandeloDrmModeCreateDumb =
+            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const KandeloDrmModeCreateDumb) };
 
-        let map = WpkDrmModeMapDumb {
+        let map = KandeloDrmModeMapDumb {
             handle: created.handle,
             pad: 0,
             offset: 0,
         };
-        let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
-        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
+        let mut mbuf = [0u8; core::mem::size_of::<KandeloDrmModeMapDumb>()];
+        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut KandeloDrmModeMapDumb, map) };
         sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_MAP_DUMB, &mut mbuf).unwrap();
-        let mapped: WpkDrmModeMapDumb =
-            unsafe { core::ptr::read_unaligned(mbuf.as_ptr() as *const WpkDrmModeMapDumb) };
+        let mapped: KandeloDrmModeMapDumb =
+            unsafe { core::ptr::read_unaligned(mbuf.as_ptr() as *const KandeloDrmModeMapDumb) };
 
         (fd, mapped.offset, created.size as usize)
     }
@@ -62838,10 +62838,10 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
         // First registry alloc → bo id 1; forge its encoded mmap offset.
-        let req = WpkDrmGpuBoCreate { width: 64, height: 64, format: DRM_FORMAT_XRGB8888, usage: 0 };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
+        let req = KandeloDrmGpuBoCreate { width: 64, height: 64, format: DRM_FORMAT_XRGB8888, usage: 0 };
+        let mut buf = [0u8; core::mem::size_of::<KandeloDrmGpuBoCreate>()];
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut KandeloDrmGpuBoCreate, req) };
+        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &mut buf).unwrap();
 
         let err = sys_mmap(
             &mut proc,
@@ -65702,15 +65702,15 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gid_keyboard_vs_pointer_differs_by_product() {
-        use wasm_posix_shared::input::{EVIOCGID, WpkInputId, BUS_VIRTUAL};
+        use wasm_posix_shared::input::{EVIOCGID, KandeloInputId, BUS_VIRTUAL};
         let (mut proc, mut host, kfd) = open_evdev(602, b"/dev/input/event0");
         let pfd = sys_open(&mut proc, &mut host, b"/dev/input/event1", O_RDWR, 0).unwrap();
-        let mut kbuf = [0u8; core::mem::size_of::<WpkInputId>()];
+        let mut kbuf = [0u8; core::mem::size_of::<KandeloInputId>()];
         sys_ioctl(&mut proc, &mut host, kfd, EVIOCGID, &mut kbuf).unwrap();
-        let kid: WpkInputId = unsafe { core::ptr::read_unaligned(kbuf.as_ptr() as *const _) };
-        let mut pbuf = [0u8; core::mem::size_of::<WpkInputId>()];
+        let kid: KandeloInputId = unsafe { core::ptr::read_unaligned(kbuf.as_ptr() as *const _) };
+        let mut pbuf = [0u8; core::mem::size_of::<KandeloInputId>()];
         sys_ioctl(&mut proc, &mut host, pfd, EVIOCGID, &mut pbuf).unwrap();
-        let pid_: WpkInputId = unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const _) };
+        let pid_: KandeloInputId = unsafe { core::ptr::read_unaligned(pbuf.as_ptr() as *const _) };
         assert_eq!(kid.bustype, BUS_VIRTUAL);
         assert_eq!(pid_.bustype, BUS_VIRTUAL);
         assert_eq!(kid.vendor, pid_.vendor, "vendor matches across devices");
@@ -65727,7 +65727,7 @@ impl HostIO for RelSymlinkMock {
         let req = evioc(2, EVIOCGNAME_NR, buf.len() as u32);
         sys_ioctl(&mut proc, &mut host, fd, req, &mut buf).unwrap();
         let nul = buf.iter().position(|&b| b == 0).unwrap();
-        assert_eq!(&buf[..nul], b"wpk virtual keyboard");
+        assert_eq!(&buf[..nul], b"Kandelo virtual keyboard");
     }
 
     #[test]
@@ -65738,19 +65738,19 @@ impl HostIO for RelSymlinkMock {
         let req = evioc(2, EVIOCGNAME_NR, buf.len() as u32);
         sys_ioctl(&mut proc, &mut host, fd, req, &mut buf).unwrap();
         let nul = buf.iter().position(|&b| b == 0).unwrap();
-        assert_eq!(&buf[..nul], b"wpk virtual pointer");
+        assert_eq!(&buf[..nul], b"Kandelo virtual pointer");
     }
 
     #[test]
     fn evioc_gname_truncates_to_caller_buffer() {
         use wasm_posix_shared::input::EVIOCGNAME_NR;
         let (mut proc, mut host, fd) = open_evdev(605, b"/dev/input/event0");
-        // "wpk virtual keyboard" is 20 chars; a 5-byte buffer fills with
+        // "Kandelo virtual keyboard" is 24 characters; a 5-byte buffer fills with
         // the prefix and no NUL terminator — caller handles the cut-off.
         let mut buf = [0xffu8; 5];
         let req = evioc(2, EVIOCGNAME_NR, buf.len() as u32);
         sys_ioctl(&mut proc, &mut host, fd, req, &mut buf).unwrap();
-        assert_eq!(&buf, b"wpk v");
+        assert_eq!(&buf, b"Kande");
     }
 
     #[test]
@@ -65789,9 +65789,9 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_keyboard_returns_enotty() {
-        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, WpkInputAbsinfo};
+        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, KandeloInputAbsinfo};
         let (mut proc, mut host, fd) = open_evdev(609, b"/dev/input/event0");
-        let mut buf = [0u8; core::mem::size_of::<WpkInputAbsinfo>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloInputAbsinfo>()];
         let req = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
         let err = sys_ioctl(&mut proc, &mut host, fd, req, &mut buf).unwrap_err();
         // ENOTTY (not EINVAL) — SDL2 greps the errno; EINVAL fatals it.
@@ -65857,19 +65857,19 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_reports_the_range_of_an_axis() {
-        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, WpkInputAbsinfo};
+        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, KandeloInputAbsinfo};
         crate::input::set_pointer_range(800, 600);
         let (mut proc, mut host, fd) = open_evdev(610, b"/dev/input/event1");
-        let mut buf = [0u8; core::mem::size_of::<WpkInputAbsinfo>()];
+        let mut buf = [0u8; core::mem::size_of::<KandeloInputAbsinfo>()];
         let req_x = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
         sys_ioctl(&mut proc, &mut host, fd, req_x, &mut buf).unwrap();
-        let abs: WpkInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
+        let abs: KandeloInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
         assert_eq!(abs.maximum, 799);
         assert_eq!(abs.resolution, 1);
         assert_eq!(abs.minimum, 0);
         let req_y = evioc(2, EVIOCGABS_NR_BASE + ABS_Y as u32, buf.len() as u32);
         sys_ioctl(&mut proc, &mut host, fd, req_y, &mut buf).unwrap();
-        let aby: WpkInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
+        let aby: KandeloInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
         assert_eq!(aby.maximum, 599);
         // Restore the default so other tests running in parallel see
         // the boot value.
@@ -65878,7 +65878,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_reports_device_position_before_and_after_open() {
-        use wasm_posix_shared::input::{ABS_X, ABS_Y, EVIOCGABS_NR_BASE, WpkInputAbsinfo};
+        use wasm_posix_shared::input::{ABS_X, ABS_Y, EVIOCGABS_NR_BASE, KandeloInputAbsinfo};
 
         crate::input::dispatch::push_event(1, 3, ABS_X, 317, 0, 0);
         let (mut proc, mut host, fd) = open_evdev(618, b"/dev/input/event1");
@@ -65886,10 +65886,10 @@ impl HostIO for RelSymlinkMock {
         // Keyboard/unsupported-axis events must not modify pointer state.
         crate::input::dispatch::push_event(0, 3, ABS_X, 999, 0, 0);
         for (axis, value) in [(ABS_X, 317), (ABS_Y, 219)] {
-            let mut buf = [0u8; core::mem::size_of::<WpkInputAbsinfo>()];
+            let mut buf = [0u8; core::mem::size_of::<KandeloInputAbsinfo>()];
             let req = evioc(2, EVIOCGABS_NR_BASE + axis as u32, buf.len() as u32);
             sys_ioctl(&mut proc, &mut host, fd, req, &mut buf).unwrap();
-            let abs: WpkInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
+            let abs: KandeloInputAbsinfo = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             assert_eq!(abs.value, value);
         }
         crate::input::note_absolute_event(1, ABS_X, 0);
@@ -66288,7 +66288,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(err, Errno::ENOTTY);
     }
 
-    /// Inject one `WpkInputEvent` into an OFD's ring without going
+    /// Inject one `KandeloInputEvent` into an OFD's ring without going
     /// through `dispatch::push_event` — avoids registering the test
     /// process in GLOBAL_PROCESS_TABLE.
     fn push_event_into_ofd(
@@ -66298,14 +66298,14 @@ impl HostIO for RelSymlinkMock {
         code: u16,
         value: i32,
     ) {
-        use wasm_posix_shared::input::WpkInputEvent;
+        use wasm_posix_shared::input::KandeloInputEvent;
         let input = proc
             .ofd_table
             .get_mut(ofd_idx)
             .unwrap()
             .input_mut()
             .unwrap();
-        let ev = WpkInputEvent {
+        let ev = KandeloInputEvent {
             tv_sec: 0,
             tv_usec: 0,
             _pad: 0,
@@ -66323,10 +66323,10 @@ impl HostIO for RelSymlinkMock {
     fn extract_record_at(
         buf: &[u8],
         off: usize,
-    ) -> wasm_posix_shared::input::WpkInputEvent {
+    ) -> wasm_posix_shared::input::KandeloInputEvent {
         unsafe {
             core::ptr::read_unaligned(
-                buf.as_ptr().add(off) as *const wasm_posix_shared::input::WpkInputEvent,
+                buf.as_ptr().add(off) as *const wasm_posix_shared::input::KandeloInputEvent,
             )
         }
     }
@@ -67364,8 +67364,8 @@ impl HostIO for RelSymlinkMock {
             let mut host = MockHostIO::new();
             let parent = table.get_mut(parent_pid).unwrap();
             let fd = sys_open(parent, &mut host, path, O_RDWR, 0).unwrap();
-            let mut create = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-            let request = WpkDrmModeCreateDumb {
+            let mut create = [0u8; core::mem::size_of::<KandeloDrmModeCreateDumb>()];
+            let request = KandeloDrmModeCreateDumb {
                 width: 4,
                 height: 4,
                 bpp: 32,
@@ -67373,14 +67373,14 @@ impl HostIO for RelSymlinkMock {
             };
             unsafe {
                 core::ptr::write_unaligned(
-                    create.as_mut_ptr() as *mut WpkDrmModeCreateDumb,
+                    create.as_mut_ptr() as *mut KandeloDrmModeCreateDumb,
                     request,
                 );
             }
             sys_ioctl(parent, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut create)
                 .unwrap();
             let created = unsafe {
-                core::ptr::read_unaligned(create.as_ptr() as *const WpkDrmModeCreateDumb)
+                core::ptr::read_unaligned(create.as_ptr() as *const KandeloDrmModeCreateDumb)
             };
             let child_pid = table
                 .fork_process_for_caller(parent_pid, parent_pid)
@@ -67397,7 +67397,7 @@ impl HostIO for RelSymlinkMock {
 
             // The inherited descriptor addresses the same DRM file. Removing
             // its handle in the child must also revoke the parent's lookup.
-            let mut map = [0xa5u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
+            let mut map = [0xa5u8; core::mem::size_of::<KandeloDrmModeMapDumb>()];
             map[..4].copy_from_slice(&created.handle.to_le_bytes());
             map[4..8].fill(0);
             let before = map;
@@ -67580,8 +67580,8 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(table.get_mut(pid).unwrap(), &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let child = table.fork_process_for_caller(pid, pid).unwrap();
         kms_ioctl(table.get_mut(child).unwrap(), &mut host, fd, DRM_IOCTL_SET_CLIENT_CAP,
-            WpkDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
-        let query = WpkDrmModeGetPlaneRes { plane_id_ptr: 0, count_planes: 0, pad: 0 };
+            KandeloDrmSetClientCap { capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES, value: 1 }).unwrap();
+        let query = KandeloDrmModeGetPlaneRes { plane_id_ptr: 0, count_planes: 0, pad: 0 };
         let response = kms_ioctl(table.get_mut(pid).unwrap(), &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, query).unwrap();
         assert_eq!(response.count_planes, 1, "client caps belong to the shared DRM file");
         let child_magic: u32 = kms_ioctl(table.get_mut(child).unwrap(), &mut host, fd, DRM_IOCTL_GET_MAGIC, 0u32).unwrap();
@@ -68661,11 +68661,11 @@ impl HostIO for RelSymlinkMock {
             guard
         }
 
-        /// `WPK_CREATE_GPU_BO`: (handle, stride, BoId).
+        /// `KANDELO_CREATE_GPU_BO`: (handle, stride, BoId).
         fn gpu_bo(proc: &mut Process, host: &mut MockHostIO, fd: i32, width: u32, height: u32, format: u32)
             -> Result<(u32, u32, crate::dri::BoId), Errno> {
-            let out = kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO,
-                WpkDrmGpuBoCreate { width, height, format, usage: 5 })?;
+            let out = kms_ioctl(proc, host, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO,
+                KandeloDrmGpuBoCreate { width, height, format, usage: 5 })?;
             let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
             let bo = *dri_state(proc, ofd).unwrap().gem.borrow().handles.get(&out.format).unwrap();
             Ok((out.format, out.usage, bo))
@@ -68735,7 +68735,7 @@ impl HostIO for RelSymlinkMock {
             let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
             let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
             assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB,
-                WpkDrmModeMapDumb { handle, ..Default::default() }).map(|_| ()), Err(Errno::EINVAL));
+                KandeloDrmModeMapDumb { handle, ..Default::default() }).map(|_| ()), Err(Errno::EINVAL));
         }
 
         #[test]
@@ -68750,7 +68750,7 @@ impl HostIO for RelSymlinkMock {
             let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
             let (handle, _, bo) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
             let prime = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD,
-                WpkDrmPrimeHandle { handle, flags: 0, fd: -1 }).unwrap().fd;
+                KandeloDrmPrimeHandle { handle, flags: 0, fd: -1 }).unwrap().fd;
             assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, prime, 0),
                 Err(Errno::EINVAL));
             assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, fd, (u64::from(bo) << 12) as i64),
@@ -68770,7 +68770,7 @@ impl HostIO for RelSymlinkMock {
             let mut host = MockHostIO::new();
             let fd = kms_master_card0(&mut proc, &mut host);
             let (handle, stride, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_XRGB8888).unwrap();
-            let mut request = WpkDrmModeFbCmd2 { width: 32, height: 32, pixel_format: DRM_FORMAT_XRGB8888,
+            let mut request = KandeloDrmModeFbCmd2 { width: 32, height: 32, pixel_format: DRM_FORMAT_XRGB8888,
                 ..Default::default() };
             request.handles[0] = handle;
             request.pitches[0] = stride;
@@ -68800,7 +68800,7 @@ impl HostIO for RelSymlinkMock {
             let fd = kms_master_card0(&mut proc, &mut host);
             let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_ARGB8888).unwrap();
             assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-                WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, width: 32, height: 32, handle,
+                KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, width: 32, height: 32, handle,
                     ..Default::default() }).map(|_| ()), Err(Errno::EINVAL), "a CPU BO this size would do");
         }
 
@@ -68814,8 +68814,8 @@ impl HostIO for RelSymlinkMock {
             let (rgba, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_ARGB8888).unwrap();
             let (rgb, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_XBGR8888).unwrap();
             let check = |proc: &mut Process, host: &mut MockHostIO, handle: u32, format: u32| {
-                kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CHECK_BO_FORMAT,
-                    WpkDrmCheckBoFormat { handle, format, ..Default::default() }).map(|_| ())
+                kms_ioctl(proc, host, fd, DRM_IOCTL_KANDELO_CHECK_BO_FORMAT,
+                    KandeloDrmCheckBoFormat { handle, format, ..Default::default() }).map(|_| ())
             };
             for (handle, format, ok) in [
                 (rgba, DRM_FORMAT_ARGB8888, true), (rgba, DRM_FORMAT_ABGR8888, true),
@@ -68855,7 +68855,7 @@ impl HostIO for RelSymlinkMock {
             let next = crate::dri::bo::next_id_for_test();
             for _ in 0..2 {
                 assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
-                    WpkDrmModeCreateDumb { width: 64, height: 32, bpp: 32, ..Default::default() }).map(|_| ()),
+                    KandeloDrmModeCreateDumb { width: 64, height: 32, bpp: 32, ..Default::default() }).map(|_| ()),
                     Err(Errno::EOPNOTSUPP));
             }
             assert_eq!(crate::dri::bo::next_id_for_test(), next, "no BO was made");
@@ -68869,7 +68869,7 @@ impl HostIO for RelSymlinkMock {
             // without its own refused CREATE_DUMB (here made with no display
             // attached) cannot be mapped through the render node, the card
             // node or a PRIME descriptor, and the host binds nothing.
-            use wasm_posix_shared::dri::{DRM_IOCTL_PRIME_HANDLE_TO_FD, WpkDrmPrimeHandle};
+            use wasm_posix_shared::dri::{DRM_IOCTL_PRIME_HANDLE_TO_FD, KandeloDrmPrimeHandle};
             use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
             let _r = registry();
             crate::kmsg::reset_test_ring();
@@ -68878,11 +68878,11 @@ impl HostIO for RelSymlinkMock {
             let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 16, 16);
             let card = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
             let card_bo = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_MODE_CREATE_DUMB,
-                WpkDrmModeCreateDumb { width: 16, height: 16, bpp: 32, ..Default::default() }).unwrap();
+                KandeloDrmModeCreateDumb { width: 16, height: 16, bpp: 32, ..Default::default() }).unwrap();
             let card_offset = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_MODE_MAP_DUMB,
-                WpkDrmModeMapDumb { handle: card_bo.handle, ..Default::default() }).unwrap().offset;
+                KandeloDrmModeMapDumb { handle: card_bo.handle, ..Default::default() }).unwrap().offset;
             let prime = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_PRIME_HANDLE_TO_FD,
-                WpkDrmPrimeHandle { handle: card_bo.handle, flags: O_RDWR, fd: -1 }).unwrap().fd;
+                KandeloDrmPrimeHandle { handle: card_bo.handle, flags: O_RDWR, fd: -1 }).unwrap().fd;
             let before = proc.memory.mappings().len();
             for (fd, offset) in [(fd, offset), (card, card_offset), (prime, 0)] {
                 assert_eq!(sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset as i64),

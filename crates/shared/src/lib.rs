@@ -3532,7 +3532,7 @@ pub mod abi {
         pub channel_min_size: u32,
     }
 
-    pub const HOST_ADAPTER_MANIFEST_MAGIC: u32 = 0x4d4b_5057; // "WPKM", little-endian.
+    pub const HOST_ADAPTER_MANIFEST_MAGIC: u32 = 0x4d4c_444b; // "KDLM", little-endian.
     pub const HOST_ADAPTER_MANIFEST_VERSION: u16 = 1;
     /// The kernel-host version: the compatibility epoch between the kernel Wasm
     /// and the host runtime, which are built from one tree and ship together.
@@ -6043,7 +6043,7 @@ pub mod dri {
     /// wasm32 and x86_64 — fixed-width fields only).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeCreateDumb {
+    pub struct KandeloDrmModeCreateDumb {
         pub height: u32, // 0   in
         pub width: u32,  // 4   in
         pub bpp: u32,    // 8   in    bits-per-pixel (32 for ARGB8888)
@@ -6057,7 +6057,7 @@ pub mod dri {
     /// Linux `struct drm_mode_map_dumb` (16 bytes).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeMapDumb {
+    pub struct KandeloDrmModeMapDumb {
         pub handle: u32, // 0   in
         pub pad: u32,    // 4   reserved
         pub offset: u64, // 8   out   pass to mmap() as the file offset
@@ -6067,7 +6067,7 @@ pub mod dri {
     /// Linux `struct drm_mode_destroy_dumb` (4 bytes).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeDestroyDumb {
+    pub struct KandeloDrmModeDestroyDumb {
         pub handle: u32, // 0
                          // total: 4
     }
@@ -6075,7 +6075,7 @@ pub mod dri {
     /// Linux `struct drm_gem_close` (8 bytes).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmGemClose {
+    pub struct KandeloDrmGemClose {
         pub handle: u32, // 0
         pub pad: u32,    // 4
                          // total: 8
@@ -6086,7 +6086,7 @@ pub mod dri {
     /// FD_TO_HANDLE (fd → handle).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmPrimeHandle {
+    pub struct KandeloDrmPrimeHandle {
         pub handle: u32, // 0   in/out
         pub flags: u32,  // 4   in    O_CLOEXEC/O_RDWR; we accept any, store none
         pub fd: i32,     // 8   in/out   signed (-1 on error sentinel; -EBADF tests)
@@ -6096,7 +6096,7 @@ pub mod dri {
     /// Linux `struct drm_get_cap` (16 bytes).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmGetCap {
+    pub struct KandeloDrmGetCap {
         pub capability: u64, // 0  in   DRM_CAP_* constant
         pub value: u64,      // 8  out
                              // total: 16
@@ -6112,7 +6112,7 @@ pub mod dri {
     /// future string-write path.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmVersion {
+    pub struct KandeloDrmVersion {
         pub version_major: i32,      // 0
         pub version_minor: i32,      // 4
         pub version_patchlevel: i32, // 8
@@ -6125,27 +6125,27 @@ pub mod dri {
                                      // total: 36
     }
 
-    // --- WPK extensions ('d' magic, nrs 0xE0+ — unused by Linux 6.x) ----
+    // --- Kandelo extensions ('d' magic, nrs 0xE0+ — unused by Linux 6.x) ----
 
-    /// `_IOWR('d', 0xE0, WpkDrmGpuBoCreate)` — allocate a GPU-tier bo.
+    /// `_IOWR('d', 0xE0, KandeloDrmGpuBoCreate)` — allocate a GPU-tier bo.
     /// `MODE_CREATE_DUMB` covers CPU-shared bos (LINEAR, mmap'able). This
     /// ioctl covers the GPU tier: the bo's backing is a host `WebGLTexture`,
     /// not a SAB; the bo is unmappable on the CPU side and is intended for
     /// sampling / rendering via the multiplexer.
-    pub const DRM_IOCTL_WPK_CREATE_GPU_BO: u32 = 0xc010_64e0;
+    pub const DRM_IOCTL_KANDELO_CREATE_GPU_BO: u32 = 0xc010_64e0;
 
 
-    /// `_IOWR('d', 0xE4, WpkDrmCheckBoFormat)` — check that the bo named by
+    /// `_IOWR('d', 0xE4, KandeloDrmCheckBoFormat)` — check that the bo named by
     /// `handle` can be imported as a dma-buf of fourcc `format`. A CPU-tier
     /// bo is bytes and holds any format (0); a GPU-tier bo is a texture of
     /// the format it was allocated or exported with, and an import claiming
     /// a format with other storage is `EINVAL` (`gpu_storage_import_compatible`).
     /// Unknown handle: `ENOENT`.
-    pub const DRM_IOCTL_WPK_CHECK_BO_FORMAT: u32 = 0xc008_64e4;
+    pub const DRM_IOCTL_KANDELO_CHECK_BO_FORMAT: u32 = 0xc008_64e4;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmCheckBoFormat {
+    pub struct KandeloDrmCheckBoFormat {
         pub handle: u32, // 0  in
         pub format: u32, // 4  in  the dma-buf's claimed DRM fourcc
     }
@@ -6165,7 +6165,7 @@ pub mod dri {
     /// The 16-byte size is preserved (ioctl encoding stays 0xc010_64e0).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmGpuBoCreate {
+    pub struct KandeloDrmGpuBoCreate {
         pub width: u32,  // 0   in
         pub height: u32, // 4   in
         pub format: u32, // 8   in    DRM_FORMAT_* (ARGB8888 etc.)
@@ -6392,7 +6392,7 @@ pub mod dri {
     /// pointer occupies the low 32 bits, high 32 bits are zero.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeCardRes {
+    pub struct KandeloDrmModeCardRes {
         pub fb_id_ptr: u64,        // 0   in
         pub crtc_id_ptr: u64,      // 8   in
         pub connector_id_ptr: u64, // 16  in
@@ -6411,7 +6411,7 @@ pub mod dri {
     /// `struct drm_mode_modeinfo`. 68 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeModeinfo {
+    pub struct KandeloDrmModeModeinfo {
         pub clock: u32,       // 0
         pub hdisplay: u16,    // 4
         pub hsync_start: u16, // 6
@@ -6433,7 +6433,7 @@ pub mod dri {
     /// `struct drm_mode_crtc`. 104 bytes (embedded modeinfo at offset 36).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetCrtc {
+    pub struct KandeloDrmModeGetCrtc {
         pub set_connectors_ptr: u64, // 0    in   (SETCRTC only)
         pub count_connectors: u32,   // 8    in   (SETCRTC only)
         pub crtc_id: u32,            // 12   in/out
@@ -6442,14 +6442,14 @@ pub mod dri {
         pub y: u32,                  // 24   in/out
         pub gamma_size: u32,         // 28   out
         pub mode_valid: u32,         // 32   in/out
-        pub mode: WpkDrmModeModeinfo, // 36..104
+        pub mode: KandeloDrmModeModeinfo, // 36..104
                                      // total: 104
     }
 
     /// `struct drm_mode_get_connector`. 80 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetConnector {
+    pub struct KandeloDrmModeGetConnector {
         pub encoders_ptr: u64,      // 0    in
         pub modes_ptr: u64,         // 8    in
         pub props_ptr: u64,         // 16   in
@@ -6472,7 +6472,7 @@ pub mod dri {
     /// `struct drm_mode_get_encoder`. 20 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetEncoder {
+    pub struct KandeloDrmModeGetEncoder {
         pub encoder_id: u32,     // 0    in/out
         pub encoder_type: u32,   // 4    out
         pub crtc_id: u32,        // 8    out
@@ -6485,7 +6485,7 @@ pub mod dri {
     /// to offset 72, leaving 4 bytes of pad after `offsets`.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeFbCmd2 {
+    pub struct KandeloDrmModeFbCmd2 {
         pub fb_id: u32,        // 0    out
         pub width: u32,        // 4    in
         pub height: u32,       // 8    in
@@ -6501,7 +6501,7 @@ pub mod dri {
     /// `struct drm_mode_crtc_page_flip`. 24 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeCrtcPageFlip {
+    pub struct KandeloDrmModeCrtcPageFlip {
         pub crtc_id: u32,  // 0    in
         pub fb_id: u32,    // 4    in
         pub flags: u32,    // 8    in
@@ -6516,7 +6516,7 @@ pub mod dri {
     /// user_data)` reads correct bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmEventVblank {
+    pub struct KandeloDrmEventVblank {
         pub ev_type: u32,   // 0
         pub length: u32,    // 4
         pub user_data: u64, // 8
@@ -6530,7 +6530,7 @@ pub mod dri {
     /// `struct drm_wait_vblank_request`. Union member (input). 16 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmWaitVblankRequest {
+    pub struct KandeloDrmWaitVblankRequest {
         pub req_type: u32, // 0
         pub sequence: u32, // 4
         pub signal: u64,   // 8
@@ -6540,7 +6540,7 @@ pub mod dri {
     /// `struct drm_wait_vblank_reply`. Union member (output). 16 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmWaitVblankReply {
+    pub struct KandeloDrmWaitVblankReply {
         pub rep_type: u32, // 0
         pub sequence: u32, // 4
         pub tv_sec: u32,   // 8
@@ -6551,7 +6551,7 @@ pub mod dri {
     /// `struct drm_set_client_cap`. 16 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmSetClientCap {
+    pub struct KandeloDrmSetClientCap {
         pub capability: u64, // 0
         pub value: u64,      // 8
                              // total: 16
@@ -6560,7 +6560,7 @@ pub mod dri {
     /// `struct drm_mode_get_plane_res`. 16 bytes (4 bytes of tail pad).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetPlaneRes {
+    pub struct KandeloDrmModeGetPlaneRes {
         pub plane_id_ptr: u64, // 0   in
         pub count_planes: u32, // 8   in/out
         pub pad: u32,          // 12
@@ -6570,7 +6570,7 @@ pub mod dri {
     /// `struct drm_mode_get_plane`. 32 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetPlane {
+    pub struct KandeloDrmModeGetPlane {
         pub plane_id: u32,           // 0   in
         pub crtc_id: u32,            // 4   out
         pub fb_id: u32,              // 8   out
@@ -6584,7 +6584,7 @@ pub mod dri {
     /// Linux `struct drm_mode_set_plane`, including 16.16 source geometry.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeSetPlane {
+    pub struct KandeloDrmModeSetPlane {
         pub plane_id: u32,
         pub crtc_id: u32,
         pub fb_id: u32,
@@ -6602,7 +6602,7 @@ pub mod dri {
     /// Linux legacy single-plane framebuffer metadata, 28 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeFbCmd {
+    pub struct KandeloDrmModeFbCmd {
         pub fb_id: u32,
         pub width: u32,
         pub height: u32,
@@ -6615,7 +6615,7 @@ pub mod dri {
     /// `struct drm_mode_obj_get_properties`. 32 bytes (4 bytes of tail pad).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeObjGetProperties {
+    pub struct KandeloDrmModeObjGetProperties {
         pub props_ptr: u64,       // 0   in
         pub prop_values_ptr: u64, // 8   in
         pub count_props: u32,     // 16  in/out
@@ -6628,7 +6628,7 @@ pub mod dri {
     /// `struct drm_mode_obj_set_property`. 24 bytes (4 bytes of tail pad).
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeObjSetProperty {
+    pub struct KandeloDrmModeObjSetProperty {
         pub value: u64,    // 0
         pub prop_id: u32,  // 8
         pub obj_id: u32,   // 12
@@ -6640,7 +6640,7 @@ pub mod dri {
     /// `struct drm_mode_connector_set_property`. 16 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeConnectorSetProperty {
+    pub struct KandeloDrmModeConnectorSetProperty {
         pub value: u64,        // 0
         pub prop_id: u32,      // 8
         pub connector_id: u32, // 12
@@ -6650,7 +6650,7 @@ pub mod dri {
     /// `struct drm_mode_get_property`. 64 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetProperty {
+    pub struct KandeloDrmModeGetProperty {
         pub values_ptr: u64,       // 0   in
         pub enum_blob_ptr: u64,    // 8   in
         pub prop_id: u32,          // 16  in
@@ -6664,7 +6664,7 @@ pub mod dri {
     /// `struct drm_mode_get_blob`. 16 bytes.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeGetBlob {
+    pub struct KandeloDrmModeGetBlob {
         pub blob_id: u32, // 0   in
         pub length: u32,  // 4   in/out
         pub data: u64,    // 8   in
@@ -6675,7 +6675,7 @@ pub mod dri {
     /// pointers carried as `__u64` on every guest width.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeAtomic {
+    pub struct KandeloDrmModeAtomic {
         pub flags: u32,           // 0
         pub count_objs: u32,      // 4
         pub objs_ptr: u64,        // 8   u32[count_objs]
@@ -6691,7 +6691,7 @@ pub mod dri {
     /// appends `hot_x` and `hot_y` (36 bytes); the leading fields match.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkDrmModeCursor {
+    pub struct KandeloDrmModeCursor {
         pub flags: u32,   // 0
         pub crtc_id: u32, // 4
         pub x: i32,       // 8
@@ -6713,7 +6713,7 @@ pub mod dri {
 ///
 /// **Additive only.** Adding new `EV_*` / `KEY_*` / `EVIOC*` is
 /// allowed without bumping [`ABI_VERSION`]; changing the layout of
-/// [`input::WpkInputEvent`] or the value of any existing constant is
+/// [`input::KandeloInputEvent`] or the value of any existing constant is
 /// not.
 pub mod input {
     // --- Event types (struct input_event.type) ---------------------------
@@ -7163,7 +7163,7 @@ pub mod input {
     /// `_IOR('E', 0x01, int)` = `0x8004_4501`.
     pub const EVIOCGVERSION: u32 = 0x8004_4501;
 
-    /// `_IOR('E', 0x02, WpkInputId)` = `0x8008_4502`.
+    /// `_IOR('E', 0x02, KandeloInputId)` = `0x8008_4502`.
     pub const EVIOCGID: u32 = 0x8008_4502;
 
     /// `_IOC(_IOC_READ, 'E', 0x06, len)` — `EVIOCGNAME(len)` in C.
@@ -7176,7 +7176,7 @@ pub mod input {
     /// `EVIOCGNAME`. `nr = 0x20 + ev_type`.
     pub const EVIOCGBIT_NR_BASE: u32 = 0x20;
 
-    /// `EVIOCGABS(axis)` — `_IOR('E', 0x40 + axis, WpkInputAbsinfo)`.
+    /// `EVIOCGABS(axis)` — `_IOR('E', 0x40 + axis, KandeloInputAbsinfo)`.
     /// `axis` is a small integer (`ABS_X = 0`, `ABS_Y = 1`, …).
     pub const EVIOCGABS_NR_BASE: u32 = 0x40;
 
@@ -7239,7 +7239,7 @@ pub mod input {
     /// to offset 12, restore `_pad`.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkInputEvent {
+    pub struct KandeloInputEvent {
         pub tv_sec: i64,    // 0   CLOCK_MONOTONIC seconds since kernel boot
         pub tv_usec: i32,   // 8   microseconds; matches musl suseconds_t
         pub _pad: i32,      // 12  pad so the trailing union 8-aligns with C
@@ -7252,7 +7252,7 @@ pub mod input {
     /// `struct input_id` — 8 bytes (4 × u16). Returned by `EVIOCGID`.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkInputId {
+    pub struct KandeloInputId {
         pub bustype: u16,   // 0   BUS_VIRTUAL = 0x06
         pub vendor: u16,    // 2
         pub product: u16,   // 4   0x0001 = kbd, 0x0002 = ptr
@@ -7265,7 +7265,7 @@ pub mod input {
     /// device when pointer lock is not active.
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
-    pub struct WpkInputAbsinfo {
+    pub struct KandeloInputAbsinfo {
         pub value: i32,     // 0   current value
         pub minimum: i32,   // 4
         pub maximum: i32,   // 8   canvas width-1 / height-1
@@ -7291,13 +7291,13 @@ mod dri_tests {
 
     #[test]
     fn struct_sizes_match_linux_abi() {
-        assert_eq!(size_of::<WpkDrmModeCreateDumb>(), 32);
-        assert_eq!(size_of::<WpkDrmModeMapDumb>(), 16);
-        assert_eq!(size_of::<WpkDrmModeDestroyDumb>(), 4);
-        assert_eq!(size_of::<WpkDrmGemClose>(), 8);
-        assert_eq!(size_of::<WpkDrmPrimeHandle>(), 12);
-        assert_eq!(size_of::<WpkDrmGetCap>(), 16);
-        assert_eq!(size_of::<WpkDrmVersion>(), 36);
+        assert_eq!(size_of::<KandeloDrmModeCreateDumb>(), 32);
+        assert_eq!(size_of::<KandeloDrmModeMapDumb>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeDestroyDumb>(), 4);
+        assert_eq!(size_of::<KandeloDrmGemClose>(), 8);
+        assert_eq!(size_of::<KandeloDrmPrimeHandle>(), 12);
+        assert_eq!(size_of::<KandeloDrmGetCap>(), 16);
+        assert_eq!(size_of::<KandeloDrmVersion>(), 36);
     }
 
     #[test]
@@ -7305,12 +7305,12 @@ mod dri_tests {
         let iowr = IOC_READ | IOC_WRITE;
         assert_eq!(
             DRM_IOCTL_VERSION,
-            ioc(iowr, 'd' as u32, 0x00, size_of::<WpkDrmVersion>() as u32)
+            ioc(iowr, 'd' as u32, 0x00, size_of::<KandeloDrmVersion>() as u32)
         );
         assert_eq!(DRM_IOCTL_VERSION_WASM64, ioc(iowr, 'd' as u32, 0x00, 64));
         assert_eq!(
             DRM_IOCTL_GET_CAP,
-            ioc(iowr, 'd' as u32, 0x0c, size_of::<WpkDrmGetCap>() as u32)
+            ioc(iowr, 'd' as u32, 0x0c, size_of::<KandeloDrmGetCap>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_GEM_CLOSE,
@@ -7318,7 +7318,7 @@ mod dri_tests {
                 IOC_WRITE,
                 'd' as u32,
                 0x09,
-                size_of::<WpkDrmGemClose>() as u32
+                size_of::<KandeloDrmGemClose>() as u32
             )
         );
         assert_eq!(
@@ -7327,7 +7327,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0x2d,
-                size_of::<WpkDrmPrimeHandle>() as u32
+                size_of::<KandeloDrmPrimeHandle>() as u32
             )
         );
         assert_eq!(
@@ -7336,7 +7336,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0x2e,
-                size_of::<WpkDrmPrimeHandle>() as u32
+                size_of::<KandeloDrmPrimeHandle>() as u32
             )
         );
         assert_eq!(
@@ -7345,7 +7345,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xb2,
-                size_of::<WpkDrmModeCreateDumb>() as u32
+                size_of::<KandeloDrmModeCreateDumb>() as u32
             )
         );
         assert_eq!(
@@ -7354,7 +7354,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xb3,
-                size_of::<WpkDrmModeMapDumb>() as u32
+                size_of::<KandeloDrmModeMapDumb>() as u32
             )
         );
         assert_eq!(
@@ -7363,17 +7363,17 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xb4,
-                size_of::<WpkDrmModeDestroyDumb>() as u32
+                size_of::<KandeloDrmModeDestroyDumb>() as u32
             )
         );
     }
 
     #[test]
-    fn wpk_extension_sizes_match_wasm32() {
-        assert_eq!(size_of::<WpkDrmGpuBoCreate>(), 16);
-        assert_eq!(size_of::<WpkDrmCheckBoFormat>(), 8);
-        assert_eq!(DRM_IOCTL_WPK_CHECK_BO_FORMAT,
-            ioc(IOC_READ | IOC_WRITE, 'd' as u32, 0xE4, size_of::<WpkDrmCheckBoFormat>() as u32));
+    fn kandelo_extension_sizes_match_wasm32() {
+        assert_eq!(size_of::<KandeloDrmGpuBoCreate>(), 16);
+        assert_eq!(size_of::<KandeloDrmCheckBoFormat>(), 8);
+        assert_eq!(DRM_IOCTL_KANDELO_CHECK_BO_FORMAT,
+            ioc(IOC_READ | IOC_WRITE, 'd' as u32, 0xE4, size_of::<KandeloDrmCheckBoFormat>() as u32));
     }
 
     #[test]
@@ -7401,15 +7401,15 @@ mod dri_tests {
     }
 
     #[test]
-    fn wpk_extension_ioctl_numbers() {
+    fn kandelo_extension_ioctl_numbers() {
         let iowr = IOC_READ | IOC_WRITE;
         assert_eq!(
-            DRM_IOCTL_WPK_CREATE_GPU_BO,
+            DRM_IOCTL_KANDELO_CREATE_GPU_BO,
             ioc(
                 iowr,
                 'd' as u32,
                 0xE0,
-                size_of::<WpkDrmGpuBoCreate>() as u32
+                size_of::<KandeloDrmGpuBoCreate>() as u32
             )
         );
     }
@@ -7490,16 +7490,16 @@ mod dri_tests {
 
     #[test]
     fn kms_struct_sizes_match_linux_abi() {
-        assert_eq!(size_of::<WpkDrmModeCardRes>(), 64);
-        assert_eq!(size_of::<WpkDrmModeModeinfo>(), 68);
-        assert_eq!(size_of::<WpkDrmModeGetCrtc>(), 104);
-        assert_eq!(size_of::<WpkDrmModeGetConnector>(), 80);
-        assert_eq!(size_of::<WpkDrmModeGetEncoder>(), 20);
-        assert_eq!(size_of::<WpkDrmModeFbCmd2>(), 104);
-        assert_eq!(size_of::<WpkDrmModeCrtcPageFlip>(), 24);
-        assert_eq!(size_of::<WpkDrmEventVblank>(), 32);
-        assert_eq!(size_of::<WpkDrmWaitVblankRequest>(), 16);
-        assert_eq!(size_of::<WpkDrmWaitVblankReply>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeCardRes>(), 64);
+        assert_eq!(size_of::<KandeloDrmModeModeinfo>(), 68);
+        assert_eq!(size_of::<KandeloDrmModeGetCrtc>(), 104);
+        assert_eq!(size_of::<KandeloDrmModeGetConnector>(), 80);
+        assert_eq!(size_of::<KandeloDrmModeGetEncoder>(), 20);
+        assert_eq!(size_of::<KandeloDrmModeFbCmd2>(), 104);
+        assert_eq!(size_of::<KandeloDrmModeCrtcPageFlip>(), 24);
+        assert_eq!(size_of::<KandeloDrmEventVblank>(), 32);
+        assert_eq!(size_of::<KandeloDrmWaitVblankRequest>(), 16);
+        assert_eq!(size_of::<KandeloDrmWaitVblankReply>(), 16);
     }
 
     #[test]
@@ -7513,7 +7513,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0x3a,
-                size_of::<WpkDrmWaitVblankRequest>() as u32
+                size_of::<KandeloDrmWaitVblankRequest>() as u32
             )
         );
         assert_eq!(
@@ -7522,7 +7522,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xa0,
-                size_of::<WpkDrmModeCardRes>() as u32
+                size_of::<KandeloDrmModeCardRes>() as u32
             )
         );
         assert_eq!(
@@ -7531,7 +7531,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xa1,
-                size_of::<WpkDrmModeGetCrtc>() as u32
+                size_of::<KandeloDrmModeGetCrtc>() as u32
             )
         );
         assert_eq!(
@@ -7540,7 +7540,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xa2,
-                size_of::<WpkDrmModeGetCrtc>() as u32
+                size_of::<KandeloDrmModeGetCrtc>() as u32
             )
         );
         assert_eq!(
@@ -7549,7 +7549,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xa6,
-                size_of::<WpkDrmModeGetEncoder>() as u32
+                size_of::<KandeloDrmModeGetEncoder>() as u32
             )
         );
         assert_eq!(
@@ -7558,7 +7558,7 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xa7,
-                size_of::<WpkDrmModeGetConnector>() as u32
+                size_of::<KandeloDrmModeGetConnector>() as u32
             )
         );
         assert_eq!(DRM_IOCTL_MODE_RMFB, ioc(iowr, 'd' as u32, 0xaf, 4));
@@ -7568,18 +7568,18 @@ mod dri_tests {
                 iowr,
                 'd' as u32,
                 0xb0,
-                size_of::<WpkDrmModeCrtcPageFlip>() as u32
+                size_of::<KandeloDrmModeCrtcPageFlip>() as u32
             )
         );
         assert_eq!(
             DRM_IOCTL_MODE_ADDFB2,
-            ioc(iowr, 'd' as u32, 0xb8, size_of::<WpkDrmModeFbCmd2>() as u32)
+            ioc(iowr, 'd' as u32, 0xb8, size_of::<KandeloDrmModeFbCmd2>() as u32)
         );
         // LP64 drm_wait_vblank: 8-byte signal / tval_sec / tval_usec.
         assert_eq!(DRM_IOCTL_WAIT_VBLANK_WASM64, ioc(iowr, 'd' as u32, 0x3a, 24));
         assert_eq!(
             DRM_IOCTL_MODE_ADDFB,
-            ioc(iowr, 'd' as u32, 0xae, size_of::<WpkDrmModeFbCmd>() as u32)
+            ioc(iowr, 'd' as u32, 0xae, size_of::<KandeloDrmModeFbCmd>() as u32)
         );
         assert_eq!(DRM_IOCTL_MODE_GETGAMMA, ioc(iowr, 'd' as u32, 0xa4, 32));
         assert_eq!(DRM_IOCTL_MODE_SETGAMMA, ioc(iowr, 'd' as u32, 0xa5, 32));
@@ -7588,7 +7588,7 @@ mod dri_tests {
         assert_eq!(DRM_IOCTL_MODE_DESTROYPROPBLOB, ioc(iowr, 'd' as u32, 0xbe, 4));
         assert_eq!(
             DRM_IOCTL_MODE_GETFB2,
-            ioc(iowr, 'd' as u32, 0xce, size_of::<WpkDrmModeFbCmd2>() as u32)
+            ioc(iowr, 'd' as u32, 0xce, size_of::<KandeloDrmModeFbCmd2>() as u32)
         );
         assert_eq!(DRM_IOCTL_GET_UNIQUE, ioc(iowr, 'd' as u32, 0x01, 8));
         assert_eq!(DRM_IOCTL_GET_UNIQUE_WASM64, ioc(iowr, 'd' as u32, 0x01, 16));
@@ -7605,25 +7605,25 @@ mod dri_tests {
 
     #[test]
     fn kms_object_and_property_struct_sizes_match_linux_abi() {
-        assert_eq!(size_of::<WpkDrmSetClientCap>(), 16);
-        assert_eq!(size_of::<WpkDrmModeGetPlaneRes>(), 16);
-        assert_eq!(size_of::<WpkDrmModeGetPlane>(), 32);
-        assert_eq!(size_of::<WpkDrmModeSetPlane>(), 48);
-        assert_eq!(size_of::<WpkDrmModeFbCmd>(), 28);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeFbCmd, handle), 24);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeSetPlane, crtc_x), 16);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeSetPlane, src_h), 40);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeSetPlane, src_w), 44);
-        assert_eq!(size_of::<WpkDrmModeObjGetProperties>(), 32);
-        assert_eq!(size_of::<WpkDrmModeObjSetProperty>(), 24);
-        assert_eq!(size_of::<WpkDrmModeConnectorSetProperty>(), 16);
-        assert_eq!(size_of::<WpkDrmModeGetProperty>(), 64);
-        assert_eq!(size_of::<WpkDrmModeGetBlob>(), 16);
-        assert_eq!(size_of::<WpkDrmModeCursor>(), 28);
-        assert_eq!(size_of::<WpkDrmModeAtomic>(), 56);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeAtomic, objs_ptr), 8);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeAtomic, reserved), 40);
-        assert_eq!(core::mem::offset_of!(WpkDrmModeAtomic, user_data), 48);
+        assert_eq!(size_of::<KandeloDrmSetClientCap>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeGetPlaneRes>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeGetPlane>(), 32);
+        assert_eq!(size_of::<KandeloDrmModeSetPlane>(), 48);
+        assert_eq!(size_of::<KandeloDrmModeFbCmd>(), 28);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeFbCmd, handle), 24);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeSetPlane, crtc_x), 16);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeSetPlane, src_h), 40);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeSetPlane, src_w), 44);
+        assert_eq!(size_of::<KandeloDrmModeObjGetProperties>(), 32);
+        assert_eq!(size_of::<KandeloDrmModeObjSetProperty>(), 24);
+        assert_eq!(size_of::<KandeloDrmModeConnectorSetProperty>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeGetProperty>(), 64);
+        assert_eq!(size_of::<KandeloDrmModeGetBlob>(), 16);
+        assert_eq!(size_of::<KandeloDrmModeCursor>(), 28);
+        assert_eq!(size_of::<KandeloDrmModeAtomic>(), 56);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeAtomic, objs_ptr), 8);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeAtomic, reserved), 40);
+        assert_eq!(core::mem::offset_of!(KandeloDrmModeAtomic, user_data), 48);
     }
 
     #[test]
@@ -7632,43 +7632,43 @@ mod dri_tests {
         let d = 'd' as u32;
         assert_eq!(
             DRM_IOCTL_SET_CLIENT_CAP,
-            ioc(IOC_WRITE, d, 0x0d, size_of::<WpkDrmSetClientCap>() as u32)
+            ioc(IOC_WRITE, d, 0x0d, size_of::<KandeloDrmSetClientCap>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_CURSOR,
-            ioc(iowr, d, 0xa3, size_of::<WpkDrmModeCursor>() as u32)
+            ioc(iowr, d, 0xa3, size_of::<KandeloDrmModeCursor>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_GETPROPERTY,
-            ioc(iowr, d, 0xaa, size_of::<WpkDrmModeGetProperty>() as u32)
+            ioc(iowr, d, 0xaa, size_of::<KandeloDrmModeGetProperty>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_SETPROPERTY,
-            ioc(iowr, d, 0xab, size_of::<WpkDrmModeConnectorSetProperty>() as u32)
+            ioc(iowr, d, 0xab, size_of::<KandeloDrmModeConnectorSetProperty>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_GETPROPBLOB,
-            ioc(iowr, d, 0xac, size_of::<WpkDrmModeGetBlob>() as u32)
+            ioc(iowr, d, 0xac, size_of::<KandeloDrmModeGetBlob>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_GETPLANERESOURCES,
-            ioc(iowr, d, 0xb5, size_of::<WpkDrmModeGetPlaneRes>() as u32)
+            ioc(iowr, d, 0xb5, size_of::<KandeloDrmModeGetPlaneRes>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_GETPLANE,
-            ioc(iowr, d, 0xb6, size_of::<WpkDrmModeGetPlane>() as u32)
+            ioc(iowr, d, 0xb6, size_of::<KandeloDrmModeGetPlane>() as u32)
         );
         assert_eq!(DRM_IOCTL_MODE_SETPLANE,
-            ioc(iowr, d, 0xb7, size_of::<WpkDrmModeSetPlane>() as u32));
+            ioc(iowr, d, 0xb7, size_of::<KandeloDrmModeSetPlane>() as u32));
         assert_eq!(DRM_IOCTL_MODE_GETFB,
-            ioc(iowr, d, 0xad, size_of::<WpkDrmModeFbCmd>() as u32));
+            ioc(iowr, d, 0xad, size_of::<KandeloDrmModeFbCmd>() as u32));
         assert_eq!(
             DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            ioc(iowr, d, 0xb9, size_of::<WpkDrmModeObjGetProperties>() as u32)
+            ioc(iowr, d, 0xb9, size_of::<KandeloDrmModeObjGetProperties>() as u32)
         );
         assert_eq!(
             DRM_IOCTL_MODE_OBJ_SETPROPERTY,
-            ioc(iowr, d, 0xba, size_of::<WpkDrmModeObjSetProperty>() as u32)
+            ioc(iowr, d, 0xba, size_of::<KandeloDrmModeObjSetProperty>() as u32)
         );
         assert_eq!(DRM_IOCTL_MODE_CURSOR2, ioc(iowr, d, 0xbb, 36));
         assert_eq!(DRM_IOCTL_GET_MAGIC, ioc(IOC_READ, d, 0x02, 4));
@@ -7676,7 +7676,7 @@ mod dri_tests {
         assert_eq!(DRM_IOCTL_MODE_CREATE_LEASE, ioc(iowr, d, 0xc6, 24));
         assert_eq!(DRM_IOCTL_MODE_CLOSEFB, ioc(iowr, d, 0xd0, 8));
         assert_eq!(DRM_IOCTL_MODE_ATOMIC,
-            ioc(iowr, d, 0xbc, size_of::<WpkDrmModeAtomic>() as u32));
+            ioc(iowr, d, 0xbc, size_of::<KandeloDrmModeAtomic>() as u32));
         assert_eq!(DRM_MODE_ATOMIC_FLAGS, 0x0703);
     }
 }
@@ -7697,16 +7697,16 @@ mod input_tests {
 
     #[test]
     fn input_struct_sizes_match_wasm32_repr_c() {
-        assert_eq!(size_of::<WpkInputEvent>(), 24);
-        assert_eq!(size_of::<WpkInputId>(), 8);
-        assert_eq!(size_of::<WpkInputAbsinfo>(), 24);
+        assert_eq!(size_of::<KandeloInputEvent>(), 24);
+        assert_eq!(size_of::<KandeloInputId>(), 8);
+        assert_eq!(size_of::<KandeloInputAbsinfo>(), 24);
     }
 
     #[test]
     fn input_event_field_offsets() {
         // The 24-byte layout is load-bearing — every reader walks
         // the ring 24 bytes at a time. Lock the offsets explicitly.
-        let e = WpkInputEvent::default();
+        let e = KandeloInputEvent::default();
         let base = (&e as *const _) as usize;
         assert_eq!((&e.tv_sec as *const _ as usize) - base, 0);
         assert_eq!((&e.tv_usec as *const _ as usize) - base, 8);
@@ -7759,7 +7759,7 @@ mod input_tests {
         );
         assert_eq!(
             EVIOCGID,
-            ioc(IOC_READ, 'E' as u32, 0x02, size_of::<WpkInputId>() as u32)
+            ioc(IOC_READ, 'E' as u32, 0x02, size_of::<KandeloInputId>() as u32)
         );
         assert_eq!(
             EVIOCGRAB,
@@ -7772,7 +7772,7 @@ mod input_tests {
                 IOC_READ,
                 'E' as u32,
                 EVIOCGABS_NR_BASE + ABS_X as u32,
-                size_of::<WpkInputAbsinfo>() as u32
+                size_of::<KandeloInputAbsinfo>() as u32
             ),
             0x8018_4540
         );

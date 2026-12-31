@@ -252,7 +252,7 @@ pub const IOCTL_REQUEST_FAMILIES: &[IoctlRequestFamily] = &[
         nr_last: crate::input::EVIOCGABS_NR_BASE + 63,
         direction: IoctlDirection::Out,
         size: IoctlFamilySize::Fixed(
-            core::mem::size_of::<crate::input::WpkInputAbsinfo>() as u32,
+            core::mem::size_of::<crate::input::KandeloInputAbsinfo>() as u32,
         ),
     },
     // EVIOCGKEY / EVIOCGLED / EVIOCGSW: caller-encoded state-query reads
@@ -373,7 +373,7 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(
         crate::input::EVIOCGID,
         Out,
-        core::mem::size_of::<crate::input::WpkInputId>() as u32
+        core::mem::size_of::<crate::input::KandeloInputId>() as u32
     ),
     pointer!(crate::oss::SNDCTL_DSP_MAPINBUF, Out, 8),
     pointer!(crate::oss::SNDCTL_DSP_MAPOUTBUF, Out, 8),
@@ -402,7 +402,7 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_DESTROY, InOut, 8),
     pointer!(crate::dri::DRM_IOCTL_MODE_CLOSEFB, In, 8),
     // handle and claimed fourcc in; the result is the errno alone.
-    pointer!(crate::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT, In, 8),
+    pointer!(crate::dri::DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, In, 8),
     pointer!(crate::dri::DRM_IOCTL_PRIME_HANDLE_TO_FD, InOut, 12),
     pointer!(crate::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE, InOut, 12),
     pointer!(crate::dri::DRM_IOCTL_GET_UNIQUE_WASM64, InOut, wasm64 16),
@@ -420,10 +420,10 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_RESET, InOut, 16),
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_SIGNAL, InOut, 16),
     // width / height / format / usage in; handle and stride out in the
-    // format/usage slots (WpkDrmGpuBoCreate). Without an entry
+    // format/usage slots (KandeloDrmGpuBoCreate). Without an entry
     // the host stages a zero-length buffer and the kernel handler rejects
     // every GPU-tier allocation.
-    pointer!(crate::dri::DRM_IOCTL_WPK_CREATE_GPU_BO, InOut, 16),
+    pointer!(crate::dri::DRM_IOCTL_KANDELO_CREATE_GPU_BO, InOut, 16),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETENCODER, InOut, 20),
     pointer!(crate::dri::DRM_IOCTL_WAIT_VBLANK_WASM64, InOut, wasm64 24),
     pointer!(crate::dri::DRM_IOCTL_MODE_PAGE_FLIP, In, 24),
@@ -544,11 +544,11 @@ mod tests {
             }
         }
         // Kandelo's private requests, contract or not.
-        let wpk = [DRM_IOCTL_WPK_CREATE_GPU_BO, DRM_IOCTL_WPK_CHECK_BO_FORMAT];
-        for (i, &a) in wpk.iter().enumerate() {
+        let kandelo = [DRM_IOCTL_KANDELO_CREATE_GPU_BO, DRM_IOCTL_KANDELO_CHECK_BO_FORMAT];
+        for (i, &a) in kandelo.iter().enumerate() {
             assert!(drm().any(|r| r == a), "{a:#x} has no marshalling contract");
-            for &b in &wpk[i + 1..] {
-                assert_ne!(a & 0xff, b & 0xff, "WPK ioctls {a:#x} and {b:#x} share a number");
+            for &b in &kandelo[i + 1..] {
+                assert_ne!(a & 0xff, b & 0xff, "Kandelo ioctls {a:#x} and {b:#x} share a number");
             }
         }
     }
@@ -574,12 +574,12 @@ mod tests {
     /// An ioctl handled in syscalls.rs but absent from this table is
     /// rejected as EINVAL before the handler runs.
     #[test]
-    fn wpk_gpu_bo_requests_are_registered() {
-        let create = request_contract(crate::dri::DRM_IOCTL_WPK_CREATE_GPU_BO).unwrap();
+    fn kandelo_gpu_bo_requests_are_registered() {
+        let create = request_contract(crate::dri::DRM_IOCTL_KANDELO_CREATE_GPU_BO).unwrap();
         assert_eq!(create.arg_kind, IoctlArgKind::Pointer);
         assert_eq!(create.size_for_pointer_width(4), Some(16));
 
-        let check = request_contract(crate::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT).unwrap();
+        let check = request_contract(crate::dri::DRM_IOCTL_KANDELO_CHECK_BO_FORMAT).unwrap();
         assert_eq!(check.arg_kind, IoctlArgKind::Pointer);
         assert_eq!(check.size_for_pointer_width(4), Some(8));
     }

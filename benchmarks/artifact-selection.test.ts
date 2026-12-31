@@ -319,7 +319,7 @@ function emptyArtifacts(): BenchmarkArtifacts {
     gitRef: "ref",
     files: {},
     forkBench: {
-      hasWpkForkSymbols: false,
+      hasKandeloForkSymbols: false,
       hasLegacyForkSymbols: false,
       matchedSymbols: [],
       expected: "kandelo_fork_without_legacy",

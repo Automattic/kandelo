@@ -6686,7 +6686,7 @@ protocol through CPU compositing, while browser specs exercise GPU drawing.
 
 On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop computer's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a computer with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display computer; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
 
-Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libwpkdraw` (`examples/libs/wpkdraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
+Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libkandelodraw` (`examples/libs/kandelodraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
 
 Libkwl uses libwayland's connection selection whenever `WAYLAND_DISPLAY`,
 `WAYLAND_SOCKET` or `XDG_RUNTIME_DIR` is present. This lets a compositor
@@ -7859,7 +7859,7 @@ choice; since the Rust GPU switch every computer is a display computer.
   ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
 - **No GPU buffers without a display.** `CREATE_GPU_BO` on a computer with no
   kgpu display answers `ENODEV`.
-- **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` makes a
+- **Formats and tier.** `DRM_IOCTL_KANDELO_CREATE_GPU_BO` makes a
   `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
   `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
   format, a zero size, or a width or height past `KGPU_BO_MAX_DIM`
@@ -7873,7 +7873,7 @@ choice; since the Rust GPU switch every computer is a display computer.
   reaches the renderer as one it refuses, which would fault the device
   for every process (Task 6 review C1). Its stride is the LINEAR
   equivalent. Storage is top row first, as a DRM buffer's is.
-  `WPK_CHECK_BO_FORMAT` accepts a format of the same storage. The host
+  `KANDELO_CHECK_BO_FORMAT` accepts a format of the same storage. The host
   holds nothing of it: its creation and final release reach only the
   kgpu device (below).
 - **No CPU storage (review I3).** `BoTier::is_device_only()` is true for
@@ -8108,16 +8108,16 @@ into and samples.
   unchanged and the GBM platform answers `EGL_BAD_PARAMETER`. A window
   surface holds the window lease; the acquire's back frame is its anchor.
   The first draw, clear, read or copy of a frame reserves a free GPU slot
-  of the ring (`_wpk_gbm_window_prepare`) and attaches it
+  of the ring (`_kandelo_gbm_window_prepare`) and attaches it
   (`SurfaceColor`); with no free slot those commands are skipped and the
   swap is `EGL_BAD_ALLOC`. The driver renders straight into the frame,
   y-flipped. `eglSwapBuffers` waits, without the driver lock, for the
   swap two before it, resolves a multisampled window's samples into the
   frame (`SurfaceResolve`), detaches the frame, submits, and hands the
-  frame over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
+  frame over (`_kandelo_gbm_window_finish`); nothing is copied, and the swap
   behavior is `EGL_BUFFER_DESTROYED`. Frames are listed through the
   display's alias of the device's DRM file
-  (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
+  (`_kandelo_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
   front (`GBM_BO_USE_WRITE`, `_LINEAR`, `_CURSOR`) are `EGL_BAD_MATCH`.
   Leases are released through retirement capsules kept in a
   process-global list. A release runs without the driver lock, at the
@@ -8131,7 +8131,7 @@ into and samples.
 - **EGL on Wayland (Task 10, rulings G9, G11, G12).**
   `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
   `eglGetDisplay`, gives one EGL display per live `wl_display`
-  (`_wpk_wl_display_metadata`), with nine configs of its own: since
+  (`_kandelo_wl_display_metadata`), with nine configs of its own: since
   libwayland-egl's frames are XBGR8888, IDs 1-3 (alpha 8) make pbuffers
   only, and only the alpha-less 4-6 make windows, with `XBGR8888` as
   their native visual (Task 10 review M1); 7-9 are 4-6's multisampled
@@ -8139,12 +8139,12 @@ into and samples.
   frame before it detaches it. The hooks of `wayland-native.h` and the client calls the
   frame callbacks need are `extern_weak`, so a program that links no
   libwayland links unchanged. A window surface takes a `wl_egl_window`;
-  `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
-  the acquire opens is ended at once (`_wpk_wlegl_finish(lease, 0)`), as
+  `_kandelo_wlegl_acquire`'s idle back is its anchor, and the metadata frame
+  the acquire opens is ended at once (`_kandelo_wlegl_finish(lease, 0)`), as
   that frame refuses resizes. Frames are fronts of libwayland-egl's GBM
   ring, listed with the ring's own DRM file and handles, which the driver
   never imports or closes. Reserving a front
-  (`_wpk_wlegl_prepare_present`) dispatches until the compositor releases
+  (`_kandelo_wlegl_prepare_present`) dispatches until the compositor releases
   one, and the interval-1 frame-callback wait dispatches the driver's own
   queue; both run without the driver lock, so an unreleased front blocks
   only the thread that needs a frame of that window (Review focus 2): a
@@ -8154,27 +8154,27 @@ into and samples.
   previous frame callback (interval 1), reserves a frame if none,
   detaches and submits, requests `wl_surface.frame` through a wrapper of
   the window's surface set to the driver's queue for that request alone,
-  then `_wpk_wlegl_finish(lease, 1)`
+  then `_kandelo_wlegl_finish(lease, 1)`
   attaches and commits; a failure is `EGL_BAD_SURFACE`. A resize between
-  frames calls the driver's `_wpk_egl_window_retarget`, which advances a
+  frames calls the driver's `_kandelo_egl_window_retarget`, which advances a
   process-wide epoch; the window's next use reads its idle back again and,
   if it changed, replaces the executor surface in each context (new
   anchor, new depth storage) and takes the new size. The driver's
-  `_wpk_egl_request_native_drain` only sets a flag, and the next entry
+  `_kandelo_egl_request_native_drain` only sets a flag, and the next entry
   runs both drain hooks once the lock is released. Each window holds its
-  lease and a hold on its `wl_surface` (`_wpk_wl_surface_acquire`), each
+  lease and a hold on its `wl_surface` (`_kandelo_wl_surface_acquire`), each
   in a retirement capsule of a leaked process-global node, released
-  outside the lock, as on GBM, with `_wpk_wlegl_release_pending` and
-  `_wpk_wl_surface_release_pending`. libwayland clears a capsule's
+  outside the lock, as on GBM, with `_kandelo_wlegl_release_pending` and
+  `_kandelo_wl_surface_release_pending`. libwayland clears a capsule's
   `live` with the reference it drops, so a fork child that inherits a
   node in any state releases it again without dropping a reference twice.
   The child first discards the inherited frame callback and queue with
-  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`.
+  `_kandelo_wl_proxy_discard_inherited` and `_kandelo_wl_queue_discard_inherited`.
   No surface wrapper is on that queue: each frame request destroys its
   own at once, since libwayland 1.26's `wl_event_queue_release` logs
   every proxy still attached to a non-default queue and the child cannot
   detach one without the inherited display mutex (Task 11 review M3). A
-  release a hook refuses for good (`WPK_WL_RETIRE_ERROR`: no such lease
+  release a hook refuses for good (`KANDELO_WL_RETIRE_ERROR`: no such lease
   or hold, or no reference left) writes one diagnostic and is never
   retried; its reference leaks (Task 11 review M5).
   Pinned by `egl::wayland_tests`,
@@ -8212,7 +8212,7 @@ into and samples.
   `EGL_EXT_image_dma_buf_import(_modifiers)` and `GL_OES_EGL_image` are
   exposed. `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` takes one plane at
   offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
-  or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
+  or `XBGR8888` (checked with `KANDELO_CHECK_BO_FORMAT`); a dma-buf of a
   CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
   diagnostic (G10). `EGL_GL_TEXTURE_2D`, the six cube faces and
   `EGL_GL_RENDERBUFFER` (EGL 1.5 core; `EGL_KHR_gl_texture_2D_image`,
@@ -8700,7 +8700,7 @@ only where the GPU must answer or a bound requires it:
 - The swap throttle (ruling G11): `eglSwapBuffers` on a GBM or Wayland
   window first waits for the swap two before it.
 - On a Wayland window, the swap at interval 1 waits for the previous
-  frame callback, and reserving a free front (`_wpk_wlegl_prepare_present`)
+  frame callback, and reserving a free front (`_kandelo_wlegl_prepare_present`)
   dispatches until the compositor releases one. On a GBM window a frame
   with no free slot is not waited for: its draws are skipped and the swap
   is `EGL_BAD_ALLOC`.
@@ -10422,7 +10422,7 @@ develop merge
   libwayland-egl refuses `wl_egl_window_resize` while a frame's front is
   reserved, which with direct rendering is from the frame's first draw to
   its swap, so such a resize is lost; Mesa applies it to the next frame.
-  Deferring the resize to `_wpk_wlegl_finish` would close it; no target
+  Deferring the resize to `_kandelo_wlegl_finish` would close it; no target
   program needed it (Sway's tiled SDL2 clients resize between frames).
 - **Wayland windows need a config without alpha.** libwayland-egl's
   frames are XBGR8888 (kgpu RGB8), so a Wayland display's configs 1-3

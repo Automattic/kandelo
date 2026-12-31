@@ -4,7 +4,7 @@
  * programs/wlcompositor/wlclient-test.c (registry bind, xdg toplevel,
  * double-buffered wl_shm over gbm prime-fds, seat listeners, frame
  * callback, xkb keymap compile) into a small API: create one client-side
- * decorated (CSD) toplevel, draw into its back buffer with libwpkdraw,
+ * decorated (CSD) toplevel, draw into its back buffer with libkandelodraw,
  * commit, and pump input events. See
  * docs/plans/2026-07-09-dri-pr7-libkwl-wlterm-plan.md §4.
  *
@@ -31,7 +31,7 @@
 #define KWL_H
 
 #include <stdint.h>
-#include <wpkdraw/wpkdraw.h>
+#include <kandelodraw/kandelodraw.h>
 
 /* Opaque connection + toplevel window handle. */
 struct kwl_window;
@@ -112,11 +112,11 @@ struct kwl_window *kwl_layer_create(const char *ns,
 
 void kwl_window_destroy(struct kwl_window *win);
 
-/* The window's current back buffer as a wpk_surface. The returned pointer
+/* The window's current back buffer as a kandelo_surface. The returned pointer
  * is STABLE for the window's lifetime; its .pixels/.stride are re-pointed
  * at the new back buffer on each kwl_window_commit, so re-read it (or just
- * keep the pointer) after every commit. Draw into it with libwpkdraw. */
-struct wpk_surface *kwl_window_surface(struct kwl_window *win);
+ * keep the pointer) after every commit. Draw into it with libkandelodraw. */
+struct kandelo_surface *kwl_window_surface(struct kwl_window *win);
 
 /* Present the back buffer: attach + damage + request a frame callback +
  * commit, then switch to a buffer the compositor has released for the next

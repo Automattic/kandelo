@@ -275,7 +275,7 @@ test("Kandelo wayland desktop composites three clients, routes typing and window
   // the renderD128 GLES bridge at boot (shader compile via sync queries)
   // and prints WLC_RENDERER before COMPOSITOR_UP; under new-headless
   // Chromium WebGL2 is available in the worker, so anything but "gpu"
-  // means the probe or the WPK dmabuf-texture path regressed.
+  // means the probe or the Kandelo dmabuf-texture path regressed.
   expect(await terminalText(page)).toMatch(/WLC_RENDERER gpu/);
 
   // Gate 1e: the GPU path's one-shot proof that client pixels crossed the

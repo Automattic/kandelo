@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
-extern int _wpk_gbm_surface_dimensions(const void *, uint32_t *, uint32_t *);
+extern int _kandelo_gbm_surface_dimensions(const void *, uint32_t *, uint32_t *);
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "failed: %s\n", #x); return 1; } } while (0)
 
 int main(void) {
@@ -20,10 +20,10 @@ int main(void) {
         GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
     CHECK(first && second);
     uint32_t width = 0, height = 0, foreign_window[2] = {1, 2};
-    CHECK(!_wpk_gbm_surface_dimensions(foreign_window, &width, &height));
+    CHECK(!_kandelo_gbm_surface_dimensions(foreign_window, &width, &height));
     CHECK(width == 0 && height == 0);
-    CHECK(_wpk_gbm_surface_dimensions(first, &width, &height) && width == 640 && height == 480);
-    CHECK(_wpk_gbm_surface_dimensions(second, &width, &height) && width == 800 && height == 600);
+    CHECK(_kandelo_gbm_surface_dimensions(first, &width, &height) && width == 640 && height == 480);
+    CHECK(_kandelo_gbm_surface_dimensions(second, &width, &height) && width == 800 && height == 600);
     EGLDisplay display = eglGetDisplay((EGLNativeDisplayType)device);
     CHECK(eglInitialize(display, NULL, NULL));
     EGLConfig config;
@@ -65,10 +65,10 @@ int main(void) {
     gbm_surface_destroy(argb_window);
     CHECK(eglTerminate(display));
     gbm_surface_destroy(first);
-    CHECK(!_wpk_gbm_surface_dimensions(first, &width, &height));
-    CHECK(_wpk_gbm_surface_dimensions(second, &width, &height) && width == 800 && height == 600);
+    CHECK(!_kandelo_gbm_surface_dimensions(first, &width, &height));
+    CHECK(_kandelo_gbm_surface_dimensions(second, &width, &height) && width == 800 && height == 600);
     gbm_surface_destroy(second);
-    CHECK(!_wpk_gbm_surface_dimensions(second, &width, &height));
+    CHECK(!_kandelo_gbm_surface_dimensions(second, &width, &height));
     gbm_device_destroy(device);
     CHECK(close(fd) == 0);
     int replacement = open("/dev/null", O_RDWR | O_CLOEXEC);

@@ -39,7 +39,7 @@ const gitRemoteHttpBinary = tryResolveBinary(
 // of kandelo_fork_*). Detect by reading the wasm module and looking for
 // the new export name; a stale binary causes kernel ABI mismatch at
 // launch and the test hangs on startup rather than producing a clean skip.
-function hasWpkForkExports(path: string | null): boolean {
+function hasKandeloForkExports(path: string | null): boolean {
   if (!path) return false;
   try {
     const bytes = readFileSync(path);
@@ -49,9 +49,9 @@ function hasWpkForkExports(path: string | null): boolean {
   }
 }
 
-const hasGit = !!gitBinary && hasWpkForkExports(gitBinary);
+const hasGit = !!gitBinary && hasKandeloForkExports(gitBinary);
 const hasGitRemoteHttp =
-  !!gitRemoteHttpBinary && hasWpkForkExports(gitRemoteHttpBinary);
+  !!gitRemoteHttpBinary && hasKandeloForkExports(gitRemoteHttpBinary);
 
 function createOwnedGuestIo(root: string): HostDirectories {
   mkdirSync(root, { recursive: true });

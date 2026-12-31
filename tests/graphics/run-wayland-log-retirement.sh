@@ -36,9 +36,9 @@ link_gc='-Wl,--gc-sections';if [ "$(uname -s)" = Darwin ];then link_gc='-Wl,-dea
 clang -g -O1 -pthread -std=gnu11 -fsanitize=undefined -fno-sanitize-recover=all \
  -include "$root/tests/graphics/libc/wayland-native-allocation-double.h" \
  -DKANDELO_WAYLAND_NATIVE_EPOCH_DOUBLE -fno-omit-frame-pointer -ffunction-sections -fdata-sections -DHAVE_CONFIG_H \
- "-DWPK_WAYLAND_CLIENT_SOURCE=\"$src/src/wayland-client.c\"" \
- "-DWPK_WAYLAND_LEAF_SOURCE=\"$leaf_source\"" \
- "-DWPK_WAYLAND_UTIL_SOURCE=\"$src/src/wayland-util.c\"" \
+ "-DKANDELO_WAYLAND_CLIENT_SOURCE=\"$src/src/wayland-client.c\"" \
+ "-DKANDELO_WAYLAND_LEAF_SOURCE=\"$leaf_source\"" \
+ "-DKANDELO_WAYLAND_UTIL_SOURCE=\"$src/src/wayland-util.c\"" \
  -I"$out/include" -I"$src/src" -I"$src" -I"$root/libc/glue" \
  "$root/tests/graphics/libc/wayland-log-retirement.c" "$root/tests/graphics/libc/wayland-log-util.c" \
  "$src/src/connection.c" "$out/server-setter.c" "$out/protocol.c" \

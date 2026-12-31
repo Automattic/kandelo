@@ -1,7 +1,7 @@
 /* The real window/allocation owner, real ActorScopes and device receiver,
  * with protocol pending-leaf doubles. Actual native leaf/log machinery has
  * independent causal controls; this layer proves its parent root survives. */
-#define WPK_WAYLAND_WINDOW_MAIN window_semantics_main
+#define KANDELO_WAYLAND_WINDOW_MAIN window_semantics_main
 #include "wayland-window.c"
 #include <sys/wait.h>
 static int actor_mode,actor_child,actor_failed;
@@ -14,7 +14,7 @@ static pthread_mutex_t actor_gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t actor_changed=PTHREAD_COND_INITIALIZER;
 static int actor_ready,actor_proceed,actor_pause_lock;
 static pthread_t actor_completer;
-static struct wpk_wlegl_retirement actor_last_release;
+static struct kandelo_wlegl_retirement actor_last_release;
 static void before_completion_lock(void){
     if(actor_pause_lock&&pthread_equal(pthread_self(),actor_completer)){
         actor_pause_lock=0;pthread_mutex_lock(&actor_gate);actor_ready=1;pthread_cond_broadcast(&actor_changed);
@@ -23,11 +23,11 @@ static void before_completion_lock(void){
 }
 static void completion_log(void){actor_callbacks++;actor_pause_lock=1;}
 static void *produce_window_work(void *unused){
-    (void)unused;struct wpk_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
-    assert(_wpk_wlegl_prepare_present(actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,1));
+    (void)unused;struct kandelo_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
+    assert(_kandelo_wlegl_prepare_present(actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,1));
     window_facade_locked=0;pthread_mutex_unlock(&actor_facade);return NULL;
 }
-static void *complete_window_work(void *unused){(void)unused;actor_completer=pthread_self();_wpk_wlegl_drain_deferred();return NULL;}
+static void *complete_window_work(void *unused){(void)unused;actor_completer=pthread_self();_kandelo_wlegl_drain_deferred();return NULL;}
 
 static void acquire_pause(void){
     pthread_mutex_lock(&actor_gate);actor_ready=1;pthread_cond_broadcast(&actor_changed);
@@ -61,28 +61,28 @@ static int nested_error,nested_callbacks;
 static void nested_present_log(void){
     if(window_facade_locked){nested_error=75;return;}
     assert(!pthread_mutex_trylock(&actor_facade));pthread_mutex_unlock(&actor_facade);nested_callbacks++;
-    _wpk_wl_log_drain_deferred();
+    _kandelo_wl_log_drain_deferred();
 }
 static void outer_constructor_log(void){
     window_log_on_buffer=0;window_log_on_present=1;window_present_hook=nested_present_log;fail_present=1;
-    struct wpk_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
-    assert(_wpk_wlegl_prepare_present(nested_lease,&frame));assert(!_wpk_wlegl_finish(nested_lease,1));
-    if(!nested_error&&window_resolved_scope!=&((struct wpk_wlegl *)nested_window->driver_private)->logs)nested_error=76;
-    window_facade_locked=0;pthread_mutex_unlock(&actor_facade);_wpk_wl_log_drain_deferred();
-    window_log_on_present=0;fail_present=0;wl_egl_window_destroy(nested_window);_wpk_wlegl_release(nested_lease);
+    struct kandelo_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
+    assert(_kandelo_wlegl_prepare_present(nested_lease,&frame));assert(!_kandelo_wlegl_finish(nested_lease,1));
+    if(!nested_error&&window_resolved_scope!=&((struct kandelo_wlegl *)nested_window->driver_private)->logs)nested_error=76;
+    window_facade_locked=0;pthread_mutex_unlock(&actor_facade);_kandelo_wl_log_drain_deferred();
+    window_log_on_present=0;fail_present=0;wl_egl_window_destroy(nested_window);_kandelo_wlegl_release(nested_lease);
 }
 static void *actor_operation(void *unused){
     (void)unused;
     if(frame_mode()){
-        struct wpk_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
-        if(!_wpk_wlegl_prepare_present(actor_lease,&frame)){actor_failed=72;window_facade_locked=0;pthread_mutex_unlock(&actor_facade);return NULL;}
-        int finished=_wpk_wlegl_finish(actor_lease,1);
+        struct kandelo_wlegl_frame frame;pthread_mutex_lock(&actor_facade);window_facade_locked=1;
+        if(!_kandelo_wlegl_prepare_present(actor_lease,&frame)){actor_failed=72;window_facade_locked=0;pthread_mutex_unlock(&actor_facade);return NULL;}
+        int finished=_kandelo_wlegl_finish(actor_lease,1);
         if(actor_mode==13||actor_mode==14)assert(!finished);else assert(finished);
         if(actor_failed==75){window_facade_locked=0;pthread_mutex_unlock(&actor_facade);return NULL;}
         assert(!actor_callbacks&&window_requested);
         if(actor_mode==8){pthread_mutex_lock(&actor_gate);actor_ready=1;pthread_cond_broadcast(&actor_changed);while(!actor_proceed)pthread_cond_wait(&actor_changed,&actor_gate);pthread_mutex_unlock(&actor_gate);}
         window_facade_locked=0;pthread_mutex_unlock(&actor_facade);
-        _wpk_wlegl_drain_deferred();_wpk_wl_log_drain_deferred();return NULL;
+        _kandelo_wlegl_drain_deferred();_kandelo_wl_log_drain_deferred();return NULL;
     }
     if(actor_mode==3||actor_mode==10)actor_window=wl_egl_window_create((void *)&proxies[126],32,24);
     else if(actor_mode==4)wl_egl_window_resize(actor_window,48,32,0,0);
@@ -90,7 +90,7 @@ static void *actor_operation(void *unused){
     if(actor_child){
         if(actor_mode==9){
             if(window_native_destroys!=actor_native_at_fork)_exit(67);
-            struct wpk_wlegl *w=actor_window->driver_private;
+            struct kandelo_wlegl *w=actor_window->driver_private;
             if(windows||!w->boundary.transferred||!surface_holds||opens==closed)_exit(68);
             _exit(0);
         }
@@ -103,7 +103,7 @@ int main(int argc,char **argv){
     assert(argc==2);
     if(!strcmp(argv[1],"nested-constructor-present")){
         nested_window=wl_egl_window_create((void *)&proxies[126],32,24);assert(nested_window);
-        struct wpk_wlegl_frame frame;assert(_wpk_wlegl_acquire(nested_window,&proxies[125],surface_identity,&nested_lease,&frame));assert(_wpk_wlegl_finish(nested_lease,0));
+        struct kandelo_wlegl_frame frame;assert(_kandelo_wlegl_acquire(nested_window,&proxies[125],surface_identity,&nested_lease,&frame));assert(_kandelo_wlegl_finish(nested_lease,0));
         window_log_on_buffer=1;window_native_hook=outer_constructor_log;
         actor_window=wl_egl_window_create((void *)&proxies[126],32,24);window_log_on_buffer=0;assert(actor_window);
         wl_egl_window_destroy(actor_window);
@@ -112,9 +112,9 @@ int main(int argc,char **argv){
         puts("PASS older live constructor scope cannot steal nested window native-error capture");return 0;
     }
     if(!strcmp(argv[1],"final-handoff")){
-        struct wpk_wlegl_frame frame;void *lease=NULL;
+        struct kandelo_wlegl_frame frame;void *lease=NULL;
         actor_window=wl_egl_window_create((void *)&proxies[126],32,24);assert(actor_window);
-        assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&frame));assert(_wpk_wlegl_finish(lease,0));
+        assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&frame));assert(_kandelo_wlegl_finish(lease,0));
         wl_egl_window_resize(actor_window,48,32,0,0);
         /* Actual producer thread exit ends its real TLS-owned ActorScope;
          * no fixture changes the production origin/ref/claim state. */
@@ -123,7 +123,7 @@ int main(int argc,char **argv){
         pthread_t worker;assert(!pthread_create(&worker,NULL,complete_window_work,NULL));
         pthread_mutex_lock(&actor_gate);while(!actor_ready)pthread_cond_wait(&actor_changed,&actor_gate);pthread_mutex_unlock(&actor_gate);
         wl_egl_window_destroy(actor_window);actor_last_release.live=lease;
-        assert(_wpk_wlegl_release_pending(&actor_last_release)==WPK_WL_RETIRE_PENDING);
+        assert(_kandelo_wlegl_release_pending(&actor_last_release)==KANDELO_WL_RETIRE_PENDING);
         pthread_mutex_lock(&actor_gate);actor_proceed=1;pthread_cond_broadcast(&actor_changed);pthread_mutex_unlock(&actor_gate);
         assert(!pthread_join(worker,NULL));window_before_lock=NULL;
         if(actor_last_release.live||actor_last_release.retired||windows){fprintf(stderr,"FAIL final owner withdrawal missed completion actor handoff\n");return 74;}
@@ -135,7 +135,7 @@ int main(int argc,char **argv){
         pthread_mutex_lock(&actor_gate);while(!actor_ready)pthread_cond_wait(&actor_changed,&actor_gate);pthread_mutex_unlock(&actor_gate);
         pid_t child=fork();assert(child>=0);
         if(!child){
-            alarm(10);struct wpk_wlegl *w=windows;assert(w);window_native_epoch++;window_boundary_required=1;
+            alarm(10);struct kandelo_wlegl *w=windows;assert(w);window_native_epoch++;window_boundary_required=1;
             wl_egl_window_destroy(NULL);
             if(!window_boundary_queries){fprintf(stderr,"FAIL native acquire effect escaped rooted caller slot; D59 was skipped\n");_exit(69);}
             assert(w->boundary.transferred&&!windows&&surface_holds==1&&!window_native_destroys);_exit(0);
@@ -147,15 +147,15 @@ int main(int argc,char **argv){
         if(WEXITSTATUS(status))return WEXITSTATUS(status);
         puts("PASS constructor acquire publishes exact native hold before effect becomes visible");return 0;
     }
-#ifndef WPK_WAYLAND_WINDOW_BEFORE
+#ifndef KANDELO_WAYLAND_WINDOW_BEFORE
     if(!strcmp(argv[1],"boundary")){
         actor_window=wl_egl_window_create((void *)&proxies[126],32,24);assert(actor_window);
-        struct wpk_wlegl *w=actor_window->driver_private;struct wpk_wlegl_frame frame;void *lease=NULL;
-        assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&frame));assert(_wpk_wlegl_finish(lease,0));
-        static struct wpk_wlegl_retirement request;request.live=lease;
+        struct kandelo_wlegl *w=actor_window->driver_private;struct kandelo_wlegl_frame frame;void *lease=NULL;
+        assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&frame));assert(_kandelo_wlegl_finish(lease,0));
+        static struct kandelo_wlegl_retirement request;request.live=lease;
         unsigned native=window_native_destroys;window_native_epoch++;window_boundary_required=1;
         wl_egl_window_destroy(actor_window);
-        assert(_wpk_wlegl_release_pending(&request)==WPK_WL_RETIRE_BOUNDARY_TRANSFERRED);
+        assert(_kandelo_wlegl_release_pending(&request)==KANDELO_WL_RETIRE_BOUNDARY_TRANSFERRED);
         assert(!request.live&&!request.retired&&w->boundary.transferred&&!w->release_request&&!windows);
         assert(window_native_destroys==native&&surface_holds==1&&opens==closed+1&&bo_created>bo_destroyed);
         puts("PASS explicit image-lifetime boundary transfer; no native traversal; owned surface/BO/FILE graph retained");return 0;
@@ -164,34 +164,34 @@ int main(int argc,char **argv){
     actor_mode=!strcmp(argv[1],"exit")?1:!strcmp(argv[1],"self-fork")?2:!strcmp(argv[1],"constructor-exit")?3:!strcmp(argv[1],"resize-exit")?4:!strcmp(argv[1],"pending")?5:!strcmp(argv[1],"frame-exit")?6:!strcmp(argv[1],"frame-garbage-exit")?7:!strcmp(argv[1],"frame-peer-origin")?8:!strcmp(argv[1],"self-fork-boundary")?9:!strcmp(argv[1],"constructor-fork")?10:!strcmp(argv[1],"dispatch-log")?11:!strcmp(argv[1],"present-log")?13:!strcmp(argv[1],"construct-present-log")?14:0;
     if(actor_mode!=3&&actor_mode!=10){actor_window=wl_egl_window_create((void *)&proxies[126],32,24);assert(actor_window);}
     if(actor_mode==2||actor_mode==9){
-        struct wpk_wlegl_frame f;void *lease=NULL;assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&f));assert(_wpk_wlegl_finish(lease,0));
-        for(unsigned i=0;i<2;i++){assert(_wpk_wlegl_prepare_present(lease,&f));assert(_wpk_wlegl_finish(lease,1));}
-        _wpk_wlegl_release(lease);
+        struct kandelo_wlegl_frame f;void *lease=NULL;assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&f));assert(_kandelo_wlegl_finish(lease,0));
+        for(unsigned i=0;i<2;i++){assert(_kandelo_wlegl_prepare_present(lease,&f));assert(_kandelo_wlegl_finish(lease,1));}
+        _kandelo_wlegl_release(lease);
     }
     if(!strcmp(argv[1],"retarget")){
-        struct wpk_wlegl_frame f;void *lease=NULL;assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&f));assert(_wpk_wlegl_finish(lease,0));
+        struct kandelo_wlegl_frame f;void *lease=NULL;assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&lease,&f));assert(_kandelo_wlegl_finish(lease,0));
         wl_egl_window_resize(actor_window,48,32,0,0);
         int error=window_retarget_error;
-        if(!error)assert(actor_window->attached_width==48&&!((struct wpk_wlegl *)actor_window->driver_private)->active);
-        wl_egl_window_destroy(actor_window);_wpk_wlegl_release(lease);
+        if(!error)assert(actor_window->attached_width==48&&!((struct kandelo_wlegl *)actor_window->driver_private)->active);
+        wl_egl_window_destroy(actor_window);_kandelo_wlegl_release(lease);
         assert(!windows&&!surface_holds&&opens==closed&&bo_created==bo_destroyed);
         if(error)return error;puts("PASS native-window metadata retarget sequence preserves live outer resize actor");return 0;
     }
     if(!strcmp(argv[1],"cached")){
-        struct wpk_wlegl_frame frame;assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,0));
+        struct kandelo_wlegl_frame frame;assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,0));
         unsigned captures=window_capture_count,native=window_native_destroys,resolvers=window_resolver_calls;
-        for(unsigned i=0;i<10;i++){assert(_wpk_wlegl_prepare_present(actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,1));release_buffer((int *)last_presented-proxies);}
+        for(unsigned i=0;i<10;i++){assert(_kandelo_wlegl_prepare_present(actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,1));release_buffer((int *)last_presented-proxies);}
         assert(window_capture_count==captures&&window_native_destroys==native&&window_resolver_calls==resolvers&&!window_requested);
-        wl_egl_window_destroy(actor_window);_wpk_wlegl_release(actor_lease);assert(!windows&&!surface_holds&&opens==closed&&bo_created==bo_destroyed);
+        wl_egl_window_destroy(actor_window);_kandelo_wlegl_release(actor_lease);assert(!windows&&!surface_holds&&opens==closed&&bo_created==bo_destroyed);
         puts("PASS cached frames add no logging capture, native scratch teardown or ready notification");return 0;
     }
     if(frame_mode()){
-        struct wpk_wlegl_frame frame;assert(_wpk_wlegl_acquire(actor_window,&proxies[125],surface_identity,&actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,0));
-        assert(_wpk_wlegl_prepare_present(actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,1));
+        struct kandelo_wlegl_frame frame;assert(_kandelo_wlegl_acquire(actor_window,&proxies[125],surface_identity,&actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,0));
+        assert(_kandelo_wlegl_prepare_present(actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,1));
         if(actor_mode==7)wl_egl_window_resize(actor_window,48,32,0,0);
         if(actor_mode==11){
             unsigned first=(int *)last_presented-proxies;
-            for(unsigned i=0;i<2;i++){assert(_wpk_wlegl_prepare_present(actor_lease,&frame));assert(_wpk_wlegl_finish(actor_lease,1));}
+            for(unsigned i=0;i<2;i++){assert(_kandelo_wlegl_prepare_present(actor_lease,&frame));assert(_kandelo_wlegl_finish(actor_lease,1));}
             release_on_dispatch=(int)first;window_log_on_dispatch=1;
         }
         window_native_hook=actor_log;window_log_on_buffer=actor_mode!=7&&actor_mode!=11;
@@ -206,11 +206,11 @@ int main(int argc,char **argv){
     pthread_t worker;assert(!pthread_create(&worker,NULL,actor_operation,NULL));
     if(actor_mode==8){
         pthread_mutex_lock(&actor_gate);while(!actor_ready)pthread_cond_wait(&actor_changed,&actor_gate);pthread_mutex_unlock(&actor_gate);
-        assert(_wpk_wl_log_drain_deferred()==1&&!actor_callbacks);
+        assert(_kandelo_wl_log_drain_deferred()==1&&!actor_callbacks);
         pthread_mutex_lock(&actor_gate);actor_proceed=1;pthread_cond_broadcast(&actor_changed);pthread_mutex_unlock(&actor_gate);
     }
     assert(!pthread_join(worker,NULL));
-    if(frame_mode()){_wpk_wlegl_drain_deferred();_wpk_wl_log_drain_deferred();assert(actor_callbacks==(actor_mode==14?2:1)&&!window_deferred);if(actor_mode==14&&!actor_failed)assert(actor_order==12);wl_egl_window_destroy(actor_window);_wpk_wlegl_release(actor_lease);}
+    if(frame_mode()){_kandelo_wlegl_drain_deferred();_kandelo_wl_log_drain_deferred();assert(actor_callbacks==(actor_mode==14?2:1)&&!window_deferred);if(actor_mode==14&&!actor_failed)assert(actor_order==12);wl_egl_window_destroy(actor_window);_kandelo_wlegl_release(actor_lease);}
     window_exit_retarget=destroy_during_retarget=window_log_on_buffer=0;window_native_hook=NULL;
     if(actor_mode==10)wl_egl_window_destroy(actor_window);
     if(actor_mode==5)assert(windows&&surface_holds&&opens>closed);

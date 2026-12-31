@@ -4449,7 +4449,7 @@ wasm = "b/tool.wasm"
     /// Write `package.toml` into a fresh tempdir and return the dir.
     fn package_fixture_dir(label: &str, base: &str) -> PathBuf {
         let dir = std::env::temp_dir()
-            .join("wpk-xtask-package-fixture")
+            .join("kandelo-xtask-package-fixture")
             .join(format!("{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
