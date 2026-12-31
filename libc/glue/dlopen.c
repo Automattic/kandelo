@@ -503,14 +503,19 @@ static const struct { const char *name; void (*function)(void); } private_functi
  * may bring the part in later. References to a symbol that only the real part
  * defines link the parts that a module can bring in. Threads are not among
  * them: the linker keeps them in a program linked with -pthread or -ldl. The
- * loader itself is here too, because libc.so does not have it. */
+ * loader itself is here too, because libc.so does not have it.
+ *
+ * bind_imports refers to this list, so it is in the programs that can load a
+ * module. WHY not __attribute__((used)): many libraries have a function that
+ * calls dlopen, and most programs never call that one. The linker drops it, and
+ * the loader with all these parts has to go too. */
 LOADER_PUBLIC void *__tls_symbol_address(const char *);
 void __stack_chk_fail(void);
 void __stdio_exit_needed(void);
 void __vm_lock(void);
 struct __locale_map;
 const struct __locale_map *__get_locale(int, const char *);
-__attribute__((used)) static void *const linked_parts[] = {
+static void *const linked_parts[] = {
     dlopen, dlsym, dlclose, dlerror, dladdr, __tls_symbol_address,
     at_quick_exit, ftrylockfile, pthread_key_create, setenv, sigaction,
     __stack_chk_fail, __stdio_exit_needed, __get_locale, __vm_lock,
@@ -591,6 +596,7 @@ static int find_fork_stand_in(const char *name, uintptr_t *address, uint32_t *ki
 static int bind_imports(struct guest_module *module, const unsigned char *metadata,
                         size_t end, size_t imports)
 {
+    (void)*(void *const volatile *)linked_parts;
     for (uint32_t i = 0; i < module->binding_count; ++i) {
         uint32_t binding_kind, kind;
         uintptr_t address;

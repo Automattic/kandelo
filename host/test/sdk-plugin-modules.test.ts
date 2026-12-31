@@ -173,6 +173,17 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
     }
   });
 
+  // Many libraries have a function that calls dlopen, and most programs do not
+  // call that one: SDL's, for GTK's dialogs.
+  it("a program gets none of the loader for a function that it never calls", { timeout: 120_000 }, () => {
+    const library = join(BUILD_DIR, "unused.c"), source = join(BUILD_DIR, "uses-one.c");
+    writeFileSync(library, "#include <dlfcn.h>\nvoid *load(const char *name) { return dlopen(name, RTLD_NOW); }\nint answer(void) { return 42; }\n");
+    writeFileSync(source, "int answer(void);\nint main(void) { return answer() != 42; }\n");
+    const program = link("uses-one", source, [library]);
+    expect(imports(program)).not.toContain(loaderImport);
+    expect([...programProvidedSymbols(readFileSync(program))]).not.toContain("dlopen");
+  });
+
   // A side module's own vague-linkage definitions (inline functions, inline
   // virtual members, template members) must bind to its own copies. With
   // default visibility, wasm-ld imports a module's weak definitions instead,
