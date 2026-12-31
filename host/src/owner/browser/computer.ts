@@ -4,7 +4,7 @@ export type { ProcessGenerationEvent } from "../../shared/process-generation-obs
 export type { SpawnOptions } from "../computer";
 import type { PcmTransportSnapshot } from "../../audio/pcm-transport";
 import {
-  checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
+  checkDeviceAccess, checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
 } from "../computer";
 import { internals, setInternals } from "../internals";
 export { internals };
@@ -276,6 +276,7 @@ export class BrowserComputer extends Computer {
   constructor(options: BrowserComputerOptions = {}, internal: InternalBrowserOptions = {}) {
     super();
     checkNames("BrowserComputer", options, BROWSER_OPTIONS);
+    checkDeviceAccess(options.deviceAccess);
     setInternals(this, new BrowserComputerInternals({ ...options, ...internal }));
   }
 

@@ -6083,6 +6083,13 @@ The generated constants have the numbers of the devices' groups
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 218
+
+A computer can start with the devices that have a group open to everyone: the
+start record has a flag for it (`DEVICES_OPEN`).
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

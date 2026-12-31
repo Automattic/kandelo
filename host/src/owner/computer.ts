@@ -25,6 +25,15 @@ export interface ComputerOptions {
    * was cut to this.
    */
   maxProgramMemoryBytes?: number;
+  /**
+   * Who may open the keyboard, the pointer, the clipboard, the sound and the
+   * screen at the start: root and the members of `DEVICE_GROUPS`, or every
+   * program. With `"everyone"` a program of any user can read what is typed and
+   * pasted, passwords too. Root can change it later with `chmod`.
+   *
+   * The default is `"groups"`.
+   */
+  deviceAccess?: "groups" | "everyone";
   /** Called when a process writes to its standard output. */
   onStdout?: (pid: number, data: Uint8Array) => void;
   /** Called when a process writes to its standard error. */
@@ -82,7 +91,7 @@ export interface SpawnOptions {
 export type Names<Options> = Readonly<Record<keyof Options, true>>;
 
 export const COMPUTER_OPTIONS: Names<ComputerOptions> = {
-  maxWorkers: true, maxProgramMemoryBytes: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
+  maxWorkers: true, maxProgramMemoryBytes: true, deviceAccess: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
 };
 export const SPAWN_OPTIONS: Names<SpawnOptions> = {
   env: true, cwd: true, uid: true, gid: true, groups: true, stdin: true, pty: true, ptyCols: true, ptyRows: true,
@@ -103,6 +112,12 @@ export function splitOptions<Public extends object, Internal extends object>(
     Object.fromEntries(entries.filter(([name]) => known(name))) as Public,
     Object.fromEntries(entries.filter(([name]) => !known(name))) as Internal,
   ];
+}
+
+export function checkDeviceAccess(access: ComputerOptions["deviceAccess"]): void {
+  if (access !== undefined && access !== "groups" && access !== "everyone") {
+    throw new Error(`deviceAccess is "groups" or "everyone", not ${JSON.stringify(access)}`);
+  }
 }
 
 /** Refuse an option that does not exist, instead of ignoring it. */

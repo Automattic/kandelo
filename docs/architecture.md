@@ -5539,7 +5539,29 @@ Linux and the BSDs do (`devfs::Access`). A descriptor that is open already keeps
 working. The directories and links in `/dev`, `/dev/ptmx` and `/dev/tty` cannot
 be changed (`EROFS`).
 
-This table is the one place that lists the numbers. They come from
+Whoever starts a computer can open these devices to everyone, mode `0666`, with
+`deviceAccess: "everyone"`. The kernel hears of it in the start record
+(`DEVICES_OPEN`). Neither `/etc/kandelo/demo.json` nor a link can ask for it: an
+image can come from a stranger, and the person who starts it types into it.
+
+Who can open the keyboard, the pointer, the clipboard, the sound and the screen:
+
+| Program | `"groups"` (the default) | `"everyone"` |
+|---|---|---|
+| of root, which includes an image's boot services unless they name another user | yes | yes |
+| of the person, logged in as a member of the groups, such as `maker` | yes | yes |
+| of another user, such as a web server | no | yes |
+| that `spawn` starts as a user other than root | only with `groups` | yes |
+
+The option has two limits:
+
+- **It sets only how the computer starts.** Root inside the computer can use
+  `chmod` in both cases, as on any Unix system. So an image can open the devices
+  of its own computer to its own programs: its boot services run as root.
+- **It keeps the users of one computer apart**, not two programs of one user, and
+  it does not protect a person from an image that they do not trust.
+
+The first table is the one place that lists the numbers. They come from
 `crates/shared` (`device_groups`), an application gets them from
 [`DEVICE_GROUPS`](porting-guide.md#names) of `@kandelo/host`, and the base rootfs
 has them in `/etc/group`, with `maker` as a member. A script should not have

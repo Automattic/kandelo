@@ -83,6 +83,9 @@ export interface ComputerConfig {
   /** How a fork copies its parent's memory. Defaults to `"sparse"`. */
   forkCopy?: ForkAddressSpaceCopy;
   directSyscalls?: boolean;
+  /** Whether every program may open the devices of the person who uses the
+   * computer (`ComputerOptions.deviceAccess`). */
+  devicesOpen?: boolean;
   /** Threads that a program can have if it does not say. */
   defaultThreadSlots?: number;
   mostTasks?: number;
@@ -139,6 +142,7 @@ export async function startComputer<Image extends LaunchedImage>(
     directSyscalls: config.directSyscalls,
     memoryGroups: config.memoryGroups,
     exchange: config.exchange,
+    devicesOpen: config.devicesOpen,
     ...platform.config,
   }, io, {
     onProcessMemoryTarget: (memory, target) => { memories?.observe(memory, target); },

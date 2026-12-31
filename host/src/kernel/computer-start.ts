@@ -52,6 +52,7 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
     [config.enableSyscallLog === true || config.syscallLogPtrWidth === 8, FLAG.logCalls64],
     [network !== undefined && network.leadsOut !== false, FLAG.wayOut],
     [network?.takesUdp === true, FLAG.wayOutTakesUdp],
+    [config.devicesOpen === true, FLAG.devicesOpen],
   ];
   set(FIELD.flags, flags.reduce((all, [on, flag]) => on ? all | flag : all, 0));
   set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));

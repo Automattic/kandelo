@@ -1480,6 +1480,7 @@
       "sound": 14
     },
     "flags": {
+      "devicesOpen": 131072,
       "diskMustExist": 16384,
       "diskOnly": 8192,
       "display": 64,
@@ -1818,7 +1819,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 217,
+      "required_host_adapter_version": 218,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2104,7 +2105,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 217,
+    "version": 218,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

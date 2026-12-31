@@ -785,7 +785,10 @@ pub mod computer_start_wire {
     pub const WAY_OUT: u64 = 1 << 15;
     /// It takes datagrams for the internet, too.
     pub const WAY_OUT_TAKES_UDP: u64 = 1 << 16;
-    pub const ALL_FLAGS: u64 = (1 << 17) - 1;
+    /// The devices that have a group ([`crate::device_groups`]) are open to
+    /// everyone.
+    pub const DEVICES_OPEN: u64 = 1 << 17;
+    pub const ALL_FLAGS: u64 = (1 << 18) - 1;
 }
 
 /// A request of whoever owns the computer: a page, or the program that embeds it
@@ -3952,7 +3955,9 @@ pub mod abi {
     /// 216: what comes with program ABI 57 (docs/abi-versioning.md).
     /// 217: the numbers of the devices' groups are in the generated constants
     ///     (`device_groups`).
-    pub const HOST_ADAPTER_VERSION: u32 = 217;
+    /// 218: a computer can start with its devices open to everyone
+    ///     (`DEVICES_OPEN`).
+    pub const HOST_ADAPTER_VERSION: u32 = 218;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

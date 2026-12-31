@@ -26,6 +26,8 @@ export interface KernelConfig {
   retirementChecksWorker?: () => import("../kernel/retirement-checks-service").RetirementChecksWorker;
   /** What the GPU worker can do, for an embedder that runs it itself. */
   gpu?: { readonly runs: boolean; readonly renders: boolean };
+  /** Every program may open the devices that have a group. */
+  devicesOpen?: boolean;
   /** The most memory a process may have, in pages. */
   maxProcessPages?: number;
   /** The most processes and threads at once, if the engine has a limit that it does not tell. */

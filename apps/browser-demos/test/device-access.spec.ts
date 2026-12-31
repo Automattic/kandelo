@@ -82,3 +82,38 @@ test("the devices of the person at the computer open for their groups only", asy
     `0 0:${group} 660 access=1 opened\nREADY\n${gives[index]}`,
   ]));
 });
+
+test("whoever starts a computer can open the devices to everyone", async ({ page, baseURL }) => {
+  const image = KandeloImageFs.create();
+  image.mkdir("/bin", 0o755);
+  image.writeFile("/bin/device-access", readFileSync(fixture.programPath), 0o755);
+  const imageBytes = await image.saveImage();
+  await page.route("**/__devices_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
+  await page.route("**/__devices_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
+  const results = await page.evaluate(async (url) => {
+    const { BrowserComputer } = await import(/* @vite-ignore */ url);
+    const results: string[] = [];
+    for (const deviceAccess of ["everyone", "groups", undefined]) {
+      let out = "";
+      const computer = new BrowserComputer({
+        ...(deviceAccess && { deviceAccess }),
+        onStdout: (_pid: number, data: Uint8Array) => { out += new TextDecoder().decode(data); },
+      });
+      try {
+        await computer.start({
+          from: new Uint8Array(await (await fetch("/__devices_image")).arrayBuffer()),
+          kernel: await (await fetch("/__devices_kernel")).arrayBuffer(),
+        });
+        const { exit } = await computer.spawn("/bin/device-access", ["device-access", "/dev/fb0"], { uid: 33, gid: 33 });
+        await exit;
+        results.push(out.split(" ")[1]!);
+      } finally {
+        await computer.destroy();
+      }
+    }
+    return results;
+  }, new URL(`/@fs${module}`, baseURL).href);
+  expect(results).toEqual(["666", "660", "660"]);
+});

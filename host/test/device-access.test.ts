@@ -102,6 +102,25 @@ it("root can open a device to everyone, and close it again, while the computer r
   }
 }, 60_000);
 
+it("a computer can start with the devices open to every program", async () => {
+  let out = "";
+  const host = new NodeComputer({
+    deviceAccess: "everyone", onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
+  });
+  try {
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/device-access", ["device-access", "/dev/dsp"], { uid: 33, gid: 33 });
+    expect([await exit, out]).toEqual([0, `0:${AUDIO_GROUP} 666 access=1 opened\nREADY\nplays\n`]);
+  } finally {
+    await host.destroy();
+  }
+}, 60_000);
+
+it("there are only two answers to who may open the devices", () => {
+  expect(() => new NodeComputer({ deviceAccess: "all" as "everyone" }))
+    .toThrow('deviceAccess is "groups" or "everyone", not "all"');
+});
+
 it("the render node is open to everyone, because it shows nothing", async () => {
   expect(await run("/dev/dri/renderD128", { uid: 33, gid: 33 })).toContain("666 access=1 opened\n");
 }, 60_000);
