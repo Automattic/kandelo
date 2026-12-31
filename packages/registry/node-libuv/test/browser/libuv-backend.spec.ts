@@ -7,7 +7,7 @@ import { resolveBinary } from "../../../../../host/src/shared/binary-resolver";
 
 const program = process.env.KANDELO_LIBUV_CONTROLS_WASM;
 if (!program || !isAbsolute(program)) {
-  throw new Error("Set KANDELO_LIBUV_CONTROLS_WASM to the absolute probe path from libuv/test/build-controls.sh");
+  throw new Error("Set KANDELO_LIBUV_CONTROLS_WASM to the absolute probe path from node-libuv/test/build-controls.sh");
 }
 const kernel = resolveBinary("kernel.wasm");
 function identity(path: string) {

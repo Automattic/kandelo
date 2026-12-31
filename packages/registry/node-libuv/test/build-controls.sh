@@ -12,7 +12,7 @@ case "$PROBE_OUT" in
 esac
 mkdir -p "$PROBE_OUT"
 HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-LIBUV_PREFIX="$(cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve libuv --arch wasm32 --binaries-dir "$REPO_ROOT/binaries")"
+LIBUV_PREFIX="$(cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve node-libuv --arch wasm32 --binaries-dir "$REPO_ROOT/binaries")"
 printf '%s\n' "$LIBUV_PREFIX" > "$PROBE_OUT/library-prefix.txt"
 cmake -S "$SCRIPT_DIR" -B "$PROBE_OUT/build" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \

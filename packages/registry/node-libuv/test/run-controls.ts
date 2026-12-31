@@ -7,7 +7,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 
 const [programArgument, reportArgument] = process.argv.slice(2);
 if (!programArgument || !reportArgument || process.argv.length !== 4) {
-  throw new Error("usage: tsx packages/registry/libuv/test/run-controls.ts <controls.wasm> <report.json>");
+  throw new Error("usage: tsx packages/registry/node-libuv/test/run-controls.ts <controls.wasm> <report.json>");
 }
 const program = resolve(programArgument);
 const reportPath = resolve(reportArgument);
@@ -55,8 +55,8 @@ const report = {
   scope: "Focused real libuv loop controls on Node-host Kandelo guest; no Node.js startup or complete libuv compatibility",
   host: { version: process.version, platform: process.platform, arch: process.arch },
   program: identity(program), kernel: identity(kernel),
-  fixture: identity(resolve("packages/registry/libuv/test/backend-controls.c")),
-  runner: identity(resolve("packages/registry/libuv/test/run-controls.ts")),
+  fixture: identity(resolve("packages/registry/node-libuv/test/backend-controls.c")),
+  runner: identity(resolve("packages/registry/node-libuv/test/run-controls.ts")),
   expectedCases, result, error, failures,
 };
 writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n");
