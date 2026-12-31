@@ -82,7 +82,7 @@ fn malformed_sections_break_the_fork_contract() {
     }
 }
 
-const PLAIN: &str = "fork-capable process requires complete ABI 43 side-boundary instrumentation; rebuild the side module with wasm-fork-instrument";
+const PLAIN: &str = "fork-capable process requires complete side-boundary instrumentation; rebuild the side module with wasm-fork-instrument";
 const FIBERS: &str = "this program uses fibers (guest-local continuations), so it can only load libraries prepared with wasm-fork-instrument; rebuild the library with it";
 const FORKS: &str = "env.fork requires complete side-module instrumentation; rebuild with wasm-fork-instrument --entry env.fork";
 
@@ -147,7 +147,7 @@ fn an_instrumented_library_must_be_whole_and_current() {
     let safe = claims(abi::KANDELO_FORK_CAP_REQUIRED_FLAGS, &frames);
     for (body, declared, why) in [
         (&stubs, Some(host as i32), "wasm-fork-instrument artifact lacks a capability that every library needs; rebuild the side module".into()),
-        (&safe, None, "ABI 43 fork-instrumented side module is missing __abi_version; the activation-state capability epoch cannot be verified".into()),
+        (&safe, None, "fork-instrumented side module is missing __abi_version; the activation-state capability epoch cannot be verified".into()),
         (&safe, Some(12), format!("fork-instrumented side module declares ABI 12, but the host requires ABI {host}")),
         (&safe, Some(host as i32), format!("invalid fork reconstruction contract: {}",
             describe_facts_fork_contract_failures(&facts(&safe)).join("; "))),

@@ -5,15 +5,12 @@
 //! pointer arguments out of guest memory, the guest glue self-marshals its
 //! arguments into a single, bounded, self-describing record placed at
 //! [`crate::channel::DATA_OFFSET`]. The host transports that byte region
-//! blindly; a single bounds-checked decoder in `runtime-core` (Task 2) reads
+//! blindly; a single bounds-checked decoder in `runtime-core` reads
 //! the region once, copies it in, then validates the copy (TOCTOU-safe).
 //!
 //! This module is the wire-format definition only: the structs, the version
 //! and magic sentinels, the span-kind taxonomy, and the nested sub-layout
-//! byte maps. It is purely additive and is NOT on the live transport path yet;
-//! the decoder (Task 2), the kernel wiring (Task 4), the guest encoder
-//! (Task 5), and the atomic ABI-44 flip (Task 6) come later. Nothing here
-//! reads or writes a channel.
+//! byte maps. Nothing here reads or writes a channel.
 //!
 //! # Record layout (all offsets relative to [`crate::channel::DATA_OFFSET`])
 //!

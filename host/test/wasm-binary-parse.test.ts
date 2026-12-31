@@ -904,7 +904,7 @@ describe("wasm artifact policy helpers", () => {
     expect(artifactPolicyFailures(wasm, { expectedAbi: ABI_VERSION })).toEqual([]);
   });
 
-  it("accepts the complete ABI 43 contract for wasm32 and wasm64", () => {
+  it("accepts the complete fork contract for wasm32 and wasm64", () => {
     for (const pointerWidth of [4, 8] as const) {
       const wasm = completeForkWasm({ pointerWidth });
       expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
@@ -918,12 +918,12 @@ describe("wasm artifact policy helpers", () => {
     expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(
-      "ABI 43 process-fork import kernel.kernel_fork has the wrong "
+      "process-fork import kernel.kernel_fork has the wrong "
         + "signature; expected (i32) -> (i32)",
     );
   });
 
-  it("requires the exact private exception transport before accepting ABI 43 safety", () => {
+  it("requires the exact private exception transport before accepting the safety claim", () => {
     const cases: Array<{
       label: string;
       options: Parameters<typeof completeForkWasm>[0];
@@ -1389,14 +1389,14 @@ describe("wasm artifact policy helpers", () => {
     }
   });
 
-  it("does not let an ABI 42 artifact masquerade as ABI 43 with a copied capability", () => {
+  it("does not let an artifact without activation-safe state pass with a copied capability", () => {
     const wasm = completeForkWasm({ abiVersion: ABI_VERSION - 1 });
     expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(`ABI ${ABI_VERSION - 1}, expected ${ABI_VERSION}`);
   });
 
-  it("does not let a native start section carry the ABI 43 safety claim", () => {
+  it("does not let a native start section carry the safety claim", () => {
     const wasm = completeForkWasm({ includeNativeStart: true });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
@@ -1419,7 +1419,7 @@ describe("wasm artifact policy helpers", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, memoryPointerWidth: 4 });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 linked-frame descriptor declares an 8-byte pointer but the module memory uses 4-byte addresses",
+      "linked-frame descriptor declares an 8-byte pointer but the module memory uses 4-byte addresses",
     );
   });
 
@@ -1427,7 +1427,7 @@ describe("wasm artifact policy helpers", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, exportPointerWidth: 4 });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 wasm-fork-instrument export kandelo_fork_rewind_begin has the wrong signature; expected (i64) -> ()",
+      "wasm-fork-instrument export kandelo_fork_rewind_begin has the wrong signature; expected (i64) -> ()",
     );
   });
 

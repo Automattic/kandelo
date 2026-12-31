@@ -1071,7 +1071,7 @@ section `kandelo.fork.capabilities`. Its two-byte payload is
   other main program without it refuses a fork-instrumented side module at
   `dlopen`;
 - bit 2 (`0x04`, `KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
-  emitted and validated the complete ABI 43 activation, reference, exception,
+  emitted and validated the complete activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
   instance;
 - bit 3 (`0x08`, `KANDELO_FORK_CAP_ON_DEMAND_RESUME`): the module carries only the
@@ -1083,41 +1083,7 @@ A module must have exactly one two-byte capability section, version 1, with bits
 fail artifact validation before execution. Role bits retain their existing
 meaning and are still required for forks from side modules where
 applicable. The safety bit is not inferred from the control exports:
-ABI 42 emitted those exports while still depending on module-instance
-reference tables. A copied safety claim also cannot upgrade a normal ABI 42
-program because the program ABI marker must match 43.
-
-ABI 16/18 role-marker compatibility remains historical parser-test coverage;
-it is not a launch fallback for an ABI 43 kernel. Changing the capability
-encoding or meaning requires another ABI bump and regenerated snapshot.
-
-### ABI 43 deployment and rebuild boundary
-
-ABI 43 is an artifact epoch, not a host-only update. All fork-instrumented main
-programs and side modules must be rebuilt with the ABI 43 instrumenter, then
-the affected package archives, bottles, binary indexes, shell closure, and VFS
-images must be regenerated against the new cache keys. Kernel, host, SDK/libc,
-and generated ABI constants must ship as one coordinated set.
-
-Do not republish ABI 42 artifacts with edited metadata or a copied capability.
-The ABI 43 instrumenter refuses inputs that already contain fork control
-exports, linked-frame imports, or fork metadata; builds must start from raw
-linker output so the new validation sees the original activation and table
-state.
-The source package projection may be regenerated while developing this epoch,
-but broad bottle/index/VFS publication requires explicit release coordination.
-Reference-bearing modern C++ exception output and Dash's fork-reachable
-`exnref` cleanup state are reconstruction inputs, not package-specific
-exceptions. The ABI 43 source-build path now accepts those shapes through the
-typed reference and complete-exception recipes. A development rootfs containing
-the configured shell closure can therefore be rebuilt, but it is not a
-published release artifact. Existing ABI 42 packages, indexes, shell
-closures, and VFS images must still be rebuilt through their normal source
-paths and must never be relabeled. Broad publication remains a separately
-coordinated release action. See the [ABI 43 activation-state-safe artifact
-rebuild plan](plans/2026-07-25-abi-43-activation-state-safe-rebuild-plan.md)
-for the exact registry generation count, derived-image order, and ABI 42
-package isolation boundary.
+an artifact can have them and still depend on module-instance reference tables.
 
 `ptr` is `i32` on wasm32 user programs and `i64` on wasm64 user programs. The
 tool picks the pointer width from the module's primary memory — a memory64

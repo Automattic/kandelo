@@ -923,7 +923,7 @@ pub mod abi {
     /// Applies only the module's table baseline (its converted element
     /// segments), once, as fork restore does. A fork child calls it before
     /// re-mapping side modules, which bind executable symbols through the
-    /// executable's table slots. Optional: older artifacts lack it.
+    /// executable's table slots.
     pub const KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE: &str = "kandelo_fork_module_table_baseline";
     pub const KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE: &str =
         "kandelo_fork_module_state_finish_restore";

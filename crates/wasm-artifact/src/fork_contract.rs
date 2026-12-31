@@ -8,10 +8,6 @@
 //! dynamic linker and the package publisher must therefore check the module's
 //! memory, descriptors and function types together, before the artifact runs.
 //!
-//! "ABI 43" in the messages names the contract format: the epoch that
-//! introduced activation-state-safe fork artifacts. It is not the running
-//! epoch.
-//!
 //! Types are compared in their canonical binary encoding
 //! ([`crate::facts::BinaryValueType`]), so the long spelling of an exact type
 //! (`ref null func` for `funcref`) is the same type.
@@ -34,7 +30,7 @@ use crate::facts::{
 };
 
 /// Prefix of the failure a malformed module produces.
-pub const CANNOT_VALIDATE_PREFIX: &str = "cannot validate ABI 43 fork-artifact contract: ";
+pub const CANNOT_VALIDATE_PREFIX: &str = "cannot validate the fork-artifact contract: ";
 
 const FUNCREF: u8 = 0x70;
 const I32: u8 = 0x7f;
@@ -84,7 +80,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             .is_some_and(|signatures| signatures.len() != 1)
         {
             failures.push(format!(
-                "duplicate ABI 43 wasm-fork-instrument export {}",
+                "duplicate wasm-fork-instrument export {}",
                 requirement.name
             ));
         }
@@ -107,7 +103,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         let identity = format!("{}.{}", fork.module, fork.name);
         let signatures = function_import_types(facts, fork.module, fork.name);
         if signatures.len() != 1 {
-            failures.push(format!("duplicate ABI 43 process-fork import {identity}"));
+            failures.push(format!("duplicate process-fork import {identity}"));
         } else if !types_match(
             signatures[0].0,
             signatures[0].1,
@@ -116,7 +112,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             4,
         ) {
             failures.push(format!(
-                "ABI 43 process-fork import {identity} has the wrong signature; expected {}",
+                "process-fork import {identity} has the wrong signature; expected {}",
                 describe_required_signature(fork.params, fork.results, 4)
             ));
         }
@@ -182,7 +178,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
                 .get(&identity)
                 .is_some_and(|signatures| signatures.len() != 1)
             {
-                failures.push(format!("duplicate ABI 43 fork-runtime import {identity}"));
+                failures.push(format!("duplicate fork-runtime import {identity}"));
             }
         }
     }
@@ -192,13 +188,13 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             [memory] if *memory != pointer_width => {
                 let article = if pointer_width == 8 { "an" } else { "a" };
                 failures.push(format!(
-                    "ABI 43 linked-frame descriptor declares {article} {pointer_width}-byte \
+                    "linked-frame descriptor declares {article} {pointer_width}-byte \
                      pointer but the module memory uses {memory}-byte addresses"
                 ));
             }
             [_] => {}
             memories => failures.push(format!(
-                "ABI 43 fork instrumentation requires exactly one module memory, found {}",
+                "fork instrumentation requires exactly one module memory, found {}",
                 memories.len()
             )),
         }
@@ -216,7 +212,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
                 )
             {
                 failures.push(format!(
-                    "ABI 43 wasm-fork-instrument export {} has the wrong signature; expected {}",
+                    "wasm-fork-instrument export {} has the wrong signature; expected {}",
                     requirement.name,
                     describe_required_signature(
                         requirement.params,
@@ -239,7 +235,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
                     )
                 {
                     failures.push(format!(
-                        "ABI 43 fork-runtime import {}.{} has the wrong signature; expected {}",
+                        "fork-runtime import {}.{} has the wrong signature; expected {}",
                         requirement.module,
                         requirement.name,
                         describe_required_signature(

@@ -1177,15 +1177,13 @@ Process Worker                          Kernel Worker (host)
 Steps 2-4 run in the syscall submit module the kernel carries
 (`crates/syscall-submit`), which the host instantiates on the program's
 memory and passes to the program as its `kandelo.syscall-submit.v2` import
-(`.v1` for programs linked before host adapter 64;
-[program extensions](program-extensions.md)). With the in-thread kernel,
+([program extensions](program-extensions.md)). With the in-thread kernel,
 which is on by default, the module runs an eligible call there instead and
 skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)); memory64
 programs always use the channel. The kernel carries one module for memory32
 programs and one for memory64 programs. The host compiles the memory64 one
 only on an engine with memory64; an engine without it, such as Bun's
-JavaScriptCore, runs only memory32 programs. Programs linked before the
-extension run steps 2-4 in their own glue.
+JavaScriptCore, runs only memory32 programs.
 
 A WASI Preview 1 program imports its calls from `wasi_snapshot_preview1`
 instead of having libc. The kernel also carries the module that makes them
@@ -1519,10 +1517,6 @@ trapped the kernel after committing and skipped the dispatcher's retry-state
 cleanup. A source guard in `crates/kernel/src/lib.rs`
 (`channel_dispatch_never_calls_a_diverging_function`) keeps the dispatcher
 from calling a `-> !` function again.
-During the ABI 42 transition, the host also accepts the deliberate post-commit
-exit trap from an older ABI 42 kernel, then applies the same authoritative
-`Exited` state check. The compatibility path does not treat a trap alone as
-successful exit.
 Signal dequeue, child-wait polling, write-limit preparation, and guest SysV
 shared-memory attachment also carry the exact live caller TID explicitly.
 Rust owns each attachment's address, segment id, size, and lifetime; the shared
