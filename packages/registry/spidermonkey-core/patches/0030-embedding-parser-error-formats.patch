@@ -14,7 +14,7 @@
  #include "js/Prefs.h"              // JS::Prefs::*
  #include "js/TypeDecls.h"          // JS::MutableHandle (fwd)
  
-@@ -305,6 +306,9 @@
+@@ -320,6 +321,9 @@
    friend class JS_PUBLIC_API InstantiateOptions;
  
   public:

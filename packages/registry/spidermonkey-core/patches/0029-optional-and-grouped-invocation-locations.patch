@@ -1,46 +1,53 @@
-# Kandelo patch rationale (Node call source locations)
+# Purpose: with operationPositions (patch 0027), choose the position of a call
+# as V8 does (BytecodeEmitter::getCoordNode).
 #
-# Use the property name for an ordinary call through an optional named
-# access. Optional invocation and grouped callees use the invocation token.
+# Reason: V8 places `a?.f()` at the name f, `f?.()` and `(f)()` at the
+# parenthesis of the invocation, and `f(x)` always at f. SpiderMonkey uses the
+# parenthesis for the first, the name for the next two, and for the last one
+# the parenthesis when f starts at a position it has just recorded.
 #
+# Justification: the choice is made inside the emitter, and a program sees it
+# in every stack trace. With the option off, the choice is SpiderMonkey's own.
+#
+# Exit: the same as for patch 0027.
 --- a/js/src/frontend/BytecodeEmitter.cpp
 +++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -8298,8 +8298,15 @@
+@@ -8305,8 +8305,20 @@
      // obj[expr]() // expression
      //          ^  // column coord
      coordNode = argsList;
-+    if (callNode->isKind(ParseNodeKind::OptionalCallExpr) ||
-+        calleeNode->isInParens()) {
++    const bool operationPositions =
++        compilationState.input.options.operationPositions();
++    if (operationPositions &&
++        (callNode->isKind(ParseNodeKind::OptionalCallExpr) ||
++         calleeNode->isInParens())) {
 +      return coordNode;
 +    }
  
      switch (calleeNode->getKind()) {
 +      case ParseNodeKind::OptionalDotExpr:
-+        coordNode = &calleeNode->as<OptionalPropertyAccess>().key();
++        if (operationPositions) {
++          coordNode = &calleeNode->as<OptionalPropertyAccess>().key();
++        }
 +        break;
        case ParseNodeKind::ArgumentsLength:
        case ParseNodeKind::DotExpr:
          // Use the position of a property access identifier.
-@@ -8312,20 +8319,9 @@
+@@ -8322,7 +8334,7 @@
+         //
+         // With operationPositions, a folded element keeps the position of
+         // the computed call it was written as.
+-        if (!compilationState.input.options.operationPositions() ||
++        if (!operationPositions ||
+             !calleeNode->as<PropertyAccess>().isFoldedElement()) {
            coordNode = &calleeNode->as<PropertyAccess>().key();
          }
-         break;
--      case ParseNodeKind::Name: {
--        // Use the start of callee name unless it is at a separator
--        // or has no args.
--        //
--        // 2 + obj()   // expression
--        //     ^       // column coord
--        //
+@@ -8334,7 +8346,7 @@
+         // 2 + obj()   // expression
+         //     ^       // column coord
+         //
 -        if (argsList->empty() ||
--            !bytecodeSection().atSeparator(calleeNode->pn_pos.begin)) {
--          // Use the start of callee names.
--          coordNode = calleeNode;
--        }
-+      case ParseNodeKind::Name:
-+        coordNode = calleeNode;
-         break;
--      }
- 
-       default:
-         break;
++        if (operationPositions || argsList->empty() ||
+             !bytecodeSection().atSeparator(calleeNode->pn_pos.begin)) {
+           // Use the start of callee names.
+           coordNode = calleeNode;

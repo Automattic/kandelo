@@ -43,6 +43,18 @@ and controls whether to evaluate returned modules and how to validate import
 attributes. A plain replacement with engine module completion changes those
 contracts; a complete replacement needs further review.
 
+## Engine behavior is SpiderMonkey's own by default
+
+A patch may add information or a hook that nothing uses until an embedding
+asks for it. A patch that changes what a program can observe, such as the
+positions in a stack trace, must be behind an option that is off by default.
+The Node bridge turns these options on in `engine-process.cpp`:
+
+| Option | What it changes | Patches |
+|---|---|---|
+| `PrefableCompileOptions::setSingletonLiterals(false)` | Run-once code creates a fresh object for each evaluation of a literal | 0055 |
+| `PrefableCompileOptions::setOperationPositions(true)` | Property reads, calls, throws and awaits keep their own source position | 0027, 0028, 0029, 0059 |
+
 ## Patch justifications
 
 Every patch in `base-patches/` and `patches/` starts with a comment explaining

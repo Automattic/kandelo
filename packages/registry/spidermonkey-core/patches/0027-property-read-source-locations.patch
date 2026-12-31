@@ -1,68 +1,164 @@
-# Kandelo patch rationale (Node VM source locations)
+# Purpose: an embedding option, JS::PrefableCompileOptions::
+# setOperationPositions(true), that gives an instruction the source position
+# of its own operation. js/public/CompileOptions.h adds the option, off by
+# default. BytecodeEmitter::updateOperationCoordNotes honors it, here for
+# property reads and for throw. Patches 0028, 0029 and 0059 use the same
+# option for optional chains, calls and await.
 #
-# An exception raised by an ordinary property load belongs to the member
-# being read. Evaluating its receiver or computed key can move the current
-# bytecode source position. Record the member position after that evaluation
-# and before emitting the load. Keep the original bracket through constant
-# folding so spacing and multi-line keys retain their source coordinates.
+# Reason: evaluating an operand moves the current source position, and the
+# instruction after it keeps that position. So a failed read in `a[f()].b`
+# is reported at f(), and `throw f()` at f(). V8 names the member and the
+# throw statement, and Node prints that line with a caret below it.
 #
+# Justification: the emitter alone knows both positions. The positions are
+# visible to every program in error.stack and columnNumber, so an embedding
+# has to ask for the change. With the option off, the compiler emits
+# SpiderMonkey's own bytecode and source notes. With it on, it adds source
+# notes and no instructions. The parse nodes always hold the position of the
+# member's dot, name or bracket, also through constant folding, but only the
+# option reads it.
+#
+# Exit: drop when SpiderMonkey records these positions itself, or gains an
+# equivalent public option.
+--- a/js/public/CompileOptions.h
++++ b/js/public/CompileOptions.h
+@@ -131,6 +131,7 @@
+             JS::Prefs::experimental_explicit_resource_management()),
+ #endif
+         sourcePhaseImports_(JS::Prefs::experimental_source_phase_imports()),
++        operationPositions_(false),
+         throwOnAsmJSValidationFailure_(false) {
+   }
+ 
+@@ -150,6 +151,17 @@
+     return *this;
+   }
+ 
++  // Whether an instruction keeps the source position of its own operation, such
++  // as a property read, a call, a throw or an await, instead of the position of
++  // what its operands evaluated last. This adds source notes and no
++  // instructions. An embedding whose stack traces must name the operation can
++  // turn this on.
++  bool operationPositions() const { return operationPositions_; }
++  PrefableCompileOptions& setOperationPositions(bool enabled) {
++    operationPositions_ = enabled;
++    return *this;
++  }
++
+   // Enable/disable support for parsing '//(#@) source(Mapping)?URL=' pragmas.
+   bool sourcePragmas() const { return sourcePragmas_; }
+   PrefableCompileOptions& setSourcePragmas(bool flag) {
+@@ -190,6 +202,7 @@
+     PrintFields_(explicitResourceManagement_);
+ #  endif
+     PrintFields_(sourcePhaseImports_);
++    PrintFields_(operationPositions_);
+ #  undef PrintFields_
+ 
+     switch (asmJSOption_) {
+@@ -226,6 +239,8 @@
+ 
+   bool sourcePhaseImports_ : 1;
+ 
++  bool operationPositions_ : 1;
++
+   // ==== asm.js options. ====
+   bool throwOnAsmJSValidationFailure_ : 1;
+ 
+@@ -415,6 +430,9 @@
+   bool sourcePhaseImports() const {
+     return prefableOptions_.sourcePhaseImports();
+   }
++  bool operationPositions() const {
++    return prefableOptions_.operationPositions();
++  }
+   bool throwOnAsmJSValidationFailure() const {
+     return prefableOptions_.throwOnAsmJSValidationFailure();
+   }
 --- a/js/src/frontend/BytecodeEmitter.cpp
 +++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -1671,7 +1671,8 @@
+@@ -656,6 +656,13 @@
+   return updateSourceCoordNotes(node->pn_pos.begin);
+ }
+ 
++bool BytecodeEmitter::updateOperationCoordNotes(uint32_t offset) {
++  if (!compilationState.input.options.operationPositions()) {
++    return true;
++  }
++  return updateSourceCoordNotes(offset);
++}
++
+ uint32_t BytecodeEmitter::getOffsetForLoop(ParseNode* nextpn) const {
+   // Try to give the JSOp::LoopHead the same line number as the next
+   // instruction. nextpn is often a block, in which case the next instruction
+@@ -1671,7 +1678,8 @@
  
    while (true) {
      // Walk back up the list, emitting annotated name ops.
 -    if (!emitAtomOp(JSOp::GetProp, pndot->key().atom())) {
-+    if (!updateSourceCoordNotes(pndot->readOffset()) ||
++    if (!updateOperationCoordNotes(pndot->readOffset()) ||
 +        !emitAtomOp(JSOp::GetProp, pndot->key().atom())) {
        return false;
      }
  
-@@ -8197,7 +8198,8 @@
+@@ -8197,7 +8205,8 @@
            return false;
          }
        }
 -      if (!poe.emitGet(prop->key().atom())) {
-+      if (!updateSourceCoordNotes(prop->readOffset()) ||
++      if (!updateOperationCoordNotes(prop->readOffset()) ||
 +          !poe.emitGet(prop->key().atom())) {
          //          [stack] CALLEE THIS?
          return false;
        }
-@@ -8217,7 +8219,8 @@
+@@ -8217,7 +8226,8 @@
          //          [stack] OBJ? OBJ KEY
          return false;
        }
 -      if (!eoe.emitGet()) {
-+      if (!updateSourceCoordNotes(elem->readOffset()) ||
++      if (!updateOperationCoordNotes(elem->readOffset()) ||
 +          !eoe.emitGet()) {
          //          [stack] CALLEE THIS?
          return false;
        }
-@@ -9198,7 +9201,7 @@
+@@ -9198,7 +9208,7 @@
      return false;
    }
  
 -  if (!eoe.emitGet()) {
-+  if (!updateSourceCoordNotes(elem->readOffset()) || !eoe.emitGet()) {
++  if (!updateOperationCoordNotes(elem->readOffset()) || !eoe.emitGet()) {
      //              [stack] ELEM
      return false;
    }
-@@ -12860,7 +12863,8 @@
+@@ -11659,6 +11669,12 @@
+   if (!emitTree(unaryNode->kid(), valueUsage)) {
+     return false;
+   }
++  // An exception from the operand keeps its own position. The throw itself is
++  // at its statement.
++  if (op == JSOp::Throw &&
++      !updateOperationCoordNotes(unaryNode->pn_pos.begin)) {
++    return false;
++  }
+   return emit1(op);
+ }
+ 
+@@ -12854,7 +12870,8 @@
            return false;
          }
        }
 -      if (!poe.emitGet(prop->key().atom())) {
-+      if (!updateSourceCoordNotes(prop->readOffset()) ||
++      if (!updateOperationCoordNotes(prop->readOffset()) ||
 +          !poe.emitGet(prop->key().atom())) {
          //          [stack] PROP
          return false;
        }
-@@ -12888,7 +12892,8 @@
+@@ -12882,7 +12899,8 @@
          //          [stack] OBJ KEY
          return false;
        }
 -      if (!eoe.emitGet()) {
-+      if (!updateSourceCoordNotes(elem->readOffset()) ||
++      if (!updateOperationCoordNotes(elem->readOffset()) ||
 +          !eoe.emitGet()) {
          //          [stack] ELEM
          return false;
@@ -120,10 +216,9 @@
  };
  
  class PropertyAccessBase : public BinaryNode {
-- public:
 +  uint32_t readOffset_;
 +
-+ public:
+  public:
 +  uint32_t readOffset() const { return readOffset_; }
 +  void setReadOffset(uint32_t offset) { readOffset_ = offset; }
 +
@@ -143,10 +238,9 @@
  };
  
  class PropertyByValueBase : public BinaryNode {
-- public:
 +  uint32_t readOffset_;
 +
-+ public:
+  public:
 +  uint32_t readOffset() const { return readOffset_; }
 +  void setReadOffset(uint32_t offset) { readOffset_ = offset; }
 +
@@ -173,10 +267,9 @@
    if (optionalKind == OptionalKind::Optional) {
      MOZ_ASSERT(!handler_.isSuperBase(lhs));
 -    return handler_.newOptionalPropertyByValue(lhs, propExpr, pos().end);
--  }
--  return handler_.newPropertyByValue(lhs, propExpr, pos().end);
 +    return handler_.newOptionalPropertyByValue(lhs, propExpr, pos().end, bracketOffset);
-+  }
+   }
+-  return handler_.newPropertyByValue(lhs, propExpr, pos().end);
 +  return handler_.newPropertyByValue(lhs, propExpr, pos().end, bracketOffset);
  }
  
@@ -201,3 +294,15 @@
      return NodeOptionalElement;
    }
  
+--- a/js/src/frontend/BytecodeEmitter.h
++++ b/js/src/frontend/BytecodeEmitter.h
+@@ -534,6 +534,9 @@
+   [[nodiscard]] bool updateLineNumberNotes(uint32_t offset);
+   [[nodiscard]] bool updateSourceCoordNotes(uint32_t offset);
+   [[nodiscard]] bool updateSourceCoordNotesIfNonLiteral(ParseNode* node);
++  // Give the next instruction the position of its own operation, if the
++  // embedding asked for that (PrefableCompileOptions::operationPositions).
++  [[nodiscard]] bool updateOperationCoordNotes(uint32_t offset);
+ 
+   [[nodiscard]] bool emitCheck(JSOp op, ptrdiff_t delta,
+                                BytecodeOffset* offset);

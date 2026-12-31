@@ -115,7 +115,7 @@
      case JOF_STRING: {
 --- a/js/src/frontend/BytecodeEmitter.h
 +++ b/js/src/frontend/BytecodeEmitter.h
-@@ -1051,7 +1051,8 @@
+@@ -1054,7 +1054,8 @@
    }
  
    [[nodiscard]] bool emitNewPrivateName(TaggedParserAtomIndex bindingName,
@@ -127,7 +127,7 @@
                                           ListNode* classMembers);
 --- a/js/src/frontend/BytecodeEmitter.cpp
 +++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -12075,11 +12075,23 @@
+@@ -12106,11 +12106,23 @@
  }
  
  bool BytecodeEmitter::emitNewPrivateName(TaggedParserAtomIndex bindingName,
@@ -156,7 +156,7 @@
  
    // Add a binding for #name => privatename
    if (!emitLexicalInitialization(bindingName)) {
-@@ -12127,7 +12139,9 @@
+@@ -12158,7 +12170,9 @@
  
      if (!isOptimized) {
        auto privateName = elementName->as<NameNode>().name();

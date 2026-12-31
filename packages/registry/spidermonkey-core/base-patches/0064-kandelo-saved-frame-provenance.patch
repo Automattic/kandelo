@@ -1,17 +1,20 @@
-# Kandelo patch rationale (S21)
+# Purpose: record in each saved stack frame which compilation it came from:
+# the kind of source (script, eval, Function, Wasm), the source's identity,
+# and one opaque reference that belongs to the embedding
+# (js/src/vm/SavedFrame.h, SavedStacks.cpp, JSContext.h).
 #
-# Node diagnostics need real compilation identity and source after scripts
-# or contexts disappear. Capture generic facts while the script is live and
-# retain one opaque native metadata reference per saved frame. The bridge
-# owns the shared source registry and release policy; a filename lookup would
-# confuse distinct compilations, and the OS cannot capture engine provenance.
-# The hook contains no untraced JS edges and may not run JavaScript.
-# An explicit throw must retain its own statement location after evaluating its
-# operand. Node uses that frame to underline the throw independently of the
-# error creation frame. Revisit this hunk if upstream tracks that position.
+# Reason: Node's diagnostics name the script or context of a frame and print
+# its source line after that script or context is gone. A lookup by file name
+# would confuse two compilations of one name.
 #
-# Source-only cleanup; not rebuilt or behavior-qualified. Retention remains
-# subject to README.md: Future work: platform omissions.
+# Justification: only the engine sees the script while the frame is captured,
+# and no host interface can supply it later. The bridge owns the registry
+# behind the reference and decides when to release it. The callback holds no
+# untraced JavaScript references and may not run JavaScript. Without it no
+# reference is recorded. Frames of different sources at one position are no
+# longer the same object; nothing a program can read differs.
+#
+# Exit: drop when SpiderMonkey's saved frames carry this information.
 
 --- a/js/src/vm/SavedFrame.h
 +++ b/js/src/vm/SavedFrame.h
@@ -258,16 +261,3 @@
 
    JSRuntime* runtime() { return runtime_; }
    const JSRuntime* runtime() const { return runtime_; }
---- a/js/src/frontend/BytecodeEmitter.cpp
-+++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -11660,4 +11660,10 @@
-     return false;
-   }
-+  // Evaluating the operand can move the current source position. An exception
-+  // from that evaluation keeps its own position. Attribute the explicit
-+  // throw instruction itself to the statement that raises the exception.
-+  if (op == JSOp::Throw && !updateSourceCoordNotes(unaryNode->pn_pos.begin)) {
-+    return false;
-+  }
-   return emit1(op);
- }

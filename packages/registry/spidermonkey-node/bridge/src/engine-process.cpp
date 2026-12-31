@@ -297,8 +297,9 @@ JSContext* NewProcessContext(){
   // Every compile copies these context options, so module, script, eval and
   // Function code all get the fresh-object bytecode.
   JS::ContextOptionsRef(cx).compileOptions().setSingletonLiterals(false);
-  // V8 places a function waiting on an await at the await expression, and stack
-  // traces show it. The engine otherwise keeps the operand's position.
+  // V8 places a failed property read, a call, a throw and a waiting await at
+  // that operation, and stack traces show it. The engine otherwise keeps the
+  // position of the operand it evaluated last.
   JS::ContextOptionsRef(cx).compileOptions().setOperationPositions(true);
   // The shared ESR engine sweeps its tenured ArrayBuffer backing in the
   // nonincremental collector on the calling thread. Check the configuration
