@@ -49,6 +49,7 @@ async function run(
     }, {
       kernelMaxPages: 1024,
       ...(program.fault ? { env: [`${program.fault}=once`] } : {}),
+      ...(program.directSyscalls === false ? { directSyscalls: false } : {}),
     });
     try {
       await internals(host).start({ from: await load(image), kernel: await load("kernel.wasm"), transferImage: true });

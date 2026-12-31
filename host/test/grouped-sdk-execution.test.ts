@@ -28,6 +28,7 @@ async function onMachine<T>(
   }, {
     kernelMaxPages: 1024,
     memoryGroups: TEST_MEMORY_GROUPS,
+    ...(program.directSyscalls === false && { directSyscalls: false }),
   });
   // The kernel Worker gets a copy of the environment.
   if (program.fault) vi.stubEnv(program.fault, "once");
@@ -91,7 +92,8 @@ describe("programs of a memory group on Node", () => {
 });
 
 // What a program may do does not depend on where its memory is.
-it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "detached-threads", "mapping", "legacy-mapping", "resident", "private-file"])(
+it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "detached-threads", "mapping", "legacy-mapping", "resident", "private-file",
+  "fork-during-calls", "shared-copy-out", "copy-on-write-results"])(
   "runs %s in a memory of its own", async (name) => {
     const { ordinary } = files.build(groupedProgram(name));
     const run = await runCentralizedProgram({ programPath: ordinary.programPath, argv: [`grouped-sdk-${name}`, "ordinary"],

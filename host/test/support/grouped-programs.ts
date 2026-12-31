@@ -30,6 +30,11 @@ export interface GroupedProgram {
   readonly processes?: number;
   readonly tasks?: number;
   readonly maximumPages?: number;
+  /** Whether `fork` in its group shares pages until one is written. */
+  readonly copyOnWrite?: boolean;
+  /** `false`: its calls all go to the kernel's Worker, and none runs in its
+   * own threads. */
+  readonly directSyscalls?: false;
 }
 
 /** Where a program finds what it execs. */
@@ -37,7 +42,7 @@ export const EXEC_TARGET = "/bin/grouped-exec-target";
 
 const EXEC_READY = [/^exec-ready /, "k"] as const;
 
-export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
+const PROGRAMS: readonly GroupedProgram[] = [
   { name: "in-thread", prints: ["grouped-sdk-in-thread PASS"] },
   { name: "epoll", prints: ["grouped-sdk-epoll PASS"] },
   { name: "legacy-mapping", args: ["grouped"], prints: ["grouped-sdk-legacy-mapping PASS"] },
@@ -59,6 +64,12 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
   { name: "room", prints: ["grouped-sdk-room PASS 25"], groupPages: 512, processes: 2, tasks: 2 },
   // A thread finds no room, and gets some once there is.
   { name: "pthread-rollback", prints: ["grouped-sdk-pthread-rollback PASS"], groupPages: 196 },
+  // The kernel writes results in the calling thread, or in its own Worker.
+  { name: "copy-on-write-results", prints: ["grouped-sdk-copy-on-write-results PASS"], maximumPages: 2048 },
+  { name: "fork-during-calls", prints: ["grouped-sdk-fork-during-calls PASS"] },
+  { name: "shared-copy-out", prints: ["grouped-sdk-shared-copy-out PASS"] },
+  { name: "copy-on-write-grace", prints: ["grouped-sdk-copy-on-write-grace PASS"] },
+  { name: "copy-on-write", args: ["copies"], prints: ["grouped-sdk-copy-on-write PASS copies"] },
   // Programs that are killed while they compute, wait in the kernel, or wait
   // for each other.
   {
@@ -97,6 +108,28 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
     prints: ["grouped-sdk-exec-rollback PASS 16 allocation"], answers: [[/^exec-returned /, "k"]], groupPages: 196,
   },
 ];
+
+/** The programs above that fork, or whose pages the kernel writes after one
+ * did, once more in a group that shares pages at fork. */
+const COPY_ON_WRITE = ["fork", "pthread-fork", "anonymous-shared", "fork-refused", "room",
+  "fork-during-calls", "shared-copy-out", "copy-on-write-grace", "copy-on-write-results"];
+
+export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
+  ...PROGRAMS,
+  ...PROGRAMS.filter(({ name }) => COPY_ON_WRITE.includes(name)).map((program) => sharingPages(program)),
+  sharingPages(PROGRAMS.find(({ name }) => name === "copy-on-write")!, { args: ["shares"],
+    prints: ["grouped-sdk-copy-on-write PASS shares"] }),
+  { ...sharingPages(PROGRAMS.find(({ name }) => name === "copy-on-write-results")!),
+    name: "copy-on-write-results-in-kernel-worker", directSyscalls: false },
+  // No page is left in the group: calls refuse, and lose nothing.
+  { name: "copy-on-write-full", copyOnWrite: true, prints: ["grouped-sdk-copy-on-write-full PASS"], groupPages: 640 },
+  { name: "copy-on-write-full-in-kernel-worker", source: "copy-on-write-full", copyOnWrite: true, directSyscalls: false,
+    prints: ["grouped-sdk-copy-on-write-full PASS"], groupPages: 640 },
+];
+
+function sharingPages(program: GroupedProgram, others: Partial<GroupedProgram> = {}): GroupedProgram {
+  return { ...program, source: program.source ?? program.name, name: `${program.name}-sharing-pages`, copyOnWrite: true, ...others };
+}
 
 /** One that waits for input. */
 export const HOLDER: GroupedProgram = { name: "inspection", prints: [] };
@@ -168,8 +201,8 @@ export class GroupedConsole {
   }
 }
 
-export function groupOf({ groupPages = 2048, processes = 8, tasks = 1024 }: GroupedProgram): MemoryGroupLaunch {
-  return memoryGroupOfPages(groupPages, { maximumProcesses: processes, maximumTasks: tasks });
+export function groupOf({ groupPages = 2048, processes = 8, tasks = 1024, copyOnWrite }: GroupedProgram): MemoryGroupLaunch {
+  return memoryGroupOfPages(groupPages, { maximumProcesses: processes, maximumTasks: tasks, ...(copyOnWrite && { copyOnWrite }) });
 }
 
 /** Resolves to whether process `pid` is gone. A host hears of an exit first: its
