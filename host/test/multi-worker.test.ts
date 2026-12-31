@@ -25,7 +25,6 @@ import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ProcessMemoryRefusedError } from "../src/process-memories";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
-import { selectRootfsIoBytes } from "../src/runtime-memory-profile";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -1484,7 +1483,7 @@ describe("a machine without a root filesystem", () => {
     );
     await worker.init(loadKernelWasm());
     const { limit } = worker.rootfsIoMemory();
-    expect(limit).toBe(selectRootfsIoBytes());
+    expect(limit).toBe(128 * 1024 * 1024);
 
     // `(module (import "env" "memory" (memory 18 1024 shared)))` and an
     // unnamed custom section. The budget charges two bytes for each byte

@@ -374,7 +374,7 @@ moves records:
   display records exist.
 - After either call, the host drains the kernel's wake events, so freed room
   or a decided wait reaches the guest.
-- `kernel_kgpu_attach` says at init whether the host can run an executor, and
+- `kernel_start` says at init whether the host can run an executor, and
   whether it renders. Without a renderer, context creation answers `-19`.
 - The kernel starts and stops the host's GPU worker with device notices, and
   `kernel_kgpu_worker_event` tells it when that worker serves or is gone.

@@ -41,7 +41,6 @@ import {
   DESKTOP_MEMORY_PROFILE,
   detectRuntimeMemoryProfile,
   selectKernelMaxPages,
-  selectRootfsMetadataBytes,
   selectVfsFileReadBytes,
   type RuntimeMemoryProfile,
 } from "./runtime-memory-profile";
@@ -905,7 +904,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             ...this.processLimits(),
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
-            rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.memoryProfile.kernelMaxPages),
+            rootfsMetadataBytes: this.options.rootfsMetadataBytes,
             exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
             memoryProfileId: this.memoryProfile.id,

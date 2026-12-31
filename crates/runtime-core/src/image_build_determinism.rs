@@ -35,7 +35,7 @@
 //!
 //! * No syscall, ioctl, `/proc` file or device enables, disables or
 //!   reconfigures it. The only entry point is the host-called kernel export
-//!   `kernel_set_image_build_determinism`, and guests cannot call kernel
+//!   `kernel_start`, and guests cannot call kernel
 //!   exports.
 //! * It is set at most once, and only before the first user process exists
 //!   (the export enforces that). A kernel that has run a guest on real

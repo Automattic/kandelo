@@ -8,7 +8,7 @@
 //!
 //! - an **immutable base layer** — dirs, symlinks, and regular-file *metadata*
 //!   owned in Rust, built at boot by the kernel parsing the VFS image itself
-//!   ([`load_image`], reached through `kernel_rootfs_load_image`). An ordinary
+//!   ([`load_image`], reached through `kernel_start`). An ordinary
 //!   base file's bytes are read on demand from that image (the host serves
 //!   positioned reads of it through `host_image_read`); a deferred file's bytes
 //!   are resolved by the host from the URI the image recorded and kept and
@@ -1469,7 +1469,7 @@ fn split_components(path: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Master switch for in-kernel rootfs authority over `/`. Defaults OFF; the
-/// host enables it at boot (`kernel_set_rootfs_enabled`) once the image has
+/// host enables it at boot (`kernel_start`) once the image has
 /// loaded, so a kernel with no image never claims `/`.
 static ROOTFS_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -2440,7 +2440,7 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
 /// needs no mutation to serve a block; a host-backed source needs `&mut` on the
 /// byte-source closure, so the closure lives behind a `RefCell`. The kernel is
 /// single-threaded through this path (the whole tree build runs inside one
-/// `kernel_rootfs_load_image` call), so a borrow conflict is a bug rather than
+/// `kernel_start` call), so a borrow conflict is a bug rather than
 /// contention, and `try_borrow_mut` reports it as `EIO` instead of panicking.
 ///
 /// File content is read through the page cache (`crate::page_cache`), which

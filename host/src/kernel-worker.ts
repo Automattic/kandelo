@@ -69,7 +69,8 @@ import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
-import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsMetadataBytes } from "./runtime-memory-profile";
+import { selectRootfsHostMetadataBytes } from "./runtime-memory-profile";
+import { encodeComputerStart } from "./computer-start";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { isImageIntegrity, sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
@@ -143,7 +144,6 @@ import {
 import type { ResolvedStore } from "./vfs/resolved-store";
 import {
   ExchangeSourceCache,
-  type ExchangeActivation,
   type ExchangeRangeRequester,
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
@@ -268,7 +268,6 @@ import {
 } from "./host-adapter-manifest";
 import {
   ABI_CONTRACT_SECTION,
-  DEFAULT_KERNEL_MAX_PAGES,
   readWasmCustomSectionPayload,
 } from "./constants";
 import {
@@ -470,19 +469,6 @@ const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
 
-/**
- * In-kernel tmpfs: the scratch mounts (`/tmp`, `/run`,
- * `/dev/shm`) are served by the Rust kernel, not by a host
- * filesystem. This is the unconditional authority.
- */
-function enableKernelTmpfs(instance: WebAssembly.Instance): void {
-  const fn = instance.exports.kernel_set_tmpfs_enabled as
-    | ((enabled: number) => number)
-    | undefined;
-  if (typeof fn === 'function') {
-    fn(1);
-  }
-}
 
 /** What libc says of a request whose wait `pthread_cancel` may end. */
 const CANCEL_WAKES = CHANNEL_REQUEST_FLAG_CANCELLATION_POINT | CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
@@ -1133,7 +1119,7 @@ export class CentralizedKernelWorker {
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
    * kernel keeps resolved bytes in. The worker entry hands both in via
-   * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
+   * {@link configureRootfsOverlay} before `init()`; `#startComputer`
    * installs them once the kernel instance exists. The kernel owns the bytes
    * from the first one (`runtime-core::resolved`). Null until configured.
    */
@@ -1150,8 +1136,8 @@ export class CentralizedKernelWorker {
   readonly #deferredWaiters = new Set<() => void>();
   /**
    * Whether the overlay's `/` mount was configured `nosuid`. Handed in via
-   * {@link configureRootfsOverlay}; `#maybeLoadKernelRootfs` publishes it to the
-   * kernel (`kernel_set_rootfs_nosuid`) before enabling rootfs authority so an
+   * {@link configureRootfsOverlay}; `#startComputer` publishes it to the
+   * kernel (`kernel_start`) before enabling rootfs authority so an
    * overlay-served setuid/setgid exec target elevates (or, on a nosuid mount,
    * does not) exactly as one on any other mount would. Defaults set-ID
    * honoring.
@@ -1160,8 +1146,8 @@ export class CentralizedKernelWorker {
   /**
    * Length of the `/` VFS image, whose positioned reader supplies its bytes.
    *
-   * `#maybeLoadKernelRootfs` installs the positioned byte reader and
-   * asks the kernel to parse the image itself (`kernel_rootfs_load_image`). The
+   * `#startComputer` installs the positioned byte reader and
+   * asks the kernel to parse the image itself (`kernel_start`). The
    * host resolves no names: the kernel mounts the image's own filesystem, walks
    * it, and reads where the image's deferred files are. What the host still
    * supplies is bytes the image does not carry — a URL-backed lazy file's and a
@@ -2421,7 +2407,7 @@ export class CentralizedKernelWorker {
   /**
    * Hand the kernel's rootfs the `/` image and its deferred resolution. Called by the
    * worker entry, which owns the image byte source, before {@link init}.
-   * `#maybeLoadKernelRootfs` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
+   * `#startComputer` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
    * entry simply never calls this).
    *
    * The kernel parses the image itself. The host supplies bytes, not a tree.
@@ -2648,8 +2634,6 @@ export class CentralizedKernelWorker {
       let status = -EIO;
       this.#runImmediateKernelEntry("open the saved computer", (entry) => {
         const instance = this.#kernelInstanceForEntry(entry);
-        failure = this.#configureRootfs(instance);
-        if (failure !== undefined) return;
         const open = instance.exports.kernel_disk_open as (...args: number[]) => number;
         status = open(flags, ...base);
       });
@@ -2731,7 +2715,7 @@ export class CentralizedKernelWorker {
     let failure: Error | undefined;
     this.#runImmediateKernelEntry("check the disk image", entry => {
       const instance = this.#kernelInstanceForEntry(entry);
-      failure = this.#readRootfsImage(instance, true);
+      failure = this.#checkImageForDisk(instance);
     });
     if (failure !== undefined) throw failure;
   }
@@ -2811,149 +2795,68 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  /**
-   * Tell the kernel how much it may keep for pipes, sockets, shared mappings
-   * and file caches. This is a limit of the machine, whether or not it has a
-   * `/` image.
-   */
-  #setKernelIoBudget(instance: WebAssembly.Instance): void {
-    const setIoBudget = instance.exports.kernel_rootfs_set_io_budget_bytes as ((limit: number) => number) | undefined;
-    if (typeof setIoBudget !== "function") throw new Error("kernel lacks I/O budget export");
-    const ioBudgetBytes = selectRootfsIoBytes(this.config.kernelMaxPages);
-    const ioBudgetStatus = setIoBudget(ioBudgetBytes);
-    if (ioBudgetStatus !== 0) {
-      throw Object.assign(new Error(`kernel refused I/O budget ${ioBudgetBytes} bytes (errno ${-ioBudgetStatus})`), { errno: -ioBudgetStatus });
-    }
-  }
-
-  /**
-   * If a rootfs overlay image was configured, have the kernel parse it and
-   * install the byte provider before any guest filesystem op runs: publish the
-   * wall clock (so base entries are not epoch-stamped), install the image byte
-   * window, ask the kernel to load the image, wire the provider, then enable
-   * rootfs authority.
-   *
-   * There is no host-walked fallback. The host no longer builds a tree, so a
-   * failure here has no second opinion to fall back to and must not silently
-   * become a `/`-less boot: it throws, and the boot fails at the real cause.
-   */
-  #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
-    this.#statLeaseSupported = false;
-    this.#rootfsFormatVersion = undefined;
-    if (this.#rootfsImageLength === 0 || this.#rootfsResolution === null) return;
-    const memory = this.#kernelMemory;
-    if (memory === null) return;
-
-    const enable = instance.exports.kernel_set_rootfs_enabled as
-      | ((enabled: number) => number)
-      | undefined;
-    if (typeof enable !== "function") {
-      throw new Error("kernel wasm is missing the rootfs overlay exports required to own `/`");
-    }
-    const refused = this.#configureRootfs(instance)
-      ?? this.#readRootfsImage(instance, false);
-    if (refused !== undefined) return refused;
-    // Publish the `/` mount's set-ID policy before enabling authority. A kernel
-    // that predates the export keeps its built-in default (set-ID honoring),
-    // visible as the real behavior it is rather than silently patched. Only a
-    // `nosuid` mount needs the call; the honoring default matches the kernel's.
-    const setNosuid = instance.exports.kernel_set_rootfs_nosuid as
-      | ((nosuid: number) => number)
-      | undefined;
-    if (typeof setNosuid === "function") {
-      setNosuid(this.#rootfsNosuid ? 1 : 0);
-    }
-    enable(1);
-    this.#adoptRootfs(instance);
-
-    // The positioned reader remains installed for image-backed files.
-  }
-
-  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
-  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
-    const imageLength = this.#rootfsImageLength;
-    const imageRead = this.#rootfsImageRead;
-    if (imageRead === null) throw new Error("rootfs image has no byte reader");
-    const loadImage = instance.exports.kernel_rootfs_load_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    const checkDiskImage = instance.exports.kernel_disk_check_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
-      throw new Error("kernel wasm is missing the exports that read the `/` image");
-    }
-
-    // The image byte window is installed FIRST, because the kernel calls
-    // straight back out through it.
+  /** The kernel reads the image of `/` through this, piece by piece. */
+  #provideRootfsImage(): void {
+    const length = this.#rootfsImageLength;
+    const read = this.#rootfsImageRead;
+    if (read === null) throw new Error("rootfs image has no byte reader");
     this.#kernel.setRootfsImageProvider((offset, dest) => {
       const start = Number(offset);
-      if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
-      if (start >= imageLength) return 0; // end of image
-      return imageRead(start, dest);
+      if (!Number.isSafeInteger(start) || start < 0) return -EINVAL;
+      return start >= length ? 0 : read(start, dest);
     });
-    const imageLenLo = imageLength >>> 0;
-    const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
+  }
+
+  /** Have the kernel check the image that a new computer's disk is made of. */
+  #checkImageForDisk(instance: WebAssembly.Instance): Error | undefined {
+    this.#provideRootfsImage();
+    const { kernel_rootfs_check_image: checkImage, kernel_disk_check_image: checkDiskImage } =
+      instance.exports as Record<string, (...args: number[]) => number>;
+    const imageLength = this.#rootfsImageLength;
+    const length = [imageLength >>> 0, Math.floor(imageLength / 0x1_0000_0000)] as const;
     const integrity = this.#rootfsImageIntegrity;
     if (integrity !== null) {
-      const checkImage = instance.exports.kernel_rootfs_check_image as
-        ((...args: number[]) => number) | undefined;
-      if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
-      const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-        sha256Words(integrity.imageSha256);
-      const intact = integrity.length !== imageLength ? 0
-        : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
+      const intact = checkImage!(...length, ...sha256Words(integrity.imageSha256));
       if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
       if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
-    const loaded = forDisk
-      ? checkDiskImage(imageLenLo, imageLenHi)
-      : loadImage(imageLenLo, imageLenHi);
-    if (loaded < 0) {
-      // An image that must be built again gets a hint: a bare errno is none.
-      const hint = loaded === -ERRNO.ENOMEM
-        ? `; rootfs metadata budget is ${selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages)} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
-        : loaded === -ERRNO.EOPNOTSUPP ? "; it is in a format from before KIFS v3 and must be rebuilt"
-        : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
-        : "";
-      return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
-    }
+    const loaded = checkDiskImage!(...length);
+    if (loaded >= 0) return undefined;
+    // An image that must be built again gets a hint: a bare errno is none.
+    const hint = loaded === -ERRNO.ENOMEM ? "; the rootfs metadata budget is too small for it"
+      : loaded === -ERRNO.EOPNOTSUPP ? "; it is in a format from before KIFS v3 and must be rebuilt"
+      : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
+      : "";
+    return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
   }
 
-  /** What the kernel needs before it mounts any `/`. */
-  #configureRootfs(instance: WebAssembly.Instance): Error | undefined {
-    const setNow = instance.exports.kernel_set_rootfs_now as
-      | ((secLo: number, secHi: number, nsec: number) => number)
-      | undefined;
-    const setMetadataBudget = instance.exports.kernel_rootfs_set_metadata_budget_bytes as
-      | ((limit: number) => number)
-      | undefined;
-    if (
-      typeof setNow !== "function" ||
-      typeof setMetadataBudget !== "function"
-    ) {
-      throw new Error(
-        "kernel wasm is missing the rootfs overlay exports required to own `/`",
-      );
-    }
-
-    const metadataBudgetBytes = selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages);
-    const budgetStatus = setMetadataBudget(metadataBudgetBytes);
-    if (budgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused rootfs metadata budget ${metadataBudgetBytes} bytes (errno ${-budgetStatus})`), { errno: -budgetStatus });
-    }
-
-    const nowMs = Date.now();
-    const nowSec = Math.floor(nowMs / 1000);
-    // Hoist the clock control scalars so the kernel-export call site carries
-    // only reviewed scalar identifiers (no arithmetic operators), matching the
-    // scratch-contract audit's exact-key convention for kernel_* export calls.
-    const rootfsNowSecLo = nowSec >>> 0;
-    const rootfsNowSecHi = Math.floor(nowSec / 0x1_0000_0000);
-    const rootfsNowNsec = (nowMs % 1000) * 1_000_000;
-    setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec);
+  /** Start the computer. The kernel says why it does not start. */
+  #startComputer(savedComputer: boolean, contract: Uint8Array | null): void {
     const resolution = this.#rootfsResolution;
     if (resolution !== null) this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
+    const hasImage = this.#rootfsImageLength !== 0 && resolution !== null && !savedComputer;
+    if (hasImage) this.#provideRootfsImage();
+    const record = encodeComputerStart({
+      config: this.config, contract, gpu: this.config.gpu ?? this.#kgpuHost?.abilities,
+      image: hasImage ? { length: this.#rootfsImageLength, integrity: this.#rootfsImageIntegrity } : undefined,
+      nosuid: this.#rootfsNosuid, savedComputer,
+    });
+    this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.#exchangeSources.read(source, offset, dest));
+    let refused: Error | undefined;
+    this.#runImmediateKernelEntry("start the computer", (entry) => {
+      const scratch = this.#requireMainScratchRegion();
+      refused = scratch.withLease((lease) => {
+        lease.copyFrom(record);
+        const errno = -this.#invokeEntryScratchExport(entry, lease, "kernel_start",
+          [record.byteLength, lease.exportPointer(0, scratch.capacity), scratch.capacity]);
+        if (errno === 0) return undefined;
+        const length = new DataView(lease.copyOut(0, 4).buffer).getUint32(0, true);
+        return Object.assign(new Error(new TextDecoder().decode(lease.copyOut(4, length))), { errno });
+      });
+      if (refused === undefined && hasImage) this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
+    });
+    // WHY not throw above: that would be fatal to the kernel, which only says no.
+    if (refused !== undefined) throw refused;
   }
 
   /** Ask what the kernel mounted. */
@@ -3249,7 +3152,7 @@ export class CentralizedKernelWorker {
    * Initialize the kernel.
    * Loads kernel Wasm and validates the host adapter ABI.
    */
-  async init(kernelWasmBytes: BufferSource, deferRootfsMount = false): Promise<void> {
+  async init(kernelWasmBytes: BufferSource, savedComputer = false): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
     }
@@ -3285,7 +3188,6 @@ export class CentralizedKernelWorker {
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError("kernel initialization completion");
     }
-    let rootfsLoadFailure: Error | undefined;
     let initializedRuntime: {
       readonly mainScratch: KernelScratchRegion;
       readonly tcpScratch: KernelScratchRegion;
@@ -3315,16 +3217,10 @@ export class CentralizedKernelWorker {
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
         this.#netGatewayBytes = readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "netGateway");
-        // The reader of Wasm files, which judges a program as `exec` does. The
-        // kernel cannot know its own stamp: it is put on the finished file.
+        // The reader of Wasm files, which judges a program as `exec` does.
         this.#wasmReader = new WasmReader(new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "wasmReader"),
         ), contract);
-        if (contract !== null) {
-          const parts = new DataView(contract.buffer, contract.byteOffset, 32);
-          const setContract = instance.exports.kernel_set_program_contract as (...parts: bigint[]) => void;
-          setContract(...[0, 8, 16, 24].map((at) => parts.getBigUint64(at, true)));
-        }
         // And the rewriter that adds retirement checks to the programs a
         // JavaScriptCore host loads (crates/retirement-checks). Its Worker
         // starts now, so the first launch does not wait for that too.
@@ -3337,52 +3233,6 @@ export class CentralizedKernelWorker {
             service: new RetirementChecksService(this.config.retirementChecksWorker, module),
           };
         }
-
-        // Before anything else touches the kernel: an image builder's kernel
-        // answers the wall clock and entropy from the build's seed and epoch
-        // (`KernelConfig.imageBuildDeterminism`, set only by the Node host's
-        // image builders; `crates/runtime-core/src/image_build_determinism.rs`
-        // has the design and why it is safe only there). A kernel without the
-        // export is refused rather than run on real entropy: a build that
-        // asked for determinism and did not get it would ship
-        // non-reproducible bytes under a reproducible cache key.
-        const determinism = this.config.imageBuildDeterminism;
-        if (determinism !== undefined) {
-          const enableDeterminism = instance.exports.kernel_set_image_build_determinism as
-            | ((seedLo: number, seedHi: number, epochLo: number, epochHi: number) => number)
-            | undefined;
-          const [seedLo, seedHi, epochLo, epochHi] = [determinism.seed, determinism.epochSeconds]
-            .flatMap((value) => [value >>> 0, Math.floor(value / 0x1_0000_0000)]);
-          const enabled = typeof enableDeterminism === "function"
-            ? enableDeterminism(seedLo, seedHi, epochLo, epochHi)
-            : -38; // ENOSYS: a kernel that predates the mode must be rebuilt
-          if (enabled < 0) {
-            throw new Error(`kernel_set_image_build_determinism failed with errno ${-enabled}`);
-          }
-        }
-
-        // Report the host's processors before any guest can ask how many
-        // there are. An older kernel without the export keeps one.
-        const cpuCount = this.config.cpuCount;
-        const setCpuCount = instance.exports.kernel_set_cpu_count as
-          | ((count: number) => number)
-          | undefined;
-        if (cpuCount !== undefined && typeof setCpuCount === "function") {
-          setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0);
-        }
-
-        this.#setKernelIoBudget(instance);
-
-        // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
-        // tree to the in-kernel rootfs, before any guest filesystem op runs.
-        enableKernelTmpfs(instance);
-        if (!deferRootfsMount) rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance);
-        if (rootfsLoadFailure !== undefined) return undefined;
-        this.#initExchange(instance);
-
-        // Blocking-wait deadlines are kernel state on CLOCK_MONOTONIC, not
-        // host wall-clock arithmetic. Hand that authority over before any
-        // guest can issue a timed poll/select/epoll/sigtimedwait.
 
         // Allocate scratch from the kernel heap. Host-side memory.grow() would
         // create pages unknown to dlmalloc and let later Rust allocations
@@ -3421,12 +3271,12 @@ export class CentralizedKernelWorker {
         return undefined;
       },
     );
-    if (rootfsLoadFailure !== undefined) throw rootfsLoadFailure;
     if (deferred || initializedRuntime === undefined) {
       throw new KernelReentrantEntryError("kernel initialization completion");
     }
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
+    this.#startComputer(savedComputer, contract);
 
     if (this.io.network) this.io.network.changed = (handle) => this.#networkChanged(handle);
     // WHY only on request: a machine is sandboxed. A program that listens
@@ -3444,10 +3294,6 @@ export class CentralizedKernelWorker {
     }
 
     this.#initialized = true;
-    // Every machine with a kgpu host is a kgpu display machine (the Rust
-    // GPU switch), set once, before any process can make a GPU buffer or a
-    // GL context.
-    if (this.#kgpuHost) this.attachKgpu(this.#kgpuHost.attachFlags);
     // In-thread kernels: have descriptors ready for the first process.
     if (this.#directSyscallsEnabled) this.#armDirectDoorbellAtInit();
   }
@@ -3634,22 +3480,6 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("kernel process creation");
     }
     return createdPid;
-  }
-
-  /** Provision the machine's memory-group budget once, in bytes, with this
-   * adapter's platform facts. The kernel creates every group and charges it
-   * against this total. */
-  configureMemoryGroupMachine(totalBytes: number, maximumGroups: number, platformFlags = 0): number {
-    if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !memoryGroupU32(maximumGroups, platformFlags)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("configure memory-group machine", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const configure = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_configure_machine;
-      if (typeof configure !== "function") this.#memoryGroupProtocolError("Missing machine configuration export");
-      result = this.#checkedMemoryGroupStatus((configure as CallableFunction)(BigInt(totalBytes), maximumGroups, platformFlags) as number);
-      return undefined;
-    });
-    return result;
   }
 
   /** Where the kernel says the next image of `pid` belongs: undefined for no
@@ -3959,15 +3789,6 @@ export class CentralizedKernelWorker {
   // returns the executor's answers through `completeKgpu()`. Both can free
   // outbox room for a request the host is retrying after EAGAIN, or decide a
   // parked wait, so each drains the kernel's wake events in its own entry.
-
-  /** Say what this host can run (`kernel_kgpu_attach`). */
-  attachKgpu(flags: number): void {
-    this.#runImmediateKernelEntry("attach kgpu", entry => {
-      const attach = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_attach as (flags: number) => void;
-      attach(flags);
-      return undefined;
-    });
-  }
 
   /** The GPU worker `generation` serves, or is proven gone. */
   #kgpuWorkerEvent(generation: number, event: "ready" | "gone"): void {
@@ -10706,47 +10527,10 @@ export class CentralizedKernelWorker {
     this.#exchangeRangeRequester?.(source, offset, length);
   });
   #exchangeRangeRequester: ExchangeRangeRequester | null = null;
-  #exchangeByteLimit: number | null = null;
-  #exchangeActivation: ExchangeActivation = "on-demand";
 
   /** Who offered the files, and so has their bytes. */
   setExchangeRangeRequester(requestRange: ExchangeRangeRequester): void {
     this.#exchangeRangeRequester = requestRange;
-  }
-
-  /** The embedder's `exchange.activation`, applied at boot. */
-  setExchangeActivation(mode: ExchangeActivation): void {
-    this.#exchangeActivation = mode;
-  }
-
-  /** The quota for `work/` and `outbox/`, applied at boot. */
-  setExchangeByteLimit(bytes: number): void {
-    this.#exchangeByteLimit = bytes;
-  }
-
-  #initExchange(instance: WebAssembly.Instance): void {
-    const init = instance.exports.kernel_exchange_init as
-      | ((lo: number, hi: number) => number)
-      | undefined;
-    if (typeof init !== "function") {
-      throw new Error("kernel lacks kernel_exchange_init; rebuild the kernel for this ABI");
-    }
-    const nonce = new Uint32Array(2);
-    globalThis.crypto.getRandomValues(nonce);
-    init(nonce[0]!, nonce[1]!);
-    if (this.#exchangeByteLimit !== null) {
-      const configure = instance.exports.kernel_exchange_configure as
-        (lo: number, hi: number) => number;
-      const limit = this.#exchangeByteLimit;
-      const result = configure(limit >>> 0, Math.floor(limit / 0x1_0000_0000));
-      if (result < 0) throw new Error(`kernel_exchange_configure failed with errno ${-result}`);
-    }
-    const configureActivation = instance.exports.kernel_exchange_configure_activation as
-      (mode: number) => number;
-    const configured = configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0);
-    if (configured < 0) throw new Error(`kernel_exchange_configure_activation failed with errno ${-configured}`);
-    this.#kernel.setExchangeSourceProvider((source, offset, dest) =>
-      this.#exchangeSources.read(source, offset, dest));
   }
 
   /** The side that offered `source` answered a range request. */
@@ -10802,11 +10586,11 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Say who plays the machine's sound, and return its versioned shared ring.
-   * If the host plays it, this Worker observes the AudioWorklet's cursor.
+   * The versioned shared ring with the computer's sound. If the host plays it
+   * (`KernelConfig.sound`), this Worker observes the AudioWorklet's cursor.
    * Otherwise the kernel plays it to nowhere, in real time.
    */
-  claimPcmTransport(hostPlays: boolean): PcmTransportDescriptor {
+  pcmTransport(): PcmTransportDescriptor {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#pcmTransportDescriptor) return this.#pcmTransportDescriptor;
     if (
@@ -10814,13 +10598,12 @@ export class CentralizedKernelWorker {
       this.#kernelInstance === null ||
       this.#kernelMemory === null
     ) {
-      throw new Error("kernel is not initialized for PCM transport claim");
+      throw new Error("kernel is not initialized for its sound");
     }
 
     let descriptor: PcmTransportDescriptor | null = null;
-    let claimResult: number | null = null;
     let exportMissing = false;
-    this.#runImmediateKernelEntry("PCM transport claim", (entry) => {
+    this.#runImmediateKernelEntry("PCM transport", (entry) => {
       const exports = this.#kernelInstanceForEntry(entry).exports;
       const ptrFn = exports.kernel_pcm_transport_ptr as
         | (() => number | bigint)
@@ -10828,13 +10611,9 @@ export class CentralizedKernelWorker {
       const lenFn = exports.kernel_pcm_transport_len as
         | (() => number)
         | undefined;
-      const claimFn = exports.kernel_pcm_claim_transport as
-        | ((mode: number) => number)
-        | undefined;
       if (
         typeof ptrFn !== "function" ||
-        typeof lenFn !== "function" ||
-        typeof claimFn !== "function"
+        typeof lenFn !== "function"
       ) {
         exportMissing = true;
         return undefined;
@@ -10882,28 +10661,17 @@ export class CentralizedKernelWorker {
       }) as PcmTransportDescriptor;
       validatePcmTransport(candidate);
       descriptor = candidate;
-      claimResult = claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent);
       return undefined;
     });
 
     if (exportMissing) {
       throw new Error("kernel does not expose a shared PCM transport");
     }
-    if (descriptor === null || claimResult === null) {
-      throw new Error("kernel did not complete the PCM transport claim");
-    }
-    if (!Number.isSafeInteger(claimResult) || claimResult > 0) {
-      throw new Error(
-        `kernel returned invalid PCM transport claim result ${claimResult}`,
-      );
-    }
-    if (claimResult < 0) {
-      throw new Error(
-        `failed to claim PCM transport: errno ${-claimResult}`,
-      );
+    if (descriptor === null) {
+      throw new Error("kernel did not lend its PCM transport");
     }
     this.#pcmTransportDescriptor = descriptor;
-    if (hostPlays) this.startPcmWakeObserver(descriptor);
+    if (this.config.sound === PcmTransportMode.SharedClock) this.startPcmWakeObserver(descriptor);
     return descriptor;
   }
 

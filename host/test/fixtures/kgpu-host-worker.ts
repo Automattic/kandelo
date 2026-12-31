@@ -14,7 +14,7 @@ import { giveInput, reportDisplay } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
-import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { fixtureGroupBudget, fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
@@ -130,6 +130,7 @@ async function execute() {
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
   const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
+    memoryGroups: fixtureGroupBudget(2048 * 65536),
     // The programs that fork resume on demand, as SDK programs do by default.
     forkResumeServiceWorker: createNodeForkResumeServiceWorker,
   }, new NodePlatformIO(), {

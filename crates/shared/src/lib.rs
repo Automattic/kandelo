@@ -796,6 +796,65 @@ pub mod device_notice_wire {
     }
 }
 
+/// All that a host tells the kernel before the first program, in one record
+/// (`kernel_start`): so many little-endian `u64`, each at its place. A field that
+/// the host knows nothing of is 0.
+pub mod computer_start_wire {
+    pub const FLAGS: usize = 0;
+    /// How many processors programs can run on.
+    pub const PROCESSORS: usize = 1;
+    /// How many pages of 64 KiB the kernel's own memory can have.
+    pub const KERNEL_PAGES: usize = 2;
+    /// More are of no use: it is what every host can give.
+    pub const MAX_KERNEL_PAGES: u64 = 16384;
+    /// The most bytes for what the kernel keeps of files' names and
+    /// attributes. 0 leaves it to the kernel.
+    pub const METADATA_BYTES: usize = 3;
+    /// The image with the computer's files, which the kernel reads with
+    /// `host_image_read`. 0 if there is none.
+    pub const IMAGE_LENGTH: usize = 4;
+    /// With [`HAS_IMAGE_DIGEST`]: its SHA-256, in four fields.
+    pub const IMAGE_DIGEST: usize = 5;
+    /// With [`IMAGE_BUILD`]: where random bytes come from, and the second at
+    /// which the clock begins.
+    pub const BUILD_SEED: usize = 9;
+    pub const BUILD_EPOCH: usize = 10;
+    /// A number that no earlier computer had.
+    pub const EXCHANGE_NONCE: usize = 11;
+    /// The most bytes in the exchange. 0 leaves it to the kernel.
+    pub const EXCHANGE_BYTES: usize = 12;
+    /// The memory for all memory groups, and how many there can be. 0 if there
+    /// are none.
+    pub const GROUP_BYTES: usize = 13;
+    pub const GROUPS: usize = 14;
+    /// `PCM_TRANSPORT_*` of [`crate::pcm`]: who plays the sound.
+    pub const SOUND: usize = 15;
+    /// With [`HAS_CONTRACT`]: the ABI contract that this kernel was built with,
+    /// 32 bytes. A program built with another one is refused. The host tells it
+    /// because it is stamped on the finished kernel file, so no code in it can
+    /// know its own.
+    pub const PROGRAM_CONTRACT: usize = 16;
+    pub const FIELDS: usize = 20;
+    pub const RECORD_BYTES: usize = 8 * FIELDS;
+
+    pub const HAS_IMAGE_DIGEST: u64 = 1 << 0;
+    /// The computer's files ignore set-user-ID and set-group-ID bits.
+    pub const NOSUID: u64 = 1 << 1;
+    /// The host opens the disk of a saved computer next, which has the files.
+    pub const SAVED_COMPUTER: u64 = 1 << 2;
+    pub const IMAGE_BUILD: u64 = 1 << 3;
+    /// The agent of the exchange may start when it is needed.
+    pub const EXCHANGE_ON_DEMAND: u64 = 1 << 4;
+    /// The memory of a group has its full size from the start.
+    pub const PROVISION_AT_CONSTRUCTION: u64 = 1 << 5;
+    /// There is a display. Without [`GPU_RUNS`] the kernel only keeps its time.
+    pub const DISPLAY: u64 = 1 << 6;
+    pub const GPU_RUNS: u64 = 1 << 7;
+    pub const GPU_RENDERS: u64 = 1 << 8;
+    pub const HAS_CONTRACT: u64 = 1 << 9;
+    pub const ALL_FLAGS: u64 = (1 << 10) - 1;
+}
+
 /// A request of whoever owns the machine: a page, or the program that embeds it
 /// (`kernel_machine_request`, `kernel_machine_answer`).
 ///
@@ -1018,9 +1077,6 @@ pub mod host_request_wire {
 
 /// The host's side of the GPU device's worker (`kernel_kgpu_*`).
 pub mod kgpu_host {
-    /// `kernel_kgpu_attach`: the host can run an executor, and it renders.
-    pub const ATTACH_RUNS: u32 = 1;
-    pub const ATTACH_RENDERS: u32 = 2;
 
     /// `kernel_kgpu_worker_event`: the worker serves, or is proven gone.
     pub const WORKER_READY: u32 = 1;
@@ -3864,7 +3920,10 @@ pub mod abi {
     ///     agent itself (`kernel_exchange_activate` and 15 others are gone).
     /// 177: the reader of Wasm files also names the frames of a captured stack
     ///     (`wr_stack`).
-    pub const HOST_ADAPTER_VERSION: u32 = 177;
+    /// 178: the host says all it knows before the first program in one record
+    ///     (`computer_start_wire`, `kernel_start`), and 16 functions that did so
+    ///     are gone. The kernel says in words why a computer does not start.
+    pub const HOST_ADAPTER_VERSION: u32 = 178;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4021,9 +4080,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_disk_reply"),
         HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
-        HostAdapterKernelExport::required("kernel_exchange_configure"),
-        HostAdapterKernelExport::required("kernel_exchange_configure_activation"),
-        HostAdapterKernelExport::required("kernel_exchange_init"),
         HostAdapterKernelExport::required("kernel_exchange_source_answered"),
         HostAdapterKernelExport::required("kernel_exec_linked_libraries"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
@@ -4058,7 +4114,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_request_write"),
         HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
-        HostAdapterKernelExport::required("kernel_kgpu_attach"),
         HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
         HostAdapterKernelExport::required("kernel_kgpu_drain"),
@@ -4087,7 +4142,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_net_gateway_module32_len"),
         HostAdapterKernelExport::required("kernel_net_gateway_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
-        HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
@@ -4120,15 +4174,14 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_leave"),
         HostAdapterKernelExport::required("kernel_session_publish_names"),
         HostAdapterKernelExport::required("kernel_session_snapshot"),
-        HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
-        HostAdapterKernelExport::required("kernel_set_program_contract"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
+        HostAdapterKernelExport::required("kernel_start"),
         HostAdapterKernelExport::required("kernel_syscall_history"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),

@@ -59,7 +59,7 @@ import {
 import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
-import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
+import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import {
   SdkToolDelegationService,
   type SdkToolDelegationOptions,
@@ -541,7 +541,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers,
             maxPages,
-            rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
+            rootfsMetadataBytes: this.options.rootfsMetadataBytes,
             ...(this.options.kernelMaxPages === undefined ? {} : {
               kernelMaxPages: selectKernelMaxPages(this.options.kernelMaxPages),
             }),
