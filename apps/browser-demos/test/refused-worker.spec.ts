@@ -46,7 +46,7 @@ test("fork fails without a child when the browser has no Worker for it", async (
   const result = await page.evaluate(async ({ moduleUrl, image, program }) => {
     const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
     const output: string[] = [], text = new TextDecoder();
-    const hear = (bytes: Uint8Array) => { output.push(text.decode(bytes)); };
+    const hear = (_pid: number, bytes: Uint8Array) => { output.push(text.decode(bytes)); };
     const kernel = new BrowserComputer({ onStdout: hear, onStderr: hear });
     try {
       await kernel.start({ from: new Uint8Array(image) });

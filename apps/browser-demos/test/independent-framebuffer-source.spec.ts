@@ -1,7 +1,8 @@
 import { expect, test } from "../playwright-test";
 import { fileURLToPath } from "node:url";
 
-const renderer = fileURLToPath(new URL("../../../host/src/framebuffer/index.ts", import.meta.url));
+const source = (file: string) => `/@fs${fileURLToPath(new URL(`../../../host/src/framebuffer/${file}`, import.meta.url))}`;
+const registryUrl = source("registry.ts"), rendererUrl = source("canvas-renderer.ts");
 const session = process.env.R458_SESSION_SOURCE ?? fileURLToPath(new URL("../../../web-libs/kandelo-session/src/kernel-host.ts", import.meta.url));
 
 declare global {
@@ -14,22 +15,24 @@ declare global {
 
 test("the canvas consumes independent pixels and loudly refuses a missing mirror", async ({ page }) => {
   await page.goto("/terminate-atomics-test.html");
-  await page.evaluate(async url => {
-    const { FramebufferRegistry, attachCanvas } = await import(/* @vite-ignore */ url);
+  await page.evaluate(async ({ registryUrl, rendererUrl }) => {
+    const { FramebufferRegistry } = await import(/* @vite-ignore */ registryUrl);
+    const { attachCanvas } = await import(/* @vite-ignore */ rendererUrl);
     const registry = new FramebufferRegistry();
     registry.bind({ pid: 7, addr: 0, len: 0, w: 1, h: 1, stride: 4, fmt: "BGRA32" });
     registry.fbWrite(7, 0, new Uint8Array([1, 2, 3, 0]));
     const canvas = document.createElement("canvas"); document.body.append(canvas);
     const stop = attachCanvas(canvas, registry, 7);
     window.__independentFrame = { canvas, registry, stop };
-  }, `/@fs${renderer}`);
+  }, { registryUrl, rendererUrl });
   await page.waitForFunction(() => {
     const canvas = window.__independentFrame.canvas;
     const pixel = canvas.getContext("2d")!.getImageData(0, 0, 1, 1).data;
     return pixel[0] === 3 && pixel[1] === 2 && pixel[2] === 1 && pixel[3] === 255;
   });
-  const result = await page.evaluate(async url => {
-    const { FramebufferRegistry, attachCanvas } = await import(/* @vite-ignore */ url);
+  const result = await page.evaluate(async ({ registryUrl, rendererUrl }) => {
+    const { FramebufferRegistry } = await import(/* @vite-ignore */ registryUrl);
+    const { attachCanvas } = await import(/* @vite-ignore */ rendererUrl);
     const fixture = window.__independentFrame; fixture.stop();
     // Stopped ownership listeners must not retain or veto the next binding.
     fixture.registry.bind({ pid: 7, addr: 16, len: 4, w: 1, h: 1, stride: 4, fmt: "BGRA32" });
@@ -39,7 +42,7 @@ test("the canvas consumes independent pixels and loudly refuses a missing mirror
     try { attachCanvas(document.createElement("canvas"), registry, 8); }
     catch (error) { failure = String(error); }
     return { failure };
-  }, `/@fs${renderer}`);
+  }, { registryUrl, rendererUrl });
   expect(result.failure).toContain("no independent pixel storage");
 });
 
@@ -90,8 +93,8 @@ test("a terminal restart retains the program selected before its asynchronous wa
 
 test("the reusable framebuffer consumer retains independent-storage validation", async ({ page }) => {
   await page.goto("/terminate-atomics-test.html");
-  await page.evaluate(async ({ rendererUrl, sessionUrl }) => {
-    const { FramebufferRegistry } = await import(/* @vite-ignore */ rendererUrl);
+  await page.evaluate(async ({ registryUrl, sessionUrl }) => {
+    const { FramebufferRegistry } = await import(/* @vite-ignore */ registryUrl);
     const { ActiveComputer } = await import(/* @vite-ignore */ sessionUrl);
     const registry = new FramebufferRegistry();
     registry.bind({ pid: 7, addr: 0, len: 0, w: 1, h: 1, stride: 4, fmt: "BGRA32" });
@@ -103,7 +106,7 @@ test("the reusable framebuffer consumer retains independent-storage validation",
     const host = new ActiveComputer({ kernel, status: "running" });
     const handle = host.attachFramebuffer(canvas);
     window.__independentFrame = { canvas, registry, stop: () => { handle.close(); host.detachKernel(); } };
-  }, { rendererUrl: `/@fs${renderer}`, sessionUrl: `/@fs${session}` });
+  }, { registryUrl, sessionUrl: `/@fs${session}` });
   await page.waitForFunction(() => {
     const pixel = window.__independentFrame.canvas.getContext("2d")!.getImageData(0, 0, 1, 1).data;
     return pixel[0] === 3 && pixel[1] === 2 && pixel[2] === 1;

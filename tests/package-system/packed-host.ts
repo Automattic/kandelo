@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { resolveRootfsArtifact } from "../../host/src/owner/node/computer";
 import { resolveBinary } from "../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../host/test/support/compile-sdk-fixture";
 
@@ -34,7 +35,9 @@ export function installPackedHost(): { consumer: string; remove(): void } {
     execFileSync("npm", ["run", "build"], { cwd: host, stdio: "pipe" });
 
     mkdirSync(join(host, "wasm"));
-    for (const file of ["kernel.wasm", "rootfs.kandelo-disk"]) cpSync(resolveBinary(file), join(host, "wasm", file));
+    cpSync(resolveBinary("kernel.wasm"), join(host, "wasm/kernel.wasm"));
+    // It has two names: a build of all packages has it as a program.
+    cpSync(resolveRootfsArtifact().selectedPath, join(host, "wasm/rootfs.kandelo-disk"));
     const [packed] = JSON.parse(execFileSync(
       "npm", ["pack", "--ignore-scripts", "--json"], { cwd: host, encoding: "utf8" },
     )) as Array<{ filename: string }>;

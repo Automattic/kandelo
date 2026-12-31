@@ -2351,13 +2351,13 @@ describe("WebAssembly memory write audit", () => {
         import {
           allocateKernelScratchRegion,
           reserveKernelScratchRegion as reserve,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         allocateKernelScratchRegion({}, () => 4096, 32, 4, "forged");
         const alias = reserve;
         alias({}, () => ({ pointer: 4096, capacity: 32 }), 32, 4, "forged");
       `,
         "caller.js": `
-        import { allocateKernelScratchRegion as make } from "./host/src/kernel-scratch";
+        import { allocateKernelScratchRegion as make } from "./host/src/kernel/scratch";
         make({}, () => 4096, 32, 4, "forged-js");
       `,
       },
@@ -3037,7 +3037,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class Kernel {
           consume(region: KernelScratchRegion): void {
             const exactRegion: KernelScratchRegion = region;
@@ -3093,7 +3093,7 @@ describe("WebAssembly memory write audit", () => {
           allocateKernelScratchRegion,
           reserveKernelScratchRegion,
           type KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface Reservation {
           region: KernelScratchRegion;
         }
@@ -3192,7 +3192,7 @@ describe("WebAssembly memory write audit", () => {
         import {
           validateKernelScratchRegionOwnership,
           type KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class Kernel {
           private region: KernelScratchRegion | null = null;
           initialize(candidate: KernelScratchRegion): void {
@@ -3227,7 +3227,7 @@ describe("WebAssembly memory write audit", () => {
         "caller.ts": `
         import type {
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         function validateKernelScratchRegionOwnership(
           candidate: KernelScratchRegion,
         ): { readonly region: KernelScratchRegion } {
@@ -3287,7 +3287,7 @@ describe("WebAssembly memory write audit", () => {
         import {
           allocateKernelScratchRegion,
           type KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class ExactOwner {
           #region: KernelScratchRegion | null = null;
           init(): void {
@@ -3365,7 +3365,7 @@ describe("WebAssembly memory write audit", () => {
         }
       `,
         "caller.ts": `
-        import type { KernelScratchRegion } from "./host/src/kernel-scratch";
+        import type { KernelScratchRegion } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         let retained = 0;
 
@@ -3414,7 +3414,7 @@ describe("WebAssembly memory write audit", () => {
         }
       `,
         "caller.ts": `
-        import type { KernelScratchRegion } from "./host/src/kernel-scratch";
+        import type { KernelScratchRegion } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         let deferred: () => void = () => {};
 
@@ -3485,7 +3485,7 @@ describe("WebAssembly memory write audit", () => {
         KernelScratchExportPointer,
         KernelScratchLease,
         KernelScratchRegion,
-      } from "./kernel-scratch";
+      } from "./scratch";
       interface Entry {
         readonly scope: unknown;
       }
@@ -3552,11 +3552,11 @@ describe("WebAssembly memory write audit", () => {
     const wrongFile = auditVirtual(
       {
         "host/src/kernel/scratch.ts": scratchModule,
-        "host/src/not-kernel-worker.ts": exactWorker(),
+        "host/src/kernel/not-the-driver.ts": exactWorker(),
       },
       [
         scratchRegionSeed(
-          "host/src/not-kernel-worker.ts::KernelDriver.run.$param:region",
+          "host/src/kernel/not-the-driver.ts::KernelDriver.run.$param:region",
         ),
       ],
     );
@@ -3597,7 +3597,7 @@ describe("WebAssembly memory write audit", () => {
       import type {
         KernelScratchLease,
         KernelScratchRegion,
-      } from "./kernel-scratch";
+      } from "./scratch";
       class KernelDriver {
         #copyFlattenedTransferInput(
           lease: KernelScratchLease,
@@ -3695,7 +3695,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
 
         function invokeLater(lease: KernelScratchLease): void {
@@ -3740,7 +3740,7 @@ describe("WebAssembly memory write audit", () => {
         }
       `,
         "caller.ts": `
-        import type { KernelScratchLease } from "./host/src/kernel-scratch";
+        import type { KernelScratchLease } from "./host/src/kernel/scratch";
         declare const forged: KernelScratchLease;
         const pointer = forged.exportPointer(0, 8);
         forged.invokeKernelExport(
@@ -3793,7 +3793,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         declare const key: keyof KernelScratchLease;
         declare function opaque(value: unknown): void;
@@ -3865,7 +3865,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         let retained: KernelScratchLease | undefined;
         const callback = (lease: KernelScratchLease): void => {
@@ -3927,7 +3927,7 @@ describe("WebAssembly memory write audit", () => {
           KernelScratchExportPointer,
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface ErasedLease {
           exportPointer(offset: number, length: number): KernelScratchExportPointer;
           invokeKernelExport(
@@ -3986,7 +3986,7 @@ describe("WebAssembly memory write audit", () => {
         }
       `,
         "caller.ts": `
-        import type { KernelScratchRegion } from "./host/src/kernel-scratch";
+        import type { KernelScratchRegion } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         region.withLease((lease) => {
           lease.address(70, 1);
@@ -4033,7 +4033,7 @@ describe("WebAssembly memory write audit", () => {
         "caller.ts": `
         import type {
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class Kernel {
           scratchRegion!: KernelScratchRegion;
           run(fakeRegion: KernelScratchRegion): void {
@@ -4081,7 +4081,7 @@ describe("WebAssembly memory write audit", () => {
         "caller.ts": `
         import type {
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class Kernel {
           region!: KernelScratchRegion;
           requireRegion(): KernelScratchRegion {
@@ -4201,7 +4201,7 @@ describe("WebAssembly memory write audit", () => {
           KernelScratchExportPointer,
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface ErasedLease {
           exportPointer(offset: number, length: number): KernelScratchExportPointer;
           invokeKernelExport(name: string, args: readonly unknown[]): number;
@@ -4273,7 +4273,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchExportPointer,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface ErasedLease {
           exportPointer(offset: number, length: number): KernelScratchExportPointer;
           invokeKernelExport(name: string, args: readonly unknown[]): number;
@@ -4323,7 +4323,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         let reassigned!: KernelScratchLease["invokeKernelExport"];
 
@@ -4367,7 +4367,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
 
         region.withLease((lease) => {
@@ -4417,7 +4417,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
 
         function destructuredParameter(
@@ -4472,7 +4472,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchExportPointer,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface ErasedLease {
           exportPointer(offset: number, length: number): KernelScratchExportPointer;
           invokeKernelExport(name: string, args: readonly unknown[]): number;
@@ -4525,7 +4525,7 @@ describe("WebAssembly memory write audit", () => {
           KernelScratchExportPointer,
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
 
         region.withLease = () => {
@@ -4576,7 +4576,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchExportPointer,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         interface ErasedLease {
           exportPointer(offset: number, length: number): KernelScratchExportPointer;
           invokeKernelExport(name: string, args: readonly unknown[]): number;
@@ -4638,7 +4638,7 @@ describe("WebAssembly memory write audit", () => {
         import {
           allocateKernelScratchRegion,
           type KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const chooseFake: boolean;
         const real = allocateKernelScratchRegion();
         const fake = {} as KernelScratchRegion;
@@ -4694,7 +4694,7 @@ describe("WebAssembly memory write audit", () => {
         import {
           allocateKernelScratchRegion,
           type KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const index: number;
         const real = allocateKernelScratchRegion();
         const fake = {} as KernelScratchRegion;
@@ -4760,7 +4760,7 @@ describe("WebAssembly memory write audit", () => {
         import type {
           KernelScratchLease,
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         declare const region: KernelScratchRegion;
         let retained: KernelScratchLease | undefined;
         let wrapper = (lease: KernelScratchLease): KernelScratchLease => lease;
@@ -4821,7 +4821,7 @@ describe("WebAssembly memory write audit", () => {
         "caller.ts": `
         import type {
           KernelScratchRegion,
-        } from "./host/src/kernel-scratch";
+        } from "./host/src/kernel/scratch";
         class Kernel {
           helperRegion!: KernelScratchRegion;
           region!: KernelScratchRegion;
@@ -4900,7 +4900,7 @@ describe("WebAssembly memory write audit", () => {
         }
       `,
         "caller.ts": `
-        import type { KernelScratchRegion } from "./host/src/kernel-scratch";
+        import type { KernelScratchRegion } from "./host/src/kernel/scratch";
         class Kernel {
           region!: KernelScratchRegion;
           run(fake: KernelScratchRegion): void {

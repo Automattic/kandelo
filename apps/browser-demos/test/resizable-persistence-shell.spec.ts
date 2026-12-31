@@ -50,7 +50,7 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
     filesystem.writeFile("/bin/" + program,
       readFileSync(resolveBinary(`programs/wasm32/${program}/${program}.wasm`)), 0o755);
   }
-  for (const command of ["df", "stat", "cat"]) filesystem.symlink("/bin/coreutils", "/bin/" + command);
+  for (const command of ["df", "stat", "cat", "tail"]) filesystem.symlink("/bin/coreutils", "/bin/" + command);
   const image = await filesystem.saveImage();
   const imageUrl = new URL("/__df_image.vfs", baseURL).href;
   const kernelUrl = new URL("/__df_kernel.wasm", baseURL).href;

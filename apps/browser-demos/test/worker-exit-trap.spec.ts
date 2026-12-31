@@ -44,10 +44,10 @@ test("memory probe detects reloads, main allocations, and guest backing in worke
 test("process exit escapes guest exception handlers", async ({ page, baseURL }) => {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ importsUrl, abiUrl }) => {
+  const result = await page.evaluate(async ({ importsUrl, protocolUrl, abiUrl }) => {
     const { buildKernelImportsForTest } = await import(/* @vite-ignore */ importsUrl);
     const { CH_SIG_SIGNUM, CH_SIG_SI_CODE } = await import(/* @vite-ignore */ abiUrl);
-    const { EXEC_RETIRE_SIGNAL_CODE } = await import(/* @vite-ignore */ importsUrl.replace("worker-main.ts", "worker-protocol.ts"));
+    const { EXEC_RETIRE_SIGNAL_CODE } = await import(/* @vite-ignore */ protocolUrl);
     // A Wasm try_table/catch_all returns 1 if the import's exception is catchable.
     const guest = new WebAssembly.Module(new Uint8Array([
       0,97,115,109,1,0,0,0,1,9,2,96,1,127,0,96,0,1,127,2,13,1,4,104,
@@ -72,6 +72,7 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
     return { caught, trapped };
   }, {
     importsUrl: new URL(`/@fs/${repoRoot}/host/src/program/main.ts`, baseURL).href,
+    protocolUrl: new URL(`/@fs/${repoRoot}/host/src/program/worker-protocol.ts`, baseURL).href,
     abiUrl: new URL(`/@fs/${repoRoot}/host/src/generated/abi.ts`, baseURL).href,
   });
   expect(result).toEqual({ caught: 1, trapped: true });
