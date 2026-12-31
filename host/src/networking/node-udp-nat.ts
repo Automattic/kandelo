@@ -1,6 +1,6 @@
 import * as dgram from "node:dgram";
 import type { UdpDatagram, UdpReceiveTarget } from "../types";
-import { EHOSTUNREACH } from "./egress-link";
+import { ERRNO } from "../generated/abi";
 
 interface Mapping {
   readonly port: number;
@@ -14,16 +14,15 @@ interface Mapping {
 }
 
 /**
- * The UDP half of the Node host's NAT gateway (egress-link.ts): each guest
+ * The UDP half of the Node host's NAT gateway: each guest
  * socket that sends beyond the machine gets a host socket of its own, on a
  * port the host chooses, for as long as the guest socket is bound.
+ * The kernel says which datagrams a gateway can pass on (`netif.rs`).
  *
  * Like a router, it does not tell the guest about a datagram lost further on.
  */
 export class NodeUdpNat {
   private readonly mappings = new Map<string, Mapping>();
-
-  constructor(private readonly guestAddress: Uint8Array) {}
 
   bind(id: string, port: number, target: UdpReceiveTarget): void {
     this.unbind(id);
@@ -42,11 +41,8 @@ export class NodeUdpNat {
   }
 
   send({ srcPort, dstAddr, dstPort, data }: UdpDatagram): number {
-    // Unicast only: a NAT gateway forwards neither multicast nor broadcast.
-    if (dstAddr.length !== 4 || dstAddr[0] === 0 || dstAddr[0] >= 224 || dstPort === 0
-      || dstAddr.every((part, i) => part === this.guestAddress[i])) return EHOSTUNREACH;
     const mapping = this.mappingFor(srcPort);
-    if (!mapping) return EHOSTUNREACH;
+    if (!mapping) return ERRNO.EHOSTUNREACH;
     const socket = mapping.socket ??= this.open(mapping);
     const address = Array.from(dstAddr).join(".");
     mapping.contacted.add(address);
@@ -75,7 +71,7 @@ export class NodeUdpNat {
       mapping.target.receive({
         srcAddr: Uint8Array.from(from.address.split("."), Number),
         srcPort: from.port,
-        dstAddr: new Uint8Array(this.guestAddress),
+        dstAddr: new Uint8Array(4),
         dstPort: mapping.port,
         data,
       });

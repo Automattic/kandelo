@@ -5217,9 +5217,9 @@ request. Without `hostname` the server is this machine's own.
 The preview service-worker bridge is retired when its destination or machine
 is replaced; its ports and event listeners do not retain a retired kernel.
 
-`TcpNetworkBackend` and `WebGateway` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; the kernel itself resolves the names of a session's machines before it asks either. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
+The kernel looks at a name before it asks anyone (`crates/runtime-core/src/host_names.rs`). It reads the decimal one-, two-, three- and four-part IPv4 forms itself, refuses malformed or overflowing ones, enforces ASCII host-label syntax and DNS length limits, and accepts one trailing root dot. It resolves the names of a session's machines, and asks the host for the rest. The Node TCP backend uses the host's resolver. The browser HTTP fetch/TLS bridges make up an IPv4 address for a name. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
-Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
+Whatever carries it, the way to the internet is a link of the machine's own behind a NAT gateway, the shape QEMU's user-mode networking gives a guest (`crates/runtime-core/src/netif.rs`). The host says only whether there is one and whether it takes datagrams. The guest owns `10.0.2.15/24` on it, and what it sends to that address stays in the machine; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast and broadcast everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
@@ -5339,10 +5339,8 @@ goes the same way under the same limit, except back to its sender, whose own
 copy depends on `IP_MULTICAST_LOOP`. Only sockets that joined the group get it.
 It does not require `SO_BROADCAST`.
 
-Outside a session, the interface the kernel reports is the host's to assign: a
-`NetworkIO` that reports `localAddress` also reports `localNetmask`. The kernel
-serves `SIOCGIFFLAGS`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` from that pair or
-from the session's, and libc's
+The kernel serves `SIOCGIFFLAGS`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` from
+the session's address or from that of the way out, and libc's
 `getifaddrs` is built on those ioctls, so a program that enumerates interfaces
 sees `eth0` as, for example, `10.89.0.2/24` with broadcast `10.89.0.255` while
 joined. Outside a session `eth0` is the internet egress link, `10.0.2.15/24`,
@@ -5351,9 +5349,7 @@ when the host provides one (always in the browser; on Node with
 
 ABI 50 adds host-selected UDP source addresses and correct next-datagram
 FIONREAD observations, and preserves host EHOSTUNREACH/ENOBUFS errors.
-The kernel no longer assumes one demo's IPv4 subnet:
-non-loopback binds delegate address ownership to HostIO, and wildcard UDP connect
-records the host's real source address for getsockname. AF_UNSPEC disconnect
+A wildcard UDP connect records the machine's own address for getsockname. AF_UNSPEC disconnect
 restores the wildcard observation. Hosts without a routed interface return
 ENETUNREACH. Programs and images from earlier ABI epochs must be rebuilt; there
 is no stale-artifact compatibility shim.

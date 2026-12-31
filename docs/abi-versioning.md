@@ -5987,3 +5987,20 @@ The record with which a machine's owner runs a program has no
 memory and its threads itself.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 203
+
+The kernel knows the link that leads out of the machine: `10.0.2.15/24`, behind a
+gateway. A host says in the start record whether there is one (`WAY_OUT` in
+`computer_start_wire`) and whether it takes datagrams (`WAY_OUT_TAKES_UDP`).
+Without the second, the kernel calls none of `host_udp_bind`, `host_udp_unbind`
+and `host_udp_send`.
+
+- `host_network_interface` and `host_udp_source_address` are gone.
+- `host_udp_bind(handle, port)` takes no address and cannot refuse one.
+- `host_net_local_endpoint` may answer 0 for the address, which stands for the
+  machine's own, and 0 for the port, which the kernel then chooses.
+- `kernel_inject_datagram` takes 0.0.0.0 for the machine's own address.
+- `host_getaddrinfo` is asked only for names that can exist, not for addresses.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -14711,7 +14711,11 @@ fn udp_send_datagram(
         deliver_local_udp(proc, buf, (dst_addr, dst_port), (src_addr, src_port), Some(outgoing_interface));
         return Ok(buf.len());
     }
-    if !is_loopback_addr(dst_addr) {
+    let own = !is_loopback_addr(dst_addr) && crate::netif::is_own_address(dst_addr, host);
+    if own && src_addr == [0; 4] {
+        src_addr = dst_addr;
+    }
+    if !own && !is_loopback_addr(dst_addr) {
         return match host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf) {
             Ok(n) => Ok(n),
             Err(Errno::ECONNREFUSED) if state == SocketState::Connected => {
@@ -16962,8 +16966,7 @@ fn sys_connect_impl(
 
             // The loopback network and the machine's own address stay on
             // this machine; only other destinations reach HostIO.
-            let is_loopback = is_loopback_addr(ip)
-                || crate::session::with(|session| session.address()) == Some(ip);
+            let is_loopback = is_loopback_addr(ip) || crate::netif::is_own_address(ip, host);
 
             if is_loopback && domain == SocketDomain::Inet {
                 let socket_type = sock.sock_type;
@@ -17150,6 +17153,11 @@ pub fn sys_getaddrinfo(
     if result_buf.len() < 4 {
         return Err(Errno::EINVAL);
     }
+    if let Some(address) = crate::host_names::numeric(name)? {
+        result_buf[..4].copy_from_slice(&address);
+        return Ok(4);
+    }
+    crate::host_names::check(name)?;
     let written = host.host_getaddrinfo(name, result_buf)?;
     // WHY: a host-reported producer count is not proof that those bytes fit
     // the kernel-owned destination it was lent.
@@ -38965,6 +38973,38 @@ pub(crate) mod tests {
             sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 2])),
             Err(Errno::EADDRNOTAVAIL),
         );
+    }
+
+    #[test]
+    fn what_is_sent_to_the_machines_own_address_stays_there() {
+        use wasm_posix_shared::socket::*;
+        let own = [10, 0, 2, 15];
+        let mut proc = Process::new(9074);
+        let mut host = MockHostIO::new();
+        host.network_interface = Some(crate::netif::OUTSIDE_LINK);
+        for bound in [own, [0; 4]] {
+            let receiver = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            let mut address = inet_sockaddr(bound);
+            address[2..4].copy_from_slice(&4567u16.to_be_bytes());
+            sys_bind(&mut proc, &mut host, receiver, &address).unwrap();
+            address[4..8].copy_from_slice(&own);
+            let sender = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"hi", 0, &address), Ok(2));
+            let (mut bytes, mut from) = ([0; 8], [0; 16]);
+            let (count, _) = sys_recvfrom(&mut proc, &mut host, receiver, &mut bytes, MSG_DONTWAIT, &mut from).unwrap();
+            assert_eq!((&bytes[..count], &from[4..8]), (&b"hi"[..], &own[..]));
+            sys_close(&mut proc, &mut host, receiver).unwrap();
+        }
+
+        // A server on every address hears connections to it, too.
+        let server = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let mut address = inet_sockaddr([0; 4]);
+        address[2..4].copy_from_slice(&4568u16.to_be_bytes());
+        sys_bind(&mut proc, &mut host, server, &address).unwrap();
+        sys_listen(&mut proc, &mut host, server, 1).unwrap();
+        address[4..8].copy_from_slice(&own);
+        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        assert_eq!(sys_connect(&mut proc, &mut host, client, &address), Ok(()));
     }
 
     #[test]

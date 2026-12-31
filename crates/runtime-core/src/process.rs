@@ -397,12 +397,8 @@ pub trait HostIO {
         Err(Errno::ENETUNREACH)
     }
     fn host_udp_bind(&mut self, handle: i32, addr: &[u8; 4], port: u16) -> Result<(), Errno> {
-        let _ = (handle, port);
-        if *addr == [0; 4] {
-            Ok(())
-        } else {
-            Err(Errno::EADDRNOTAVAIL)
-        }
+        let _ = (handle, addr, port);
+        Ok(())
     }
     fn host_udp_unbind(&mut self, handle: i32) -> Result<(), Errno> {
         let _ = handle;

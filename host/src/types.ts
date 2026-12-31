@@ -311,6 +311,7 @@ export interface NetworkAddress {
 export interface UdpDatagram {
   srcAddr: Uint8Array;
   srcPort: number;
+  /** 0.0.0.0 for one that arrives stands for the machine's own address. */
   dstAddr: Uint8Array;
   dstPort: number;
   data: Uint8Array;
@@ -336,7 +337,8 @@ export interface NetworkStreams {
   send(handle: number, data: Uint8Array): number;
   /** Give data that arrived; nothing is the end of it. */
   recv(handle: number, maxLen: number): Uint8Array;
-  /** Actual local endpoint of a connected stream, when the host exposes it. */
+  /** Where a connection comes from. An address of 0.0.0.0 stands for the
+   * machine's own, and without this the kernel chooses a port, too. */
   localEndpoint?(handle: number): NetworkAddress;
   /** Disable stream directions while preserving the connection handle. */
   shutdown?(handle: number, how: number): void;
@@ -352,21 +354,18 @@ export interface NetworkIO extends NetworkStreams {
    * lookups of names.
    */
   changed?: (handle: number) => void;
-  /** IPv4 address owned by this guest network stack, when known. */
-  readonly localAddress?: Uint8Array;
+  /** False if nothing is behind it but services of the host itself. */
+  readonly leadsOut?: boolean;
+  /** It carries datagrams: `bindUdp`, `unbindUdp` and `sendDatagram` work. */
+  readonly takesUdp?: boolean;
   /** No port of a program is opened on the computer. */
   readonly keepsPorts?: boolean;
-  /**
-   * Netmask of the link `localAddress` is on, in network byte order. A
-   * stack that reports an address must report its netmask: the kernel
-   * derives the interface's flags and broadcast address from the pair.
-   */
-  readonly localNetmask?: Uint8Array;
-  /** Select a real routed UDP source; positive errno when no route exists. */
-  udpSourceAddress?(destination: Uint8Array): Uint8Array | number;
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void;
-  getaddrinfo(hostname: string): Uint8Array; // Returns 4-byte IPv4
-  bindUdp?(endpointId: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number;
+  /** The IPv4 address of a name. The kernel has seen that it is one that can
+   * exist, and no address. */
+  getaddrinfo(hostname: string): Uint8Array;
+  /** A program's socket has this port. */
+  bindUdp?(endpointId: string, port: number, target: UdpReceiveTarget): void;
   unbindUdp?(endpointId: string): void;
   sendDatagram?(datagram: UdpDatagram): number;
 }

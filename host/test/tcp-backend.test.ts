@@ -58,30 +58,6 @@ const waitForConnected = (backend: TcpNetworkBackend, handle: number) => when(ba
 const receive = async (backend: TcpNetworkBackend, handle: number, length = 99) =>
   new TextDecoder().decode(await when(backend, () => backend.recv(handle, length)));
 
-describe("TcpNetworkBackend hostname parsing", () => {
-  it.each([
-    ["2130706433", [127, 0, 0, 1]],
-    ["127.1", [127, 0, 0, 1]],
-    ["127.1.1", [127, 1, 0, 1]],
-    ["127.0.0.1", [127, 0, 0, 1]],
-  ])("resolves the decimal IPv4 form %s without DNS", (hostname, expected) => {
-    const backend = new TcpNetworkBackend();
-    expect(Array.from(backend.getaddrinfo(hostname))).toEqual(expected);
-  });
-
-  it.each([
-    "4294967296",
-    "1..2",
-    "1.2.3.256",
-    ".example.com",
-    "foo_bar.localhost",
-    `www.${"x".repeat(64)}.com`,
-  ])("rejects the invalid hostname %s before DNS", (hostname) => {
-    const backend = new TcpNetworkBackend();
-    expect(() => backend.getaddrinfo(hostname)).toThrow("ENOENT");
-  });
-});
-
 describe("TcpNetworkBackend", () => {
   const servers: net.Server[] = [];
 
@@ -237,14 +213,14 @@ describe("TcpNetworkBackend close", () => {
 });
 
 describe('Node TCP host shutdown',()=>{
- it('sends FIN while preserving reads and exposes its NAT-side local endpoint',async()=>{
+ it('sends FIN while preserving reads and says only the port of its own end',async()=>{
   const server=net.createServer({allowHalfOpen:true},socket=>{socket.on('data',()=>{});socket.on('end',()=>socket.end('reply'));});
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const backend=new TcpNetworkBackend();
   try {
    backend.connect(41,LOOPBACK,(server.address() as net.AddressInfo).port);await waitForConnected(backend,41);
-   // This machine's side of the NAT: the guest's own address, never the host's.
-   expect(Array.from(backend.localEndpoint(41).addr)).toEqual([10,0,2,15]);expect(backend.localEndpoint(41).port).toBeGreaterThan(0);
+   // The kernel knows the machine's address. The computer's stays here.
+   expect(Array.from(backend.localEndpoint(41).addr)).toEqual([0,0,0,0]);expect(backend.localEndpoint(41).port).toBeGreaterThan(0);
    backend.send(41,new TextEncoder().encode('request'));backend.shutdown(41,1);
    expect(await receive(backend,41)).toBe('reply');
    expect(()=>backend.send(41,new Uint8Array([1]))).toThrowError(expect.objectContaining({errno:32}));

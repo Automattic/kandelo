@@ -1,9 +1,9 @@
-import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
+import type { NetworkIO } from "../types";
 import { corsProxyFetchUrl } from "./cors-proxy-url";
 import { fetchWithProxySession } from "./cors-proxy-session";
 import { EagainError } from "./eagain-error";
-import { EgressLink, SyntheticHostAddresses } from "./egress-link";
-import { parseNumericIpv4Hostname, validateSyntheticDnsHostname } from "./hostname";
+import { SyntheticHostAddresses } from "./synthetic-addresses";
+import { isKnownNotToExist } from "./hostname";
 import {
   ERRNO,
   NET_GATEWAY_FETCH_BODY,
@@ -83,8 +83,6 @@ function record(fields: readonly (number | string | Uint8Array)[]): Uint8Array {
  */
 export class WebGateway implements NetworkIO {
   changed?: (handle: number) => void;
-  // The guest sees fetch as a NAT gateway on its own link (egress-link.ts).
-  readonly #egress = new EgressLink();
   readonly #addresses = new SyntheticHostAddresses();
   readonly #requests = new Map<number, WebRequest>();
   readonly #open = new Set<number>();
@@ -139,27 +137,14 @@ export class WebGateway implements NetworkIO {
     return decoder.decode(this.#output(this.#module.gn_certificate()));
   }
 
-  get localAddress(): Uint8Array { return this.#egress.localAddress; }
-  get localNetmask(): Uint8Array { return this.#egress.localNetmask; }
-  udpSourceAddress(destination: Uint8Array): Uint8Array { return this.#egress.udpSourceAddress(destination); }
-  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number {
-    return this.#egress.bindUdp(id, addr, port, target);
-  }
-  unbindUdp(id: string): void { this.#egress.unbindUdp(id); }
-  sendDatagram(): number { return this.#egress.sendDatagram(); }
-
-  /** The NAT side of a stream: this machine's address and the port it holds. */
-  localEndpoint(handle: number): NetworkAddress { return this.#egress.streamEndpoint(handle); }
-
   getaddrinfo(hostname: string): Uint8Array {
-    const literal = parseNumericIpv4Hostname(hostname);
-    if (literal) return literal;
-    validateSyntheticDnsHostname(hostname, this.options.dnsAliases);
+    if (isKnownNotToExist(hostname, this.options.dnsAliases)) {
+      throw Object.assign(new Error(`ENOENT: ${hostname}`), { errno: ERRNO.ENOENT });
+    }
     return this.#addresses.resolve(hostname);
   }
 
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
-    this.#egress.openStream(handle, source);
+  connect(handle: number, addr: Uint8Array, port: number): void {
     const hostname = this.#addresses.hostname(addr) ?? addr.join(".");
     this.#open.add(handle);
     this.#result(this.#module.gn_connect(handle, port, this.#give(encoder.encode(hostname))));
@@ -177,7 +162,6 @@ export class WebGateway implements NetworkIO {
 
   close(handle: number, reset = false): void {
     if (!this.#open.delete(handle)) return;
-    this.#egress.closeStream(handle);
     this.#module.gn_close(handle, Number(reset));
   }
 

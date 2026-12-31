@@ -325,16 +325,8 @@ unsafe extern "C" {
     fn host_net_port(port: u32, listening: u32, reach: u32, pid: u32);
     fn host_link_send(link: u32, kind: u32, frame_ptr: *const u8, frame_len: u32) -> i32;
     fn host_link_close(link: u32, reason_ptr: *const u8, reason_len: u32);
-    fn host_udp_bind(
-        handle: i32,
-        addr_a: u32,
-        addr_b: u32,
-        addr_c: u32,
-        addr_d: u32,
-        port: u32,
-    ) -> i32;
+    fn host_udp_bind(handle: i32, port: u32) -> i32;
     // Nonnegative packed IPv4 address (network byte order), or negative errno.
-    fn host_udp_source_address(a: u32, b: u32, c: u32, d: u32) -> i64;
     fn host_udp_unbind(handle: i32) -> i32;
     fn host_udp_send(
         src_a: u32,
@@ -356,13 +348,6 @@ unsafe extern "C" {
         result_ptr: *mut u8,
         result_len: u32,
     ) -> i32;
-    /// Writes the machine's real assigned IPv4 address followed by its
-    /// link's netmask (8 bytes, network byte order) to `buf_ptr` and returns
-    /// 1, or returns 0 if no address is configured. Backs
-    /// `crate::netif::interface_config`'s host-owned, non-loopback case
-    /// (Workstream H4: the interface table, MAC, flags, and struct layout
-    /// are kernel-owned; the assignment is the one fact only the host knows).
-    fn host_network_interface(buf_ptr: *mut u8) -> i32;
     fn host_bind_framebuffer(
         pid: i32,
         addr: usize,
@@ -1153,16 +1138,7 @@ impl HostIO for WasmHostIO {
         if let Some(address) = member {
             return Ok(address);
         }
-        let result = unsafe {
-            host_udp_source_address(dst[0] as u32, dst[1] as u32, dst[2] as u32, dst[3] as u32)
-        };
-        if result < 0 {
-            Err(Errno::from_u32((-result) as u32).unwrap_or(Errno::ENETUNREACH))
-        } else if result == 0 || result > u32::MAX as i64 {
-            Err(Errno::EADDRNOTAVAIL)
-        } else {
-            Ok((result as u32).to_be_bytes())
-        }
+        crate::netif::outside_link().map(|link| link.address).ok_or(Errno::ENETUNREACH)
     }
 
     fn host_udp_bind(&mut self, handle: i32, addr: &[u8; 4], port: u16) -> Result<(), Errno> {
@@ -1174,25 +1150,17 @@ impl HostIO for WasmHostIO {
             return Err(Errno::ENOBUFS);
         }
         crate::outside_pipes::mark_session();
-        if Some(*addr) == address {
+        if Some(*addr) == address || !crate::netif::takes_udp() {
             return Ok(());
         }
-        let result = unsafe {
-            host_udp_bind(
-                handle,
-                addr[0] as u32,
-                addr[1] as u32,
-                addr[2] as u32,
-                addr[3] as u32,
-                port as u32,
-            )
-        };
-        i32_to_result(result)
+        i32_to_result(unsafe { host_udp_bind(handle, u32::from(port)) })
     }
 
     fn host_udp_unbind(&mut self, handle: i32) -> Result<(), Errno> {
-        let result = unsafe { host_udp_unbind(handle) };
-        i32_to_result(result)
+        if !crate::netif::takes_udp() {
+            return Ok(());
+        }
+        i32_to_result(unsafe { host_udp_unbind(handle) })
     }
 
     fn host_udp_send(
@@ -1211,6 +1179,7 @@ impl HostIO for WasmHostIO {
                 session.send_datagram(&datagram, machine).map(|()| data.len())
             });
         }
+        crate::netif::check_datagram_leaves(*dst_addr, dst_port)?;
         let result = unsafe {
             host_udp_send(
                 src_addr[0] as u32,
@@ -1264,14 +1233,7 @@ impl HostIO for WasmHostIO {
         if let Some(address) = session::with(|session| session.address()) {
             return crate::netif::InterfaceConfig::validated(address, session::NETMASK);
         }
-        let mut buf = [0u8; 8];
-        if unsafe { host_network_interface(buf.as_mut_ptr()) } == 0 {
-            return None;
-        }
-        crate::netif::InterfaceConfig::validated(
-            [buf[0], buf[1], buf[2], buf[3]],
-            [buf[4], buf[5], buf[6], buf[7]],
-        )
+        crate::netif::outside_link()
     }
 
     fn bind_framebuffer(
@@ -9698,8 +9660,7 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
             if family == 2 && addr_len >= 8 {
                 // AF_INET loopback
                 let ip = syscalls::local_stream_destination([addr[4], addr[5], addr[6], addr[7]]);
-                let own = session::with(|session| session.address());
-                if ip[0] == 127 || own == Some(ip) {
+                if ip[0] == 127 || crate::netif::is_own_address(ip, &mut host) {
                     match cross_process_loopback_connect(table, pid, fd, addr) {
                         Ok(()) => 0,
                         Err(e) => -(e as i32),
@@ -13680,7 +13641,8 @@ fn unit_to_i32(result: Result<(), Errno>) -> i32 {
 ///
 /// The host virtual-network backend calls this after routing a datagram to a
 /// machine. The datagram is delivered only to sockets owned by `pid` whose
-/// bound address/port and connected-peer filter accept the source.
+/// bound address/port and connected-peer filter accept the source. The address
+/// 0.0.0.0 stands for the one of this machine, which the host does not know.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_inject_datagram(
     pid: u32,
@@ -13703,14 +13665,10 @@ pub extern "C" fn kernel_inject_datagram(
         Some(p) => p,
         None => return -(Errno::ESRCH as i32),
     };
+    let to = [dst_addr_a as u8, dst_addr_b as u8, dst_addr_c as u8, dst_addr_d as u8];
     syscalls::inject_udp_datagram_into(
         proc,
-        [
-            dst_addr_a as u8,
-            dst_addr_b as u8,
-            dst_addr_c as u8,
-            dst_addr_d as u8,
-        ],
+        if to == [0; 4] { crate::netif::OUTSIDE_LINK.address } else { to },
         dst_port as u16,
         [
             src_addr_a as u8,

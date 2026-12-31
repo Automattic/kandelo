@@ -839,7 +839,12 @@ pub mod computer_start_wire {
     pub const DISK_ONLY: u64 = 1 << 13;
     /// Refuse to make a new disk.
     pub const DISK_MUST_EXIST: u64 = 1 << 14;
-    pub const ALL_FLAGS: u64 = (1 << 15) - 1;
+    /// The host reaches the internet for the computer's programs: it makes TCP
+    /// connections and looks up names.
+    pub const WAY_OUT: u64 = 1 << 15;
+    /// It takes datagrams for the internet, too.
+    pub const WAY_OUT_TAKES_UDP: u64 = 1 << 16;
+    pub const ALL_FLAGS: u64 = (1 << 17) - 1;
 }
 
 /// A request of whoever owns the machine: a page, or the program that embeds it
@@ -4015,7 +4020,12 @@ pub mod abi {
     ///     (`computer_start_wire::EXCHANGE_BYTES` is gone).
     /// 202: the owner of a machine no longer says where a program's memory for
     ///     mappings ends (`run_program::MAPPINGS_END_OFFSET` is gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 202;
+    /// 203: the kernel knows the machine's own link and which names can exist.
+    ///     The host says at the start whether it leads out (`WAY_OUT`) and takes
+    ///     datagrams (`WAY_OUT_TAKES_UDP`); `host_network_interface` and
+    ///     `host_udp_source_address` are gone, and `host_udp_bind` takes no
+    ///     address.
+    pub const HOST_ADAPTER_VERSION: u32 = 203;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

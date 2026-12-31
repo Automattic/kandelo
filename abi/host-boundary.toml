@@ -203,18 +203,16 @@ host_net_close = { signature = "(i32,i32) -> (i32)", why = "Ends a connection." 
 host_net_local_endpoint = { signature = "(i32) -> (i64)", why = "Says which address and port the platform gave it." }
 host_net_port = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or closes a port on the computer." }
 host_getaddrinfo = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Looks up a name." }
-host_network_interface = { signature = "(i32) -> (i32)", why = "Says which address and netmask the machine was given; 0 if none." }
 
 [[group]]
 name = "Datagrams to the outside"
 needs = "Only the platform or the network that the machine belongs to can carry them."
-without = "Binding works for the wildcard address and fails with EADDRNOTAVAIL for others. Sending fails with ENETUNREACH."
+without = "The host says at the start that it takes no datagrams, and the kernel calls none of these. Sending beyond the machine fails."
 
 [group.imports]
-host_udp_bind = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", why = "Asks for a port on the network." }
-host_udp_unbind = { signature = "(i32) -> (i32)", why = "Gives it back." }
+host_udp_bind = { signature = "(i32,i32) -> (i32)", why = "Tells it of a socket that can send and hear." }
+host_udp_unbind = { signature = "(i32) -> (i32)", why = "The socket is gone." }
 host_udp_send = { signature = "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Sends a datagram." }
-host_udp_source_address = { signature = "(i32,i32,i32,i32) -> (i64)", why = "Says from which address a destination is reached." }
 
 [[group]]
 name = "Links to other machines"
