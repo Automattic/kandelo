@@ -2,7 +2,7 @@ import { expect, type Page } from "../playwright-test";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
 import { gotoInPreview, machineAppPrefix, machineUrl } from "./support/kandelo-machine";
-import { loginToWordPress } from "./support/wordpress-login";
+import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login";
 import { publishWordPressPost } from "./support/wordpress-editor";
 import { clickDockTool } from "./support/dock";
 import { CANONICAL_IMAGES, currentComputerMetadata } from "./support/computer-library";
@@ -174,13 +174,7 @@ for (const backend of ["sqlite", "mariadb"] as const) {
       await navigate("wp-admin/post-new.php");
       const title = `${site} private post ${Date.now()}`;
       const id = await publishWordPressPost(frame, title);
-      const nonce = await frame.locator("body").evaluate(() => {
-        const current = (window as Window & { wpApiSettings?: { nonce?: string } }).wpApiSettings?.nonce;
-        const inline = document.querySelector("#wp-api-fetch-js-after")?.textContent ?? "";
-        const nonce = current ?? /"nonce":"([^"]+)"/.exec(inline)?.[1];
-        if (!nonce) throw new Error(`Missing WordPress REST nonce: ${inline.slice(0, 500)}`);
-        return nonce;
-      });
+      const nonce = await wordPressRestNonce(frame);
       const media = await page.evaluate(async ({ prefix, nonce, site }) => {
         const canvas = document.createElement("canvas"); canvas.width = 2; canvas.height = 2;
         const context = canvas.getContext("2d");
