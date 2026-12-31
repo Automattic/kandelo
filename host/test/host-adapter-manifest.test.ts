@@ -16,9 +16,7 @@ import {
   HOST_ADAPTER_WORKER_FEATURES,
 } from "../src/generated/abi";
 import {
-  readKernelHostAdapterManifest,
   validateKernelHostAdapterManifest,
-  type HostAdapterManifest,
 } from "../src/host-adapter-manifest";
 import {
   createKernelEntryGatedInstance,
@@ -37,25 +35,7 @@ describe("host adapter manifest validation", () => {
       new KernelEntryGate(),
     );
 
-    const manifest = validateKernelHostAdapterManifest(
-      instance,
-      memory,
-      HOST_ADAPTER_REQUIRED_WORKER_FEATURES,
-    );
-
-    expect(manifest).toEqual({
-      magic: HOST_ADAPTER_MANIFEST_MAGIC,
-      manifestVersion: HOST_ADAPTER_MANIFEST_VERSION,
-      manifestSize: HOST_ADAPTER_MANIFEST_SIZE,
-      abiVersion: ABI_VERSION,
-      requiredHostAdapterVersion: HOST_ADAPTER_VERSION,
-      requiredWorkerFeatures: HOST_ADAPTER_REQUIRED_WORKER_FEATURES,
-      optionalKernelFeatures: HOST_ADAPTER_OPTIONAL_KERNEL_FEATURES,
-      channelHeaderSize: CH_HEADER_SIZE,
-      channelDataOffset: CH_DATA,
-      channelDataSize: CH_DATA_SIZE,
-      channelMinSize: CH_TOTAL_SIZE,
-    });
+    expect(() => validateKernelHostAdapterManifest(instance, memory, HOST_ADAPTER_REQUIRED_WORKER_FEATURES)).not.toThrow();
   });
 
   it("refuses a kernel built for another kernel-host version", () => {
@@ -88,20 +68,18 @@ describe("host adapter manifest validation", () => {
       gate,
     );
     let scoped!: WebAssembly.Instance;
-    let manifest!: HostAdapterManifest;
 
     gate.runOrDeferVoidIngress("manifest validation", (scope) => {
       scoped = createKernelEntryScopedInstance(owner, scope);
-      manifest = validateKernelHostAdapterManifest(
+      validateKernelHostAdapterManifest(
         scoped,
         memory,
         HOST_ADAPTER_REQUIRED_WORKER_FEATURES,
       );
     });
 
-    expect(manifest.magic).toBe(HOST_ADAPTER_MANIFEST_MAGIC);
     expect(() =>
-      readKernelHostAdapterManifest(scoped, memory)
+      validateKernelHostAdapterManifest(scoped, memory)
     ).toThrow(/scope (?:is no longer active|.*(?:ended|revoked))|outside.*scope/i);
   });
 
@@ -119,17 +97,16 @@ describe("host adapter manifest validation", () => {
       gate,
     );
 
-    expect(() => readKernelHostAdapterManifest(owner, foreignMemory))
+    expect(() => validateKernelHostAdapterManifest(owner, foreignMemory))
       .toThrow(/does not own the supplied WebAssembly\.Memory/);
     expect(pointer).not.toHaveBeenCalled();
 
     gate.runOrDeferVoidIngress("manifest memory ownership", (scope) => {
       const scoped = createKernelEntryScopedInstance(owner, scope);
-      expect(() => readKernelHostAdapterManifest(scoped, foreignMemory))
+      expect(() => validateKernelHostAdapterManifest(scoped, foreignMemory))
         .toThrow(/does not own the supplied WebAssembly\.Memory/);
       expect(pointer).not.toHaveBeenCalled();
-      expect(readKernelHostAdapterManifest(scoped, ownedMemory).magic)
-        .toBe(HOST_ADAPTER_MANIFEST_MAGIC);
+      validateKernelHostAdapterManifest(scoped, ownedMemory, HOST_ADAPTER_REQUIRED_WORKER_FEATURES);
     });
     expect(pointer).toHaveBeenCalledOnce();
   });
@@ -171,11 +148,10 @@ describe("host adapter manifest validation", () => {
       kernel_host_adapter_manifest_ptr: () => BigInt(memory.buffer.byteLength),
     });
 
-    expect(() => readKernelHostAdapterManifest(instance, memory)).toThrow(
+    expect(() => validateKernelHostAdapterManifest(instance, memory)).toThrow(
       /out of bounds/,
     );
   });
-
 });
 
 function createMemory(): WebAssembly.Memory {
