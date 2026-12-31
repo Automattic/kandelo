@@ -1,3 +1,4 @@
+import { initWithEngine } from "../../../../host/test/support/kernel-engine";
 import { createWasmPosixKernelTestHarness } from "../../../../host/src/kernel";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 
@@ -79,16 +80,14 @@ async function runProbe({
     config: {
     },
     io: new BrowserTimeProvider(),
-    engine: {
-      compile: (bytes) => WebAssembly.compile(bytes),
-      instantiate: async (module, imports) => {
-        const instance = await WebAssembly.instantiate(module, imports);
-        capture.instance = instance;
-        return instance;
-      },
+  });
+  await initWithEngine(kernel, kernelBytes, {
+    instantiate: async (module, imports) => {
+      const instance = await WebAssembly.instantiate(module, imports);
+      capture.instance = instance;
+      return instance;
     },
   });
-  await kernel.init(kernelBytes);
 
   // WHY: this dedicated test Worker must call the real returning export to
   // observe whether the Wasm epilogue restores its shadow stack. The

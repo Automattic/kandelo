@@ -1,3 +1,4 @@
+import { initWithEngine } from "./support/kernel-engine";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
@@ -25,22 +26,20 @@ describe("normal kernel native-comparison fallback", () => {
         getProcessMemory: () => processMemory,
         growProcessMemory: () => processMemory.buffer.byteLength,
       },
-      engine: {
-        compile: bytes => WebAssembly.compile(bytes),
-        instantiate: async (module, imports) => {
-          const env = imports.env as Record<string, any>;
-          const compare = env.host_proc_compare_bytes, read = env.host_proc_read_bytes;
-          env.host_proc_compare_bytes = (...args: any[]) => {
-            const status = compare(...args);
-            statuses.push(status);
-            return status;
-          };
-          env.host_proc_read_bytes = (...args: any[]) => { reads++; return read(...args); };
-          return WebAssembly.instantiate(module, imports);
-        },
+    });
+    await initWithEngine(kernel, readFileSync(resolveBinary("kernel.wasm")), {
+      instantiate: async (module, imports) => {
+        const env = imports.env as Record<string, any>;
+        const compare = env.host_proc_compare_bytes, read = env.host_proc_read_bytes;
+        env.host_proc_compare_bytes = (...args: any[]) => {
+          const status = compare(...args);
+          statuses.push(status);
+          return status;
+        };
+        env.host_proc_read_bytes = (...args: any[]) => { reads++; return read(...args); };
+        return WebAssembly.instantiate(module, imports);
       },
     });
-    await kernel.init(readFileSync(resolveBinary("kernel.wasm")));
     const access = getWasmPosixKernelRuntimeAccess(kernel);
     const exports = access.instance()!.exports as Record<string, Function>;
     const pid = exports.kernel_create_process();
