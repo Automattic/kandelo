@@ -545,7 +545,7 @@ pub(crate) enum Selection {
     HostStep(&'static str),
 }
 
-/// Map a single `xtask bootstrap <target>` positional to what it selects.
+/// Map one `xtask bootstrap <target>` positional to what it selects.
 /// Pure and total: every target string resolves to a `Selection`, deferring
 /// "does this actually exist" to the engine/host-step runner, which already
 /// has the real registry and product catalog available to validate against.
@@ -563,24 +563,66 @@ pub(crate) fn bootstrap_target_to_selection(target: &str) -> Selection {
         "sysroot" => Selection::HostStep("sysroot"),
         "sysroot64" => Selection::HostStep("sysroot64"),
         "sdk" => Selection::HostStep("sdk"),
+        "all" => Selection::All,
         "packages" => Selection::Packages,
         other => Selection::Package(other.to_string()),
     }
 }
 
-/// Single host targets still need the engine inputs their scripts consume.
-/// Keep this plan in the dispatch path so a standalone target has the same
-/// package authority as its whole-tree counterpart.
-fn bootstrap_host_step_plan(name: &'static str) -> Vec<(&'static str, Vec<String>)> {
+/// The steps that build `targets`, which are packages, products and host steps.
+///
+/// WHY one engine step for all: the engine publishes only the closure of what
+/// one run selects, so a run for each target would take away what the runs
+/// before it published.
+fn bootstrap_targets_plan(targets: &[Selection]) -> Vec<(&'static str, Vec<String>)> {
+    let packages: Vec<&str> = targets
+        .iter()
+        .filter_map(|target| match target {
+            Selection::Package(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut steps = Vec::new();
-    match name {
-        // A published tree can contain only a narrow prior selection. The
-        // canonical composer must get its own complete registered closure.
-        "rootfs" => steps.push(("engine", vec!["rootfs".to_string()])),
-        "host-dist" => steps.push(("engine", vec!["kernel".to_string()])),
-        _ => {}
+    // Every package but the kernel, which is a pure `cargo build`, needs the
+    // kernel and the SDK, whose step ensures the sysroot first.
+    if packages.iter().any(|name| *name != "kernel") {
+        steps.push(("engine", vec!["kernel".to_string()]));
+        steps.push(("sdk", Vec::new()));
     }
-    steps.push((name, Vec::new()));
+    // The `sdk` step does not provision the wasm64 musl sysroot. Only pay for it
+    // when a target names a wasm64 build.
+    if packages.iter().any(|name| package_target_needs_sysroot64(name)) {
+        steps.push(("sysroot64", Vec::new()));
+    }
+    // msmtpd is the one package that consumes the built wasm-fork-instrument CLI
+    // (see `bootstrap_step_plan`'s doc comment).
+    if packages.contains(&"msmtpd") {
+        steps.push(("fork-instrument-tool", Vec::new()));
+    }
+    let mut selected: Vec<String> = Vec::new();
+    for target in targets {
+        // Host targets need the engine inputs that their scripts consume. The
+        // rootfs composer must get its own complete registered closure.
+        let name = match target {
+            Selection::Package(name) => name,
+            Selection::HostStep("rootfs") => "rootfs",
+            Selection::HostStep("host-dist") => "kernel",
+            _ => continue,
+        };
+        if !selected.iter().any(|known| known == name) {
+            selected.push(name.to_string());
+        }
+    }
+    if !selected.is_empty() {
+        steps.push(("engine", selected));
+    }
+    for target in targets {
+        if let Selection::HostStep(name) = target
+            && !steps.iter().any(|(step, _)| step == name)
+        {
+            steps.push((name, Vec::new()));
+        }
+    }
     steps
 }
 
@@ -596,23 +638,27 @@ pub(crate) fn package_target_needs_sysroot64(target: &str) -> bool {
     target.ends_with("64")
 }
 
-/// Parse the leading positional target argument of `xtask bootstrap`. An
-/// omitted target and the explicit literal `all` both select the whole-tree
-/// build closure; any other positional is resolved by
+/// Parse the leading positional target arguments of `xtask bootstrap`. No
+/// target and the explicit literal `all` both select the whole-tree build
+/// closure; any other positional is resolved by
 /// `bootstrap_target_to_selection`. Pure and testable, split out of
 /// `run_bootstrap` so the argument-shape decision can be verified without
 /// running the bootstrap steps.
-pub(crate) fn bootstrap_selection_from_args(
+pub(crate) fn bootstrap_selections_from_args(
     args: &[String],
-) -> Result<(Selection, Vec<String>), String> {
-    let (target, rest) = match args.split_first() {
-        Some((first, rest)) if !first.starts_with("--") => (Some(first.clone()), rest.to_vec()),
-        _ => (None, args.to_vec()),
-    };
-    match target.as_deref() {
-        None | Some("all") => Ok((Selection::All, rest)),
-        Some(target) => Ok((bootstrap_target_to_selection(target), rest)),
+) -> Result<(Vec<Selection>, Vec<String>), String> {
+    let count = args.iter().take_while(|arg| !arg.starts_with("--")).count();
+    let (targets, rest) = args.split_at(count);
+    let mut selections: Vec<Selection> = targets.iter().map(|target| bootstrap_target_to_selection(target)).collect();
+    if selections.is_empty() {
+        selections.push(Selection::All);
     }
+    if selections.len() > 1 {
+        if let Some(index) = selections.iter().position(|one| matches!(one, Selection::All | Selection::Packages)) {
+            return Err(format!("bootstrap target {:?} goes with no other target", targets[index]));
+        }
+    }
+    Ok((selections, rest.to_vec()))
 }
 
 /// The set of `[[products]]` ids `local-supported.toml` declares active for
@@ -892,14 +938,15 @@ fn run_bootstrap_step_with(
     }
 }
 
-/// `xtask bootstrap [<target>] [--all-packages] [--jobs <n>] [--rebuild] [--verify-cache]` —
+/// `xtask bootstrap [<target>...] [--all-packages] [--jobs <n>] [--rebuild] [--verify-cache]` —
 /// the single engine-plus-host build closure behind `./run.sh setup`,
 /// `./run.sh local-build` and `./run.sh build <target>`. An omitted target
 /// (or the explicit literal `all`) builds the whole tree via
 /// `bootstrap_step_plan()`; `packages` runs only the SDK prerequisites and
-/// the engine; any other target selects one package/product (routed through
-/// the engine's own dependency-closure and cache-key selection) or one
-/// non-graph host step (see `bootstrap_target_to_selection`).
+/// the engine; any other targets select packages/products (routed through the
+/// engine's own dependency-closure and cache-key selection) and non-graph host
+/// steps (see `bootstrap_target_to_selection`). Name all that must be there
+/// together: one run publishes only what it selected.
 ///
 /// The engine builds what consumers demand (`supported_tree_products`):
 /// every active product and the packages behind the browser app's imports.
@@ -909,9 +956,10 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
     // Reject malformed operator settings before any SDK/tool preparation.
     crate::local_build_disk_guard::DiskReserve::from_env()?;
     let (optional_packages, args) = OptionalPackageFlags::take(&args)?;
-    let (selection, rest) = bootstrap_selection_from_args(&args)?;
+    let (selections, rest) = bootstrap_selections_from_args(&args)?;
+    let whole_tree = matches!(selections[..], [Selection::All | Selection::Packages]);
     let repo = crate::repo_root();
-    if !optional_packages.is_empty() && !matches!(selection, Selection::All | Selection::Packages) {
+    if !optional_packages.is_empty() && !whole_tree {
         return Err(
             "--with-package and --with-package-group apply only to `bootstrap [all]` and `bootstrap packages`"
                 .to_string(),
@@ -931,11 +979,11 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
     let rebuild = flags.switches.contains("--rebuild");
     let verify_cache = flags.switches.contains("--verify-cache");
     let all_packages = flags.switches.contains("--all-packages");
-    if all_packages && !matches!(selection, Selection::All | Selection::Packages) {
+    if all_packages && !whole_tree {
         return Err("--all-packages applies only to `bootstrap [all]` and `bootstrap packages`".to_string());
     }
-    match selection {
-        Selection::All => {
+    match selections[..] {
+        [Selection::All] => {
             for step in bootstrap_step_plan() {
                 let (products, optional) = if step.name == "engine" {
                     (supported_tree_products(all_packages), optional_packages.clone())
@@ -946,7 +994,7 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
-        Selection::Packages => {
+        [Selection::Packages] => {
             for step in bootstrap_packages_step_plan() {
                 let (products, optional) = if step == "engine" {
                     (supported_tree_products(all_packages), optional_packages.clone())
@@ -957,55 +1005,11 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
-        Selection::HostStep(name) => {
-            for (step, products) in bootstrap_host_step_plan(name) {
+        _ => {
+            for (step, products) in bootstrap_targets_plan(&selections) {
                 run_bootstrap_step(&repo, step, jobs, rebuild, verify_cache, products)?;
             }
             Ok(())
-        }
-        Selection::Package(name) => {
-            // Preserve the exact universal prerequisite set every `run.sh`
-            // `build_<pkg>` relied on (`need_kernel` + `need_sdk`, which
-            // itself ensures `need_sysroot`), except for the kernel itself,
-            // which is a pure `cargo build` with no kernel/SDK/musl
-            // dependency of its own. `sdk`'s own step ensures `sysroot`
-            // first (see its `run_bootstrap_step` arm), so this only needs
-            // to ensure `kernel` and `sdk` directly — the `sysroot` resync
-            // underneath `sdk` is cheap when it already exists.
-            if name != "kernel" {
-                run_bootstrap_step(
-                    &repo,
-                    "engine",
-                    jobs,
-                    rebuild,
-                    verify_cache,
-                    vec!["kernel".to_string()],
-                )?;
-                run_bootstrap_step(&repo, "sdk", jobs, rebuild, verify_cache, Vec::new())?;
-                // `need_sysroot64` on memory64 paths: the wasm64 build of a
-                // package (`./run.sh build mariadb64`, `sysroot64` itself
-                // handled by its own `Selection::HostStep` arm) additionally
-                // needs the wasm64 musl sysroot the wasm32 `sdk` step above
-                // does not provision. Only pay for this when the target
-                // actually names a wasm64 build — not on every package.
-                if package_target_needs_sysroot64(&name) {
-                    run_bootstrap_step(&repo, "sysroot64", jobs, rebuild, verify_cache, Vec::new())?;
-                }
-            }
-            // msmtpd is the one package that consumes the built
-            // wasm-fork-instrument CLI (see `bootstrap_step_plan`'s doc
-            // comment); every other package does not need it.
-            if name == "msmtpd" {
-                run_bootstrap_step(
-                    &repo,
-                    "fork-instrument-tool",
-                    jobs,
-                    rebuild,
-                    verify_cache,
-                    Vec::new(),
-                )?;
-            }
-            run_bootstrap_step(&repo, "engine", jobs, rebuild, verify_cache, vec![name])
         }
     }
 }
@@ -8921,32 +8925,68 @@ materialization = "lazy"
     }
 
     #[test]
-    fn bootstrap_selection_from_args_accepts_omitted_all_and_single_targets() {
-        let (selection, rest) = bootstrap_selection_from_args(&[]).unwrap();
-        assert_eq!(selection, Selection::All);
+    fn bootstrap_selections_from_args_accepts_omitted_all_and_named_targets() {
+        let (selections, rest) = bootstrap_selections_from_args(&[]).unwrap();
+        assert_eq!(selections, [Selection::All]);
         assert!(rest.is_empty());
 
-        let (selection, rest) =
-            bootstrap_selection_from_args(&["all".to_string()]).unwrap();
-        assert_eq!(selection, Selection::All);
+        let (selections, rest) =
+            bootstrap_selections_from_args(&["all".to_string()]).unwrap();
+        assert_eq!(selections, [Selection::All]);
         assert!(rest.is_empty());
 
-        let (selection, rest) = bootstrap_selection_from_args(&[
+        let (selections, rest) = bootstrap_selections_from_args(&[
             "all".to_string(),
             "--jobs".to_string(),
             "2".to_string(),
         ])
         .unwrap();
-        assert_eq!(selection, Selection::All);
+        assert_eq!(selections, [Selection::All]);
         assert_eq!(rest, vec!["--jobs".to_string(), "2".to_string()]);
 
-        let (selection, rest) = bootstrap_selection_from_args(&[
+        let (selections, rest) = bootstrap_selections_from_args(&[
             "kernel".to_string(),
             "--rebuild".to_string(),
         ])
         .unwrap();
-        assert_eq!(selection, Selection::Package("kernel".to_string()));
+        assert_eq!(selections, [Selection::Package("kernel".to_string())]);
         assert_eq!(rest, vec!["--rebuild".to_string()]);
+
+        let named = ["kernel", "rootfs", "--jobs", "2"].map(str::to_string);
+        let (selections, rest) = bootstrap_selections_from_args(&named).unwrap();
+        assert_eq!(selections, [Selection::Package("kernel".to_string()), Selection::HostStep("rootfs")]);
+        assert_eq!(rest, named[2..]);
+
+        for whole in ["all", "packages"] {
+            let error = bootstrap_selections_from_args(&["kernel", whole].map(str::to_string)).unwrap_err();
+            assert!(error.contains(whole), "{error}");
+        }
+    }
+
+    #[test]
+    fn bootstrap_publishes_all_named_targets_with_one_engine_run() {
+        let plan = |targets: &[&str]| {
+            bootstrap_targets_plan(&targets.iter().map(|target| bootstrap_target_to_selection(target)).collect::<Vec<_>>())
+        };
+        let step = |name, products: &[&str]| (name, products.iter().map(|product| product.to_string()).collect::<Vec<_>>());
+        assert_eq!(plan(&["kernel"]), [step("engine", &["kernel"])]);
+        assert_eq!(plan(&["host"]), [step("engine", &["kernel"]), step("host-dist", &[])]);
+        assert_eq!(plan(&["fork-instrument"]), [step("fork-instrument-tool", &[])]);
+        assert_eq!(
+            plan(&["mariadb64"]),
+            [step("engine", &["kernel"]), step("sdk", &[]), step("sysroot64", &[]), step("engine", &["mariadb64"])]
+        );
+        assert_eq!(
+            plan(&["rootfs", "kernel", "msmtpd", "host", "fork-instrument", "sdk"]),
+            [
+                step("engine", &["kernel"]),
+                step("sdk", &[]),
+                step("fork-instrument-tool", &[]),
+                step("engine", &["rootfs", "kernel", "msmtpd"]),
+                step("rootfs", &[]),
+                step("host-dist", &[]),
+            ]
+        );
     }
 
     #[test]
@@ -8998,12 +9038,10 @@ materialization = "lazy"
         // rather than the historical posix-utils-lite placeholder outputs.
         assert!(required.contains(&PlanNodeV1::package("byacc", "wasm32")));
         assert!(required.contains(&PlanNodeV1::package("flex", "wasm32")));
-        let Selection::HostStep(name) = bootstrap_target_to_selection("rootfs") else {
-            panic!("rootfs must retain its canonical host image step");
-        };
+        let rootfs = bootstrap_target_to_selection("rootfs");
         let mut provisioned = BTreeSet::new();
         let mut composed = false;
-        for (step, products) in bootstrap_host_step_plan(name) {
+        for (step, products) in bootstrap_targets_plan(&[rootfs]) {
             if step == "engine" {
                 assert!(!composed, "package publication must precede composition");
                 provisioned.extend(

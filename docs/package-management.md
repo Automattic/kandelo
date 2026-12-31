@@ -108,6 +108,9 @@ registered rootfs package and its dependencies, then composes the canonical
 `host/wasm/rootfs.kandelo-disk` image from the published artifacts. An existing
 published tree may contain only an earlier narrow package selection; its
 presence does not establish that the rootfs dependencies are available.
+One run publishes only what it selected, so name all targets that you need
+together: `xtask bootstrap kernel rootfs libc-shared`. Three runs would leave only
+the last one's files.
 The image generator continues to reject missing selected artifacts rather
 than falling back to another cache or local override.
 
