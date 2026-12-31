@@ -33,6 +33,7 @@ const streamProbe = new URL("./fixtures/direct-syscall-stream.c", import.meta.ur
 const eventfdProbe = new URL("./fixtures/direct-syscall-eventfd.c", import.meta.url);
 const pollProbe = new URL("./fixtures/direct-syscall-poll.c", import.meta.url);
 const acceptProbe = new URL("./fixtures/direct-syscall-accept.c", import.meta.url);
+const badAddressProbe = new URL("./fixtures/direct-syscall-bad-address.c", import.meta.url);
 const setupProbe = new URL("./fixtures/direct-syscall-setup.c", import.meta.url);
 
 let direct: ReturnType<typeof compileSdkFixture>;
@@ -46,6 +47,7 @@ let streams: ReturnType<typeof compileSdkFixture>;
 let eventfds: ReturnType<typeof compileSdkFixture>;
 let polls: ReturnType<typeof compileSdkFixture>;
 let accepts: ReturnType<typeof compileSdkFixture>;
+let badAddresses: ReturnType<typeof compileSdkFixture>;
 let setups: ReturnType<typeof compileSdkFixture>;
 let execWhileThreadRuns: ReturnType<typeof compileSdkFixture>;
 let execChild: ReturnType<typeof compileSdkFixture>;
@@ -76,6 +78,7 @@ beforeAll(() => {
   eventfds = compileSdkFixture(eventfdProbe, ["-pthread"], { forkInstrument: true });
   polls = compileSdkFixture(pollProbe, ["-pthread"], { forkInstrument: true });
   accepts = compileSdkFixture(acceptProbe, ["-pthread"], { forkInstrument: true });
+  badAddresses = compileSdkFixture(badAddressProbe);
   setups = compileSdkFixture(setupProbe, ["-pthread"], { forkInstrument: true });
   const program = (name: string) => compileSdkFixture(
     new URL(`../../programs/${name}.c`, import.meta.url),
@@ -91,6 +94,7 @@ afterAll(() => {
   threads?.cleanup();
   cputime?.cleanup();
   yields?.cleanup();
+  badAddresses?.cleanup();
   locks?.cleanup();
   sleeps?.cleanup();
   sysv?.cleanup();
@@ -157,6 +161,11 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       if (directSyscalls) expect(counted(result.directSyscallCounts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(100);
     });
   }
+
+  it.each([true, false])("answers EFAULT to an address outside of the memory, direct syscalls %s", async (directSyscalls) => {
+    const result = await runCentralizedProgram({ programPath: badAddresses.programPath, directSyscalls });
+    expect(result, JSON.stringify(result)).toMatchObject({ exitCode: 0, stdout: "ok\n", stderr: "" });
+  });
 
   it("puts direct calls in the kernel's syscall trace beside channel calls", async () => {
     const result = await runCentralizedProgram({
