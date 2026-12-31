@@ -1,0 +1,1 @@
+**A file watch in Node holds one descriptor, not two.** `fs.watch` kept the watched file open for as long as it was watched. A process can now watch twice as many files before it reaches the descriptor limit.

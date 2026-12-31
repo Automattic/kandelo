@@ -99,6 +99,7 @@ static void check_filesystem_watch(void) {
     const unsigned before = open_descriptor_count();
     CHECK(uv_fs_event_init(&loop, &watcher) == 0);
     CHECK(uv_fs_event_start(&watcher, file_event_cb, directory, 0) == 0);
+    CHECK(open_descriptor_count() == before + 1);
     start_watchdog();
     const int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
     CHECK(fd >= 0 && write(fd, "event", 5) == 5 && close(fd) == 0);

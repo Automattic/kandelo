@@ -4538,7 +4538,9 @@ inode modified through a hard-link name is not reported under every alias. See
 
 Guest processes can subscribe through the optional `vfs-events` kernel feature.
 An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
-tmpfs descriptor. Mutations queue rename and change records with raw basenames
+tmpfs descriptor. The watch names the file by its inode number, which these
+filesystems never give to another file, so it doesn't need that descriptor
+afterwards. Mutations queue rename and change records with raw basenames
 for immediate directory children. Duplicated watcher descriptors share the
 queue until the last reference closes. A full queue reports overflow, so a
 consumer can rescan. Watches and their queued records are charged to a

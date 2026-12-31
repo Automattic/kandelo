@@ -59,11 +59,12 @@ frees the pair in the caller. This is a C callback-signature portability
 fix, not an engine or kernel workaround.
 
 The Kandelo filesystem event backend opens the optional guest device
-`/dev/kandelo/fs-events`. It binds a readable target descriptor and consumes
-kernel events through the portable poll backend. Without the device,
+`/dev/kandelo/fs-events`. It binds a readable target descriptor, closes it,
+and consumes kernel events through the portable poll backend, so a watch
+holds one descriptor. Without the device,
 `uv_fs_event_init` returns `UV_ENOSYS`. Recursive watching through this
-libuv backend returns `UV_ENOTSUP`. A stopped watcher releases its device,
-target descriptor and poll registration. The package control checks for
+libuv backend returns `UV_ENOTSUP`. A stopped watcher releases its device
+and poll registration. The package control checks for
 the device independently and exercises the corresponding contract.
 
 Process titles use upstream `src/unix/proctitle.c` (patch 0011):
