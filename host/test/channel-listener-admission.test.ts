@@ -39,10 +39,10 @@ for (const pointerWidth of [4, 8] as const) {
       const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
       const words = new Int32Array(memory.buffer);
       const index = CH_STATUS / 4, counterIndex = 256, pid = 41;
-      const channel = { source: memory, pid, memory, channelOffset: 0, i32View: words };
+      const channel = { source: memory, pid, tid: pid, memory, channelOffset: 0, i32View: words };
       const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
-        activeChannels: [channel], retiredChannelListeners: new Set(),
+        retiredChannelListeners: new Set(),
         relistenBatchSize: batchSize, relistenCount: 0,
       });
       const dispatch = deferred<void>();
@@ -105,12 +105,12 @@ for (const pointerWidth of [4, 8] as const) {
         // No retirement/extra notification occurred before the real guest's
         // completion and realm exit. Remaining host listener custody can now
         // retire independently without pretending it was a guest fence.
-        host.retireChannelListener(channel); host.processes.delete(pid); host.activeChannels = [];
+        host.retireChannelListener(channel); host.processes.delete(pid);
         await Promise.race([host.settleRetiredChannelListeners(pid, memory, 0), deadline]);
         expect(host.pendingChannelListenerCounts.has(channel)).toBe(false);
       } finally {
         clearTimeout(timer); if (guest) await guest.terminate();
-        host.processes.clear(); host.activeChannels = []; host.retireChannelListener(channel);
+        host.processes.clear(); host.retireChannelListener(channel);
         nativeNotify(words, index);
       }
     }, 10_000);
@@ -119,10 +119,10 @@ for (const pointerWidth of [4, 8] as const) {
 
 function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-  const channel = { source: memory, pid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer) };
+  const channel = { source: memory, pid: 73, tid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer) };
   const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
-    activeChannels: [channel], retiredChannelListeners: new Set(),
+    retiredChannelListeners: new Set(),
     relistenBatchSize: 1, relistenCount: 0,
   });
   return { host, channel, memory };
@@ -147,7 +147,7 @@ it("does not claim an async listener when the real native wait returns not-equal
     await rechecked.promise;
     expect(outcomes).toEqual([false, true]); expect(host.pendingChannelListenerCounts.get(channel)).toBe(1);
   } finally {
-    host.retireChannelListener(channel); host.processes.clear(); host.activeChannels = [];
+    host.retireChannelListener(channel); host.processes.clear();
     await host.settleRetiredChannelListeners(73, memory, 0);
   }
 });
@@ -159,7 +159,7 @@ it("settles exact retired ownership before reporting a failed wait continuation 
   const waiting = new Promise<"ok">((_, fail) => { reject = fail; });
   const wait = vi.spyOn(Atomics, "waitAsync").mockReturnValue({ async: true, value: waiting });
   host.listenOnChannel(channel); expect(host.pendingChannelListenerCounts.get(channel)).toBe(1);
-  host.retireChannelListener(channel); host.processes.clear(); host.activeChannels = [];
+  host.retireChannelListener(channel); host.processes.clear();
   const settlement = host.settleRetiredChannelListeners(73, memory, 0);
   // A controlled rejected continuation tests failure custody, not a claim
   // that an actual native Atomics.waitAsync promise rejects on this runtime.

@@ -60,19 +60,15 @@ describe("Rust-owned process wait lifecycle", () => {
 
   it("removes an exact thread channel", () => {
     const memory = createSharedMemory();
-    const channel = createChannel(7, memory, 256);
+    const channel = createChannel(7, memory, 256, 99);
     const worker = createWorkerHarness({});
     worker.processes = new Map([[7, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
-    worker.activeChannels = [channel];
     worker.pendingSelectRetries = new Map();
     worker.socketTimeoutTimers = new Map();
-    worker.channelTids = new Map([["7:256", 99]]);
 
     worker.removeChannel(7, 256);
 
     expect(worker.processes.get(7).channels).toEqual([]);
-    expect(worker.activeChannels).toEqual([]);
-    expect(worker.channelTids.has("7:256")).toBe(false);
   });
 
   // Child-wait retirement belongs to Rust; wait_park tests cover actual
@@ -128,7 +124,7 @@ describe("Rust-owned process wait lifecycle", () => {
     const pid = 42;
     const tid = 101;
     const memory = createSharedMemory();
-    const channel = createChannel(pid, memory);
+    const channel = createChannel(pid, memory, 0, tid);
     const setCurrentTid = vi.fn(() => -3);
     const markSignaled = vi.fn(() => 0);
     const onExit = vi.fn();
@@ -137,9 +133,6 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_set_current_tid: setCurrentTid,
     });
     worker.processes = new Map([[pid, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
-    worker.channelTids = new Map([
-      [`${pid}:${channel.channelOffset}`, tid],
-    ]);
     worker.callbacks = { onExit };
     markPending(channel);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
@@ -166,53 +159,11 @@ describe("Rust-owned process wait lifecycle", () => {
     }
   });
 
-  it("terminates instead of substituting the leader for a pthread with no TID mapping", () => {
-    const pid = 42;
-    const memory = createSharedMemory();
-    const mainChannel = createChannel(pid, memory);
-    const threadChannel = createChannel(pid, memory, 256);
-    const markSignaled = vi.fn(() => 0);
-    const onExit = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_mark_process_failed: markSignaled,
-    });
-    worker.processes = new Map([[pid, {
-      execGeneration: 0n, channels: [mainChannel, threadChannel],
-      memory, source: memory,
-    }]]);
-    worker.channelTids = new Map();
-    worker.callbacks = { onExit };
-    markPending(threadChannel);
-    new DataView(memory.buffer, threadChannel.channelOffset).setUint32(
-      CH_SYSCALL,
-      ABI_SYSCALLS.SchedYield,
-      true,
-    );
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const expected =
-      `No kernel-validated TID for non-main channel ${threadChannel.channelOffset} ` +
-      `of process ${pid}`;
-
-    try {
-      worker.handleSyscall(threadChannel);
-
-      expect(markSignaled).toHaveBeenCalledWith(pid, HOST_PROCESS_FAILURES.protocolFailure.cause, 0);
-      expect(onExit).toHaveBeenCalledWith(pid, 139);
-      expect(readCompletion(threadChannel)).toEqual({ retVal: -1, errVal: 4, status: CHANNEL_STATUS_COMPLETE });
-      expect(new DataView(memory.buffer, threadChannel.channelOffset).getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-      expect(error).toHaveBeenCalledWith(
-        `[handleSyscall] FATAL task binding error: ${expected}`,
-      );
-    } finally {
-      error.mockRestore();
-    }
-  });
-
   it("still requests Worker teardown when recording a binding crash fails", async () => {
     const pid = 42;
     const tid = 101;
     const memory = createSharedMemory();
-    const channel = createChannel(pid, memory);
+    const channel = createChannel(pid, memory, 0, tid);
     const transitionError = new Error("kernel crash transition failed");
     const onExit = vi.fn();
     const onKernelFatal = vi.fn();
@@ -224,9 +175,6 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_set_current_tid: vi.fn(() => -3),
     });
     worker.processes = new Map([[pid, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
-    worker.channelTids = new Map([
-      [`${pid}:${channel.channelOffset}`, tid],
-    ]);
     worker.callbacks = { onExit, onKernelFatal };
     markPending(channel);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
@@ -254,31 +202,20 @@ describe("Rust-owned process wait lifecycle", () => {
     }
   });
 
-  it("retires stale pthread transport metadata when deactivating a zombie", () => {
-    const pid = 42;
-    const otherPid = 420;
-    const memory = createSharedMemory();
-    const otherMemory = createSharedMemory();
-    const channel = createChannel(pid, memory);
-    const otherChannel = createChannel(otherPid, otherMemory);
+  it("forgets the channels of a zombie, and only those", () => {
+    const memory = createSharedMemory(), otherMemory = createSharedMemory();
+    const channel = createChannel(42, memory), otherChannel = createChannel(420, otherMemory);
+    const other = { channels: [otherChannel], memory: otherMemory, source: otherMemory };
     const worker = createWorkerHarness({});
-    worker.activeChannels = [channel, otherChannel];
-    worker.channelTids = new Map([
-      [`${pid}:0`, 1001],
-      [`${otherPid}:0`, 2001],
-    ]);
     worker.processes = new Map([
-      [pid, { execGeneration: 0n, channels: [channel], memory, source: memory }],
-      [otherPid, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
+      [42, { execGeneration: 0n, channels: [channel], memory, source: memory }],
+      [420, other],
     ]);
 
-    worker.deactivateProcess(pid);
+    worker.deactivateProcess(42);
 
-    expect(Array.from(worker.channelTids.entries())).toEqual([
-      [`${otherPid}:0`, 2001],
-    ]);
-    expect(worker.processes.has(pid)).toBe(false);
-    expect(worker.activeChannels).toEqual([otherChannel]);
+    expect([...worker.processes]).toEqual([[420, other]]);
+    expect(other.channels).toEqual([otherChannel]);
   });
 
   it("host-observed crashes are marked in Rust before parent notification", () => {
@@ -414,7 +351,7 @@ describe("Rust-owned process wait lifecycle", () => {
     new DataView(memory.buffer).setInt32(ctidPtr, 123, true);
 
     const mainChannel = createChannel(10, memory, 0);
-    const threadChannel = createChannel(10, memory, 1024);
+    const threadChannel = createChannel(10, memory, 1024, 77);
     const kernelThreadExit = vi.fn(() => BigInt(ctidPtr));
     const worker = createWorkerHarness({
       kernel_thread_exit: kernelThreadExit,
@@ -427,8 +364,6 @@ describe("Rust-owned process wait lifecycle", () => {
         ptrWidth: 4,
       }],
     ]);
-    worker.activeChannels = [mainChannel, threadChannel];
-    worker.channelTids = new Map([["10:1024", 77]]);
     worker.finalizeThreadExit(10, 77, threadChannel.channelOffset);
 
     // `1`: this thread really ran, so the kernel stores 0 at the clear-TID
@@ -437,8 +372,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(kernelThreadExit).toHaveBeenCalledWith(10, 77, 1);
     expect(new DataView(memory.buffer).getInt32(ctidPtr, true)).toBe(123);
     expect(worker.processes.get(10).channels).toEqual([mainChannel]);
-    expect(worker.activeChannels).toEqual([mainChannel]);
-    expect(worker.channelTids.has("10:1024")).toBe(false);
   });
 });
 
@@ -474,7 +407,6 @@ function createWorkerHarness(
   const kernelInstance = createKernelEntryGatedInstance(rawInstance, gate);
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map(),
-    channelTids: new Map(),
   });
   installKernelWorkerTestScratch(
     worker,
@@ -498,10 +430,11 @@ function createSharedMemory(): WebAssembly.Memory {
   });
 }
 
-function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset = 0): any {
+function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset = 0, tid = pid): any {
   return {
     source: memory,
     pid,
+    tid,
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),

@@ -181,7 +181,6 @@ describe("kernel authority boundary", () => {
       "configureScratchBoundaryHooksForTest",
       "dispatchScratchBoundarySyscallForTest",
       "initializeKernelForTest",
-      "inspectThreadTransportStateForLifecycleTest",
       "processQuiescentEpochForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",

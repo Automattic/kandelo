@@ -1000,42 +1000,14 @@ describe("CentralizedKernelWorker Process Management", () => {
         tid,
         true,
       );
-      expect(
-        kw.testAuthority
-          .inspectThreadTransportStateForLifecycleTest(pid),
-      ).toEqual({
-        channelTidEntries: 1,
-        activeThreadChannels: 1,
-      });
     }
 
     // Unregister both without error
     kw.unregisterProcess(firstPid);
-    expect(
-      kw.testAuthority
-        .inspectThreadTransportStateForLifecycleTest(firstPid),
-    ).toEqual({
-      channelTidEntries: 0,
-      activeThreadChannels: 0,
-    });
-    expect(
-      kw.testAuthority
-        .inspectThreadTransportStateForLifecycleTest(secondPid),
-    ).toEqual({
-      channelTidEntries: 1,
-      activeThreadChannels: 1,
-    });
     expect(kw.getProcessMemory(firstPid)).toBeUndefined();
     expect(kw.getProcessMemory(secondPid)).toBe(proc2.memory);
 
     kw.unregisterProcess(secondPid);
-    expect(
-      kw.testAuthority
-        .inspectThreadTransportStateForLifecycleTest(secondPid),
-    ).toEqual({
-      channelTidEntries: 0,
-      activeThreadChannels: 0,
-    });
     expect(kw.getProcessMemory(secondPid)).toBeUndefined();
 
     // Unregistering non-existent pid should not throw

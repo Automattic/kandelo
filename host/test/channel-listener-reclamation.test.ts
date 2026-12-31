@@ -26,7 +26,6 @@ type ListenerHarness = CentralizedKernelWorker & {
       channels: ChannelFixture[];
     }
   >;
-  activeChannels: ChannelFixture[];
   retiredChannelListeners: Set<ChannelFixture>;
   listenOnChannel(channel: ChannelFixture): void;
   retireChannelListener(channel: ChannelFixture): void;
@@ -63,6 +62,7 @@ function createChannel(
   return {
     source: memory,
     pid,
+    tid: pid,
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
@@ -93,7 +93,6 @@ function createHarness(channels: ChannelFixture[]): ListenerHarness {
 
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes,
-    activeChannels: [...channels],
     retiredChannelListeners: new Set<ChannelFixture>(),
     relistenBatchSize: 64,
     relistenCount: 0,
@@ -314,7 +313,6 @@ describe("retired syscall-channel listener reclamation", () => {
       memory: newMemory, source: newMemory,
       channels: [newChannel],
     });
-    worker.activeChannels = [newChannel];
     worker.listenOnChannel(newChannel);
 
     expect(waits).toHaveLength(2);
