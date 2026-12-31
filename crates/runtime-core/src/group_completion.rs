@@ -46,8 +46,8 @@ struct Call {
     dispatched: bool,
     /// A signal's handler does not make the call again.
     no_restart: bool,
-    /// The thread that this `clone` asks for is made, and the host starts it.
-    cloned: bool,
+    /// The thread that this `clone` made, and that the host starts.
+    cloned: Option<u32>,
     look: Look,
 }
 #[derive(Clone, Copy)]
@@ -341,7 +341,7 @@ impl ProcessTable {
             terminal: false,
             dispatched: false,
             no_restart: false,
-            cloned: false,
+            cloned: None,
             look: Look::Rest,
         });
         self.set_completion_binding(binding);

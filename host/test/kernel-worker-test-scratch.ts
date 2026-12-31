@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 
-import { CH_ARG_SIZE, CH_ARGS, CH_DATA, CH_TOTAL_SIZE, ERRNO } from "../src/generated/abi";
-import { playGuestsOf } from "./support/mock-channels";
+import { CH_TOTAL_SIZE } from "../src/generated/abi";
+import { modeledSlotChannel, playGuestsOf } from "./support/mock-channels";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
@@ -42,53 +42,21 @@ export function registeredMemory(worker: object, pid: number): WebAssembly.Memor
   return registration.memory;
 }
 
-type ExitThread = (pid: number, tid: number, clearChildTid: number) => number | bigint;
-
 /**
- * A kernel that makes every thread it is asked for. It takes the request out
- * of the caller's channel as crates/runtime-core/src/thread_create.rs does,
- * but checks nothing. `exitThread` stands for the removal of the thread.
+ * A kernel that makes a thread for every `clone`, and checks nothing. Without
+ * a request in it, the thread starts at routine 0 with argument 0.
  */
-export function threadExports(
-  kernelMemory: WebAssembly.Memory,
-  guestMemory: (pid: number) => WebAssembly.Memory,
-  nextTid: (pid: number) => number,
-  exitThread: ExitThread = () => 0,
-) {
-  const threads = new Map<number, { parentTid: number }>();
+export function threadExports(kernelMemory: WebAssembly.Memory, nextTid: (pid: number) => number) {
   let lastSlot = 0;
-  const kernel_give_back_thread_slot = vi.fn((_pid: number, _slot: number, _surely: number) => 0);
   return {
-    kernel_thread_create: vi.fn((
-      pid: number, _caller: number, channel: bigint, out: number | bigint, _length: number,
-    ) => {
-      const request = new DataView(guestMemory(pid).buffer, Number(channel));
-      const argument = (index: number) => request.getBigUint64(CH_ARGS + index * CH_ARG_SIZE, true) & 0xffff_ffffn;
-      const flags = Number(argument(0));
-      const tid = nextTid(pid);
-      const slot = ++lastSlot;
-      const address = BigInt((60 + 4 * slot) * 65_536);
-      const parentTid = flags & 0x0010_0000 ? argument(2) : 0n;
-      if (parentTid) new DataView(guestMemory(pid).buffer).setInt32(Number(parentTid), tid, true);
-      threads.set(tid, { parentTid: Number(parentTid) });
-      new BigUint64Array(kernelMemory.buffer, Number(out), 12).set([
-        BigInt(slot), address, 4n * 65_536n, address, 65_536n,
-        BigInt(tid), BigInt(request.getUint32(CH_DATA, true)), BigInt(request.getUint32(CH_DATA + 4, true)),
-        argument(1), argument(3), flags & 0x0020_0000 ? argument(4) : 0n, parentTid,
+    /** What `kernel_channel_request` does then (support/mock-channels.ts). */
+    clone: vi.fn((pid: number, room: number | bigint) => {
+      const slot = ++lastSlot, address = BigInt(modeledSlotChannel(slot) - 2 * 65_536);
+      new BigUint64Array(kernelMemory.buffer, Number(room), 12).set([
+        BigInt(slot), address, 4n * 65_536n, address, 65_536n, BigInt(nextTid(pid)), 0n, 0n, 0n, 0n, 0n, 0n,
       ]);
-      return 0;
     }),
-    kernel_thread_launch_failed: vi.fn((pid: number, tid: number) => {
-      const thread = threads.get(tid);
-      threads.delete(tid);
-      const status = Number(exitThread(pid, tid, 0));
-      if (status < 0) return status;
-      if (thread?.parentTid) {
-        Atomics.compareExchange(new Int32Array(guestMemory(pid).buffer), thread.parentTid / 4, tid, 0);
-      }
-      return 0;
-    }),
-    kernel_give_back_thread_slot,
+    kernel_give_back_thread_slot: vi.fn((_pid: number, _slot: number, _surely: number) => 0),
   };
 }
 

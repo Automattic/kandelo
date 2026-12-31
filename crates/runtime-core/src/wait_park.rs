@@ -110,6 +110,8 @@ pub enum RequestState {
     New,
     /// The call waits.
     Waits,
+    /// The host starts this thread, which the call made.
+    Cloning(u32),
     /// The call is over, but its process was stopped before the thread heard.
     Answered(Answer),
 }
@@ -1436,6 +1438,15 @@ impl Parks {
     /// The same, and nobody waits for the answer any more: it comes now.
     pub fn take_request(&mut self, pid: u32, tid: u32) -> Option<Request> {
         self.requests.remove(&(pid, tid))
+    }
+
+    /// Take the request of thread `tid` if it made thread `made` and waits for
+    /// the host to start that.
+    pub fn take_clone(&mut self, pid: u32, tid: u32, made: u32) -> Option<Request> {
+        let request = self.requests.get(&(pid, tid)).filter(|request| request.state == RequestState::Cloning(made))?;
+        let request = *request;
+        self.take_request(pid, tid);
+        Some(request)
     }
 
     /// `pthread_cancel` of a thread may end this park, which just began.

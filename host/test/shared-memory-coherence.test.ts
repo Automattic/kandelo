@@ -33,7 +33,6 @@ function harness(settle: (completing: number) => number = () => 0) {
     kernel_get_process_exit_signal: () => 0,
     kernel_set_current_tid: () => 0,
     kernel_settle: settled,
-    kernel_validate_task: () => 0,
   };
   installKernelWorkerTestScratch(
     kw as unknown as Record<string, unknown>, new WebAssembly.Memory({ initial: 2 }), 128, 4,

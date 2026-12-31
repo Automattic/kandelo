@@ -40,8 +40,8 @@ pub enum Taken {
     /// Its process was stopped when it came, so its call was not served yet.
     New,
     /// Its call was served, and `complete_group_channel_request` is to come.
-    /// `cloned`: with the thread that the host starts for it.
-    Served { token: u64, syscall: u32, cloned: bool },
+    /// `cloned`: the thread that it made, which the host starts.
+    Served { token: u64, syscall: u32, cloned: Option<u32> },
     /// Its answer is there, and only has to reach the thread.
     Answered,
 }
@@ -162,10 +162,10 @@ impl ProcessTable {
         self.go_on_with_group_request(receipt, host)
     }
 
-    /// The kernel made the thread that the `clone` of `receipt` asks for.
-    pub fn note_group_clone(&mut self, receipt: ReceiptRecord) -> Result<(), Errno> {
+    /// The `clone` of `receipt` made thread `made`.
+    pub fn note_group_clone(&mut self, receipt: ReceiptRecord, made: u32) -> Result<(), Errno> {
         let mut binding = self.completion_binding(receipt)?;
-        binding.call.as_mut().ok_or(Errno::ESRCH)?.cloned = true;
+        binding.call.as_mut().ok_or(Errno::ESRCH)?.cloned = Some(made);
         self.set_completion_binding(binding);
         Ok(())
     }

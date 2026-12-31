@@ -2622,59 +2622,6 @@ pub extern "C" fn kernel_rootfs_storage_digest(handle: u32, out_ptr: *mut u8, ou
     }
 }
 
-/// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
-/// thread's Worker (`thread_create`). Writes what the host needs to start
-/// that Worker to `out` (`thread_slot_contract`), and answers 0. In a memory
-/// group the caller may have to wait first (`CREATE_WAITS`).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_thread_create(
-    pid: u32,
-    caller_tid: u32,
-    channel: u64,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    use wasm_posix_shared::thread_slot_contract as contract;
-    if out_ptr.is_null() || out_len < contract::LAUNCH_RECORD_BYTES {
-        return -(Errno::EFAULT as i32);
-    }
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(made) = group_calls::create_thread(table, pid, caller_tid) {
-        if out_len < contract::GROUP_LAUNCH_BYTES {
-            return -(Errno::EFAULT as i32);
-        }
-        // SAFETY: the host lends the whole record.
-        let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::GROUP_LAUNCH_BYTES as usize) };
-        use crate::group_operation::GroupThread;
-        let (waits, done) = (matches!(made, Ok(GroupThread::Waits(_))), matches!(made, Ok(GroupThread::Made(_))));
-        let written = made.and_then(|made| group_calls::write_thread(made, out)).unwrap_or_else(|error| -(error as i32));
-        if waits {
-            channel_request::clone_waits(pid, caller_tid);
-        } else if done {
-            channel_request::cloned(pid, caller_tid);
-        }
-        return written;
-    }
-    let launch = match crate::thread_create::create(table, &mut WasmHostIO, pid, caller_tid, channel) {
-        Ok(launch) => launch,
-        Err(error) => return -(error as i32),
-    };
-    launch.encode(unsafe { &mut *out_ptr.cast::<[u8; contract::LAUNCH_RECORD_BYTES as usize]>() });
-    0
-}
-
-/// Undo `kernel_thread_create`, up to the slot, which the host gives back
-/// (`kernel_give_back_thread_slot`). `-ESRCH`: the thread is gone already, as
-/// after an exec.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_thread_launch_failed(pid: u32, tid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match crate::thread_create::launch_failed(table, &mut WasmHostIO, pid, tid) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// The host no longer runs anything in this thread slot of `pid`. `surely` is
 /// 0 when it ended a Worker there without a sign that it had stopped. See
 /// `thread_slots::give_back` for what it answers.
@@ -2990,35 +2937,6 @@ pub extern "C" fn kernel_memory_group_snapshot(
         out[*offset..*offset + 4].copy_from_slice(&value.to_le_bytes());
     }
     SNAPSHOT_BYTES as i32
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_task_receipt(
-    pid: u32,
-    tid: u32,
-    out_ptr: *mut u8,
-    out_capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::memory_group::RECEIPT_BYTES;
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if out_capacity as usize != RECEIPT_BYTES {
-        return -(Errno::EINVAL as i32);
-    }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let receipt = match table.memory_group_task(pid, tid) {
-        Ok(Some(receipt)) => receipt,
-        Ok(None) => return -(Errno::ENOENT as i32),
-        Err(e) => return -(e as i32),
-    };
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, RECEIPT_BYTES) };
-    receipt
-        .record()
-        .encode(out)
-        .map(|()| RECEIPT_BYTES as i32)
-        .unwrap_or_else(|e| -(e as i32))
 }
 
 /// Copy the exact unsigned image generation into an owned host scratch lease.
@@ -6967,17 +6885,6 @@ fn kernel_blocking_retry_release(pid: u32, tid: u32, token: i64) -> i32 {
         Ok(LifecycleCompletion::RetryReleased) => 0,
         Ok(_) => unreachable!("retry lifecycle completion"),
         Err(error) => -(error as i32),
-    }
-}
-
-/// Validate a host channel's exact task identity without installing a
-/// one-shot dispatch binding.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_validate_task(pid: u32, tid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.validate_task(pid, tid) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
     }
 }
 

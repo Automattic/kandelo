@@ -3,8 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { channelResultKind } from "../src/channel-scalar-contract";
-import { ABI_SYSCALLS, CHANNEL_SCALAR_SLOT_CONTRACTS } from "../src/generated/abi";
+import {
+  ABI_SYSCALLS, CHANNEL_RESULT_CONTRACTS, CHANNEL_RESULT_DEFAULT_KIND, CHANNEL_SCALAR_SLOT_CONTRACTS,
+} from "../src/generated/abi";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const wasmApiSource = ["wasm_api.rs", "wasm_api/mapping_calls.rs"]
@@ -24,6 +25,8 @@ function hostExactI64Slots(): string[] {
     )
     .sort();
 }
+
+const channelResultKind = (syscall: number) => CHANNEL_RESULT_CONTRACTS[syscall] ?? CHANNEL_RESULT_DEFAULT_KIND;
 
 describe("channel scalar-slot contract", () => {
   it("generates exact and pointer result kinds from the shared table", () => {

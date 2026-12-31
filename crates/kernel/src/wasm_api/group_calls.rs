@@ -52,22 +52,6 @@ pub(super) fn create_thread(
     table.create_group_thread(pid, tid, &mut Forks, &mut WasmHostIO)
 }
 
-/// Write what `kernel_thread_create` says about `made`, and return its answer.
-pub(super) fn write_thread(made: GroupThread, out: &mut [u8]) -> Result<i32, Errno> {
-    match made {
-        GroupThread::Made((launch, descriptor)) => {
-            let (record, place) = out.split_at_mut(contract::LAUNCH_RECORD_BYTES as usize);
-            launch.encode(record.try_into().map_err(|_| Errno::EFAULT)?);
-            StorageReply { descriptor: Some(descriptor), value: 0, wait: None }.encode(place)?;
-            Ok(0)
-        }
-        GroupThread::Waits(generation) => {
-            out[..8].copy_from_slice(&generation.to_le_bytes());
-            Ok(contract::CREATE_WAITS)
-        }
-    }
-}
-
 /// Program `generation` of `pid` is gone: end what it had asked for.
 pub(super) fn end_those_of(pid: u32, generation: u64) {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };

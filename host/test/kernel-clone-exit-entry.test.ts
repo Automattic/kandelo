@@ -28,11 +28,8 @@ import {
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { playGuestsOf } from "./support/mock-channels";
-import { registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { reportEnds } from "./support/ended-processes";
 
-const CLONE_PARENT_SETTID = 0x0010_0000;
-const ENOMEM = 12;
 const KERNEL_EXPORT_NAMES = [
   "kernel_commit_process_exit",
   "kernel_dequeue_signal",
@@ -49,9 +46,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_set_current_tid",
   "kernel_syscall_history",
   "kernel_process_detached",
-  "kernel_thread_create",
   "kernel_thread_exit",
-  "kernel_thread_launch_failed",
   "kernel_trace_syscall",
   "kernel_wait_next_timeout_ns",
 ] as const;
@@ -67,7 +62,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
-  handling: boolean;
 }
 
 interface LifecycleHarness {
@@ -102,7 +96,6 @@ function makeHarness(
     memory: processMemory,
     channelOffset: 0,
     i32View: new Int32Array(processMemory.buffer),
-    handling: true,
   };
   const kernelMemory = new WebAssembly.Memory({
     initial: 4,
@@ -124,8 +117,6 @@ function makeHarness(
     kernel_wait_next_timeout_ns: () => -1n,
     kernel_syscall_history: () => 0,
     kernel_process_detached: () => undefined,
-    ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => 73,
-      implementations.kernel_thread_exit as undefined | (() => number)),
     kernel_thread_exit: () => 0,
     ...implementations,
   };
@@ -224,44 +215,7 @@ async function flushLifecycleContinuations(): Promise<void> {
   }
 }
 
-describe("clone and exit entry authority", () => {
-  it.each([false, true])("rolls back an unattached clone without publishing into its retired request (reject=%s)", async rejectLaunch => {
-    let resolveLaunch!: () => void;
-    let rejectLaunchPromise!: (error: Error) => void;
-    const launch = new Promise<void>((resolve, reject) => {
-      resolveLaunch = resolve;
-      rejectLaunchPromise = reject;
-    });
-    const rollback = vi.fn(() => 0);
-    const onExit = vi.fn();
-    const harness = makeHarness(4, { onExit, onClone: () => launch }, {
-      kernel_thread_exit: rollback,
-    });
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: vi.fn() });
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      writeSyscall(harness.channel, ABI_SYSCALLS.Clone, [0n, 0x8000n, 0n, 0x9000n, 0n]);
-      harness.worker.handleSyscall(harness.channel);
-      await harness.worker.beginKernelTeardown();
-      expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
-      writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [137n]);
-      if (rejectLaunch) rejectLaunchPromise(new Error("late launch rejection"));
-      else resolveLaunch();
-      await flushLifecycleContinuations();
-      // Teardown revoked the clone's publication authority, so the reused
-      // mailbox keeps its pending exit. The allocated Rust task is still this
-      // attempt's to remove: an unlaunched TID (threadRan=0) never survives.
-      expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_PENDING);
-      expect(rollback).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 73, 0);
-      expect(consoleError).toHaveBeenCalledWith(expect.stringContaining(rejectLaunch
-        ? "late launch rejection"
-        : "onClone returned without attaching kernel tid 73"));
-      expect(onExit).not.toHaveBeenCalled();
-      harness.worker.handleSyscall(harness.channel);
-      expect(onExit).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 137);
-    } finally { consoleError.mockRestore(); }
-  });
-
+describe("exit entry authority", () => {
   it.each([4, 8] as const)("retires parked and later sibling requests without repeating Rust exit for width %s", async width => {
     const commit = vi.fn((status: number) => status & 0xff);
     const onExit = vi.fn();
@@ -274,13 +228,11 @@ describe("clone and exit entry authority", () => {
       ...harness.channel,
       tid: 72,
       channelOffset: CH_TOTAL_SIZE,
-      handling: true,
     };
     const lateSibling: TestChannel = {
       ...harness.channel,
       tid: 73,
       channelOffset: 2 * CH_TOTAL_SIZE,
-      handling: false,
     };
     harness.worker.processes.get(harness.channel.pid).channels.push(sibling, lateSibling);
     const relisten = vi.fn();
@@ -333,101 +285,6 @@ describe("clone and exit entry authority", () => {
     expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
     expect(harness.worker.processes.get(harness.channel.pid).ended).toBe(7);
   });
-
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
-    "%s rolls back an unattached clone through a fresh exact entry",
-    async (_name, pointerWidth) => {
-      const tid = 73;
-      const parentTidPointer = 0x4000;
-      const order: string[] = [];
-      let rollbackReentryError: unknown;
-      let harness!: LifecycleHarness;
-      const exitSignal = vi.fn((pid: number) => {
-        if (pid === 1) order.push("fresh callback query");
-        return -1;
-      });
-      const threadExit = vi.fn((pid: number, removedTid: number) => {
-        order.push("Rust rollback");
-        expect(pid).toBe(harness.channel.pid);
-        expect(removedTid).toBe(tid);
-        try {
-          harness.worker.isProcessExecutionActive(1);
-        } catch (error) {
-          rollbackReentryError = error;
-        }
-        return 0;
-      });
-      const onClone = vi.fn((attachment) => {
-        order.push("host clone callback");
-        expect(attachment.pid).toBe(harness.channel.pid);
-        expect(attachment.tid).toBe(tid);
-        expect(
-          new DataView(harness.channel.memory.buffer).getInt32(
-            parentTidPointer,
-            true,
-          ),
-        ).toBe(tid);
-        // The callback runs after the allocating scope was revoked. A
-        // synchronous query therefore receives a wholly fresh entry.
-        expect(harness.worker.isProcessExecutionActive(1)).toBe(true);
-        return Promise.resolve();
-      });
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
-      harness = makeHarness(
-        pointerWidth,
-        { onClone },
-        {
-          kernel_get_process_exit_signal: exitSignal,
-          kernel_thread_exit: threadExit,
-        },
-      );
-      const create = harness.implementations.kernel_thread_create as (...request: unknown[]) => number;
-      harness.implementations.kernel_thread_create = (...request: unknown[]) => {
-        order.push("Rust clone allocation");
-        return create(...request);
-      };
-      const processView = new DataView(harness.channel.memory.buffer);
-      processView.setUint32(CH_DATA, 11, true);
-      processView.setUint32(CH_DATA + 4, 22, true);
-      processView.setInt32(parentTidPointer, -1, true);
-      writeSyscall(
-        harness.channel,
-        ABI_SYSCALLS.Clone,
-        [
-          BigInt(CLONE_PARENT_SETTID),
-          0x8000n,
-          BigInt(parentTidPointer),
-          0x9000n,
-          0n,
-        ],
-      );
-
-      harness.worker.handleSyscall(harness.channel);
-      expect(order).toEqual(["Rust clone allocation"]);
-
-      await flushLifecycleContinuations();
-
-      expect(order).toEqual([
-        "Rust clone allocation",
-        "host clone callback",
-        "fresh callback query",
-        "Rust rollback",
-      ]);
-      expect(rollbackReentryError).toBeInstanceOf(
-        KernelReentrantEntryError,
-      );
-      expect(threadExit).toHaveBeenCalledOnce();
-      expect(processView.getInt32(parentTidPointer, true)).toBe(0);
-      expect(channelResult(harness.channel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE,
-        result: -1,
-        errno: ENOMEM,
-      });
-    },
-  );
 
   it.each([
     ["wasm32", 4],

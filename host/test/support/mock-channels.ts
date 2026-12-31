@@ -71,8 +71,9 @@ export function mockChannels(
         publish(pid, Number(channel), ...served);
         return left.answered;
       },
-      kernel_channel_answer: (pid: number, tid: number, _channel: bigint, value: bigint, errno: number) => {
-        answer(pid, tid, value, errno);
+      kernel_clone_done: (pid: number, tid: number, made: number, started: number) => {
+        if (!waits(pid, tid)) return 0;
+        answer(pid, tid, started ? made : -1, started ? 0 : ERRNO.ENOMEM);
         return left.answered;
       },
       kernel_channel_retire: (pid: number, tid: number, channel: bigint, _generation: bigint, reason: number) => {
@@ -95,6 +96,9 @@ export function mockChannels(
     },
   };
 }
+
+/** Where a thread has its channel whose slot is the `slot`th that `threadExports` gives. */
+export const modeledSlotChannel = (slot: number) => (60 + 4 * slot + 2) * 65_536;
 
 interface Guest { memory: WebAssembly.Memory; ended?: number }
 let guest: (pid: number) => Guest = (pid) => { throw new Error(`the mock knows no program ${pid}`); };
@@ -128,7 +132,9 @@ export function modeledChannels(memory: WebAssembly.Memory, modeled: () => Recor
       result < 0 ? [-1, -Number(result)] : left.waits | left.programs | left.events;
     const wide = (index: number) => BigInt(args[index]!);
     switch (nr) {
-      case ABI_SYSCALLS.Clone: return left.clone;
+      case ABI_SYSCALLS.Clone:
+        kernel.clone!(pid, room);
+        return left.clone;
       case calls.SYS_FORK: return launched(kernel.kernel_launch_fork!(pid, tid, 0, wide(0), wide(1)));
       case calls.SYS_VFORK: return launched(kernel.kernel_launch_fork!(pid, tid, 1, wide(0), wide(1)));
       case calls.SYS_SPAWN:

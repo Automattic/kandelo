@@ -81,10 +81,12 @@ pub struct ThreadSlots {
     free_control: Vec<usize>,
     /// Those of a program in a memory group, by the threads they are for.
     in_group: BTreeMap<u32, ReceiptRecord>,
+    /// Whether somebody heard that the program may have no more threads.
+    pub limit_told: bool,
 }
 
 /// The syscall channel of a slot.
-fn channel_of(address: usize) -> u64 {
+pub fn channel_of(address: usize) -> u64 {
     (address + THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE) as u64
 }
 

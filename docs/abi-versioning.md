@@ -5912,3 +5912,20 @@ request to the kernel with `kernel_channel_request` and must implement
 `host_publish_wait_completion`, with which the kernel answers.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 196
+
+`kernel_channel_request` makes the thread that a `clone` asks for. With `CLONE` it
+leaves the thread's launch record at the start of the room that the host lent
+(`thread_slot_contract::LAUNCH_RECORD_BYTES`, or `GROUP_LAUNCH_BYTES` for a program
+of a memory group), and the caller waits. The host starts the thread and calls
+`kernel_clone_done(pid, caller, tid, started)`. The kernel then answers the
+caller, if it still waits for that thread, and with `started` 0 takes the thread
+back. The host still gives the slot back with `kernel_give_back_thread_slot`.
+
+`kernel_thread_create`, `kernel_thread_launch_failed`, `kernel_channel_answer`,
+`kernel_channel_attach`, `kernel_validate_task` and
+`kernel_memory_group_task_receipt` are gone. The kernel notes the channels of
+programs in memory groups itself.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

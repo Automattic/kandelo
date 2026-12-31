@@ -3830,7 +3830,6 @@ pub(crate) fn render_ts_module() -> String {
         ("RECORD_BYTES", shared::thread_slot_contract::RECORD_BYTES),
         ("LAUNCH_RECORD_BYTES", shared::thread_slot_contract::LAUNCH_RECORD_BYTES),
         ("GROUP_LAUNCH_BYTES", shared::thread_slot_contract::GROUP_LAUNCH_BYTES),
-        ("CREATE_WAITS", shared::thread_slot_contract::CREATE_WAITS as u32),
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
@@ -5329,7 +5328,6 @@ fn thread_slot_contract() -> Value {
         "record_bytes": contract::RECORD_BYTES,
         "launch_record_bytes": contract::LAUNCH_RECORD_BYTES,
         "group_launch_bytes": contract::GROUP_LAUNCH_BYTES,
-        "create_waits": contract::CREATE_WAITS,
         "fork_launch_record_bytes": shared::fork_launch_contract::RECORD_BYTES,
     })
 }

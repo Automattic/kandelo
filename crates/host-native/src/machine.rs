@@ -669,7 +669,7 @@ impl Machine {
         let request = (self.scratch, MIN_CHANNEL_SIZE as u32, pid, tid, self.tasks.channel(tid)?, program.generation);
         let mut left = self.checked("kernel_channel_request", request)? as u32;
         if left & left::CLONE != 0 {
-            left = self.clone_thread(pid, tid)?;
+            left = self.start_thread(pid, tid)?;
         }
         if left & left::ANSWERED != 0 {
             self.tasks.look_again(tid);
@@ -687,25 +687,19 @@ impl Machine {
         Ok(())
     }
 
-    fn clone_thread(&mut self, pid: u32, caller: u32) -> Result<u32> {
-        const LENGTH: u32 = thread_slot_contract::LAUNCH_RECORD_BYTES;
-        let channel = self.tasks.channel(caller)?;
-        let made: i32 = self.call("kernel_thread_create", (pid, caller, channel, self.scratch, LENGTH))?;
-        let (value, errno) = if made == 0 {
-            let launch = Launch::decode(&read(&self.memory, self.scratch.into(), LENGTH as usize)?)?;
-            match self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch) {
-                Ok(()) => (i64::from(launch.tid), 0),
-                Err(error) => {
-                    eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
-                    self.checked("kernel_thread_launch_failed", (pid, launch.tid))?;
-                    self.checked("kernel_give_back_thread_slot", (pid, launch.slot, 1))?;
-                    (-1, Errno::ENOMEM as u32)
-                }
-            }
-        } else {
-            (-1, made.unsigned_abs())
-        };
-        Ok(self.checked("kernel_channel_answer", (pid, caller, channel, value, errno))? as u32)
+    /// Start the thread that a `clone` of thread `caller` made.
+    fn start_thread(&mut self, pid: u32, caller: u32) -> Result<u32> {
+        let record = read(&self.memory, self.scratch.into(), thread_slot_contract::LAUNCH_RECORD_BYTES as usize)?;
+        let launch = Launch::decode(&record)?;
+        let started = self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch);
+        if let Err(error) = &started {
+            eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
+        }
+        let left = self.checked("kernel_clone_done", (pid, caller, launch.tid, u32::from(started.is_ok())))?;
+        if started.is_err() {
+            self.checked("kernel_give_back_thread_slot", (pid, launch.slot, 1))?;
+        }
+        Ok(left as u32)
     }
 
     /// A thread has left the guest.
