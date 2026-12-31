@@ -7,6 +7,7 @@
 // bundle, whose every byte costs memory in each process.
 
 import {
+  ERRNO,
   STRUCT_SIZE_WASM_STAT,
   STRUCT_SIZE_WASM_STATFS,
   WASM_STAT_BLKSIZE_OFFSET,
@@ -17,73 +18,13 @@ import {
 } from "./generated/abi";
 import type { ComponentWalk, StatfsResult, StatResult } from "./types";
 
-/** Names of errors, as Node gives them in `code`, and their negative errno values. */
-export const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
-  EPERM: -1,
-  ENOENT: -2,
-  ESRCH: -3,
-  EINTR: -4,
-  EIO: -5,
-  ENXIO: -6,
-  E2BIG: -7,
-  ENOEXEC: -8,
-  EBADF: -9,
-  ECHILD: -10,
-  EAGAIN: -11,
-  EWOULDBLOCK: -11,
-  ENOMEM: -12,
-  EACCES: -13,
-  EFAULT: -14,
-  EBUSY: -16,
-  EEXIST: -17,
-  EXDEV: -18,
-  ENODEV: -19,
-  ENOTDIR: -20,
-  EISDIR: -21,
-  EINVAL: -22,
-  ENFILE: -23,
-  EMFILE: -24,
-  ENOTTY: -25,
-  ETXTBSY: -26,
-  EFBIG: -27,
-  ENOSPC: -28,
+/** The errno values that the kernel knows, by the names that Node gives in `code`. */
+const ERRNO_BY_NAME: Readonly<Record<string, number>> = {
+  ...ERRNO,
+  EWOULDBLOCK: ERRNO.EAGAIN,
+  ENOTSUP: ERRNO.EOPNOTSUPP,
   // Kandelo has no quotas of its own: none left is no space left.
-  EDQUOT: -28,
-  ESPIPE: -29,
-  EROFS: -30,
-  EMLINK: -31,
-  EPIPE: -32,
-  ERANGE: -34,
-  EDEADLK: -35,
-  ENAMETOOLONG: -36,
-  ENOSYS: -38,
-  ENOTEMPTY: -39,
-  ELOOP: -40,
-  ENOMSG: -42,
-  EIDRM: -43,
-  ENODATA: -61,
-  EOVERFLOW: -75,
-  ENOTSOCK: -88,
-  EDESTADDRREQ: -89,
-  EMSGSIZE: -90,
-  EPROTOTYPE: -91,
-  ENOPROTOOPT: -92,
-  EPROTONOSUPPORT: -93,
-  EOPNOTSUPP: -95,
-  ENOTSUP: -95,
-  EAFNOSUPPORT: -97,
-  EADDRINUSE: -98,
-  EADDRNOTAVAIL: -99,
-  ENETUNREACH: -101,
-  ECONNABORTED: -103,
-  ECONNRESET: -104,
-  EISCONN: -106,
-  ENOTCONN: -107,
-  ESHUTDOWN: -108,
-  ETIMEDOUT: -110,
-  ECONNREFUSED: -111,
-  EALREADY: -114,
-  EINPROGRESS: -115,
+  EDQUOT: ERRNO.ENOSPC,
 };
 
 /** What a browser's storage throws. Firefox has an exception of its own for a full device. */
@@ -98,17 +39,18 @@ const NEG_ERRNO_BY_EXCEPTION: Readonly<Record<string, number>> = {
  *
  * WHY a numeric `code` is not looked at: a `DOMException` has a number there
  * that is no errno. A full browser storage would be `EINVAL`.
+ *
+ * WHY `errno` counts only without a `code`: next to one, Node puts the number
+ * of the machine it runs on. macOS numbers most errors from 35 on differently,
+ * so a program would read EILSEQ (92 there) as ENOPROTOOPT. An `errno` alone is
+ * the kernel's own number, from this host's code.
  */
 export function negErrno(err: unknown): number {
-  if (err && typeof err === "object" && "code" in err) {
-    const { code } = err;
-    if (typeof code === "string") {
-      const mapped = NEG_ERRNO_BY_NAME[code];
-      if (mapped !== undefined) return mapped;
-    }
-  }
-  if (err && typeof err === "object" && "errno" in err) {
-    const errno = (err as { errno: unknown }).errno;
+  if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
+    const mapped = ERRNO_BY_NAME[err.code];
+    if (mapped !== undefined) return -mapped;
+  } else if (err && typeof err === "object" && "errno" in err) {
+    const { errno } = err;
     if (typeof errno === "number" && Number.isInteger(errno) && errno !== 0) {
       return errno < 0 ? errno : -errno;
     }
@@ -121,8 +63,8 @@ export function negErrno(err: unknown): number {
   if (err instanceof Error) {
     const name = /^([A-Z][A-Z0-9_]*)\b/.exec(err.message)?.[1];
     if (name !== undefined) {
-      const mapped = NEG_ERRNO_BY_NAME[name];
-      if (mapped !== undefined) return mapped;
+      const mapped = ERRNO_BY_NAME[name];
+      if (mapped !== undefined) return -mapped;
     }
   }
   return -5; // EIO
