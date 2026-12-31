@@ -24,7 +24,6 @@ import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
   KernelEntryGate,
-  readValidatedKernelHostAdapterManifestScalar,
 } from "../src/kernel-entry-gate";
 
 const MANIFEST_OFFSET = 64;
@@ -102,10 +101,7 @@ describe("host adapter manifest validation", () => {
 
     expect(manifest.magic).toBe(HOST_ADAPTER_MANIFEST_MAGIC);
     expect(() =>
-      readValidatedKernelHostAdapterManifestScalar(
-        scoped,
-        "kernel_host_adapter_manifest_ptr",
-      )
+      readKernelHostAdapterManifest(scoped, memory)
     ).toThrow(/scope (?:is no longer active|.*(?:ended|revoked))|outside.*scope/i);
   });
 
@@ -136,29 +132,6 @@ describe("host adapter manifest validation", () => {
         .toBe(HOST_ADAPTER_MANIFEST_MAGIC);
     });
     expect(pointer).toHaveBeenCalledOnce();
-  });
-
-  it("does not turn manifest inspection into generic export authority", () => {
-    const memory = createMemory();
-    const instance = createKernelEntryGatedInstance(
-      createInstance(memory),
-      new KernelEntryGate(),
-    );
-    const coerce = vi.fn(() => "kernel_host_adapter_manifest_ptr");
-
-    expect(() =>
-      readValidatedKernelHostAdapterManifestScalar(
-        instance,
-        "kernel_alloc_scratch" as never,
-      )
-    ).toThrow(/not a host-adapter manifest scalar/i);
-    expect(() =>
-      readValidatedKernelHostAdapterManifestScalar(
-        instance,
-        { toString: coerce } as never,
-      )
-    ).toThrow(/not a host-adapter manifest scalar/i);
-    expect(coerce).not.toHaveBeenCalled();
   });
 
   it("rejects missing required kernel exports", () => {

@@ -203,7 +203,6 @@ import {
 
 import type { KernelConfig, PlatformIO, UdpDatagram } from "./types";
 
-const KERNEL_ENTRY_I32_BYTES = 4;
 
 /** @internal Exact process-generation guard for async worker-entry continuations. */
 export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memory }>(
@@ -234,7 +233,6 @@ const ENOMEM = 12;
 const ENAMETOOLONG = 36;
 const ENOSYS = 38;
 const ENOTSUP = 95;
-const MAX_KERNEL_TASK_ID = 0x7fff_ffff;
 
 class KernelTaskBindingError extends Error {
   constructor(
@@ -1013,104 +1011,26 @@ export class CentralizedKernelWorker {
           return undefined;
         });
       },
-      replaceProcessRegistrationForLifecycleTest: (options) => {
-        // WHY: this companion mutates the exact process-registration
-        // generation observed by lifecycle callbacks. Read and validate every
-        // caller-owned property only while the host-operation barrier is held,
-        // then publish the replacement in one synchronous commit.
-        const staged = this.#kernelEntryGate.runSerializedHostOperation(
-          "lifecycle test process registration replacement",
-          () => {
-            if (!this.#initialized || this.#kernelInstance === null) {
-              throw new Error("test kernel generation is not initialized");
-            }
-            const pid = options.pid;
-            const memory = options.memory;
-            const pointerWidth = options.pointerWidth ?? 4;
-            const channelOffsets = [...options.channelOffsets];
-            if (
-              !Number.isSafeInteger(pid)
-              || pid <= 0
-              || pid > MAX_KERNEL_TASK_ID
-            ) {
-              throw new TypeError("lifecycle test pid is invalid");
-            }
-            if (pointerWidth !== 4 && pointerWidth !== 8) {
-              throw new TypeError(
-                "lifecycle test pointer width is invalid",
-              );
-            }
-            if (memory === this.#kernelMemory) {
-              throw new TypeError(
-                "lifecycle process Memory must not be kernel Memory",
-              );
-            }
-            const memoryBuffer = memory.buffer;
-            const memoryBytes = new Uint8Array(memoryBuffer);
-            const channels: ChannelInfo[] = [];
-            for (
-              let index = 0;
-              index < channelOffsets.length;
-              index++
-            ) {
-              const channelOffset = channelOffsets[index]!;
-              if (
-                !Number.isSafeInteger(channelOffset)
-                || channelOffset < 0
-                || channelOffset % KERNEL_ENTRY_I32_BYTES !== 0
-                || channelOffset
-                  > memoryBytes.byteLength - CH_TOTAL_SIZE
-              ) {
-                throw new TypeError(
-                  "lifecycle test channel is outside process memory",
-                );
-              }
-              channels.push({
-                  pid,
-                  tid: pid,
-                  memory,
-                  source: memory,
-                  channelOffset,
-                } satisfies ChannelInfo);
-            }
-            const exposedChannels: ChannelInfo[] = [];
-            for (let index = 0; index < channels.length; index++) {
-              exposedChannels.push(channels[index]!);
-            }
-            return {
-              pid, memory, pointerWidth, channels,
-              exposedChannels: Object.freeze(exposedChannels),
-            };
-          },
-        );
-        let generationError: Error | undefined;
-        this.#runImmediateKernelEntry(
-          "lifecycle test process generation registration",
-          (entry) => {
-            const execGeneration = this.#processExecGenerationWithinKernelEntry(
-              staged.pid, entry,
-            );
-            if (execGeneration instanceof Error) {
-              generationError = execGeneration;
-              return undefined;
-            }
-            const registration: ProcessRegistration = {
-              pid: staged.pid, memory: staged.memory, source: staged.memory, channels: staged.channels,
-              execGeneration, borrowedAddressSpace: false,
-              ptrWidth: staged.pointerWidth,
-            };
-            Object.defineProperty(registration, "execGeneration", {
-              value: execGeneration,
-              writable: false, configurable: false, enumerable: true,
+      replaceProcessRegistrationForLifecycleTest: ({ pid, memory, pointerWidth = 4, channelOffsets }) => {
+        const channels = channelOffsets.map((channelOffset): ChannelInfo => ({
+          pid, tid: pid, memory, source: memory, channelOffset,
+        }));
+        let failure: Error | undefined;
+        this.#runImmediateKernelEntry("lifecycle test process generation registration", (entry) => {
+          const execGeneration = this.#processExecGenerationWithinKernelEntry(pid, entry);
+          if (execGeneration instanceof Error) {
+            failure = execGeneration;
+            return undefined;
+          }
+          entry.deferProtocolEffect(() => {
+            this.processes.set(pid, {
+              pid, memory, source: memory, channels, execGeneration, borrowedAddressSpace: false, ptrWidth: pointerWidth,
             });
-            entry.deferProtocolEffect(() => {
-              this.processes.set(staged.pid, registration);
-            });
-          },
-        );
-        if (generationError !== undefined) throw generationError;
-        const channels = staged.exposedChannels;
-        return channels;
+          });
+          return undefined;
+        });
+        if (failure !== undefined) throw failure;
+        return [...channels];
       },
       replaceKernelForScratchBoundaryTest: (kernel): void => {
         if (!(kernel instanceof WasmPosixKernel)) {
@@ -4693,7 +4613,7 @@ export class CentralizedKernelWorker {
       return EIO;
     }
     if (exactData.byteLength > 65536) return 90; // EMSGSIZE
-    const mustOwnInput = this.#kernelEntryGate.mayDeferVoidIngress;
+    const mustOwnInput = this.#kernelEntryGate.shouldDeferVoidIngress;
     const ownedDatagram: UdpDatagram = {
       srcAddr: mustOwnInput ? new Uint8Array(srcAddr) : srcAddr,
       srcPort: datagram.srcPort,

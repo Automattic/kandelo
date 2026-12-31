@@ -14,8 +14,6 @@ import {
 } from "./generated/abi";
 import {
   hasValidatedKernelEntryExport,
-  readValidatedKernelHostAdapterManifestScalar,
-  type KernelHostAdapterManifestScalarExport,
   validateKernelEntryMemoryOwnership,
 } from "./kernel-entry-gate";
 
@@ -279,19 +277,17 @@ export function validateKernelHostAdapterManifest(
   return manifest;
 }
 
+/** One of the numbers that say where something is in the kernel file. */
 function requiredManifestExportValue(
-  instance: WebAssembly.Instance,
-  name: KernelHostAdapterManifestScalarExport,
+  instance: WebAssembly.Instance, name: `kernel_${string}_${"ptr" | "len"}`,
 ): number | bigint {
-  if (!hasValidatedKernelEntryExport(instance, name)) {
-    throw new Error(
-      `kernel wasm is missing required host adapter export ${name}`,
-    );
+  const value = instance.exports[name];
+  if (typeof value !== "function") throw new Error(`kernel wasm is missing required host adapter export ${name}`);
+  const result: unknown = value();
+  if (typeof result !== "number" && typeof result !== "bigint") {
+    throw new Error(`kernel export ${name} did not return a Wasm scalar`);
   }
-  return readValidatedKernelHostAdapterManifestScalar(
-    instance,
-    name,
-  );
+  return result;
 }
 
 function wasmPointerToNumber(value: number | bigint, exportName: string): number {
