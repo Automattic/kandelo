@@ -5,10 +5,10 @@ import { EXEC_TARGET, GROUPED_PROGRAMS, type GroupedProgram } from "./grouped-pr
 /** Compiles the programs of grouped-programs.ts and puts them into images. */
 export function groupedProgramFiles() {
   const fixtures = createGroupedSdkFixtures();
-  const build = (source: string, flags: readonly string[] = []) =>
-    fixtures.build(new URL(`../fixtures/grouped-sdk-${source}.c`, import.meta.url), [...flags]);
+  const build = (source: string, flags: readonly string[] = [], shared = false) =>
+    fixtures.build(new URL(`../fixtures/${shared ? "" : "grouped-sdk-"}${source}.c`, import.meta.url), [...flags]);
   return {
-    build: ({ name, source = name, flags }: GroupedProgram) => build(source, flags),
+    build: ({ name, source = name, flags, shared }: GroupedProgram) => build(source, flags, shared),
     /** An image with `program` as `path`, and what it execs. If `alone`, the
      * program does not run in a group but in a memory of its own. */
     async image(program: GroupedProgram, others: readonly GroupedProgram[] = [], alone = false): Promise<Uint8Array> {
