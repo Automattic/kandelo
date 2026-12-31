@@ -1,5 +1,5 @@
 import {
-  CH_ARGS, CH_ARG_SIZE, CH_ERRNO, CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, SERVE_CALL,
+  CH_ARGS, CH_ARG_SIZE, CH_ERRNO, CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, PROGRAM_START, SERVE_CALL,
 } from "../../src/generated/abi";
 
 type WasmValueType = "i32" | "i64";
@@ -220,7 +220,6 @@ function signatures(
     },
     // Kernel-owned shared mappings (SysV attachments and kernel-file
     // MAP_SHARED). The table is Rust-owned; these are the host's entry points.
-    kernel_shared_mapping_inherit: { parameters: [i32, i32], result: i32 },
     kernel_mq_drain_notification: {
       parameters: [pointer, i32],
       result: i32,
@@ -298,10 +297,6 @@ function signatures(
       parameters: [i32, i32, i32, pointer, i32],
       result: i32,
     },
-    kernel_process_secure_exec: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_pty_create: {
       parameters: [i32],
       result: i32,
@@ -352,8 +347,8 @@ function signatures(
       parameters: [i32, pointer],
       result: i32,
     },
-    kernel_set_main_channel_addr: {
-      parameters: [i32, i64],
+    kernel_program_take_memory: {
+      parameters: [i32, i64, i64, i32, pointer, i32],
       result: i32,
     },
     kernel_signal_suppress_restart: {
@@ -435,6 +430,25 @@ function signatures(
       result: i32,
     },
   };
+}
+
+/** `kernel_program_take_memory` of a kernel whose processes all run. */
+export function takesAnyMemory(memory: WebAssembly.Memory) {
+  return (_pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint): number =>
+    writeProgramStart(memory, pointer, {});
+}
+
+/** Answer `kernel_program_take_memory` as the kernel does. */
+export function writeProgramStart(
+  memory: WebAssembly.Memory, pointer: number | bigint,
+  { generation = 0n, secure = 0, ended }: { generation?: bigint; secure?: number; ended?: number },
+): number {
+  const { fields } = PROGRAM_START;
+  const record = new DataView(memory.buffer, Number(pointer), PROGRAM_START.record_bytes);
+  record.setBigUint64(fields.generation, generation, true);
+  record.setUint32(fields.secure, secure, true);
+  record.setInt32(fields.status, ended ?? 0, true);
+  return ended === undefined ? PROGRAM_START.runs : PROGRAM_START.ended;
 }
 
 /**
@@ -565,6 +579,10 @@ export function createKernelScratchTestInstance(
         if (Number(args[2]) !== 8) return -22;
         new DataView(memory.buffer).setBigUint64(Number(args[1]), 0n, true);
         return 8;
+      }
+      // A process of a fixture that models no exec takes any memory.
+      if (name === "kernel_program_take_memory" && implementation === undefined) {
+        return writeProgramStart(memory, args[4] as number | bigint, {});
       }
       // Have the host drain the records after every call, as it did before it
       // could ask how many there are, unless a test counts them.

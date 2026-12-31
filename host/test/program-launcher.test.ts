@@ -14,8 +14,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     await h.startAsked;
     if (kind === "fork") h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
     await launch;
-    expect(h.log.filter((line) => !/^(inherit|active)/.test(line)))
-      .toEqual([`register ${CHILD}`, `start? ${CHILD}`, "worker"]);
+    expect(h.log).toEqual([`register ${CHILD}`, "worker"]);
     expect(h.messages).toEqual([spawned]);
     expect(h.child!.memory).not.toBe(h.parent.memory);
     expect(h.workers[0].init).toMatchObject({ pid: CHILD, memory: h.child!.memory });
@@ -25,7 +24,6 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
   it("is not started when it ended while its memory was made, and its end is published", async () => {
     const h = await programRuntimeFixture();
     h.answers.lives = false;
-    if (kind === "fork") h.answers.start = 137;
     const launch = h[kind]();
     // The kernel reports the exit of a child that no image runs as yet.
     h.callbacks.onExit!(CHILD, 137);
@@ -36,20 +34,22 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     expect(h.memories.live.memories).toBe(1);
   });
 
-  it("ends once, by the driver, when it ended before its Worker started", async () => {
+  it("ends once when the host hears of its end only after the launch", async () => {
     const h = await programRuntimeFixture();
-    h.answers.start = 137;
+    h.answers.ended = 137;
     await h[kind]();
+    expect(h.exits).toEqual([]);
+    h.callbacks.onExit!(CHILD, 137);
     expect(h.exits).toEqual([[CHILD, 137]]);
     expect(h.workers).toEqual([]);
     expect(h.child).toBeUndefined();
     expect(h.memories.live.memories).toBe(1);
   });
 
-  it("gives everything back when another image took its pid", async () => {
+  it("gives everything back when the kernel does not take its memory", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
-    h.answers.start = "stale";
+    vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => { throw new Error("another image"); }) as never);
     // Nothing of the first is in the way of another child.
     for (const _ of [1, 2]) {
       h.log.length = 0;
@@ -179,6 +179,16 @@ describe("vfork", () => {
     await launch;
   });
 
+  it("starts no child that ended before, and holds up neither the parent nor a shutdown", async () => {
+    const h = await programRuntimeFixture();
+    h.answers.ended = 137;
+    expect(await h.vfork()).toBe(0);
+    expect(h.log).toContain("memory back");
+    expect(h.workers).toEqual([]);
+    expect(h.memories.live).toMatchObject({ memories: 1, users: 1 });
+    await h.runtime.creators.closeAndWait();
+  });
+
   it("fails while the child cannot have touched the memory", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
@@ -215,6 +225,7 @@ describe("vfork", () => {
       expect(h.log).toContain("memory in doubt");
       expect(h.exits.map(([pid]) => pid)).toContain(PARENT);
       expect(log.mock.calls.some(([line]) => String(line).includes("containing shared address space"))).toBe(true);
+      await h.runtime.creators.closeAndWait();
     });
 
   it("keeps the parent waiting until the child ended, and gives the memory back", async () => {
@@ -244,7 +255,7 @@ describe("exec", () => {
     // The old image shares its memory's last state while it still can, and
     // nothing of it is heard after the commit.
     expect(h.log).toEqual([`commit ${PARENT}`, `transition ${PARENT}`, `retire ${PARENT}`,
-      `register ${PARENT}`, `start? ${PARENT}`, "worker", `active? ${PARENT}`]);
+      `register ${PARENT}`, "worker", `active? ${PARENT}`]);
     expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
     const next = h.runtime.images.get(PARENT)!;
     expect(next).not.toBe(h.parent);
@@ -277,7 +288,7 @@ describe("exec", () => {
   it("ends the process when the new image cannot be started", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
-    h.answers.start = "stale";
+    vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => { throw new Error("no room"); }) as never);
     const exec = h.exec();
     h.quiesce(h.parent);
     expect(await exec).toBe(0);

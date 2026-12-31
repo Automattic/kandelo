@@ -14,7 +14,7 @@ import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 const TELEMETRY_EXPORT_NAMES = [
-  "kernel_process_secure_exec",
+  "kernel_get_process_exit_status",
   "kernel_kgpu_state",
 ] as const;
 
@@ -42,7 +42,7 @@ function makeHarness(
 ): TelemetryHarness {
   const gate = options.gate ?? new KernelEntryGate();
   const implementations: Record<string, unknown> = {
-    kernel_process_secure_exec: () => 0,
+    kernel_get_process_exit_status: () => 0,
     kernel_kgpu_state: () => 0,
     ...options.implementations,
   };
@@ -89,41 +89,30 @@ describe("kernel telemetry entry authority", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s queries telemetry through one exact entry and validates results outside it",
+    "%s queries telemetry through one exact entry",
     (_name, pointerWidth) => {
-      const getSecureExec = vi.fn(() => 1);
+      const getExitStatus = vi.fn(() => 1);
       const harness = makeHarness(pointerWidth, {
         implementations: {
-          kernel_process_secure_exec: getSecureExec,
+          kernel_get_process_exit_status: getExitStatus,
         },
       });
 
-      expect(harness.worker.processSecureExec(47)).toBe(true);
-      expect(getSecureExec).toHaveBeenCalledExactlyOnceWith(47);
-
-      for (const invalidMarker of [-3, 2]) {
-        const invalidHarness = makeHarness(pointerWidth, {
-          implementations: {
-            kernel_process_secure_exec: () => invalidMarker,
-          },
-        });
-        expect(() => invalidHarness.worker.processSecureExec(47)).toThrow(
-          /secure-exec query pid=47 failed/,
-        );
-      }
+      expect(harness.worker.processExitStatus(47)).toBe(1);
+      expect(getExitStatus).toHaveBeenCalledExactlyOnceWith(47);
     },
   );
 
   it("rejects result-bearing telemetry during a live export without queueing it", async () => {
-    const secureExec = vi.fn(() => 1);
+    const exitStatus = vi.fn(() => 1);
     const caught: unknown[] = [];
     let harness!: TelemetryHarness;
     harness = makeHarness(4, {
       implementations: {
-        kernel_process_secure_exec: secureExec,
+        kernel_get_process_exit_status: exitStatus,
         kernel_kgpu_state: () => {
           try {
-            harness.worker.processSecureExec(51);
+            harness.worker.processExitStatus(51);
           } catch (error) {
             caught.push(error);
           }
@@ -141,8 +130,8 @@ describe("kernel telemetry entry authority", () => {
     for (const error of caught) {
       expect(error).toBeInstanceOf(KernelReentrantEntryError);
     }
-    expect(secureExec).not.toHaveBeenCalled();
+    expect(exitStatus).not.toHaveBeenCalled();
 
-    expect(harness.worker.processSecureExec(51)).toBe(true);
+    expect(harness.worker.processExitStatus(51)).toBe(1);
   });
 });

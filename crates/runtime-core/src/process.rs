@@ -1052,9 +1052,8 @@ pub struct Process {
     /// authoritative record of that buffer is the guest's request itself, in
     /// its channel. A pthread's channel sits in the slot the kernel placed
     /// ([`ThreadState::slot_addr`]); the main thread's channel is placed by
-    /// the host with the rest of the process layout, so the host registers
-    /// it (`kernel_set_main_channel_addr`), at every registration of an
-    /// address space, including the one after an exec.
+    /// the host with the rest of the process layout, which says so when it
+    /// gives the process a program's memory (`crate::program_start`).
     pub main_channel_addr: u64,
     /// Successful image replacements advance this generation exactly once.
     /// Prepared exec targets bind to its current value and cannot survive a
@@ -1990,8 +1989,8 @@ impl Process {
     }
 
     /// Byte address of task `tid`'s syscall channel, if the kernel knows it:
-    /// the main thread's registered one (`kernel_set_main_channel_addr`), or
-    /// the one in the slot of a pthread.
+    /// the main thread's (`main_channel_addr`), or the one in the slot of a
+    /// pthread.
     pub fn task_channel_addr(&self, tid: u32) -> Option<u64> {
         if tid == self.pid {
             return (self.main_channel_addr != 0).then_some(self.main_channel_addr);

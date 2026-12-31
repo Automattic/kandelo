@@ -7,7 +7,7 @@ import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
 import { CHILD, programRuntimeFixture } from "./support/program-runtime-fixture";
 
-type Mode = "dead" | "stale" | "started" | "constructor-failure";
+type Mode = "started" | "constructor-failure";
 
 /** A fork or vfork through the real program runtime, on a host where ending a
  * Worker proves that it stopped (Node) or does not (browsers). */
@@ -24,7 +24,6 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
   });
   parentStarted = true;
   h.runtime.observe();
-  h.answers.start = mode === "constructor-failure" || mode === "started" ? "running" : mode === "dead" ? 137 : mode;
   let generation: any;
   const admit = h.runtime.observations.admit.bind(h.runtime.observations);
   h.runtime.observations.admit = (pid, info) => { generation = info; return admit(pid, info); };
@@ -47,19 +46,6 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
 for (const host of ["node", "browser"] as const) for (const width of [4, 8] as const) {
   describe(`${host} actual main launch (${width})`, () => {
     for (const vfork of [false, true]) {
-      it(`${vfork ? "vfork" : "fork"} dead-before-start never invents a main ACK`, async () => {
-        const r = await mainLaunch(host, width, vfork, "dead");
-        try {
-          await r.pending;
-          expect(r.createWorker).not.toHaveBeenCalled();
-          expect(r.events).toContainEqual(expect.objectContaining({kind: "admitted", pid: CHILD}));
-          expect(r.generation.workerQuiescence.settled).toBe(false);
-          expect(r.generation.workerAbsence?.proven).toBe(true);
-          expect(r.events.at(-1)).toMatchObject({kind: "retired", mainFence: "missing", mainAbsent: true, leaseDisposition: "quiescent"});
-          expect(r.generation.worker.start()).toBe(false); expect(r.createWorker).not.toHaveBeenCalled();
-        } finally {await r.cleanup();}
-      });
-
       it(`${vfork ? "vfork" : "fork"} knows that a Worker which the engine refused is absent, without an ACK`, async () => {
         const r = await mainLaunch(host, width, vfork, "constructor-failure");
         try {
@@ -70,17 +56,6 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         } finally {await r.cleanup();}
       });
     }
-
-    it("fork stale-before-start seals exact absence, not a message ACK", async () => {
-      const r = await mainLaunch(host, width, false, "stale");
-      try {
-        expect(await r.pending).toBe(12);
-        expect(r.createWorker).not.toHaveBeenCalled();
-        expect(r.generation.workerQuiescence.settled).toBe(false);
-        expect(r.generation.workerAbsence?.proven).toBe(true);
-        expect(r.generation.worker.start()).toBe(false); expect(r.createWorker).not.toHaveBeenCalled();
-      } finally {await r.cleanup();}
-    });
 
     it("attempted main without an ACK is gone only once its thread is joined", async () => {
       const r = await mainLaunch(host, width, false, "started");

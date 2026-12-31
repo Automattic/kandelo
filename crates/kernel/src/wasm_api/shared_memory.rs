@@ -154,8 +154,7 @@ impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
 /// The attachment records (`nattch`, `Process::shm_mappings`) and the byte
 /// mirror must commit or roll back together; see
 /// [`crate::memory::SharedMappingTable::inherit_sysv_attachments`].
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_inherit(parent_pid: u32, child_pid: u32) -> i32 {
+pub(super) fn inherit(parent_pid: u32, child_pid: u32) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = table();
     let mut io = WasmSharedMappingIo::for_table(table);
