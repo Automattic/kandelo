@@ -44,6 +44,7 @@ enum Kind {
     ListDirectory,
     ReadFile { from: i64, most: u64, whole: bool, renew: bool },
     RetryDownloads,
+    ListDownloads,
     WriteFile { mode: u32, length: u64, lasting: bool },
     PrepareDirectory { mode: u32, uid: u32, gid: u32, lasting: bool },
     RemoveFile,
@@ -215,6 +216,7 @@ impl Request {
                 renew: values[3] == 0,
             },
             wire::KIND_RETRY_DOWNLOADS if unused(0) => Kind::RetryDownloads,
+            wire::KIND_LIST_DOWNLOADS if unused(0) => Kind::ListDownloads,
             wire::KIND_WRITE_FILE if values[2] == 0 && values[1] <= i64::MAX as u64 => {
                 Kind::WriteFile { mode: mode(values[0])?, length: values[1], lasting: flag(values[3])? }
             }
@@ -518,6 +520,15 @@ impl Request {
                 Kind::RetryDownloads => {
                     crate::resolved::renew_all();
                     return Ok(0);
+                }
+                Kind::ListDownloads => {
+                    let mut bytes = IoBuffer::new();
+                    if rootfs::is_enabled() {
+                        for address in rootfs::download_addresses()?.iter() {
+                            append_blob(&mut bytes, address)?;
+                        }
+                    }
+                    ready(bytes)
                 }
                 Kind::ReadFile { from, most, whole, renew } => {
                     let stat = self.describe(init(table)?, host)?;
@@ -1658,6 +1669,7 @@ mod tests {
             // These say nothing of a file.
             (wire::KIND_LIST_PROCESSES, [0; 4]),
             (wire::KIND_KERNEL_MEMORY, [0; 4]),
+            (wire::KIND_LIST_DOWNLOADS, [0; 4]),
         ] {
             assert_eq!(machine.ask(&record(kind, b"/file", values), 4096), Err(Errno::EINVAL), "{kind} {values:?}");
         }
@@ -1668,6 +1680,7 @@ mod tests {
             (wire::KIND_SIGNAL, [1, 1 << 32, 0, 0]),
             (wire::KIND_SIGNAL, [1 << 32, 1, 0, 0]),
             (wire::KIND_KERNEL_MEMORY, [0, 0, 0, 1]),
+            (wire::KIND_LIST_DOWNLOADS, [1, 0, 0, 0]),
             (wire::KIND_SYSCALL_COUNTS, [0, 1, 0, 0]),
             (wire::KIND_TRACE_SYSCALLS, [2, 0, 0, 0]),
             (wire::KIND_REPORT_INPUT, [0, 1, 0, 0]),

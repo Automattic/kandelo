@@ -43,7 +43,6 @@ import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { DiskStorage } from "./vfs/disk-files";
 import { assertVfsFileRange } from "./vfs/file-range";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
-import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 import {
   assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, type VfsDirEntrySnapshot, type VfsPathStat,
@@ -941,10 +940,6 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
     return validateMemoryGroupUsageList(await this.ask({ type: "get_memory_group_usage" }));
-  }
-
-  async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
-    return validateStorageMemoryUsage(await this.ask({ type: "get_storage_metadata_memory_usage" }));
   }
 
   /** Configured memory of active and starting Linux instances, in bytes. */

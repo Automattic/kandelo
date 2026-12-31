@@ -226,3 +226,11 @@ export function isAbsent(error: unknown): error is MachineRequestError {
 export function isGone(error: unknown): error is MachineRequestError {
   return error instanceof MachineRequestError && error.errno === ERRNO.ESRCH;
 }
+
+/** An answer that is a list of texts. */
+export function readTexts(pieces: readonly Uint8Array[]): string[] {
+  const reader = new AnswerReader(joinPieces(pieces));
+  const texts: string[] = [];
+  while (!reader.done) texts.push(reader.text());
+  return texts;
+}

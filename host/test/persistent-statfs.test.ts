@@ -56,27 +56,23 @@ it("creates and recovers more small files than the old shell headroom on Node", 
   }
 }, 120_000);
 
-it.skipIf(!existsSync(kernel))("makes a disk of an image with more addresses than the host has memory to list", async () => {
+it.skipIf(!existsSync(kernel))("starts from an image with megabytes of addresses in no more kernel memory than its limit", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-host-metadata-pressure-"));
   const journal = join(directory, "journal");
   const kernelWasm = new Uint8Array(readFileSync(kernel));
   const rootfsImage = await hostTransportMetadataImage();
   let closed = true;
   try {
-    // A computer that is not saved lists them all.
-    const unsaved = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096 });
-    closed = false;
-    try {
-      await expect(unsaved.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
-    } finally { await unsaved.destroy(); closed = true; }
-    for (const start of ["first", "second"]) {
-      const saved = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
+    // The kernel reads the addresses where they are, when it needs one.
+    for (const start of ["unsaved", "first", "second"]) {
+      const computer = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096,
+        ...(start === "unsaved" ? {} : { experimentalResizablePersistencePath: journal }) });
       closed = false;
       try {
-        await saved.init(kernelWasm.buffer);
-        expect((await saved.statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
-        expect(await saved.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
-      } finally { await saved.destroy(); closed = true; }
+        await computer.init(kernelWasm.buffer);
+        expect((await computer.statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
+        expect(await computer.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
+      } finally { await computer.destroy(); closed = true; }
     }
   } finally {
     if (closed) rmSync(directory, { recursive: true, force: true });

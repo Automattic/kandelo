@@ -3763,12 +3763,6 @@ enlarging a copy after admission. Copying does not provide an atomic snapshot
 against concurrent producer writes. The producer's original buffers and
 iterator retention remain caller-owned and outside these private-copy bounds.
 
-Both host APIs expose `getStorageMetadataMemoryUsage()`, returning
-`used`, `peak` and `limit` for the kernel worker's shared host-storage
-metadata pool. These are modeled JavaScript-retention credits, separate
-from Rust admission and actual process memory. The image-metadata
-operation pool and caller-owned results are outside this worker pool.
-
 An export copies the volume with its changes to positioned storage
 (`crates/runtime-core/src/kifs_v3/image_copy.rs`), for a saved computer and for
 one that is not. Its working memory spends the common I/O allowance. A failed
