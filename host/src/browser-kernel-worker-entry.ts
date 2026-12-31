@@ -632,15 +632,7 @@ async function performDestroy() {
   let gracefulDetachComplete = await runtime.shutdown();
   kernelWorker?.wasmModules.clear();
   kernelWorker?.sharedLibraries.clear();
-  if (kernelWorker !== undefined && !(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
-    post({
-      type: "host_diagnostic",
-      pid: 0,
-      source: "browser PCM output",
-      message:
-        "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
-    });
-  }
+  // Before anything that waits: the page can go away meanwhile.
   let persistenceSyncFailure: string | undefined;
   if (kernelWorker?.hasSavedDisk) {
     try {
@@ -649,6 +641,15 @@ async function performDestroy() {
       persistenceSyncFailure = `rootfs persistence shutdown sync failed: ${formatError(error)}`;
       console.error(persistenceSyncFailure);
     }
+  }
+  if (kernelWorker !== undefined && !(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
+    post({
+      type: "host_diagnostic",
+      pid: 0,
+      source: "browser PCM output",
+      message:
+        "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
+    });
   }
   try {
     await kernelWorker?.shutdownKgpu();
