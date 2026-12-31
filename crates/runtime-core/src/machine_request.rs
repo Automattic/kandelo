@@ -1020,6 +1020,16 @@ mod tests {
     }
 
     #[test]
+    fn files_kept_for_speed_leave_room_for_a_listing() {
+        let mut machine = Machine::new();
+        let used = crate::io_buffer::IO_MEMORY.usage().0;
+        crate::rootfs::fill_read_caches();
+        // One kept piece of a file has four times this.
+        let _limit = crate::io_buffer::test_budget(used + 256 * 1024);
+        machine.ask(&record(wire::KIND_LIST_DIRECTORY, b"/", [0; 4]), 4096).unwrap();
+    }
+
+    #[test]
     fn files_are_described_listed_and_read() {
         let mut machine = Machine::new();
         let mode = core::mem::offset_of!(WasmStat, st_mode);

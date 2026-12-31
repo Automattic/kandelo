@@ -4094,8 +4094,10 @@ allocation-free mutable visitors, and wait selection reads the first matching
 status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
 
-Verified reads reclaim their local chunks when admission refuses, then can
-reclaim other read-cache owners. Persistent writes reclaim clean read caches at
+Chunks of files that are kept for later reads, pages of the storage behind `/`
+and remembered `stat` results are not charged to this pool: what is kept only
+for speed must not make a request fail with `ENOMEM`. Each has a bound of its
+own, which is smaller if the kernel's memory is. Persistent writes reclaim clean read caches at
 half ordinary I/O allowance before staging another chunk. These operations
 never discard dirty data. No workload-performance or process-RSS claim follows
 from this policy.
@@ -4168,7 +4170,8 @@ rewritten. Every other step goes to the oldest resource with work, and the
 rest go through resources in order of age, so a stream of new files cannot
 hold up an older one. A resource becomes readable once checked; a read then compares the
 recorded digest with the one its file declared, which hashes nothing, and
-copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
+copies bytes through cached chunks of up to 1 MiB: four of them, or 1 MiB
+altogether in a kernel with less memory than the default. A mismatch refuses the bytes:
 the read fails with `EIO`, the kernel forgets them and every cached chunk,
 and the next read resolves them again with `reload` set, so the host bypasses
 its caches. Archive members are decoded from an accepted archive and are not
@@ -4179,9 +4182,8 @@ on every pass over a large tree.
 
 Persistent archive reads do not retain a whole ZIP or decoded member. Rust
 accepts raw archive bytes by their arrival digest before interpreting their
-directory, and keeps a separate cache of four 1 MiB raw archive chunks. File
-and archive chunk caches have independent local caps. Both compete for the shared admitted
-Rust I/O allowance; neither local cap reserves extra capacity outside it.
+directory, and keeps a separate cache of raw archive chunks with the same
+bounds. Neither is charged to the shared Rust I/O allowance.
 Legacy resources without an expected
 digest remain unverified against an authoritative source identity.
 ZIP32 directory entries are indexed by filename hash and positioned-header

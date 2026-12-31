@@ -55,6 +55,11 @@ fn buffer_limit() -> usize {
     buffers_for(crate::io_buffer::IO_MEMORY.usage().1)
 }
 
+/// Whether the kernel may use as much memory as kernels do by default.
+pub(crate) fn has_full_io_limit() -> bool {
+    crate::io_buffer::IO_MEMORY.usage().1 >= FULL_IO_LIMIT
+}
+
 fn buffers_for(io_limit: usize) -> usize {
     let share = if io_limit >= FULL_IO_LIMIT { 4 } else { 16 };
     (io_limit / share).min(MAX_BYTES) / PAGE_BYTES

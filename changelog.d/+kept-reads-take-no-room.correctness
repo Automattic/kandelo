@@ -1,0 +1,1 @@
+**Requests no longer fail with "out of memory" because the kernel kept files for speed.** Pieces of recently read files counted against the memory for reading and writing, and only another file read could get it back. On a computer with a small kernel, listing a large directory could therefore fail.
