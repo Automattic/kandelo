@@ -23,7 +23,7 @@ use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     program_start_contract,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
-    wakeup_event_wire, wasi,
+    settled, wasi,
 };
 use wasmtime::{
     Config, Engine, ExternType, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
@@ -671,8 +671,8 @@ impl Machine {
 
     /// Let the thread go on with what others wrote to shared memory meanwhile.
     fn let_go_after_wait(&mut self, pid: u32, tid: u32) -> Result<()> {
-        let settled: u32 = self.call("kernel_settle_wakeup_events", pid)?;
-        ensure!(settled & wakeup_event_wire::SETTLED_NOT_SHARED == 0, "process {pid} lost what it shares");
+        let left: u32 = self.call("kernel_settle", pid)?;
+        ensure!(left & settled::NOT_SHARED == 0, "process {pid} lost what it shares");
         self.let_go(pid, tid)
     }
 

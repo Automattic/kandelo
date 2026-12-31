@@ -131,11 +131,6 @@ pub(super) static BKL: KernelLock = KernelLock::new();
 /// Worker: queued wake events or wait completions it must settle.
 static DOORBELL: AtomicU32 = AtomicU32::new(0);
 
-/// Whether the kernel Worker works on requests that wake records may settle: a
-/// `clone`, or a call of a memory group. Calls that wait in the kernel count
-/// without this. It publishes this, with the kernel lock held, at the end of
-/// each of its kernel entries; a direct entry reads it under the same lock.
-static HOST_INTEREST: AtomicU32 = AtomicU32::new(1);
 
 /// Set when the current in-thread call reached a host import only the
 /// kernel Worker serves: group storage (`host_group_memory_*`), which a
@@ -686,17 +681,14 @@ pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
     held as u32
 }
 
-/// The kernel Worker reports whether it works on such requests.
-/// Called with the kernel lock held, as the last step of its kernel entries.
-/// Returns 1 if the entry changed something that a call in the kernel waits
-/// for, or left a notice for the host: the Worker then drains the wake events
-/// soon.
+/// Whether the kernel Worker's entry changed something that a call in the
+/// kernel waits for, or left something for the host: the Worker then settles
+/// soon. Called with the kernel lock held, as the last step of its entries.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_set_host_interest(interest: u32) -> u32 {
-    HOST_INTEREST.store(interest, Ordering::Relaxed);
+pub extern "C" fn kernel_direct_owes_settle() -> u32 {
     let settles = crate::wait_park::with(|parks| parks.awaits_settle());
     let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
-    (settles || group_calls || !crate::device_notice::is_empty()).into()
+    (settles || group_calls || crate::wakeup::host_work() != 0 || !crate::device_notice::is_empty()).into()
 }
 
 /// Address of the doorbell word the kernel Worker waits on.
@@ -967,8 +959,8 @@ enum FdKind {
     /// A connected stream socket whose two directions are kernel pipes: an
     /// `AF_UNIX` one, or TCP to a listener in this machine or accepted by
     /// one. TCP the program opened to the outside is `Other`, as are
-    /// datagram sockets: a datagram's arrival pushes no wake record that
-    /// names its reader, so a reader parked on the channel would not learn
+    /// datagram sockets: a datagram's arrival names no
+    /// reader, so a reader parked on the channel would not learn
     /// of an in-thread send.
     Stream(StreamPipes),
     /// An eventfd; carries its backing's index.
@@ -2911,30 +2903,14 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
             return;
         }
     }
-    // Leave the kernel Worker anything it must settle: wake records for its
-    // parked requests, kernel parks one of them concerns, pending exits. With
-    // no such park or request, pipe readiness and advisory-lock records have
-    // no consumer (direct sleepers were woken when the record was pushed), so
-    // drop them instead of waking that Worker for every transfer or lock
-    // release. Parks nothing has touched, such as the futex waits of a
-    // program's idle threads, are no reason to wake it.
-    // A FUTEX_WAKE completes kernel-owned parks: the kernel Worker publishes
-    // each completion to its waiter's channel.
-    let completions = crate::wait_park::with(|parks| parks.pending_completions()) != 0;
-    if completions {
+    // Leave the kernel Worker what it must settle: calls that wait for what
+    // changed, answers for their channels (a `FUTEX_WAKE` ends such waits),
+    // pending exits, and notices for the host. A wait that nothing has touched,
+    // such as those of a program's idle threads, is no reason to wake it, and
+    // neither is a transfer or a lock release that nobody waits for.
+    let waits = crate::wait_park::with(|parks| parks.has_answers(&is_stopped) || parks.awaits_settle());
+    if waits || crate::wakeup::host_work() != 0 || crate::process_table::has_pending_exits() {
         bump_doorbell(s);
-    }
-    // What a parked call waits for can change without a record, as when a
-    // descriptor is added to an epoll that somebody polls.
-    let calls_wait = crate::wait_park::with(|parks| parks.awaits_settle());
-    if calls_wait || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
-        let host_waits = calls_wait || HOST_INTEREST.load(Ordering::Relaxed) != 0;
-        if !host_waits {
-            crate::wakeup::discard_unconsumed_wait_events();
-        }
-        if host_waits || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
-            bump_doorbell(s);
-        }
     }
     s.outcome = Outcome::Done;
     s.ret = ret;

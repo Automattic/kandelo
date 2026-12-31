@@ -104,9 +104,6 @@ import {
   SELECT_FD_SET_BYTES,
   SELECT_FD_SETSIZE,
   SEEK_WHENCE,
-  WAKEUP_EVENT_FIELDS,
-  WAKEUP_EVENT_RECORD_BYTES,
-  WAKEUP_EVENT_TYPES,
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
@@ -198,17 +195,6 @@ function structFieldOffset(structName: string, fieldName: string): number {
   return field.offset;
 }
 
-function wakeupEventField(
-  fieldName: string,
-): { offset: number; size: number; type: string } {
-  const field = snapshot.wakeup_event_wire.fields.find(
-    (candidate: { name: string }) => candidate.name === fieldName,
-  );
-  if (!field) {
-    throw new Error(`missing wakeup event field ${fieldName}`);
-  }
-  return { offset: field.offset, size: field.size, type: field.type };
-}
 
 function statusNumber(name: string): number {
   const status = snapshot.channel_status_codes.find((s: { name: string }) => s.name === name);
@@ -452,22 +438,6 @@ describe("generated host ABI bindings", () => {
     expect(CH_DATA).toBe(snapshot.channel_buffers.data_offset);
     expect(CH_DATA_SIZE).toBe(snapshot.channel_buffers.data_size);
     expect(CH_TOTAL_SIZE).toBe(snapshot.channel_buffers.min_channel_size);
-  });
-
-  it("match the packed wakeup-event wire contract", () => {
-    expect(WAKEUP_EVENT_RECORD_BYTES)
-      .toBe(snapshot.wakeup_event_wire.record_size);
-    expect(WAKEUP_EVENT_FIELDS.idx).toEqual(wakeupEventField("idx"));
-    expect(WAKEUP_EVENT_FIELDS.wakeType)
-      .toEqual(wakeupEventField("wakeType"));
-    expect(Object.entries(WAKEUP_EVENT_TYPES)).toEqual(
-      snapshot.wakeup_event_wire.types.map(
-        (eventType: { name: string; bit: number }) => [
-          eventType.name,
-          eventType.bit,
-        ],
-      ),
-    );
   });
 
   it("match Rust-owned I/O multiplexing metadata", () => {

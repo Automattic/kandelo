@@ -32,7 +32,7 @@ function waitingProgram(channelOffsets = [MAIN]) {
         return 8;
       },
       kernel_get_process_exit_status: () => exitStatus,
-      kernel_drain_wakeup_events: () => 0,
+      kernel_settle: () => 0,
     },
   });
   const [main] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({ pid: PID, memory, channelOffsets });

@@ -5852,3 +5852,20 @@ two values can say when that was, for a computer that was made of an image
 that a person has.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 191
+
+`kernel_settle(completing)` replaces `kernel_settle_wakeup_events` and
+`kernel_drain_wakeup_events`. It settles every wait in the kernel and returns
+what is left for the host (`wasm_posix_shared::settled`): `COMPLETIONS`, to
+collect wait completions and arm the kernel's timer anew, `NOTICES`, to take
+device notices, and `NOT_SHARED`, as before. The host does that and calls it
+again, until it returns 0. The records about what became ready are gone, because
+nobody waits for that in a host any more.
+
+`kernel_direct_owes_settle` replaces `kernel_direct_set_host_interest`, without
+an argument. `kernel_epoll_wake_indices`, `kernel_epoll_watched_fd`,
+`kernel_get_fd_accept_wake_idx`, `kernel_get_fd_pipe_idx` and
+`kernel_get_socket_recv_pipe`, which no host called, are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

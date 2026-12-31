@@ -382,7 +382,7 @@ describe("exec host-state transition", () => {
         exports: {
           ...calls,
           // Any export holding the gate: the calls below arrive meanwhile.
-          kernel_drain_wakeup_events: () => {
+          kernel_settle: () => {
             if (contended.length > 0) return 0;
             contended = [
               () => worker.execRequestArguments(100, 5),
@@ -403,7 +403,7 @@ describe("exec host-state transition", () => {
       },
     });
 
-    worker.testAuthority.drainWakeupEventsForTest();
+    worker.testAuthority.settleForTest();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(contended).toEqual(Array(5).fill(expect.any(KernelReentrantEntryError)));
     for (const call of Object.values(calls)) expect(call).not.toHaveBeenCalled();
@@ -495,7 +495,7 @@ describe("exec host-state transition", () => {
       kernelInstance: { exports: { kernel_wait_next_timeout_ns: () => -1n } },
     }, (exports) => { ({ end } = reportEnds(exports, kernelMemory, () => 0)); });
     end(8, 137);
-    worker.testAuthority.drainWakeupEventsForTest();
+    worker.testAuthority.settleForTest();
     expect(onExit).toHaveBeenCalledExactlyOnceWith(8, 137);
   });
 });
@@ -567,7 +567,7 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
     exports.kernel_handle_channel = vi.fn(() => 0);
   }
   for (const name of [
-    "kernel_drain_wakeup_events",
+    "kernel_settle",
     "kernel_get_parent_pid",
     "kernel_get_process_state",
     "kernel_set_current_tid",

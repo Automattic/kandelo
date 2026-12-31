@@ -1696,10 +1696,7 @@ impl Process {
             wasm_posix_shared::wait::CLD_STOPPED,
             signum as i32,
         );
-        crate::wakeup::push(
-            self.pid,
-            wasm_posix_shared::wait::WAKE_PROCESS_STOPPED,
-        );
+        crate::wakeup::push_completions();
         crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
             pid: self.pid,
             code: wasm_posix_shared::wait::CLD_STOPPED,
@@ -1726,10 +1723,7 @@ impl Process {
             wasm_posix_shared::wait::CLD_CONTINUED,
             wasm_posix_shared::signal::SIGCONT as i32,
         );
-        crate::wakeup::push(
-            self.pid,
-            wasm_posix_shared::wait::WAKE_PROCESS_CONTINUED,
-        );
+        crate::wakeup::push_completions();
         crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
             pid: self.pid,
             code: wasm_posix_shared::wait::CLD_CONTINUED,

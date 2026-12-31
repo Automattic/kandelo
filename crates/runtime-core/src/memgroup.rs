@@ -1256,9 +1256,9 @@ mod tests {
         }
         let larger = wanted(b"other", 8192 * GRANULE_BYTES, 0);
         assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, larger).0, Err(Errno::ENOMEM), "no machine has room for it");
-        while crate::wakeup::drain(&mut [0; 256], 16) != 0 {}
+        crate::wakeup::take_pushed();
         f.table.release_group_place(pid, 1, crate::group_place::Gone::Surely, &mut host).unwrap();
-        assert_ne!(crate::wakeup::pending(), 0, "who waits for the group looks again");
+        assert!(!crate::wakeup::take_pushed().is_empty(), "who waits for the group looks again");
         let mut bytes = bytes_of(first);
         assert!(f.table.memgroup_request(&mut host, other, MEMGROUP_OP_CREATE, &mut bytes).is_ok());
     }

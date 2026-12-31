@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
 import { createWasmPosixKernelTestHarness, getWasmPosixKernelRuntimeAccess } from "../src/kernel";
 import { NodeTimeProvider } from "../src/vfs/time";
-import { ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_DATA, CH_ERRNO, CH_RETURN, CH_SYSCALL, CH_TOTAL_SIZE, WAKEUP_SETTLED_NOT_SHARED } from "../src/generated/abi";
+import { ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_DATA, CH_ERRNO, CH_RETURN, CH_SYSCALL, CH_TOTAL_SIZE, SETTLED } from "../src/generated/abi";
 
 // The real kernel's half of lazy kernel-file coherence
 // (`sync_file_at_completion` and `CleanStamp` in
@@ -73,7 +73,7 @@ describe("kernel shared-mapping lazy boundaries", () => {
     const counted = (step: () => void) => { compares = 0; step(); return compares; };
     const enter = () => counted(() => call(ABI_SYSCALLS.Getpid, []));
     const complete = () => counted(() => {
-      expect(exports.kernel_settle_wakeup_events(pid) & WAKEUP_SETTLED_NOT_SHARED).toBe(0);
+      expect(exports.kernel_settle(pid) & SETTLED.not_shared).toBe(0);
     });
     const publish = () => counted(() => call(ABI_SYSCALLS.Msync, [65536n, 4096n, 4n]));
     const verified = () => verifies ? Number(exports.kernel_shared_mapping_proofs_verified()) : 0;

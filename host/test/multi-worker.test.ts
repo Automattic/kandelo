@@ -141,7 +141,7 @@ function createGatedLifecycleHarness(options: {
   const threadExit = options.kernelExports?.kernel_thread_exit as
     | ((pid: number, tid: number, clearChildTid: number) => number | bigint) | undefined;
   const kernelExports: Record<string, unknown> = {
-    kernel_drain_wakeup_events: vi.fn(() => 0),
+    kernel_settle: vi.fn(() => 0),
     kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
     kernel_get_process_exit_signal: vi.fn(() => -1),
@@ -743,7 +743,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       4,
       {
         kernelExports: {
-          kernel_drain_wakeup_events: vi.fn(() => 0),
+          kernel_settle: vi.fn(() => 0),
           kernel_get_process_exit_signal: vi.fn(() => -1),
           kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
           kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
@@ -755,7 +755,7 @@ describe("CentralizedKernelWorker Process Management", () => {
         },
         kernelExportNames: [
           "kernel_thread_create",
-          "kernel_drain_wakeup_events",
+          "kernel_settle",
           "kernel_get_process_exec_generation",
           "kernel_get_process_exit_signal",
           "kernel_get_process_state",

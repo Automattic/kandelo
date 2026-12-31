@@ -88,7 +88,7 @@ function makeHarness(): EntryHarness {
   const implementations: Record<string, unknown> = {
     ...exports,
     kernel_get_process_exit_status: () => -1,
-    kernel_drain_wakeup_events: () => 0,
+    kernel_settle: () => 0,
     kernel_is_fd_nonblock: () => 0,
   };
   const gate = new KernelEntryGate();

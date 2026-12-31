@@ -26,9 +26,9 @@
       "program_start_contract",
       "select_bitmap_channel",
       "serve_call_wire",
+      "settled",
       "thread_slot_contract",
       "wait_completion_wire",
-      "wakeup_event_wire",
       "wasm_stat_wire"
     ],
     "program": [
@@ -2664,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 190,
+      "required_host_adapter_version": 191,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2744,7 +2744,6 @@
       "kernel_rootfs_inspect_file_version",
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
-      "kernel_settle_wakeup_events",
       "kernel_signal_dequeue_has_work"
     ],
     "optional_kernel_features": 0,
@@ -2932,6 +2931,7 @@
       "kernel_session_publish_names",
       "kernel_session_snapshot",
       "kernel_set_current_tid",
+      "kernel_settle",
       "kernel_signal_suppress_restart",
       "kernel_start",
       "kernel_syscall_history",
@@ -2957,7 +2957,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 190,
+    "version": 191,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4432,6 +4432,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_direct_owes_settle",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_direct_poison_if_held",
       "signature": "(i32) -> (i32)"
     },
@@ -4454,11 +4459,6 @@
       "kind": "func",
       "name": "kernel_direct_self_attach",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_direct_set_host_interest",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4512,11 +4512,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_drain_wakeup_events",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_dup",
       "signature": "(i32) -> (i32)"
     },
@@ -4534,16 +4529,6 @@
       "kind": "func",
       "name": "kernel_environ_get",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_epoll_wake_indices",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_epoll_watched_fd",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4862,16 +4847,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_fd_accept_wake_idx",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_fd_pipe_idx",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_fork_exec_argc",
       "signature": "() -> (i32)"
     },
@@ -4909,11 +4884,6 @@
       "kind": "func",
       "name": "kernel_get_process_state",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_socket_recv_pipe",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5477,7 +5447,7 @@
     },
     {
       "kind": "func",
-      "name": "kernel_settle_wakeup_events",
+      "name": "kernel_settle",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -10686,6 +10656,11 @@
     "settled": 2147483648,
     "signals": 2
   },
+  "settled": {
+    "completions": 1,
+    "not_shared": 4,
+    "notices": 2
+  },
   "spawn_contract": {
     "action_record": {
       "bytes": 28,
@@ -14344,63 +14319,6 @@
     "WAIT_WUNTRACED": 2,
     "WAKE_PROCESS_CONTINUED": 32,
     "WAKE_PROCESS_STOPPED": 16
-  },
-  "wakeup_event_wire": {
-    "fields": [
-      {
-        "name": "idx",
-        "offset": 0,
-        "size": 4,
-        "type": "u32"
-      },
-      {
-        "name": "wakeType",
-        "offset": 4,
-        "size": 1,
-        "type": "u8"
-      }
-    ],
-    "record_size": 5,
-    "reserved_indices": {
-      "deviceNotice": 4294967294,
-      "fenceReady": 4294967295
-    },
-    "settled_not_shared": 536870912,
-    "settled_stopped": 1073741824,
-    "types": [
-      {
-        "bit": 1,
-        "name": "readable"
-      },
-      {
-        "bit": 2,
-        "name": "writable"
-      },
-      {
-        "bit": 4,
-        "name": "accept"
-      },
-      {
-        "bit": 8,
-        "name": "datagramWritable"
-      },
-      {
-        "bit": 16,
-        "name": "processStopped"
-      },
-      {
-        "bit": 32,
-        "name": "processContinued"
-      },
-      {
-        "bit": 64,
-        "name": "advisoryLock"
-      },
-      {
-        "bit": 128,
-        "name": "waitComplete"
-      }
-    ]
   },
   "wasm_stat_wire": {
     "fields": [

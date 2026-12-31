@@ -552,18 +552,12 @@ fn forced_removal_releases_hidden_source_locks_without_another_dispatch() {
         )
         .unwrap();
     assert!(crate::ofd::has_in_flight_ofd(ofd_id));
-    let mut wakes = [0; 128];
-    while crate::wakeup::drain(&mut wakes, 25) != 0 {}
+    crate::wakeup::take_pushed();
     table.remove_process(pid).unwrap();
     assert!(table.advisory_locks().is_empty());
     assert!(!crate::ofd::has_in_flight_ofd(ofd_id));
     assert!(!is_live(handle));
-    let count = crate::wakeup::drain(&mut wakes, 25) as usize;
-    assert!(
-        wakes[..count * wasm_posix_shared::wakeup_event_wire::RECORD_BYTES]
-            .chunks_exact(wasm_posix_shared::wakeup_event_wire::RECORD_BYTES)
-            .any(|record| record[4] == wasm_posix_shared::wakeup_event_wire::TYPE_ADVISORY_LOCK)
-    );
+    assert!(crate::wakeup::take_pushed().iter().any(|&(_, kind)| kind == crate::wakeup::WAKE_ADVISORY_LOCK));
 }
 
 #[test]

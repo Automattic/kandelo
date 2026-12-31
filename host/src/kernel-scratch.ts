@@ -42,8 +42,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_dequeue_signal",
   "kernel_disk_name",
   "kernel_drain_wait_completions",
-  "kernel_drain_wakeup_events",
-  "kernel_epoll_wake_indices",
   "kernel_exec_linked_libraries",
   "kernel_exec_request_read",
   "kernel_exec_request_resolve_image",
@@ -191,7 +189,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_memory_group_task_receipt":
       return REQUIRED_POINTER_2;
     case "kernel_drain_wait_completions":
-    case "kernel_drain_wakeup_events":
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
     case "kernel_take_device_notices":
@@ -235,7 +232,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_process_attach_exe_handle":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
-    case "kernel_epoll_wake_indices":
     case "kernel_exec_linked_libraries":
     case "kernel_exec_target_read":
     case "kernel_setsockopt":
@@ -290,8 +286,6 @@ function isKernelScratchExportName(
     case "kernel_memory_group_task_receipt":
     case "kernel_dequeue_signal":
     case "kernel_drain_wait_completions":
-    case "kernel_drain_wakeup_events":
-    case "kernel_epoll_wake_indices":
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_linked_libraries":
     case "kernel_exec_request_read":

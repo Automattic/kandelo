@@ -57,8 +57,7 @@
 //! It never writes a guest's channel and never notifies a guest. Publishing a
 //! result into a `WebAssembly.Memory` the kernel does not own is the host's
 //! irreducible act (floor act F2 in the K3 grounding). It records the decision
-//! and raises `TYPE_WAIT_COMPLETE` on the wake-event stream so the host knows
-//! to collect it.
+//! and says so in what `kernel_settle` returns, so that the host collects it.
 
 extern crate alloc;
 
@@ -543,6 +542,12 @@ impl Parks {
 
     pub fn pending_completions(&self) -> usize {
         self.completions.len()
+    }
+
+    /// Whether [`Self::drain`] has something to give out. The answers for a
+    /// process that is `stopped` stay here until it goes on, and that says so.
+    pub fn has_answers(&self, stopped: &dyn Fn(u32) -> bool) -> bool {
+        self.completions.iter().any(|completion| !stays(completion, stopped))
     }
 
     /// Keep thread `tid` of the stopped process `pid` from going on, at the
@@ -1510,8 +1515,7 @@ impl Parks {
         let fit = (out.len() / wire::RECORD_BYTES).min(max as usize);
         let (mut count, mut kept) = (0, 0);
         while count < fit && kept < self.completions.len() {
-            // A launch goes on while its caller is stopped.
-            if self.completions[kept].flags & wire::FLAG_LAUNCH == 0 && stopped(self.completions[kept].pid) {
+            if stays(&self.completions[kept], stopped) {
                 kept += 1;
                 continue;
             }
@@ -1532,6 +1536,12 @@ impl Parks {
     pub fn take_completions(&mut self) -> Vec<Completion> {
         self.completions.drain(..).collect()
     }
+}
+
+/// Whether nobody may hear `completion` yet, because its process is `stopped`.
+/// A launch goes on while its caller is.
+fn stays(completion: &Completion, stopped: &dyn Fn(u32) -> bool) -> bool {
+    completion.flags & wire::FLAG_LAUNCH == 0 && stopped(completion.pid)
 }
 
 /// The pending, unblocked signal directed at `tid`, if one would be
@@ -2222,9 +2232,13 @@ mod tests {
                 (word(wire::PID_OFFSET), word(wire::TID_OFFSET), word(wire::FLAGS_OFFSET))
             }).collect::<Vec<_>>()
         };
+        assert!(parks.has_answers(&|pid| pid == 1));
         assert_eq!(drain(&mut parks, 1), [(3, 3, 0)]);
         parks.let_go(1);
+        // A host that is told of these would ask for them without end.
+        assert!(!parks.has_answers(&|pid| pid == 1));
         assert_eq!(drain(&mut parks, 1), []);
+        assert!(parks.has_answers(&|_| false));
         let continued = wire::FLAG_CONTINUED;
         assert_eq!(drain(&mut parks, 0), [(1, 4, 0), (1, 1, continued), (1, 2, continued)]);
         parks.retire_process(2);

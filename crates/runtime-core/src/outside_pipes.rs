@@ -11,8 +11,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_MACHINE_REQUEST};
 
-use crate::wakeup::{WAKE_READABLE, WAKE_WRITABLE};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
     /// A host's request, by its number.
@@ -25,7 +23,7 @@ pub enum Owner {
     Input(u32),
 }
 
-/// A pipe, and `WAKE_READABLE` or `WAKE_WRITABLE`.
+/// A pipe, and `crate::wakeup::WAKE_READABLE` or `WAKE_WRITABLE`.
 type Change = (usize, u8);
 
 static OWNERS: spin::Mutex<BTreeMap<(u32, u8), Owner>> = spin::Mutex::new(BTreeMap::new());
@@ -53,15 +51,11 @@ pub fn unwatch(changes: [Change; 2]) {
 /// `crate::wakeup::push` saw a change of a pipe. Returns whether the kernel
 /// looks after the pipe itself, so that the host need not hear of it.
 #[inline]
-pub fn on_wake(pipe: u32, change: u8) -> bool {
+pub fn on_wake(pipe: u32, change: u8) {
     if !WATCHING.load(Ordering::Relaxed) {
-        return false;
+        return;
     }
-    let (owner, ours) = {
-        let owners = OWNERS.lock();
-        let owner = owners.get(&(pipe, change)).copied();
-        (owner, owner.is_some() || owners.contains_key(&(pipe, change ^ WAKE_READABLE ^ WAKE_WRITABLE)))
-    };
+    let owner = OWNERS.lock().get(&(pipe, change)).copied();
     match owner {
         Some(Owner::Request(id)) => crate::device_notice::push_once(KIND_HOST_REQUEST, id),
         Some(Owner::Session) => mark_session(),
@@ -69,7 +63,6 @@ pub fn on_wake(pipe: u32, change: u8) -> bool {
         Some(Owner::Input(id)) => crate::device_notice::push_once(KIND_MACHINE_REQUEST, id),
         None => {}
     }
-    ours
 }
 
 /// Whether some connection is still due.

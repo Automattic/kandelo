@@ -87,7 +87,6 @@ import {
 } from "./kernel";
 import {
   createKernelEntryScopedInstance,
-  hasValidatedKernelEntryExport,
   isKernelExportFailure,
   KernelEntryGate,
   KernelReentrantEntryError,
@@ -168,6 +167,7 @@ import {
   CH_SYSCALL,
   CH_TOTAL_SIZE,
   RETIREMENT_WORD_OFFSET,
+  SETTLED,
   WORKER_LEFT,
   HOST_INTERCEPTED_SYSCALLS,
   POSIX_PATH_MAX_BYTES,
@@ -191,12 +191,6 @@ import {
   DISK_DONE_UNFINISHED,
   DISK_STORAGE_FULL,
   DISK_STORAGE_LOW,
-  WAKEUP_EVENT_FIELDS,
-  WAKEUP_EVENT_RECORD_BYTES,
-  WAKEUP_EVENT_RESERVED_INDICES,
-  WAKEUP_EVENT_TYPES,
-  WAKEUP_SETTLED_NOT_SHARED,
-  WAKEUP_SETTLED_STOPPED,
   DEVICE_NOTICE_WIRE,
   MACHINE_REQUEST_WIRE,
   KGPU_EXTENT_SIZE,
@@ -309,19 +303,6 @@ const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
 
-/** SIGCHLD */
-const SIGCHLD = 17;
-/** SIGKILL — used as the host-owned "exit now" marker handed to the guest
- *  glue after Rust has already committed process death (see
- *  killAllBlockedForTeardown and borrowed-process completion below). It is never
- *  delivered as a catchable guest signal, so the glue treats it unambiguously.
- *  [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
- *  Part of the workaround; see docs/jsc-terminate-atomics-wait-workaround.md. */
-const SIGKILL = 9;
-
-/** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
-const SYNTHETIC_INIT_PID = 1;
-
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
@@ -414,11 +395,6 @@ export type ProgramStart =
   /** The process ended first, with this status. */
   | { readonly ended: number };
 
-
-interface OwnedKernelWakeEvent {
-  wakeIdx: number;
-  wakeType: number;
-}
 
 /** What the kernel says about a `fork` child (`fork_launch_contract`). */
 export interface ForkLaunch {
@@ -594,7 +570,6 @@ interface ScratchBoundaryTestHooks {
   readonly guestTidForChannel?: (channel: ChannelInfo) => number;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
   readonly relistenChannel?: (channel: ChannelInfo) => void;
-  readonly signalSent?: (targetPid: number, signum: number) => void;
 }
 
 interface ThreadTransportStateTestResult {
@@ -614,7 +589,7 @@ interface CentralizedKernelWorkerTestAuthority {
   ): void;
   /** What `host_proc_quiescent_epoch` answers for `pid` now. */
   processQuiescentEpochForTest(pid: number): bigint;
-  drainWakeupEventsForTest(): void;
+  settleForTest(): void;
   armDirectDoorbellForTest(address: number): void;
   /** Serve the request in `channel` now, in one kernel entry. */
   dispatchScratchBoundarySyscallForTest(channel: ChannelInfo): void;
@@ -1274,20 +1249,14 @@ export class CentralizedKernelWorker {
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
           relistenChannel:
             options.relistenChannel ?? previous?.relistenChannel,
-          signalSent: options.signalSent ?? previous?.signalSent,
         });
       },
       armDirectDoorbellForTest: (address: number): void => this.#armDirectDoorbell(address),
-      drainWakeupEventsForTest: (): void => {
-        // WHY: wake-stream tests must exercise the real Rust event decoder
-        // under one exact generation scope. Expose only this argument-free
-        // operation; returning the instance, scratch, or a target-bearing
-        // dispatcher would reopen the authority boundary that the sealed
-        // worker is meant to protect.
+      settleForTest: (): void => {
         this.#runImmediateKernelEntry(
-          "kernel wake-event drain test",
+          "settle test",
           (entry) => {
-            this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+            this.#settleWithinKernelEntry(entry);
             return undefined;
           },
         );
@@ -1699,7 +1668,8 @@ export class CentralizedKernelWorker {
         (resource: bigint, token: bigint) => number;
       const status = woken(resource, token);
       if (status !== 0) this.#memoryGroupProtocolError(`The kernel does not know group memory wait ${token}: errno ${-status}`);
-      this.#settleKernelWaitsWithinKernelEntry(entry, true);
+      this.#collectWaitCompletionsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
   }
@@ -1767,7 +1737,7 @@ export class CentralizedKernelWorker {
         const status = reply(request, answer);
         // It can have ended an operation, and with it the kernel sets when it
         // looks at the disk again. No program may make a call before that.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
         return status;
       }),
     }, negErrno);
@@ -2226,9 +2196,7 @@ export class CentralizedKernelWorker {
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelInstance = runtimeAccess.instance();
     this.#kernelMemory = runtimeAccess.memory();
-    // In-thread kernels: direct syscalls ring this Worker only while it
-    // holds requests their wake records could settle.
-    runtimeAccess.setDirectHostInterest(() => this.activeChannelRequests.size > 0, () => this.#requestKernelWaitSettle());
+    runtimeAccess.setDirectSettle(() => this.#requestKernelWaitSettle());
     if (this.#kernelInstance === null || this.#kernelMemory === null) {
       throw new Error("kernel initialization did not publish its runtime");
     }
@@ -2452,7 +2420,7 @@ export class CentralizedKernelWorker {
         const pid = stop(group);
         if (pid <= 0) { result = this.#checkedMemoryGroupStatus(pid); return undefined; }
         if (!Number.isSafeInteger(pid) || pid <= 1 || pid > MAX_KERNEL_TASK_ID) this.#memoryGroupProtocolError('Invalid kernel-selected group member');
-        this.#signalSentWithinKernelEntry(pid, SIGKILL, entry);
+        this.#settleWithinKernelEntry(entry);
       }
     });
     return result;
@@ -2672,7 +2640,7 @@ export class CentralizedKernelWorker {
       const tell = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_worker_event as
         (generation: number, event: number) => number;
       tell(generation, KGPU_HOST_CONTRACT.workerEvent[event]);
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
   }
@@ -2695,7 +2663,7 @@ export class CentralizedKernelWorker {
           length: view.getUint32(i * KGPU_EXTENT_SIZE + len, true),
         }));
       });
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
     return extents;
@@ -2707,7 +2675,7 @@ export class CentralizedKernelWorker {
     this.#runImmediateKernelEntry("restart kgpu device", entry => {
       const restart = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_restart as () => number;
       coming = restart() === 1;
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
     return coming;
@@ -2779,7 +2747,7 @@ export class CentralizedKernelWorker {
         const length = this.#checkedScratchProducerByteLength(written, KGPU_OUTBOX_CAPACITY, "kernel_kgpu_drain");
         return length === 0 ? new Uint8Array(0) : lease.copyOut(0, length);
       });
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
     return drained;
@@ -2802,7 +2770,7 @@ export class CentralizedKernelWorker {
         return this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_complete",
           [generation, lease.exportPointer(0, records.byteLength), records.byteLength]);
       });
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       // A display machine's vblanks arrive as completions (Task 8a).
       if (this.config.kgpu !== undefined) this.#afterDisplayVblank(entry);
       return undefined;
@@ -3398,7 +3366,7 @@ export class CentralizedKernelWorker {
         this.currentHandlePid = previousPid;
       }
       // Closing a file can wake a waiter.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
     if (result === undefined) throw new KernelReentrantEntryError(`kernel exec request ${label}`);
@@ -3735,7 +3703,7 @@ export class CentralizedKernelWorker {
         } finally {
           this.currentHandlePid = previousPid;
         }
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
         return undefined;
       },
     );
@@ -3872,7 +3840,7 @@ export class CentralizedKernelWorker {
     // Forced removal releases process and final-OFD locks in Rust. Retry peer
     // waiters from the emitted event before registration teardown can make
     // this safety-net timer the primary wake path.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    this.#settleWithinKernelEntry(entry);
   }
 
   /**
@@ -4709,7 +4677,7 @@ export class CentralizedKernelWorker {
     if ((left & bits.programs) !== 0) this.#askAboutProgramsAfterKernelEntry(entry);
     if ((left & bits.thread_ended) !== 0) this.#removeChannelWithinKernelEntry(pid, channel.channelOffset, entry);
     this.drainAllPtyOutputs(entry);
-    if ((left & bits.events) !== 0) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    if ((left & bits.events) !== 0) this.#settleWithinKernelEntry(entry);
     if ((left & bits.timer) !== 0) this.#armKernelWaitTimer((exports.kernel_wait_next_timeout_ns as () => bigint)());
     if ((left & bits.clone) !== 0) {
       const view = processDataView(channel.source, channel.channelOffset);
@@ -5473,7 +5441,7 @@ export class CentralizedKernelWorker {
       const mark = entry.instance.exports.kernel_mark_process_failed as (pid: number, cause: number, trap: number) => number;
       const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
       if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       alreadyExited = true;
     }
     const { process_ended, host_stops } = CHANNEL_REQUEST.retire;
@@ -5542,10 +5510,7 @@ export class CentralizedKernelWorker {
    * is a readiness event the kernel accounts here and the wake drain below
    * delivers to the waits this host keeps blocked.
    */
-  #settleKernelWaitsWithinKernelEntry(
-    entry: KernelWorkerEntryContext,
-    fromKernelTimer = false,
-  ): void {
+  #collectWaitCompletionsWithinKernelEntry(entry: KernelWorkerEntryContext): void {
     const MAX_RECORDS = 64;
     const bufSize = MAX_RECORDS * WAIT_COMPLETION_RECORD_BYTES;
     const records: DataView[] = [];
@@ -5593,16 +5558,6 @@ export class CentralizedKernelWorker {
       }
     }
 
-    if (fromKernelTimer) {
-      // The deadline may be a timerfd's. Collecting completions above
-      // accounted its expiry in the kernel, which queued an untargeted
-      // readiness record; drain it now so the epoll/poll/select/read waits
-      // this host keeps blocked retry at the deadline. No syscall completion
-      // is guaranteed to drain it sooner. Re-arm only after that drain: the
-      // kernel answers 0 once for an undrained expiry record, which would
-      // only schedule a second, empty pass.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    }
     this.#armKernelWaitTimer((this.#kernelInstanceForEntry(entry).exports
       .kernel_wait_next_timeout_ns as () => bigint)());
   }
@@ -5620,113 +5575,21 @@ export class CentralizedKernelWorker {
     this.#kernelWaitTimer = this.#registerTimeout(() => {
       this.#kernelWaitTimer = undefined;
       this.#runOrDeferKernelEntry("kernel wait deadline", (timerEntry) => {
-        this.#settleKernelWaitsWithinKernelEntry(timerEntry, true);
+        this.#collectWaitCompletionsWithinKernelEntry(timerEntry);
+        // The deadline may have been that of a timerfd, for which others wait.
+        this.#settleWithinKernelEntry(timerEntry);
         return undefined;
       });
     }, delayMs);
   }
 
-  #drainAndProcessWakeupEventsWithinKernelEntry(
-    entry: KernelWorkerEntryContext,
-    channel?: ChannelInfo,
-  ): boolean {
-    const instance = this.#kernelInstanceForEntry(entry);
-    if (!hasValidatedKernelEntryExport(instance, "kernel_drain_wakeup_events")) return true;
-    const exports = instance.exports;
-    // Rust settles parked waits and reports whether any record is queued.
-    // Lease scratch for the drain only when it is, which is rare: most
-    // syscalls change no wait and queue nothing.
-    const settleFn = exports.kernel_settle_wakeup_events as ((completing: number) => number) | undefined;
-    // A thread of an image that exec replaced has no part in it any more.
-    const completing = channel && this.processes.get(channel.pid)?.source === channel.source ? channel.pid : 0;
-    const settled = settleFn ? settleFn(completing) : 1;
-    const shared = (settled & WAKEUP_SETTLED_NOT_SHARED) === 0;
-    const queued = settled & ~(WAKEUP_SETTLED_STOPPED | WAKEUP_SETTLED_NOT_SHARED);
-
-    const MAX_EVENTS = 256;
-    const bufSize = MAX_EVENTS * WAKEUP_EVENT_RECORD_BYTES;
-
-    // Own the complete batch before acting on any event. STOPPED/CONTINUED
-    // processing can send SIGCHLD and complete a parent wait, both of which
-    // reuse this scratch allocation.
-    const events: OwnedKernelWakeEvent[] = [];
-    for (; queued !== 0;) {
-      const batch = this.#requireMainScratchRegion().withLease((lease) => {
-        const count = this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_drain_wakeup_events",
-          [
-            lease.exportPointer(0, bufSize),
-            bufSize,
-            MAX_EVENTS,
-          ],
-        );
-        if (
-          !Number.isSafeInteger(count)
-          || count > MAX_EVENTS
-        ) {
-          throw new KernelScratchError(
-            `kernel wake drain returned invalid event count ${count}`,
-            EIO,
-          );
-        }
-        return {
-          count,
-          bytes: count > 0
-            ? lease.copyOut(0, count * WAKEUP_EVENT_RECORD_BYTES)
-            : new Uint8Array(0),
-        };
-      });
-      const { count } = batch;
-      if (count <= 0) break;
-      for (let i = 0; i < count; i++) {
-        const off = i * WAKEUP_EVENT_RECORD_BYTES;
-        const idxOffset = off + WAKEUP_EVENT_FIELDS.idx.offset;
-        events.push({
-          wakeIdx:
-            (batch.bytes[idxOffset] |
-              (batch.bytes[idxOffset + 1] << 8) |
-              (batch.bytes[idxOffset + 2] << 16) |
-              (batch.bytes[idxOffset + 3] << 24)) >>>
-            0,
-          wakeType:
-            batch.bytes[off + WAKEUP_EVENT_FIELDS.wakeType.offset]
-            | (batch.bytes[off + WAKEUP_EVENT_FIELDS.wakeType.offset + 1] << 8),
-        });
-      }
-      if (count < MAX_EVENTS) break;
+  /** Do what the kernel has left for this host, until nothing is. */
+  #settleWithinKernelEntry(entry: KernelWorkerEntryContext): void {
+    const settle = this.#kernelInstanceForEntry(entry).exports.kernel_settle as (completing: number) => number;
+    for (let left; (left = settle(0)) !== 0;) {
+      if ((left & SETTLED.notices) !== 0) this.#drainDeviceNoticesWithinKernelEntry(entry);
+      if ((left & SETTLED.completions) !== 0) this.#collectWaitCompletionsWithinKernelEntry(entry);
     }
-    if (events.length === 0) return shared;
-
-    let needWaitCompletionDrain = false;
-    let needDeviceNotices = false;
-
-    for (const { wakeIdx, wakeType } of events) {
-      // A reserved index names no pipe.
-      if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.deviceNotice) {
-        needDeviceNotices = true;
-        continue;
-      }
-      if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {
-        needWaitCompletionDrain = true;
-      }
-      if (wakeType & WAKEUP_EVENT_TYPES.processStopped) {
-        this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
-      }
-
-      if (wakeType & WAKEUP_EVENT_TYPES.processContinued) {
-        // The kernel lets its held threads go on with the completions below.
-        needWaitCompletionDrain = true;
-        this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
-      }
-    }
-
-    if (needDeviceNotices) this.#drainDeviceNoticesWithinKernelEntry(entry);
-    if (needWaitCompletionDrain) {
-      this.#settleKernelWaitsWithinKernelEntry(entry);
-    }
-    return shared;
   }
 
   /** What the child of `FORK` launch `program` needs. */
@@ -6149,7 +6012,6 @@ export class CentralizedKernelWorker {
     if (registration?.ended !== undefined) return;
     if (registration) registration.ended = status;
     const running = registration !== undefined && registration.channels.length > 0;
-    this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
       this.callbacks.onExit?.(pid, status);
@@ -6250,7 +6112,7 @@ export class CentralizedKernelWorker {
         `Kernel rejected signal-death transition for process ${pid}: ${detail}`,
       );
     }
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    this.#settleWithinKernelEntry(entry);
   }
 
   #getProcessExitSignal(
@@ -6263,29 +6125,6 @@ export class CentralizedKernelWorker {
       throw new Error("Kernel missing required kernel_get_process_exit_signal export");
     }
     return getExitSignal(pid);
-  }
-
-  private getParentPid(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number | undefined {
-    const getParentPid = this.#kernelInstanceForEntry(entry).exports.kernel_get_parent_pid as (
-      pid: number,
-    ) => number;
-    const result = getParentPid(pid);
-    return result > 0 ? result : undefined;
-  }
-
-  /**
-   * The kernel may have sent the parent SIGCHLD. A thread of it that waits in
-   * the host (poll, select, accept, a blocking pipe) learns of that only here,
-   * until every wait is the kernel's (step 5 of
-   * docs/plans/2026-09-27-guest-waits-into-rust.md).
-   */
-  #wakeParentForSigchld(parentPid: number | undefined, entry: KernelWorkerEntryContext): void {
-    // Neither the host (0) nor synthetic init has a guest thread to interrupt.
-    if (!parentPid || parentPid === SYNTHETIC_INIT_PID) return;
-    this.#signalSentWithinKernelEntry(parentPid, SIGCHLD, entry);
   }
 
   #notifyThreadExitWithinKernelEntry(
@@ -6403,18 +6242,10 @@ export class CentralizedKernelWorker {
     // may have its place now.
     if (this.#notifyThreadExitWithinKernelEntry(pid, tid, entry, true) === undefined) return;
     try {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
     } finally {
       this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
     }
-  }
-
-  /** The kernel sent `targetPid` a signal, which stops, continues or ends
-   * processes, and ends waits. */
-  #signalSentWithinKernelEntry(targetPid: number, signum: number, entry: KernelWorkerEntryContext): void {
-    const testHook = this.#scratchBoundaryTestHooks?.signalSent;
-    if (testHook) testHook(targetPid, signum);
-    else this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
   }
 
   /**
@@ -6911,7 +6742,7 @@ export class CentralizedKernelWorker {
         // may sleep until the next one.
         const rung = Atomics.load(words, index);
         this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          this.#settleWithinKernelEntry(entry);
           return undefined;
         });
         listen(rung);
@@ -7025,7 +6856,7 @@ export class CentralizedKernelWorker {
    * An entry that is no system call (terminal input, a bridge's bytes, a file
    * that arrived) can change what a call in the kernel waits for. The kernel
    * runs such a call again when its wake events are drained, and says at the
-   * end of each entry whether that is owed (`kernel_direct_set_host_interest`).
+   * end of each entry whether that is owed (`kernel_direct_owes_settle`).
    * The drain can complete channels and retire processes, so it runs as its
    * own entry rather than in the middle of the caller's, whose detached
    * effects must keep their order.
@@ -7038,7 +6869,7 @@ export class CentralizedKernelWorker {
       this.#runOrDeferKernelEntry("kernel wait settle", (entry) => {
         // A terminal echoes what is typed.
         this.drainAllPtyOutputs(entry);
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
         return undefined;
       });
     });
@@ -7270,7 +7101,7 @@ export class CentralizedKernelWorker {
             `kernel returned invalid PCM reconciliation result ${result}`,
           );
         }
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
         return undefined;
       },
       descriptor,
@@ -7359,7 +7190,7 @@ export class CentralizedKernelWorker {
       if ([...answer, ...decodeProgramRecords(facts)].some(({ program }) => program >= PROGRAM_CONTROL.kernel_programs)) {
         for (const effect of answer) this.#followLaunchWithinKernelEntry(effect, entry);
         // A launch ends its caller's wait, and can end others'.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
       }
       entry.deferProtocolEffect(() => { perform(answer); return undefined; });
       return undefined;
@@ -7448,7 +7279,7 @@ export class CentralizedKernelWorker {
         if (change !== undefined) {
           const [name, ...args] = change;
           status = (entry.instance.exports[name] as (...args: number[]) => number | undefined)(...args) ?? 0;
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          this.#settleWithinKernelEntry(entry);
         }
         const names = (entry.instance.exports.kernel_session_publish_names as () => number)();
         const snapshot = this.#sessionSnapshotWithinKernelEntry(entry);
@@ -7481,7 +7312,7 @@ export class CentralizedKernelWorker {
   linkWritable(): void {
     this.#runOrDeferKernelEntry("session link room", (entry) => {
       (entry.instance.exports.kernel_link_writable as () => void)();
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
   }
@@ -7504,7 +7335,7 @@ export class CentralizedKernelWorker {
         ...args, lease.exportPointer(0, bytes.byteLength), bytes.byteLength,
       ]);
     });
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    this.#settleWithinKernelEntry(entry);
   }
 
   /**
@@ -7602,7 +7433,7 @@ export class CentralizedKernelWorker {
       }
     }
     if (end !== undefined) this.#endHttpRequestWithinKernelEntry(id, end, entry);
-    else this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    else this.#settleWithinKernelEntry(entry);
   }
 
   #endHttpRequestWithinKernelEntry(
@@ -7613,7 +7444,7 @@ export class CentralizedKernelWorker {
     this.#httpRequests.delete(id);
     this.#cancelRegisteredTimeout(request.timer);
     (entry.instance.exports.kernel_host_request_close as (id: number) => number)(id);
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    this.#settleWithinKernelEntry(entry);
     if (end instanceof Error) request.reject(end);
     else request.resolve(end);
   }
@@ -7628,7 +7459,7 @@ export class CentralizedKernelWorker {
           reject(Object.assign(new Error(`No program listens on port ${port}`), { errno: -handle }));
         } else {
           this.#embedderConnections.add(handle, stream);
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          this.#settleWithinKernelEntry(entry);
           resolve();
         }
         return undefined;
@@ -7663,7 +7494,7 @@ export class CentralizedKernelWorker {
         socket.destroy();
       } else {
         this.#acceptedStreams.add(handle, socket, true);
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleWithinKernelEntry(entry);
       }
       return undefined;
     });
@@ -7678,7 +7509,7 @@ export class CentralizedKernelWorker {
       const handles = [...this.#changedConnections];
       this.#changedConnections.clear();
       for (const each of handles) changed(each);
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#settleWithinKernelEntry(entry);
       return undefined;
     });
   }
