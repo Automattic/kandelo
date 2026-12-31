@@ -9,6 +9,7 @@ import {
   KernelEntryGate,
 } from "../src/kernel-entry-gate";
 import {
+  DEVICE_NOTICE_WIRE,
   ABI_SYSCALLS,
   MACHINE_REQUEST_WIRE,
   SETTLED,
@@ -358,7 +359,16 @@ describe("kernel-owned large transfer reservation protocol", () => {
     async (_name, pointerWidth, deferChannel) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
-      harness.kernelExports.kernel_settle = vi.fn(() => 0);
+      // The call wrote something. The kernel says so once.
+      let notices = 1;
+      harness.kernelExports.kernel_settle = () => notices > 0 ? SETTLED.notices : 0;
+      harness.kernelExports.kernel_take_device_notices = (pointer: number | bigint) => {
+        if (notices === 0) return 0;
+        const { offsets, kinds } = DEVICE_NOTICE_WIRE, record = new DataView(harness.kernelBytes.buffer, Number(pointer));
+        record.setUint32(offsets.kind, kinds.terminal, true);
+        record.setUint32(offsets.id, 7, true);
+        return notices--;
+      };
       harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((

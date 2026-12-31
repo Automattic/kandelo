@@ -5443,6 +5443,7 @@ fn device_notice_wire() -> Value {
             "session": wire::KIND_SESSION,
             "machineRequest": wire::KIND_MACHINE_REQUEST,
             "displaySize": wire::KIND_DISPLAY_SIZE,
+            "terminal": wire::KIND_TERMINAL,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {

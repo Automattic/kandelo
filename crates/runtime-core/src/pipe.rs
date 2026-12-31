@@ -564,13 +564,7 @@ pub fn release_deferred_in_flight_resource(
                             );
                         }
                     } else {
-                        pty.slave_refs = pty.slave_refs.saturating_sub(1);
-                        if pty.slave_refs == 0 {
-                            crate::epoll::notify(
-                                crate::epoll::Source::Pty(pty.index, true),
-                                wasm_posix_shared::epoll::EPOLLHUP,
-                            );
-                        }
+                        pty.close_slave();
                     }
                     if !pty.is_alive() {
                         crate::pty::free_pty(pty_idx);
