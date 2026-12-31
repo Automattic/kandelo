@@ -389,7 +389,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     let ready: FirstLaunch | undefined;
     let started: Started<Image> | undefined;
     try {
-      const accepted = kernel.runProgram(path, supplied && new Uint8Array(supplied.targetBytes), order, (made) => {
+      const accepted = kernel.requests.runProgram(path, supplied && new Uint8Array(supplied.targetBytes), order, (made) => {
         this.#firsts.set(pid = made, waiter);
         created(made);
       });

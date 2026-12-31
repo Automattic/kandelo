@@ -94,7 +94,7 @@ describe("kernel task-ID authority", () => {
     const spawnMessage = protocol.match(/export interface RunProgramMessage \{[\s\S]*?\n\}/)?.[0];
 
     const launcher = readFileSync(join(repoRoot, "host", "src", "program-launcher.ts"), "utf8");
-    expect(launcher).toContain("kernel.runProgram(");
+    expect(launcher).toContain("kernel.requests.runProgram(");
     expect(nodeEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(browserEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(launcher).not.toMatch(/next(?:Child|Spawn)Pid/);

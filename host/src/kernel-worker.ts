@@ -73,7 +73,7 @@ import {
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import {
-  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
+  isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer,
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
@@ -118,7 +118,6 @@ import {
   prepareProgram,
   type PreparedProgram, type SuppliedProgram,
   prepareSdkGroupImage,
-  ownerProgramAnswer,
   PreparedExecTargetError,
   type PreparedExecKernel,
   type ExecRequestArguments,
@@ -129,10 +128,9 @@ import {
   type RootfsResolution,
 } from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import {
-  ExchangeSourceCache,
-  type ExchangeRangeRequester,
-} from "./exchange-host";
+import { ExchangeSourceCache } from "./exchange-host";
+import type { KernelWorkerEntryContext } from "./kernel-entries";
+import { OwnerRequests } from "./owner-requests";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
 import { SharedLibraries, type LinkedLibrary } from "./shared-libraries";
@@ -188,7 +186,6 @@ import {
   DISK_STORAGE_FULL,
   DISK_STORAGE_LOW,
   DEVICE_NOTICE_WIRE,
-  MACHINE_REQUEST_WIRE,
   KGPU_EXTENT_SIZE,
   KGPU_HOST_CONTRACT,
   KGPU_RECORD_FIELDS,
@@ -597,33 +594,6 @@ interface CentralizedKernelWorkerTestAuthority {
 type CentralizedKernelWorkerTestDouble = CentralizedKernelWorker & {
   readonly testAuthority: CentralizedKernelWorkerTestAuthority;
 };
-
-interface KernelWorkerEntryContext {
-  readonly instance: WebAssembly.Instance;
-  readonly scope: KernelVoidIngressScope;
-  /**
-   * Schedule protocol work that must complete before any observer or later
-   * ingress can run. A throw or non-undefined return poisons this kernel
-   * generation, and the remainder of the detached batch is discarded.
-   */
-  readonly deferProtocolEffect:
-    (operation: () => undefined) => undefined;
-  /**
-   * Start host-owned asynchronous work only after this scope is revoked.
-   * Continuations receive no retained entry authority and must validate their
-   * exact channel/generation through a fresh ingress before touching Wasm.
-   */
-  readonly deferProtocolTransactionStart:
-    (operation: () => undefined) => undefined;
-  /**
-   * Schedule an observer-only host effect in exact registration order. An
-   * observer failure is reported and later records continue; a protocol
-   * failure latches the generation fatal and discards the remainder. The
-   * callback must not retain kernel scratch or attempt to use this context.
-   */
-  readonly deferObserverEffect:
-    (operation: () => undefined) => undefined;
-}
 
 const centralizedKernelWorkerTestCapability = {};
 
@@ -1865,7 +1835,7 @@ export class CentralizedKernelWorker {
       image: hasImage ? { length: this.#rootfsImageLength, integrity: this.#rootfsImageIntegrity } : undefined,
       nosuid: this.#rootfsNosuid, savedComputer,
     });
-    this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.#exchangeSources.read(source, offset, dest));
+    this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.exchangeSources.read(source, offset, dest));
     let refused: Error | undefined;
     let opening = false;
     this.#runImmediateKernelEntry("start the computer", (entry) => {
@@ -1994,122 +1964,16 @@ export class CentralizedKernelWorker {
     return { length, imageSha256 };
   }
 
-  /** The requests that go on, by their numbers: whoever waits for more of the
-   * answer, and what the kernel has not yet taken of the record. */
-  readonly #machineAnswers = new Map<number, {
-    listener: MachineAnswerListener; unsent?: Uint8Array;
-    /** This Worker asked, and hears the answer before it does what follows. */
-    own?: boolean;
-  }>();
-  #ownMachineRequests = 0;
-
-  /**
-   * Pass a request of the machine's owner to the kernel, which alone reads it
-   * (machine-request.ts), and the pieces of its answer to `listener`.
-   */
-  machineRequest(id: number, record: Uint8Array, listener: MachineAnswerListener, own = false): void {
-    this.#runOrDeferKernelEntry("machine request", (entry) => {
-      this.#machineAnswers.set(id, { listener, unsent: record, own });
-      this.#goOnWithMachineRequestWithinKernelEntry(id, entry, true);
-      return undefined;
-    });
-  }
-
-  /** Nobody wants more of the answer to request `id`. */
-  endMachineRequest(id: number): void {
-    this.#runOrDeferKernelEntry("end a machine request", (entry) => {
-      this.#machineAnswers.delete(id);
-      (this.#kernelInstanceForEntry(entry).exports.kernel_machine_request_end as (id: number) => void)(id);
-      return undefined;
-    });
-  }
-
-  /** The number of a request of this Worker. The owner counts from 1 and does
-   * not come this far. */
-  #ownMachineRequest(): number {
-    return MACHINE_REQUEST_WIRE.firstHostRequest + (this.#ownMachineRequests++ & 0x7fff_ffff);
-  }
-
-  /**
-   * Have the kernel run a program for the machine's owner: the machine's file
-   * `path`, or `image`, whose bytes must not change. `made` hears the number of
-   * the process. Resolves when the program is about to run, and rejects with why
-   * it cannot; then its process is gone.
-   */
-  runProgram(path: string, image: Uint8Array | undefined, body: Uint8Array, made: (pid: number) => void): Promise<void> {
-    const handle = image && this.#kernel.registerProgramImage(image);
-    const record = encodeMachineRequest(MACHINE_REQUEST.runProgram, path, [handle ?? 0, body.byteLength], body);
-    return new Promise((resolve, reject) => {
-      this.machineRequest(this.#ownMachineRequest(), record, ownerProgramAnswer(made, (pid, refusal) => {
-        // It is the kernel's from the moment there is a process.
-        if (pid === undefined && handle !== undefined) this.#kernel.dropProgramImage(handle);
-        if (refusal) reject(refusal); else resolve();
-      }), true);
-    });
-  }
-
-  /** Ask for this Worker what the machine's owner could ask. */
-  askMachine(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]> {
-    const id = this.#ownMachineRequest();
-    const all: Uint8Array[] = [];
-    return new Promise((resolve, reject) => {
-      this.machineRequest(id, encodeMachineRequest(kind, name, values, body), (pieces, end) => {
-        all.push(...pieces);
-        if (end === 0) resolve(all);
-        else if (end !== undefined) reject(new MachineRequestError(`machine request failed: ${name} (errno ${end})`, end));
-      });
-    });
-  }
-
-  /**
-   * Hand the kernel what is left of a request, and take what there is of its
-   * answer. A notice says when it goes on: then the kernel is asked first
-   * (`send` is false), and returns 0 if it can take more of the record.
-   */
-  #goOnWithMachineRequestWithinKernelEntry(id: number, entry: KernelWorkerEntryContext, send = false): void {
-    const request = this.#machineAnswers.get(id);
-    if (request === undefined) return;
-    const pieces: Uint8Array<ArrayBuffer>[] = [];
-    let end: number | undefined;
-    const region = this.#requireMainScratchRegion();
-    const { capacity } = region;
-    region.withLease((lease) => {
-      for (;;) {
-        const piece = send ? request.unsent?.subarray(0, capacity) : undefined;
-        let result: number;
-        if (piece === undefined) {
-          result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_answer",
-            [id, lease.exportPointer(0, capacity), capacity]);
-        } else {
-          lease.copyFrom(piece, 0, 0, piece.byteLength);
-          result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_request",
-            [id, piece.byteLength, lease.exportPointer(0, capacity), capacity]);
-          const { unsent } = request;
-          request.unsent = unsent!.byteLength > capacity ? unsent!.subarray(capacity) : undefined;
-        }
-        if (result < 0) {
-          if (result !== -EAGAIN) end = -result;
-          return;
-        }
-        send = true;
-        const count = result & ~MACHINE_REQUEST_WIRE.last;
-        if (count > 0) pieces.push(lease.copyOut(0, count));
-        if (count !== result) {
-          end = 0;
-          return;
-        }
-      }
-    });
-    if (end !== undefined) this.#machineAnswers.delete(id);
-    if (pieces.length === 0 && end === undefined) return;
-    const tell = (): undefined => { request.listener(pieces, end); };
-    if (request.own) entry.deferProtocolEffect(tell); else entry.deferObserverEffect(tell);
-  }
+  /** The requests of the machine's owner. */
+  readonly requests = new OwnerRequests({
+    run: (label, operation) => { this.#runOrDeferKernelEntry(label, operation); },
+    memory: () => ({ scratch: this.#requireMainScratchRegion(), instance: this.#kernelInstance! }),
+  }, () => this.#kernel);
 
   /** Read a file of the machine for this Worker, or null if there is none. */
   async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
     try {
-      return readFileAnswer(await this.askMachine(
+      return readFileAnswer(await this.requests.ask(
         MACHINE_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1])).data;
     } catch (error) {
       if (isAbsent(error) || (error instanceof MachineRequestError && error.errno === ERRNO.EISDIR)) return null;
@@ -2340,7 +2204,7 @@ export class CentralizedKernelWorker {
 
   /**
    * Ask the kernel for a process that has no program and that nobody launches,
-   * for a test that is its program ({@link runProgram} is for all others).
+   * for a test that is its program (`OwnerRequests.runProgram` is for all others).
    *
    * The returned PID already names authoritative kernel state. Hosts may
    * attach memory, channels, and a Worker to it, but never choose the PID.
@@ -6359,13 +6223,7 @@ export class CentralizedKernelWorker {
             return undefined;
           });
         } else if (kind === kinds.machineRequest) {
-          entry.deferProtocolEffect(() => {
-            this.#runOrDeferKernelEntry("machine request progress", (next) => {
-              this.#goOnWithMachineRequestWithinKernelEntry(id, next);
-              return undefined;
-            });
-            return undefined;
-          });
+          entry.deferProtocolEffect(() => { this.requests.progress(id); return undefined; });
         } else if (kind === kinds.session) {
           const session = this.#sessionSnapshotWithinKernelEntry(entry);
           entry.deferProtocolEffect(() => { this.sessionLinks.changed(session); return undefined; });
@@ -6392,42 +6250,13 @@ export class CentralizedKernelWorker {
     }
   }
 
-  // ---- Kandelo exchange (see crates/runtime-core/src/exchange) ----------
-
-  readonly #exchangeSources = new ExchangeSourceCache((source, offset, length) => {
-    this.#exchangeRangeRequester?.(source, offset, length);
-  });
-  #exchangeRangeRequester: ExchangeRangeRequester | null = null;
-
-  /** Who offered the files, and so has their bytes. */
-  setExchangeRangeRequester(requestRange: ExchangeRangeRequester): void {
-    this.#exchangeRangeRequester = requestRange;
-  }
-
-  /** The side that offered `source` answered a range request. */
-  exchangeFulfillRange(source: bigint, offset: bigint, requested: number, bytes: Uint8Array): void {
-    this.#exchangeSources.fulfill(source, offset, requested, bytes);
-    this.#exchangeSourceAnswered();
-  }
-
-  /** The side that offered `source` can no longer read it (EIO by default). */
-  exchangeFailRange(source: bigint, errno?: number): void {
-    this.#exchangeSources.fail(source, errno);
-    this.#exchangeSourceAnswered();
-  }
-
-  #exchangeSourceAnswered(): void {
+  /** The bytes of files that the page offers. */
+  readonly exchangeSources = new ExchangeSourceCache(() => {
     this.#runOrDeferKernelEntry("exchange source answered", (entry) => {
-      const answered = entry.instance.exports.kernel_exchange_source_answered as () => void;
-      answered();
+      (entry.instance.exports.kernel_exchange_source_answered as () => void)();
       return undefined;
     });
-  }
-
-  /** The kernel reads `source` no more. */
-  exchangeForgetSource(source: bigint): void {
-    this.#exchangeSources.release(source);
-  }
+  });
 
   #kernelWaitSettleScheduled = false;
 

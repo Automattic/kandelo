@@ -281,11 +281,11 @@ async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: stri
   if (!kernel.servesRoot) return;
   try {
     if (saved) {
-      await kernel.askMachine(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
+      await kernel.requests.ask(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
         .catch((error: unknown) => { if (!isAbsent(error)) throw error; });
     }
     const bundle = new TextEncoder().encode(caCertPem);
-    await kernel.askMachine(
+    await kernel.requests.ask(
       MACHINE_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
   } catch (error) {
     if (isAbsent(error)) return;

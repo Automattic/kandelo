@@ -401,7 +401,7 @@ async function handleInit(msg: InitMessage) {
       // Freshness checking still starts only on the first lazy read, off-thread.
       // A volume's own names are resolved one by one, as they are read.
       const names = savedComputer !== undefined ? []
-        : readTexts(await kernel.askMachine(MACHINE_REQUEST.listDownloads, ""));
+        : readTexts(await kernel.requests.ask(MACHINE_REQUEST.listDownloads, ""));
       repoLazyAssetResolver = new NodeLazyAssetResolver(names.filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)));
     },
     fatal: terminatePoisonedKernelWorker,
@@ -513,7 +513,7 @@ async function handleDestroy(msg: { requestId: number }) {
   if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
     console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
     const direct = kernelWorker.directStats();
-    const counts = readSyscallCounts(await kernelWorker.askMachine(MACHINE_REQUEST.syscallCounts, ""));
+    const counts = readSyscallCounts(await kernelWorker.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
     for (const { nr, direct: served, fallback } of counts) {
       console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
     }

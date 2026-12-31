@@ -49,12 +49,13 @@ export function machineRequests<Program extends LaunchedImage>(
   const notices: Table<Notice, void> = {
     shared_port: (message) => ports.take(message),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
-    machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),
+    machine_request_end: ({ requestId }) => kernel().requests.end(requestId),
     exchange_range({ source, offset, requested, bytes, errno, released }) {
       if (!ready()) return;
-      if (released) kernel().exchangeForgetSource(source);
-      else if (bytes !== undefined) kernel().exchangeFulfillRange(source, offset, requested, bytes);
-      else kernel().exchangeFailRange(source, errno);
+      const { exchangeSources } = kernel();
+      if (released) exchangeSources.release(source);
+      else if (bytes !== undefined) exchangeSources.fulfill(source, offset, requested, bytes);
+      else exchangeSources.fail(source, errno);
     },
   };
 
@@ -114,7 +115,7 @@ export function machineRequests<Program extends LaunchedImage>(
     }
     if (type === "machine_request") {
       const { requestId, record } = message as Extract<Question, { type: "machine_request" }>;
-      kernel().machineRequest(requestId, record, (pieces, end) =>
+      kernel().requests.pass(requestId, record, (pieces, end) =>
         post({ type: "machine_answer", requestId, pieces, end }, buffersToTransfer(pieces)));
       return true;
     }

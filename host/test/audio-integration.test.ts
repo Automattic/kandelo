@@ -84,7 +84,7 @@ async function runAudioProgram(
         // This opt-in trace is scoped to the fixture process and is drained
         // after exit. It proves which unmodified upstream backend path ran
         // without adding a production-only ioctl counter or weakening the ABI.
-        void readyKernel.askMachine(MACHINE_REQUEST.traceSyscalls, "", [1]);
+        void readyKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]);
         transport = readyKernel.pcmTransport();
         const words = pcmControlWords(transport);
         initialProducer = readProducerPosition(words);
@@ -111,7 +111,7 @@ async function runAudioProgram(
     const producerBytes = Number(readProducerPosition(words) - initialProducer);
     const consumerBytes = Number(readConsumerPosition(words) - initialConsumer);
     const discardedBytes = Number(readDiscardPosition(words) - initialDiscard);
-    const ioctlRequests = readSyscallTrace(await activeKernel.askMachine(MACHINE_REQUEST.traceSyscalls, "", [1]))
+    const ioctlRequests = readSyscallTrace(await activeKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]))
       .filter((event) => event.nr === ABI_SYSCALLS.Ioctl)
       .map((event) => Number(event.args[1]) >>> 0);
     const consumed = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
