@@ -164,7 +164,6 @@ Key kernel exports (called by the host):
 
 ```
 kernel_create_process() → assigned_pid | -errno
-kernel_create_process_with_stdio(stdin_kind, stdout_kind, stderr_kind) → assigned_pid | -errno
 kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
 kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
@@ -174,7 +173,6 @@ kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, p
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
 kernel_handle_channel(channel_offset, channel_capacity, pid) → result
-kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
 kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
 kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
@@ -861,10 +859,10 @@ ownership-specific bounded operation. The compiler-backed audit retains the
 old method spellings as fail-closed regression seeds so reintroducing an
 unreviewed raw accessor becomes a contract failure.
 
-Current host-adapter admission requires `kernel_set_cwd`,
+Current host-adapter admission requires
 `kernel_process_metadata_begin`, `kernel_process_metadata_stage`,
 `kernel_process_metadata_commit`, and `kernel_process_metadata_cancel`.
-Initial cwd and process argv/environment therefore cannot silently fall back
+Process argv/environment therefore cannot silently fall back
 to an older pointer-only aggregate setter, clear-then-push sequence, or no-op
 after the runtime has negotiated the capacity-owned scratch contract. One
 positive metadata token stages a complete argv/environment pair in Rust-owned
@@ -1523,9 +1521,9 @@ runs no wait loop. It is, however, the parent that orphaned processes are
 reparented to, and the kernel reaps those children on its behalf (see
 "Orphan adoption" below).
 
-Callers never choose an ID or advance a watermark. The host helper
-`CentralizedKernelWorker.createProcess(...)` asks the Rust kernel to create a
-top-level process and returns the assigned PID. `registerProcess(pid, ...)`
+Callers never choose an ID or advance a watermark. The kernel makes the process
+of a program that the machine's owner starts, and answers with its PID
+(`CentralizedKernelWorker.runProgram(...)`). `registerProcess(pid, ...)`
 only attaches host memory, syscall channels, and worker metadata to an existing
 running or stopped kernel process. It rejects unknown and synthetic PID 1
 records, answers the exit status of a process that has ended, and cannot create
@@ -1974,17 +1972,23 @@ Anonymous host program bytes report their own readonly/nosuid storage view
 (`f_type = 0x4b505247`), not the guest root filesystem or an unimplemented
 host `fstatfs`. That stable view lets source authority be rechecked at commit.
 
-A top-level `programPath` launch works in the same way, on Node and in
-browsers. The host makes the process, with its credentials and working
-directory, and asks for the program (`kernel_launch_first`). The commit is
-only for a process without a program, a syscall channel or a guest parent that
-waits. If the program cannot start, the process stays until the host has read
-why, and the host then removes it with its owned-job registration.
+Whoever owns the machine starts a program with one request
+(`KIND_RUN_PROGRAM` in `machine_request_wire`), on Node and in browsers. It
+names a file of the machine, or a handle to bytes that the host has, and says
+everything else: user and group, working directory, arguments, variables, what
+descriptors 0 to 2 are, limits and a memory group. The kernel
+(`runtime_core::owner_program`) checks all of it before it makes the process,
+answers with the process's number, and launches the program as it launches any
+other. The answer ends when the program is about to run, or with the reason
+why it cannot; then the process is gone. If a new memory group has to wait
+until another has ended, so does the request. If the owner ends the request
+before the program runs, the process goes too.
 
-This does not replace the by-reference `programBytes` launch path. Anonymous
-host-supplied programs still do not copy their whole contents into kernel
-memory. The compiler service and automatic source/image binding remain
-separate, unfinished work.
+Bytes from the host are a program file without a name, and they stay with the
+host. The kernel's memory never shrinks, so it does not copy them: it reads them
+in pieces and keeps only what it judges and lays out a program by
+(`wasm_artifact::condense`). The Wasmtime runner still attaches its program
+itself.
 
 1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
    `argv` and `envp` from the caller's memory once

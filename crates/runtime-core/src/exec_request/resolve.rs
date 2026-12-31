@@ -47,6 +47,9 @@ impl ProcessTable {
                             }
                             refusal
                         }
+                        None if self.needs_a_memory_group(pid, target) => {
+                            "it is built for a memory group, and it was given none".into()
+                        }
                         None => reasons.join("; "),
                     }
                 }
@@ -69,6 +72,13 @@ impl ProcessTable {
             proc.exec_requests.get_mut(token)?.refusal = refusal;
             return Err(errno);
         }
+    }
+
+    /// Whether program `target` can only run in a memory group, and `pid` has none.
+    fn needs_a_memory_group(&self, pid: u32, target: u32) -> bool {
+        self.launch_memory_group(pid) == Ok(crate::memgroup::LaunchTarget::None)
+            && self.get(pid).and_then(|proc| exec_target::artifact_bytes(proc, pid, target).ok())
+                .is_some_and(|bytes| crate::group_layout::Artifact::read(bytes).is_ok())
     }
 
     /// What a person should know about a program that was built for another
@@ -125,6 +135,11 @@ impl ProcessTable {
     ) -> Result<u32, Errno> {
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
         let request = proc.exec_requests.get(token)?;
+        // Bytes that the host has are no installed file, and only such a file
+        // can have an image beside it.
+        if let Some(target) = request.target && proc.prepared_exec_targets.get(target)?.stat().st_ino == 0 {
+            return Err(Errno::ENOENT);
+        }
         let image = match request.image {
             Some(image) => image,
             None => {
@@ -145,6 +160,13 @@ impl ProcessTable {
             return Err(error);
         }
         Ok(image)
+    }
+
+    /// Say why the program of request `token` cannot run.
+    pub fn explain_refusal(&mut self, pid: u32, token: u32, why: &str) {
+        if let Some(request) = self.get_mut(pid).and_then(|proc| proc.exec_requests.get_mut(token).ok()) {
+            request.refusal = why.into();
+        }
     }
 
     /// End a request that starts no program.
@@ -175,6 +197,31 @@ impl ProcessTable {
         let owner = PreparedExecOwner::Spawn { parent_pid, child_pid, launch };
         let request = super::ExecRequest::first_program(child, owner, path)?;
         Ok(child.exec_requests.insert(request))
+    }
+
+    /// Ask for the first program of `pid`, which the host starts: the file
+    /// `path`, or the bytes behind its `image` under that name. The program gets
+    /// the arguments and environment the process has. Returns the request.
+    pub fn request_owner_program(
+        &mut self,
+        host: &mut dyn HostIO,
+        pid: u32,
+        path: &[u8],
+        image: Option<i64>,
+    ) -> Result<u32, Errno> {
+        let Some((proc, locks)) = self.process_and_advisory_locks(pid) else {
+            if let Some(handle) = image { let _ = host.host_close(handle); }
+            return Err(Errno::ESRCH);
+        };
+        let owner = super::process_owner(proc, pid);
+        let target = match image {
+            Some(handle) => Some(exec_target::prepare_host_image(proc, locks, host, owner, handle, path)?),
+            None => None,
+        };
+        // Without one, a target ends with its process.
+        let mut request = super::ExecRequest::first_program(proc, owner, path)?.for_host();
+        request.target = target;
+        Ok(proc.exec_requests.insert(request))
     }
 
     fn find_exec_target(

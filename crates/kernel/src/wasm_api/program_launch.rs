@@ -25,9 +25,9 @@ enum Asked {
     },
     /// By `execve` or `execveat`, for the caller's own process.
     Exec { request: u32 },
-    /// By the embedder, for a process that it made. What becomes of that is
-    /// for the host to say, which can still read the request.
-    First { request: u32 },
+    /// By the owner of the machine, whose request `id` ends with it
+    /// (`runtime_core::owner_program`).
+    Owner { id: u32, request: u32 },
     /// The exchange agent, which has its process and its request already.
     /// Nobody waits for it.
     Agent { pid: u32, request: u32 },
@@ -149,7 +149,7 @@ impl LaunchKernel for Launches {
         fence_all_mapped_files()?;
         match self.asked().get_mut(&order.id) {
             Some(Asked::Spawn { path, request, opened, .. }) => self.spawn(order, path, request, opened),
-            Some(Asked::Exec { request } | Asked::First { request }) => Ok((order.caller_pid, *request)),
+            Some(Asked::Exec { request } | Asked::Owner { request, .. }) => Ok((order.caller_pid, *request)),
             Some(Asked::Agent { pid, request }) => Ok((*pid, *request)),
             Some(Asked::Fork { .. }) | None => Err(Errno::ESRCH),
         }
@@ -163,7 +163,12 @@ impl LaunchKernel for Launches {
         let backend = match table.launch_memory_group(order.pid)? {
             LaunchTarget::None => Backend::Own,
             _ if !image_tried => Backend::Unknown,
-            _ => match table.exec_target_backend(order.pid, target)? {
+            _ => match table.exec_target_backend(order.pid, target).inspect_err(|error| {
+                if *error == Errno::ENOEXEC {
+                    let why = "it has no build for a memory group; its package must declare a shared_memory_from output";
+                    table.explain_refusal(order.pid, order.request, why);
+                }
+            })? {
                 GroupBackend::Ordinary => Backend::Own,
                 GroupBackend::Grouped(group) => Backend::Group(group.as_raw()),
             },
@@ -216,7 +221,11 @@ impl LaunchKernel for Launches {
             Asked::Spawn { .. } if !waits => Err(Errno::ECHILD),
             Asked::Spawn { pid_out, .. } => self.publish(order, pid_out),
             Asked::Agent { .. } => self.publish(order, 0),
-            Asked::Exec { .. } | Asked::First { .. } | Asked::Fork { .. } => Ok(()),
+            Asked::Owner { id, .. } => {
+                crate::owner_program::with(|programs| programs.runs(id));
+                Ok(())
+            }
+            Asked::Exec { .. } | Asked::Fork { .. } => Ok(()),
         });
         if let Err(error) = result {
             match asked {
@@ -225,7 +234,12 @@ impl LaunchKernel for Launches {
                     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
                     let _ = table.end_exec_request(&mut WasmHostIO, order.pid, request);
                 }
-                Asked::First { .. } => {}
+                Asked::Owner { id, request } => {
+                    let table = unsafe { &*PROCESS_TABLE.0.get() };
+                    let refused = table.get(order.pid).and_then(|proc| proc.exec_requests.get(request).ok());
+                    let reason = refused.map(|request| request.refusal().into()).unwrap_or_default();
+                    super::run_program::refuse(id, order.pid, error, reason);
+                }
                 _ if runs => {
                     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
                     // Whoever its parent is now can wait for it.
@@ -478,30 +492,13 @@ pub extern "C" fn kernel_program_take_memory(
     answer
 }
 
-/// Launch the first program of process `pid`, which the host made. It gets the
-/// arguments and environment the process has. Returns its exec request, or a
-/// negated errno if no launch began. The host then makes a program report; the
-/// launch ends with `START` or `DROP`. `DROP` with `EPROTO` means that the
-/// program was built for another version of Kandelo, or needs what this one
-/// does not provide.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_launch_first(pid: u32, path_ptr: usize, path_len: usize) -> i32 {
-    let begun: Result<u32, Errno> = (|| {
-        let path = checked_exec_path(path_ptr, path_len)?;
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
-        let owner = crate::exec_request::process_owner(proc, pid);
-        let request = crate::exec_request::ExecRequest::first_program(proc, owner, path)?.for_host();
-        Ok(proc.exec_requests.insert(request))
-    })();
-    let request = match begun {
-        Ok(request) => request,
-        Err(error) => return -(error as i32),
-    };
+/// Launch `request` in process `pid`, which has no program yet, for request
+/// `id` of the machine's owner.
+pub(super) fn launch_for_owner(id: u32, pid: u32, request: u32) {
     with_program_control(|control, launches| {
-        control.launch(launches, Place::Empty, pid, pid, |id| launches_ask(id, Asked::First { request }));
+        control.launch(launches, Place::Empty, pid, pid, |order| launches_ask(order, Asked::Owner { id, request }));
     });
-    request as i32
+    crate::wait_park::with(|parks| parks.tell_of_launch());
 }
 
 /// Park the caller and launch what it `asked` for. Returns the generation of

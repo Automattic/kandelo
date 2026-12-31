@@ -16,7 +16,7 @@ import {
   ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_ARGS_COUNT, CH_ERRNO, CH_RETURN,
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
-import { CAPTURED_STDIO, createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
@@ -383,7 +383,7 @@ describe("a program's writes on a disk that fails", () => {
     });
     await worker.init(kernel.slice(0));
     await worker.openSavedComputer(disk, { report: () => {}, onStorage });
-    const pid = worker.createProcess(CAPTURED_STDIO);
+    const pid = worker.createProcess();
     const layout = layOutProgram(worker, pid);
     const memory = new WebAssembly.Memory({ initial: layout.initialPages, maximum: layout.maximumPages, shared: true });
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({

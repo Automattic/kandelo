@@ -50,10 +50,7 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_create_process_with_stdio: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
+    kernel_create_process: { parameters: [], result: i32 },
     kernel_dequeue_signal: {
       parameters: [i32, i32, pointer, i32],
       result: i32,
@@ -174,8 +171,6 @@ function signatures(
     kernel_group_memory_woken: { parameters: [i64, i64], result: i32 },
     kernel_memory_group_protocol_version: { parameters: [], result: i32 },
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
-    kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
-    kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_snapshot: {
       parameters: [i32,pointer,i32],
       result:i32,
@@ -292,7 +287,6 @@ function signatures(
       parameters: [i32, i32, i32, i64, i64],
       result: i64,
     },
-    kernel_launch_first: { parameters: [i32, pointer, pointer], result: i32 },
     kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
     kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
     kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
@@ -302,10 +296,6 @@ function signatures(
     },
     kernel_process_metadata_stage: {
       parameters: [i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_pty_create: {
-      parameters: [i32],
       result: i32,
     },
     kernel_pty_master_read: {
@@ -338,20 +328,8 @@ function signatures(
       parameters: [i32, pointer, i32, i32],
       result: i32,
     },
-    kernel_set_cwd: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_set_process_credentials: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
     kernel_set_current_tid: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_set_max_addr: {
-      parameters: [i32, pointer],
       result: i32,
     },
     kernel_program_take_memory: {

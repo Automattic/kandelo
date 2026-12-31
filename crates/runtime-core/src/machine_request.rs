@@ -29,7 +29,7 @@ use crate::exchange::offers::Offer;
 use crate::exchange::{activation, batches, device, outputs, streams, wire as exchange_wire};
 use crate::process::{HostIO, Process};
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
-use crate::{clipboard, fs_changes, host_input, input, machine_report, rootfs, syscall_counts, syscall_trace, syscalls};
+use crate::{clipboard, fs_changes, host_input, input, machine_report, owner_program, rootfs, syscall_counts, syscall_trace, syscalls};
 
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
@@ -71,6 +71,8 @@ enum Kind {
     FeedStream { source: u64, length: u64, then: Then },
     Consumer,
     WatchExchange,
+    /// The host has the program behind this handle, or it is a file.
+    RunProgram { image: Option<i64>, length: u64 },
 }
 
 /// How an offered stream goes on after some bytes.
@@ -91,7 +93,8 @@ impl Kind {
             | Self::ReportInput { length }
             | Self::OfferText { length, .. }
             | Self::OfferFiles { length }
-            | Self::FeedStream { length, .. } => Some(length),
+            | Self::FeedStream { length, .. }
+            | Self::RunProgram { length, .. } => Some(length),
             _ => None,
         }
     }
@@ -100,6 +103,7 @@ impl Kind {
         use Kind::*;
         self.is_about_a_file()
             || matches!(self, Watch | OfferFiles { .. } | CancelOffer | ReadOutput { .. } | OutputEnd | ReleaseOutput)
+            || matches!(self, RunProgram { image: None, .. })
     }
 
     fn is_about_a_file(self) -> bool {
@@ -126,6 +130,8 @@ enum Progress {
     /// The next bytes are at `at` in the output, of which `left` are wanted.
     Output { id: ExchangeId, at: u64, left: u64 },
     NotBegun,
+    /// How much the host has of the answer about a program (`owner_program`).
+    Program { given: usize },
     /// The clipboard's agent has yet to do something, with this offer or, if
     /// it is 0, of its own accord.
     Asked { offer: u32 },
@@ -279,6 +285,20 @@ impl Request {
             },
             wire::KIND_CONSUMER if unused(0) => Kind::Consumer,
             wire::KIND_WATCH_EXCHANGE if unused(0) => Kind::WatchExchange,
+            wire::KIND_RUN_PROGRAM if unused(2) => {
+                // Before any of it is held.
+                if values[1] > owner_program::MAX_BODY {
+                    return Err(Errno::E2BIG);
+                }
+                let image = match values[0] {
+                    0 => None,
+                    handle if handle >= wire::run_program::FIRST_IMAGE_HANDLE => {
+                        Some(i64::try_from(handle).map_err(|_| Errno::EINVAL)?)
+                    }
+                    _ => return Err(Errno::EINVAL),
+                };
+                Kind::RunProgram { image, length: values[1] }
+            }
             wire::KIND_TRACE_SYSCALLS if unused(1) => Kind::TraceSyscalls { on: flag(values[0])? },
             _ => return Err(Errno::EINVAL),
         };
@@ -337,7 +357,7 @@ impl Request {
                 self.progress = Progress::Giving { pipe, at: end, rest: IoBuffer::copy_from(bytes)? };
                 return self.go_on(id);
             }
-            Kind::ReportInput { .. } | Kind::OfferText { .. } => {
+            Kind::ReportInput { .. } | Kind::OfferText { .. } | Kind::RunProgram { .. } => {
                 if let Progress::Taking { held, .. } = &mut self.progress {
                     held.try_reserve(bytes.len())?;
                     held.extend_from_slice(bytes);
@@ -390,6 +410,10 @@ impl Request {
                 let offer = clipboard::offer(&held, id, clipboard::deadline(host, timeout_ms)?)?;
                 owe_settle();
                 self.progress = Progress::Asked { offer };
+            }
+            Kind::RunProgram { image, .. } => {
+                owner_program::with(|programs| programs.order(table, host, id, &self.name, image, &held))?;
+                self.progress = Progress::Program { given: 0 };
             }
             _ => {}
         }
@@ -618,7 +642,8 @@ impl Request {
                 | Kind::ReportInput { .. }
                 | Kind::OfferText { .. }
                 | Kind::OfferFiles { .. }
-                | Kind::FeedStream { .. } => unreachable!("it takes bytes first"),
+                | Kind::FeedStream { .. }
+                | Kind::RunProgram { .. } => unreachable!("it takes bytes first"),
             };
         }
         match &mut self.progress {
@@ -633,6 +658,11 @@ impl Request {
                 let count = outputs::read_output(id, *at, &mut out[..room])?;
                 *at += count as u64;
                 *left -= count as u64;
+                Ok(count)
+            }
+            Progress::Program { given } => {
+                let count = owner_program::with(|programs| programs.answer(id, *given, out))?;
+                *given += count;
                 Ok(count)
             }
             Progress::File { left: 0, whole, .. } => if *whole { Err(Errno::EFBIG) } else { Ok(0) },
@@ -719,6 +749,7 @@ impl MachineRequests {
             Some(Request { kind: Kind::Watch, .. }) => fs_changes::end(id),
             Some(Request { kind: Kind::OfferText { .. } | Kind::NextSelection { .. }, .. }) => clipboard::forget(id),
             Some(Request { kind: Kind::WatchExchange, .. }) => batches::unwatch(id),
+            Some(Request { progress: Progress::Program { .. }, .. }) => owner_program::with(|programs| programs.end(id)),
             Some(Request { kind: Kind::FeedStream { .. } | Kind::ReadOutput { .. }, .. }) => streams::give_up(id),
             Some(Request { progress: Progress::Giving { pipe, .. }, .. }) => {
                 host_input::with(|input| input.end(id, pipe, false));
@@ -752,7 +783,8 @@ impl MachineRequests {
     /// A fetched file is there, or will not come.
     pub fn content_settled(&mut self) {
         for (id, request) in &mut self.requests {
-            if request.kind.is_about_a_file() && core::mem::take(&mut request.waits) {
+            let can_wait = request.kind.is_about_a_file() || matches!(request.kind, Kind::RunProgram { .. });
+            if can_wait && core::mem::take(&mut request.waits) {
                 crate::device_notice::push_once(KIND_MACHINE_REQUEST, *id);
             }
         }

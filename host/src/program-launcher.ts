@@ -8,13 +8,12 @@
  * come from, and in what a failure means.
  */
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
-import { byteLaunchMemoryGroup, relayMemoryGroupLaunch } from "./memory-group-root-launch";
 import { GroupPlace, type OpenGroupPlace } from "./group-place";
 import type { GroupedSessionRuntime } from "./grouped-session-runtime";
 import { isWasmModuleBytes, WASM_PAGE_SIZE } from "./constants";
 import { DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
 import {
-  PreparedExecTargetError, ProgramRefusedError, type PreparedProgram,
+  PreparedExecTargetError, ProgramRefusedError, type PreparedProgram, type SuppliedProgram,
 } from "./exec-target";
 import { ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, waitForForkReplayRetirement } from "./fork-replay-gate";
 import {
@@ -22,20 +21,19 @@ import {
 } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import {
-  CAPTURED_STDIO, TERMINAL_STDIO,
   type CentralizedKernelWorker, type ForkLaunch,
 } from "./kernel-worker";
 import type { LibraryImage } from "./library-image";
-import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { createFreshProcessMemory, ProcessMemoryRefusedError, type FreshProcessMemory, type ProcessMemories } from "./process-memories";
 import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { prepareChannel } from "./process-memory-views";
-import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
+import type { ProcessLayout } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
-import { programFacts, sharedProgramFacts } from "./program-facts";
+import { encodeOwnerProgram, type OwnerProgram } from "./owner-program";
+import { sharedProgramFacts } from "./program-facts";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
@@ -73,23 +71,11 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
 }
 
 /** A program that an embedder asks for: a file of the machine, or bytes. */
-export interface FirstProgram {
+export interface FirstProgram extends OwnerProgram {
   readonly programBytes?: ArrayBuffer;
   readonly programPath?: string;
-  readonly argv: ProcessMetadataEntry[];
-  readonly env: ProcessMetadataEntry[];
-  readonly cwd?: string;
-  readonly uid?: number;
-  readonly gid?: number;
-  /** Whether descriptors 0 to 2 are a terminal, not pipes to the host. */
-  readonly terminal: boolean;
-  readonly limits: ProcessMemoryLimits;
-  readonly maxAddr?: number;
-  readonly memoryGroup?: MemoryGroupLaunch;
-  /** The kernel made process `pid` for it. */
+  /** The kernel made process `pid` for it. Nothing of the program runs yet. */
   created(pid: number): void;
-  /** Connect descriptors 0 to 2, just before the program can run. */
-  connect(pid: number): Promise<void>;
 }
 
 export interface ProgramLauncherHost<Image extends LaunchedImage> {
@@ -192,10 +178,13 @@ interface FirstLaunch {
 
 /** Who waits for the kernel to launch the first program of a process. */
 interface FirstWaiter {
-  readonly limits: ProcessMemoryLimits;
+  /** The program, if the embedder has its bytes. */
+  readonly supplied?: SuppliedProgram;
   resolve(launch: FirstLaunch): void;
-  /** `error` is the errno, unless a step here failed. */
-  reject(error: unknown): void;
+  /** Settles when what was made for a refused launch is given back. */
+  dropped?: Promise<void>;
+  /** Why a step here failed, which the kernel knows only as an errno. */
+  error?: unknown;
 }
 
 /** A program that the kernel launches. */
@@ -279,8 +268,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** Get a place in memory group `group` for exec target `target` of `pid`, or
    * for the program that `pid` was given if that is 0. */
-  async #makePlace(pid: number, target: number, group: number, limits?: ProcessMemoryLimits): Promise<FreshProcessMemory> {
-    const place = await this.#kernel.reserveGroupPlace(pid, target, group, limits);
+  async #makePlace(pid: number, target: number, group: number): Promise<FreshProcessMemory> {
+    const place = await this.#kernel.reserveGroupPlace(pid, target, group);
     return { memory: place.memory, memoryLease: place, layout: place.layout, place };
   }
 
@@ -393,126 +382,67 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * everything back before it rejects. */
   async first(program: FirstProgram): Promise<number> {
     const host = this.#host, kernel = this.#kernel;
-    const { programBytes, programPath } = program;
+    const { programBytes, programPath, env, cwd } = program;
     if ((programBytes === undefined) === (programPath === undefined)) {
       throw new ProgramRefusedError("spawn requires exactly one of programBytes or programPath");
     }
     const supplied = programBytes && await this.#compile(programBytes);
-    const pid = await retryKernelEntryResult(
-      () => kernel.createProcess(program.terminal ? TERMINAL_STDIO : CAPTURED_STDIO));
+    const launch = Promise.withResolvers<FirstLaunch>();
+    const waiter: FirstWaiter = { supplied, resolve: launch.resolve };
+    let pid: number | undefined;
     let ready: FirstLaunch | undefined;
     let started: Started<Image> | undefined;
     try {
-      program.created(pid);
-      await retryKernelEntryResult(() => kernel.setCredentials(pid, { uid: program.uid, gid: program.gid }));
-      if (program.cwd) await retryKernelEntryResult(() => kernel.setCwd(pid, program.cwd!));
-      // A root has no guest parent to ask for its group, so the host relays
-      // the request with the root's own credentials. The kernel decides.
-      await relayMemoryGroupLaunch(kernel, pid, program.memoryGroup, host.grouped() !== undefined);
-      ready = await (supplied ? this.#readyBytes(pid, supplied, program) : this.#launchFile(pid, programPath!, program));
-      const { program: { targetBytes: programBytes, targetModule: programModule, argv }, fresh } = ready;
-      const { memoryLease, layout } = fresh, { env, cwd } = program;
-      if (program.maxAddr != null) kernel.setMaxAddr(pid, program.maxAddr);
-      await program.connect(pid);
+      const accepted = kernel.runProgram(programPath ?? "", supplied && new Uint8Array(supplied.targetBytes),
+        encodeOwnerProgram(program), (made) => {
+          this.#firsts.set(pid = made, waiter);
+          program.created(made);
+        });
+      // What a refused launch had made is given back first.
+      await accepted.catch(async (error: unknown) => {
+        await waiter.dropped;
+        throw waiter.error ?? error;
+      });
+      ready = await launch.promise;
+      const { program: { targetBytes, targetModule, argv }, fresh } = ready;
+      const { memoryLease, layout } = fresh;
       let refusal: { error: unknown } | undefined;
       const result = await this.#start({
-        kind: "first", pid, programBytes, programModule, memoryLease, layout, argv,
-        libraries: kernel.sharedLibraries.forProgram(programModule, fresh.place !== undefined),
-        init: { argv, env, cwd },
-      }, fresh, { argv, env }, { refused: (error) => { refusal = { error }; } });
+        kind: "first", pid: pid!, programBytes: targetBytes, programModule: targetModule, memoryLease, layout, argv,
+        libraries: kernel.sharedLibraries.forProgram(targetModule, fresh.place !== undefined),
+        init: { argv, env: [...env], cwd },
+      }, fresh, {}, { refused: (error) => { refusal = { error }; } });
       if (typeof result === "number") throw new Error(`Pid ${pid} ended before its program started`);
       started = result;
       if (refusal) throw refusal.error;
-      return pid;
+      return pid!;
     } catch (error) {
       const memoryLease = ready?.fresh.memoryLease;
       const image = started?.image ?? (memoryLease && { memory: memoryLease.memory, memoryLease });
-      if (image) await host.programs.abandoned(pid, image, true);
-      if (!started) {
+      if (image) await host.programs.abandoned(pid!, image, true);
+      if (ready && !started) {
         // Preserve the original failure.
-        try { kernel.removeProcessFromKernelTable(pid); } catch { /* it is gone */ }
+        try { kernel.removeProcessFromKernelTable(pid!); } catch { /* it is gone */ }
       }
       throw error;
-    }
-  }
-
-  /** Have the kernel find, judge and commit the program in the machine's file
-   * `path`. */
-  async #launchFile(pid: number, path: string, { argv, env, limits }: FirstProgram): Promise<FirstLaunch> {
-    const kernel = this.#kernel;
-    const launch = Promise.withResolvers<FirstLaunch>();
-    this.#firsts.set(pid, { limits, resolve: launch.resolve, reject: launch.reject });
-    try {
-      const request = await retryKernelEntryResult(() => kernel.launchFirst(pid, path, argv, env));
-      if (request < 0) throw new PreparedExecTargetError("the kernel refused the program's arguments", -request);
-      this.#host.programs.poll();
-      return await launch.promise.catch(async (error: unknown) => {
-        if (typeof error !== "number") throw error;
-        const reason = await retryKernelEntryResult(() => kernel.execRequestRefusal(pid, request));
-        throw new PreparedExecTargetError(reason === ""
-          ? "the kernel could not start the program"
-          : `the program is not runnable: ${reason}`, error);
-      });
     } finally {
-      this.#firsts.delete(pid);
+      if (pid !== undefined) this.#firsts.delete(pid);
     }
-  }
-
-  /** Give `pid` a program that the host has as bytes. There is no file for the
-   * kernel to judge. The group still comes from the kernel, which admits no
-   * other. */
-  async #readyBytes(
-    pid: number, { bytes, module }: { bytes: SharedArrayBuffer; module: WebAssembly.Module }, { argv, env, limits }: FirstProgram,
-  ): Promise<FirstLaunch> {
-    const kernel = this.#kernel;
-    const group = await byteLaunchMemoryGroup(kernel, pid, programFacts(module).grouped) ?? 0;
-    await this.#attach(pid, bytes, argv);
-    const fresh = group === 0
-      ? await this.#makeMemory(pid, "spawn", await this.#layout(pid, limits), argv)
-      : await this.#makePlace(pid, 0, group, limits);
-    return {
-      program: { diagnosticPath: "", argv, envp: env, targetBytes: bytes, targetModule: module },
-      fresh,
-    };
   }
 
   /** Compile through the kernel worker's shared cache, so that the process and
    * all its fork children and threads share one module. */
-  async #compile(program: ArrayBuffer): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
+  async #compile(program: ArrayBuffer): Promise<SuppliedProgram> {
     if (!isWasmModuleBytes(program)) throw new ProgramRefusedError("ENOEXEC: program is not a WebAssembly module");
     const { wasmModules } = this.#kernel;
-    let module;
+    let targetModule;
     try {
-      module = await wasmModules.programModule(program);
+      targetModule = await wasmModules.programModule(program);
     } catch (error) {
       if (!(error instanceof WebAssembly.CompileError)) throw error;
       throw new ProgramRefusedError(`ENOEXEC: program failed WebAssembly compilation: ${error.message}`);
     }
-    // The kernel judges a file by the same rules. It never sees these bytes.
-    const { failures } = programFacts(module);
-    if (failures.length > 0) {
-      throw new ProgramRefusedError(`ENOEXEC: refusing unsafe program artifact before execution: ${failures.join("; ")}`);
-    }
-    return { bytes: wasmModules.sharedProgramImage(program), module };
-  }
-
-  /**
-   * Tell the kernel what `pid` runs, before it runs: it keeps the program open
-   * as `/proc/<pid>/exe`. A program that the host has as bytes is a handle onto
-   * those, never a kernel copy.
-   */
-  async #attach(pid: number, programBytes: SharedArrayBuffer, argv: ProcessMetadataEntry[]): Promise<void> {
-    const kernel = this.#kernel;
-    const attached = await retryKernelEntryResult(() => kernel.attachProgram(
-      pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" }));
-    if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
-  }
-
-  /** How the memory of the program that `pid` was given is laid out. */
-  async #layout(pid: number, limits: ProcessMemoryLimits): Promise<ProcessLayout> {
-    const layout = await retryKernelEntryResult(() => this.#kernel.hostProgramLayout(pid, limits));
-    if (typeof layout === "number") throw new PreparedExecTargetError("the program does not fit in a process", -layout);
-    return layout;
+    return { targetBytes: wasmModules.sharedProgramImage(program), targetModule };
   }
 
   // ── Programs that the kernel launches ─────────────────────────────────────
@@ -549,7 +479,11 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       return;
     }
     if (kind === EFFECT.tryImage) {
-      return answer(FACT.imageTried, () => this.#kernel.bindMemoryGroupProgram(pid, b, a));
+      return answer(FACT.imageTried, () => this.#kernel.bindMemoryGroupProgram(pid, b, a).catch((error) => {
+        const first = this.#firsts.get(pid);
+        if (first) first.error = error;
+        throw error;
+      }));
     }
     let launch = this.#launches.get(id);
     if (launch === undefined && kind === EFFECT.prepare) {
@@ -561,10 +495,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
     if (launch === undefined) {
       // The kernel found nothing to prepare.
-      if (kind === EFFECT.drop && a === DROP.stays) {
-        this.#firsts.get(pid)?.reject(b);
-        return;
-      }
+      if (kind === EFFECT.drop && a === DROP.stays) return;
       throw new Error(`Effect ${kind} for unknown launch ${id}`);
     }
     if (kind === EFFECT.fork) {
@@ -599,7 +530,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     } else if (kind === EFFECT.drop) {
       this.#launches.delete(id);
       if (launch.first) {
-        void this.#dropFirst(launch, launch.error ?? b);
+        launch.first.error = launch.error;
+        launch.first.dropped = this.#dropFirst(launch);
       } else if (a === DROP.stays) void this.#dropReplacement(launch);
       else void this.#dropLaunch(launch, a === DROP.removed);
     } else {
@@ -612,11 +544,11 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { pid, parentPid, first } = launch;
     // The embedder's request keeps the machine up for a first program.
     if (!first) launch.release = host.admit("a process that the kernel launches");
-    const program = launch.program = await kernel.prepareProgram(pid, request, target, group !== 0, first?.limits);
+    const program = launch.program = await kernel.prepareProgram(pid, request, target, group !== 0, first?.supplied);
     const operation = first ? "spawn" : parentPid !== undefined ? "posix_spawn" : "exec";
     launch.fresh = group === 0
       ? await this.#makeMemory(pid, operation, program.layout, program.argv)
-      : await this.#makePlace(pid, target, group, first?.limits);
+      : await this.#makePlace(pid, target, group);
   }
 
   /** The kernel committed the program, and its parent knows of it. What goes
@@ -669,14 +601,13 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
-  /** The first program of a process will not start, because of `error`. */
-  async #dropFirst({ pid, first, fresh }: KernelLaunch<Image>, error: unknown): Promise<void> {
+  /** The first program of a process will not start. */
+  async #dropFirst({ pid, fresh }: KernelLaunch<Image>): Promise<void> {
     try {
       await fresh?.memoryLease.release();
     } catch (error) {
       console.error(`[kernel-worker] giving up the first program of pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
     }
-    first!.reject(error);
   }
 
   // ── exec ──────────────────────────────────────────────────────────────────

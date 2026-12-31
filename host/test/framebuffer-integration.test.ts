@@ -20,7 +20,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
+import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth } from "./support/pointer-width";
@@ -134,7 +134,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     });
 
     await kernel.init(kernelWasmBytes);
-    pid = kernel.createProcess(CAPTURED_STDIO);
+    pid = kernel.createProcess();
 
     const memory = createProcessMemory(17);
     const channelOffset = (MAX_PAGES - 2) * 65536;

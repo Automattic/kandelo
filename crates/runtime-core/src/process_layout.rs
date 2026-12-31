@@ -35,6 +35,17 @@ pub struct Limits {
     pub threads: u32,
 }
 
+impl Limits {
+    /// Those of the next program of `proc`, where the machine has these.
+    pub(crate) fn of_next(self, proc: &Process) -> Self {
+        let [pages, threads] = proc.first_limits;
+        Self {
+            maximum_pages: if pages != 0 { pages } else { self.maximum_pages },
+            threads: if threads != 0 { threads } else { self.threads },
+        }
+    }
+}
+
 /// The pages the kernel and host use for the main thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ControlArea {

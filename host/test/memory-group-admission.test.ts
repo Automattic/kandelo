@@ -2,20 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 import { KernelEntryGate, createKernelEntryGatedInstance, KernelReentrantEntryError } from '../src/kernel-entry-gate';
 import { allocateKernelScratchRegion } from '../src/kernel-scratch';
-import { CH_TOTAL_SIZE, MEMGROUP_CREATE_BYTES, MEMORY_GROUP_PROTOCOL as P, PROCESS_STATE_RUNNING } from '../src/generated/abi';
+import { CH_TOTAL_SIZE, MEMORY_GROUP_PROTOCOL as P, PROCESS_STATE_RUNNING } from '../src/generated/abi';
 import { createKernelScratchTestInstance } from './support/kernel-scratch-instance';
 
 // Explicit wire replies only. Real ownership and Worker retirement are checked
 // in group-memory-worker-boundary and the Rust/SDK suites.
 const GENERATION = 0x8000000100000003n, SERIAL = 0xfffffffffffffff1n;
-const attributes = { name: 'admission', memoryBytes: 1024 * 65536, maximumProcesses: 4, maximumTasks: 8 };
 function harness(pointerWidth: 4 | 8 = 4) {
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 8 }), gate = new KernelEntryGate();
   const implementations: Record<string, any> = {
     kernel_get_process_state: () => PROCESS_STATE_RUNNING,
     kernel_memory_group_protocol_version: () => P.version,
     kernel_memory_group_capabilities: () => P.capability_admission | P.mapping.capability | P.place.capability,
-    kernel_memory_group_launch_create: vi.fn(() => 23),
     kernel_get_process_exec_generation: (pid: number, pointer: number | bigint, capacity: number) => {
       expect(pid).toBe(100); expect(capacity).toBe(8);
       new DataView(memory.buffer).setBigUint64(Number(pointer), GENERATION, true); return 8;
@@ -35,7 +33,6 @@ function harness(pointerWidth: 4 | 8 = 4) {
       for (const [name, offset] of Object.entries(P.snapshot_fields)) view.setUint32(offset, values[name as keyof typeof values], true);
       return capacity;
     },
-    kernel_set_max_addr: vi.fn(() => 0),
     // The process has a place in a group, and no other memory will do.
     kernel_program_take_memory: (_pid: number, _channel: bigint, place: bigint) => place === SERIAL ? 0 : -22,
     kernel_kgpu_state: () => 0,
@@ -57,11 +54,6 @@ describe('kernel-Worker memory group metadata transport', () => {
   });
   it.each([4, 8] as const)('uses scoped metadata and exact unsigned receipts at kernel width %s', async width => {
     const { worker, implementations, memory } = harness(width);
-    // The kernel creates the group for the root that asks; this adapter
-    // stages the attribute record and relays the answer.
-    expect(await worker.launchCreateMemoryGroup(100, attributes)).toBe(23);
-    const [creator, , recordBytes] = implementations.kernel_memory_group_launch_create.mock.calls[0];
-    expect([creator, recordBytes]).toEqual([100, MEMGROUP_CREATE_BYTES]);
     const snapshot = worker.inspectMemoryGroup(23);
     expect(snapshot).toMatchObject({ group: 23, accepting: true, tasks: 2, quarantinedTasks: 1, backings: 3, images: 2 });
     new Uint8Array(memory.buffer, 4096, 128).fill(0);
@@ -75,23 +67,16 @@ describe('kernel-Worker memory group metadata transport', () => {
     calls.push(() => worker.registerGroupProgram({} as any, 65536));
     implementations.kernel_kgpu_state = () => { for (const call of calls) expect(call).toThrow(KernelReentrantEntryError); return 0; };
     (instance.exports.kernel_kgpu_state as () => void)();
-    expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
   });
   it('rejects wide/fractional numeric values before Wasm can truncate them', async () => {
     const { worker, implementations } = harness();
     for (const bad of [-1, 0x100000001, 1.5, NaN, Infinity]) {
-      expect(await worker.launchCreateMemoryGroup(bad, attributes)).toBe(-22);
-      // A byte count may exceed 32 bits; a quota may not.
-      expect(await worker.launchCreateMemoryGroup(100, { ...attributes, maximumTasks: bad })).toBe(-22);
       expect(worker.inspectMemoryGroup(bad)).toBe(-22);
     }
-    expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
   });
   it('leaves optional admission unavailable under an unknown protocol', async () => {
     const { worker, implementations } = harness(); implementations.kernel_memory_group_protocol_version = () => P.version + 1;
-    expect(await worker.launchCreateMemoryGroup(100, attributes)).toBe(-95);
     expect(worker.inspectMemoryGroup(23)).toBe(-95);
-    expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
   });
 });

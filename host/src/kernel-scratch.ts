@@ -46,7 +46,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_epoll_wake_indices",
-  "kernel_launch_first",
   "kernel_exec_linked_libraries",
   "kernel_exec_request_read",
   "kernel_exec_request_resolve_image",
@@ -85,8 +84,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_pipe2",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
-  "kernel_memory_group_launch_create",
-  "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_stage",
   "kernel_program_take_memory",
@@ -101,7 +98,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_select",
   "kernel_send",
   "kernel_session_snapshot",
-  "kernel_set_cwd",
   "kernel_setsockopt",
   "kernel_socketpair",
   "kernel_syscall_history",
@@ -237,14 +233,10 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
     case "kernel_pipe2":
-    case "kernel_memory_group_launch_create":
-    case "kernel_memory_group_launch_join":
-    case "kernel_launch_first":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_recv":
     case "kernel_send":
-    case "kernel_set_cwd":
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
@@ -313,7 +305,6 @@ function isKernelScratchExportName(
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_epoll_wake_indices":
-    case "kernel_launch_first":
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_linked_libraries":
     case "kernel_exec_request_read":
@@ -338,8 +329,6 @@ function isKernelScratchExportName(
     case "kernel_pipe2":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
-    case "kernel_memory_group_launch_create":
-    case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
@@ -353,7 +342,6 @@ function isKernelScratchExportName(
     case "kernel_rootfs_lazy_resource_limits":
     case "kernel_select":
     case "kernel_send":
-    case "kernel_set_cwd":
     case "kernel_setsockopt":
     case "kernel_socketpair":
     case "kernel_thread_create":

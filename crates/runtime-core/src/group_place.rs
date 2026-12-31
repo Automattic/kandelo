@@ -148,7 +148,8 @@ impl ProcessTable {
             let artifact = Artifact::read(crate::exec_target::artifact_bytes(proc, pid, target)?)?;
             (artifact, proc.exec_generation.checked_add(1).ok_or(Errno::EOVERFLOW)?)
         };
-        let layout = Layout::configured(artifact, maximum_pages, thread_slots)?;
+        let limits = crate::process_layout::Limits { maximum_pages, threads: thread_slots }.of_next(proc);
+        let layout = Layout::configured(artifact, limits.maximum_pages, limits.threads)?;
         let space = crate::IoBox::try_new(AddressSpace::new(&layout)?)?;
         self.provide_group_memory(id, host)?;
         if attached && artifact.psync {

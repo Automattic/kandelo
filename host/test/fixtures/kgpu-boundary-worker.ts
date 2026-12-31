@@ -74,7 +74,7 @@ async function execute() {
   programs.open();
   note('group');
   // The group the GPU serves.
-  const { group } = await fixtureMemoryGroup(kernel,
+  const { group } = await fixtureMemoryGroup(kernel, programs,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));

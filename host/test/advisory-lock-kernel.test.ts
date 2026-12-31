@@ -12,7 +12,6 @@ import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
 import { resolveBinary } from "../src/binary-resolver";
 import {
-  CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
 import { HostDirectories, NodePlatformIO } from "../src/vfs/host-directories";
@@ -96,7 +95,7 @@ function loadKernelWasm(): ArrayBuffer {
 function register(
   worker: AdvisoryLockTestWorker,
 ): number {
-  const pid = worker.createProcess(CAPTURED_STDIO);
+  const pid = worker.createProcess();
   registerExistingProcess(worker, pid);
   return pid;
 }

@@ -112,7 +112,7 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs"].map((path) =>
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs", "wasm_api/run_program.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
@@ -793,11 +793,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason)",
   ),
-  // Scalar in, scalar out: installs a host stdin pipe for pid and returns
-  // the pipe index or a negative errno. No kernel memory crosses the call.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.installHostStdinPipe::kernel-export-direct-use::install(pid)",
-  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
   ),
@@ -853,22 +848,13 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot.giveBack::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setCredentialsWithinKernelEntry::kernel-export-direct-use::direct(pid, uid, gid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setMaxAddrWithinKernelEntry::kernel-export-direct-use::setMaxAddrFn(pid, this.toKernelPtr(maxAddr))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setupPtyWithinKernelEntry::kernel-export-direct-use::kernelPtyCreate(pid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-export-direct-use::lenFn()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.createProcess::kernel-export-direct-use::createProcess(stdinKind, stdoutKind, stderrKind)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.createProcess::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_create_process as () => number)()",
   ),
   // Group admission uses only u32 budgets/identities and exact generation
   // halves. These calls lend no kernel pointers; record-bearing exports
@@ -882,11 +868,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // A wait on a group's memory is over: its resource and number, both i64.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#onGroupMemoryWoken::kernel-export-direct-use::woken(resource, token)",
-  ),
-  // Rust's launch decisions for a scalar PID and retained target: the group
-  // a launch runs in, or none. The host borrows nothing and decides nothing.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.memoryGroupLaunchTarget::kernel-export-direct-use::(read as CallableFunction)(pid)",
   ),
   // Enumeration of Rust's ledger by scalar group id.
   reviewedScalarKernelExportCall(

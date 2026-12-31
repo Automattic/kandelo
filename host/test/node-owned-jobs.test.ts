@@ -288,7 +288,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
         await expect(host.spawnFromVfs("/bin/echo", ["echo"], {
           cwd: "/missing",
           ownedJob: { id: "refused", timeoutMs: 30_000 },
-        })).rejects.toThrow("setCwd failed");
+        })).rejects.toThrow("it cannot start in the directory /missing");
       }
       await expect(host.readOwnedJob("refused")).rejects.toThrow("UNKNOWN_JOB");
       await host.spawnFromVfs("/bin/echo", ["echo", "launched"], {

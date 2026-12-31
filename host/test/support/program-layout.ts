@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../src/binary-resolver";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../../src/kernel-worker";
+import { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { ProcessLayout } from "../../src/process-layout";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { layOutProgram } from "./test-process";
@@ -17,5 +17,5 @@ async function programLayout(program: Uint8Array): Promise<ProcessLayout> {
   );
   const kernel = readFileSync(resolveBinary("kernel.wasm"));
   await worker.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength));
-  return layOutProgram(worker, worker.createProcess(CAPTURED_STDIO), program);
+  return layOutProgram(worker, worker.createProcess(), program);
 }

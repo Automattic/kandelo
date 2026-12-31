@@ -26,6 +26,7 @@ pub extern "C" fn kernel_machine_request(id: u32, record_len: u32, buffer_ptr: *
         let complete = with(|requests| requests.take(id, table()?, &mut WasmHostIO, piece))?;
         if complete { answer(id, bytes) } else { Ok((0, false)) }
     });
+    run_program::clean_up();
     finish_machine_scm_rights_cleanup_if_pending();
     returned(result)
 }
@@ -41,6 +42,7 @@ pub extern "C" fn kernel_machine_answer(id: u32, buffer_ptr: *mut u8, buffer_len
         let _gkl = GklGuard::acquire();
         answer(id, out)
     });
+    run_program::clean_up();
     finish_machine_scm_rights_cleanup_if_pending();
     returned(result)
 }
@@ -49,6 +51,7 @@ pub extern "C" fn kernel_machine_answer(id: u32, buffer_ptr: *mut u8, buffer_len
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_machine_request_end(id: u32) {
     with(|requests| requests.end(id));
+    run_program::clean_up();
     finish_machine_scm_rights_cleanup_if_pending();
 }
 
@@ -59,6 +62,7 @@ fn fence(id: u32) -> Result<(), Errno> {
 }
 
 fn answer(id: u32, out: &mut [u8]) -> Result<(usize, bool), Errno> {
+    run_program::go_on(id);
     with(|requests| requests.answer(id, table()?, &mut WasmHostIO, out))
 }
 

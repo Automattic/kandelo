@@ -22,10 +22,10 @@ use crate::program_extensions;
 const SYMBOL_INDEX: &str = "kandelo.dynsym.v1";
 /// The names of the libraries that an executable was linked against, each
 /// followed by a zero (sdk/lld).
-const LINKED_LIBRARIES: &str = "kandelo.dynlink";
+pub(crate) const LINKED_LIBRARIES: &str = "kandelo.dynlink";
 /// What the data segment about those libraries begins with, which libc reads
 /// (docs/program-extensions.md, "Programs linked against libraries").
-const PROGRAM_LIBRARIES_MAGIC: &[u8] = b"KDL1";
+pub(crate) const PROGRAM_LIBRARIES_MAGIC: &[u8] = b"KDL1";
 /// Where that segment has the offset of the run path.
 const RUN_PATH_FIELD: usize = 16;
 /// wasm-ld's start function of a module with passive data.

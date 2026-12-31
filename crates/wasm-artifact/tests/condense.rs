@@ -44,6 +44,13 @@ fn same(name: &str, bytes: &[u8]) -> (usize, usize) {
         wasm_artifact::original_program::original_reference(bytes).ok(),
         wasm_artifact::original_program::original_reference(&small).ok(), "{name}: original",
     );
+    assert_eq!(wasm_artifact::launch_facts::read_launch_facts(bytes), wasm_artifact::launch_facts::read_launch_facts(&small), "{name}: launch");
+    assert_eq!(wasm_artifact::detect_pointer_width(bytes), wasm_artifact::detect_pointer_width(&small), "{name}: width");
+    assert_eq!(
+        wasm_artifact::program_extensions::declares_psync(bytes),
+        wasm_artifact::program_extensions::declares_psync(&small), "{name}: locks",
+    );
+    assert_eq!(wasm_artifact::library::linked(bytes), wasm_artifact::library::linked(&small), "{name}: libraries");
     #[cfg(feature = "grouped-memory")]
     assert_eq!(
         wasm_artifact::grouped_memory::read_layout(bytes), wasm_artifact::grouped_memory::read_layout(&small),
@@ -110,12 +117,16 @@ fn numbering_and_declarations_survive() {
         (data (i32.const 1024) "active")
         (data (memory 0) (offset (i32.add (i32.const 1) (i32.const 2))) "sum")
         (data "passive")
+        (data "KDL1............\14\00\00\00/opt/lib\00")
+        (@custom "kandelo.dynlink" "liba.so\00")
         (@custom ".debug_info" "{debug}"))"#,
         big = "nop ".repeat(100_000), debug = "x".repeat(100_000))).unwrap();
     let (small, _) = same("made up", &bytes);
     assert!(small < 400, "{small} bytes");
     let small = condense(&bytes[..]).unwrap();
     assert_eq!(wasm_artifact::read_abi_version(&small), Some(56));
+    let linked = wasm_artifact::library::linked(&small);
+    assert_eq!((&linked.libraries[..], linked.run_path), (&[&b"liba.so"[..]][..], &b"/opt/lib"[..]));
 }
 
 #[test]

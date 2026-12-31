@@ -10,7 +10,6 @@ const PREPARED_EXEC_EXPORTS = [
   "kernel_exec_target_read",
   "kernel_exec_target_cancel",
   "kernel_launch_exec",
-  "kernel_launch_first",
   "kernel_launch_spawn",
 ] as const;
 
@@ -51,7 +50,6 @@ describe("prepared exec target ABI", () => {
       { name: "kernel_exec_target_read", signature: "(i32,i32,i64,i32,i32) -> (i32)" },
       { name: "kernel_exec_target_size", signature: "(i32,i32) -> (i64)" },
       { name: "kernel_launch_exec", signature: "(i32,i32,i32,i64,i64,i64,i32) -> (i64)" },
-      { name: "kernel_launch_first", signature: "(i32,i32,i32) -> (i32)" },
       { name: "kernel_launch_spawn", signature: "(i32,i32,i64,i64,i64,i64,i64) -> (i64)" },
     ]);
     for (const legacy of LEGACY_PATHNAME_EXEC_EXPORTS) {

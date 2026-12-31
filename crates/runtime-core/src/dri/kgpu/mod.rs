@@ -2442,7 +2442,9 @@ impl ProcessTable {
     /// Run the memory-group lifetime pass, then let the GPU device follow a
     /// backing the pass dropped.
     pub fn settle_memory_group_lifetimes(&mut self, host: &mut dyn HostIO) {
-        self.memory_groups().settle_lifetimes(host);
+        if self.memory_groups().settle_lifetimes(host) {
+            crate::owner_program::group_ended();
+        }
         let now = crate::wait_park::now_ns(host).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
         self.kgpu_follow_backing(host, now);
     }

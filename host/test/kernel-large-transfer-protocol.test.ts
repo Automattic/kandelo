@@ -369,12 +369,11 @@ describe("kernel-owned large transfer reservation protocol", () => {
     async (_name, pointerWidth, deferChannel) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
-      harness.worker.activePtyIndices.add(7);
       harness.kernelExports.kernel_drain_wakeup_events = vi.fn(() => 0);
       harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
-        _pty: number,
+        _pid: number,
         pointer: number | bigint,
       ) => {
         order.push("read");

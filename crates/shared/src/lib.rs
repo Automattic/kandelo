@@ -1037,6 +1037,61 @@ pub mod machine_request_wire {
     /// on until the host ends it. It begins with who takes files. There is one
     /// such request at a time (EBUSY).
     pub const KIND_WATCH_EXCHANGE: u32 = 32;
+    /// Make a process and run a program in it: the file `name`, or bytes that
+    /// the host has if there is no name. Value 0 is the host's handle of those
+    /// bytes ([`run_program::FIRST_IMAGE_HANDLE`]), or 0, which only the host
+    /// that runs the kernel may say, never a page. The kernel has the handle
+    /// once it answered with the process's number; before that it is the
+    /// host's. Value 1 says how many bytes follow ([`run_program`]).
+    ///
+    /// The first four bytes of the answer are the process's number (`u32`), and
+    /// they come with the end of the request, before anything of the program
+    /// runs. The answer ends when it does. If it cannot run, the reason follows
+    /// the number as text, which can be empty, and then the errno; the process
+    /// is gone. If the host ends the request before that, the process goes too.
+    pub const KIND_RUN_PROGRAM: u32 = 33;
+
+    /// How a program is to run. All numbers are little-endian, and a text has
+    /// a `u32` length before it and no zero byte in it.
+    pub mod run_program {
+        /// Handles from here on are of program bytes, below it of anything else
+        /// that the host has open.
+        pub const FIRST_IMAGE_HANDLE: u64 = 1 << 48;
+
+        /// `u32`: the user and the group.
+        pub const USER_OFFSET: usize = 0;
+        pub const GROUP_OFFSET: usize = 4;
+        /// `u32`: the most pages of memory and the most threads, or 0 for what
+        /// this machine gives a program that says nothing.
+        pub const MAXIMUM_PAGES_OFFSET: usize = 8;
+        pub const THREADS_OFFSET: usize = 12;
+        /// `u64`: where memory for mappings ends, or 0.
+        pub const MAPPINGS_END_OFFSET: usize = 16;
+        /// `u32`: one of `STREAMS_*`.
+        pub const STREAMS_OFFSET: usize = 24;
+        /// `u16`: the terminal's rows and columns, or 0 for the usual ones.
+        pub const ROWS_OFFSET: usize = 28;
+        pub const COLUMNS_OFFSET: usize = 30;
+        /// `u32`: one of `MEMORY_GROUP_*`.
+        pub const MEMORY_GROUP_OFFSET: usize = 32;
+        /// `u32`: how many arguments and how many variables there are.
+        pub const ARGUMENTS_OFFSET: usize = 36;
+        pub const VARIABLES_OFFSET: usize = 40;
+        /// Then come the memory group's name or record, the working directory
+        /// (empty for that of a new process), the arguments and the variables.
+        pub const TEXTS_OFFSET: usize = 44;
+
+        /// Descriptors 0 to 2 are pipes: the owner gives the input
+        /// ([`super::KIND_GIVE_INPUT`]), and the host gets the output.
+        pub const STREAMS_PIPES: u32 = 0;
+        pub const STREAMS_TERMINAL: u32 = 1;
+
+        pub const MEMORY_GROUP_NONE: u32 = 0;
+        /// The group with that name.
+        pub const MEMORY_GROUP_JOIN: u32 = 1;
+        /// A new one, as the `crate::memgroup::MemgroupCreate` record says.
+        pub const MEMORY_GROUP_CREATE: u32 = 2;
+    }
 
     /// Files into and out of a machine. All numbers are little-endian, and a
     /// text has a `u32` length before it.
@@ -3957,7 +4012,9 @@ pub mod abi {
     ///     there (`kernel_channel_request`), and logs calls itself.
     /// 182: the kernel has no list of an image's files in memory
     ///     (`kernel_rootfs_export_tree` is gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 182;
+    /// 183: the owner of the machine starts a program with one request
+    ///     (`KIND_RUN_PROGRAM`), and nine functions that did so are gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 183;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4138,7 +4195,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_channel_retire"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
-        HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
         HostAdapterKernelExport::required("kernel_disk_check_image"),
@@ -4191,7 +4247,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_state"),
         HostAdapterKernelExport::required("kernel_kgpu_worker_event"),
         HostAdapterKernelExport::required("kernel_launch_exec"),
-        HostAdapterKernelExport::required("kernel_launch_first"),
         HostAdapterKernelExport::required("kernel_launch_fork"),
         HostAdapterKernelExport::required("kernel_launch_spawn"),
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
@@ -4244,8 +4299,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_publish_names"),
         HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
-        HostAdapterKernelExport::required("kernel_set_cwd"),
-        HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),

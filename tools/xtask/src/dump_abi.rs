@@ -5631,7 +5631,7 @@ fn computer_start_wire() -> Value {
 }
 
 fn machine_request_wire() -> Value {
-    use shared::machine_request_wire::{self as wire, exchange};
+    use shared::machine_request_wire::{self as wire, exchange, run_program};
     json!({
         "kind": wire::KIND_OFFSET,
         "nameLength": wire::NAME_LENGTH_OFFSET,
@@ -5677,6 +5677,30 @@ fn machine_request_wire() -> Value {
             "feedStream": wire::KIND_FEED_STREAM,
             "consumer": wire::KIND_CONSUMER,
             "watchExchange": wire::KIND_WATCH_EXCHANGE,
+            "runProgram": wire::KIND_RUN_PROGRAM,
+        },
+        "runProgram": {
+            "firstImageHandle": run_program::FIRST_IMAGE_HANDLE,
+            "fields": {
+                "user": run_program::USER_OFFSET,
+                "group": run_program::GROUP_OFFSET,
+                "maximumPages": run_program::MAXIMUM_PAGES_OFFSET,
+                "threads": run_program::THREADS_OFFSET,
+                "mappingsEnd": run_program::MAPPINGS_END_OFFSET,
+                "streams": run_program::STREAMS_OFFSET,
+                "rows": run_program::ROWS_OFFSET,
+                "columns": run_program::COLUMNS_OFFSET,
+                "memoryGroup": run_program::MEMORY_GROUP_OFFSET,
+                "arguments": run_program::ARGUMENTS_OFFSET,
+                "variables": run_program::VARIABLES_OFFSET,
+                "texts": run_program::TEXTS_OFFSET,
+            },
+            "streams": { "pipes": run_program::STREAMS_PIPES, "terminal": run_program::STREAMS_TERMINAL },
+            "memoryGroups": {
+                "none": run_program::MEMORY_GROUP_NONE,
+                "join": run_program::MEMORY_GROUP_JOIN,
+                "create": run_program::MEMORY_GROUP_CREATE,
+            },
         },
         "exchange": {
             "entries": {

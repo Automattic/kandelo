@@ -1211,6 +1211,9 @@ pub struct Process {
     /// inherit it; a successful exec applies and clears it; a failed exec
     /// keeps it.
     pub(crate) exec_memory_group: Option<crate::memory_group::GroupHold>,
+    /// The most pages and threads that whoever starts the first program gives
+    /// it, each 0 for what the machine gives. It ends with that launch.
+    pub first_limits: [u32; 2],
     /// SysV shared-memory attachments keyed by the process virtual address
     /// returned from `shmat`.
     pub shm_mappings: crate::IoBuffer<ShmMapping>,
@@ -1606,6 +1609,7 @@ impl Process {
             pending_group_memory_change: None,
             group_place: None,
             exec_memory_group: None,
+            first_limits: [0; 2],
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
             cpu: crate::cpu_time::ProcessCpu::default(),
