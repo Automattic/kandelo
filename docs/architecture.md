@@ -1022,13 +1022,6 @@ keeps it while the call waits: a later write of the program, or growth of its
 memory, does not change it. Only a successful `F_GETLK`, `F_GETLK64` or
 `F_OFD_GETLK` writes a result back.
 
-One lease-bound scratch view writes the request and reads its result. The
-wrapper checks lease ownership on every access and refreshes its private
-native view after kernel memory growth. It is created within each request's
-lease and revoked with that lease; it is never cached on a channel or shared
-between requests. A second result wrapper would duplicate allocation without
-adding a memory-growth or lifetime check.
-
 ### Cooperative process-runtime interrupts
 
 A process module may import

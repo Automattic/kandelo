@@ -87,7 +87,6 @@ export function invokeKernelEntryScopedOperation<T>(
   scope: KernelVoidIngressScope,
   expectedInstance: WebAssembly.Instance,
   operation: () => T,
-  beforeInvoke?: () => void,
 ): T {
   const scopeGate = voidIngressScopeGate(scope);
   if (scopeGate === undefined) {
@@ -101,9 +100,6 @@ export function invokeKernelEntryScopedOperation<T>(
     throw new Error(
       "kernel void-ingress scope does not own the supplied operation",
     );
-  }
-  if (beforeInvoke !== undefined) {
-    invokeVoidIngressHostOperation(scope, beforeInvoke);
   }
   return invokeInVoidIngressScope(scope, operation);
 }
@@ -168,10 +164,6 @@ let invokeInVoidIngressScope: <T>(
   operation: (...args: never[]) => T,
   args?: readonly unknown[],
 ) => T;
-let invokeVoidIngressHostOperation: <T>(
-  scope: KernelVoidIngressScope,
-  operation: () => T,
-) => T;
 let registerVoidIngressEffect: (
   scope: KernelVoidIngressScope,
   kind: KernelDetachedEffect["kind"],
@@ -195,7 +187,6 @@ export class KernelEntryGate {
       readonly #label: string;
       readonly #effects: KernelDetachedEffect[];
       #acceptingEffects = true;
-      #runningSerializedHostOperation = false;
 
       constructor(
         key: object,
@@ -237,7 +228,6 @@ export class KernelEntryGate {
           if (
             gate.#activeExportName !== null
             || gate.#scopedExportPermit !== null
-            || scope.#runningSerializedHostOperation
           ) {
             throw new KernelReentrantEntryError(
               label,
@@ -260,47 +250,6 @@ export class KernelEntryGate {
           }
         };
 
-        invokeVoidIngressHostOperation = <T>(
-          scopeValue: KernelVoidIngressScope,
-          hostOperation: () => T,
-        ): T => {
-          const scope = scopeValue as unknown as VoidIngressScopeObject;
-          const gate = scope.#gate;
-          const label = scope.#label;
-          if (
-            gate.#activeVoidIngressToken !== scope
-            || gate.#activeVoidIngressLabel === null
-          ) {
-            throw new Error(
-              `void kernel ingress ${label} scope is no longer active`,
-            );
-          }
-          if (
-            gate.#activeExportName !== null
-            || gate.#scopedExportPermit !== null
-            || scope.#runningSerializedHostOperation
-          ) {
-            throw new KernelReentrantEntryError(
-              "serialized host operation",
-              gate.#activeExportName
-                ?? (
-                  scope.#runningSerializedHostOperation
-                    ? "another serialized host operation"
-                    : "another scoped export"
-                ),
-            );
-          }
-          scope.#runningSerializedHostOperation = true;
-          try {
-            return gate.#acceptSynchronousHostOperationResult(
-              label,
-              hostOperation(),
-            );
-          } finally {
-            scope.#runningSerializedHostOperation = false;
-          }
-        };
-
         registerVoidIngressEffect = (scopeValue, kind, effectOperation) => {
           const scope = scopeValue as unknown as VoidIngressScopeObject;
           const gate = scope.#gate;
@@ -309,7 +258,6 @@ export class KernelEntryGate {
             !scope.#acceptingEffects
             || gate.#activeVoidIngressToken !== scope
             || gate.#activeVoidIngressLabel === null
-            || scope.#runningSerializedHostOperation
           ) {
             throw new Error(
               `void kernel ingress ${label} effect registration is no longer active`,

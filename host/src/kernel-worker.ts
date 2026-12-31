@@ -2230,7 +2230,7 @@ export class CentralizedKernelWorker {
           this.#memoryBeingGiven = undefined;
         }
         if (answer < 0) return answer;
-        const record = lease.dataView(0, bytes);
+        const record = new DataView(lease.copyOut(0, bytes).buffer);
         return answer === ended
           ? { ended: record.getInt32(fields.status, true) }
           : { generation: record.getBigUint64(fields.generation, true), secureExec: record.getUint32(fields.secure, true) === 1 };
@@ -2791,7 +2791,7 @@ export class CentralizedKernelWorker {
                 exactDestination.byteLength,
                 "kernel_exec_target_read",
               );
-              lease.copyTo(exactDestination, 0, 0, byteLength);
+              exactDestination.set(lease.copyOut(0, byteLength));
             }
             return read;
           });
