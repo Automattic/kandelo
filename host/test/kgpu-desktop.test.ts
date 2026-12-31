@@ -690,7 +690,7 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
 const partialDir = join(root, 'local-binaries/partial');
 const partial: { file: string; sha256: string; packages: string[] } | null =
   existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
-const PARTIAL_PACKAGES = ['sway', 'foot', 'scummvm'];
+const PARTIAL_PACKAGES = ['sway', 'swaybg', 'foot', 'desktop-data', 'bibata-cursor-theme', 'scummvm'];
 const withoutPartial = PARTIAL_PACKAGES.some(pkg => !partial?.packages.includes(pkg));
 const PARTIAL_NOTE = withoutPartial ? ` (needs ./run.sh partial shell ${PARTIAL_PACKAGES.join(' ')}; developer-local, CI does not run it)` : '';
 describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {

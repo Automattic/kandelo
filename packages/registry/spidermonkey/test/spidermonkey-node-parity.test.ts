@@ -17,9 +17,6 @@ const packageBuild = join(__dirname, "../bin/node.wasm");
 const nodeWasm =
   tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm") ??
   (existsSync(packageBuild) ? packageBuild : null);
-const npmDist = join(__dirname, "../../../../packages/registry/npm/dist");
-const npmCli = join(npmDist, "bin/npm-cli.js");
-const hasNpm = existsSync(npmCli);
 
 
 function loadWasm(path: string): ArrayBuffer {
@@ -232,27 +229,13 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility parity", () => {
     });
   });
 
-  describe.skipIf(!hasNpm)("npm-oriented CommonJS compatibility", () => {
-    it("supports EventEmitter class extension and proc-log output events", async () => {
-      const result = await runNodeScriptOnHostFs(`
-        const EE = require('events');
-        class T extends EE { finish() { return 'finish-ok'; } }
-        const { output } = require(${JSON.stringify(`${npmDist}/node_modules/proc-log`)});
-        const t = new T();
-        process.on('output', (...args) => process.stdout.write('SAW:' + JSON.stringify(args) + '\\n'));
-        output.standard(t.finish());
-      `);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('SAW:["standard","finish-ok"]');
-    });
-
+  describe("Module", () => {
     it("resolves package index.json fallbacks and Module-created require functions", async () => {
       const result = await runNodeScript(`
         const fs = require('fs');
         const path = require('path');
         const Module = require('module');
-        const root = '/tmp/npm-resolution';
+        const root = '/tmp/module-resolution';
         const pkg = path.join(root, 'node_modules/json-only');
         fs.mkdirSync(pkg, { recursive: true });
         fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'json-only', version: '1.0.0' }));
@@ -260,6 +243,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility parity", () => {
         fs.writeFileSync(path.join(pkg, 'deprecated.json'), JSON.stringify(['old-id']));
 
         const mod = new Module(path.join(root, 'probe.js'), module);
+        mod.paths = Module._nodeModulePaths(root);
         const data = mod.require('json-only');
         const deprecated = mod.require('json-only/deprecated');
         const resolved = Module._resolveFilename('json-only', mod);

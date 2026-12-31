@@ -75,7 +75,7 @@ define('DB_COLLATE', '');
 
 // SQLite database path
 define('DB_DIR', __DIR__ . '/wp-content/database/');
-define('DB_FILE', 'wordpress.db');
+defined('DB_FILE') || define('DB_FILE', 'wordpress.db');
 
 // Auth keys — not security-sensitive for local dev
 define('AUTH_KEY',         'kandelo-dev');
