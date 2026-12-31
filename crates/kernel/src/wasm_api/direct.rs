@@ -268,7 +268,7 @@ pub struct DirectThread {
     cancel_requested: AtomicU32,
     /// Set by the host when it ends the thread's process: every call goes to
     /// the channel from then on, where the host answers it by ending the
-    /// program (`kernel_direct_teardown_task`).
+    /// program (`end_sleep`).
     torn_down: AtomicU32,
     /// Diagnostics.
     calls: AtomicU32,
@@ -734,15 +734,14 @@ pub(super) fn cancel_task(pid: u32, tid: u32) {
 }
 
 /// The host ends thread `tid` of `pid` with its process: send this thread's
-/// calls to the channel from now on. Returns 1 if it was asleep in one, which
-/// it then makes again on the channel, or 0 if it was not.
+/// calls to the channel from now on. Returns whether it was asleep in one, which
+/// it then makes again on the channel.
 ///
 /// A sleeping thread has no channel request for the host to answer, and its
 /// channel's status says only that it is idle. Were it left asleep, its
 /// Worker could end only by force, which on JavaScriptCore frees neither the
 /// Worker nor the process's memory.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_teardown_task(pid: u32, tid: u32) -> i32 {
+pub(super) fn end_sleep(pid: u32, tid: u32) -> bool {
     let _bkl = Bkl::acquire();
     let asleep = sleepq::is_sleeping(pid, tid);
     for &desc in unsafe { &*REGISTRY.0.get() }.iter() {
@@ -754,7 +753,7 @@ pub extern "C" fn kernel_direct_teardown_task(pid: u32, tid: u32) -> i32 {
             }
         }
     }
-    i32::from(asleep)
+    asleep
 }
 
 // ---------------------------------------------------------------------------

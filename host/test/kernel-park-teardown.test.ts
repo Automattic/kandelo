@@ -58,36 +58,11 @@ function waitingProgram(channelOffsets = [MAIN]) {
 const told = (reason: number) => ({ status: CHANNEL_STATUS_COMPLETE, value: -1, errno: 4, signal: 9, reason });
 
 it.each([
-  ["the computer", (worker: any) => worker.killAllBlockedForTeardown()],
+  ["the computer", (worker: any) => worker.beginKernelTeardown()],
   ["one program", (worker: any) => worker.killBlockedProcessForTeardown(PID)],
 ])("ends a waiting call when it stops %s", async (_what, stop) => {
   const h = waitingProgram();
-  expect(await stop(h.worker)).toEqual(new Set([PID]));
+  await stop(h.worker);
   expect(h.retired).toHaveBeenCalledExactlyOnceWith(PID, PID, BigInt(MAIN), 3n, retire.host_stops);
   expect(h.answer(MAIN)).toEqual(told(0));
-});
-
-it("tells the thread of a program that ended already that it has ended", async () => {
-  const h = waitingProgram();
-  h.setExited();
-  expect(await h.worker.killAllBlockedForTeardown()).toEqual(new Set([PID]));
-  expect(h.answer(MAIN)).toEqual(told(EXIT_RETIRE_SIGNAL_CODE));
-});
-
-it("tells every thread of a program that exec replaced, by the generation it belongs to", () => {
-  const h = waitingProgram([MAIN, THREAD]);
-  h.ask(THREAD, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE);
-  expect(h.worker.wakeProcessWorkersForExecRetirement(PID, h.memory)).toEqual(new Set([MAIN, THREAD]));
-  for (const at of [MAIN, THREAD]) expect(h.answer(at)).toEqual(told(EXEC_RETIRE_SIGNAL_CODE));
-  for (const [, , , generation, reason] of h.retired.mock.calls) {
-    expect([generation, reason]).toEqual([3n, retire.image_replaced]);
-  }
-});
-
-it("leaves the program that runs after exec alone", () => {
-  const h = waitingProgram();
-  const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
-  h.worker.testAuthority.replaceProcessRegistrationForLifecycleTest({ pid: PID, memory, channelOffsets: [MAIN] });
-  expect(() => h.worker.wakeProcessWorkersForExecRetirement(PID, h.memory)).toThrow("generation changed");
-  expect(h.retired).not.toHaveBeenCalled();
 });

@@ -388,6 +388,11 @@ unsafe extern "C" {
     /// the kernel then queues the result for the host as usual. See
     /// `publish_directly`.
     fn host_publish_wait_completion(pid: i32, channel_addr: u64, ret: i64, errno: u32) -> i32;
+    /// If the status of the channel at `channel_addr` of process `pid` is
+    /// `Idle`, make it `Teardown` and wake whoever waits for it: the thread
+    /// leaves instead of asking again. One atomic step, since the thread can
+    /// ask at the same moment.
+    fn host_close_channel(pid: i32, channel_addr: u64);
     fn host_proc_read_bytes(pid: i32, addr: u64, dst_ptr: *mut u8, len: u32) -> i32;
     fn host_proc_validate_range(pid: i32, addr: u64, len: u32, access: u32) -> i32;
     /// Make the memory of process `pid` reach `end`. Returns its size in

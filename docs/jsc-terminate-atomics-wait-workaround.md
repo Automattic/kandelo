@@ -47,12 +47,11 @@ Instead of terminating a blocked worker directly, on teardown we drive it to run
 its own exit path so it returns to an idle JS event loop, which `terminate()`
 *can* reclaim on every runtime, including the affected ones:
 
-1. **`host/src/kernel-worker.ts` → `killAllBlockedForTeardown()`** — for every
-   process channel currently parked at `CH_STATUS == CH_PENDING` (main threads
-   and pthreads; keyed on channel status so it also catches `accept()`/`epoll`
-   waiters that aren't in any per-resource wait map), complete the blocked
-   syscall with `-EINTR` and write `SIGKILL` into the channel signal slot
-   (`wakeChannelForTeardownExit`).
+1. **`crates/kernel/src/wasm_api/channel_request.rs` → `kernel_channel_retire`**,
+   which `beginKernelTeardown()` in `host/src/kernel-worker.ts` calls for each
+   thread (main threads and pthreads): a thread that waits for the answer to a
+   system call gets `EINTR` and `SIGKILL` in the channel's signal slot, whatever
+   it waits for. What it asks later is answered in the same way.
 2. **`libc/glue/channel_syscall.c` → `__deliver_pending_signal()`** — runs right
    after every syscall returns; a queued `SIGKILL` (never delivered to the guest
    in normal operation) is treated as "exit now" and calls the **`kernel_exit`
@@ -83,8 +82,7 @@ covered it: by the time it runs, `terminate_process` has already removed the
 process, so there is nothing left to wake.
 
 Fix: `killBlockedProcessForTeardown(pid)` — a per-pid counterpart of
-`killAllBlockedForTeardown` that wakes only the target process's `CH_PENDING`
-channels, so sibling processes (e.g. several servers torn down independently)
+`beginKernelTeardown` that has only the target process's threads leave, so sibling processes (e.g. several servers torn down independently)
 keep running. When an embedder ends a process, the kernel records its
 death by `SIGKILL` and then treats it like any program that ended: it wakes the
 threads and gives them 100 ms to leave before their Workers are terminated. A guest wedged in a
@@ -131,8 +129,10 @@ All carry the registry tag:
 
 - `libc/glue/channel_syscall.c` — the `signum == 9` branch in
   `__deliver_pending_signal` calling `kernel_exit`.
-- `host/src/kernel-worker.ts` — the `SIGKILL` constant, `killAllBlockedForTeardown()`,
-  `killBlockedProcessForTeardown()` (per-pid), and `wakeChannelForTeardownExit()`.
+- `host/src/kernel-worker.ts` — `beginKernelTeardown()` and
+  `killBlockedProcessForTeardown()` (per-pid).
+- `crates/kernel/src/wasm_api/channel_request.rs` — `kernel_channel_retire` and
+  `leave_unasked`.
 - `crates/runtime-core/src/program_control/mod.rs` — `COOPERATIVE_EXIT_MS`, the
   wait for woken programs at shutdown.
 - `host/src/browser-kernel-worker-entry.ts` and
