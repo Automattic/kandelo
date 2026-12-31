@@ -1,7 +1,8 @@
 /**
- * A program built for another version of Kandelo, or that needs what this one
- * lacks, does not start. `ENOEXEC` alone does not tell a person why, so the kernel says it: on the terminal of the process
- * that tried, in the kernel log, and in the error of a page's own start.
+ * A program built for another version of Kandelo, or that asks for what this one
+ * cannot give, does not start. `ENOEXEC` alone does not tell a person why, so the
+ * kernel says it: on the terminal of the process that tried, in the kernel log,
+ * and in the error of a page's own start.
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,6 +28,11 @@ const CASES: Record<string, { program: Uint8Array; message: string }> = {
   "an import that nobody provides": {
     program: programOfAbi(ABI_VERSION, { imports: ["re_search", "bad\x1b[2J"] }),
     message: `/bin/old needs env.re_search, env.bad?[2J, which this version of Kandelo does not provide. ${AGAIN}`,
+  },
+  "a memory that the kernel cannot reach": {
+    program: programOfAbi(ABI_VERSION, { imports: ["proc_exit"], module: "wasi_snapshot_preview1", memory: true }),
+    message: "/bin/old is a WASI program with a memory of its own, which the kernel cannot reach. "
+      + "Build it again with --import-memory.",
   },
 };
 

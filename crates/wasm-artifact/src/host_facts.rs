@@ -44,7 +44,7 @@ pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
     } else {
         crate::policy::describe_facts_policy_failures(module, &facts, &policy)
     };
-    report.failures.extend(crate::host_imports::needs(&facts).map(|needs| alloc::format!("the program {needs}")));
+    report.failures.extend(crate::host_imports::refusal(&facts).map(|why| alloc::format!("the program {why}")));
     let contract_missing = contract.is_some()
         && crate::read_custom_section(module, crate::ABI_CONTRACT_SECTION).is_none();
     program(&facts, &report, contract_missing, grouped)
