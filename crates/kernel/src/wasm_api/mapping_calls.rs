@@ -91,7 +91,7 @@ pub(super) fn mmap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> Res
     unsafe { validate_channel_scratch_arguments(46, args, scratch_region, current_caller_pointer_width()?) }?;
     let offset = checked_mmap_byte_offset(channel_scalar::i64_argument(46, args, 5))?;
     let addr = checked_channel_process_address(46, args, 0)?;
-    let len = checked_channel_process_size(46, args, 1)?;
+    let len = checked_channel_memory_length(46, args, 1)?;
     let (prot, flags, fd) = (args[2] as u32, args[3] as u32, args[4] as i32);
     let writable = prot & PROT_WRITE != 0;
     let shared = flags & MAP_SHARED != 0;
@@ -154,8 +154,9 @@ pub(super) fn munmap(addr: usize, len: usize) -> i32 {
 pub(super) fn mremap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> Result<usize, Errno> {
     unsafe { validate_channel_scratch_arguments(126, args, scratch_region, current_caller_pointer_width()?) }?;
     let old_addr = checked_channel_process_address(126, args, 0)?;
-    let old_len = checked_channel_process_size(126, args, 1)?;
-    let new_len = checked_channel_process_size(126, args, 2)?;
+    // No mapping is that long.
+    let old_len = channel_process_size(126, args, 1)?.ok_or(Errno::EFAULT)?;
+    let new_len = checked_channel_memory_length(126, args, 2)?;
     let flags = args[3] as u32;
     // MREMAP_FIXED's destination is the fifth argument. The host validated
     // and canonicalized it to the caller's pointer width; without the flag
