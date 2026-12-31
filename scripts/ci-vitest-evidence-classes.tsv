@@ -156,9 +156,9 @@ host/test/fork-exception-provider.test.ts	source-only
 host/test/fork-from-dlopen-side-module-e2e.test.ts	prepared-product
 host/test/fork-from-thread.test.ts	prepared-product
 host/test/fork-function-catalog.test.ts	source-only
-host/test/fork-imported-globals.test.ts	source-only
 host/test/fork-instrument-coverage.test.ts	prepared-product
 host/test/fork-memory-clone-guest.test.ts	prepared-product
+host/test/fork-module-imports.test.ts	source-only
 host/test/fork-module-state.test.ts	source-only
 host/test/fork-native-file-pipeline.test.ts	source-only
 host/test/fork-native-process.test.ts	prepared-product

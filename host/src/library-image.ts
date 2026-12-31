@@ -64,7 +64,7 @@ export function releaseLibraryFacts(image: LibraryImage): void {
 
 /** As `registerLibraryReflection`, with facts that are decoded when needed. */
 export function registerLibraryImageReflection(image: LibraryImage): void {
-  registerDecodedWasmModuleReflection(image.module, () => libraryFacts(image));
+  registerDecodedWasmModuleReflection(image.module, image, libraryFacts);
 }
 
 /** Describe a library this realm compiled so that others can map it. `read` is

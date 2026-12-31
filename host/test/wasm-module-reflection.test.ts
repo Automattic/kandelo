@@ -25,9 +25,9 @@ const fixture = new Uint8Array([
 describe("exact Wasm module reflection", () => {
   it("uses registered descriptors when engine reflection is unavailable", () => {
     const module = new WebAssembly.Module(fixture);
-    registerDecodedWasmModuleReflection(module, () => ({
-      imports: [{ module: "env", name: "callback", kind: "function" }],
-      exports: [{ name: "callback", kind: "function" }],
+    registerDecodedWasmModuleReflection(module, { name: "callback" }, ({ name }) => ({
+      imports: [{ module: "env", name, kind: "function" }],
+      exports: [{ name, kind: "function" }],
     }));
     const imports = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(
       () => {

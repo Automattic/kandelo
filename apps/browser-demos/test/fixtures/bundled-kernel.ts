@@ -1,6 +1,7 @@
 // The page bundled-process-churn.spec.ts builds for production: it runs one
 // program of an image on a kernel of its own.
 import { BrowserKernel } from "@host/browser-kernel-host";
+import { WORKER_EXISTS_LOCK } from "@host/worker-life-lock";
 
 interface BundledKernelRun {
   kernelWasm: ArrayBuffer;
@@ -12,9 +13,13 @@ interface BundledKernelRun {
 
 declare global {
   interface Window {
-    runBundledKernel(run: BundledKernelRun): Promise<{ status: number; stdout: string; stderr: string }>;
+    runBundledKernel(run: BundledKernelRun): Promise<{ status: number; workersEnded: boolean; stdout: string; stderr: string }>;
   }
 }
+
+/** Whether every Worker of a program ends. Only JavaScriptCore's hold the lock. */
+const workersEnd = (): Promise<boolean> =>
+  navigator.locks.request(WORKER_EXISTS_LOCK, { signal: AbortSignal.timeout(20_000) }, () => true).catch(() => false);
 
 window.runBundledKernel = async ({ kernelWasm, vfsImage, directSyscalls, argv }) => {
   const output = { stdout: "", stderr: "" };
@@ -26,7 +31,8 @@ window.runBundledKernel = async ({ kernelWasm, vfsImage, directSyscalls, argv })
   try {
     await kernel.initFromImage({ kernelWasm, vfsImage });
     const child = await kernel.spawnFromVfs(`/bin/${argv[0]}`, argv, { uid: 1000, gid: 1000 });
-    return { status: await child.exit, ...output };
+    const status = await child.exit;
+    return { status, workersEnded: await workersEnd(), ...output };
   } finally {
     await kernel.destroy();
   }
