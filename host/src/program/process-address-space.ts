@@ -6,7 +6,9 @@ const PAGE = G.MEMORY_GROUP_PAGE_BYTES;
 const READ = 1, WRITE = 2;
 
 export class ProcessAddressFault extends RangeError {
-  readonly reason: 'bounds' | 'protection' | 'retired' | 'metadata';
+  /** `shared`: the page must be copied before this realm may write it.
+   * `memory`: there is no memory for the copy. */
+  readonly reason: 'bounds' | 'protection' | 'retired' | 'metadata' | 'shared' | 'memory';
   constructor(reason: ProcessAddressFault['reason']) {
     super(`Process address-space ${reason}`);
     this.reason = reason;
@@ -72,6 +74,7 @@ export interface ProcessAddressSpace {
   publishBytes(address: number, source: Uint8Array, signalAddress: number, signalValue: number, count: number): number;
 }
 interface Span { physical: number; length: number }
+interface Plan { binding: GroupAddressSpaceBinding; spans: Span[] }
 
 function checkNotifyCount(count: number): void {
   if (!Number.isSafeInteger(count) || count < 0 || count > 0xffffffff) {
@@ -176,6 +179,7 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   readonly kind = 'grouped' as const;
   readonly identity: object = Object.freeze({});
   private binding: GroupAddressSpaceBinding | undefined;
+  private makePrivate: ((address: number) => void) | undefined;
   constructor(binding: GroupAddressSpaceBinding) {
     const buffer = binding.memory.buffer as ArrayBufferLike;
     if (!(buffer instanceof SharedArrayBuffer)
@@ -199,7 +203,15 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   }
   get byteLength(): number { return this.current().pages * PAGE; }
   /** This drops actual platform references, without granting reuse. */
-  detachHostAccess(): void { this.binding = undefined; }
+  detachHostAccess(): void { this.binding = undefined; this.makePrivate = undefined; }
+  /**
+   * How a program's own Worker gets a private page where `fork` left one
+   * shared: a request of its thread (`WorkerChannelIPC.makePrivate`).
+   *
+   * WHY not in the kernel Worker: there the kernel copies the page before it
+   * writes (`let_kernel_write`), so to find a shared one is an error.
+   */
+  bindMakePrivate(makePrivate: (address: number) => void): void { this.makePrivate = makePrivate; }
   private checkedBounds(address: number, length: number): GroupAddressSpaceBinding {
     const { binding, pages } = this.current();
     range(address, length, pages * PAGE);
@@ -208,17 +220,28 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   private accessFault(result: number): never {
     if (result === G.MEMORY_GROUP_HOST_ACCESS_BOUNDS) throw new ProcessAddressFault('bounds');
     if (result === G.MEMORY_GROUP_HOST_ACCESS_PROTECTION) throw new ProcessAddressFault('protection');
+    if (result === G.MEMORY_GROUP_HOST_ACCESS_SHARED) throw new ProcessAddressFault('shared');
     throw new ProcessAddressFault('metadata');
   }
   checkAccessRange(address: number, length: number, access: 'read' | 'write'): void {
     if (access !== 'read' && access !== 'write') throw new ProcessAddressFault('metadata');
+    if (access === 'write') { this.plan(address, length, WRITE); return; }
     const binding = this.checkedBounds(address, length);
     const result = memoryGroupAccess(binding.memory).check(binding.root, binding.maximumPages,
-      BigInt(address), BigInt(length), access === 'read' ? READ : WRITE);
+      BigInt(address), BigInt(length), READ);
     if (result !== 0) this.accessFault(result);
   }
-  private plan(address: number, length: number, rights: number): { binding: GroupAddressSpaceBinding; spans: Span[] } {
-    // Collect every authorized span before the caller touches the backing.
+  private plan(address: number, length: number, rights: number): Plan {
+    for (;;) {
+      const plan = this.lookUp(address, length, rights);
+      if (plan) return plan;
+    }
+  }
+  /** Collect every authorized span before the caller touches the backing. A
+   * shared page that is to be written becomes private, and then the answer is
+   * undefined: while this thread waited for that, another one may have forked
+   * and shared pages that were looked up before, so all of it starts again. */
+  private lookUp(address: number, length: number, rights: number): Plan | undefined {
     const binding = this.checkedBounds(address, length);
     const native = memoryGroupAccess(binding.memory);
     const spans: Span[] = [];
@@ -228,6 +251,16 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
       const physical = Number(packed & 0xffffffffn), size = Number(packed >> 32n);
       if (!physical || !size || size > remaining) {
         const fault = native.check(binding.root, binding.maximumPages, BigInt(at), BigInt(remaining), rights);
+        if (fault === G.MEMORY_GROUP_HOST_ACCESS_SHARED && this.makePrivate) {
+          // The range runs into a shared page somewhere. Another thread may
+          // have had it copied since, and then there is none.
+          const end = at + remaining;
+          const inOrder = (page: number) =>
+            native.check(binding.root, binding.maximumPages, BigInt(page), 1n, rights) === 0;
+          while (at < end && inOrder(at)) at += PAGE - at % PAGE;
+          if (at < end) this.makePrivate(at);
+          return undefined;
+        }
         this.accessFault(fault);
       }
       spans.push({ physical, length: size });
@@ -296,10 +329,22 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
     checkNotifyCount(count);
     return Atomics.notify(this.atomicWord(address, READ).word, 0, count);
   }
+  /** Wait for a notification of the physical word, outside the group's queue.
+   * Only for a word whose waker notifies it so, on a page that never moves. */
+  waitNativelyI32(address: number, expected: number, milliseconds: number): 'ok' | 'not-equal' | 'timed-out' {
+    return Atomics.wait(this.atomicWord(address, READ).word, 0, expected, milliseconds);
+  }
   publishBytes(address: number, source: Uint8Array, signalAddress: number, signalValue: number, count: number): number {
-    const { binding, spans } = this.plan(address, source.byteLength, WRITE);
-    const { physical, word } = this.atomicWord(signalAddress, WRITE);
     checkNotifyCount(count);
+    if (signalAddress % 4) throw new ProcessAddressFault('bounds');
+    let bytes: Plan | undefined, signal: Plan | undefined;
+    // Both are to be written, so neither may be from before a wait of the other.
+    while (!bytes || !signal) {
+      bytes = this.lookUp(address, source.byteLength, WRITE);
+      signal = bytes && this.lookUp(signalAddress, 4, WRITE);
+    }
+    const { binding, spans } = bytes, { physical } = signal.spans[0];
+    const word = new Int32Array(binding.memory.buffer, physical, 1);
     const copy = snapshot(source);
     // Allocate both sides of every copy before locking or publishing. Even a
     // source subarray allocates a view and can fail after an earlier store.

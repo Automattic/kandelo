@@ -52,7 +52,8 @@ fn create(attributes: &Attributes, join_existing: bool) -> Result<i32, i32> {
         memory_bytes: attributes.memory_bytes,
         maximum_processes: attributes.maximum_processes,
         maximum_tasks: attributes.maximum_tasks,
-        flags: if attributes.gpu { MEMGROUP_GPU } else { 0 },
+        flags: if attributes.gpu { MEMGROUP_GPU } else { 0 }
+            | if attributes.copy_on_write { MEMGROUP_COPY_ON_WRITE } else { 0 },
         mode: attributes.mode,
         // The program that is started must not hold its own group open by
         // accident: the group ends with its last member.
@@ -132,7 +133,7 @@ fn list() -> ExitCode {
     if ids.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("{:>4}  {:<16} {:<8} {:>8} {:>8}  {:<5} {}", "ID", "NAME", "STATE", "MEMORY", "USED", "FLAGS", "PROCESSES");
+    println!("{:>4}  {:<16} {:<8} {:>8} {:>8}  {:<17} {}", "ID", "NAME", "STATE", "MEMORY", "USED", "FLAGS", "PROCESSES");
     for id in ids {
         // A group can end between the listing and the read.
         let Some(status) = read_fields(&format!("{ROOT}/{id}/status")) else { continue };
@@ -144,7 +145,7 @@ fn list() -> ExitCode {
         let name = field(&status, "Name");
         let flags = field(&status, "Flags");
         println!(
-            "{:>4}  {:<16} {:<8} {:>8} {:>8}  {:<5} {}",
+            "{:>4}  {:<16} {:<8} {:>8} {:>8}  {:<17} {}",
             id,
             if name.is_empty() { "-" } else { name },
             field(&status, "State"),

@@ -19,6 +19,8 @@ import {
   LOADER_FORK_STAND_IN,
   LOADER_PROGRAM_EXPORTS,
   RESERVED_MODULE_PREFIX,
+  MEMORY_GROUP_COW_IMPORT,
+  MEMORY_GROUP_COW_MODULE,
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
   MEMORY_GROUP_IMPORT,
@@ -69,6 +71,7 @@ export interface GroupedSideModuleBinding {
 
 interface ResolvedGroupedSideModule extends GroupedSideModuleBinding {
   readonly growPrivate: (delta: number) => number;
+  readonly makePrivate: (address: number) => number;
   readonly resolveVariant: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
 }
 
@@ -1299,6 +1302,7 @@ function* instantiateSharedLibrarySteps(
   if (groupedBinding) {
     supportedExtensions.add(MEMORY_GROUP_MODULE);
     supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
+    supportedExtensions.add(MEMORY_GROUP_COW_MODULE);
   }
   // The activation owner serves the fork-tables namespace. Without an owner
   // the namespace is absent, so name the reason there is no owner instead of
@@ -1991,6 +1995,9 @@ function* instantiateSharedLibrarySteps(
       imports[MEMORY_GROUP_MODULE] = { [MEMORY_GROUP_IMPORT]: groupedBinding.memory };
       imports[MEMORY_GROUP_GROWTH_MODULE] = {
         [MEMORY_GROUP_GROWTH_IMPORT]: (delta: number) => groupedBinding.growPrivate(delta),
+      };
+      imports[MEMORY_GROUP_COW_MODULE] = {
+        [MEMORY_GROUP_COW_IMPORT]: (address: number) => groupedBinding.makePrivate(address),
       };
     }
 
