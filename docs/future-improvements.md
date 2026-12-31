@@ -1216,11 +1216,17 @@ compatibility shim.
 `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/vite/dev-cors-proxy.ts`, upstream CORS proxy deployment
 
-### Make the Internals Syscalls tab show live syscalls, with an end-to-end test
+### Show what system calls return in the Internals panel
 
-Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. The trace has moved into the kernel since then (PR #2078), and nobody has checked the tab again. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
+The Syscalls tab shows calls without their results, because the kernel notes a
+call when it begins (`runtime_core::syscall_trace`). To show results, the kernel
+has to note the end of a call as well, on every path that answers one: the
+kernel Worker's and the in-thread kernel's, and for calls that slept. The
+record that goes to the page then carries which call it ends, and its result.
 
-**Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/owner/machine.ts` (`subscribeSyscalls`)
+**Files:** `crates/runtime-core/src/syscall_trace.rs`,
+`crates/shared/src/lib.rs` (`KIND_TRACE_SYSCALLS`),
+`apps/browser-demos/pages/kandelo/panes/Inspector.tsx`
 
 ## Package artifacts
 

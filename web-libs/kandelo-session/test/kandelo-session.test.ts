@@ -17,6 +17,7 @@ import {
   ActiveComputer,
   type BootDescriptor,
   type KernelLike,
+  type KernelSyscallEvent,
   type LazyDownloadEvent,
   type MachineStatus,
   type ProcessEvent,
@@ -33,6 +34,60 @@ import {
 } from "../src/demo-config";
 import { readKandeloDemoConfigFromVfs } from "../src/demo-config-vfs";
 import { parseComputerServices, parseComputerServiceStatus, previewServiceNotice, runningServiceShortcuts } from "../src/computer-services";
+
+describe("ActiveComputer system calls", () => {
+  function computer() {
+    const listeners = new Set<(event: KernelSyscallEvent) => void>();
+    return {
+      listeners,
+      kernel: { subscribeSyscalls: (cb: (event: KernelSyscallEvent) => void) => {
+        listeners.add(cb);
+        return () => { listeners.delete(cb); };
+      } },
+      call: (t: number, decoded: string) => { for (const cb of listeners) cb({ t, pid: 100, decoded }); },
+    };
+  }
+
+  it("follow the computer that runs, and are only noted while somebody listens", () => {
+    const host = new ActiveComputer(), first = computer(), second = computer();
+    const changed = vi.fn();
+    // Before any computer runs.
+    const stop = host.subscribeSyscalls(changed);
+    host.attachKernel(first.kernel);
+    first.call(5, '[100:t100] open("/etc/passwd", 0x0)');
+    first.call(6, "[100] getpid()");
+    expect(host.recentSyscalls()).toEqual([
+      { t: 5, pid: 100, call: 'open("/etc/passwd", 0x0)' }, { t: 6, pid: 100, call: "getpid()" },
+    ]);
+
+    changed.mockClear();
+    host.attachKernel(second.kernel);
+    expect(first.listeners.size).toBe(0);
+    expect(changed).toHaveBeenCalled();
+    expect(host.recentSyscalls()).toEqual([]);
+    second.call(1, "[7:t7] read(3, 0x10, 4)");
+    expect(host.recentSyscalls()).toEqual([{ t: 1, pid: 100, call: "read(3, 0x10, 4)" }]);
+
+    const stopOther = host.subscribeSyscalls(() => {});
+    expect(second.listeners.size).toBe(1);
+    stop();
+    expect(second.listeners.size).toBe(1);
+    stopOther();
+    expect(second.listeners.size).toBe(0);
+    // A tab that opens again shows what was noted.
+    expect(host.recentSyscalls()).toHaveLength(1);
+    host.detachKernel();
+    expect(host.recentSyscalls()).toEqual([]);
+  });
+
+  it("keep the last 500", () => {
+    const host = new ActiveComputer(), one = computer();
+    host.attachKernel(one.kernel);
+    host.subscribeSyscalls(() => {});
+    for (let t = 0; t < 600; t++) one.call(t, "[1] getpid()");
+    expect(host.recentSyscalls().map(({ t }) => t)).toEqual(Array.from({ length: 500 }, (_, index) => index + 100));
+  });
+});
 
 describe("computer services and shortcuts", () => {
   it("annotates stopped local services without treating remote, unknown or replacement services as stopped", () => {
