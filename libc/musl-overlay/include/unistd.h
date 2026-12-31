@@ -7,8 +7,11 @@ extern "C" {
 
 #include <features.h>
 
-/* POSIX.1-2024: O_* flags visible from <unistd.h> */
-#include <bits/open_flags.h>
+/* The flags of open() that POSIX.1-2024 lists for this header.
+ * No others: programs take one, mostly O_WRONLY, as the sign that they have
+ * <fcntl.h>. Its values; host/test/open-flags-headers.test.ts compares them. */
+#define O_CLOEXEC  02000000
+#define O_CLOFORK  040000000
 
 #define STDIN_FILENO  0
 #define STDOUT_FILENO 1

@@ -6,8 +6,15 @@ extern "C" {
 
 #include <features.h>
 
-/* POSIX.1-2024: O_* flags visible from <sys/mman.h> */
-#include <bits/open_flags.h>
+/* The flags of open() that POSIX.1-2024 lists for this header and shared
+ * memory. For typed memory, which Kandelo does not have, it lists more.
+ * No others: programs take one, mostly O_WRONLY, as the sign that they have
+ * <fcntl.h>. Its values; host/test/open-flags-headers.test.ts compares them. */
+#define O_RDONLY   00
+#define O_RDWR     02
+#define O_CREAT    0100
+#define O_EXCL     0200
+#define O_TRUNC    01000
 
 #define __NEED_mode_t
 #define __NEED_size_t

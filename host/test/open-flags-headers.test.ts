@@ -1,5 +1,5 @@
 /**
- * POSIX.1-2024 has <stdlib.h>, <unistd.h> and <sys/mman.h> define flags of
+ * POSIX.1-2024 has <stdlib.h>, <unistd.h> and <sys/mman.h> define some flags of
  * open(). They must not declare open() itself, as on macOS, Linux and the
  * BSDs: programs that include them name variables of their own so.
  *
@@ -16,26 +16,57 @@ const check = (arch: string, source: string) => execFileSync(
   { input: source, stdio: "pipe" },
 );
 
+/** What <fcntl.h> defines of them, except the three that are other names. */
+const FLAGS = `O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOCTTY O_TRUNC O_APPEND O_NONBLOCK O_DSYNC O_SYNC O_RSYNC
+  O_DIRECTORY O_NOFOLLOW O_CLOEXEC O_CLOFORK O_ASYNC O_DIRECT O_LARGEFILE O_NOATIME O_PATH O_TMPFILE O_NDELAY O_ACCMODE`.split(/\s+/);
+
 describe.each(["wasm32", "wasm64"])("%s headers", (arch) => {
-  it.each([
+  describe.each([
     ["stdlib.h", "O_APPEND O_CLOEXEC O_CLOFORK O_DSYNC O_NOCTTY O_RDWR O_RSYNC O_SYNC"],
     ["unistd.h", "O_CLOEXEC O_CLOFORK"],
-    ["sys/mman.h", "O_RDONLY O_RDWR O_WRONLY O_CLOEXEC O_CLOFORK O_CREAT O_EXCL O_TRUNC"],
-  ])("<%s> defines open flags and leaves the names of functions alone", (header, flags) => {
-    const all = flags.split(" ");
-    const values = `{ ${all.join(", ")} }`;
-    expect(() => check(arch, `
-      #include <${header}>
-      char *open, *openat, *creat, *fcntl;
-      static const int before[] = ${values};
-      const int *use(void) { return before; }
-    `)).not.toThrow();
-    // <fcntl.h> has the same values, whichever is included first.
-    for (const headers of [[header, "fcntl.h"], ["fcntl.h", header]]) {
+    // O_WRONLY, O_CLOEXEC and O_CLOFORK belong to the option of typed memory.
+    ["sys/mman.h", "O_RDONLY O_RDWR O_CREAT O_EXCL O_TRUNC"],
+  ])("<%s>", (header, list) => {
+    const listed = list.split(" ");
+
+    it("defines the flags that POSIX lists for it, and no others", () => {
       expect(() => check(arch, `
-        ${headers.map((name) => `#include <${name}>\n`).join("")}
-        int f(const char *path) { return open(path, ${all.join(" | ")}); }
+        #include <${header}>
+        #if defined(_POSIX_TYPED_MEMORY_OBJECTS) && _POSIX_TYPED_MEMORY_OBJECTS > 0
+        #error typed memory needs more flags in <sys/mman.h>
+        #endif
+        ${FLAGS.map((flag) => `#if${listed.includes(flag) ? "n" : ""}def ${flag}\n#error ${flag}\n#endif`).join("\n")}
       `)).not.toThrow();
-    }
+    });
+
+    it("leaves the names of functions alone", () => {
+      expect(() => check(arch, `#include <${header}>\nchar *open, *openat, *creat, *fcntl;`)).not.toThrow();
+    });
+
+    it("agrees with <fcntl.h>", () => {
+      // WHY a comparison: the compiler says nothing of two values in the
+      // system's own headers.
+      const values = (when: string) => `enum { ${listed.map((flag) => `${when}_${flag} = ${flag}`).join(", ")} };`;
+      for (const [first, second] of [[header, "fcntl.h"], ["fcntl.h", header]]) {
+        expect(() => check(arch, `
+          #include <${first}>
+          ${values("first")}
+          #include <${second}>
+          ${values("then")}
+          ${listed.map((flag) => `_Static_assert(first_${flag} == then_${flag}, "${flag}");`).join("\n")}
+        `)).not.toThrow();
+      }
+    });
+
+    it("lets a program ask for O_WRONLY whether it has <fcntl.h>", () => {
+      // As NetHack and other old programs do.
+      expect(() => check(arch, `
+        #include <${header}>
+        #ifndef O_WRONLY
+        #include <fcntl.h>
+        #endif
+        int f(const char *path) { return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644); }
+      `)).not.toThrow();
+    });
   });
 });

@@ -88,8 +88,17 @@ size_t __ctype_get_mb_cur_max(void);
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
  || defined(_BSD_SOURCE)
 
-/* POSIX.1-2024: O_* flags visible from <stdlib.h> */
-#include <bits/open_flags.h>
+/* The flags of open() that POSIX.1-2024 lists for this header.
+ * No others: programs take one, mostly O_WRONLY, as the sign that they have
+ * <fcntl.h>. Its values; host/test/open-flags-headers.test.ts compares them. */
+#define O_RDWR     02
+#define O_NOCTTY   0400
+#define O_APPEND   02000
+#define O_DSYNC    010000
+#define O_CLOEXEC  02000000
+#define O_SYNC     04010000
+#define O_RSYNC    04010000
+#define O_CLOFORK  040000000
 
 #define WNOHANG    1
 #define WUNTRACED  2
