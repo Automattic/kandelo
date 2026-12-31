@@ -1034,21 +1034,19 @@ pub mod machine_request_wire {
         /// this machine gives a program that says nothing.
         pub const MAXIMUM_PAGES_OFFSET: usize = 8;
         pub const THREADS_OFFSET: usize = 12;
-        /// `u64`: where memory for mappings ends, or 0.
-        pub const MAPPINGS_END_OFFSET: usize = 16;
         /// `u32`: one of `STREAMS_*`.
-        pub const STREAMS_OFFSET: usize = 24;
+        pub const STREAMS_OFFSET: usize = 16;
         /// `u16`: the terminal's rows and columns, or 0 for the usual ones.
-        pub const ROWS_OFFSET: usize = 28;
-        pub const COLUMNS_OFFSET: usize = 30;
+        pub const ROWS_OFFSET: usize = 20;
+        pub const COLUMNS_OFFSET: usize = 22;
         /// `u32`: one of `MEMORY_GROUP_*`.
-        pub const MEMORY_GROUP_OFFSET: usize = 32;
+        pub const MEMORY_GROUP_OFFSET: usize = 24;
         /// `u32`: how many arguments and how many variables there are.
-        pub const ARGUMENTS_OFFSET: usize = 36;
-        pub const VARIABLES_OFFSET: usize = 40;
+        pub const ARGUMENTS_OFFSET: usize = 28;
+        pub const VARIABLES_OFFSET: usize = 32;
         /// Then come the memory group's name or record, the working directory
         /// (empty for that of a new process), the arguments and the variables.
-        pub const TEXTS_OFFSET: usize = 44;
+        pub const TEXTS_OFFSET: usize = 36;
 
         /// Descriptors 0 to 2 are pipes: the owner gives the input
         /// ([`super::KIND_GIVE_INPUT`]), and the host gets the output.
@@ -4015,7 +4013,9 @@ pub mod abi {
     ///     told their protocol and the resource of one's memory is gone.
     /// 201: the kernel knows how much the exchange may hold
     ///     (`computer_start_wire::EXCHANGE_BYTES` is gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 201;
+    /// 202: the owner of a machine no longer says where a program's memory for
+    ///     mappings ends (`run_program::MAPPINGS_END_OFFSET` is gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 202;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

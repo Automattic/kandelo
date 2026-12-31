@@ -5978,3 +5978,12 @@ The kernel limits the files of the exchange to 256 MiB, or to a quarter of its
 own memory if that is less, as both hosts asked before.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 202
+
+The record with which a machine's owner runs a program has no
+`MAPPINGS_END_OFFSET`, and what follows it moved by eight bytes. Only
+`NodeKernelHost` could set it (`maxAddr`). The kernel lays out a program's
+memory and its threads itself.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
