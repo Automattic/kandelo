@@ -119,7 +119,7 @@ test("folder controls fit a narrow screen", async ({ page }, testInfo) => {
   if (testInfo.project.name === "chromium") await page.screenshot({ path: fileURLToPath(new URL("../../../.context/export-files-mobile.png", import.meta.url)) });
 });
 
-test("defaults to comparison and omits unchanged files and deleted reference paths", async ({ page }) => {
+test("added and changed files leave out what came with the computer", async ({ page }) => {
   const dialog = await openExport(page, true);
   await expect(dialog.getByRole("radio", { name: "Added and changed files", exact: true })).toBeChecked();
   const event = page.waitForEvent("download");
@@ -128,34 +128,16 @@ test("defaults to comparison and omits unchanged files and deleted reference pat
   expect(download.suggestedFilename()).toBe("Export-demo-changes.zip");
   const files = unzipSync(await readFile((await download.path())!));
   expect(Object.keys(files).sort()).toEqual(["home/", "home/.config", "home/link", "home/new.txt"]);
-  expect([...files["home/.config"]]).toEqual([0, 255, 10, 128]);
-  expect(new TextDecoder().decode(files["home/link"])).toBe("../home");
   await expect(dialog.getByRole("status")).toContainText("1 unchanged file omitted");
-  expect(await page.evaluate(() => (window as any).__exportTest.referenceClosed())).toBe(1);
+  await expect(dialog.getByText("What was in its disk image then")).toHaveCount(0);
 });
 
-test("reference failures are explicit and All files remains usable", async ({ page }) => {
-  const dialog = await openExport(page, true);
-  await page.evaluate(() => (window as any).__exportTest.failReference());
-  await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toContainText("reference image has changed");
-  await dialog.getByRole("radio", { name: "All files", exact: true }).check();
-  const event = page.waitForEvent("download");
-  await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
-  const download = await event;
-  expect(unzipSync(await readFile((await download.path())!))["home/hello.txt"]).toBeTruthy();
-});
-
-test("computers without a known reference retain full export", async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined, configurable: true }));
+test("a computer made of a person's own image says since when a file counts as changed", async ({ page }) => {
   await page.goto("/test/fixtures/export-files.html");
-  await page.evaluate(() => (window as any).__exportTest.legacy());
+  const madeAt = Date.UTC(2026, 10, 5, 12);
+  await page.evaluate(time => (window as any).__exportTest.ownImage(time), madeAt);
   await page.getByTitle("More tools and help").click();
   await page.getByRole("button", { name: "Export files…", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Export files", exact: true });
-  await expect(dialog.getByRole("radio", { name: "Added and changed files", exact: true })).toBeDisabled();
-  await expect(dialog.getByRole("radio", { name: "All files", exact: true })).toBeChecked();
-  const event = page.waitForEvent("download");
-  await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
-  expect((await event).suggestedFilename()).toBe("Export-demo.zip");
+  await expect(page.getByRole("dialog", { name: "Export files", exact: true })).toContainText("What was in its disk image then");
+  await expect.poll(() => page.evaluate(() => (window as any).__exportTest.times.at(-1))).toBe(madeAt);
 });

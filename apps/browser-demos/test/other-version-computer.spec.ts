@@ -48,8 +48,14 @@ for (const [name, init] of [["shell", undefined], ["init", { program: "/bin/old"
     await expect(page.locator(".kmprogress-overlay")).toBeHidden();
     await notice.getByRole("button", { name: "Export files…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Export files", exact: true });
-    await expect(dialog.getByRole("radio", { name: "All files", exact: true })).toBeChecked();
+    // The disk says that the letter came with the image, without that image.
+    await expect(dialog.getByRole("radio", { name: "Added and changed files", exact: true })).toBeChecked();
     await dialog.getByRole("button", { name: "home/", exact: true }).click();
+    const changes = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
+    expect((await changes).suggestedFilename()).toBe("home-changes.zip");
+    await expect(dialog.getByRole("status")).toContainText("0 files and symbolic links exported. 1 unchanged file omitted.");
+    await dialog.getByRole("radio", { name: "All files", exact: true }).check();
     const download = page.waitForEvent("download");
     await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
     const files = unzipSync(await readFile((await (await download).path())!));

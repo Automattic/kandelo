@@ -41,7 +41,8 @@ pub const DESCRIPTION: usize = size_of::<WasmStat>();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     DescribeFile,
-    ListDirectory,
+    /// `made`: when the computer was made of an image that a person has.
+    ListDirectory { made: Option<(i64, u32)> },
     ReadFile { from: i64, most: u64, whole: bool, renew: bool },
     RetryDownloads,
     ListDownloads,
@@ -111,7 +112,7 @@ impl Kind {
         use Kind::*;
         matches!(
             self,
-            DescribeFile | ListDirectory | ReadFile { .. } | WriteFile { .. } | PrepareDirectory { .. } | RemoveFile
+            DescribeFile | ListDirectory { .. } | ReadFile { .. } | WriteFile { .. } | PrepareDirectory { .. } | RemoveFile
         )
     }
 }
@@ -208,7 +209,11 @@ impl Request {
         let unused = |from: usize| values[from..].iter().all(|value| *value == 0);
         let kind = match word(record, wire::KIND_OFFSET) {
             wire::KIND_DESCRIBE_FILE if unused(0) => Kind::DescribeFile,
-            wire::KIND_LIST_DIRECTORY if unused(0) => Kind::ListDirectory,
+            wire::KIND_LIST_DIRECTORY if unused(2) => {
+                let nanoseconds = u32::try_from(values[1]).ok().filter(|&part| part < 1_000_000_000).ok_or(Errno::EINVAL)?;
+                let seconds = i64::try_from(values[0]).map_err(|_| Errno::EINVAL)?;
+                Kind::ListDirectory { made: (values[..2] != [0, 0]).then_some((seconds, nanoseconds)) }
+            }
             wire::KIND_READ_FILE if values[2] <= 1 && values[3] <= 1 => Kind::ReadFile {
                 from: i64::try_from(values[0]).map_err(|_| Errno::EINVAL)?,
                 most: values[1],
@@ -516,7 +521,7 @@ impl Request {
                     append_description(&mut bytes, &self.describe(init(table)?, host)?)?;
                     ready(bytes)
                 }
-                Kind::ListDirectory => ready(self.list(init(table)?, host)?),
+                Kind::ListDirectory { made } => ready(self.list(made, init(table)?, host)?),
                 Kind::RetryDownloads => {
                     crate::resolved::renew_all();
                     return Ok(0);
@@ -697,12 +702,18 @@ impl Request {
         syscalls::inspect_namespace_stat(proc, host, &self.name, true)
     }
 
-    fn list(&self, proc: &Process, host: &mut dyn HostIO) -> Result<IoBuffer<u8>, Errno> {
+    fn list(
+        &self, made: Option<(i64, u32)>, proc: &Process, host: &mut dyn HostIO,
+    ) -> Result<IoBuffer<u8>, Errno> {
+        let directory = syscalls::inspect_namespace_stat(proc, host, &self.name, true)?;
+        let unchanged = crate::rootfs::unchanged_entries(&directory, made)?;
         let mut bytes = IoBuffer::new();
         for (name, stat, target) in syscalls::inspect_namespace_directory(proc, host, &self.name)? {
             append_blob(&mut bytes, &name)?;
             append_description(&mut bytes, &stat)?;
             append_blob(&mut bytes, target.as_deref().unwrap_or(b""))?;
+            bytes.try_reserve(4)?;
+            bytes.extend_from_slice(&u32::from(!unchanged.has(&stat)).to_le_bytes());
         }
         Ok(bytes)
     }
@@ -1010,6 +1021,8 @@ mod tests {
         let mut expected = [4u32.to_le_bytes().as_slice(), b"file"].concat();
         expected.extend_from_slice(&described);
         expected.extend([0; 4]);
+        // This root has no image.
+        expected.extend(1u32.to_le_bytes());
         assert!(listed.starts_with(&expected));
         let link = &listed[expected.len()..];
         assert!(link.starts_with(&[4u32.to_le_bytes().as_slice(), b"link"].concat()));
@@ -1660,6 +1673,8 @@ mod tests {
             (wire::KIND_WRITE_FILE, [1 << 32, 0, 0, 0]),
             (wire::KIND_WRITE_FILE, [0, 0, 1, 0]),
             (wire::KIND_WRITE_FILE, [0, 0, 0, 2]),
+            (wire::KIND_LIST_DIRECTORY, [1, 1_000_000_000, 0, 0]),
+            (wire::KIND_LIST_DIRECTORY, [1, 0, 1, 0]),
             (wire::KIND_PREPARE_DIRECTORY, [0o10000, 0, 0, 0]),
             (wire::KIND_PREPARE_DIRECTORY, [0, 1 << 32, 0, 0]),
             (wire::KIND_PREPARE_DIRECTORY, [0, 0, u64::MAX, 0]),

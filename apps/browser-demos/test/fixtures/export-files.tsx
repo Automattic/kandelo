@@ -14,21 +14,23 @@ const data: Record<string, Uint8Array> = {
   "/home/.config": new Uint8Array([0, 255, 10, 128]),
   "/home/new.txt": new TextEncoder().encode("New file\n"),
 };
-const directory = (name: string) => ({ name, mode: 0o40755, uid: 1000, gid: 1000, size: 0 });
+const directory = (name: string) => ({ name, mode: 0o40755, uid: 1000, gid: 1000, size: 0, changed: false });
 const calls: string[] = [];
+const times: (number | undefined)[] = [];
 let failure = false;
 let unfetched = "";
 let pause: (() => void) | null = null;
 let paused = false;
 const kernel = {
-  readDirFromVfs: async (path: string) => {
+  readDirFromVfs: async (path: string, madeAt?: number) => {
     calls.push(path);
+    times.push(madeAt);
     if (path === "/") return [directory("home"), directory("proc"), directory("dev"), directory("sys")];
     if (path === "/home") return [
-      ...Object.entries(data).map(([name, bytes]) => ({ name: name.split("/").at(-1)!, mode: 0o100644, size: bytes.length, uid: 1000, gid: 1000 })),
+      ...Object.entries(data).map(([name, bytes]) => ({ name: name.split("/").at(-1)!, mode: 0o100644, size: bytes.length, uid: 1000, gid: 1000, changed: name !== "/home/hello.txt" })),
       directory("empty"),
-      { name: "link", mode: 0o120777, size: 4, uid: 1000, gid: 1000, target: "../home" },
-      { name: "pipe", mode: 0o10600, size: 0, uid: 1000, gid: 1000 },
+      { name: "link", mode: 0o120777, size: 4, uid: 1000, gid: 1000, target: "../home", changed: true },
+      { name: "pipe", mode: 0o10600, size: 0, uid: 1000, gid: 1000, changed: true },
     ];
     if (path === "/home/empty") return [];
     throw new Error(`Unexpected directory read: ${path}`);
@@ -43,27 +45,6 @@ const kernel = {
   },
 } as unknown as KernelLike;
 const host = new LiveKernelHost({ status: "running", kernel });
-let referenceFailure = false;
-let referenceClosed = 0;
-host.referenceFiles = { open: async () => {
-  if (referenceFailure) throw new Error("The reference image has changed. Choose All files.");
-  return {
-    readDir: async (path: string) => {
-      if (path === "/") return [directory("home")];
-      if (path === "/home") return [
-        { name: "hello.txt", mode: 0o100644, size: data["/home/hello.txt"].length, uid: 1000, gid: 1000 },
-        { name: ".config", mode: 0o100644, size: 4, uid: 1000, gid: 1000 },
-        directory("empty"),
-        { name: "link", mode: 0o120777, size: 3, uid: 1000, gid: 1000, target: "old" },
-        { name: "deleted.txt", mode: 0o100644, size: 1, uid: 1000, gid: 1000 },
-      ];
-      if (path === "/home/empty") return [];
-      throw new Error(`Unexpected reference read: ${path}`);
-    },
-    readRange: async (path: string, offset: number, length: number) => (path === "/home/.config" ? new Uint8Array([1, 2, 3, 4]) : data[path])?.slice(offset, offset + length) ?? null,
-    dispose: async () => { referenceClosed++; },
-  };
-} };
 host.setDescriptor({ ...host.getBootDescriptor(), title: "Export demo" });
 initializeTheme();
 createRoot(document.getElementById("root")!).render(<KernelHostProvider host={host}><App /></KernelHostProvider>);
@@ -74,7 +55,6 @@ Object.assign(window, { __exportTest: {
   pause: () => { paused = true; },
   resume: () => { paused = false; pause?.(); pause = null; },
   replace: () => host.attachKernel(kernel),
-  failReference: () => { referenceFailure = true; },
-  referenceClosed: () => referenceClosed,
-  legacy: () => { host.referenceFiles = undefined; },
+  times,
+  ownImage: (madeAt: number) => { host.madeOfOwnImageAt = madeAt; },
 } });

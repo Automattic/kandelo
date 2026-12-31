@@ -59,6 +59,9 @@ export interface KernelVfsPathStat {
 export interface KernelVfsDirEntry extends KernelVfsPathStat {
   name: string;
   target?: string;
+  /** The computer made or changed it since it was made of its image. A directory
+   * also changes when something is made in it or removed from it. */
+  changed: boolean;
 }
 
 /**
@@ -95,15 +98,6 @@ export interface KernelVfsReader {
   readDir(path: string): Promise<KernelVfsDirEntry[] | null>;
   /** Rejects with `FileNotFetchedError` if the file was to be fetched and did not come. */
   readRange(path: string, offset: number, length: number): Promise<Uint8Array | null>;
-}
-
-export interface ReferenceVfsReader extends KernelVfsReader {
-  dispose(): Promise<void>;
-}
-
-export interface ReferenceFiles {
-  unavailableReason?: string;
-  open(signal: AbortSignal): Promise<ReferenceVfsReader>;
 }
 
 /**
@@ -316,7 +310,8 @@ export interface KernelLike {
   /** Have downloads that failed tried again when a file next needs them. */
   retryDownloads?(): Promise<void>;
   /** List a directory. Resolves null when the path does not exist. */
-  readDirFromVfs?(path: string): Promise<KernelVfsDirEntry[] | null>;
+  /** `madeAt`: see `KernelHost.madeOfOwnImageAt`. */
+  readDirFromVfs?(path: string, madeAt?: number): Promise<KernelVfsDirEntry[] | null>;
   /** Describe a path, following symlinks. Resolves null when it is missing. */
   statVfsPath?(path: string): Promise<KernelVfsPathStat | null>;
   /** /dev/fb0 binding registry. Used by attachFramebuffer. */
@@ -1072,8 +1067,9 @@ export interface BootableImageArtifact {
 }
 
 export interface KernelHost {
-  /** Original reference image, independent of the current writable filesystem. */
-  referenceFiles?: ReferenceFiles;
+  /** When this computer was made, if that was of an image that a person has, in
+   * milliseconds since 1970. Its disk may not say which files came with it. */
+  madeOfOwnImageAt?: number;
   captureOwnedJobs?(): KernelOwnedJobScope;
   services?: import("./computer-services").ComputerServiceController;
   readonly computers?: import("./computer-library").ComputerLibrary;
@@ -1657,7 +1653,7 @@ export function execShellCommand(command: string, memoryGroup?: DemoMemoryGroupC
 }
 
 export class LiveKernelHost implements KernelHost {
-  referenceFiles?: ReferenceFiles;
+  madeOfOwnImageAt?: number;
   services?: import("./computer-services").ComputerServiceController;
   private filesystemConfiguration: Readonly<FilesystemConfiguration> | null = null;
   computers?: import("./computer-library").ComputerLibrary;
@@ -1847,7 +1843,7 @@ export class LiveKernelHost implements KernelHost {
     this.kmsResizeTargets = new WeakMap();
     this.kmsHandles = new WeakMap();
     this.kmsDisplayCanvases.clear();
-    this.referenceFiles = undefined;
+    this.madeOfOwnImageAt = undefined;
     this.vfsReadGeneration++;
     this.services = undefined;
     this.filesystemConfiguration = null;
@@ -1905,7 +1901,7 @@ export class LiveKernelHost implements KernelHost {
 
   /** Clear the wrapped kernel after a failed boot without changing status. */
   detachKernel(): void {
-    this.referenceFiles = undefined;
+    this.madeOfOwnImageAt = undefined;
     this.vfsReadGeneration++;
     const detachedKernel = this.kernel;
     this.retireKgpuDisplay();
@@ -3094,6 +3090,7 @@ export class LiveKernelHost implements KernelHost {
   captureVfsReader(): KernelVfsReader {
     const kernel = this.kernel;
     const generation = this.vfsReadGeneration;
+    const madeAt = this.madeOfOwnImageAt;
     if (!kernel?.readDirFromVfs || !kernel.readFileRangeFromVfs) throw new Error("This computer cannot export files.");
     const readRange = fileRangeReader(kernel);
     const check = () => {
@@ -3103,7 +3100,7 @@ export class LiveKernelHost implements KernelHost {
     return {
       readDir: async path => {
         check();
-        const entries = await kernel.readDirFromVfs!(path);
+        const entries = await kernel.readDirFromVfs!(path, madeAt);
         check();
         return entries;
       },

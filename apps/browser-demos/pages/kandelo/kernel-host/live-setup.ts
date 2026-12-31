@@ -4,7 +4,6 @@ import { waitForHttpPreview } from "../../../lib/init/http-preview-readiness";
 import { WebPreviewConnection } from "./web-preview-connection";
 import { BrowserComputerStore, readBrowserComputerLocalImage } from "../../../../../web-libs/kandelo-session/src/browser-computer-store";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { openReferenceFiles } from "./reference-files";
 import type { ComputerLibrarySnapshot, ComputerRetention, StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { type ComputerLazyAddresses, DEFAULT_COMPUTER_RETENTION, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT, LOCAL_VFS_IMAGE_REF } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { browserComputerIdForStorageName, browserComputerStorageName, browserPersistenceDirectory } from "../../../../../host/src/browser-computer-storage";
@@ -1121,9 +1120,9 @@ async function createLiveHostWithLease(
           requireServiceWorker, resources, legacyScriptIgnored,
           persistenceName, persistenceLease ?? undefined, deferActivityLaunch,
           requireExistingFilesystem, managedComputerId === undefined ? undefined : () => computerStore!.markFilesystemInitialized(managedComputerId),
-          computer?.referenceImageIdentity,
-          managedComputerId === undefined ? undefined : async (referenceImageIdentity, lazyAddresses) => {
-            await computerStore!.update(managedComputerId, { referenceImageIdentity, lazyAddresses });
+          computer?.createdAt,
+          managedComputerId === undefined ? undefined : async (lazyAddresses) => {
+            await computerStore!.update(managedComputerId, { lazyAddresses });
           },
           computer?.lazyAddresses,
           repeatInstall,
@@ -1612,8 +1611,8 @@ async function bootProfile(
   deferActivityLaunch = false,
   requireExistingFilesystem = false,
   markFilesystemInitialized?: () => Promise<void>,
-  referenceImageIdentity?: string,
-  recordReferenceImage?: (identity: string, lazyAddresses: ComputerLazyAddresses) => Promise<void>,
+  createdAt?: number,
+  recordLazyAddresses?: (addresses: ComputerLazyAddresses) => Promise<void>,
   lazyAddresses?: ComputerLazyAddresses,
   /** The kernel found that no install of this computer's disk finished. */
   repeatInstall = false,
@@ -1789,8 +1788,7 @@ async function bootProfile(
     ?? imageSourceDirectory(loadedVfs.imageUrl ?? profile.vfsUrl);
   try {
     if (downloadImage) {
-      referenceImageIdentity = referenceIdentity(loadedVfs);
-      await recordReferenceImage?.(referenceImageIdentity, {
+      await recordLazyAddresses?.({
         ...(lazyUrlBase === undefined ? {} : { urlBase: lazyUrlBase }),
         ...(loadedVfs.lazyAssets === undefined ? {} : { assets: loadedVfs.lazyAssets }),
       });
@@ -2083,46 +2081,8 @@ async function bootProfile(
       ...(memoryGroup === undefined ? {} : { memoryGroup }),
     });
     displayPortAttached = true;
-    const referenceIdentityAtBoot = referenceImageIdentity;
-    const referenceUnavailable = referenceIdentityAtBoot === undefined
-      ? "The original reference image is not known for this computer. You can still export All files."
-      : undefined;
-    host.referenceFiles = {
-      unavailableReason: referenceUnavailable,
-      open: async signal => {
-        if (referenceUnavailable) throw new Error(referenceUnavailable);
-        signal.throwIfAborted();
-        assertCurrent();
-        const reference = await loadVfsImage(profile, () => {}, diskName);
-        let readerOwnsSource = false;
-        try {
-          signal.throwIfAborted();
-          assertCurrent();
-          if (referenceIdentity(reference) !== referenceIdentityAtBoot) throw new Error("The reference image has changed or is unavailable. Choose All files to export without comparison.");
-          readerOwnsSource = true;
-          return await openReferenceFiles(
-            () => new BrowserKernel({ memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }),
-            async reader => {
-              const source = reference.positionedSource;
-              // Retain the URL policy rather than the initial boot image's bytes.
-              const referenceLazyAssetDirectory = reference.lazyAssets ? imageOwnedLazyAssetDirectory(reference.lazyAssets) : lazyAssetDirectory;
-              const referenceLazyUrlBase = imageSourceDirectory(reference.imageUrl ?? profile.vfsUrl);
-              const kernelWasm = await fetchKernel();
-              if (source) await reader.initFromOpfsImage({ kernelWasm, vfsImageFile: source.file, integrity: source.integrity,
-                lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
-              else await reader.initFromImage({ kernelWasm, vfsImage: new Uint8Array(reference.imageBytes),
-                lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
-            },
-            signal, assertCurrent, async () => { await reference.positionedSource?.remove(); },
-          );
-        } catch (error) {
-          // openReferenceFiles owns a started reader's source until proven
-          // retirement. A pre-initialization refusal has no worker to retire.
-          if (!readerOwnsSource) await reference.positionedSource?.remove();
-          throw error;
-        }
-      },
-    };
+    // No product has the image's bytes, so somebody made it, maybe of a computer.
+    host.madeOfOwnImageAt = profile.productId === null ? createdAt : undefined;
     host.services = createServiceControls(host, agentIdentity(), assertCurrent);
     const storageId = diskName === undefined ? null : browserComputerIdForStorageName(diskName);
     const version = kernel.getRootfsFormatVersion();
@@ -2679,16 +2639,6 @@ function imageSourceDirectory(source: string | undefined): string | undefined {
   if (!source) return undefined;
   const url = new URL(source, location.href);
   return url.protocol === "https:" || url.protocol === "http:" ? new URL(".", url).href : undefined;
-}
-
-function referenceIdentity(image: LoadedVfsImage): string {
-  if (image.positionedSource) {
-    const digest = image.positionedSource.integrity.imageSha256;
-    if (!digest) throw new Error("The reference image lacks a whole-image identity");
-    return `vfs-sha256:${digest}`;
-  }
-  const digest = Array.from(sha256(new Uint8Array(image.imageBytes)), byte => byte.toString(16).padStart(2, "0")).join("");
-  return `download-sha256:${digest}`;
 }
 
 /**
