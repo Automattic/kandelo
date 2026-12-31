@@ -21,7 +21,8 @@
  * 0.25 and its stencil to 0xa5, clears a texture of 16 bits of depth to
  * 0.25 and an RGBA8UI renderbuffer of one pixel to (1, 20, 200, 255),
  * gives a 3D texture of RGBA bytes two layers of one texel and a texture
- * of RGBA 32-bit floats one texel, and makes the first context current
+ * of RGBA 32-bit floats, one of RGBA16I, one of RGB10_A2 and one of
+ * SRGB8_ALPHA8 one texel each, and makes the first context current
  * again.
  * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
@@ -73,7 +74,11 @@
  * prints "integers r g b a", the integers of the pixel. It attaches the
  * second layer of the 3D texture and prints "layer r g b a": the texel it
  * gave that layer. It attaches the texture of 32-bit floats and prints
- * "float-texel r g b a": the floats it gave.
+ * "float-texel r g b a": the floats it gave. It attaches the texture of
+ * RGBA16I, of RGB10_A2 and of SRGB8_ALPHA8 in turn and prints
+ * "integer-texel r g b a", "ten-bit-texel r g b a" and
+ * "srgb-texel r g b a": the integers, the four fields of the word and the
+ * bytes it gave, which a read does not decode.
  * The program then makes one more context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -185,9 +190,11 @@ static int print_resolved(const char *name, GLuint samples, GLuint resolved) {
  * pixel, cleared to (1, 20, 200, 255). `volume` is a 3D texture of RGBA
  * bytes with the layers (11, 12, 13, 14) and (21, 22, 23, 24). `floats` is
  * a texture of RGBA 32-bit floats with the texel (0.25, 100000.5, -3, 1),
- * whose green no half float holds. */
+ * whose green no half float holds. `exact` is three textures of one texel:
+ * of RGBA16I with (-1, 2, -32768, 32767), of RGB10_A2 with the word of
+ * (1, 1023, 512, 3), and of SRGB8_ALPHA8 with (10, 128, 200, 77). */
 static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, EGLContext *context, GLuint *fb,
-                        GLuint *depth, GLuint *integers, GLuint *volume, GLuint *floats) {
+                        GLuint *depth, GLuint *integers, GLuint *volume, GLuint *floats, GLuint exact[3]) {
   const EGLint surface_attribs[] = {EGL_WIDTH, SAMPLED, EGL_HEIGHT, SAMPLED, EGL_NONE};
   *surface = eglCreatePbufferSurface(dpy, config, surface_attribs);
   const EGLint context_attribs[] = {
@@ -239,6 +246,16 @@ static int multisampled(EGLDisplay dpy, EGLConfig config, EGLSurface *surface, E
   glGenTextures(1, floats);
   glBindTexture(GL_TEXTURE_2D, *floats);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 1, 1, 0, GL_RGBA, GL_FLOAT, float_texel);
+  const GLshort integer_texel[4] = {-1, 2, -32768, 32767};
+  const GLuint ten_bit_texel = 1u | 1023u << 10 | 512u << 20 | 3u << 30;
+  const unsigned char srgb_texel[4] = {10, 128, 200, 77};
+  glGenTextures(3, exact);
+  glBindTexture(GL_TEXTURE_2D, exact[0]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16I, 1, 1, 0, GL_RGBA_INTEGER, GL_SHORT, integer_texel);
+  glBindTexture(GL_TEXTURE_2D, exact[1]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB10_A2, 1, 1, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, &ten_bit_texel);
+  glBindTexture(GL_TEXTURE_2D, exact[2]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, srgb_texel);
   glGenBuffers(1, &buffer);
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
   const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
@@ -367,9 +384,9 @@ int main(int argc, char **argv) {
   glFinish();
   EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
   EGLContext first_context = eglGetCurrentContext(), sampled_context;
-  GLuint samples, depth_texture, integers, volume, float_texture;
+  GLuint samples, depth_texture, integers, volume, float_texture, exact[3];
   if (multisampled(dpy, config, &sampled_surface, &sampled_context, &samples, &depth_texture, &integers, &volume,
-                   &float_texture))
+                   &float_texture, exact))
     return 1;
   if (!eglMakeCurrent(dpy, first_surface, first_surface, first_context)) return fail("eglMakeCurrent", eglGetError());
 
@@ -509,6 +526,18 @@ int main(int argc, char **argv) {
     glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, float_texel);
     if (glGetError() != GL_NO_ERROR) return fail("glReadPixels", 0);
     printf("float-texel %.3f %.3f %.3f %.3f\n", float_texel[0], float_texel[1], float_texel[2], float_texel[3]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, exact[0], 0);
+    GLint integer_texel[4] = {0};
+    glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_INT, integer_texel);
+    if (glGetError() != GL_NO_ERROR) return fail("glReadPixels", 0);
+    printf("integer-texel %d %d %d %d\n", integer_texel[0], integer_texel[1], integer_texel[2], integer_texel[3]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, exact[1], 0);
+    GLuint word = 0;
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, &word);
+    if (glGetError() != GL_NO_ERROR) return fail("glReadPixels", 0);
+    printf("ten-bit-texel %u %u %u %u\n", word & 1023, word >> 10 & 1023, word >> 20 & 1023, word >> 30);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, exact[2], 0);
+    if (print_pixel("srgb-texel")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

@@ -564,6 +564,11 @@ const COPY_BITS: Record<string, number[]> = {
   [`${ALPHA}/${UNSIGNED_BYTE}`]: [0, 0, 0, 8],
 };
 
+/** The components of an image of each integer format that WebGL 2
+ * renders to. */
+const INTEGER_COMPONENTS: Readonly<Record<number, number>> = { [RI]: 1, [RGI]: 2, [RGBAI]: 4 };
+const RGB10_A2 = 0x8059;
+
 const RENDERABLE_TEXTURE = new Set([`${RGBA}/${UNSIGNED_BYTE}`, `${RGB}/${UNSIGNED_BYTE}`, `${RGBA}/${US_4444}`,
   `${RGBA}/${US_5551}`, `${RGB}/${US_565}`, `${R}/${UNSIGNED_BYTE}`, `${RG_}/${UNSIGNED_BYTE}`]);
 
@@ -922,11 +927,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         if (!image || a.texture.deleted) return { width: 0, height: 0, ok: false };
         // A half-float image renders only sized (RGBA16F) and only with
         // EXT_color_buffer_float, as an image of R32F, RG32F or RGBA32F
-        // does.
+        // does. An image of integers of red, of red and green or of all
+        // four renders, and one of RGB10_A2.
         const renderable = RENDERABLE_TEXTURE.has(`${image.format}/${image.type}`)
           || (image.type === HALF_FLOAT && image.sized === RGBA16F && colorBufferFloat)
           || (image.type === FLOAT && [0x822e, 0x8230, 0x8814].includes(image.sized!) && colorBufferFloat)
-          || (image.format === RGBAI && image.type === UNSIGNED_BYTE);
+          || INTEGER_COMPONENTS[image.format] !== undefined
+          || (image.type === UI_2101010 && image.sized === RGB10_A2);
         // A depth texture (DEPTH_COMPONENT) holds depth, a depth-stencil
         // one (DEPTH_STENCIL) depth and stencil, as WebGL 2 attaches them.
         const ok = point === 'color' ? renderable
@@ -951,9 +958,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       return FRAMEBUFFER_COMPLETE;
     },
     /** A framebuffer's color buffer (the read framebuffer's by default),
-     * read and written as RGBA8, as floats, or as unsigned integers of 8
-     * bits (`integer`). */
-    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; integer?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
+     * read and written as RGBA8, as floats, as integers (`integer`, and
+     * `signed` for those of a signed type), or as the four fields of a
+     * word of RGB10_A2 (`packed`). */
+    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; float?: boolean; integer?: boolean; signed?: boolean; packed?: boolean; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
       const color = fb?.color;
       if (!color) return null;
       const integers = (width: number, height: number, bytes: Uint8Array) => ({
@@ -969,7 +977,33 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         const layer = color.layer ?? 0, plane = image.data.length / (image.depth ?? 1);
         if (layer >= (image.depth ?? 1)) return null;
         const texels = image.data.subarray(layer * plane, (layer + 1) * plane);
-        if (image.format === RGBAI) return integers(image.width, image.height, texels);
+        const components = INTEGER_COMPONENTS[image.format];
+        if (components !== undefined || image.type === UI_2101010) {
+          // Integers: the components that the format has, of the type of
+          // the image, and (0, 0, 1) for the others. A word of 10, 10, 10
+          // and 2 bits holds four, the first in its lowest bits.
+          const word = image.type === UI_2101010, signed = [B, S, I].includes(image.type);
+          const unit = word || image.type === I || image.type === UI ? 4 : image.type === S || image.type === US ? 2 : 1;
+          const count = word ? 1 : components!;
+          const view = new DataView(texels.buffer, texels.byteOffset, texels.byteLength);
+          const at = (x: number, y: number, c: number) => ((y * image.width + x) * count + c) * unit;
+          const read = (o: number) => (unit === 1 ? (signed ? view.getInt8(o) : view.getUint8(o))
+            : unit === 2 ? (signed ? view.getInt16(o, true) : view.getUint16(o, true))
+            : signed ? view.getInt32(o, true) : view.getUint32(o, true));
+          const write = (o: number, value: number) => (unit === 1 ? view.setUint8(o, value)
+            : unit === 2 ? view.setUint16(o, value, true) : view.setUint32(o, value, true));
+          const fields = (w: number) => [w & 1023, (w >>> 10) & 1023, (w >>> 20) & 1023, w >>> 30];
+          const get = (x: number, y: number) => (word ? fields(read(at(x, y, 0)))
+            : [0, 0, 0, 1].map((unset, c) => (c < count ? read(at(x, y, c)) : unset)));
+          return {
+            width: image.width, height: image.height, integer: components !== undefined, signed, packed: components === undefined, get,
+            set(x, y, rgba, mask) {
+              const [r, g, b, a] = get(x, y).map((old, c) => (mask[c] ? rgba[c]! : old)) as [number, number, number, number];
+              if (word) return write(at(x, y, 0), (r | g << 10 | b << 20 | a << 30) >>> 0);
+              [r, g, b, a].slice(0, count).forEach((value, c) => write(at(x, y, c), value));
+            },
+          };
+        }
         if (image.type === FLOAT) {
           // 32-bit floats: the components that the format has, and
           // (0, 0, 1) for the others.
@@ -1831,11 +1865,24 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // ES 3.0.6 §4.3.2: RGBA/UNSIGNED_BYTE from a fixed-point buffer,
       // RGBA/FLOAT (into a Float32Array) from a floating-point one,
       // RGBA_INTEGER/UNSIGNED_INT (into a Uint32Array) from one of unsigned
-      // integers.
-      const [named, as] = color?.integer ? [RGBAI, UI] : [RGBA, color?.float ? FLOAT : UNSIGNED_BYTE];
+      // integers, RGBA_INTEGER/INT (into an Int32Array) from one of signed
+      // integers, and RGBA/UNSIGNED_INT_2_10_10_10_REV (a word a pixel,
+      // into a Uint32Array) from one of RGB10_A2.
+      if (color?.packed) {
+        if (format !== RGBA || type !== UI_2101010 || !(out instanceof Uint32Array)) { fail(INVALID_OPERATION); return false; }
+        if (w < 0 || h < 0 || out.length < w * h) { fail(INVALID_VALUE); return false; }
+        for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
+          const sx = x + col, sy = y + row;
+          if (sx < 0 || sy < 0 || sx >= color.width || sy >= color.height) continue;
+          const [r, g, b, a] = color.get(sx, sy) as [number, number, number, number];
+          out[row * w + col] = (r | g << 10 | b << 20 | a << 30) >>> 0;
+        }
+        return true;
+      }
+      const [named, as] = color?.integer ? [RGBAI, color.signed ? I : UI] : [RGBA, color?.float ? FLOAT : UNSIGNED_BYTE];
       if (!color || format !== named || type !== as) { fail(INVALID_OPERATION); return false; }
       if (color.float || color.integer) {
-        if (!(out instanceof (color.float ? Float32Array : Uint32Array))) { fail(INVALID_OPERATION); return false; }
+        if (!(out instanceof (color.float ? Float32Array : color.signed ? Int32Array : Uint32Array))) { fail(INVALID_OPERATION); return false; }
         if (w < 0 || h < 0 || out.length < w * h * 4) { fail(INVALID_VALUE); return false; }
         for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
           const sx = x + col, sy = y + row;

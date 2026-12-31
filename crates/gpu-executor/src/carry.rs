@@ -226,10 +226,12 @@ struct Attrib {
 
 /// An image of a texture that holds unsigned normalized red, green, blue,
 /// alpha or luminance, half floats or floats of red, of red and green or
-/// of all four, or depth with or without stencil: its width, its height and its
-/// depth (1 but for an image of a 3D or 2D array texture), its internal
-/// format, and the format and the type of its texels in the snapshot
-/// bytes, a pair of `tex::PIXEL_FORMATS`, or for depth the pair that
+/// of all four, integers of red, of red and green or of all four,
+/// `RGB10_A2`, `SRGB8_ALPHA8`, or depth with or without stencil: its width,
+/// its height and its depth (1 but for an image of a 3D or 2D array
+/// texture), its internal format, and the format and the type of its
+/// texels in the snapshot bytes, a pair of `tex::PIXEL_FORMATS`, or for
+/// depth and for a format that is `Storage::exact` the pair that
 /// `tex::SIZED_PAIRS` gives the internal format first.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Image {
@@ -244,12 +246,15 @@ impl Image {
     /// texels of `type_` when `internalformat` is not sized. `None` for an
     /// image that `streams` does not write: the renderer reads depth,
     /// luminance and alpha with a draw, and no draw of it samples a layer
-    /// of a 3D or 2D array texture.
+    /// of a 3D or 2D array texture, and no framebuffer object of it takes
+    /// an image of integers of red, green and blue.
     fn of(face: u32, size: [i32; 3], internalformat: u32, type_: u32) -> Option<Image> {
         let drawn = fb::has_depth(internalformat)
             || matches!(internalformat, tex::ALPHA | tex::LUMINANCE | tex::LUMINANCE_ALPHA);
+        let unread =
+            fb::is_integer(internalformat) && tex::sized(internalformat).is_some_and(|sized| sized.base == tex::RGB);
         let (format, type_) = match internalformat {
-            _ if drawn && is_volume(face) => return None,
+            _ if drawn && is_volume(face) || unread => return None,
             tex::RGBA8 => (tex::RGBA, tex::UNSIGNED_BYTE),
             tex::RGB8 => (tex::RGB, tex::UNSIGNED_BYTE),
             tex::RGBA4 => (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4),
@@ -263,8 +268,8 @@ impl Image {
             tex::R32F => (tex::RED, tex::FLOAT),
             tex::RG32F => (tex::RG, tex::FLOAT),
             tex::RGBA32F => (tex::RGBA, tex::FLOAT),
-            depth if fb::has_depth(depth) => {
-                let &(_, format, type_, _) = tex::SIZED_PAIRS.iter().find(|pair| pair.0 == depth)?;
+            first if fb::has_depth(first) || Storage::exact(first) => {
+                let &(_, format, type_, _) = tex::SIZED_PAIRS.iter().find(|pair| pair.0 == first)?;
                 (format, type_)
             }
             _ if tex::FORMATS.contains(&internalformat) => (internalformat, type_),
@@ -651,7 +656,8 @@ impl Carried {
     /// the image that the read buffer names (ES 3.0.6 Table 3.15): bytes
     /// from bytes, and from packed shorts 5-6-5 for RGB and the type of the
     /// source for RGBA. `None` for a source that no row of the table takes,
-    /// or whose components this record does not know.
+    /// that is `Storage::exact`, or whose components this record does not
+    /// know.
     fn copied(&self, copy: &TextureCopy, source: &CopySource) -> Option<u32> {
         let surface = copy.flip_y || source.framebuffer == 0;
         if surface || !matches!(copy.internalformat, tex::RGB | tex::RGBA) {
@@ -665,16 +671,17 @@ impl Carried {
             fb::RENDERBUFFER => match self.storages.get(&point.name) {
                 Some(storage) => {
                     let Storage { internalformat, size: [width, height], .. } = (*storage)?;
-                    Image::of(tex::TEXTURE_2D, [width, height, 1], internalformat, tex::UNSIGNED_BYTE)?.type_
+                    Some(Image::of(tex::TEXTURE_2D, [width, height, 1], internalformat, tex::UNSIGNED_BYTE)?)
                 }
-                None => tex::UNSIGNED_BYTE,
+                None => None,
             },
             _ if self.unwritten.contains(&point.name) => return None,
-            _ => {
-                let image = self.textures.get(&point.name).and_then(|held| held.images.get(&(point.target, point.level)));
-                image.map_or(tex::UNSIGNED_BYTE, |image| image.type_)
-            }
+            _ => self.textures.get(&point.name).and_then(|held| held.images.get(&(point.target, point.level))).copied(),
         };
+        if read.is_some_and(|image| Storage::exact(image.internalformat)) {
+            return None;
+        }
+        let read = read.map_or(tex::UNSIGNED_BYTE, |image| image.type_);
         match (copy.internalformat, read) {
             (_, tex::UNSIGNED_BYTE) => Some(tex::UNSIGNED_BYTE),
             (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4 | tex::UNSIGNED_SHORT_5_5_5_1) => Some(read),

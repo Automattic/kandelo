@@ -845,7 +845,9 @@ pub trait Backend {
     /// `context`, a layer of `size`, as texels of the format and type
     /// `texels` (a pair of `tex::PIXEL_FORMATS` of unsigned normalized red,
     /// green, blue or alpha, or of half floats, or `tex::RED`, `tex::RG` or
-    /// `tex::RGBA` of `tex::FLOAT`), in the order a
+    /// `tex::RGBA` of `tex::FLOAT`, or the pair that `tex::SIZED_PAIRS`
+    /// gives first to a format of integers, to `tex::RGB10_A2` or to
+    /// `tex::SRGB8_ALPHA8`, as the image holds them), in the order a
     /// `TextureImage` takes them, to
     /// the snapshot bytes the shell keeps: where they begin there.
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, layer: i32, size: [u32; 2],

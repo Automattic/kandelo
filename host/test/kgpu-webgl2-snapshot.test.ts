@@ -22,6 +22,8 @@ const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, 
 const RGBA16F = 0x881a, HALF_FLOAT = 0x140b, HALF_FLOAT_OES = 0x8d61;
 const STENCIL_INDEX = 0x1901, STENCIL_INDEX8 = 0x8d48, FLOAT = 0x1406, R32F = 0x822e, RGBA32F = 0x8814;
 const RGBA8UI = 0x8d7c, RGBA_INTEGER = 0x8d99, COLOR = 0x1800, CLEAR_UINT = 2;
+const RED_INTEGER = 0x8d94, RG_INTEGER = 0x8228, BYTE = 0x1400, SHORT = 0x1402, R8I = 0x8231, RG32UI = 0x823c, RGBA16I = 0x8d88;
+const RGB10_A2 = 0x8059, RGB10_A2UI = 0x906f, UNSIGNED_INT_2_10_10_10_REV = 0x8368, SRGB8_ALPHA8 = 0x8c43;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -625,6 +627,25 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
     expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 2, 1, format, FLOAT, texels)).toBe(0);
     expect(b.textureRead(1, 2, TEXTURE_2D, 0, 0, 2, 1, format, FLOAT)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  const words = [(1 | 1023 << 10 | 512 << 20 | 3 << 30) >>> 0, 0x12345678];
+  it.each([
+    ['unsigned bytes of RGBA', RGBA8UI, RGBA_INTEGER, UNSIGNED_BYTE, Uint8Array.of(1, 20, 200, 255, 0, 7, 9, 128)],
+    ['signed shorts of RGBA', RGBA16I, RGBA_INTEGER, SHORT, Int16Array.of(-1, 2, -32768, 32767, 0, 1, -2, 3)],
+    ['unsigned words of red and green', RG32UI, RG_INTEGER, UNSIGNED_INT, Uint32Array.of(0xffffffff, 1, 0x80000000, 7)],
+    ['signed bytes of red', R8I, RED_INTEGER, BYTE, Int8Array.of(-1, 127)],
+    ['RGB10_A2UI', RGB10_A2UI, RGBA_INTEGER, UNSIGNED_INT_2_10_10_10_REV, Uint32Array.from(words)],
+    ['RGB10_A2', RGB10_A2, RGBA, UNSIGNED_INT_2_10_10_10_REV, Uint32Array.from(words)],
+    ['SRGB8_ALPHA8', SRGB8_ALPHA8, RGBA, UNSIGNED_BYTE, Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8)],
+  ])('reads the texels of an image of %s into snapshot bytes as it took them', (_name, internal, format, type, values) => {
+    const { b, gl } = renderer(3, false);
+    const texels = new Uint8Array(values.buffer);
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 2, 1, format, type, texels)).toBe(0);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 0, 2, 1, format, type)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
     expect(gl.getError()).toBe(0);
   });

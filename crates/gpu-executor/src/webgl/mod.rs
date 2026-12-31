@@ -415,6 +415,58 @@ fn depth_rows([depth, stencil]: [Vec<u8>; 2], texel: usize, type_: u32) -> Resul
     gl::snapshot_keep(&rows)
 }
 
+/// The tight rows of the `width`x`height` pixels of the read buffer, as
+/// texels of `format` and `type_`, each of `texel` bytes, that hold what
+/// the image holds: floats, integers, or the words of `RGBA` of
+/// `UNSIGNED_BYTE` or of `UNSIGNED_INT_2_10_10_10_REV`.
+fn exact_rows(width: i32, height: i32, (format, type_): (u32, u32), texel: usize) -> Result<Vec<u8>, i32> {
+    let unit = kgpu_stream::tex::type_unit(type_).ok_or(EINVAL)? as usize;
+    let pixels = (width * height) as usize;
+    let mut rows = alloc::vec![0; pixels * texel];
+    gl::pixelStorei(PACK_ALIGNMENT, 4);
+    match (format, type_) {
+        // WebGL 2 reads every image of floats as RGBA floats
+        // (`EXT_color_buffer_float`).
+        (_, HALF_FLOAT | kgpu_stream::tex::HALF_FLOAT_OES | FLOAT) => {
+            let mut read = alloc::vec![0.0; pixels * 4];
+            gl::read_floats_here(0, 0, width, height, &mut read);
+            for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                if type_ == FLOAT {
+                    rgba.iter().zip(out.as_chunks_mut().0).for_each(|(float, out)| *out = float.to_le_bytes());
+                    continue;
+                }
+                for (&float, half) in rgba.iter().zip(out.as_chunks_mut().0) {
+                    *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
+                }
+            }
+        }
+        // WebGL 2 reads these texels as the image holds them.
+        (RGBA, _) => {
+            let mut read = alloc::vec![0; pixels];
+            gl::read_words_here(0, 0, width, height, format, type_, &mut read);
+            read.iter().zip(rows.as_chunks_mut().0).for_each(|(word, out)| *out = word.to_ne_bytes());
+        }
+        // WebGL 2 reads integers only as four words of the sign of the
+        // image.
+        _ => {
+            let words = if matches!(type_, BYTE | SHORT | INT) { INT } else { UNSIGNED_INT };
+            let mut read = alloc::vec![0; pixels * 4];
+            gl::read_words_here(0, 0, width, height, RGBA_INTEGER, words, &mut read);
+            for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                if type_ == UNSIGNED_INT_2_10_10_10_REV {
+                    let [r, g, b, a] = *rgba;
+                    out.copy_from_slice(&(r | g << 10 | b << 20 | a << 30).to_le_bytes());
+                    continue;
+                }
+                for (word, out) in rgba.iter().zip(out.chunks_exact_mut(unit)) {
+                    out.copy_from_slice(&word.to_le_bytes()[..unit]);
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
 /// The format GL pairs with a glReadPixels type the executor checked (ES
 /// 3.0.6 §4.3.2), and the bytes a pixel takes: RGBA bytes, RGBA floats from a
 /// floating-point buffer (WebGL 2 with EXT_color_buffer_float), RGBA_INTEGER
@@ -1843,26 +1895,15 @@ impl Backend for WebglBackend {
             .ok_or(EINVAL)? as usize;
         self.alive()?;
         // WebGL 2 reads every image of unsigned normalized values as RGBA
-        // bytes, and every image of floats as RGBA floats
-        // (`EXT_color_buffer_float`), from which each texel of the image is
-        // exact.
+        // bytes, from which each texel of a pair of OpenGL ES 2.0 is exact.
+        // Any other pair names what the image holds.
+        let normalized = type_ != kgpu_stream::tex::HALF_FLOAT_OES
+            && kgpu_stream::tex::bytes_per_pixel(format, type_).is_some();
         let packed = || {
-            gl::pixelStorei(PACK_ALIGNMENT, 4);
-            if matches!(type_, kgpu_stream::tex::HALF_FLOAT_OES | FLOAT) {
-                let mut read = alloc::vec![0.0; (width * height * 4) as usize];
-                gl::read_floats_here(0, 0, width, height, &mut read);
-                let mut rows = alloc::vec![0; read.len() / 4 * texel];
-                for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
-                    if type_ == FLOAT {
-                        rgba.iter().zip(out.as_chunks_mut().0).for_each(|(float, out)| *out = float.to_le_bytes());
-                        continue;
-                    }
-                    for (&float, half) in rgba.iter().zip(out.as_chunks_mut::<2>().0) {
-                        *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
-                    }
-                }
-                return gl::snapshot_keep(&rows);
+            if !normalized {
+                return gl::snapshot_keep(&exact_rows(width, height, texels, texel)?);
             }
+            gl::pixelStorei(PACK_ALIGNMENT, 4);
             let mut read = alloc::vec![0; (width * height * 4) as usize];
             gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut read);
             let mut rows = alloc::vec![0; read.len() / 4 * texel];
@@ -1946,9 +1987,7 @@ impl Backend for WebglBackend {
     fn renderbuffer_texel_read(&mut self, context: u32, name: u32, size: [u32; 2], texels: (u32, u32))
         -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
-        let (format, type_) = texels;
-        let texel = kgpu_stream::tex::es3_pair_bytes(format, type_).ok_or(EINVAL)? as usize;
-        let unit = kgpu_stream::tex::type_unit(type_).ok_or(EINVAL)? as usize;
+        let texel = kgpu_stream::tex::es3_pair_bytes(texels.0, texels.1).ok_or(EINVAL)? as usize;
         let object = self.contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?.object;
         self.alive()?;
         let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
@@ -1957,50 +1996,10 @@ impl Backend for WebglBackend {
         }
         gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, object);
         gl::readBuffer(COLOR_ATTACHMENT0);
-        gl::pixelStorei(PACK_ALIGNMENT, 4);
-        let pixels = (width * height) as usize;
-        let mut rows = alloc::vec![0; pixels * texel];
-        match (format, type_) {
-            (_, HALF_FLOAT | FLOAT) => {
-                let mut read = alloc::vec![0.0; pixels * 4];
-                gl::read_floats_here(0, 0, width, height, &mut read);
-                for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
-                    if type_ == FLOAT {
-                        rgba.iter().zip(out.as_chunks_mut().0).for_each(|(float, out)| *out = float.to_le_bytes());
-                        continue;
-                    }
-                    for (&float, half) in rgba.iter().zip(out.as_chunks_mut().0) {
-                        *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
-                    }
-                }
-            }
-            // WebGL 2 reads these texels as the storage holds them.
-            (RGBA, _) => {
-                let mut read = alloc::vec![0; pixels];
-                gl::read_words_here(0, 0, width, height, format, type_, &mut read);
-                read.iter().zip(rows.as_chunks_mut().0).for_each(|(word, out)| *out = word.to_ne_bytes());
-            }
-            // WebGL 2 reads integers only as four words of the sign of the
-            // storage.
-            _ => {
-                let words = if matches!(type_, BYTE | SHORT | INT) { INT } else { UNSIGNED_INT };
-                let mut read = alloc::vec![0; pixels * 4];
-                gl::read_words_here(0, 0, width, height, RGBA_INTEGER, words, &mut read);
-                for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
-                    if type_ == UNSIGNED_INT_2_10_10_10_REV {
-                        let [r, g, b, a] = *rgba;
-                        out.copy_from_slice(&(r | g << 10 | b << 20 | a << 30).to_le_bytes());
-                        continue;
-                    }
-                    for (word, out) in rgba.iter().zip(out.chunks_exact_mut(unit)) {
-                        out.copy_from_slice(&word.to_le_bytes()[..unit]);
-                    }
-                }
-            }
-        }
+        let rows = exact_rows(width, height, texels, texel);
         gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, 0);
         self.held.bind_sentinel();
-        gl::snapshot_keep(&rows)
+        gl::snapshot_keep(&rows?)
     }
 
     fn surface_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32,

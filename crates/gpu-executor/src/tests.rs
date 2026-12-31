@@ -5769,6 +5769,73 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_packed_shorts_half
 }
 
 #[test]
+fn a_restored_context_gets_its_images_of_integers_of_rgb10_a2_and_of_srgb8_alpha8() {
+    let packed = tex::UNSIGNED_INT_2_10_10_10_REV;
+    // The internal format, and the format, the type and the bytes of one
+    // of its texels.
+    let formats = [
+        (tex::R8I, tex::RED_INTEGER, tex::BYTE, 1),
+        (tex::R8UI, tex::RED_INTEGER, tex::UNSIGNED_BYTE, 1),
+        (tex::R16I, tex::RED_INTEGER, tex::SHORT, 2),
+        (tex::R16UI, tex::RED_INTEGER, tex::UNSIGNED_SHORT, 2),
+        (tex::R32I, tex::RED_INTEGER, tex::INT, 4),
+        (tex::R32UI, tex::RED_INTEGER, tex::UNSIGNED_INT, 4),
+        (tex::RG8I, tex::RG_INTEGER, tex::BYTE, 2),
+        (tex::RG8UI, tex::RG_INTEGER, tex::UNSIGNED_BYTE, 2),
+        (tex::RG16I, tex::RG_INTEGER, tex::SHORT, 4),
+        (tex::RG16UI, tex::RG_INTEGER, tex::UNSIGNED_SHORT, 4),
+        (tex::RG32I, tex::RG_INTEGER, tex::INT, 8),
+        (tex::RG32UI, tex::RG_INTEGER, tex::UNSIGNED_INT, 8),
+        (tex::RGBA8I, tex::RGBA_INTEGER, tex::BYTE, 4),
+        (tex::RGBA8UI, tex::RGBA_INTEGER, tex::UNSIGNED_BYTE, 4),
+        (tex::RGBA16I, tex::RGBA_INTEGER, tex::SHORT, 8),
+        (tex::RGBA16UI, tex::RGBA_INTEGER, tex::UNSIGNED_SHORT, 8),
+        (tex::RGBA32I, tex::RGBA_INTEGER, tex::INT, 16),
+        (tex::RGBA32UI, tex::RGBA_INTEGER, tex::UNSIGNED_INT, 16),
+        (tex::RGB10_A2UI, tex::RGBA_INTEGER, packed, 4),
+        (tex::RGB10_A2, tex::RGBA, packed, 4),
+        (tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, 4),
+    ];
+    // Each format has an image of 2x2 texels, then a storage of one texel.
+    let image = |at: usize| 9 + 2 * at as u32;
+    let made: Vec<Command> = formats
+        .iter()
+        .enumerate()
+        .flat_map(|(at, &(internalformat, format, type_, _))| {
+            [
+                texture_2d(image(at)),
+                Command::TexImage(tex_image(image(at), tex::TEXTURE_2D, internalformat, format, type_, tex::NO_BUFFER)),
+                texture_2d(image(at) + 1),
+                Command::TexStorage(storage_2d(image(at) + 1, 1, internalformat, 1)),
+            ]
+        })
+        .collect();
+    let state: Vec<(u32, u32, u32, u32, u32)> = formats
+        .iter()
+        .enumerate()
+        .flat_map(|(at, &(internalformat, format, type_, bytes))| {
+            [(image(at), internalformat, format, type_, 4 * bytes), (image(at) + 1, 0, format, type_, bytes)]
+        })
+        .collect();
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let mut frozen = frozen_with(&made);
+    let mut exec = restored_from(&mut frozen);
+    let read = |call: &Call| match *call {
+        Call::TextureRead { texture, texels, .. } => Some((texture, texels)),
+        _ => None,
+    };
+    let reads: Vec<(u32, (u32, u32))> = frozen.backend().calls.iter().filter_map(read).collect();
+    let texels: Vec<(u32, (u32, u32))> = state.iter().map(|&(texture, _, format, type_, _)| (texture, (format, type_))).collect();
+    assert_eq!(reads, texels);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&again), state);
+}
+
+#[test]
 fn a_restored_context_gets_its_copies_with_the_components_of_their_source() {
     let (short_565, short_4444, short_5551) =
         (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
@@ -6490,9 +6557,15 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     let floats = tex_image(9, tex::TEXTURE_2D, tex::RGB16F, tex::RGB, tex::HALF_FLOAT, tex::NO_BUFFER);
     let storage = storage_2d(9, 1, tex::RGB16F, 1);
+    // No framebuffer object of the renderer takes an image of integers of
+    // red, green and blue, or of `SRGB8`.
+    let integers = tex_image(9, tex::TEXTURE_2D, tex::RGB8UI, tex::RGB_INTEGER, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let srgb = tex_image(9, tex::TEXTURE_2D, tex::SRGB8, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
     for unwritten in [
         Command::TexImage(floats),
         Command::TexStorage(storage),
+        Command::TexImage(integers),
+        Command::TexImage(srgb),
         Command::GenerateMipmap { texture: 9 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten]));
@@ -6533,6 +6606,28 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     assert_eq!(exec.handle_record(&restore, &[]), ready);
     let mut exec = restored_from(&mut frozen_with(&copy));
     assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // Nor does one take those of an image of `SRGB8_ALPHA8`, which the
+    // texels of the image name as bytes.
+    let encoded = tex_image(8, tex::TEXTURE_2D, tex::SRGB8_ALPHA8, tex::RGBA, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    for source in [
+        [rb_create(8), rb_storage(8, tex::SRGB8_ALPHA8, 1, 1), attach(9, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 8, fb::RENDERBUFFER)],
+        [texture_2d(8), Command::TexImage(encoded), attach(9, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 8, tex::TEXTURE_2D)],
+    ] {
+        let [object, pixels, attached] = source;
+        let copy = [
+            object,
+            pixels,
+            Command::FramebufferCreate { framebuffer: 9 },
+            attached,
+            Command::FramebufferBind { framebuffer: 9 },
+            texture_2d(9),
+            Command::TextureCopy(copied(9)),
+        ];
+        let mut exec = restored_from(&mut frozen_with(&copy[..6]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{object:?}");
+        let mut exec = restored_from(&mut frozen_with(&copy));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{object:?}");
+    }
     // Nor does one from a framebuffer object with no read buffer.
     let unread = [
         Command::FramebufferBuffers { framebuffer: 7, draw: 0b0001, read: fb::READ_NONE },
