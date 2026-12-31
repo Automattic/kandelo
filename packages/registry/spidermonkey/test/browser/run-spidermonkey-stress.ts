@@ -114,9 +114,9 @@ async function main(): Promise<void> {
 
     kernel = new BrowserKernel({
       maxWorkers: 2,
-      maxMemoryPages: MAX_PROCESS_PAGES,
-      onStdout: (data) => { stdout += decoder.decode(data); },
-      onStderr: (data) => { stderr += decoder.decode(data); },
+      maxPages: MAX_PROCESS_PAGES,
+      onStdout: (_pid, data) => { stdout += decoder.decode(data); },
+      onStderr: (_pid, data) => { stderr += decoder.decode(data); },
     });
 
     await kernel.start({ from: vfsImage, kernel: kernelBytes });

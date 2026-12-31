@@ -669,6 +669,7 @@ The rest are types: `BrowserCorsProxyConfig`, `BrowserImageSource`,
 | `setStdinData` | both | Gives a program all of its input |
 | `ptyWrite` | both | Types into a program's terminal |
 | `ptyResize` | both | Changes the size of a terminal |
+| `onPtyOutput` | both | Gives what a program writes to its terminal |
 | `readFileFromVfs` | both | Reads a file |
 | `readDirFromVfs` | both | Lists a directory, with sizes, modes and owners |
 | `writeFileToVfs` | both | Makes or replaces a file |
@@ -679,7 +680,6 @@ The rest are types: `BrowserCorsProxyConfig`, `BrowserImageSource`,
 | `exportBootableImage` | both | Saves the computer as an image that starts anywhere |
 | `destroy` | both | Ends the computer |
 | `getPersistenceShutdownFailure` | both | After `destroy`: why a saved computer may lack its last changes |
-| `onPtyOutput` | browser | Gives what a program writes to its terminal |
 | `resumeAudio` | browser | Lets programs be heard, in the handler of a click |
 
 ### Options of the constructor
@@ -687,17 +687,15 @@ The rest are types: `BrowserCorsProxyConfig`, `BrowserImageSource`,
 | Option | Where | What it says |
 |---|---|---|
 | `maxWorkers` | both | How many programs of the largest size may run at once |
+| `maxPages` | both | How large one program may become, in pages of 64 KiB |
 | `onHostDiagnostic` | both | Gets messages of Kandelo itself that are no output of a program |
 | `onStdout` | both | Gets what programs write to standard output |
 | `onStderr` | both | Gets what programs write to standard error |
-| `maxPages` | Node.js | How large one program may become, in pages of 64 KiB |
-| `onPtyOutput` | Node.js | Gets what programs write to terminals |
 | `enableTcpNetwork` | Node.js | Programs reach the network of this computer over TCP |
 | `enableUdpNetwork` | Node.js | And over UDP |
 | `publishTcpListeners` | Node.js | Servers in the computer can be reached from this computer's network |
 | `extraMounts` | Node.js | Directories of this computer that programs see |
 | `sdkToolDelegation` | Node.js | [Compilers run natively](sdk-guide.md#turning-it-on) |
-| `maxMemoryPages` | browser | How large one program may become, in pages of 64 KiB |
 | `corsProxy` | browser | A proxy through which programs reach other sites |
 
 ### Options of `start`
@@ -817,8 +815,8 @@ runBtn.addEventListener("click", async () => {
   const programBytes = await fetch(myProgramUrl).then(r => r.arrayBuffer());
 
   const kernel = new BrowserKernel({
-    onStdout: (data) => appendOutput(decoder.decode(data)),
-    onStderr: (data) => appendOutput(decoder.decode(data), "stderr"),
+    onStdout: (_pid, data) => appendOutput(decoder.decode(data)),
+    onStderr: (_pid, data) => appendOutput(decoder.decode(data), "stderr"),
   });
 
   // Fetches the kernel wasm and the canonical rootfs image automatically.
@@ -835,9 +833,9 @@ runBtn.addEventListener("click", async () => {
 ```typescript
 const kernel = new BrowserKernel({
   maxWorkers?: number,         // Processes of the largest size that fit into the default memory budget (default: 4)
-  maxMemoryPages?: number,     // Max Wasm pages per process (default: 16384 = 1GB)
-  onStdout?: (data: Uint8Array) => void,
-  onStderr?: (data: Uint8Array) => void,
+  maxPages?: number,           // Max Wasm pages per process (default: 16384 = 1 GiB; 256 MiB in WebKit)
+  onStdout?: (pid: number, data: Uint8Array) => void,
+  onStderr?: (pid: number, data: Uint8Array) => void,
   onHostDiagnostic?: (diagnostic) => void, // Messages of Kandelo itself
   corsProxy?: BrowserCorsProxyConfig,      // Lets programs reach other sites
 });

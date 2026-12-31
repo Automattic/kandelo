@@ -46,10 +46,10 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
       let stderr = "";
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        onStdout: (data: Uint8Array) => {
+        onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data, { stream: true });
         },
-        onStderr: (data: Uint8Array) => {
+        onStderr: (_pid: number, data: Uint8Array) => {
           stderr += new TextDecoder().decode(data);
         },
       });

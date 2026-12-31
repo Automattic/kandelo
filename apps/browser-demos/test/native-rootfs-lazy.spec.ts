@@ -27,8 +27,8 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
     const diagnostics: Array<{ source: string; message: string }> = [];
     const kernel = new BrowserKernel({
       onHostDiagnostic: (diagnostic: { source: string; message: string }) => diagnostics.push(diagnostic),
-      onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     }, {
       onLazyDownload: (event: { id: string; url: string; status: string }) => {
         downloads.push({ id: event.id, url: event.url, status: event.status });

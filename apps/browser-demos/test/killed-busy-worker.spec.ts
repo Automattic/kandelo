@@ -74,8 +74,8 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
       const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "" };
       const kernel = new BrowserKernel({
-        onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-        onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+        onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+        onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       });
       const running = async (): Promise<number> => ((await navigator.locks.query()).held ?? [])
         .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length;

@@ -195,10 +195,10 @@ test("browser login and sudo-lite enforce real guest authentication", async ({
         const terminalDecoder = new TextDecoder();
         const kernel = new BrowserKernel({
           maxWorkers: 4,
-          onStdout(data: Uint8Array) {
+          onStdout(_pid: number, data: Uint8Array) {
             stdout += stdoutDecoder.decode(data, { stream: true });
           },
-          onStderr(data: Uint8Array) {
+          onStderr(_pid: number, data: Uint8Array) {
             stderr += stderrDecoder.decode(data, { stream: true });
           },
           onHostDiagnostic(diagnostic: unknown) {

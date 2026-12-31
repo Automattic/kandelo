@@ -124,8 +124,8 @@ async function runSession(
         allowedRequestHeaderNames: ["accept"],
         allowAnonymousGetHeaderOmission: true,
       },
-      onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     });
     try {
       await host.start({ from: new Uint8Array(image), kernel: kernelWasm });

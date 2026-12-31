@@ -61,10 +61,10 @@ const image = new Uint8Array(
 );
 
 const kernel = new BrowserKernel({
-  onStdout: (data) => {
+  onStdout: (_pid, data) => {
     log.textContent += decoder.decode(data);
   },
-  onStderr: (data) => {
+  onStderr: (_pid, data) => {
     log.textContent += decoder.decode(data);
   },
 });

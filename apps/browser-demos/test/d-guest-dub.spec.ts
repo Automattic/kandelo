@@ -160,8 +160,8 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
       let stderr = "";
       const kernel = new BrowserKernel({
         corsProxy: { url: proxyUrl, allowedRequestHeaderNames: [], allowAnonymousGetHeaderOmission: true },
-        onStdout: (chunk: Uint8Array) => { stdout += new TextDecoder().decode(chunk); },
-        onStderr: (chunk: Uint8Array) => { stderr += new TextDecoder().decode(chunk); },
+        onStdout: (_pid: number, chunk: Uint8Array) => { stdout += new TextDecoder().decode(chunk); },
+        onStderr: (_pid: number, chunk: Uint8Array) => { stderr += new TextDecoder().decode(chunk); },
       });
       const steps: StepResult[] = [];
       const programs: Array<string | null> = [];

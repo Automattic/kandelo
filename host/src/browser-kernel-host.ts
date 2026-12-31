@@ -64,30 +64,12 @@ import type { PcmOutputState } from "./audio/pcm-driver";
 // Cutting cleanup short can strand Atomics.wait-blocked children on runtimes
 // whose terminate() cannot reclaim them (older WebKit and Safari builds).
 const DESTROY_REQUEST_TIMEOUT_MS = 15_000;
-const MAX_EARLY_PTY_OUTPUT_BYTES = 64 * 1024;
-const MAX_EARLY_PTY_OUTPUT_CHUNKS = 4_096;
 const defaultPcmWorkletUrl = new URL(
   "./audio/pcm-audio-worklet.js",
   import.meta.url,
 );
 
 export interface BrowserKernelOptions extends ComputerOptions {
-  /**
-   * Maximum wasm memory pages per process. This caps guest brk/mmap growth;
-   * initial process memory is computed separately.
-   *
-   * Defaults to this host's runtime memory profile (1 GiB on engines that
-   * reserve address space lazily, 256 MiB on WebKit, which charges declared
-   * ceilings against a reservation pool). A request above the profile's
-   * budget is clamped to it and reported through `onHostDiagnostic`, because
-   * silently handing a guest less address space than a demo asked for would
-   * hide the real platform boundary.
-   */
-  maxMemoryPages?: number;
-  /** Called when a process writes to stdout */
-  onStdout?: (data: Uint8Array) => void;
-  /** Called when a process writes to stderr */
-  onStderr?: (data: Uint8Array) => void;
   /** Browser pages that are not controlled by Kandelo's service worker can
    *  use this to route guest HTTP(S) and external lazy VFS downloads through
    *  a CORS-capable proxy. Same-origin lazy assets remain direct. */
@@ -122,10 +104,6 @@ export interface InternalBrowserOptions extends InternalOptions {
   memoryProfile?: string;
   /** The environment of a program that is started without its own. */
   env?: string[];
-  /** PID-attributed stdout for protected runners and process-aware consumers. */
-  onProcessStdout?: (pid: number, data: Uint8Array) => void;
-  /** PID-attributed stderr for protected runners and process-aware consumers. */
-  onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called when a port gets its first listening process. */
   onListenTcp?: (pid: number, port: number) => void;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
@@ -143,7 +121,7 @@ export interface InternalBrowserOptions extends InternalOptions {
 export type BrowserMachineOptions = BrowserKernelOptions & InternalBrowserOptions;
 
 export const BROWSER_OPTIONS: Names<BrowserKernelOptions> = {
-  ...COMPUTER_OPTIONS, maxMemoryPages: true, onStdout: true, onStderr: true, corsProxy: true,
+  ...COMPUTER_OPTIONS, corsProxy: true,
 };
 
 /** The arguments for `new BrowserKernel(...)` from all options in one object. */
@@ -184,7 +162,7 @@ export interface BrowserMachineStartOptions extends StartOptions<BrowserMachineI
    * What the computer itself asks for, if only its disk knows that. This runs
    * once, when files can be read, and `start` resolves after it.
    */
-  limits?: () => Promise<Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">>;
+  limits?: () => Promise<Pick<BrowserKernelOptions, "maxWorkers" | "maxPages">>;
 }
 
 /**
@@ -331,10 +309,6 @@ export class BrowserKernel extends Computer {
     await internals(this).start(options);
   }
 
-  /** Hear what the program on the terminal of `pid` writes, also what it wrote
-   * since it started. */
-  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void { internals(this).onPtyOutput(pid, callback); }
-
   /** Let programs be heard. Browsers allow that only in the handler of a click
    * or a key. */
   resumeAudio(): Promise<void> { return internals(this).resumeAudio(); }
@@ -376,7 +350,6 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
     Pick<BrowserMachineOptions, "maxWorkers" | "env">
   > &
     BrowserMachineOptions;
-  private ptyOutputCallbacks = new Map<number, (data: Uint8Array) => void>();
   /**
    * Mirror of the kernel-worker's FramebufferRegistry, populated by
    * forwarded fb_bind / fb_unbind messages. The renderer
@@ -393,10 +366,6 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
     number,
     { generation: number; released: boolean }
   >();
-  /** PTY output that arrived before the main thread registered a callback —
-   * happens when `spawn` is awaited (process is running) before
-   * PtyTerminal calls onPtyOutput. Drained when a callback registers. */
-  private earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
   private pcmPort: MessagePort | null = null;
   private pcmDriver: BrowserPcmDriver | null = null;
   private audioActivity = false;
@@ -427,7 +396,7 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
       kernelMaxPages: selectKernelMaxPages(options.kernelMaxPages, profile.kernelMaxPages),
     };
     const clampedPages = clampProcessMaxPages(
-      options.maxMemoryPages,
+      options.maxPages,
       this.memoryProfile,
     );
     this.maxPages = clampedPages.pages;
@@ -495,8 +464,8 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
   }
 
   /** Set the limits that the computer asks for, before its first program. */
-  private async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">): Promise<void> {
-    const clamped = clampProcessMaxPages(requested.maxMemoryPages, this.memoryProfile);
+  private async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxPages">): Promise<void> {
+    const clamped = clampProcessMaxPages(requested.maxPages, this.memoryProfile);
     this.maxPages = clamped.pages;
     this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
     this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
@@ -777,36 +746,6 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
     }
   }
 
-  // ── PTY methods ──
-
-  /** Register a callback for PTY output data from a process. Drains any
-   * output that arrived before this call (e.g., when `spawn` returns the
-   * process is already running). */
-  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
-    const early = this.earlyPtyOutput.get(pid);
-    if (early?.overflowed) {
-      throw new Error(`PTY output of process ${pid} exceeded ${MAX_EARLY_PTY_OUTPUT_BYTES} bytes or ${
-        MAX_EARLY_PTY_OUTPUT_CHUNKS} chunks before anybody listened`);
-    }
-    this.ptyOutputCallbacks.set(pid, callback);
-    this.earlyPtyOutput.delete(pid);
-    for (const chunk of early?.chunks ?? []) callback(chunk);
-  }
-
-  /** Keep output for `onPtyOutput`. Of a terminal that nobody listens to for too
-   * long, nothing is kept, and `onPtyOutput` says so. */
-  private keepEarlyPtyOutput(pid: number, data: Uint8Array): void {
-    let early = this.earlyPtyOutput.get(pid);
-    if (early === undefined) this.earlyPtyOutput.set(pid, early = { chunks: [], bytes: 0, overflowed: false });
-    if (early.overflowed || data.byteLength === 0) return;
-    early.bytes += data.byteLength;
-    early.chunks.push(data);
-    if (early.bytes > MAX_EARLY_PTY_OUTPUT_BYTES || early.chunks.length > MAX_EARLY_PTY_OUTPUT_CHUNKS) {
-      early.chunks = [];
-      early.overflowed = true;
-    }
-  }
-
   /** Write a quiescent snapshot to an empty OPFS staging file without buffering it in JS. */
   async exportRootfsImageToFile(
     file: FileSystemFileHandle,
@@ -882,13 +821,11 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
         await releaseComputerLease?.();
       }
     }
-    this.ptyOutputCallbacks.clear();
     this.forgetListeners();
     // Release display storage even if callers retain the destroyed host.
     this.fbBindingGenerationByPid.clear();
     this.fbGenerationByPid.clear();
     this.framebuffers.clear();
-    this.earlyPtyOutput.clear();
     this.reportDestroyFailure(gracefulDetachFailure, realmTerminationFailure, "terminated the kernel worker realm");
   }
 
@@ -949,20 +886,6 @@ export class BrowserMachine extends MachineHost<MainToKernelMessage> {
         // and cached pixel views at the authoritative process-exit boundary.
         this.releaseProcessFramebuffer(msg.pid, msg.generation);
         this.takeExit(msg.pid, msg.status);
-        break;
-      }
-      case "stdout":
-        this.options.onStdout?.(msg.data);
-        this.options.onProcessStdout?.(msg.pid, msg.data);
-        break;
-      case "stderr":
-        this.options.onStderr?.(msg.data);
-        this.options.onProcessStderr?.(msg.pid, msg.data);
-        break;
-      case "pty_output": {
-        const cb = this.ptyOutputCallbacks.get(msg.pid);
-        if (cb) cb(msg.data);
-        else this.keepEarlyPtyOutput(msg.pid, msg.data);
         break;
       }
       case "listen_tcp":

@@ -111,10 +111,10 @@ async function runRubyCases(
           ...(rubyCase.maxProcessMemoryBytes === undefined
             ? {}
             : { maxProcessMemoryBytes: rubyCase.maxProcessMemoryBytes }),
-          onStdout: (data: Uint8Array) => {
+          onStdout: (_pid: number, data: Uint8Array) => {
             stdout += decoder.decode(data);
           },
-          onStderr: (data: Uint8Array) => {
+          onStderr: (_pid: number, data: Uint8Array) => {
             stderr += decoder.decode(data);
           },
           onHostDiagnostic: (diagnostic: {

@@ -35,7 +35,7 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
     const { BrowserKernel, internals } = await import(/* @vite-ignore */ urls.kernel);
     const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
-    const kernel = new BrowserKernel({ onStdout: append, onStderr: append });
+    const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     const state = (window as any).__pointer = { output: "", kernel, exit: null as any };
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__pointer_image")).arrayBuffer()),

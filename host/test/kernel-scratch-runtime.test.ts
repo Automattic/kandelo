@@ -65,18 +65,19 @@ async function runPtyFixture(programPath: string): Promise<{
   let host: NodeKernelHost;
   host = new NodeKernelHost({
     maxWorkers: 4,
+    onStderr: (_pid, data) => {
+      stderr += decoder.decode(data);
+    },
+    onHostDiagnostic: (diagnostic) => {
+      hostDiagnostics.push(diagnostic);
+    },
+  }, {
     onPtyOutput: (pid, data) => {
       output += decoder.decode(data);
       if (!sentInput && output.includes("KERNEL_SCRATCH_PTY_READY")) {
         sentInput = true;
         host.ptyWrite(pid, new Uint8Array(ptyLength).fill(ptyByte));
       }
-    },
-    onStderr: (_pid, data) => {
-      stderr += decoder.decode(data);
-    },
-    onHostDiagnostic: (diagnostic) => {
-      hostDiagnostics.push(diagnostic);
     },
   });
 

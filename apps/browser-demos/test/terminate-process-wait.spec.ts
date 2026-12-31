@@ -33,7 +33,7 @@ for (const directSyscalls of [true, false]) {
       let stdout = "";
       const exits: { pid: number; exitStatus?: number }[] = [];
       const kernel = new BrowserKernel({
-        onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+        onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
       }, {
         directSyscalls,
         onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {

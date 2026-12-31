@@ -31,7 +31,7 @@ describe("worker-side VFS listing and stat", () => {
   it("inspects live procfs descriptors and device entries through guest close and reaping", async () => {
     const listeners = new Map<number, (data: Uint8Array) => void>();
     const buffered = new Map<number, Uint8Array[]>();
-    const host = new NodeKernelHost({ onPtyOutput: (pid, data) => {
+    const host = new NodeKernelHost({}, { onPtyOutput: (pid, data) => {
       const listener = listeners.get(pid);
       if (listener) listener(data);
       else buffered.set(pid, [...(buffered.get(pid) ?? []), data]);

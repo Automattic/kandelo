@@ -26,8 +26,8 @@ export async function runMariadbStock(
   const staged = await stageRawVfsSourceImage(response, () => {});
   const kernel = new BrowserKernel({
     maxWorkers: 12,
-    onStdout: data => write("stdout", decoders.stdout.decode(data, { stream: true })),
-    onStderr: data => write("stderr", decoders.stderr.decode(data, { stream: true })),
+    onStdout: (_pid, data) => write("stdout", decoders.stdout.decode(data, { stream: true })),
+    onStderr: (_pid, data) => write("stderr", decoders.stderr.decode(data, { stream: true })),
   });
   try {
     // The long-running suite writes server data and temporary tables. Match

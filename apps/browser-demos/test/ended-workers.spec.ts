@@ -99,7 +99,7 @@ async function boot(page: Page): Promise<void> {
     const page = window as unknown as MachineWindow;
     Object.assign(page, { output: "", internals });
     const append = (bytes: Uint8Array) => { page.output += new TextDecoder().decode(bytes); };
-    page.machine = new BrowserKernel({ onStdout: append, onStderr: append });
+    page.machine = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     await internals(page.machine).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
   }, { root, directory });
 }

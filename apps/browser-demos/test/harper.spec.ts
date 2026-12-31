@@ -49,8 +49,8 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
     let peer: any;
     const downloads: any[] = [];
     const kernel = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     internals(kernel).subscribeLazyDownloads((event: any) => downloads.push(event));
     const env = ["HOME=/home/maker", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"];

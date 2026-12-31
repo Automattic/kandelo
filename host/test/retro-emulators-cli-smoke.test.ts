@@ -172,7 +172,7 @@ describe("retro-emulators CLI", () => {
     ensureDirRecursive(image, "/home/player", 0o777);
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     let output = "";
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
     });
     const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);

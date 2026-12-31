@@ -23,6 +23,8 @@ it.each([
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
     onStdout: (_pid, data) => { output += decoder.decode(data); },
+    onStderr: (_pid, data) => { stderr += decoder.decode(data); },
+  }, {
     onPtyOutput: (_pid, data) => {
       output += decoder.decode(data);
       if (mode === "pty-tty" && !resumed && output.includes("RESUME")) {
@@ -30,7 +32,6 @@ it.each([
         host.ptyWrite(pid, new Uint8Array([0x41, 0x0a]));
       }
     },
-    onStderr: (_pid, data) => { stderr += decoder.decode(data); },
   });
   await host.start({ from: "host" });
   const unsubscribe = pty ? internals(host).subscribeSyscalls(({ pid: caller, nr, args }) => {

@@ -128,7 +128,7 @@ async function runProgram(
   const vfsImage = await finalizeKernelOwnedImage(await createEmptyBuildFs());
   const kernel = new BrowserKernel({
     maxWorkers: 4,
-    onStdout: (data) => { stdout += new TextDecoder().decode(data); },
+    onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
   });
   try {
@@ -170,7 +170,7 @@ async function runProgramWithExecMap(
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
   const kernel = new BrowserKernel({
     maxWorkers: 4,
-    onStdout: (data) => { stdout += new TextDecoder().decode(data); },
+    onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
   });
   try {
@@ -233,7 +233,7 @@ async function runInputDelivery(): Promise<Record<string, number>> {
   log("  Running input-delivery...");
   const bytes = await fetchWasm(inputDeliveryWasmUrl);
   const run = inputDeliveryRun();
-  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: run.onStdout, onStderr: () => {} });
+  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: (_pid: number, data: Uint8Array) => run.onStdout(data), onStderr: () => {} });
   try {
     await kernel.start({ from: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
     return await run.measure((records) => internals(kernel).reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
@@ -400,7 +400,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   const kernel = new BrowserKernel({
     maxWorkers: 12,
-    maxMemoryPages: 4096,
+    maxPages: 4096,
     onStdout: () => {},
     onStderr: () => {},
   });
@@ -548,8 +548,8 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
   };
   const bootstrapKernel = new BrowserKernel({
     maxWorkers: 12,
-    onStdout: appendMariaDbOutput,
-    onStderr: appendMariaDbOutput,
+    onStdout: (_pid: number, data: Uint8Array) => appendMariaDbOutput(data),
+    onStderr: (_pid: number, data: Uint8Array) => appendMariaDbOutput(data),
   });
   await bootstrapKernel.start({ from: vfsImage, kernel: kernelBytes });
   let client: MySqlBrowserClient | null = null;

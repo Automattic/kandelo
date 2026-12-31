@@ -31,7 +31,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       let active: InstanceType<typeof BrowserKernel> | undefined;
       const boot = async (existing: boolean) => {
         active = new BrowserKernel({
-          maxMemoryPages: 1024,
+          maxPages: 1024,
           maxWorkers: 1,
         }, {
           kernelMaxPages: 1024,

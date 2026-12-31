@@ -74,11 +74,6 @@ const MODULE_DIR = currentModuleDir();
 // suspended/slow PCM clock 2s to finish an orphaned close tail.
 const DESTROY_REQUEST_TIMEOUT_MS = 5_000;
 export interface NodeKernelHostOptions extends ComputerOptions {
-  /** The most wasm memory pages a process may have (default: 65535, just
-   *  under 4 GiB). A process gets what its program declares, 1 GiB by the
-   *  SDK's default, up to this cap. Memory starts smaller and grows on
-   *  demand. */
-  maxPages?: number;
   /** Attach a real-TCP backend in the worker so wasm programs can dial
    *  external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
@@ -97,12 +92,6 @@ export interface NodeKernelHostOptions extends ComputerOptions {
    * that programs make.
    */
   publishTcpListeners?: boolean;
-  /** Called when a process writes to stdout */
-  onStdout?: (pid: number, data: Uint8Array) => void;
-  /** Called when a process writes to stderr */
-  onStderr?: (pid: number, data: Uint8Array) => void;
-  /** Called when a process writes PTY output */
-  onPtyOutput?: (pid: number, data: Uint8Array) => void;
   /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
@@ -192,8 +181,8 @@ export interface InternalNodeOptions extends InternalOptions {
 export type NodeMachineOptions = NodeKernelHostOptions & InternalNodeOptions;
 
 export const NODE_OPTIONS: Names<NodeKernelHostOptions> = {
-  ...COMPUTER_OPTIONS, maxPages: true, enableTcpNetwork: true, enableUdpNetwork: true, publishTcpListeners: true,
-  onStdout: true, onStderr: true, onPtyOutput: true, sdkToolDelegation: true, extraMounts: true,
+  ...COMPUTER_OPTIONS, enableTcpNetwork: true, enableUdpNetwork: true, publishTcpListeners: true,
+  sdkToolDelegation: true, extraMounts: true,
 };
 
 /** The arguments for `new NodeKernelHost(...)` from all options in one object. */
@@ -576,15 +565,6 @@ export class NodeMachine extends MachineHost<MainToKernelMessage> {
         this.takeExit(msg.pid, msg.status);
         break;
       }
-      case "stdout":
-        this.options.onStdout?.(msg.pid, msg.data);
-        break;
-      case "stderr":
-        this.options.onStderr?.(msg.pid, msg.data);
-        break;
-      case "pty_output":
-        this.options.onPtyOutput?.(msg.pid, msg.data);
-        break;
       default: {
         // Keep this dispatch coupled to KernelToMainMessage as the protocol
         // grows. Runtime values still originate outside TypeScript, so make a

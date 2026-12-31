@@ -690,12 +690,9 @@ describe("BrowserKernel", () => {
 
   it("attributes browser stdout and stderr to the emitting process", async () => {
     const BrowserKernel = await loadBrowserKernel();
-    const onProcessStdout = vi.fn();
-    const onProcessStderr = vi.fn();
-    const kernel = new BrowserKernel({}, {
-      onProcessStdout,
-      onProcessStderr,
-    });
+    const onStdout = vi.fn();
+    const onStderr = vi.fn();
+    const kernel = new BrowserKernel({ onStdout, onStderr });
     const handle = (
       internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void }
     ).handleWorkerMessage.bind(internals(kernel));
@@ -705,8 +702,8 @@ describe("BrowserKernel", () => {
     handle({ type: "stdout", pid: 41, data: stdout });
     handle({ type: "stderr", pid: 314, data: stderr });
 
-    expect(onProcessStdout).toHaveBeenCalledWith(41, stdout);
-    expect(onProcessStderr).toHaveBeenCalledWith(314, stderr);
+    expect(onStdout).toHaveBeenCalledWith(41, stdout);
+    expect(onStderr).toHaveBeenCalledWith(314, stderr);
   });
 
   it("reports a worker-level error as a host diagnostic, not guest stderr", async () => {
