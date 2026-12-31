@@ -1,7 +1,7 @@
 /*
  * A guest TCP client for host TCP services (host/test/host-tcp-service.test.ts).
  *
- *   host-tcp-service-client ADDR PORT BYTES [bound-effective]
+ *   host-tcp-service-client ADDR PORT BYTES [bound-effective | from SOURCE]
  *
  * Connects to ADDR:PORT with a blocking connect(), sends BYTES bytes of a
  * repeating pattern, half-closes (SHUT_WR), then reads the reply to EOF while
@@ -11,6 +11,7 @@
  * With BYTES 0 it requires connect() to fail with ECONNREFUSED.
  * bound-effective binds a source port and changes only effective IDs before
  * connect(), so the host's peer report can be compared with the guest's IDs.
+ * from binds the address SOURCE, with a port of the system's choice.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -25,8 +26,10 @@
 static unsigned char pattern_at(size_t i) { return (unsigned char)("kandelo-host-service\n"[i % 21]); }
 
 int main(int argc, char **argv) {
-	if (argc != 4 && (argc != 5 || strcmp(argv[4], "bound-effective") != 0)) {
-		fprintf(stderr, "usage: %s ADDR PORT BYTES [bound-effective]\n", argv[0]);
+	int effective = argc == 5 && strcmp(argv[4], "bound-effective") == 0;
+	int from = argc == 6 && strcmp(argv[4], "from") == 0;
+	if (argc != 4 && !effective && !from) {
+		fprintf(stderr, "usage: %s ADDR PORT BYTES [bound-effective | from SOURCE]\n", argv[0]);
 		return 2;
 	}
 	size_t total = strtoul(argv[3], NULL, 10);
@@ -34,7 +37,12 @@ int main(int argc, char **argv) {
 	if (inet_pton(AF_INET, argv[1], &sa.sin_addr) != 1) { fprintf(stderr, "bad address\n"); return 2; }
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) { perror("socket"); return 1; }
-	if (argc == 5) {
+	if (from) {
+		struct sockaddr_in source = { .sin_family = AF_INET };
+		if (inet_pton(AF_INET, argv[5], &source.sin_addr) != 1) { fprintf(stderr, "bad source\n"); return 2; }
+		if (bind(fd, (struct sockaddr *)&source, sizeof source) != 0) { perror("bind"); return 1; }
+	}
+	if (effective) {
 		struct sockaddr_in source = { .sin_family = AF_INET, .sin_port = htons(31523) };
 		if (bind(fd, (struct sockaddr *)&source, sizeof source) != 0) { perror("bind"); return 1; }
 		if (setegid(2345) != 0 || seteuid(1234) != 0) { perror("set effective credentials"); return 1; }

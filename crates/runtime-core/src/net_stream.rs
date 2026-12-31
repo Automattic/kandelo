@@ -103,8 +103,8 @@ pub enum Outcome {
 struct Carried {
     pipes: Pipes,
     open: bool,
-    /// The program's port, or 0 as long as nobody chose one.
-    port: u16,
+    /// Where the program sends from: zeros for what nobody chose yet.
+    from: Endpoint,
     /// The outside has sent all it will.
     arrived: bool,
     /// The host knows that the program reads no more.
@@ -141,11 +141,8 @@ pub fn connect(
     let asked = if session::with(|session| session.reaches(to.address)) {
         session::with_machine(host, None, |session, machine| session.connect(made, to, source, machine))
     } else {
-        let link = crate::netif::outside_link().map(|link| link.address);
         let asked = match source {
-            // The gateway gives what it sends on an address of its own, so only
-            // this machine's can be behind it.
-            Some(from) if link.is_some() && from.address != [0; 4] && Some(from.address) != link => {
+            Some(from) if from.address != [0; 4] && !can_leave_from(from.address, host) => {
                 Err(Errno::EADDRNOTAVAIL)
             }
             Some(Endpoint { address, port }) => {
@@ -154,7 +151,7 @@ pub fn connect(
             None => host.host_net_connect(made.token as i32, &to.address, to.port, peer),
         };
         if asked.is_ok() {
-            carry(made, false, source.map_or(0, |from| from.port));
+            carry(made, false, source.unwrap_or_default());
             pump(made.token, host);
         }
         asked
@@ -174,13 +171,21 @@ pub fn accept(table: &mut ProcessTable, to: Endpoint, from: Endpoint) -> Result<
     let (pid, fd) = table.pick_tcp_listener_target(to.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
     let incoming = table.inject_connection(pid, fd, (from.address, from.port), to.address)?;
     let made = Pipes::pair(incoming);
-    carry(made, true, 0);
+    carry(made, true, Endpoint::default());
     Ok(made.token)
 }
 
-fn carry(pipes: Pipes, open: bool, port: u16) {
+/// Whether a connection that leaves the machine can come from `address`. That
+/// is what eth0 has. In a session that is the session's address, and a program
+/// may still have the one of the link that leads out.
+fn can_leave_from(address: [u8; 4], host: &mut dyn HostIO) -> bool {
+    crate::netif::is_own_address(address, host)
+        || crate::netif::outside_link().is_some_and(|link| link.address == address)
+}
+
+fn carry(pipes: Pipes, open: bool, from: Endpoint) {
     pipes.watch(Owner::Host(pipes.token));
-    let carried = Carried { pipes, open, port, arrived: false, unread: false, written: false };
+    let carried = Carried { pipes, open, from, arrived: false, unread: false, written: false };
     STREAMS.lock().carried.insert(pipes.token, carried);
 }
 
@@ -192,7 +197,7 @@ fn free_port() -> u16 {
     loop {
         let port = FIRST + NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % (u16::MAX - FIRST + 1);
         // There are more ports than a process table can have connections.
-        if streams.carried.values().all(|carried| carried.port != port) {
+        if streams.carried.values().all(|carried| carried.from.port != port) {
             return port;
         }
     }
@@ -289,18 +294,22 @@ impl Carried {
         true
     }
 
-    /// Where the connection comes from, as the program sees it. The host says
-    /// what it knows: the port of a real socket, or all of it for a service of
-    /// its own. The rest is this side of the gateway.
+    /// Where the connection comes from, as the program sees it. An address that
+    /// the program chose stays. For the rest the host says what it knows: the
+    /// port of a real socket, or all of it for a service of its own. What is
+    /// still open then is this side of the gateway.
     fn source(&mut self, host: &mut dyn HostIO) -> Endpoint {
         let (address, port) = host.host_net_local_endpoint(self.pipes.token as i32).unwrap_or_default();
-        self.port = match (port, self.port) {
+        self.from.port = match (port, self.from.port) {
             (0, 0) => free_port(),
             (0, chosen) => chosen,
             (port, _) => port,
         };
-        let address = if address == [0; 4] { crate::netif::OUTSIDE_LINK.address } else { address };
-        Endpoint { address, port: self.port }
+        self.from.address = [self.from.address, address, crate::netif::OUTSIDE_LINK.address]
+            .into_iter()
+            .find(|address| *address != [0; 4])
+            .unwrap_or_default();
+        self.from
     }
 
     fn receive(&mut self, host: &mut dyn HostIO) -> Result<(), Errno> {
