@@ -78,7 +78,7 @@ impl AddressSpace {
 
     fn install(mut self, proc: &mut crate::process::Process) {
         self.memory.set_data_limit(proc.rlimits[2][0]);
-        proc.memory = self.memory;
+        proc.memory = self.memory.into();
         proc.main_channel_addr = self.channel;
     }
 }
@@ -366,7 +366,8 @@ mod tests {
         let keep = sys_open(proc, &mut NoopHost, path, O_RDONLY, 0).unwrap();
         let close = sys_open(proc, &mut NoopHost, path, O_RDONLY | O_CLOEXEC, 0).unwrap();
         let high = sys_fcntl(proc, keep, wasm_posix_shared::fcntl_cmd::F_DUPFD_CLOEXEC, 256).unwrap();
-        proc.memory.set_brk(proc.memory.get_brk() + PAGE);
+        let grown = proc.memory.get_brk() + PAGE;
+        proc.memory.set_brk(grown);
         let brk = proc.memory.get_brk();
 
         // Nothing of the program that runs changes before the commit.

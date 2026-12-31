@@ -1,0 +1,1 @@
+**A `vfork()` child and its parent's threads no longer get the same memory.** They share one memory, but each side kept its own list of what was mapped there. Memory that the child took with `mmap()` or `malloc()` could be given to a thread of the parent at the same time, or again after the child had ended, and the program crashed or lost data.

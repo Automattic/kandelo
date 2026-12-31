@@ -308,7 +308,8 @@ impl MemoryManager {
         // The per-image latch for unenforced protection is not memory state:
         // keep a record logged while the change was pending.
         let unenforced_protection_seen = self.unenforced_protection_seen;
-        *self = plan.proposed;
+        let old = core::mem::replace(self, plan.proposed);
+        (self.shm_mappings, self.dri_bindings, self.displayed) = (old.shm_mappings, old.dri_bindings, old.displayed);
         self.unenforced_protection_seen |= unenforced_protection_seen;
         Ok(effect)
     }
@@ -336,6 +337,8 @@ impl MemoryManager {
             program_break: self.program_break, max_addr: self.max_addr,
             mmap_base: self.mmap_base, reserved_until: self.reserved_until,
             brk_limit: self.brk_limit, data_limit: self.data_limit, initial_brk: self.initial_brk,
+            // They stay where they are (`commit_memory_change`).
+            shm_mappings: IoBuffer::new(), dri_bindings: IoBuffer::new(), displayed: None,
             unenforced_protection_seen: self.unenforced_protection_seen })
     }
 

@@ -1587,7 +1587,7 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     // map needs the descriptor fence, which reads other processes' memory.
     let mirrors = unsafe { crate::memory::global_shared_mapping_table() };
     if (proc.memory.needs_shared_mapping_step(group) && (grouped || !proc.memory.shared_mappings_are_anonymous()))
-        || mirrors.sysv_mapping_count_for(pid) != 0
+        || mirrors.sysv_mapping_count_for(proc.memory_pid()) != 0
         || mirrors.has_kernel_file_backings()
         || (mirrors.has_file_backings() && descriptor_fence_for(nr, args) != DescriptorFence::None)
     {

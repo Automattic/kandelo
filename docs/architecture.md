@@ -1627,6 +1627,17 @@ instance, loader, and continuation controller. Only the calling parent thread
 stays parked in the asynchronous fork import; sibling pthreads continue to
 run.
 
+There is one record of what is mapped in that memory, for whoever maps it: the
+child's `Process::memory` is a handle of its parent's `MemoryManager`
+(`runtime_core::memory::ProcessMemory`), not a copy. Mapped GPU buffers and
+System V attachments are part of that record. The table of `MAP_SHARED` mappings
+and System V segments names the process that owns the memory
+(`Process::memory_pid`). A successful exec gives the child a memory of its own,
+and an exit only lets go of the handle. What the child mapped stays, because the
+heap in that memory can be in it. If the parent leaves first (another of its
+threads execs, or it ends), the child becomes the owner, and the table's entries
+move to its pid (`Process::leave_shared_memory`).
+
 The kernel marks the vfork child's independent Process record. A nested
 vfork and pthread clone fail with `EAGAIN`: a second borrower of the parked
 parent's memory would need stacked lifetimes the host does not provide.

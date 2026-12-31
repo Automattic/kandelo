@@ -548,7 +548,7 @@ pub(crate) fn bump_inherited_dri_bos(child: &Process) {
 struct DriMappingInheritance(crate::IoBuffer<crate::process::DriBoBinding>);
 impl DriMappingInheritance {
     fn acquire(parent: &Process) -> Result<Self, Errno> {
-        let bindings = crate::IoBuffer::copy_from(&parent.dri_bindings)?;
+        let bindings = crate::IoBuffer::copy_from(&parent.memory.dri_bindings)?;
         crate::dri::with_registry(|registry| {
             for (index, binding) in bindings.iter().enumerate() {
                 if bindings[..index].iter().any(|old| old.bo_id == binding.bo_id) { continue; }
@@ -1195,7 +1195,8 @@ impl ProcessTable {
         // A trapped process or failed launch may never execute close().
         // Retire the same kernel references as close, before discarding OFDs.
         let prepared_effect = crate::syscalls::rollback_owned_mapping_plans(&mut proc);
-        let mut dri_effects = crate::syscalls::collect_dri_mapping_releases(core::mem::take(&mut proc.dri_bindings));
+        proc.leave_shared_memory();
+        let mut dri_effects = crate::syscalls::collect_dri_mapping_releases(core::mem::take(&mut proc.memory.dri_bindings));
         dri_effects.extend(prepared_effect);
         dri_effects.extend(crate::syscalls::collect_owned_resource_removal_effects(&mut proc));
         let dri_ofds: Vec<_> = proc.ofd_table.iter()
@@ -1325,7 +1326,7 @@ impl ProcessTable {
         // Drop SysV shared-memory attachments that were still live when the
         // process exited or was reaped.
         let ipc = unsafe { crate::ipc::global_ipc_table() };
-        for mapping in &proc.shm_mappings {
+        for mapping in &proc.memory.shm_mappings {
             let _ = ipc.shmdt(mapping.shmid, pid);
         }
 
@@ -1861,7 +1862,12 @@ impl ProcessTable {
             if parent.vfork_child && mode == wasm_posix_shared::fork_contract::Mode::Vfork {
                 return Err(Errno::EAGAIN);
             }
-            let mappings = DriMappingInheritance::acquire(parent)?;
+            // A vfork child has them with its parent's memory.
+            let mappings = if mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+                DriMappingInheritance(crate::IoBuffer::new())
+            } else {
+                DriMappingInheritance::acquire(parent)?
+            };
             (
                 serialize_fork_state_with_growing_buffer(parent)?,
                 parent.blocked_for(caller_tid),
@@ -1942,13 +1948,7 @@ impl ProcessTable {
             child.admit_psync()?;
         }
         if child.vfork_child {
-            let parent = self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?;
-            if parent.psync_admitted {
-                // The child can create the first private-key object while
-                // borrowing the parent's address space.
-                parent.memory.retain_psync_address_space()?;
-            }
-            child.memory.inherit_address_space_identity(&parent.memory);
+            self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?.memory.prepare_loan(parent_pid)?;
         }
 
         // Prepare exact B1 resources before fallible publication. Keep both
@@ -1969,9 +1969,16 @@ impl ProcessTable {
             return Err(error);
         }
         entry.value_mut().owned_resources = owned.commit();
-        entry.value_mut().dri_bindings = dri_mappings.take();
+        if mode == wasm_posix_shared::fork_contract::Mode::Fork {
+            entry.value_mut().memory.dri_bindings = dri_mappings.take();
+        }
 
         self.processes.publish_io(entry);
+        if mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+            // Last, because a loan to a child that was never made would not end.
+            let borrowed = self.processes.get(&parent_pid).expect("the caller waits").memory.lend(child_pid);
+            self.processes.get_mut(&child_pid).expect("made just now").memory = borrowed;
+        }
 
         // Parent's fork-counter regression guardrail. The non-forking spawn
         // tests assert this stays put across a SYS_SPAWN, proving the new
@@ -3643,6 +3650,24 @@ mod wait_tests {
         assert!(table.processes.values().any(|proc| proc.memory.psync_mapping_key(shared + 0x10008) == shared_key));
     }
 
+    /// The child is dropped then, so nobody could end the loan.
+    #[test]
+    fn a_vfork_that_fails_late_lends_nothing() {
+        use wasm_posix_shared::fork_contract::Mode;
+
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        for allocation in [1, 2] {
+            FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.set(Some(allocation)));
+            let failed = table.fork_process_for_caller_with_mode(pid, pid, Mode::Vfork);
+            FAIL_FORK_REPLAY_ALLOCATION.with(|remaining| remaining.set(None));
+            assert_eq!(failed, Err(Errno::ENOMEM));
+            assert_eq!(table.get(pid).unwrap().memory.borrower(), None);
+        }
+        let child = table.fork_process_for_caller_with_mode(pid, pid, Mode::Vfork).unwrap();
+        assert_eq!(table.get(pid).unwrap().memory.borrower(), Some(child));
+    }
+
     /// A lock that one of them holds must wake the other
     /// (`syscalls::sys_futex`).
     #[test]
@@ -3669,11 +3694,13 @@ mod wait_tests {
             let bo = crate::dri::with_registry(|registry| registry.try_alloc(4,4,32).unwrap().id);
             // Publication into an owned IoBuffer requires admitted capacity,
             // even in a fixture whose BO has no descriptor owner.
-            table.get_mut(parent_pid).unwrap().dri_bindings.try_push(crate::process::DriBoBinding {addr:65536,len:65536,bo_id:bo,bo_offset:0}).unwrap();
+            table.get_mut(parent_pid).unwrap().memory.dri_bindings.try_push(crate::process::DriBoBinding {addr:65536,len:65536,bo_id:bo,bo_offset:0}).unwrap();
             let child_pid = table.fork_process_for_caller_with_mode(parent_pid,parent_pid,mode).unwrap();
-            let bindings = &table.get(child_pid).unwrap().dri_bindings;
+            let bindings = &table.get(child_pid).unwrap().memory.dri_bindings;
             assert_eq!(bindings.len(),1); assert_eq!((bindings[0].addr,bindings[0].len,bindings[0].bo_id),(65536,65536,bo));
-            assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).unwrap().refcount),2);
+            // A vfork child has no mapping of its own.
+            let mappings = if mode == Mode::Vfork { 1 } else { 2 };
+            assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).unwrap().refcount),mappings);
             let parent = table.remove_process(parent_pid).unwrap();
             assert!(!parent.dri_effects.contains(&crate::syscalls::DriReleaseEffect::DestroyBo(bo)));
             assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).unwrap().refcount),1);

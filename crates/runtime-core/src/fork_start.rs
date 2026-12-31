@@ -82,7 +82,7 @@ pub fn start(
         Ok(child) => Ok(ForkLaunch { child, continuation, root, slot }),
         Err(error) => {
             if let Some(slot) = slot {
-                returned(table, pid, slot);
+                returned(table, pid, slot, None);
             }
             Err(error)
         }
@@ -95,21 +95,27 @@ pub fn reserve(table: &mut ProcessTable, launch: &ForkLaunch) -> Result<(), Errn
     // It goes on from its saved stack, not from a flag.
     child.fork_child = false;
     child.thread_root = launch.root;
-    let root = launch.root.map(|root| (root.address, root.length));
-    let slot = launch.slot.map(|slot| (slot.address, slot.length));
-    for (address, length) in root.into_iter().chain(slot) {
-        if child.memory.reserve_host_region_at(address, length) != address {
+    if child.memory_pid() != child.pid {
+        // Both are reserved in its parent's memory, which it works in.
+        return Ok(());
+    }
+    if let Some(root) = launch.root {
+        if child.memory.reserve_host_region_at(root.address, root.length) != root.address {
             return Err(Errno::ENOMEM);
         }
     }
     Ok(())
 }
 
-/// The `vfork` child of `parent` no longer uses its memory. The image that
-/// lent `slot` may be gone.
-pub fn returned(table: &mut ProcessTable, parent: u32, slot: ThreadSlot) {
-    if let Some(proc) = table.get_mut(parent) {
-        let _ = proc.thread_slots.give_back(slot.id);
+/// The `vfork` child of `parent`, if one was made, no longer uses its memory.
+/// The image that lent `slot` may be gone, and the one that `parent` runs now
+/// may have lent its memory to another child.
+pub fn returned(table: &mut ProcessTable, parent: u32, slot: ThreadSlot, child: Option<u32>) {
+    let Some(proc) = table.get_mut(parent) else { return };
+    let _ = proc.thread_slots.give_back(slot.id);
+    let borrower = proc.memory.borrower().filter(|&borrower| Some(borrower) == child);
+    if let Some(child) = borrower.and_then(|child| table.get_mut(child)) {
+        child.leave_shared_memory();
     }
 }
 
@@ -200,9 +206,130 @@ mod tests {
         assert_eq!(start(&mut table, &mut host, pid, pid, Mode::Vfork), Err(Errno::EAGAIN));
         // An ordinary fork copies the memory.
         assert!(start(&mut table, &mut host, pid, pid, Mode::Fork).is_ok());
-        returned(&mut table, pid, slot);
+        returned(&mut table, pid, slot, Some(launch.child));
         let next = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
         assert_eq!(next.slot.unwrap().address, slot.address);
+    }
+
+    /// A `vfork` child of a process, and that process.
+    fn lent() -> (ProcessTable, GuestMemoryHost, u32, u32) {
+        let (mut table, mut host, pid) = setup();
+        let launch = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
+        reserve(&mut table, &launch).unwrap();
+        (table, host, pid, launch.child)
+    }
+
+    fn map(table: &mut ProcessTable, pid: u32) -> usize {
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_WRITE};
+        table.get_mut(pid).unwrap().memory.mmap_anonymous(0, PAGE as usize, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS)
+    }
+
+    fn mapped(table: &ProcessTable, pid: u32, at: usize) -> bool {
+        table.get(pid).unwrap().memory.is_mapped(at)
+    }
+
+    #[test]
+    fn a_vfork_child_and_its_parent_never_get_the_same_place() {
+        let (mut table, _, pid, child) = lent();
+        let places = [map(&mut table, pid), map(&mut table, child), map(&mut table, pid), map(&mut table, child)];
+        for (index, &at) in places.iter().enumerate() {
+            assert!(!places[..index].contains(&at), "{places:x?}");
+            assert!(mapped(&table, pid, at) && mapped(&table, child, at));
+        }
+        // Either can unmap what the other mapped.
+        table.get_mut(pid).unwrap().memory.munmap(places[1], PAGE as usize).unwrap();
+        assert!(!mapped(&table, child, places[1]));
+        // An ordinary child of the vfork child has a memory of its own.
+        let copy = table.fork_process_for_caller_with_mode(child, child, Mode::Fork).unwrap();
+        assert!(mapped(&table, copy, places[3]));
+        let own = map(&mut table, copy);
+        assert!(!mapped(&table, pid, own));
+    }
+
+    #[test]
+    fn what_a_vfork_child_maps_stays_when_it_ends_or_runs_a_program() {
+        use crate::syscalls::{commit_exec_state, sys_exit};
+        for how in ["exits", "is removed", "runs a program"] {
+            let (mut table, mut host, pid, child) = lent();
+            let at = map(&mut table, child);
+            table.get_mut(child).unwrap().record_shm_mapping(at, i32::MAX, 4096).unwrap();
+            table.get_mut(child).unwrap().memory.set_brk(0x0100_4000);
+            match how {
+                "exits" => sys_exit(table.get_mut(child).unwrap(), &mut host, 0),
+                "is removed" => drop(table.remove_process(child)),
+                _ => commit_exec_state(table.get_mut(child).unwrap(), &mut host, child).unwrap(),
+            }
+            let parent = table.get(pid).unwrap();
+            assert!(mapped(&table, pid, at), "the child {how}");
+            assert_eq!((parent.memory.get_brk(), parent.memory.shm_mappings.len()), (0x0100_4000, 1), "the child {how}");
+            assert_ne!(map(&mut table, pid), at);
+            if let Some(gone) = table.get(child) {
+                assert_eq!((gone.memory_pid(), gone.memory.shm_mappings.len()), (child, 0), "the child {how}");
+                assert!(!mapped(&table, child, at), "the child {how}");
+            }
+        }
+    }
+
+    /// The first child is still there when its parent has become another
+    /// program, which has a child of its own.
+    #[test]
+    fn the_end_of_one_loan_does_not_end_the_next() {
+        let (mut table, mut host, pid) = setup();
+        let first = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
+        crate::syscalls::commit_exec_state(table.get_mut(pid).unwrap(), &mut host, pid).unwrap();
+        let proc = table.get_mut(pid).unwrap();
+        proc.main_channel_addr = CHANNEL;
+        let slots = &mut proc.thread_slots;
+        *slots = Default::default();
+        slots.configure(4, 100, 16).unwrap();
+        let next = start(&mut table, &mut host, pid, pid, Mode::Vfork).unwrap();
+        returned(&mut table, pid, first.slot.unwrap(), Some(first.child));
+        assert_eq!(table.get(first.child).unwrap().memory_pid(), first.child);
+        assert_eq!(table.get(next.child).unwrap().memory_pid(), pid);
+        returned(&mut table, pid, next.slot.unwrap(), Some(next.child));
+        assert_eq!(table.get(next.child).unwrap().memory_pid(), next.child);
+    }
+
+    /// Another thread of the parent runs a program or exits, or a signal kills
+    /// it. The number of the parent can be that of another memory from then on.
+    #[test]
+    fn the_memory_is_the_childs_when_its_parent_goes_first() {
+        use crate::syscalls::{commit_exec_state, sys_exit};
+        for how in ["exits", "is removed", "runs a program"] {
+            let (mut table, mut host, pid, child) = lent();
+            assert_eq!(table.get(child).unwrap().memory_pid(), pid);
+            let at = map(&mut table, pid);
+            let proc = table.get_mut(pid).unwrap();
+            proc.record_shm_mapping(at, i32::MAX, 4096).unwrap();
+            proc.memory.retain_psync_address_space().unwrap();
+            let key = proc.memory.psync_mapping_key(at);
+            match how {
+                "exits" => sys_exit(proc, &mut host, 0),
+                "is removed" => drop(table.remove_process(pid)),
+                _ => commit_exec_state(proc, &mut host, pid).unwrap(),
+            }
+            let heir = table.get(child).unwrap();
+            assert_eq!((heir.memory_pid(), heir.memory.shm_mappings.len()), (child, 1), "the parent {how}");
+            assert!(heir.memory.is_mapped(at) && heir.memory.psync_mapping_key(at) == key, "the parent {how}");
+            assert_ne!(map(&mut table, child), at);
+            if let Some(gone) = table.get(pid) {
+                assert_eq!((gone.memory_pid(), gone.memory.shm_mappings.len()), (pid, 0), "the parent {how}");
+                assert!(!gone.memory.is_mapped(at), "the parent {how}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_data_limit_is_only_that_of_the_process_that_set_it() {
+        use crate::syscalls::{sys_brk, sys_setrlimit};
+        use wasm_posix_shared::rlimit::RLIMIT_DATA;
+        let (mut table, mut host, pid, child) = lent();
+        host.grow_limit = Some(u64::MAX);
+        let start = table.get(pid).unwrap().memory.get_brk();
+        sys_setrlimit(table.get_mut(child).unwrap(), RLIMIT_DATA, 0, 0).unwrap();
+        assert_eq!(sys_brk(table.get_mut(child).unwrap(), &mut host, start + 4096), start);
+        assert_eq!(sys_brk(table.get_mut(pid).unwrap(), &mut host, start + 4096), start + 4096);
+        assert_eq!(sys_brk(table.get_mut(child).unwrap(), &mut host, start + 8192), start + 4096);
     }
 
     #[test]
