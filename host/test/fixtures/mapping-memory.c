@@ -154,8 +154,10 @@ int main(int argc, char **argv)
     CHECK(mremap(d, PAGE, 2 * PAGE, MREMAP_MAYMOVE | MREMAP_FIXED, b) == b);
     CHECK(holds(b, PAGE, 9) && holds(b + PAGE, PAGE, 0) && holds(b + 2 * PAGE, PAGE, 3));
 
-    /* More than there can be. */
-    CHECK(map(0, (size_t)3 << 30, 0) == MAP_FAILED && errno == ENOMEM);
+    /* More than there is room for: all that a program may ever have, and it
+     * uses some already. A 32-bit libc refuses more than half of that itself. */
+    size_t most = (size_t)65535 * PAGE;
+    CHECK(map(0, most, 0) == MAP_FAILED && errno == ENOMEM);
     CHECK(holds(b, PAGE, 9));
 
     puts("MAPPING_MEMORY_PASS");
