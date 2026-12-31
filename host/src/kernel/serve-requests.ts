@@ -79,6 +79,8 @@ export function machineRequests<Program extends LaunchedImage>(
       return true;
     },
 
+    hear_terminal: ({ pid }) => runtime.hearTerminal(pid),
+
     export_rootfs_image() {
       if (!kernel().root.inKernel) throw new Error("rootfs export requires a VFS-backed kernel");
       return snapshotGate.runSnapshot(async () => {

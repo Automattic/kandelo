@@ -45,7 +45,10 @@ export interface SpawnOptions {
    * input at once. Not for a program with a terminal, which reads that.
    */
   stdin?: Uint8Array | "open";
-  /** Run the program on a terminal. */
+  /**
+   * Run the program on a terminal. Somebody must listen to it (`onPtyOutput`):
+   * once 64 KiB of its output are unread, the program waits.
+   */
   pty?: boolean;
   /** The terminal's first size, which the program finds when it starts. */
   ptyCols?: number;
@@ -124,8 +127,11 @@ export abstract class Computer {
 
   ptyResize(pid: number, rows: number, cols: number): void { internals(this).ptyResize(pid, rows, cols); }
 
-  /** Hear what the program on the terminal of `pid` writes, also what it wrote
-   * since it started. */
+  /**
+   * Hear what the program on the terminal of `pid` writes, also what it wrote
+   * since it started. A program that nobody hears waits once 64 KiB are unread.
+   * Who does not want the output gives a function that does nothing.
+   */
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void { internals(this).onPtyOutput(pid, callback); }
 
   // ── Files ──

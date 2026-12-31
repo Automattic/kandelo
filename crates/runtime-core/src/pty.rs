@@ -15,6 +15,10 @@ pub const DEFAULT_SLAVE_MODE: u32 = 0o620;
 /// Default capacity for PTY data buffers (bytes).
 const PTY_BUF_CAPACITY: usize = 4096;
 
+/// With so much output that nobody has read, a terminal takes no more, and who
+/// writes to it waits.
+pub const OUTPUT_LIMIT: usize = 64 * 1024;
+
 /// A pseudo-terminal pair: master ↔ slave connected through a line discipline.
 ///
 /// Data flow:
@@ -45,6 +49,11 @@ pub struct PtyPair {
     pub started_with: u32,
     /// The host knows that there is something to read.
     host_told: bool,
+    /// The host has read here: somebody listens to this terminal.
+    host_reads: bool,
+    /// The program that the host started here has ended, later than those with
+    /// a lower number.
+    ended: Option<u64>,
     /// The kernel's own last message, while nothing followed it.
     last_message: Option<String>,
 }
@@ -64,6 +73,8 @@ impl PtyPair {
             slave_refs: 0,
             started_with: 0,
             host_told: false,
+            host_reads: false,
+            ended: None,
             last_message: None,
         }
     }
@@ -233,8 +244,47 @@ impl PtyPair {
         self.terminal.take_eof()
     }
 
+    /// Whether a program may write.
+    ///
+    /// WHY the terminal then takes the whole write, however long: a blocking
+    /// write comes back when all is written, also on macOS, the BSDs and Linux,
+    /// and programs rely on that. There it waits in the middle. A held call
+    /// cannot do that here yet: once `crate::blocked_retry` keeps how much of a
+    /// write is done, as pipes need too, a terminal should take what it has room
+    /// for and let the rest wait. Until then the buffer can exceed its limit by
+    /// one write, which `crate::io_buffer` bounds (less than 15 MiB, else
+    /// `ENOMEM`), twice if each byte becomes two.
+    pub fn takes_output(&self) -> bool {
+        self.output_buf.len() < OUTPUT_LIMIT
+    }
+
+    /// Make room for what a program writes.
+    pub fn reserve_output(&mut self, data: &[u8]) -> Result<(), Errno> {
+        let room = data.len() + data.iter().filter(|&&byte| byte == b'\n').count();
+        self.output_buf.try_reserve(room).map_err(|_| Errno::ENOMEM)
+    }
+
+    /// Output was read or discarded. `took_output`: what [`Self::takes_output`]
+    /// said before that. Tell who waits if it has changed.
+    fn output_taken(&mut self, took_output: bool) {
+        if !took_output && self.takes_output() {
+            // One long write must not keep its memory for the terminal's life.
+            self.output_buf.shrink_to(OUTPUT_LIMIT);
+            use wasm_posix_shared::epoll::{EPOLLOUT, EPOLLWRNORM};
+            crate::epoll::notify(crate::epoll::Source::Pty(self.index, false), EPOLLOUT | EPOLLWRNORM);
+        }
+    }
+
+    /// Discard all output that has not been read.
+    pub fn flush_output(&mut self) {
+        let took_output = self.takes_output();
+        self.output_buf.clear();
+        self.output_taken(took_output);
+    }
+
     /// Write from the slave side. Does output processing (OPOST) and puts
-    /// data into the output buffer for the master to read.
+    /// data into the output buffer for the master to read. A program asks
+    /// [`Self::takes_output`] first; the kernel's own messages always go in.
     pub fn slave_write(&mut self, data: &[u8]) -> usize {
         if !data.is_empty() {
             self.last_message = None;
@@ -291,10 +341,12 @@ impl PtyPair {
 
     /// Read from the master side (reads slave's output).
     pub fn master_read(&mut self, buf: &mut [u8]) -> usize {
+        let took_output = self.takes_output();
         let n = buf.len().min(self.output_buf.len());
         for i in 0..n {
             buf[i] = self.output_buf.pop_front().unwrap();
         }
+        self.output_taken(took_output);
         n
     }
 
@@ -325,6 +377,17 @@ fn get_table() -> &'static mut [Option<PtyPair>; MAX_PTYS] {
 /// Allocate a new PTY pair. Returns the index (pty number) or None if full.
 pub fn alloc_pty(owner_uid: u32, owner_gid: u32) -> Option<usize> {
     let table = get_table();
+    if table.iter().all(Option::is_some) {
+        // WHY: the host has the master side of a terminal that it started a
+        // program on, and need not ever listen to it. The last output of
+        // programs that have ended must not keep others from starting.
+        let unheard = |pty: &PtyPair| pty.ended.filter(|_| pty.slave_refs == 0 && !pty.host_reads);
+        let oldest = table.iter().enumerate()
+            .filter_map(|(at, slot)| Some((unheard(slot.as_ref()?)?, at))).min();
+        if let Some((_, at)) = oldest {
+            table[at] = None;
+        }
+    }
     for (i, slot) in table.iter_mut().enumerate() {
         if slot.is_none() {
             let mut pair = PtyPair::new(owner_uid, owner_gid);
@@ -352,7 +415,9 @@ pub fn started_with(pid: u32) -> Option<usize> {
 /// Process `pid` has ended. If the host started it on a terminal, nobody may
 /// write there any more.
 pub fn process_ended(pid: u32) {
+    let ended = get_table().iter().flatten().filter_map(|pty| pty.ended).max().map_or(0, |last| last + 1);
     if let Some(pty) = started_with(pid).and_then(get_pty) {
+        pty.ended = Some(ended);
         pty.tell_host();
     }
 }
@@ -360,10 +425,11 @@ pub fn process_ended(pid: u32) {
 /// Read what programs wrote to the terminal that the host started `pid` with. 0:
 /// that is all for now. The host closes its side once nobody can write there any
 /// more: `ended` says that `pid` has ended, and then only an open slave side can.
-/// It is `ENOENT` from then on.
+/// It is `ENOENT` from then on. Until the host reads, the output stays here.
 pub fn read_for_host(pid: u32, ended: bool, buf: &mut [u8]) -> Result<usize, Errno> {
     let index = started_with(pid).ok_or(Errno::ENOENT)?;
     let pty = get_pty(index).ok_or(Errno::ENOENT)?;
+    pty.host_reads = true;
     let read = pty.master_read(buf);
     if read == 0 {
         pty.host_told = false;
@@ -767,6 +833,72 @@ mod tests {
         pty.process_master_input(b'\n');
         let n = pty.slave_read(&mut buf);
         assert_eq!(&buf[..n], b"\n");
+    }
+
+    /// A terminal as `start_on_terminal` makes it, whose program has ended.
+    fn ended_terminal(pid: u32) -> Option<usize> {
+        let index = alloc_pty(0, 0)?;
+        let pty = get_pty(index).unwrap();
+        (pty.started_with, pty.master_refs, pty.slave_refs) = (pid, 1, 1);
+        pty.slave_write(b"last words");
+        pty.close_slave();
+        process_ended(pid);
+        Some(index)
+    }
+
+    #[test]
+    fn a_terminal_takes_no_write_while_it_is_full_but_never_a_part_of_one() {
+        let mut pty = PtyPair::new(0, 0);
+        pty.slave_write(&[b'x'; OUTPUT_LIMIT - 1]);
+        assert!(pty.takes_output());
+        assert_eq!(pty.slave_write(&[b'y'; 3 * OUTPUT_LIMIT]), 3 * OUTPUT_LIMIT);
+        assert!(!pty.takes_output());
+        assert!(pty.output_buf.capacity() > 2 * OUTPUT_LIMIT);
+        // What the kernel says goes in all the same.
+        pty.tell_person("out of memory");
+        let mut buf = [0; 4096];
+        while !pty.takes_output() {
+            assert!(pty.master_read(&mut buf) > 0);
+        }
+        assert!(pty.output_buf.capacity() <= 2 * OUTPUT_LIMIT, "it gives the memory back");
+        pty.slave_write(&[b'z'; OUTPUT_LIMIT]);
+        assert!(!pty.takes_output());
+        pty.flush_output();
+        assert!(pty.takes_output() && !pty.master_has_data());
+    }
+
+    #[test]
+    fn the_host_reads_late_what_an_ended_program_wrote() {
+        let _pty_table = test_table_lock();
+        reset_table();
+        let index = ended_terminal(7).unwrap();
+        let mut buf = [0; 64];
+        assert_eq!(read_for_host(7, true, &mut buf), Ok(10));
+        assert_eq!(&buf[..10], b"last words");
+        assert_eq!(read_for_host(7, true, &mut buf), Err(Errno::ENOENT));
+        assert!(get_pty(index).is_none());
+        reset_table();
+    }
+
+    #[test]
+    fn terminals_that_nobody_listened_to_make_room_for_others() {
+        let _pty_table = test_table_lock();
+        reset_table();
+        for pid in 1..=MAX_PTYS as u32 {
+            ended_terminal(pid).unwrap();
+        }
+        // The host reads the oldest one, and a program still has the next.
+        read_for_host(1, false, &mut [0; 4]).unwrap();
+        get_pty(started_with(2).unwrap()).unwrap().slave_refs = 1;
+        let index = alloc_pty(0, 0).unwrap();
+        assert_eq!(started_with(3), None, "the oldest of the others goes");
+        assert!(started_with(1).is_some() && started_with(2).is_some() && started_with(4).is_some());
+        assert_eq!(get_pty(index).unwrap().started_with, 0);
+        for pid in 4..=MAX_PTYS as u32 {
+            read_for_host(pid, false, &mut [0; 4]).unwrap();
+        }
+        assert_eq!(alloc_pty(0, 0), None, "all of them are in use");
+        reset_table();
     }
 
     #[test]

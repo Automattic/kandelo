@@ -622,6 +622,7 @@ host/test/transfer-kernel-wait.test.ts	prepared-product
 host/test/trap-signals.test.ts	source-only
 host/test/udp-between-processes.test.ts	prepared-product
 host/test/unfetched-file-read.test.ts	prepared-product
+host/test/unheard-terminal.test.ts	prepared-product
 host/test/unix-dgram-cross-process.test.ts	prepared-product
 host/test/unix-listener-exec.test.ts	prepared-product
 host/test/unprototyped-calls.test.ts	prepared-product

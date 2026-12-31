@@ -126,7 +126,8 @@ export interface InternalOptions {
    * restarted GPU worker serves. The kernel decides; this only reports.
    */
   onGpuDeviceState?: (state: GpuDeviceState) => void;
-  /** Hears all terminals, instead of `onPtyOutput(pid, ...)` for each. */
+  /** Hears all terminals from the start, instead of `onPtyOutput(pid, ...)` for
+   * each. */
   onPtyOutput?: (pid: number, data: Uint8Array) => void;
   /** Called as lazy VFS files or archives are fetched on demand. */
   onLazyDownload?: (event: LazyDownloadEvent) => void;
@@ -188,15 +189,12 @@ function startError({ error, recovery }: InitErrorMessage): Error {
   }
 }
 
-/** The most output of a terminal that is kept until somebody listens to it. */
-const MAX_EARLY_PTY_OUTPUT_BYTES = 64 * 1024;
-const MAX_EARLY_PTY_OUTPUT_CHUNKS = 4_096;
-
 /** `Own` are the messages that only this host sends. */
 export abstract class Machine<Own extends { type: string }> {
   protected abstract options: MachineOptions;
   readonly #terminalListeners = new Map<number, (data: Uint8Array) => void>();
-  private readonly earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
+  /** The terminals whose first output is on its way here, by process. */
+  readonly #hearing = new Map<number, Promise<void>>();
   /** For messages to a developer. A bundler may rename the class. */
   protected abstract readonly hostName: string;
   protected initialized = false;
@@ -344,10 +342,9 @@ export abstract class Machine<Own extends { type: string }> {
         options.onStderr?.(shared.pid, shared.data);
         return true;
       case "pty_output": {
-        const { pid, data } = shared, listener = this.#terminalListeners.get(pid);
+        const { pid, data } = shared;
         if (options.onPtyOutput) options.onPtyOutput(pid, data);
-        else if (listener) listener(data);
-        else this.#keepEarlyTerminalOutput(pid, data);
+        else this.#terminalListeners.get(pid)?.(data);
         return true;
       }
       case "exchange_range_request":
@@ -457,11 +454,11 @@ export abstract class Machine<Own extends { type: string }> {
       ? new Uint8Array(program).buffer : program.slice(0);
     const startedAfter = this.#exitSequence;
     const pid = await this.ask({
-      type: "run_program", program: file, ownedJob, terminal: pty,
+      type: "run_program", program: file, ownedJob, hear: pty && this.options.onPtyOutput !== undefined,
       order: encodeOwnerProgram({
         ...how, argv, env: this.environment(env), terminal: pty ? { rows: ptyRows, columns: ptyCols } : undefined,
       }),
-      stdin: stdin === "open" ? undefined : stdin,
+      stdin: pty || stdin === "open" ? undefined : stdin,
     }, typeof file === "string" ? [] : [file]) as number;
     const exit = this.#exitOf(pid, startedAfter);
     this.options.onProcessEvent?.({ kind: "spawn", pid });
@@ -477,6 +474,12 @@ export abstract class Machine<Own extends { type: string }> {
 
   /** Process `pid` has ended. */
   protected takeExit(pid: number, status: number): void {
+    // Its owner has asked for the output, which comes before the end.
+    const hearing = this.#hearing.get(pid);
+    if (hearing) {
+      void hearing.then(() => this.takeExit(pid, status));
+      return;
+    }
     const resolver = this.#exitResolvers.get(pid);
     if (resolver) {
       this.#exitResolvers.delete(pid);
@@ -584,7 +587,7 @@ export abstract class Machine<Own extends { type: string }> {
     this.#following.clear();
     this.#vfsWatches.clear();
     this.#terminalListeners.clear();
-    this.earlyPtyOutput.clear();
+    this.#hearing.clear();
   }
 
   /** Say what went wrong while the machine ended, if anything did. */
@@ -956,30 +959,19 @@ export abstract class Machine<Own extends { type: string }> {
   }
 
   /** Hear what the program on the terminal of `pid` writes, also what it wrote
-   * before this call: it runs already when `spawn` says its number. */
+   * before this call: it runs already when `spawn` says its number. Until then
+   * the terminal keeps it, and once that is full, who writes there waits. */
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
-    const early = this.earlyPtyOutput.get(pid);
-    if (early?.overflowed) {
-      throw new Error(`PTY output of process ${pid} exceeded ${MAX_EARLY_PTY_OUTPUT_BYTES} bytes or ${
-        MAX_EARLY_PTY_OUTPUT_CHUNKS} chunks before anybody listened`);
-    }
     this.#terminalListeners.set(pid, callback);
-    this.earlyPtyOutput.delete(pid);
-    for (const chunk of early?.chunks ?? []) callback(chunk);
-  }
-
-  /** Keep output for `onPtyOutput`. Of a terminal that nobody listens to for too
-   * long, nothing is kept, and `onPtyOutput` says so. */
-  #keepEarlyTerminalOutput(pid: number, data: Uint8Array): void {
-    let early = this.earlyPtyOutput.get(pid);
-    if (early === undefined) this.earlyPtyOutput.set(pid, early = { chunks: [], bytes: 0, overflowed: false });
-    if (early.overflowed || data.byteLength === 0) return;
-    early.bytes += data.byteLength;
-    early.chunks.push(data);
-    if (early.bytes > MAX_EARLY_PTY_OUTPUT_BYTES || early.chunks.length > MAX_EARLY_PTY_OUTPUT_CHUNKS) {
-      early.chunks = [];
-      early.overflowed = true;
-    }
+    if (this.options.onPtyOutput) return;
+    const hearing: Promise<void> = this.ask({ type: "hear_terminal", pid }).catch((error: unknown) => {
+      if (!this.shuttingDown && this.kernelFatalError === null) {
+        console.warn(`[${this.hostName}] terminal output of process ${pid} failed:`, error);
+      }
+    }).then(() => {
+      if (this.#hearing.get(pid) === hearing) this.#hearing.delete(pid);
+    });
+    this.#hearing.set(pid, hearing);
   }
 
   /** Processes for which input was thrown away, and the page was told so. */
