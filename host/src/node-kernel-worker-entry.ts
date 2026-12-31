@@ -1,26 +1,16 @@
-import { endComputer } from "./end-computer";
+/**
+ * The kernel Worker (`computer-worker.ts`) on Node.js: a worker_thread, so that
+ * the kernel does not share an event loop with the owner. Sharing one made it
+ * three to four times slower. The messages are in node-kernel-protocol.ts.
+ */
+import { ComputerWorker, type ComputerParts } from "./computer-worker";
 import type { ExportRootfsImageToFileMessage } from "./kernel-protocol-shared";
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { Session as InspectorSession } from "node:inspector";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
-import type { ServiceNetwork } from "./networking/service-network";
 import { readSyscallCounts } from "./process-answers";
 import { MACHINE_REQUEST, readTexts } from "./machine-request";
-import { machineRequests, type ServedRequest } from "./machine-requests";
-/**
- * Node.js kernel worker entry point — general-purpose, message-based.
- *
- * Runs CentralizedKernelWorker in a dedicated worker_thread so the kernel's
- * Atomics.waitAsync event loop runs independently of the main thread's libuv
- * loop. This eliminates the 3-4x throughput penalty observed when the kernel
- * shares the main thread.
- *
- * Protocol (see node-kernel-protocol.ts):
- *   Main → Worker: init, run_program, machine_request, terminate_process, destroy
- *   Worker → Main: ready, response, exit, stdout, stderr, host_diagnostic,
- *                  pty_output, lazy_download, disk_storage
- */
 import { parentPort } from "node:worker_threads";
 import {
   closeSync,
@@ -46,11 +36,9 @@ import type { ResolvedStore } from "./vfs/resolved-store";
 import { openNodeDeferredByteStorage } from "./vfs/node-deferred-byte-storage";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CentralizedKernelWorker } from "./kernel-worker";
 import { HostDirectories, NodePlatformIO, type ProgramFiles } from "./vfs/host-directories";
 import { HostFileTable } from "./vfs/host-file-table";
 import { nodeDiskDirectory } from "./vfs/node-overlay-storage";
-import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError } from "./vfs/saved-computer";
 import {
   NodeTimeProvider,
 } from "./vfs";
@@ -62,12 +50,10 @@ import { createClosedLazyAssetFetcher, createClosedLazyAssetSourceFetcher } from
 import { TcpNetworkBackend } from "./networking/tcp-backend";
 import { OfflineEgressBackend } from "./networking/offline-egress-backend";
 import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
-import type { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
 import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
 import { createProcessMemoryRetirementPressureHook } from "./process-memory";
 import { v8Collector } from "./v8-collector";
-import type { ProcessMemories } from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
 import type {
   MainToKernelMessage,
@@ -75,11 +61,9 @@ import type {
   InitMessage,
   NodePlatform,
 } from "./node-kernel-protocol";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { closeKernelRealmStorage } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
-import { ProgramRuntime } from "./program-runtime";
-import { startComputer } from "./start-computer";
+import type { LaunchedImage } from "./program-launcher";
 
 if (!parentPort) {
   throw new Error("node-kernel-worker-entry must run in a worker_thread");
@@ -89,11 +73,7 @@ const port = parentPort;
 
 // --- State ---
 
-let kernelWorker: CentralizedKernelWorker;
-let hasMemoryGroups = false;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
-let workerAdapter: SupervisedWorkerAdapter;
-let processMemories: ProcessMemories;
 const reclamationMeasurementPressure = (() => {
   const configured = process.env.KANDELO_RECLAIM_PRESSURE_BYTES;
   if (configured === undefined) return undefined;
@@ -123,87 +103,10 @@ const processMemoryRetirementPressureHook =
     v8Collector(),
   );
 let resolvedStore: ResolvedStore | undefined;
-let initReady = false;
-let kernelFatalReported = false;
 /** Per-boot scratch directory; cleaned up on `destroy`. Only set when the
  *  worker mounts host directories from the default mount spec. */
 let sessionDir: string | null = null;
 let nodeImageReader: NodeImageReader | null = null;
-
-const vforkMechanismTraceEnabled = Boolean(process.env.KERNEL_SYSCALL_LOG);
-
-/** The programs of this machine; see program-runtime.ts. */
-const runtime = new ProgramRuntime({
-  kernel: () => kernelWorker,
-  memories: () => processMemories,
-  hasMemoryGroups: () => hasMemoryGroups,
-  createWorker: (init) => workerAdapter.createWorker(init),
-  post: (message) => post(message),
-  publishExit: (pid, _image, status) => post({ type: "exit", pid, status }),
-  imageFields: () => ({}),
-  terminationProvesQuiescence: true,
-  tracing: () => vforkMechanismTraceEnabled,
-  wantsTestFault: (variable) => process.env[variable] === "once",
-  fatal: (error) => terminatePoisonedKernelWorker(error),
-});
-const {
-  creators: processMemoryCreators, jobs: ownedJobs,
-} = runtime;
-const { reportHostDiagnostic } = runtime.lifecycle;
-
-function post(msg: KernelToMainMessage, transfer?: ArrayBuffer[]) {
-  if ((msg.type === "stdout" || msg.type === "stderr") && ownedJobs.output(msg.pid, msg.type, msg.data)) return;
-  if (msg.type === "exit") ownedJobs.exited(msg.pid, msg.status);
-  port.postMessage(msg, transfer ?? []);
-}
-
-function terminatePoisonedKernelWorker(error: Error): void {
-  closeNetwork();
-  if (kernelFatalReported) return;
-  kernelFatalReported = true;
-  const detail = formatHostErrorDiagnostic(error);
-  try {
-    try {
-      reportHostDiagnostic({
-        pid: 0,
-        source: "kernel fatal",
-        message: `[node-kernel-worker] fatal kernel instance failure: ${detail}`,
-      });
-    } catch (reportError) {
-      console.error(
-        "[node-kernel-worker] could not report fatal diagnostic:",
-        reportError,
-      );
-    }
-    try {
-      post({ type: "kernel_fatal", error: detail });
-    } catch (postError) {
-      console.error(
-        "[node-kernel-worker] could not post fatal state:",
-        postError,
-      );
-    }
-  } finally {
-    // WHY: a trapped kernel export can strand Rust's global transfer
-    // reservation in Executing state. Do not call back into that generation;
-    // terminate its process workers directly and stop this worker thread.
-    runtime.terminateAll();
-    void cleanupSessionDir().catch(error => {
-      console.warn("[node-kernel-worker] fatal storage cleanup failed", error);
-    });
-    queueMicrotask(() => process.exit(1));
-  }
-}
-
-function reportWorkerProtocolError(message: string): void {
-  reportHostDiagnostic({
-    pid: 0,
-    source: "worker protocol",
-    message: `[node-kernel-worker] ${message}`,
-  });
-}
-
-// --- Init ---
 
 /**
  * Resolve a repository-served address before the transport fetches it. Every
@@ -242,20 +145,15 @@ function createRepoLazyAssetFetcher(): LazyFetch {
 function programFiles(platform: NodePlatform): ProgramFiles {
   return {
     table: new HostFileTable(platform.openHostFiles),
-    close: (handle) => post({ type: "close_host_file", handle }),
+    close: (handle) => computer.post({ type: "close_host_file", handle }),
   };
 }
 
 /** The host directories of a machine whose kernel serves `/`. */
-async function mountHostDirectories(platform: NodePlatform): Promise<HostDirectories> {
+function mountHostDirectories(platform: NodePlatform): HostDirectories {
   sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
-  try {
-    const seeds = copySessionSeedTrees(platform.sessionSeedTrees ?? [], sessionDir);
-    return new HostDirectories([...seeds, ...(platform.extraMounts ?? [])], new NodeTimeProvider(), programFiles(platform));
-  } catch (error) {
-    await cleanupSessionDir();
-    throw error;
-  }
+  const seeds = copySessionSeedTrees(platform.sessionSeedTrees ?? [], sessionDir);
+  return new HostDirectories([...seeds, ...(platform.extraMounts ?? [])], new NodeTimeProvider(), programFiles(platform));
 }
 
 let repoLazyAssetResolver: NodeLazyAssetResolver | undefined;
@@ -265,7 +163,7 @@ const storageCloseLedger = new StorageCloseLedger();
 
 function cleanupSessionDir(): Promise<void> {
   sessionCleanup ??= closeKernelRealmStorage([
-    () => kernelWorker?.disposeRootfsDeferredTransport(),
+    () => computer.kernel?.disposeRootfsDeferredTransport(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
     () => { nodeImageReader?.close(); nodeImageReader = null; },
@@ -286,13 +184,6 @@ function cleanupSessionDir(): Promise<void> {
     sessionDir = null;
   });
   return sessionCleanup;
-}
-
-let services: ServiceNetwork | undefined;
-
-function closeNetwork(): void {
-  kernelWorker?.sessionLinks.dispose();
-  services?.dispose();
 }
 
 async function acquireRootfsStorageLock(path: string): Promise<import("node:sqlite").DatabaseSync> {
@@ -332,9 +223,7 @@ function nodeMachineUsage(
   };
 }
 
-async function handleInit(msg: InitMessage) {
-  const { config, lazyFiles, platform, savedComputer, supervisorPort } = msg;
-  initReady = false;
+async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: InitMessage): Promise<ComputerParts> {
   if (platform.imageFile !== undefined) {
     if (platform.image !== undefined) throw new Error("rootfs image cannot have both file and in-memory sources");
     nodeImageReader = NodeImageReader.open(platform.imageFile);
@@ -349,13 +238,13 @@ async function handleInit(msg: InitMessage) {
   if (platform.enableTcpNetwork && platform.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }
-  const io: PlatformIO = image === undefined ? new NodePlatformIO(programFiles(platform)) : await mountHostDirectories(platform);
+  const io: PlatformIO = image === undefined ? new NodePlatformIO(programFiles(platform)) : mountHostDirectories(platform);
   if (platform.enableTcpNetwork) io.network = new TcpNetworkBackend({ udp: platform.enableUdpNetwork });
   else if (platform.offlineEgressLink) io.network = new OfflineEgressBackend();
   const fromRepository = image !== undefined && lazyFiles.closedAssets === undefined && platform.lazyAssetSources === undefined;
   if (image !== undefined && savedComputer !== undefined) resolvedStore = openNodeDeferredByteStorage(sessionDir!);
 
-  await startComputer(msg, runtime, {
+  return {
     supervisor: {
       postMessage: (message, transfer) =>
         supervisorPort.postMessage(message, (transfer ?? []) as unknown as import("node:worker_threads").Transferable[]),
@@ -382,15 +271,6 @@ async function handleInit(msg: InitMessage) {
     prepareLazyFile: fromRepository ? prepareRepoLazyAsset : undefined,
     resolvedStore,
     memories: { pressCollector: processMemoryRetirementPressureHook },
-    made: ({ kernel, workers, services: network }) => {
-      kernelWorker = kernel;
-      workerAdapter = workers;
-      services = network;
-    },
-    openedMemories: (memories) => {
-      processMemories = memories;
-      hasMemoryGroups = config.memoryGroups !== undefined;
-    },
     disk: async () => {
       persistentOverlayLock = await acquireRootfsStorageLock(savedComputer!.name);
       return nodeDiskDirectory(savedComputer!.name, storageCloseLedger);
@@ -404,21 +284,8 @@ async function handleInit(msg: InitMessage) {
         : readTexts(await kernel.requests.ask(MACHINE_REQUEST.listDownloads, ""));
       repoLazyAssetResolver = new NodeLazyAssetResolver(names.filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)));
     },
-    fatal: terminatePoisonedKernelWorker,
-    post,
-  });
-  initReady = true;
-  post({ type: "ready" });
+  };
 }
-
-// --- Spawn ---
-
-// --- Process lifecycle callbacks ---
-
-// --- Terminate ---
-
-// --- Destroy ---
-
 
 // Diagnostics for memory measurements: this Worker's peak JavaScript heap,
 // sampled while the host runs.
@@ -458,19 +325,16 @@ async function writeHeapProfile(): Promise<void> {
 /** For memory measurements: the kernel's memory never shrinks, so its size at the
  * end is the most of the whole run. */
 async function reportMemory(): Promise<void> {
-  if (process.env.KANDELO_MEMORY_REPORT !== "1" || !kernelWorker) return;
-  console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
-  const direct = kernelWorker.directStats();
-  const counts = readSyscallCounts(await kernelWorker.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
+  const { kernel } = computer;
+  if (process.env.KANDELO_MEMORY_REPORT !== "1" || !kernel) return;
+  console.error(`[memory] kernel-linear-bytes=${kernel.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
+  const direct = kernel.directStats();
+  const counts = readSyscallCounts(await kernel.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
   for (const { nr, direct: served, fallback } of counts) {
     console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
   }
   if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);
 }
-
-// --- PTY ---
-
-// --- External HTTP request bridge ---
 
 /** A portable image gets its name when it is complete. */
 async function writeNewFile<Result>(
@@ -514,66 +378,41 @@ async function writeNewFile<Result>(
   }
 }
 
-// --- Message dispatch ---
-
-const serve = machineRequests({
-  kernel: () => kernelWorker,
-  services: () => services!,
-  ready: () => initReady,
-  runtime,
-  post,
+const computer: ComputerWorker<LaunchedImage, InitMessage, KernelToMainMessage> = new ComputerWorker({
+  send: (message, transfer) => port.postMessage(message, transfer as unknown as import("node:worker_threads").Transferable[]),
+  storage: storageCloseLedger,
+  programs: {
+    publishExit: (pid, _image, status) => computer.post({ type: "exit", pid, status }),
+    imageFields: () => ({}),
+    terminationProvesQuiescence: true,
+    tracing: () => Boolean(process.env.KERNEL_SYSCALL_LOG),
+    wantsTestFault: (variable) => process.env[variable] === "once",
+  },
+  prepare,
+  started: () => computer.post({ type: "ready" }),
+  startFailed: cleanupSessionDir,
   openTemporary: () => {
     if (sessionDir === null) throw new Error("Rootfs snapshot requires a session directory");
     return openNodeDeferredByteStorage(sessionDir);
   },
-  writeFile: (message, write) => storageCloseLedger.run(() => writeNewFile(message, write)),
-  async end() {
+  writeFile: writeNewFile,
+  async ending() {
     await reportMemory();
     await writeHeapProfile();
-    return endComputer(runtime, {
-      kernel: () => kernelWorker, workers: () => workerAdapter,
-      stop() { initReady = false; closeNetwork(); },
-      // A program that is starting may wait for its file.
-      cancel: () => repoLazyAssetResolver?.close(),
-      async close() {
-        kernelWorker?.shutdownPcmTransport();
-        await kernelWorker?.shutdownKgpu();
-        await cleanupSessionDir();
-      },
+  },
+  // A program that is starting may wait for its file.
+  cancel: () => repoLazyAssetResolver?.close(),
+  async close() {
+    computer.kernel?.shutdownPcmTransport();
+    await computer.kernel?.shutdownKgpu();
+    await cleanupSessionDir();
+  },
+  die() {
+    void cleanupSessionDir().catch((error: unknown) => {
+      console.warn("[node-kernel-worker] fatal storage cleanup failed", error);
     });
+    queueMicrotask(() => process.exit(1));
   },
 });
 
-port.on("message", (msg: MainToKernelMessage) => {
-  switch (msg.type) {
-    case "init":
-      void processMemoryCreators.run("kernel initialization", async () => {
-        try {
-          await handleInit(msg);
-        } catch (error) {
-          if (error instanceof UnconfirmedDiskError) kernelWorker.failPersistenceWriter(error);
-          try {
-            await cleanupSessionDir();
-          } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], `kernel initialization cleanup failed: ${cleanupError}`);
-          }
-          throw error;
-        }
-      }).catch((error) => {
-        closeNetwork();
-        initReady = false;
-        post({
-          type: "init_error",
-          error: formatHostErrorDiagnostic(error),
-          ...(error instanceof NoValidOverlayGenerationError
-            ? { recovery: "no-valid-overlay-generation" as const }
-            : error instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
-        });
-      });
-      break;
-    default:
-      if (!serve(msg satisfies ServedRequest)) {
-        reportWorkerProtocolError(`unknown main-thread message type: ${String((msg as { type?: unknown }).type)}`);
-      }
-  }
-});
+port.on("message", (message: MainToKernelMessage) => computer.receive(message));
