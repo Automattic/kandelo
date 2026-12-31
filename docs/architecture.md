@@ -2029,9 +2029,12 @@ itself.
    kernel objects behind surviving descriptors without pathname re-resolution.
    The diagnostic-only path and caller-provided bytes are never commit
    authority.
-7. After commit, the host retires the old process and sibling-thread workers,
-   detaches old SysV mappings, installs the preflighted replacement memory, and
-   starts the replacement Worker. Failure to construct or initialize that
+7. After commit, the host retires the old process and sibling-thread workers
+   (`REPLACE`). The kernel starts the new program when all of them are gone
+   (`START`). If the process ends before that, by a signal for example, the
+   kernel says `DROP`: the host gives the new memory back at once, and the
+   process ends with its old program. On `START` the host installs the
+   preflighted replacement memory and starts the replacement Worker. Failure to construct or initialize that
    Worker is fatal because the committed old image cannot return. The
    commit installed the new program's memory layout, so `brk(0)` starts
    above its data and stack. `alarm()`/`ITIMER_REAL` survives, while

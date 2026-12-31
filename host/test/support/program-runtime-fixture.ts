@@ -51,7 +51,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     diagnosticPath: "/bin/child", argv: ["child"], envp: [], layout,
     targetBytes: programBytes.buffer as SharedArrayBuffer, targetModule: programModule,
   };
-  const { effects: EFFECT, facts: FACT, drops: DROP, kernel_programs } = PROGRAM_CONTROL;
+  const { effects: EFFECT, facts: FACT, drops: DROP, reasons: REASON, kernel_programs } = PROGRAM_CONTROL;
   /** Of the forks and vforks, by launch. */
   const forks = new Map<number, { mode: number; over(result: number | "contained"): void }>();
   /** What the kernel says next about the programs it launches. */
@@ -60,11 +60,30 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     launchEffects.push({ kind, program: 0, task: 0, a: 0, b: 0, c: 0, ...record });
   };
   const launches = new Map<number, { pid: number; stays: boolean; exec: boolean; prepared(errno: number): void }>();
+  /** Execs that wait for the program they replace, by launch, with what that
+   * one still has once the host has named it. */
+  const replacing = new Map<number, { task: number; old?: number; workers: Set<number> }>();
+  /** The part of the kernel's rule that a launch without a real kernel needs. */
+  const advanceReplacing = (): void => {
+    for (const [program, { task, old, workers }] of replacing) {
+      const ended = !answers.lives || answers.reaped || answers.ended !== undefined;
+      if (!ended && (old === undefined || workers.size > 0)) continue;
+      replacing.delete(program);
+      if (ended) tell(EFFECT.drop, { program, task, a: DROP.ended });
+      else tell(EFFECT.start, { program, task, c: 1 });
+    }
+  };
   let nextLaunch = kernel_programs;
   const deciding = await decidingKernel();
   const kernel = Object.assign(deciding, {
     programReport: ((report) => (facts, perform) => {
-      for (const { kind, program, a } of decodeProgramRecords(facts)) {
+      for (const { kind, program, task: about, a } of decodeProgramRecords(facts)) {
+        for (const exec of replacing.values()) {
+          if (kind === FACT.ended && a === REASON.replaced && about === exec.task) exec.old = program;
+          if (program !== exec.old) continue;
+          if (kind === FACT.worker) exec.workers.add(about);
+          if (kind === FACT.workerGone) exec.workers.delete(about);
+        }
         const fork = forks.get(program);
         if (fork !== undefined) {
           const task = CHILD;
@@ -84,12 +103,14 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
         const errno = a || (launch.stays && answers.commit) || (launch.stays && !answers.lives ? ESRCH : 0);
         if (errno !== 0) tell(EFFECT.drop, { program, task, a: launch.stays ? DROP.stays : DROP.removed, b: errno });
         else if (!answers.lives) tell(EFFECT.drop, { program, task, a: DROP.ended });
-        else {
-          tell(EFFECT.start, { program, task, c: launch.exec ? 1 : 0 });
-          if (launch.exec) note(`commit ${task}`, undefined);
-        }
+        else if (launch.exec) {
+          tell(EFFECT.replace, { program, task });
+          note(`commit ${task}`, undefined);
+          replacing.set(program, { task, workers: new Set() });
+        } else tell(EFFECT.start, { program, task });
         launch.prepared(errno);
       }
+      advanceReplacing();
       report(facts, (effects) => perform([...launchEffects.splice(0), ...effects]));
     })(deciding.programReport) as KernelDriver["programReport"],
     prepareProgram: async () => program,

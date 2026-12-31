@@ -517,6 +517,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (replay.currentPhase === "ready") replay.commit();
       if (child!.image.borrows === undefined) this.#launches.delete(id);
       launch.release?.();
+    } else if (kind === EFFECT.replace) {
+      this.#retireOldImage(launch);
     } else if (kind === EFFECT.start && c === 1) {
       this.#launches.delete(id);
       void this.#startReplacement(launch);
@@ -531,7 +533,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (launch.first) {
         launch.first.error = launch.error;
         launch.first.dropped = this.#dropFirst(launch);
-      } else if (a === DROP.stays) void this.#dropReplacement(launch);
+      } else if (launch.parentPid === undefined) void this.#dropReplacement(launch);
       else void this.#dropLaunch(launch, a === DROP.removed);
     } else {
       throw new Error(`Unknown effect ${kind} for launch ${id}`);
@@ -611,7 +613,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   // ── exec ──────────────────────────────────────────────────────────────────
 
-  /** The program will not replace the one that runs. */
+  /** The program will not replace the one that `pid` runs, or ran when it
+   * ended. */
   async #dropReplacement({ pid, fresh, release }: KernelLaunch<Image>): Promise<void> {
     try {
       await fresh?.memoryLease.release();
@@ -622,30 +625,21 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
-  /** The kernel committed the program in the place of what `pid` ran. Must not
-   * yield before the old Workers are marked. */
-  async #startReplacement(launch: KernelLaunch<Image>): Promise<void> {
-    const { pid, old } = launch;
-    try {
-      await this.#replace(launch);
-      await this.#host.execed(pid, old);
-    } catch (error) {
-      this.#execFailed(pid, error);
-    } finally {
-      launch.release?.();
-    }
-  }
-
   /**
    * The kernel committed the exec and has told the old Workers to leave. No
    * message of theirs can arrive before this runs, so it must not yield before
-   * they are marked. Returns whether the main one was told.
+   * they are marked. The kernel says when they are gone.
    */
-  #retireOldImage(pid: number, old: Image): boolean {
-    const kernel = this.#kernel;
+  #retireOldImage({ pid, old }: KernelLaunch<Image>): void {
     // An error of the discarded image must not end its replacement.
-    this.#ignoreWorkersOf(pid, old);
-    return kernel.replacedMainWasTold(pid, addressSpaceOf(old));
+    this.#ignoreWorkersOf(pid, old!);
+    let mainLeaves = false;
+    try {
+      mainLeaves = this.#kernel.replacedMainWasTold(pid, addressSpaceOf(old!));
+    } catch (error) {
+      this.#execFailed(pid, error);
+    }
+    this.#host.programs.replaced(pid, old!, mainLeaves);
   }
 
   #ignoreWorkersOf(pid: number, image: Image): void {
@@ -668,14 +662,20 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     host.exited(pid, status);
   }
 
-  async #replace({ pid, old: oldImage, program, fresh }: KernelLaunch<Image>): Promise<void> {
+  /** The Workers of the old image are gone. What goes wrong from here on ends
+   * the process. */
+  async #startReplacement({ pid, old: oldImage, program, fresh, release }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const old = oldImage!;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
     const { memoryLease, layout, place } = fresh!;
     let started: Started<Image> | EndedFirst | undefined;
     try {
-      await host.programs.replaced(pid, old, this.#retireOldImage(pid, old));
+      // The old threads gave up their channels when they ended. That of the main
+      // one may keep a page of its memory group in use.
+      if (old.space || old.workerAbsence?.proven || old.workerQuiescence.settled) {
+        await kernel.retireChannels(pid, addressSpaceOf(old));
+      }
       const startupPermit = createProcessWorkerStartupPermit();
       started = await this.#start({
         kind: "exec", pid, programBytes, programModule, memoryLease, layout, argv,
@@ -686,21 +686,23 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         starting: () => host.threads.forgetModule(pid),
         refused: (error, { worker }) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
-      if ("ended" in started) {
-        await memoryLease.release();
-        // Whoever knew of the end before has told it.
-        if (started.ended !== undefined) await host.programs.exited(pid, started.ended, undefined, old);
-      } else await host.programs.succeeded(pid, old);
+      // A process that ended after all ends with the old image.
+      if ("ended" in started) await memoryLease.release();
+      else {
+        await host.programs.succeeded(pid, old);
+        await host.execed(pid, old);
+      }
     } catch (error) {
-      // A kernel trap can leave the commit point uncertain. Never return to
-      // the caller: invalidate the old image and report a signal death.
-      host.intentionallyTerminated.add(old.worker);
+      // A kernel trap can leave it uncertain whether the new image runs. End the
+      // process with whichever does.
       const made = this.#made(pid, fresh!);
       const runs = made === host.images.get(pid) || (started && "image" in started);
       if (runs) await host.programs.succeeded(pid, old);
       // The old image can be gone as well, if the process ended meanwhile.
       else if (started === undefined) await host.programs.abandoned(pid, made);
       this.#execFailed(pid, error);
+    } finally {
+      release?.();
     }
   }
 

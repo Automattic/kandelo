@@ -304,7 +304,8 @@ pub mod program_start_contract {
     ];
     /// The process has the memory, and its program may run.
     pub const RUNS: i32 = 0;
-    /// The process ended first.
+    /// The process ended first. It lived at `START`, but threads of other
+    /// programs enter the kernel between that and this call.
     pub const ENDED: i32 = 1;
     /// It ended first, and was reaped: nobody knows its status here any more.
     pub const REAPED: i32 = 2;
@@ -4041,7 +4042,10 @@ pub mod abi {
     /// 206: a request waits for the end of all sound (`KIND_SOUND_END`).
     /// 207: `kernel_program_take_memory` tells a reaped process (`REAPED`) from
     ///     one that never was.
-    pub const HOST_ADAPTER_VERSION: u32 = 208;
+    /// 208: `run_program` names a program's supplementary groups.
+    /// 209: exec starts the new program with `START` only when the old one is
+    ///     gone. `REPLACE` comes first, and `STOPPED` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 209;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

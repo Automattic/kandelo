@@ -181,9 +181,6 @@ pub mod effect {
     pub const SHUTDOWN_PROGRESS: u32 = 13;
     /// Every program is gone, except `a` that could not be detached.
     pub const SHUTDOWN_DONE: u32 = 14;
-    /// Every Worker of a `REPLACED` image is gone. The new image may start:
-    /// answer with `SUCCEEDED`, or with `ENDED` if the process dies instead.
-    pub const STOPPED: u32 = 15;
     /// Make the memory that was wanted. Answer with `MEMORY_MADE`,
     /// `MEMORY_REFUSED` or `MEMORY_UNWANTED`.
     pub const MAKE_MEMORY: u32 = 16;
@@ -206,9 +203,10 @@ pub mod effect {
     /// Process `task` runs the program of `PREPARE` now: start its Worker. After
     /// `FORK` its Worker exists: let it leave the call it stopped in. `a`
     /// is the memory group, or 0. `b` is 1 if the program runs with more
-    /// rights than its caller has (`AT_SECURE`). `c` is 1 if it takes the place
-    /// of the program that `task` ran. What goes wrong from here on ends the
-    /// process.
+    /// rights than its caller has (`AT_SECURE`). `c` is 1 after `REPLACE`: every
+    /// Worker of the old program is gone. Answer with `SUCCEEDED` for that one,
+    /// or with `ENDED` if the process dies instead. What goes wrong from here on
+    /// ends the process.
     pub const START: u32 = 22;
     /// The program will not start. Give up what `PREPARE` made. `a` is one of
     /// [`super::drop`], for process `task`. `b` is the errno, if the launch
@@ -226,6 +224,11 @@ pub mod effect {
     /// Nobody can tell whether the `vfork` child `task` still uses its
     /// parent's memory: end it, and process `a` unless that is 0.
     pub const CONTAIN: u32 = 25;
+    /// The program of `PREPARE` takes the place of the one that process `task`
+    /// runs (`execve`), whose threads were told to leave. Report that one as
+    /// `ENDED` with `REPLACED`. `START` follows when its Workers are gone, or
+    /// `DROP` if the process ends before.
+    pub const REPLACE: u32 = 26;
 }
 
 /// What became of the process whose program did not start.

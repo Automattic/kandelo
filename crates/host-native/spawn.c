@@ -13,6 +13,7 @@
 
 #define CHILDREN 5
 #define SHARED_KEY 0x5350
+#define KILLS 40
 
 static int kept = 1;
 
@@ -70,6 +71,23 @@ static int fail(const char *what, int error)
     return 1;
 }
 
+/* End a program that execs all the time. A kill arrives while the machine
+ * prepares the next program, so it finds the process between two of them. */
+static int ends_during_exec(void)
+{
+    char *argv[] = { "program", "again", 0 }, *envp[] = { 0 };
+    for (int i = 0; i < KILLS; i++) {
+        pid_t pid;
+        int status;
+        if (posix_spawn(&pid, "/program", 0, 0, argv, envp))
+            return 0;
+        usleep(i * 1000);
+        if (kill(pid, SIGKILL) || waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+            return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     static const char *const roles[CHILDREN] = { "writes", "killed", "nested", "replaced", "sharing" };
@@ -77,6 +95,11 @@ int main(int argc, char **argv)
     pid_t pids[CHILDREN], pid;
     int error, status, output[2];
 
+    if (argc == 2 && !strcmp(argv[1], "again")) {
+        char *none[] = { 0 };
+        execve("/program", argv, none);
+        return 30;
+    }
     if (argc == 2)
         return strcmp(argv[1], "leaf") ? child(argv[1]) : 6;
     if (argc == 3)
@@ -135,6 +158,8 @@ int main(int argc, char **argv)
     }
     if (kept != 100)
         return fail("the parent's memory", 0);
+    if (!ends_during_exec())
+        return fail("a program that is ended while it execs", errno);
     puts("spawned");
     return 0;
 }

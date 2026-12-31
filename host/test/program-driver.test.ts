@@ -107,13 +107,17 @@ describe("ending a program", () => {
 });
 
 describe("exec", () => {
+  /** The kernel lets the new image start once it knows of the last Worker. */
+  const stopped = (log: string[]) => vi.waitFor(() => expect(log).toContain(`gone ${PID}`));
+
   it("keeps the old memory until the new image is registered", async () => {
     const f = await programDriverFixture();
     const old = f.run(PID);
-    const stopped = f.driver.replaced(PID, old, true);
+    f.driver.replaced(PID, old, true);
     old.workerQuiescence!.settle();
-    await stopped;
+    await stopped(f.log);
     expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`]);
+    expect(old.released).toBeUndefined();
     expect(f.driver.endingCount).toBe(0);
     const next = f.run(PID);
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true, superseded: true });
@@ -127,12 +131,11 @@ describe("exec", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = await programDriverFixture();
     const old = f.run(PID);
-    let stopped = false;
-    void f.driver.replaced(PID, old, true).then(() => { stopped = true; });
+    f.driver.replaced(PID, old, true);
     await vi.advanceTimersByTimeAsync(4900);
-    expect(stopped).toBe(false);
+    expect(f.log).toEqual([]);
     await vi.advanceTimersByTimeAsync(200);
-    expect(stopped).toBe(true);
+    expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`]);
     f.run(PID);
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: false });
   });
@@ -143,7 +146,8 @@ describe("exec", () => {
     const thread = testThread(101);
     f.threads.set(PID, [thread]);
     for (const fence of [old.workerQuiescence!, thread.workerQuiescence]) fence.settle();
-    await f.driver.replaced(PID, old, true);
+    f.driver.replaced(PID, old, true);
+    await stopped(f.log);
     f.run(PID);
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true });
   });
@@ -152,18 +156,12 @@ describe("exec", () => {
     const f = await programDriverFixture();
     const old = f.run(PID);
     old.workerQuiescence!.settle();
-    await f.driver.replaced(PID, old, true);
+    f.driver.replaced(PID, old, true);
+    await stopped(f.log);
     await f.driver.exited(PID, 137, "signal", old);
     expect(f.log).toEqual([
       `end ${PID}`, `gone ${PID}`, `exit ${PID} 137`, `release ${PID}`, `detached ${PID}`,
     ]);
-  });
-
-  it("retires an old image that was never stopped as forced", async () => {
-    const f = await programDriverFixture();
-    const old = f.run(PID);
-    f.run(PID);
-    expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: false, superseded: true });
   });
 });
 

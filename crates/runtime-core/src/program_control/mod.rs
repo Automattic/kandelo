@@ -13,6 +13,8 @@
 //!
 //! Only programs that are starting or ending are known here. One is forgotten
 //! once its Worker may start, and again once the host has given up its memory.
+//! The two meet in exec: the new program starts when every Worker of the old one
+//! is gone, unless the process ends first.
 
 mod ending;
 mod launching;
@@ -94,8 +96,9 @@ impl ProgramControl {
         for fact in facts {
             self.learn(kernel, fact, out);
         }
-        self.advance_launches(kernel, out);
         self.advance(kernel, out);
+        // Last, because one may wait for a program that has just stopped.
+        self.advance_launches(kernel, out);
         Ok(())
     }
 
@@ -117,7 +120,8 @@ impl ProgramControl {
     }
 
     fn advance_launches(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) {
-        self.launches.retain(|_, launch| !launch.advance(kernel, out));
+        let programs = &self.programs;
+        self.launches.retain(|_, launch| !launch.advance(kernel, programs, out));
     }
 
     /// `report` for a host on the other side of a Wasm boundary: both lists
@@ -156,6 +160,9 @@ impl ProgramControl {
                     .entry(fact.program)
                     .or_insert_with(|| Program::new(fact.program, fact.task));
                 if fact.kind == fact::ENDED {
+                    if fact.a == reason::REPLACED {
+                        self.launches.values_mut().for_each(|launch| launch.replaces(fact.task, fact.program));
+                    }
                     program.ended(fact.a, fact.b, fact.c, kernel.in_group(fact.task));
                 }
                 return;

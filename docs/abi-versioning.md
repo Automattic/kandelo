@@ -6058,3 +6058,14 @@ refuses 4294967295 as a user or group ID, because the calls that change
 credentials take that number as "leave it".
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 209
+
+After `execve` the kernel decides whether the new program still starts. When it
+has committed the program it says `REPLACE`: the host reports the old program as
+`ENDED` with `REPLACED` and keeps what it prepared. `START` follows when every
+Worker of the old program is gone, or `DROP` if the process ended before.
+`START` used to come with the commit, and the host waited by itself for the
+effect `STOPPED`, which is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

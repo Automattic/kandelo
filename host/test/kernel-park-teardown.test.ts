@@ -9,7 +9,7 @@ import {
   ABI_SYSCALLS, CH_ERRNO, CH_RETURN, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST,
   CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, HOST_INTERCEPTED_SYSCALLS, PROGRAM_CONTROL,
 } from "../src/generated/abi";
-import { encodeProgramRecords } from "../src/kernel/program-records";
+import { encodeProgramRecords, type ProgramRecord } from "../src/kernel/program-records";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import { mockChannels } from "./support/mock-channels";
@@ -17,8 +17,16 @@ import { mockChannels } from "./support/mock-channels";
 const { left, retire } = CHANNEL_REQUEST;
 const PID = 41, MAIN = 6 * 65_536, THREAD = 3 * 65_536;
 
-/** A program whose main thread waits in a call. */
-function waitingProgram(channelOffsets = [MAIN]) {
+const { kernel_programs: LAUNCH, effects, drops } = PROGRAM_CONTROL;
+/** What the kernel says to the host about an exec: it is committed, the old
+ * program is gone, or the process is. */
+const REPLACE = { kind: effects.replace, program: LAUNCH, task: PID };
+const START = { kind: effects.start, program: LAUNCH, task: PID, c: 1 };
+const DROP = { kind: effects.drop, program: LAUNCH, task: PID, a: drops.ended };
+
+/** A program whose main thread waits in a call. The kernel answers the reports
+ * about programs with `answers`, one after the other. */
+function waitingProgram(channelOffsets = [MAIN], answers: Partial<ProgramRecord>[][] = [[REPLACE]]) {
   const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 4 });
   const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
   const channels = mockChannels(() => memory, () => left.waits);
@@ -35,10 +43,8 @@ function waitingProgram(channelOffsets = [MAIN]) {
       },
       kernel_get_process_exit_status: () => exitStatus,
       kernel_settle: () => 0,
-      // It committed an exec.
       kernel_program_report: (_facts: number, _length: number, out: number) => {
-        const { kernel_programs: program, effects } = PROGRAM_CONTROL;
-        const records = encodeProgramRecords([{ kind: effects.start, program, task: PID, c: 1 }]);
+        const records = encodeProgramRecords(answers.shift() ?? []);
         new Uint8Array(kernelMemory.buffer).set(records, out);
         return records.byteLength;
       },
@@ -74,6 +80,24 @@ it.each([
   await stop(h.worker);
   expect(h.retired).toHaveBeenCalledExactlyOnceWith(PID, PID, BigInt(MAIN), 3n, retire.host_stops);
   expect(h.answer(MAIN)).toEqual(told(0));
+});
+
+it.each([
+  ["starts the next program later", [[REPLACE], [START]]],
+  ["starts it at once", [[REPLACE, START]]],
+  ["drops it because the process ended", [[REPLACE, DROP]]],
+])("tells a program to leave when exec replaces it, once, if the kernel %s", (_what, answers) => {
+  const h = waitingProgram([MAIN], answers.map((effects) => [...effects]));
+  const heard: [number, boolean][] = [];
+  for (const _ of answers) {
+    // The launcher asks this for the first effect.
+    h.worker.programReport(new Uint8Array(), (effects: ProgramRecord[]) => {
+      for (const { kind } of effects) heard.push([kind, h.worker.replacedMainWasTold(PID, h.memory)]);
+    });
+  }
+  expect(heard).toEqual(answers.flat().map(({ kind }) => [kind, true]));
+  expect(h.retired).toHaveBeenCalledExactlyOnceWith(PID, PID, BigInt(MAIN), 3n, retire.image_replaced);
+  expect(h.answer(MAIN)).toEqual(told(EXEC_RETIRE_SIGNAL_CODE));
 });
 
 it("goes on listening to a replaced program until its Workers are gone", async () => {

@@ -23,6 +23,16 @@ pub(super) enum Step {
     Gone,
 }
 
+/// What a program means for the one that exec puts in its place.
+pub(super) enum Succession {
+    /// Its Workers are leaving. That takes a bounded time.
+    NotYet,
+    /// Every Worker of it is gone.
+    Open,
+    /// Its process ends with it.
+    None,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
     /// The machine shuts down. The program may leave by itself.
@@ -35,7 +45,8 @@ enum Phase {
     EndingMain,
     /// Every Worker is gone.
     Stopped,
-    /// As `Stopped`, but the process may go on with another image.
+    /// As `Stopped`, but the process may go on with another image. The launch
+    /// of that one finds out by itself (`Program::succession`).
     AwaitingSuccessor,
     Detaching,
     ReleasingViews,
@@ -210,6 +221,14 @@ impl Program {
         !matches!(self.phase, Phase::LeavingWithMachine | Phase::Retained)
     }
 
+    pub(super) fn succession(&self) -> Succession {
+        match self.phase {
+            _ if !self.replaced => Succession::None,
+            Phase::AwaitingSuccessor => Succession::Open,
+            _ => Succession::NotYet,
+        }
+    }
+
     pub(super) fn is_retained(&self) -> bool {
         self.phase == Phase::Retained
     }
@@ -292,7 +311,6 @@ impl Program {
                     self.phase = Phase::Stopped;
                 }
                 Phase::Stopped if self.replaced => {
-                    self.emit(effect::STOPPED, self.pid, 0, 0, 0, out);
                     self.phase = Phase::AwaitingSuccessor;
                 }
                 Phase::AwaitingSuccessor => {

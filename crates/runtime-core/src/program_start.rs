@@ -3,11 +3,15 @@
 //! A launch decides which program that is (`crate::program_control`). Then a
 //! host makes the memory and a Worker, and comes back once, before anything
 //! of the program runs. The kernel takes the memory in, or says that the
-//! process has ended meanwhile, as one can at any time: exec waits for the
-//! threads of the old program to leave, and somebody can end the process then
-//! and wait for it. After that the host need not ask again: whatever happens to
-//! the process happens to a program that is there, and ends it as it ends any
-//! other.
+//! process has ended meanwhile. After that the host need not ask again: whatever
+//! happens to the process happens to a program that is there, and ends it as it
+//! ends any other.
+//!
+//! That a launch starts nothing in a process that has ended does not make these
+//! two answers unnecessary. Between the launch's `START` and this call another
+//! thread of the machine can enter the kernel and end the process, and its
+//! parent can wait for it. That holds for exec, `posix_spawn`, `fork` and the
+//! first program alike.
 
 use crate::process::ProcessState;
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};

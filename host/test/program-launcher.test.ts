@@ -345,33 +345,57 @@ describe("exec", () => {
     const h = await programRuntimeFixture();
     h.answers.ended = 143;
     const exec = h.exec();
-    h.quiesce(h.parent);
+    h.callbacks.onExit!(PARENT, 143);
     expect(await exec).toBe(0);
+    expect(h.memories.live.memories).toBe(1);
+    h.quiesce(h.parent);
+    await vi.waitFor(() => expect(h.memories.live.memories).toBe(0));
     expect(h.exits).toEqual([[PARENT, 143]]);
     expect(h.workers).toEqual([]);
-    expect(h.memories.live.memories).toBe(0);
   });
 
-  // The kernel says that the process is gone, or cannot say anything.
-  it.each(["reaped", "refused"])("gives the new memory back when the process ended while its old program left: %s", async (answer) => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  it("gives the new memory back when the process ends while its old program leaves", async () => {
     const h = await programRuntimeFixture();
     const exec = h.exec();
     await vi.waitFor(() => expect(h.log).toContain(`replaced ${PARENT}`));
-    // The program's Worker has not left yet, so exec waits for it.
-    const ended = h.runtime.programs.terminate(PARENT, 137);
+    expect(h.memories.live.memories).toBe(2);
     h.answers.reaped = true;
-    if (answer === "refused") {
-      vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => { throw new Error("no such process"); }) as never);
-    }
-    h.quiesce(h.parent);
+    const ended = h.runtime.programs.terminate(PARENT, 137);
+    // It does not wait for the Worker of the old program.
     await exec;
+    expect(h.memories.live.memories).toBe(1);
+    h.quiesce(h.parent);
     await ended;
     expect(h.exits).toEqual([[PARENT, 137]]);
     expect(h.workers).toEqual([]);
     expect(h.runtime.images.size).toBe(0);
     expect(h.memories.live.memories).toBe(0);
-    expect(h.messages.filter(({ type }) => type === "host_diagnostic")).toHaveLength(answer === "refused" ? 1 : 0);
+    // Each of the two memories ended once.
+    const over = h.facts.filter(({ kind }) => kind === "memoryEnded").map(({ program }) => program);
+    expect([over.length, new Set(over).size]).toEqual([2, 2]);
+    expect(h.messages.filter(({ type }) => type === "host_diagnostic")).toEqual([]);
+  });
+
+  // Another thread can enter the kernel between its word and the host's call.
+  it.each([
+    ["ended", () => ({ ended: 137 })], ["was reaped", () => ({ ended: undefined })],
+    ["is one the kernel cannot say anything about", () => { throw new Error("no such process"); }],
+  ])("gives the new memory back when the process %s just before the start", async (_name, answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    const refuses = answer.toString().includes("throw");
+    vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => {
+      h.callbacks.onExit!(PARENT, 137);
+      return answer();
+    }) as never);
+    const exec = h.exec();
+    h.quiesce(h.parent);
+    await exec;
+    await vi.waitFor(() => expect(h.memories.live.memories).toBe(0));
+    expect(h.exits).toEqual([[PARENT, 137]]);
+    expect(h.workers).toEqual([]);
+    expect(h.runtime.images.size).toBe(0);
+    expect(h.messages.filter(({ type }) => type === "host_diagnostic")).toHaveLength(refuses ? 1 : 0);
   });
 
   it("ends the process when the new image cannot be started", async () => {

@@ -18,7 +18,7 @@ use wasm_posix_shared::abi::{
     HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, channel_request as left, worker_left,
 };
 use wasm_posix_shared::computer_start_wire as wire;
-use wasm_posix_shared::program_control::{Record, effect, fact};
+use wasm_posix_shared::program_control::{Record, detach, detached, effect, fact, reason};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::MIN_CHANNEL_SIZE, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     program_start_contract,
@@ -71,8 +71,9 @@ struct Program {
     /// It ran its last instruction, because its process ended or because it
     /// was replaced.
     over: bool,
-    /// The program that takes its place (`execve`).
-    next: Option<Box<Prepared>>,
+    /// Another one takes its place (`execve`) when its last thread has left,
+    /// unless the process ends before.
+    replaced: bool,
 }
 
 enum Memory {
@@ -264,7 +265,7 @@ impl Machine {
                 },
                 generation: 0,
                 over: false,
-                next: None,
+                replaced: false,
             },
             channel: field(3),
             start,
@@ -341,7 +342,7 @@ impl Machine {
         // It has what its parent shares.
         self.store.data_mut().guests.insert(pid, guest.memory.clone());
         let generation = self.take_memory(pid, channel, parent)?;
-        let program = Program { memory, generation, guest, over: false, next: None };
+        let program = Program { memory, generation, guest, over: false, replaced: false };
         Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
     }
 
@@ -427,15 +428,13 @@ impl Machine {
                 }
                 effect::START => {
                     let prepared = self.launches.remove(&program).context("nothing to start")?;
-                    if c == 0 {
-                        self.start(pid, prepared)?;
-                    } else {
-                        // Its memory goes first, once no thread is in there.
-                        let old = self.programs.get_mut(&pid).context("no program to replace")?;
-                        old.over = true;
-                        old.next = Some(Box::new(prepared));
-                        self.tasks.tear_down(pid)?;
-                    }
+                    self.start(pid, prepared)?;
+                    continue;
+                }
+                effect::REPLACE => {
+                    let old = self.programs.get_mut(&pid).context("no program to replace")?;
+                    (old.over, old.replaced) = (true, true);
+                    self.tasks.tear_down(pid)?;
                     continue;
                 }
                 effect::DROP => {
@@ -447,6 +446,12 @@ impl Machine {
                     }
                     continue;
                 }
+                // What is left of a program that exec replaced. Its memory went
+                // with its last thread.
+                effect::DETACH => done(fact::DETACHED, detached::DONE),
+                effect::RELEASE_VIEWS => done(fact::VIEWS_RELEASED, 1),
+                effect::RELEASE_MEMORY => done(fact::MEMORY_RELEASED, 0),
+                effect::FINISHED => continue,
                 _ => bail!("this host cannot do effect {kind}"),
             };
             effects.extend(self.control.tell(&mut self.store, fact)?);
@@ -573,7 +578,7 @@ impl Machine {
             let (user, kernel) = self.user();
             user.take_notices(kernel)?;
             if self.user.has_program()
-                && self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none())
+                && self.programs.get(&root).is_none_or(|program| program.over && !program.replaced)
             {
                 let status = self.call("kernel_get_process_exit_status", root)?;
                 ensure!(self.user.is_done(), "the guest exited before the user was done");
@@ -621,11 +626,12 @@ impl Machine {
     fn process_ended(&mut self, pid: u32) -> Result<()> {
         // It can end before it has a program here, and while exec replaces it.
         let Some(program) = self.programs.get_mut(&pid) else { return Ok(()) };
-        let next = program.next.take();
+        let replaced = core::mem::take(&mut program.replaced);
         if !core::mem::replace(&mut program.over, true) {
             self.tasks.tear_down(pid)?;
         }
-        next.map_or(Ok(()), |next| self.memory_gone(&next.program))
+        // The kernel drops the program that was to come next.
+        if replaced { self.launch() } else { Ok(()) }
     }
 
     /// Hear which waits the last kernel entry ended, for any thread.
@@ -707,8 +713,8 @@ impl Machine {
                 self.store.data_mut().guests.remove(&pid);
                 let old = self.programs.remove(&pid).context("a program ended twice")?;
                 self.memory_gone(&old)?;
-                if let Some(next) = old.next {
-                    self.start(pid, *next)?;
+                if old.replaced {
+                    self.go_on(pid, &old)?;
                 }
             }
             return Ok(());
@@ -717,6 +723,24 @@ impl Machine {
             self.checked("kernel_give_back_thread_slot", (pid, slot, 1))?;
         }
         Ok(())
+    }
+
+    /// The last thread has left `old`, which exec replaced: go on with the next
+    /// program of `pid`, unless the process ends.
+    fn go_on(&mut self, pid: u32, old: &Program) -> Result<()> {
+        let program = match old.memory {
+            Memory::Own(number) | Memory::Lent(number) => number,
+        };
+        let ended = |a| Record { kind: fact::ENDED, program, task: pid, a, ..Record::default() };
+        let effects = self.control.tell(&mut self.store, ended(reason::REPLACED))?;
+        self.perform(effects)?;
+        let then = if self.programs.contains_key(&pid) {
+            Record { kind: fact::SUCCEEDED, ..ended(0) }
+        } else {
+            Record { b: detach::KEEP_PROCESS, ..ended(reason::ABANDONED) }
+        };
+        let effects = self.control.tell(&mut self.store, then)?;
+        self.perform(effects)
     }
 
     /// Tell the kernel how thread `tid` left the program that `pid` runs, and end
@@ -741,10 +765,7 @@ impl Machine {
         let left: Vec<u32> = self.programs.keys().copied().collect();
         for pid in left {
             let program = self.programs.get_mut(&pid).context("a program is gone")?;
-            program.over = true;
-            if let Some(next) = program.next.take() {
-                self.memory_gone(&next.program)?;
-            }
+            (program.over, program.replaced) = (true, false);
             self.tasks.tear_down(pid)?;
         }
         while !self.programs.is_empty() {

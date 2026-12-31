@@ -124,6 +124,7 @@ async function actualCloneRetirementControl(
     intentionallyTerminated.add(worker);
     await worker.terminate().catch(() => {});
   };
+  const { promise: threadIsGone, resolve: threadGone } = Promise.withResolvers<void>();
   const programs: ProgramDriver<any> = new ProgramDriver<any>({
     kernel: () => kernelWorker as never,
     current: pid => processes.get(pid),
@@ -132,6 +133,8 @@ async function actualCloneRetirementControl(
     endWorker: async (_pid, _info, thread) => {
       const { termination, worker } = thread as ThreadWorker;
       await (termination ?? endWorker(worker));
+      // The kernel hears of it in this turn.
+      setTimeout(threadGone);
       return host === "node";
     },
     releaseViews: () => true,
@@ -168,7 +171,9 @@ async function actualCloneRetirementControl(
     async retire(exec = false): Promise<boolean> {
       let exact: boolean;
       if (exec) {
-        await programs.replaced(pid, info, true);
+        const left = threads.of(pid).length === 0;
+        programs.replaced(pid, info, true);
+        if (!left) await threadIsGone;
         ({ exact } = await programs.succeeded(pid, info));
       } else {
         await programs.exited(pid, 0);
