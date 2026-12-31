@@ -6,9 +6,14 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { beforeAll } from "vitest";
 import { prepareRuntimeMetadataXtask } from "../../../scripts/package-runtime-file";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
+
+// A fresh checkout has to build the tool, which takes minutes. Without this,
+// that time counts against the test that asks first.
+beforeAll(() => { prepareRuntimeMetadataXtask(repoRoot); }, 900_000);
 
 export interface ArtifactPolicyOptions {
   expectedAbi?: number;

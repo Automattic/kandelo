@@ -26,7 +26,9 @@ const phpBinaryPath =
   tryResolveBinary("programs/php/php.wasm") ??
   join(repoRoot, "packages/registry/php/php-src/sapi/cli/php");
 const wpDir = join(repoRoot, "packages/registry/wordpress/wordpress");
-const dbPath = join(wpDir, "wp-content/database/wordpress.db");
+// wordpress-server.test.ts can run at the same time and has the usual one.
+const dbFile = "_test_shortinit.db";
+const dbPath = join(wpDir, "wp-content/database", dbFile);
 
 const PHP_AVAILABLE = existsSync(phpBinaryPath);
 const WP_AVAILABLE = existsSync(join(wpDir, "wp-settings.php"));
@@ -50,6 +52,7 @@ afterAll(() => {
   for (const p of tempScripts) {
     try { unlinkSync(p); } catch {}
   }
+  try { unlinkSync(dbPath); } catch {}
 });
 
 describe.skipIf(!!SKIP_REASON)("WordPress on kandelo", () => {
@@ -81,6 +84,7 @@ $_SERVER['REQUEST_METHOD'] = 'GET';
 
 define('WP_INSTALLING', true);
 define('SHORTINIT', true);
+define('DB_FILE', '${dbFile}');
 
 require __DIR__ . '/wp-load.php';
 
