@@ -326,21 +326,11 @@ impl<'p> Imports<'p> {
         };
         let functions = sorted(&self.functions);
         for &(_, (program, index)) in &functions {
-            // The name holds the number by which the host finds the function.
-            let slot = self.programs[program as usize]
-                .named
-                .slot(index)
-                .with_context(|| {
-                    format!(
-                        "generated code calls function {index} of program {program}, \
-                         which its resume map does not list as callable"
-                    )
-                })?;
             self.enter(program as usize);
             let ty = self.programs[program as usize].functions[index as usize];
             section.import(
                 &module(program),
-                &format!("{}{slot}", abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
+                &format!("{}{index}", abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
                 EntityType::Function(self.type_index(ty).map_err(error)?),
             );
         }

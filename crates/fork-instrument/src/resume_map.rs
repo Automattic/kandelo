@@ -320,7 +320,6 @@ pub fn attach(
     let functions = map::Functions {
         accessors: resume.accessors,
         continuations: resume.continuations,
-        callable: map::Callable::ByIndex,
     };
     let data = map::encode(&functions, &activations)?;
     check_size(data.len())?;

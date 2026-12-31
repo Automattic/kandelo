@@ -14,7 +14,7 @@
 use fork_instrument::pipeline;
 use fork_resume::{Program, Site};
 use kandelo_program_abi::abi;
-use kandelo_program_abi::program_extensions::{fork_functions_v1, fork_resume_v1};
+use kandelo_program_abi::program_extensions::fork_resume_v1;
 use wasmtime::{
     AsContextMut, Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
     Instance, Memory, Module, Mutability, Ref, Result, Store, Table, Tag, Val, ValType, bail,
@@ -109,7 +109,7 @@ fn program_function(store: &mut impl AsContextMut, lookup: Func, index: u32) -> 
 }
 
 fn lookup(caller: &mut Caller<'_, Host>) -> Result<Func> {
-    program_export(caller, fork_functions_v1::LOOKUP)?
+    program_export(caller, abi::KANDELO_FORK_FUNCTION_EXPORT)?
         .into_func()
         .context("the function lookup is not a function")
 }
@@ -485,7 +485,7 @@ fn resume_in_parts(
     let sites = capture.sites();
 
     let functions = child
-        .get_func(&mut store, fork_functions_v1::LOOKUP)
+        .get_func(&mut store, abi::KANDELO_FORK_FUNCTION_EXPORT)
         .context("program exports no function lookup")?;
     // The continuations walk the chain from the outermost frame's node.
     let cursor = Global::new(

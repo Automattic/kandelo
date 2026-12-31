@@ -6005,9 +6005,11 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 ### The `kandelo.fork-functions.v1` extension and host adapter 213
 
+This section describes the contract at the time of the change. See
+[ABI 57](#program-abi-57), which removed this extension.
+
 A program or side module that resumes on demand now exports a function that
-returns its functions by index, and says so by importing the
-[program extension](program-extensions.md#fork-functions-version-1)
+returns its functions by index, and says so by importing the program extension
 `kandelo.fork-functions.v1`. It replaces the tables
 `__wpk_fork_function_catalog` and `__wpk_fork_resume_functions`, which every
 thread and forked child filled when it started. The resume map lists no
@@ -6106,6 +6108,12 @@ way to do each of these:
 - **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
 - **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
   resume map. `kandelo.resume-map.v1`, which declared that version, is gone.
+- **A module's functions for the host:** the exported function
+  `__kandelo_fork_function(index)`. The tables `__wpk_fork_function_catalog` and
+  `__wpk_fork_resume_functions`, which it replaced in ABI 56 for programs built
+  since adapter 209, are gone, and so are `kandelo.fork-functions.v1`, which
+  declared it, and the flag `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`: no
+  resume map lists callable functions.
 - **Going on after `fork`:** code that the host generates, with frames in
   `kandelo.fork-resume.v1`. `wasm-fork-instrument --resume replay`, which
   compiled that code into the program, is gone, and so are its imports

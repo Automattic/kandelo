@@ -46,7 +46,7 @@ function resumeSites(getInstance, getMemory) {
       assert.equal(activation, 0);
       const instance = getInstance();
       const table = instance.exports.__kandelo_continuation_sites;
-      const functions = instance.exports.__kandelo_fork_resume_functions;
+      const lookup = instance.exports.__kandelo_fork_function;
       const word = index => new DataView(getMemory().buffer).getUint32(sites + index * 4, true);
       const first = table.length;
       for (let site = 0; site < count; site++) {
@@ -55,7 +55,7 @@ function resumeSites(getInstance, getMemory) {
         new WebAssembly.Instance(code, {
           'program.0': new Proxy({}, {
             get: (_, name) => (name.startsWith('__kandelo_fork_resume_function_')
-              ? functions.get(Number(name.slice('__kandelo_fork_resume_function_'.length)))
+              ? lookup(Number(name.slice('__kandelo_fork_resume_function_'.length)))
               : instance.exports[name]),
           }),
           resume: {

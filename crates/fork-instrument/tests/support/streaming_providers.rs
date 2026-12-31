@@ -17,6 +17,24 @@ pub fn emit_tables(input: &[u8]) -> Vec<u8> {
 pub fn emit_staged_tables(input: &[u8], wide: bool) -> Vec<u8> {
     emit(input, wide)
 }
+/// The source's functions in a table. Instrumentation exports a function for
+/// this, which these parts of it do not make.
+fn export_functions(scan: &Scan<'_>, runtime: &mut NativeRuntime, module: &mut ModuleDeclarationBuilder<'_, '_>) {
+    use wasm_encoder::{ConstExpr, ExportKind, RefType, TableType, reencode::Reencode};
+    let functions: Vec<u32> =
+        (0..scan.functions.len() as u32).map(|index| runtime.function_index(index).unwrap()).collect();
+    let count = functions.len() as u64;
+    let ty = TableType {
+        element_type: RefType::FUNCREF, table64: false, minimum: count, maximum: Some(count), shared: false,
+    };
+    let table = module.table(ty, None).unwrap();
+    module.export("functions", ExportKind::Table, table).unwrap();
+    if !functions.is_empty() {
+        module
+            .element(ElementMode::Active { table, offset: ConstExpr::i32_const(0) }, ElementValues::Functions(functions))
+            .unwrap();
+    }
+}
 fn emit(input: &[u8], staging_wide: bool) -> Vec<u8> {
     let scan = scan(input).unwrap();
     let source_types = SourceTypes::new(&scan);
@@ -80,7 +98,7 @@ fn emit(input: &[u8], staging_wide: bool) -> Vec<u8> {
     let (ty, function) = after(&[exception.declarations(), &roots.declarations]);
     let tables = tables::Components::plan(
         &scan, &mut runtime, &root_imports, &table_imports, &roots.roots, &roots.bootstrap, &mut module, ty, function);
-    declare_function_catalog(&scan, &mut runtime, &mut module, roots.bootstrap.parent, 1 << 20).unwrap();
+    export_functions(&scan, &mut runtime, &mut module);
     let declarations = FrozenDeclarations::concatenate(
         &[runtime.function_declarations(), exception.declarations(), &roots.declarations, &tables.declarations], 1 << 20).unwrap();
     let descriptors = [

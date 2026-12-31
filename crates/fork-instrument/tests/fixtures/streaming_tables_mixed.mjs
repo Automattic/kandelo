@@ -4,7 +4,10 @@ import createReferenceStore from './reference_host.mjs';
 import createTableJournal from './table_record_host.cjs';
 const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.meta.url)));
 const journal = createTableJournal(false, false);
-const store = createReferenceStore(load('./provider.wasm'), false, { bind: journal.bind });
+const store = createReferenceStore(load('./provider.wasm'), false, {
+  bind: journal.bind,
+  functions: ({ exports: { functions } }) => index => (index < functions.length ? functions.get(index) : null),
+});
 const parent = store.instantiate();
 parent.instance.exports.__wasm_init_memory();
 parent.instance.exports.prepare();

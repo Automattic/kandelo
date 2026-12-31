@@ -2175,12 +2175,12 @@ pub(crate) fn render_ts_module() -> String {
             "KANDELO_FORK_BOUNDARIES_SECTION",
             shared::abi::KANDELO_FORK_BOUNDARIES_SECTION,
         ),
-        // The on-demand resume contract: the program's function table, the
+        // The on-demand resume contract: the program's function lookup, the
         // generated module's imports and the generator module's interface
         // (host/src/program/fork-on-demand-resume.ts).
         (
-            "KANDELO_FORK_RESUME_FUNCTIONS_EXPORT",
-            shared::abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
+            "KANDELO_FORK_FUNCTION_EXPORT",
+            shared::abi::KANDELO_FORK_FUNCTION_EXPORT,
         ),
         (
             "KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE",

@@ -321,10 +321,6 @@ impl NativeRuntime {
         let reserve = fork_function(fork_resume_v1::MODULE, fork_resume_v1::FRAME_RESERVE, pp)?;
         let commit = fork_function(fork_resume_v1::MODULE, fork_resume_v1::FRAME_COMMIT, pv)?;
         let in_place = fork_function(fork_resume_v1::MODULE, fork_resume_v1::RESUME_IN_PLACE, vv)?;
-        {
-            use kandelo_program_abi::program_extensions::fork_functions_v1 as functions;
-            function(functions::MODULE, functions::DECLARATION, vv)?;
-        }
         // The SDK provider asks the host for the resume code of saved frames.
         // WHY its own extension: `kandelo.fork-resume.v1` requires the fork
         // surface, which a program that cannot fork does not have.

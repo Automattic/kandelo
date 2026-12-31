@@ -395,12 +395,6 @@ impl Program {
                 "resume map accessor {accessor} has the wrong signature"
             );
         }
-        if let map::Callable::Table(callable) = &named.callable {
-            ensure!(
-                callable.last().is_none_or(|&last| (last as usize) < program.functions.len()),
-                "resume map lists a callable function the program does not have"
-            );
-        }
         program.named = named;
         program.entries = entries;
         program.map = resume_map;

@@ -295,7 +295,6 @@ fn unused_address_globals(
 /// module's frames calls, which includes helpers and imports.
 fn export_lookup(scan: &Scan<'_>, components: &mut Components<'_>, budget: usize) -> Result<()> {
     use wasm_encoder::{FuncType, ValType};
-    use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
     let imports = components.runtime.imports_plan();
     let mut next = Cursor::new(scan, imports);
     next.advance(&components.declarations)?;
@@ -307,7 +306,7 @@ fn export_lookup(scan: &Scan<'_>, components: &mut Components<'_>, budget: usize
     )?;
     let mut module =
         ModuleDeclarationBuilder::from_frozen(scan, Some(imports), components.module.clone(), budget)?;
-    module.export(v1::LOOKUP, ExportKind::Func, lookup.entry())?;
+    module.export(kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT, ExportKind::Func, lookup.entry())?;
     module.element(
         ElementMode::Declared,
         ElementValues::Functions(lookup.returned().collect()),

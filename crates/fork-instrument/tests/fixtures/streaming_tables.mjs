@@ -7,6 +7,7 @@ const provider = load('./provider.wasm');
 const [wide, tableWide, shared] = process.argv.slice(2).map(value => value === '1');
 const journal = createTableJournal(wide, tableWide);
 const store = createReferenceStore(provider, wide, {
+  functions: ({ exports: { functions } }) => index => (index < functions.length ? functions.get(index) : null),
   bind: journal.bind,
   memory: () => new WebAssembly.Memory({ address: wide ? 'i64' : 'i32',
     initial: wide ? 2n : 2, maximum: wide ? 2n : 2, shared }),

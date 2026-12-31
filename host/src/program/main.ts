@@ -7,7 +7,6 @@ import {
 } from "../direct/direct-kernel-instance";
 import { ContinuationAllocationError, ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
-import { DECLARATION_IMPORTS } from "./program-extensions";
 import {
   bindProgramFacts, decodeProgramFacts, type LibraryContract, type LibraryRead, type LibraryRole, type ProgramFacts,
 } from "./program-facts";
@@ -2216,7 +2215,6 @@ function buildImportObject(
   }
 
   const importObject: WebAssembly.Imports = {
-    ...DECLARATION_IMPORTS,
     ...programExtensionImports,
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };

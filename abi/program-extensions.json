@@ -628,10 +628,14 @@
       ],
       "required_exports": [
         {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__kandelo_fork_resume_functions",
-          "table64": false
+          "kind": "function",
+          "name": "__kandelo_fork_function",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "funcref"
+          ]
         }
       ],
       "required_sections": [
@@ -662,10 +666,14 @@
       ],
       "required_exports": [
         {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__kandelo_fork_resume_functions",
-          "table64": false
+          "kind": "function",
+          "name": "__kandelo_fork_function",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "funcref"
+          ]
         }
       ],
       "required_sections": [
@@ -692,10 +700,14 @@
       "params": [],
       "required_exports": [
         {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__kandelo_fork_resume_functions",
-          "table64": false
+          "kind": "function",
+          "name": "__kandelo_fork_function",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "funcref"
+          ]
         },
         {
           "element": "funcref",
@@ -733,10 +745,14 @@
       ],
       "required_exports": [
         {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__kandelo_fork_resume_functions",
-          "table64": false
+          "kind": "function",
+          "name": "__kandelo_fork_function",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "funcref"
+          ]
         },
         {
           "element": "funcref",
@@ -759,30 +775,6 @@
       "results": [
         "i32"
       ]
-    },
-    {
-      "kind": "function",
-      "memory64": false,
-      "module": "kandelo.fork-functions.v1",
-      "name": "__kandelo_fork_functions_v1",
-      "params": [],
-      "replaces_exports": [
-        "__kandelo_fork_resume_functions"
-      ],
-      "required_exports": [
-        {
-          "kind": "function",
-          "name": "__kandelo_fork_function_v1",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "funcref"
-          ]
-        }
-      ],
-      "results": [],
-      "status": "declaration only; never called"
     },
     {
       "kind": "global",

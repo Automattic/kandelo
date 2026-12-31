@@ -104,11 +104,11 @@ export default function createForkHost(wide, options = {}) {
   function resumeCode(instance, frames, leaf) {
     const shape = frames.map(({ ordinal, call }) => `${ordinal}.${call}`).join('-');
     const code = load(`./resume-${shape}.wasm`);
-    const functions = instance.exports.__kandelo_fork_resume_functions;
+    const lookup = instance.exports.__kandelo_fork_function;
     const imports = {
       'program.0': new Proxy({}, {
         get: (_, name) => (name.startsWith('__kandelo_fork_resume_function_')
-          ? functions.get(Number(name.slice('__kandelo_fork_resume_function_'.length)))
+          ? lookup(Number(name.slice('__kandelo_fork_resume_function_'.length)))
           : instance.exports[name]),
       }),
       resume: {

@@ -31,12 +31,6 @@ pub mod objects;
 pub mod streaming;
 pub mod target_features;
 
-/// Fresh instances rebuild this fixed catalog from the module's static element
-/// segment, so a funcref recipe needs only a module activation and ordinal.
-/// Replay output's functions by ordinal. On-demand output has
-/// `program_extensions::fork_functions_v1::LOOKUP` instead.
-pub const FUNCTION_CATALOG_EXPORT: &str = "__kandelo_fork_function_catalog";
-
 /// Declares that unwind completion is transported by the private
 /// `env.__kandelo_fork_unwind` zero-payload tag rather than synthesized function
 /// results.

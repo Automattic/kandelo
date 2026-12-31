@@ -3,7 +3,8 @@ import createExceptionStore from "./exception_recipe_host.cjs";
 // The host's part in saving references to functions, values of the host and
 // exceptions, for an instance of a module that the tests assembled. Exceptions
 // are made by the module's own code. `replaced` gives a child its own value for
-// one that the parent held.
+// one that the parent held. `options.functions` gives the functions of an
+// instance by number, if the tests assembled the module without a lookup.
 export default function createReferenceStore(providerModule, wide, options = {}) {
   const FUNCTION = 1000000, EXTERNAL = 2000000;
   const vectors = [{ expected: 0, values: [] }];
@@ -15,18 +16,19 @@ export default function createReferenceStore(providerModule, wide, options = {})
       : new WebAssembly.Memory({ initial: wide ? 2n : 2, address: wide ? "i64" : "i32" });
     let instance;
     const binding = exceptions.bind(() => instance, () => memory);
-    const catalog = () => instance.exports.__kandelo_fork_function_catalog;
+    const functions = options.functions ?? ((instance) => instance.exports.__kandelo_fork_function);
     const implemented = {
       ...binding.imports,
       __kandelo_fork_ref_encode_funcref(value) {
         if (value === null) return 0;
-        for (let ordinal = 0; ordinal < catalog().length; ordinal++) {
-          if (catalog().get(ordinal) === value) return FUNCTION + ordinal;
+        const lookup = functions(instance);
+        for (let index = 0, found; (found = lookup(index)) !== null; index++) {
+          if (found === value) return FUNCTION + index;
         }
-        throw new Error("function is absent from the original catalog");
+        throw new Error("the module does not have this function");
       },
       __kandelo_fork_ref_decode_funcref(id) {
-        return id === 0 ? null : catalog().get(id - FUNCTION);
+        return id === 0 ? null : functions(instance)(id - FUNCTION);
       },
       __kandelo_fork_ref_encode_externref(value) {
         if (value === null) return 0;

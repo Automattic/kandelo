@@ -740,37 +740,6 @@ pub mod fork_resume_v1 {
     }
 }
 
-/// Declares that the host gets the module's functions from the exported
-/// function `LOOKUP`, not from tables.
-///
-/// Such a module exports neither `__kandelo_fork_function_catalog` nor
-/// `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT`. Its resume map, if it has one, sets
-/// `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`.
-///
-/// WHY: each instance filled both tables when it started. A thread or a
-/// forked child is an instance, and few of them read a table. WHY a module of
-/// its own: a host reads the tables only when a process forks, so a host that
-/// did not know the function would run the program until then.
-pub mod fork_functions_v1 {
-    pub const MODULE: &str = "kandelo.fork-functions.v1";
-    /// `() -> ()`. Never called: importing it is the declaration.
-    pub const DECLARATION: &str = "__kandelo_fork_functions_v1";
-    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(DECLARATION, &[], &[])];
-    /// The module's export `(index: i32) -> funcref`: its function with that
-    /// index in its function index space, imports first, or null when it has
-    /// fewer. What the host calls while a fork is captured, so it must have
-    /// no effect.
-    pub const LOOKUP: &str = "__kandelo_fork_function_v1";
-
-    /// The declared signature of one function of this interface.
-    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
-        FUNCTIONS
-            .iter()
-            .find(|(candidate, _, _)| *candidate == name)
-            .map(|(_, params, results)| (*params, *results))
-    }
-}
-
 /// Resume code for the SDK's guest-local continuations
 /// (`wasm-fork-instrument`). It brings back one saved
 /// function at a time: a resume runs only the innermost one, and each of its
@@ -947,7 +916,6 @@ pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_resume_v1::function(name).is_some()
         || continuation_resume_v3::function(name).is_some()
-        || fork_functions_v1::function(name).is_some()
         || continuation_library_v1::function(name).is_some()
         || continuation_library_v1::is_global(name)
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
