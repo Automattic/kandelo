@@ -386,7 +386,7 @@
  inline bool InitElemIncOperation(JSContext* cx, Handle<ArrayObject*> arr,
 --- a/js/src/vm/Interpreter.cpp
 +++ b/js/src/vm/Interpreter.cpp
-@@ -2413,8 +2413,9 @@
+@@ -2414,8 +2414,9 @@
      CASE(NewPrivateName) {
        ReservedRooted<JSAtom*> name(&rootAtom0, script->getAtom(REGS.pc));
  

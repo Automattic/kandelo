@@ -1,27 +1,35 @@
-# Reuse the interpreter's existing expanded-call frames for call and for apply
-# with ordinary arguments objects. The JITless Node embedding otherwise enters
-# the native interpreter recursively through these common callback wrappers.
-# Keep ordinary apply property lookup, debugger hooks and all stack limits.
-
+# Purpose: with inlineForwardedCalls (patch 0026), do for
+# Function.prototype.call, and for apply with an unmodified arguments object,
+# what patch 0034 does for apply with an array (js/src/vm/Interpreter.cpp,
+# Stack.cpp, Stack.h).
+#
+# Reason: callback wrappers commonly end in `fn.call(this, x)` or
+# `fn.apply(this, arguments)`. Each level entered the interpreter again and
+# used native stack.
+#
+# Justification: the same as for patch 0034. An arguments object whose length
+# or elements the program changed keeps the generic path.
+#
+# Exit: the same as for patch 0026.
 --- a/js/src/vm/Interpreter.cpp
 +++ b/js/src/vm/Interpreter.cpp
-@@ -1787,33 +1787,54 @@
+@@ -1787,34 +1787,55 @@
  #endif
  
  #ifdef JS_CODEGEN_NONE
 -enum class PackedCallStatus { Fallback, Entered, Error };
--
++enum class ExpandedCallStatus { Fallback, Entered, Error };
+ 
 -static PackedCallStatus TryInlinePackedCall(JSContext* cx, InterpreterRegs& regs,
 -                                            HandleValue target, HandleValue receiver,
 -                                            HandleValue list) {
-+enum class ExpandedCallStatus { Fallback, Entered, Error };
-+
 +static ExpandedCallStatus TryInlineExpandedCall(
 +    JSContext* cx, InterpreterRegs& regs, HandleValue target,
 +    HandleValue receiver, uint32_t actual,
 +    mozilla::FunctionRef<Value(uint32_t)> getArgument) {
    JSFunction* fun;
-   if (!IsFunctionObject(target, &fun) || !fun->isInterpreted() ||
+   if (!cx->options().inlineForwardedCalls() ||
+       !IsFunctionObject(target, &fun) || !fun->isInterpreted() ||
        fun->isClassConstructor() || fun->realm() != cx->realm() ||
        cx->realm()->isDebuggee() || cx->realm()->debuggerObservesNativeCall() ||
 -      !list.isObject() ||
@@ -31,10 +39,9 @@
 -  Rooted<ArrayObject*> args(cx, &list.toObject().as<ArrayObject>());
 -  if (args->length() > ARGS_LENGTH_MAX) {
 -    return PackedCallStatus::Fallback;
--  }
 +      actual > ARGS_LENGTH_MAX) {
 +    return ExpandedCallStatus::Fallback;
-+  }
+   }
 +
    RootedFunction callee(cx, fun);
    if (!cx->checkEmbedderScriptExecution()) {
@@ -45,12 +52,11 @@
 -  if (!script || !cx->interpreterStack().pushPackedCallFrame(
 -                     cx, regs, callee, script, receiver, args)) {
 -    return PackedCallStatus::Error;
--  }
--  return PackedCallStatus::Entered;
 +  if (!script || !cx->interpreterStack().pushExpandedCallFrame(
 +                     cx, regs, callee, script, receiver, actual, getArgument)) {
 +    return ExpandedCallStatus::Error;
-+  }
+   }
+-  return PackedCallStatus::Entered;
 +  return ExpandedCallStatus::Entered;
 +}
 +
@@ -79,7 +85,7 @@
  }
  #endif
  
-@@ -3266,12 +3287,13 @@
+@@ -3267,12 +3288,13 @@
  
  #ifdef JS_CODEGEN_NONE
        if (JSOp(*REGS.pc) == JSOp::SpreadCall) {
@@ -97,7 +103,7 @@
              break;
          }
        }
-@@ -3326,14 +3348,23 @@
+@@ -3327,14 +3349,23 @@
  #ifdef JS_CODEGEN_NONE
        if ((op == JSOp::Call || op == JSOp::CallContent ||
             op == JSOp::CallIgnoresRv) &&

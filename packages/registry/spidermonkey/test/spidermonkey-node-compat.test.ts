@@ -1391,6 +1391,38 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     expect(parsed[1]).toBeLessThan(parsed[2]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Without a JIT, the engine runs the target of each of these calls in a
+  // nested interpreter unless the bridge asks it not to. A small native stack
+  // would then end the recursion after a few hundred calls.
+  it("forwards calls without using native stack", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      argv: ["node", "--stack-size=200", "-e", `
+        const forms = {
+          apply: (f) => f.apply(null, []),
+          arguments: function (f) { return f.apply(null, arguments); },
+          call: (f) => f.call(null),
+          reflect: (f) => Reflect.apply(f, null, []),
+          spread: (f) => f(...[]),
+        };
+        for (const [name, step] of Object.entries(forms)) {
+          let depth = 0;
+          const f = () => { depth++; step(f); };
+          try { f(); } catch (error) { console.log(name, depth > 10000 ? "deep" : depth, error.name); }
+        }`],
+      timeout: DEFAULT_TIMEOUT,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "apply deep RangeError",
+      "arguments deep RangeError",
+      "call deep RangeError",
+      "reflect deep RangeError",
+      "spread deep RangeError",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("applies --max-old-space-size from the command line and NODE_OPTIONS", async () => {
     // Build tools raise the heap ceiling this way; an unknown engine option
     // used to stop Node before it ran anything. The bridge reports the cell

@@ -50,7 +50,7 @@
  class JS_PUBLIC_API ContextOptions {
   public:
    // clang-format off
-@@ -219,6 +229,27 @@ class JS_PUBLIC_API ContextOptions {
+@@ -231,6 +241,27 @@ class JS_PUBLIC_API ContextOptions {
      return *this;
    }
  
@@ -78,7 +78,7 @@
    PrefableCompileOptions& compileOptions() { return compileOptions_; }
    const PrefableCompileOptions& compileOptions() const {
      return compileOptions_;
-@@ -250,6 +281,8 @@ class JS_PUBLIC_API ContextOptions {
+@@ -263,6 +294,8 @@ class JS_PUBLIC_API ContextOptions {
    JSErrorCallback dynamicScriptErrorFormat_ = nullptr;
    ModuleResolutionErrorFormatter moduleResolutionErrorFormatter_ = nullptr;
    CompileErrorFormatter compileErrorFormatter_ = nullptr;

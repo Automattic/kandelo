@@ -169,7 +169,7 @@
      }
 --- a/js/src/vm/Interpreter.cpp
 +++ b/js/src/vm/Interpreter.cpp
-@@ -2413,7 +2413,8 @@
+@@ -2414,7 +2414,8 @@
      CASE(NewPrivateName) {
        ReservedRooted<JSAtom*> name(&rootAtom0, script->getAtom(REGS.pc));
  

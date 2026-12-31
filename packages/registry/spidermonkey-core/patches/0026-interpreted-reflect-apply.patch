@@ -1,27 +1,72 @@
-# Kandelo patch rationale (Node async hooks)
+# Purpose: an embedding option, JS::ContextOptions::
+# setInlineForwardedCalls(true), that runs the target of a forwarding call on
+# the interpreter's current activation. js/public/ContextOptions.h adds the
+# option, off by default. Here Reflect.apply honors it, for an ordinary list
+# of up to two arguments (js/src/builtin/Reflect.js, js/src/vm/SelfHosting.cpp).
+# Patches 0034 and 0048 use the same option for spread calls, apply and call.
 #
-# Upstream AsyncLocalStorage.run and exit use Reflect.apply with ordinary
-# argument arrays. The ESR interpreter normally enters Function.prototype.apply
-# in C++, which calls back into the interpreter for the target. Repeated scopes
-# can consume the host call stack even though their JS frames are bounded.
-# Use SpiderMonkey's existing self-hosted content calls for common packed
-# argument lists. The original apply path handles other arrays and array-like
-# objects, including observable property access. Keep the guest and host
-# stack limits in effect. Revisit when upstream dispatches these callbacks
-# without recursive native interpreter entry.
+# Reason: without a JIT, SpiderMonkey runs the target of Reflect.apply through
+# Function.prototype.apply in C++, which enters the interpreter again for each
+# call. That uses native stack, of which a WebAssembly thread has little.
+# Node's AsyncLocalStorage.run and exit call Reflect.apply, so nested scopes
+# ended in "too much recursion" with few JavaScript frames.
 #
---- a/js/src/builtin/Reflect.js
-+++ b/js/src/builtin/Reflect.js
-@@ -47,6 +47,22 @@
-       "Reflect.apply",
-       ToSource(argumentsList)
-     );
+# Justification: only the engine can run a call on its own activation. A
+# program can observe the change, since recursion through such calls goes
+# deeper before it fails, so an embedding has to ask for it. With the option
+# off, every call takes SpiderMonkey's own path. With it on, results, errors
+# and the order of property reads stay the same, and the frame and stack
+# limits still apply. The list check makes one native call either way.
+#
+# Exit: drop when SpiderMonkey dispatches these calls without entering the
+# interpreter again.
+--- a/js/public/ContextOptions.h
++++ b/js/public/ContextOptions.h
+@@ -33,6 +33,7 @@
+         asyncStackCaptureDebuggeeOnly_(false),
+         throwOnDebuggeeWouldRun_(true),
+         dumpStackOnDebuggeeWouldRun_(false),
++        inlineForwardedCalls_(false),
+         fuzzing_(false) {
+   }
+   // clang-format on
+@@ -170,6 +171,17 @@
+     return *this;
+   }
+ 
++  // Whether the JIT-less interpreter runs an interpreted function that is
++  // called through Reflect.apply, Function.prototype.apply or call, or with
++  // spread arguments, on its current activation, as it does an ordinary call.
++  // Otherwise each such call enters the interpreter again and uses native
++  // stack. Recursion through these calls goes deeper when this is on.
++  bool inlineForwardedCalls() const { return inlineForwardedCalls_; }
++  ContextOptions& setInlineForwardedCalls(bool flag) {
++    inlineForwardedCalls_ = flag;
++    return *this;
 +  }
 +
+   bool fuzzing() const { return fuzzing_; }
+   // Defined out-of-line because it depends on a compile-time option
+   ContextOptions& setFuzzing(bool flag);
+@@ -203,6 +215,7 @@
+   bool asyncStackCaptureDebuggeeOnly_ : 1;
+   bool throwOnDebuggeeWouldRun_ : 1;
+   bool dumpStackOnDebuggeeWouldRun_ : 1;
++  bool inlineForwardedCalls_ : 1;
+   bool fuzzing_ : 1;
+ 
+   // Compile options.
+--- a/js/src/builtin/Reflect.js
++++ b/js/src/builtin/Reflect.js
+@@ -49,6 +49,23 @@
+     );
+   }
+ 
 +  // A packed list has ordinary data elements and an own array length. Use
 +  // the interpreter's content-call bytecode for common callback arities, so
-+  // an interpreted target can run on the current interpreter activation.
-+  if (IsPackedArray(argumentsList)) {
++  // an interpreted target can run on the current interpreter activation. The
++  // embedding asks for this with ContextOptions::inlineForwardedCalls.
++  if (ForwardsArgumentsInline(argumentsList)) {
 +    switch (argumentsList.length) {
 +      case 0:
 +        return callContentFunction(target, thisArgument);
@@ -32,6 +77,37 @@
 +          target, thisArgument, argumentsList[0], argumentsList[1]
 +        );
 +    }
-   }
- 
++  }
++
    // Steps 2-4.
+   return callFunction(std_Function_apply, target, thisArgument, argumentsList);
+ }
+--- a/js/src/vm/SelfHosting.cpp
++++ b/js/src/vm/SelfHosting.cpp
+@@ -658,6 +658,18 @@
+   return true;
+ }
+ 
++// Whether Reflect.apply may call its target with the elements of this list
++// itself (ContextOptions::inlineForwardedCalls).
++static bool intrinsic_ForwardsArgumentsInline(JSContext* cx, unsigned argc,
++                                              Value* vp) {
++  CallArgs args = CallArgsFromVp(argc, vp);
++  MOZ_ASSERT(args.length() == 1);
++  MOZ_ASSERT(args[0].isObject());
++  args.rval().setBoolean(cx->options().inlineForwardedCalls() &&
++                         IsPackedArray(&args[0].toObject()));
++  return true;
++}
++
+ bool js::intrinsic_NewArrayIterator(JSContext* cx, unsigned argc, Value* vp) {
+   CallArgs args = CallArgsFromVp(argc, vp);
+   MOZ_ASSERT(args.length() == 0);
+@@ -1588,6 +1600,7 @@
+     JS_FN("DumpMessage", intrinsic_DumpMessage, 1, 0),
+     JS_FN("FlatStringMatch", FlatStringMatch, 2, 0),
+     JS_FN("FlatStringSearch", FlatStringSearch, 2, 0),
++    JS_FN("ForwardsArgumentsInline", intrinsic_ForwardsArgumentsInline, 1, 0),
+     JS_FN("GeneratorIsRunning", intrinsic_GeneratorIsRunning, 1, 0),
+     JS_FN("GeneratorObjectIsClosed", intrinsic_GeneratorObjectIsClosed, 1, 0),
+     JS_FN("GeneratorSetClosed", intrinsic_GeneratorSetClosed, 1, 0),

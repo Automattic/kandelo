@@ -301,6 +301,10 @@ JSContext* NewProcessContext(){
   // that operation, and stack traces show it. The engine otherwise keeps the
   // position of the operand it evaluated last.
   JS::ContextOptionsRef(cx).compileOptions().setOperationPositions(true);
+  // Many of Node's callback wrappers forward arguments through apply, call and
+  // Reflect.apply. A nested interpreter for each would use up the native stack
+  // long before V8 reports too much recursion.
+  JS::ContextOptionsRef(cx).setInlineForwardedCalls(true);
   // The shared ESR engine sweeps its tenured ArrayBuffer backing in the
   // nonincremental collector on the calling thread. Check the configuration
   // on every context so an engine update cannot silently change this mode.

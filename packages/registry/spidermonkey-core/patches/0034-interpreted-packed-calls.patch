@@ -1,12 +1,21 @@
-# In the JITless interpreter packed argument calls can otherwise recursively
-# enter Interpret through C++ once per JS call. Use the existing interpreter
-# activation for ordinary same-realm targets and retain the expanded arguments
-# in the GC-traced callee frame. Preserve generic dispatch for native code,
-# proxies, constructors, debugging, cross-realm calls and observable getters.
-# Revisit when ESR handles these invocations on its interpreter stack.
+# Purpose: with inlineForwardedCalls (patch 0026), run the target of a spread
+# call and of Function.prototype.apply with an ordinary array on the current
+# interpreter activation (js/src/vm/Interpreter.cpp, Stack.cpp, Stack.h).
+#
+# Reason: without a JIT, each of these calls enters the interpreter again
+# through C++ and uses native stack for one JavaScript call. Node's own code
+# forwards arguments this way in many callbacks.
+#
+# Justification: only the interpreter can push the frame. The expanded
+# arguments live in the callee's frame, where the garbage collector finds
+# them. Native functions, proxies, class constructors, functions of another
+# realm, debugged realms and lists that need observable property reads keep
+# the generic path. With the option off, every call does.
+#
+# Exit: the same as for patch 0026.
 --- a/js/src/vm/Interpreter.cpp
 +++ b/js/src/vm/Interpreter.cpp
-@@ -1786,6 +1786,37 @@
+@@ -1786,6 +1786,38 @@
  }
  #endif
  
@@ -17,7 +26,8 @@
 +                                            HandleValue target, HandleValue receiver,
 +                                            HandleValue list) {
 +  JSFunction* fun;
-+  if (!IsFunctionObject(target, &fun) || !fun->isInterpreted() ||
++  if (!cx->options().inlineForwardedCalls() ||
++      !IsFunctionObject(target, &fun) || !fun->isInterpreted() ||
 +      fun->isClassConstructor() || fun->realm() != cx->realm() ||
 +      cx->realm()->isDebuggee() || cx->realm()->debuggerObservesNativeCall() ||
 +      !list.isObject() ||
@@ -44,7 +54,7 @@
  bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
                                                             RunState& state) {
  /*
-@@ -2242,6 +2273,9 @@
+@@ -2242,6 +2274,9 @@
              ADVANCE_AND_DISPATCH(JSOpLength_Resume);
            }
  
@@ -54,7 +64,7 @@
            MOZ_ASSERT(GetBytecodeLength(REGS.pc) == JSOpLength_Call);
            ADVANCE_AND_DISPATCH(JSOpLength_Call);
          }
-@@ -3228,6 +3262,18 @@
+@@ -3228,6 +3263,18 @@
          newTarget = NullValue();
        }
  
@@ -73,7 +83,7 @@
        if (!SpreadCallOperation(cx, script, REGS.pc, thisv, callee, arr,
                                 newTarget, ret)) {
          goto error;
-@@ -3275,6 +3321,21 @@
+@@ -3275,6 +3322,21 @@
        JSFunction* maybeFun;
        bool isFunction = IsFunctionObject(args.calleev(), &maybeFun);
  
@@ -95,7 +105,7 @@
        // Use the slow path if the callee is not an interpreted function, if we
        // have to throw an exception, or if we might have to invoke the
        // OnNativeCall hook for a self-hosted builtin.
-@@ -3377,6 +3438,12 @@
+@@ -3377,6 +3439,12 @@
                                      // call popInlineFrame.
        }
  
