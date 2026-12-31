@@ -2400,16 +2400,6 @@ pub extern "C" fn kernel_disk_reply(request: u32, answer: i32) -> i32 {
     disk_result(saved_computer(|computer| computer.reply(request, answer)))
 }
 
-/// Write the changes of a mounted volume back, and look after its size: compact
-/// it when it has grown enough, and see that there is room for that. The host calls this every few seconds while the machine
-/// runs, and hears of a compaction through `host_disk_done`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_disk_maintain() -> i32 {
-    let result = crate::rootfs::write_back_volume();
-    saved_computer(|computer| computer.maintain());
-    disk_result(result)
-}
-
 /// Compact the mounted disk now, or join the compaction under way. Ends with
 /// `host_disk_done`.
 #[unsafe(no_mangle)]
@@ -14545,6 +14535,8 @@ fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bo
     settle_kgpu_waits();
     group_calls::settle();
     settle_memory_groups();
+    // It reads the clock itself, when there is something to wait for.
+    saved_computer(SavedComputer::tend);
     if let Some(now) = now {
         crate::device_deadline::expire(table, &mut WasmHostIO, now);
         settle_exchange();
@@ -14601,7 +14593,8 @@ fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bo
 }
 
 /// Nanoseconds until the earliest kernel-owned park deadline, device
-/// deadline, armed timerfd expiry or process timer, `0` if one has already passed (or, once, if an accounted
+/// deadline, armed timerfd expiry, process timer or work on a saved computer's
+/// disk, `0` if one has already passed (or, once, if an accounted
 /// expiry's wake record is queued and undrained), or `-1` if nothing is
 /// timed.
 ///
@@ -14637,7 +14630,9 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     } else {
         (None, None)
     };
-    park.into_iter().chain(device).chain(timer).chain(signal).min().unwrap_or(-1)
+    let disk = saved_computer(SavedComputer::due_in)
+        .map(|ms| i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX));
+    park.into_iter().chain(device).chain(timer).chain(signal).chain(disk).min().unwrap_or(-1)
 }
 
 /// What the host must do right after a syscall parked (`PARKED_ERRNO`):

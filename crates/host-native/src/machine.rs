@@ -583,6 +583,9 @@ impl Machine {
                 continue;
             }
             self.answer_waits()?;
+            if self.saved {
+                disk::tend(&mut self.store, &self.kernel, self.scratch)?;
+            }
             let (user, kernel) = self.user();
             user.take_notices(kernel)?;
             if self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none()) {

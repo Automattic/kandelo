@@ -932,9 +932,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.startRootfsWriteback::kernel-export-direct-use::maintain()",
-  ),
   // The image export takes a storage slot and a flag. Its bytes cross only the
   // positioned-storage imports.
   reviewedScalarKernelExportCall(

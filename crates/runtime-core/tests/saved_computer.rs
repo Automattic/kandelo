@@ -491,6 +491,74 @@ fn a_disk_asks_for_room_when_it_starts_and_when_it_has_grown() {
     assert!(store.state().told.is_empty(), "there is enough");
 }
 
+/// Let the computer look after its disk when it says that it is time.
+fn tend_after(store: &Store, computer: &mut SavedComputer<Store>, ms: u64) {
+    store.state().now += ms;
+    computer.tend();
+    while store.answer_next(|request, told| match told {
+        Told::Name(name) => computer.name(request, name).unwrap(),
+        Told::Answer(answer) => computer.reply(request, answer).unwrap(),
+    }) {}
+}
+
+#[test]
+fn changes_are_written_back_soon_and_an_idle_computer_does_nothing() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    // It looks once how much room there is.
+    assert_eq!(computer.due_in(), Some(1_000));
+    tend_after(&store, &mut computer, 1_000);
+    assert_eq!(store.state().asked_room.len(), 1);
+    tend_after(&store, &mut computer, 1_000);
+    assert_eq!(computer.due_in(), None);
+
+    let write = |byte| {
+        let source = |_, _: &mut [u8]| Err(Errno::EIO);
+        rootfs::write_file_at(b"/file", 0, &[byte; 8], 0o644, false, source).unwrap();
+    };
+    // The time counts from the first change, so that constant writing does not
+    // put it off.
+    write(b'1');
+    assert_eq!(computer.due_in(), Some(1_000));
+    tend_after(&store, &mut computer, 700);
+    write(b'2');
+    assert_eq!(computer.due_in(), Some(300));
+    assert!(rootfs::has_unwritten_changes());
+    tend_after(&store, &mut computer, 300);
+    assert!(!rootfs::has_unwritten_changes());
+    assert_eq!(computer.due_in(), None);
+    let restarted = store.restart(Kept::Nothing);
+    // What a program writes itself needs no more work.
+    write(b'3');
+    rootfs::sync_persistence().unwrap();
+    assert_eq!(computer.due_in(), None);
+    drop(computer);
+    let (_computer, opened) = restarted.open(FROM_DISK);
+    assert_eq!(opened, MOUNTED);
+    assert_eq!(contents(), b"22222222");
+}
+
+#[test]
+fn a_failed_write_is_tried_again_and_reported_once() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    tend_after(&store, &mut computer, 1_000);
+    let source = |_, _: &mut [u8]| Err(Errno::EIO);
+    rootfs::write_file_at(b"/file", 0, b"changed", 0o644, false, source).unwrap();
+    store.state().full = true;
+    for _ in 0..3 {
+        assert_eq!(computer.due_in().map(|ms| ms <= 1_000), Some(true));
+        tend_after(&store, &mut computer, 1_000);
+        assert!(rootfs::has_unwritten_changes());
+    }
+    let notes = |store: &Store| store.state().notes.iter().filter(|note| note.contains("writeback")).count();
+    assert_eq!(notes(&store), 1);
+    store.state().full = false;
+    tend_after(&store, &mut computer, 1_000);
+    assert!(!rootfs::has_unwritten_changes());
+    assert_eq!(notes(&store), 1);
+}
+
 #[test]
 fn a_disk_with_little_room_is_compacted_earlier() {
     let _alone = alone();

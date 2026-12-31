@@ -598,6 +598,11 @@ pub fn sync_persistence() -> Result<(), Errno> {
     mounted::sync()
 }
 
+/// Whether a mounted disk has changes that [`write_back_volume`] would write.
+pub fn has_unwritten_changes() -> bool {
+    kifs_mount::has_unwritten_changes()
+}
+
 /// Write back what a mounted disk keeps in memory for a while.
 pub fn write_back_volume() -> Result<(), Errno> {
     mounted::sync()
@@ -1211,6 +1216,7 @@ pub fn reset() {
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
     clear_fifo_registry();
+    kifs_mount::forget_unwritten_changes();
     ROOTFS.with(|state| *state = RootfsState::new());
     crate::page_cache::clear();
     // The host mounts its directories before it loads an image.

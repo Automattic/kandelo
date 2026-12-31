@@ -73,7 +73,7 @@ healthy file without retiring another source's uncertain ownership.
 
 | Operation | Meaning and boundary |
 |---|---|
-| Successful guest write | The returned prefix is visible through the live filesystem. Dirty data can remain in a bounded kernel buffer; write success alone is not a sync acknowledgement. |
+| Successful guest write | The returned prefix is visible through the live filesystem. Dirty data can remain in a bounded kernel buffer, usually for a second at most, until the kernel writes it back; write success alone is not a sync acknowledgement. |
 | Short guest write | Only the returned prefix was accepted. The caller must handle partial progress; memory, logical capacity and host quota are distinct failure sources. |
 | Rootfs `fsync` | Rust synchronizes the persistent rootfs mount, including pending inode/timestamp state and buffered data, and invokes the underlying flush operation. This can synchronize more than the selected file. |
 | Rootfs `fdatasync` | Currently uses the same implementation as `fsync`, including its error propagation. |
@@ -410,9 +410,9 @@ The next mutation publishes the current group once it has accumulated
 succeed in the live edit map and a later `fsync` can report host
 `ENOSPC` during index construction. The previous durable root and
 live edits remain available if index construction fails before either
-root replica is written. Kernel workers also request
-publication every two seconds while runnable. Suspension can delay that
-timer indefinitely. Explicit synchronization, clean shutdown and
+root replica is written. The kernel also publishes by
+itself, a second after the first change that is only in memory. A page
+that is suspended can delay that timer indefinitely. Explicit synchronization, clean shutdown and
 compaction publish pending changes. If flushing appended data fails, the
 live root remains available for retry. A failure writing or flushing a
 root replica leaves publication uncertain and stops the writer until reopen.
@@ -479,10 +479,11 @@ leftover files of a generation without any controls.
 
 Checkpoints never overwrite what an earlier root used, so the volume file
 grows. During use, the runtime requests compaction when the file exceeds
-both 32 MiB and twice the live allocation. It checks each time the host
-has it write changes back (`kernel_disk_maintain`), which happens every 2
-seconds, and rests 30 seconds after a failure. Compaction copies reachable records under a
-new seal. Mutations are held through publication. The running kernel
+both 32 MiB and twice the live allocation. It checks each time it writes
+changes back by itself, a second after the first change that is only in
+memory (`SavedComputer::tend`), and rests 30 seconds after a failure. An idle
+computer writes nothing and has no timer. Compaction copies reachable records
+under a new seal. Mutations are held through publication. The running kernel
 keeps open descriptions and mapping pins while switching backing files. Once
 both controls and the mount select the new volume, the worker closes the
 previous handles and removes their files. Compaction requires space

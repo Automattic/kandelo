@@ -203,5 +203,4 @@ export async function startComputer<Image extends LaunchedImage>(
   await platform.filesReady?.(kernel);
   await kernel.sessionLinks.start(message.remoteNetwork);
   runtime.creators.assertOpen("kernel readiness");
-  kernel.startRootfsWriteback();
 }
