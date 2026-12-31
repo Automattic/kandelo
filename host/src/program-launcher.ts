@@ -642,11 +642,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     host.timers.clear(pid, old);
     // An error of the discarded image must not end its replacement.
     this.#ignoreWorkersOf(pid, old);
-    const space = addressSpaceOf(old);
-    const { retiredChannelOffsets } = kernel.takeCommittedExecTransition(pid, space);
-    if (!kernel.prepareProcessForExec(pid, space)) throw new Error(`Exec pid ${pid} changed generation during commit`);
-    // Its group tells every Worker of a program that runs in one.
-    return old.space !== undefined || retiredChannelOffsets.has(old.channelOffset);
+    return kernel.replacedMainWasTold(pid, addressSpaceOf(old));
   }
 
   #ignoreWorkersOf(pid: number, image: Image): void {
@@ -695,9 +691,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // A kernel trap can leave the commit point uncertain. Never return to
       // the caller: invalidate the old image and report a signal death.
       host.intentionallyTerminated.add(old.worker);
-      try {
-        kernel.prepareProcessForExec(pid);
-      } catch { /* go on to end the process */ }
       if (host.images.get(pid) !== old) await host.programs.succeeded(pid, old);
       else if (started === undefined) await host.programs.abandoned(pid, { memory, memoryLease });
       this.#execFailed(pid, error);

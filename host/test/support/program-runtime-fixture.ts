@@ -109,10 +109,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
       setTimeout(startAsked.resolve);
       return note(`register ${pid}`, answers.lives && answers.ended === undefined ? { secureExec: false } : { ended: answers.ended ?? 137 });
     },
-    takeCommittedExecTransition: (pid) => note(`transition ${pid}`, {
-      secureExec: false, retiredChannelOffsets: new Set([CHANNEL]),
-    }),
-    prepareProcessForExec: (pid) => note(`retire ${pid}`, true),
+    replacedMainWasTold: (pid) => note(`replaced ${pid}`, true),
     processExitStatus: () => answers.ended,
     forkLaunch: (program) => ({
       continuation: 3 * PAGE + 32,

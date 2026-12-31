@@ -317,14 +317,6 @@ interface ChannelInfo {
   handling?: boolean;
   /** Where the channel lies, and whose it is, if its program is in a memory group. */
   readonly grouped?: { readonly store: GroupMemoryTransport; readonly receipt: MemoryGroupTaskReceipt };
-  /**
-   * Exec generation of the image this channel served, set when exec replaces
-   * that image while the channel's thread is running guest code. The thread's
-   * next request still comes from the replaced image, so the host keeps
-   * delivering it to the kernel (`kernel_channel_retire`) until it is answered
-   * or the thread's Worker is fenced.
-   */
-  replacedImageGeneration?: bigint;
 }
 
 /** A request that this host takes part in. */
@@ -351,8 +343,11 @@ interface ProcessRegistration {
   memory: WebAssembly.Memory;
   /** Whether the console already heard that it may have no more threads. */
   reportedThreadLimit?: true;
-  /** None between the commit of an exec and the start of the new program. */
   channels: ChannelInfo[];
+  /** Set between the commit of an exec and the start of the new program. Its
+   * threads keep their channels until their Workers are gone: one that computes
+   * hears with its next request that it is to leave. */
+  replaced?: { readonly mainTold: boolean };
   /** Set once the process has ended: its exit status, or 128 and the signal
    * that ended it. */
   ended?: number;
@@ -797,12 +792,6 @@ export class CentralizedKernelWorker {
     ChannelInfo,
     { promise: Promise<void>; resolve: () => void; notified: boolean }
   >();
-  /** Complete old-image transition captured by the successful exec entry. */
-  private committedExecTransitions = new Map<number, {
-    readonly secureExec: boolean;
-    readonly space: ProcessMemorySource;
-    readonly retiredChannelOffsets: Set<number>;
-  }>();
   /**
    * The one compiler for program and thread modules on this host. Spawn and
    * exec use it here; the host entry uses it for top-level launches and
@@ -2755,6 +2744,8 @@ export class CentralizedKernelWorker {
         return undefined;
       }
       const { generation: execGeneration, secureExec } = taken;
+      // One whose Worker had to be ended.
+      this.retireAsyncChannelsForProcess(pid, entry);
       start = { secureExec };
       const registration: ProcessRegistration = {
         pid, memory, source, channels: [channel], execGeneration, borrowedAddressSpace, ptrWidth,
@@ -3473,69 +3464,19 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  /** Consume the post-commit state without opening another kernel entry. */
-  takeCommittedExecTransition(
-    pid: number,
-    space: ProcessMemorySource,
-  ): {
-    readonly secureExec: boolean;
-    readonly retiredChannelOffsets: ReadonlySet<number>;
-  } {
-    const transition = this.committedExecTransitions.get(pid);
-    if (transition === undefined) {
-      throw new Error(`no committed exec transition for pid=${pid}`);
-    }
-    if (transition.space !== space) {
-      throw new Error(`committed exec transition changed generation for pid=${pid}`);
-    }
-    this.committedExecTransitions.delete(pid);
-    return {
-      secureExec: transition.secureExec,
-      retiredChannelOffsets: new Set(transition.retiredChannelOffsets),
-    };
-  }
-
-  /**
-   * Remove old channel/registration state for a process about to exec.
-   * Does NOT remove from kernel process table (exec keeps the same pid).
-   */
-  prepareProcessForExec(
-    pid: number,
-    space?: ProcessMemorySource,
-  ): boolean {
+  /** Whether the main thread of the image that exec replaced, which had its
+   * memory in `space`, heard that it is to leave. */
+  replacedMainWasTold(pid: number, space: ProcessMemorySource): boolean {
     const registration = this.processes.get(pid);
-    if (
-      space
-      && (!registration || registration.source !== space)
-    ) {
-      return false;
+    if (!registration?.replaced || registration.source !== space) {
+      throw new Error(`Exec replaced no image of pid ${pid} in this memory`);
     }
-    if (registration) {
-      this.#revokeStatLeaseBinding(pid, registration.memory);
-      this.releaseProcessViews(pid, registration.source, "exec");
-    }
-    for (const channel of registration?.channels ?? []) {
-      this.retireChannelListener(channel);
-    }
-    if (registration) registration.channels = [];
-    // Rust's successful exec commit consumed every old-image target binding
-    // before closing CLOEXEC descriptors. The host must now forget only the
-    // corresponding detached request plans; calling release again would
-    // confuse an exact lifecycle handoff with an idempotent numeric lookup.
-    for (const channel of this.activeChannelRequests.keys()) {
-      if (channel.pid === pid) this.activeChannelRequests.delete(channel);
-    }
-
-    // Keep a zero-channel registration until the replacement is installed.
-    // Network endpoints use process presence as their liveness signal; deleting
-    // the pid across awaited worker termination would make UDP drop datagrams
-    // and could permanently evict this owner from a shared TCP listener.
-    return true;
+    return registration.replaced.mainTold;
   }
 
   /** True while exec has committed but the replacement channel is not installed. */
   isExecHandoffActive(pid: number): boolean {
-    return this.processes.get(pid)?.channels.length === 0;
+    return this.processes.get(pid)?.replaced !== undefined;
   }
 
   /**
@@ -3815,8 +3756,6 @@ export class CentralizedKernelWorker {
       && (!space || channel.source === space)
       && (expectedChannelOffset === undefined || channel.channelOffset === expectedChannelOffset));
     for (const channel of selected) {
-      // The Worker is gone, so no further request can come from it.
-      channel.replacedImageGeneration = undefined;
       const state = this.retiredListenerSettlement(channel);
       settlements.push(state.promise);
       if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) === 0) {
@@ -4269,15 +4208,11 @@ export class CentralizedKernelWorker {
 
     if (waitResult.async) {
       let retiredWhenSettled = false;
-      let replacedImage = false;
       this.#continueWaitAsyncListenerRoot(
         waitResult.value,
         `channel wait continuation pid=${channel.pid}`,
         () => {
-          if (retiredWhenSettled) {
-            if (replacedImage) this.#watchReplacedImageChannel(channel);
-            return;
-          }
+          if (retiredWhenSettled) return;
           // Check that this exact registration generation is still current.
           if (!this.isRegisteredChannel(channel)) return;
           // Status changed — re-enter to check new value
@@ -4290,24 +4225,13 @@ export class CentralizedKernelWorker {
           const finalListener = this.finishChannelListenerWait(channel);
           retiredWhenSettled =
             this.retiredChannelListeners?.has(channel) === true;
-          if (retiredWhenSettled) {
-            replacedImage = finalListener && channel.replacedImageGeneration !== undefined;
-            if (finalListener && !replacedImage) this.acknowledgeRetiredChannelListener(channel);
-          }
+          if (retiredWhenSettled && finalListener) this.acknowledgeRetiredChannelListener(channel);
         },
       );
     } else {
       observations.delete(observation);
       if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-      const finalListener = this.finishChannelListenerWait(channel);
-      if (finalListener && channel.replacedImageGeneration !== undefined
-        && this.retiredChannelListeners?.has(channel)) {
-        this.#scheduleImmediateListenerRoot(
-          `replaced image channel pid=${channel.pid}`,
-          () => this.#watchReplacedImageChannel(channel),
-        );
-        return;
-      }
+      this.finishChannelListenerWait(channel);
       // Synchronous result — status already changed from what we expected
       // Re-check on next tick to avoid stack overflow from tight loops
       this.relistenChannel(channel);
@@ -4408,7 +4332,7 @@ export class CentralizedKernelWorker {
    * process. Returns whether it was told to. */
   #retireChannelWithinKernelEntry(
     channel: ChannelInfo, reason: number, entry: KernelWorkerEntryContext,
-    generation = channel.grouped?.receipt.generation ?? this.processes.get(channel.pid)?.execGeneration ?? 0n,
+    generation = this.processes.get(channel.pid)?.execGeneration ?? 0n,
   ): boolean {
     const retire = this.#kernelInstanceForEntry(entry).exports.kernel_channel_retire as
       (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
@@ -4686,60 +4610,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * `exec` replaced the image of `pid`. Tell its threads to leave: one that
-   * waits hears now, and one that computes with its next request, which still
-   * comes from the old image (`#watchReplacedImageChannel`). Returns the
-   * channels of those that heard, before their Workers are joined.
-   */
-  #retireThreadsOfReplacedImageWithinKernelEntry(
-    pid: number, space: ProcessMemorySource, entry: KernelWorkerEntryContext,
-  ): Set<number> {
-    const told = new Set<number>(), registration = this.processes.get(pid);
-    if (!registration) return told;
-    if (registration.source !== space) throw new Error(`Exec retirement generation changed for pid ${pid}`);
-    for (const channel of registration.channels) {
-      const { execGeneration } = registration;
-      if (this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, execGeneration)) {
-        told.add(channel.channelOffset);
-      } else if (!channel.grouped) channel.replacedImageGeneration = execGeneration;
-    }
-    return told;
-  }
-
-  /**
-   * Watch one channel of an image exec replaced until its thread publishes a
-   * request, then hand that request to the kernel. A fence on the thread's
-   * Worker (`settleRetiredChannelListeners`) ends the watch.
-   */
-  #watchReplacedImageChannel(channel: ChannelInfo): void {
-    if (this.#kernelFatalError !== null || channel.replacedImageGeneration === undefined
-      || !this.retiredChannelListeners?.has(channel)) {
-      this.acknowledgeRetiredChannelListener(channel);
-      return;
-    }
-    const status = this.loadChannelStatus(channel);
-    if (status !== CH_PENDING) {
-      this.#prepareChannelObservation(channel, observation => {
-        this.#armChannelObservation(channel, observation, status); return undefined;
-      });
-      return;
-    }
-    this.#runOrDeferKernelEntry(`replaced image request pid=${channel.pid}`, (entry) => {
-      const generation = channel.replacedImageGeneration;
-      channel.replacedImageGeneration = undefined;
-      // A fence that ran first cleared the generation: its Worker is gone and
-      // the backing may already be reused, so nothing is written.
-      if (generation !== undefined && this.loadChannelStatus(channel) === CH_PENDING) {
-        this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, generation);
-      }
-      entry.deferProtocolEffect(() => {
-        this.acknowledgeRetiredChannelListener(channel); return undefined;
-      });
-      return undefined;
-    });
-  }
-
-  /**
    * Schedule re-listen on a channel.
    *
    * Uses queueMicrotask for speed (near-zero delay between syscalls).
@@ -4941,9 +4811,6 @@ export class CentralizedKernelWorker {
   awaitContent(): Promise<{ onTheWay: boolean }> {
     return awaitContent(this);
   }
-
-  /** The exec target of each launch that the host prepares. */
-  readonly #launchTargets = new Map<number, number>();
 
   /** Bind the build of `target` that can run in a memory group, if the
    * machine has one. */
@@ -5590,7 +5457,7 @@ export class CentralizedKernelWorker {
    */
   #processQuiescentEpoch(pid: number): bigint {
     const registration = this.processes?.get(pid);
-    if (!registration || registration.channels.length === 0) return -1n;
+    if (!registration || registration.replaced || registration.channels.length === 0) return -1n;
     // A parked channel alone cannot prove all translated replicas and their
     // writers are quiescent. Keep CleanStamp reuse disabled until that exact
     // image's execution/lifecycle barrier is integrated.
@@ -5607,19 +5474,25 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The Worker of the thread of `pid` whose channel is at `channelOffset` in
-   * `space` is gone. Resolves once nothing of the host refers to the channel.
+   * The Workers of `pid` with channels in `space` are gone, or only that with
+   * the channel at `channelOffset`. Resolves once nothing of the host refers to
+   * these channels.
    *
-   * WHY before its place is given back: a program that ended keeps the channels
-   * of its threads until it is detached, and it is detached when its Workers
-   * are gone. In a memory group, listening to a channel keeps its page in use,
-   * so the kernel could not take the place back until then.
+   * WHY before the place of a thread is given back: a program that ended keeps
+   * its channels until it is detached, and it is detached when its Workers are
+   * gone. In a memory group, listening to a channel keeps its page in use, so
+   * the kernel could not take the place back until then.
    */
-  async retireThreadChannel(pid: number, space: ProcessMemorySource, channelOffset: number): Promise<void> {
+  async retireChannels(pid: number, space: ProcessMemorySource, channelOffset?: number): Promise<void> {
     if (this.#kernelFatalError !== null) return;
-    await retryKernelEntryResult(() => this.#runImmediateKernelEntry(`thread channel retirement pid=${pid}`, (entry) => {
-      // Exec retired the channels of the program it replaced.
-      if (this.processes.get(pid)?.source === space) this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
+    await retryKernelEntryResult(() => this.#runImmediateKernelEntry(`channel retirement pid=${pid}`, (entry) => {
+      const registration = this.processes.get(pid);
+      if (registration?.source !== space) return undefined;
+      for (const channel of registration.channels) {
+        if (channelOffset === undefined || channel.channelOffset === channelOffset) {
+          this.#removeChannelWithinKernelEntry(pid, channel.channelOffset, entry);
+        }
+      }
       return undefined;
     }));
     await this.settleRetiredChannelListeners(pid, space, channelOffset);
@@ -6212,7 +6085,10 @@ export class CentralizedKernelWorker {
       }
       const answer = effects.flatMap(decodeProgramRecords);
       if ([...answer, ...decodeProgramRecords(facts)].some(({ program }) => program >= PROGRAM_CONTROL.kernel_programs)) {
-        for (const effect of answer) this.#followLaunchWithinKernelEntry(effect, entry);
+        // Before anything else can use the kernel.
+        for (const { kind, task: pid, c: replaces } of answer) {
+          if (kind === PROGRAM_CONTROL.effects.start && replaces === 1) this.#imageReplacedWithinKernelEntry(pid, entry);
+        }
         // A launch ends its caller's wait, and can end others'.
         this.#settleWithinKernelEntry(entry);
       }
@@ -6221,29 +6097,20 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Keep what this host has for a process in step with a launch, before
-   * anything else can use the kernel. */
-  #followLaunchWithinKernelEntry({ kind, program, task: pid, a, b, c }: ProgramRecord, entry: KernelWorkerEntryContext): void {
-    const { prepare, start, drop } = PROGRAM_CONTROL.effects;
-    if (kind === prepare) this.#launchTargets.set(program, a);
-    if (kind !== start && kind !== drop) return;
-    const target = this.#launchTargets.get(program);
-    this.#launchTargets.delete(program);
-    // A `fork` child runs what its parent does.
-    if (kind === drop || target === undefined) return;
-    if (c === 1) this.#retireReplacedImageWithinKernelEntry(pid, target, b === 1, entry);
-  }
-
-  /** The kernel committed exec target `target` in the place of what `pid`
-   * runs. Tell the old Workers to leave, and end what the old memory shared. */
-  #retireReplacedImageWithinKernelEntry(pid: number, target: number, secureExec: boolean, entry: KernelWorkerEntryContext): void {
+  /** The kernel committed what `pid` runs next. Tell the threads of the image
+   * that ran until now to leave, and end what others shared of its memory. */
+  #imageReplacedWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): void {
     const registration = this.processes.get(pid);
     if (!registration) throw new Error(`exec commit has no registered old image for pid=${pid}`);
-    const { source: space } = registration;
-    const retiredChannelOffsets = this.#retireThreadsOfReplacedImageWithinKernelEntry(
-      pid, space, entry,
-    );
-    this.committedExecTransitions.set(pid, { secureExec, space, retiredChannelOffsets });
+    // Its group stops every thread of a program that runs in one.
+    let mainTold = registration.grouped !== undefined;
+    for (const channel of registration.channels) {
+      const told = this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry);
+      if (told && channel.tid === pid) mainTold = true;
+    }
+    registration.replaced = { mainTold };
+    this.#revokeStatLeaseBinding(pid, registration.memory);
+    this.releaseProcessViews(pid, registration.source, "exec");
     if (registration.grouped) {
       entry.deferProtocolEffect(() => { void this.#stopGroupProgram(registration); return undefined; });
     }

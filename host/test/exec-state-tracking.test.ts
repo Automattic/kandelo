@@ -33,9 +33,7 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
-  PROGRAM_CONTROL,
 } from "../src/generated/abi";
-import { encodeProgramRecords } from "../src/program-records";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
@@ -194,21 +192,6 @@ describe("a program that the kernel found", () => {
   });
 });
 
-const PREPARED = { kind: PROGRAM_CONTROL.facts.prepared, program: PROGRAM_CONTROL.kernel_programs };
-
-/** `kernel_program_report` of a kernel that commits an exec of process 7. */
-function replacement(kernelMemory: WebAssembly.Memory) {
-  const { prepare, start } = PROGRAM_CONTROL.effects;
-  const program = PROGRAM_CONTROL.kernel_programs;
-  return (_facts: number, _length: number, out: number) => {
-    const effects = encodeProgramRecords([
-      { kind: prepare, program, task: 7, a: 31, b: 5 }, { kind: start, program, task: 7, c: 1 },
-    ]);
-    new Uint8Array(kernelMemory.buffer).set(effects, out);
-    return effects.byteLength;
-  };
-}
-
 describe("exec host-state transition", () => {
   it("rejects an async continuation from a replaced process generation", () => {
     const oldMemory = new WebAssembly.Memory({ initial: 1 });
@@ -245,38 +228,16 @@ describe("exec host-state transition", () => {
     )).toBe(false);
   });
 
-  it("drops discarded-image async and thread-channel state", async () => {
-    vi.useFakeTimers();
-    try {
-      const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-      const otherMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-      const mainChannel = createChannel(7, memory, 0);
-      const threadChannel = createChannel(7, memory, 256, 11);
-      const otherChannel = createChannel(8, otherMemory, 0);
-      const worker = createWorker({
-        processes: new Map([
-          [7, { execGeneration: 0n, channels: [mainChannel, threadChannel], memory, source: memory }],
-          [8, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
-        ]),
-      });
-      const pendingAttachment = await issueThreadAttachment(
-        worker,
-        mainChannel,
-        11,
-      );
-
-      worker.prepareProcessForExec(7);
-
-      expect(worker.processes.has(7)).toBe(true);
-      expect(worker.processes.get(7).channels).toEqual([]);
-      expect(worker.isExecHandoffActive(7)).toBe(true);
-      expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("replacing its image");
-      expect(worker.processes.has(8)).toBe(true);
-      expect(worker.processes.get(8).channels).toEqual([otherChannel]);
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-    }
+  it("gives no channel to a thread of a program that exec replaced", async () => {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const channel = createChannel(7, memory, 0);
+    const worker = createWorker({
+      processes: new Map([[7, { execGeneration: 0n, channels: [channel], memory, source: memory }]]),
+    });
+    const attachment = await issueThreadAttachment(worker, channel, 11);
+    worker.processes.get(7).replaced = { mainTold: true };
+    expect(() => worker.attachThreadChannel(attachment, 512)).toThrow("replacing its image");
+    expect(worker.processes.get(7).channels).toEqual([channel]);
   });
 
   it("rejects an old-memory clone after replacement registration", async () => {
