@@ -26,7 +26,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -79,10 +79,10 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
@@ -99,10 +99,10 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
         });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const start = Date.now();
-        const { exit: cageExit } = await host.spawn(
+        const { exit: cageExit } = await internals(host).spawn(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/foot", "--term=vt100", "--override=main.workers=0", "dash"],
           { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"], memoryGroup: SESSION_MEMORY_GROUP },

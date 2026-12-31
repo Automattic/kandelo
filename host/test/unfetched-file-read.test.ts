@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const ends: (() => unknown)[] = [];
 afterEach(async () => { for (const end of ends.splice(0).reverse()) await end(); });
@@ -28,6 +28,6 @@ it.each([
   await host.start({ from: await image.saveImage() });
 
   await host.writeFileToVfs("/written", new TextEncoder().encode("mine"));
-  await expect(host.readFileRangeFromVfs("/kept", 0, 5)).rejects.toMatchObject({ errno: ERRNO.ENODATA });
-  expect(new TextDecoder().decode((await host.readFileRangeFromVfs("/written", 0, 5))!)).toBe("mine");
+  await expect(internals(host).readFileRangeFromVfs("/kept", 0, 5)).rejects.toMatchObject({ errno: ERRNO.ENODATA });
+  expect(new TextDecoder().decode((await internals(host).readFileRangeFromVfs("/written", 0, 5))!)).toBe("mine");
 }, 60_000);

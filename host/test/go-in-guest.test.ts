@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import {
   goGuestAbiDigest, goGuestArtifacts, goGuestLazyBase, goGuestOutput, goGuestOutputPath,
   goGuestShellCommand, goGuestShellOptions,
@@ -17,7 +17,7 @@ it("builds and runs a local Go module offline from the Kandelo shell", async () 
     onStderr: (_pid, bytes) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
   });
   try {
-    await host.start({
+    await internals(host).start({
       from: shell,
       kernel: kernel.slice().buffer as ArrayBuffer,
       lazyFiles: { urlBase: goGuestLazyBase, assetDirectory: goGuestLazyBase, closedAssets: [archive] },

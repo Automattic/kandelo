@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/process-answers";
-import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, type NodeMachineStartOptions, internals, nodeOptions } from "../src/node-kernel-host";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
 } from "./fixtures/direct-file-reads";
@@ -49,7 +49,7 @@ afterAll(() => {
 });
 
 /** What a computer with this root starts from. */
-function start(root: Root, state: string): NodeStartOptions {
+function start(root: Root, state: string): NodeMachineStartOptions {
   switch (root) {
     case "image": case "image beside a host mount": return { from: storage.image, kernel };
     case "image file": return { from: { file: join(directory, "image") }, kernel };
@@ -58,10 +58,10 @@ function start(root: Root, state: string): NodeStartOptions {
   }
 }
 
-async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}, from?: Partial<NodeStartOptions>) {
+async function run(root: Root, mode: string, extra: NodeMachineOptions = {}, from?: Partial<NodeMachineStartOptions>) {
   const state = mkdtempSync(join(directory, "state-"));
   const output = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-  const host = new NodeKernelHost({
+  const host = new NodeKernelHost(...nodeOptions({
     extraMounts: root === "image beside a host mount" ? [{ mountPoint: "/mnt/session", hostPath: state }] : undefined,
     exchange: { activation: "off" },
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
@@ -70,12 +70,12 @@ async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}, 
       output.diagnostics.push(diagnostic);
     },
     ...extra,
-  });
+  }));
   try {
-    await host.start({ ...start(root, state), ...from });
+    await internals(host).start({ ...start(root, state), ...from });
     const { exit } = await host.spawn("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
     const status = await exit;
-    const counts = await host.getDirectSyscallCounts();
+    const counts = await internals(host).getDirectSyscallCounts();
     return { ...output, status, counts, files: Object.fromEntries(readdirSync(state).map(name => [name, statSync(join(state, name)).size])) };
   } finally {
     await host.destroy();

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { createRustCompilerImage, readRustCompilerJob, rustCompilerArgs, rustCompilerEnv } from "./fixtures/rust-compiler";
 
 // This experimental toolchain is outside local-supported.toml. Required
@@ -30,16 +30,16 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
     let sequence = 0;
     async function run(path: string, argv: string[]) {
       const id = `rustc-acceptance-${++sequence}`;
-      const { exit } = await host!.spawn(path, argv, {
+      const { exit } = await internals(host!).spawn(path, argv, {
         uid: 1000, gid: 1000, cwd: "/home/maker", env: rustCompilerEnv,
         ownedJob: { id, timeoutMs: 300_000 },
       });
       void exit.catch(() => {});
-      return readRustCompilerJob(host!, id);
+      return readRustCompilerJob(internals(host!), id);
     }
     try {
       host = new NodeKernelHost({ maxWorkers: 8 });
-      await host.start(start);
+      await internals(host).start(start);
       const version = await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
       expect(version.exitCode, version.stderr).toBe(0);
       expect(version.stdout).toContain("rustc 1.102.0-nightly");
@@ -70,7 +70,7 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       host = undefined;
       host = new NodeKernelHost({ maxWorkers: 8 });
       start.savedComputer.mustExist = true;
-      await host.start(start);
+      await internals(host).start(start);
       expect(await run("/home/maker/hello.wasm", ["hello"]))
         .toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });
     } finally {

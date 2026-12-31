@@ -1,6 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { remoteUdpPayloadLimit, SegmentPortBridge } from "../src/networking/remote-segment-port";
 import { link, SessionRoom, smallImage } from "./support/session-room";
 
@@ -16,25 +16,25 @@ async function room(count: number) {
 describe("a machine's session", () => {
   it("can be left and joined again, by a new address", async () => {
     const { hosts: [host, joiner] } = await room(2);
-    expect(await joiner!.remoteNetworkSnapshot()).toMatchObject({
+    expect(await internals(joiner!).remoteNetworkSnapshot()).toMatchObject({
       state: "joined", address: "10.89.0.2", lastDisconnect: null,
       members: [{ address: "10.89.0.1", hostname: "host" }, { address: "10.89.0.2", hostname: "peer-2" }],
     });
-    await joiner!.leaveRemoteNetwork();
-    expect(await joiner!.remoteNetworkSnapshot()).toMatchObject({ state: "offline", address: null, members: [] });
-    await vi.waitFor(async () => expect((await host!.remoteNetworkSnapshot()).members).toHaveLength(1));
+    await internals(joiner!).leaveRemoteNetwork();
+    expect(await internals(joiner!).remoteNetworkSnapshot()).toMatchObject({ state: "offline", address: null, members: [] });
+    await vi.waitFor(async () => expect((await internals(host!).remoteNetworkSnapshot()).members).toHaveLength(1));
     expect(await link(host!, joiner!)).toBe("10.89.0.3");
   }, 30_000);
 
   it("ends for everyone when its host leaves, and says so", async () => {
     const { hosts } = await room(3);
-    await hosts[0]!.leaveRemoteNetwork();
+    await internals(hosts[0]!).leaveRemoteNetwork();
     for (const joiner of hosts.slice(1)) {
-      await vi.waitFor(async () => expect(await joiner.remoteNetworkSnapshot()).toMatchObject({
+      await vi.waitFor(async () => expect(await internals(joiner).remoteNetworkSnapshot()).toMatchObject({
         state: "offline", address: null, lastDisconnect: "the local segment closed",
       }));
     }
-    expect(await hosts[0]!.remoteNetworkSnapshot()).toMatchObject({ state: "offline", lastDisconnect: null });
+    expect(await internals(hosts[0]!).remoteNetworkSnapshot()).toMatchObject({ state: "offline", lastDisconnect: null });
   }, 30_000);
 
   it("is one at a time, and only its host takes members", async () => {
@@ -43,17 +43,17 @@ describe("a machine's session", () => {
     owned.push({ close: () => outside.destroy() });
     await outside.start({ from: await smallImage() });
     const peer = () => ({ port: new MessageChannel().port1, maxPayload: 1200, maxControlBytes: 65536 });
-    await expect(host!.hostRemoteNetwork()).rejects.toThrow(/already in a network session/);
-    await expect(host!.joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
-    await expect(joiner!.joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
+    await expect(internals(host!).hostRemoteNetwork()).rejects.toThrow(/already in a network session/);
+    await expect(internals(host!).joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
+    await expect(internals(joiner!).joinRemoteNetwork(peer())).rejects.toThrow(/already in a network session/);
     for (const machine of [joiner!, outside]) {
-      await expect(machine.attachRemotePeer(peer())).rejects.toThrow(/only a hosting computer/);
+      await expect(internals(machine).attachRemotePeer(peer())).rejects.toThrow(/only a hosting computer/);
     }
     // Nobody answers this one, so it waits until it is called off.
-    const joining = outside.joinRemoteNetwork(peer());
+    const joining = internals(outside).joinRemoteNetwork(peer());
     const cancelled = expect(joining).rejects.toThrow(/the join was cancelled/);
-    await vi.waitFor(async () => expect((await outside.remoteNetworkSnapshot()).state).toBe("joining"));
-    await outside.leaveRemoteNetwork();
+    await vi.waitFor(async () => expect((await internals(outside).remoteNetworkSnapshot()).state).toBe("joining"));
+    await internals(outside).leaveRemoteNetwork();
     await cancelled;
   }, 30_000);
 });

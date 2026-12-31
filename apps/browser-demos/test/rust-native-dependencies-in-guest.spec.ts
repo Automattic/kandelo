@@ -57,19 +57,19 @@ test("guest Rust reports native dependency execution and compiler limits", async
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel }, { exerciseRustNativeDependencies }] = await Promise.all([
+      const [{ BrowserKernel, internals }, { exerciseRustNativeDependencies }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
       const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-native-dependencies-${crypto.randomUUID()}`;
       try {
-        await host.start({
+        await internals(host).start({
           from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
           kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
           lazyFiles: { urlMap: options.lazyUrlMap },
           savedComputer: { name },
         });
-        return await exerciseRustNativeDependencies(host, options.env, options.expectCompilerStackLimit);
+        return await exerciseRustNativeDependencies(internals(host), options.env, options.expectCompilerStackLimit);
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv, expectCompilerStackLimit,

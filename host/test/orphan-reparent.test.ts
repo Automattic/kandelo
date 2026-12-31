@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const orphanReparentWasm = join(
@@ -74,12 +74,12 @@ describe("orphan adoption by synthetic init on the Node host", () => {
         // daemon grandchild, the adopted zombie, and the group member the
         // default SIGHUP action terminated.
         for (const pid of adopted) {
-          expect(await host.readProcMaps(pid), `pid ${pid}`).toBeNull();
+          expect(await internals(host).readProcMaps(pid), `pid ${pid}`).toBeNull();
         }
 
         // Every remaining process has a parent that still exists: the
         // host-parent sentinel, synthetic init, or a listed process.
-        const processes = await host.enumProcs();
+        const processes = await internals(host).enumProcs();
         const pids = new Set(processes.map((process) => process.pid));
         expect(pids.has(rootPid!)).toBe(true);
         for (const process of processes) {

@@ -46,6 +46,7 @@ describe("shell optional data on Node", () => {
     const host = new NodeKernelHost({
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+    }, {
       onLazyDownload: (event) => downloads.push(event),
     });
     const kernel = readFileSync(resolveBinary("kernel.wasm"));

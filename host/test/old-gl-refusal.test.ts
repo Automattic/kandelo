@@ -16,7 +16,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
@@ -72,17 +72,18 @@ describe("old-stack GL after the Rust GPU switch", () => {
     };
     const host = new NodeKernelHost({
       maxPages: 2048,
-      kernelMaxPages: 1024,
-      memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: append(stdout),
       onStderr: append(stderr),
+    }, {
+      kernelMaxPages: 1024,
+      memoryGroups: TEST_MEMORY_GROUPS,
     });
     try {
       await host.start({ from: rootfsImage });
       const pids: number[] = [];
       for (const backend of ["ordinary", "memory-group"] as const) {
         const started = Date.now();
-        const run = await host.spawn(PROGRAM, [PROGRAM],
+        const run = await internals(host).spawn(PROGRAM, [PROGRAM],
           backend === "memory-group" ? { memoryGroup: DISPLAY_GROUP } : {});
         const status = await run.exit;
         expect(Date.now() - started, backend).toBeLessThan(30_000);

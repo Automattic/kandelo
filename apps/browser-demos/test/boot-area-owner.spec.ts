@@ -35,7 +35,7 @@ test("later programs attach to the kernel after one was killed while it attached
   await page.route("**/__boot_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async (url) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     const channel = new BroadcastChannel("kandelo-test-boot-area");
     const held = new Promise<void>(resolve => { channel.onmessage = () => resolve(); });
     /** `step`, or the name of the step that never ended. */
@@ -56,7 +56,7 @@ test("later programs attach to the kernel after one was killed while it attached
         .filter(name => name.startsWith("kandelo-worker-life:"));
       return () => Promise.all(lives.map(name => navigator.locks.request(name, () => {})));
     };
-    const kernel = new BrowserKernel({ kernelOwnedFs: true });
+    const kernel = new BrowserKernel();
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__boot_image")).arrayBuffer()),
@@ -65,7 +65,7 @@ test("later programs attach to the kernel after one was killed while it attached
       const first = await kernel.spawn("/bin/direct-attach", ["direct-attach"]);
       await within("the first program, on its way to the kernel,", held);
       const firstEnded = await ended();
-      await within("the end of the first program", kernel.terminateProcess(first.pid));
+      await within("the end of the first program", internals(kernel).terminateProcess(first.pid));
       await within("the first program's Worker", firstEnded());
       const second = await kernel.spawn("/bin/direct-attach", ["direct-attach"]);
       return await within("the later program", second.exit);

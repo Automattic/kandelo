@@ -19,7 +19,7 @@ import {
 } from "../src/process-memory";
 import {
   NodeKernelHost,
-  resolveRootfsArtifact,
+  resolveRootfsArtifact, internals, nodeOptions,
 } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
@@ -278,7 +278,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   // Tests that need raw host filesystem access opt out by passing
   // `io: new NodePlatformIO()` (which routes through `runOnMainThread` and
   // does not engage NodeKernelHost at all).
-  const host = new NodeKernelHost({
+  const host = new NodeKernelHost(...nodeOptions({
     maxWorkers: 4,
     maxPages: options.maxPages,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
@@ -315,11 +315,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
         event.kind === "spawn" &&
         event.pid !== capturedPid
       ) {
-        forkCountSamplePromises.push(host.getForkCount(capturedPid));
+        forkCountSamplePromises.push(internals(host).getForkCount(capturedPid));
       }
       options.onProcessEvent?.(event);
     },
-  });
+  }));
 
   let kernelInitBytes: ArrayBuffer | undefined;
   if (options.kernelWasmBytes !== undefined) {
@@ -338,7 +338,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   await host.start({ from: rootfsImage ?? "host", kernel: kernelInitBytes, nosuid: options.rootfsNosuid });
   const syscallTrace: SyscallTraceEvent[] = [];
   const unsubscribeTrace = options.captureSyscallTrace
-    ? host.subscribeSyscalls(event => { syscallTrace.push(event); })
+    ? internals(host).subscribeSyscalls(event => { syscallTrace.push(event); })
     : undefined;
 
   // Capture the spawned pid so child process events can sample its
@@ -354,7 +354,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     return options.onStarted(proxy, pid);
   };
 
-  const exitPromise = host.spawn(programBytes, options.argv ?? [options.programPath], {
+  const exitPromise = internals(host).spawn(programBytes, options.argv ?? [options.programPath], {
     env: options.env,
     cwd: options.cwd,
     uid: options.uid,
@@ -390,7 +390,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let directSyscallCounts: DirectSyscallCount[] | null | undefined;
   try {
     exitCode = await Promise.race([exitPromise, timeoutPromise]);
-    if (options.captureGpuStatus || display) gpuStatus = await host.getGpuStatus();
+    if (options.captureGpuStatus || display) gpuStatus = await internals(host).getGpuStatus();
     // A grouped display run exists to give the GPU worker the group's
     // backing; a worker refused for it, one that failed or reset, or a
     // device kept down is the state this mode replaces, so the run must
@@ -410,10 +410,10 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
       }
     }
     if (options.captureSpawnScratchStats) {
-      kernelMemoryPages = await host.getKernelMemoryPages();
+      kernelMemoryPages = await internals(host).getKernelMemoryPages();
     }
     if (options.captureDirectSyscallCounts) {
-      directSyscallCounts = await host.getDirectSyscallCounts();
+      directSyscallCounts = await internals(host).getDirectSyscallCounts();
     }
     if (unsubscribeTrace) {
       // The trace is FIFO and exit_group is the program's last call: once it

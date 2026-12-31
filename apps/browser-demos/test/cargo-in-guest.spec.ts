@@ -58,10 +58,12 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const abiModulePath = fileURLToPath(new URL("../../../host/test/fixtures/rust-program-abi.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, abiModuleUrl, kernelUrl, imageUrl, lazyUrlMap, env, testArgs, failingArgs, wrongPanicArgs, diagnostics }) => {
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       const { assertRustProgramAbi } = await import(abiModuleUrl);
-      const createHost = () => new BrowserKernel({ maxWorkers: 8,
+      const createHost = () => new BrowserKernel({
+        maxWorkers: 8,
         onHostDiagnostic: (event: unknown) => console.info("[cargo host diagnostic]", JSON.stringify(event)),
+      }, {
         onProcessEvent: diagnostics ? (event: unknown) => console.info("[cargo process]", JSON.stringify(event)) : undefined,
       });
       let host = createHost();
@@ -71,7 +73,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         console.info("[cargo acceptance] starting", path, argv.join(" "));
         let stdout = "", stderr = "";
         const id = `cargo-browser-${++sequence}`;
-        const { exit } = await host.spawn(path, argv, {
+        const { exit } = await internals(host).spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker/project", env,
           ownedJob: { id, timeoutMs },
         });
@@ -84,11 +86,11 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
           if (diagnostics && Date.now() >= nextDiagnostic) {
             nextDiagnostic = Date.now() + 5000;
             console.info("[cargo memory]", JSON.stringify({
-              processes: await host.enumProcs(), kernelPages: await host.getKernelMemoryPages(),
-              cache: await host.getWasmModuleCacheStats(),
+              processes: await internals(host).enumProcs(), kernelPages: await internals(host).getKernelMemoryPages(),
+              cache: await internals(host).getWasmModuleCacheStats(),
             }));
           }
-          const job = await host.readOwnedJob(id, cursor, 65536);
+          const job = await internals(host).readOwnedJob(id, cursor, 65536);
           if (job.expired) throw new Error("Rust compiler output expired");
           for (const chunk of job.chunks) {
             const text = decoders[chunk.stream as "stdout" | "stderr"].decode(chunk.bytes, { stream: true });
@@ -97,7 +99,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
           }
           cursor = job.next;
           if (job.terminationObserved && !job.hasMore) {
-            await host.releaseOwnedJob(id);
+            await internals(host).releaseOwnedJob(id);
             stdout += decoders.stdout.decode(); stderr += decoders.stderr.decode();
             results.push({ exitCode: job.exitCode, stdout, stderr });
             console.info("[cargo acceptance] completed", job.exitCode, stdout, stderr);
@@ -118,7 +120,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
       };
       try {
         console.info("[cargo acceptance] booting persistent image");
-        await host.start(bootOptions);
+        await internals(host).start(bootOptions);
         console.info("[cargo acceptance] image ready");
         await run("/usr/bin/cargo", ["cargo", "-vV"]);
         await run("/usr/bin/cargo", ["cargo", "metadata", "--offline", "--format-version=1"]);
@@ -134,7 +136,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         await run("/usr/bin/cargo", ["cargo", ...wrongPanicArgs], 101);
         await host.destroy();
         host = createHost();
-        await host.start({ ...bootOptions, savedComputer: { name, mustExist: true } });
+        await internals(host).start({ ...bootOptions, savedComputer: { name, mustExist: true } });
         await run("/usr/bin/cargo", ["cargo", "run", "--offline", "-j1", "-vv", "-p", "cargo-hello"]);
         await run("/home/maker/project/target/debug/cargo-hello.wasm", ["cargo-hello"]);
         await run("/usr/bin/cargo", ["cargo", ...testArgs]);

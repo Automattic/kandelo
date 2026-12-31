@@ -11,7 +11,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
+import { NodeKernelHost, internals } from "../../host/src/node-kernel-host.js";
 import { INPUT_DELIVERY_ARGV, inputDeliveryRun } from "../input-delivery.js";
 import type { BenchmarkSuite } from "../types.js";
 
@@ -26,7 +26,7 @@ const suite: BenchmarkSuite = {
     const host = new NodeKernelHost({ onStdout: (_pid, data) => run.onStdout(data) });
     try {
       await host.start({ from: "host" });
-      return await run.measure((records) => host.reportInput(records), host.spawn(program.buffer, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
+      return await run.measure((records) => internals(host).reportInput(records), host.spawn(program.buffer, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
     } finally {
       await host.destroy();
     }

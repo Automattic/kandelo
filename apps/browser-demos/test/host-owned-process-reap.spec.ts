@@ -35,7 +35,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
 
   const result = await page.evaluate(
     async ({ browserKernelUrl, bootHelpersUrl, helloBytes, spawnSmokeBytes }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ browserKernelUrl);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ browserKernelUrl);
       const { createEmptyBuildFs, finalizeKernelOwnedImage } = await import(
         /* @vite-ignore */ bootHelpersUrl
       );
@@ -55,7 +55,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
         pid: number;
         ppid?: number;
       }> = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserKernel({}, {
         onProcessEvent: (event: {
           kind: "spawn" | "exec" | "exit";
           pid: number;
@@ -100,7 +100,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
           while (retainedPids.length > 0 && performance.now() < deadline) {
             retainedPids = [];
             for (const pid of pids) {
-              if (await kernel.readProcMaps(pid) !== null) retainedPids.push(pid);
+              if (await internals(kernel).readProcMaps(pid) !== null) retainedPids.push(pid);
             }
             if (retainedPids.length > 0) {
               await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));

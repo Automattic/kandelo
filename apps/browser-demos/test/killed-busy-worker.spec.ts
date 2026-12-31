@@ -71,9 +71,9 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, mode }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "" };
-      const kernel = new BrowserKernel({ kernelOwnedFs: true,
+      const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       });
@@ -107,7 +107,7 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
           await new Promise(resolve => setTimeout(resolve, 20));
           left = await running();
         }
-        const { libraries } = await kernel.getWasmModuleCacheStats();
+        const { libraries } = await internals(kernel).getWasmModuleCacheStats();
         return { ...state, status, most, left, compiledLibraries: libraries?.compiles };
       } finally {
         await kernel.destroy();

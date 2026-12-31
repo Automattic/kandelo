@@ -37,7 +37,6 @@ async function main(): Promise<number> {
   // Test::Nginx can fork clients and peer servers (including UDP helpers).
   // They all need the same guest loopback as the Nginx process.
   const host = new NodeKernelHost({
-    offlineEgressLink: true,
     extraMounts: [
       readonlyMount(suiteMount, suite),
       readonlyMount(binaryMount, join(assets, "bin")),
@@ -45,6 +44,8 @@ async function main(): Promise<number> {
     ],
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
+  }, {
+    offlineEgressLink: true,
   });
   try {
     await host.start({

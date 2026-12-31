@@ -11,8 +11,13 @@
 import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxWorkerService } from "./linux/worker-service";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
-export type { SpawnOptions } from "./machine-host";
-import { MachineHost, type MachineHostOptions } from "./machine-host";
+export type { SpawnOptions } from "./computer";
+import {
+  checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
+} from "./computer";
+import { internals, setMachine } from "./internals";
+export { internals };
+import { MachineHost, type InternalOptions } from "./machine-host";
 import { HostFileTable } from "./vfs/host-file-table";
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
@@ -35,7 +40,7 @@ import type {
   KernelToMainMessage,
   NodePlatform,
 } from "./node-kernel-protocol";
-import type { ImageSource, LazyFiles, StartOptions } from "./start-options";
+import type { ImageSource, MachineLazyFiles, SavedComputer, StartOptions } from "./start-options";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
@@ -68,14 +73,7 @@ const MODULE_DIR = currentModuleDir();
 // Worker teardown may spend 1.5s waking blocked guests and then give a
 // suspended/slow PCM clock 2s to finish an orphaned close tail.
 const DESTROY_REQUEST_TIMEOUT_MS = 5_000;
-export interface NodeKernelHostOptions extends MachineHostOptions {
-  /**
-   * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
-   * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
-   * so without one the machine has no renderer and kgpu context creation
-   * answers ENODEV.
-   */
-  kgpuWebGL2Factory?: string;
+export interface NodeKernelHostOptions extends ComputerOptions {
   /** The most wasm memory pages a process may have (default: 65535, just
    *  under 4 GiB). A process gets what its program declares, 1 GiB by the
    *  SDK's default, up to this cap. Memory starts smaller and grows on
@@ -99,6 +97,53 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * that programs make.
    */
   publishTcpListeners?: boolean;
+  /** Called when a process writes to stdout */
+  onStdout?: (pid: number, data: Uint8Array) => void;
+  /** Called when a process writes to stderr */
+  onStderr?: (pid: number, data: Uint8Array) => void;
+  /** Called when a process writes PTY output */
+  onPtyOutput?: (pid: number, data: Uint8Array) => void;
+  /**
+   * Run the listed guest SDK programs (compiler, linker, archiver, symbol
+   * lister) as the build machine's native SDK tool when every path they use
+   * is on a host-backed `extraMounts` entry. Off by default; Node only. A
+   * delegated tool acts with this process's permissions on those mounts.
+   * See docs/sdk-guide.md, "Running SDK tools natively".
+   */
+  sdkToolDelegation?: SdkToolDelegationOptions;
+  extraMounts?: Array<{
+    mountPoint: string;
+    hostPath: string;
+    readonly?: boolean;
+    /** Native files also keep the guest's permission bits. */
+    nativePermissions?: boolean;
+    /** Virtual owner for existing host-backed mount entries. Defaults to root. */
+    uid?: number;
+    /** Virtual group for existing host-backed mount entries. Defaults to root. */
+    gid?: number;
+    /**
+     * When `hostPath` does not exist, create it before boot from the image's
+     * directory at `mountPoint`, so the tree the image holds there is served
+     * from the host instead (for example, so SDK tool delegation reaches it).
+     * Every entry must be owned by `uid`/`gid`; set-ID bits, devices, FIFOs
+     * and sockets are refused. The parent of `hostPath` must exist, and
+     * must be case-sensitive if the tree has names that differ only in case.
+     * An existing `hostPath` is mounted as it is. See docs/sdk-guide.md,
+     * "Compiling against files in the image".
+     */
+    seedFromImage?: boolean;
+  }>;
+}
+
+/** The options that only our own code uses. */
+export interface InternalNodeOptions extends InternalOptions {
+  /**
+   * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
+   * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
+   * so without one the machine has no renderer and kgpu context creation
+   * answers ENODEV.
+   */
+  kgpuWebGL2Factory?: string;
   /**
    * Boot the machine with the internet egress link the browser host always
    * gives it (eth0 at 10.0.2.15/24 behind a NAT gateway), but with nothing
@@ -137,48 +182,22 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * not depend on the building machine.
    */
   machineUsage?: MachineUsage;
-  /** Called when a process writes to stdout */
-  onStdout?: (pid: number, data: Uint8Array) => void;
-  /** Called when a process writes to stderr */
-  onStderr?: (pid: number, data: Uint8Array) => void;
-  /** Called when a process writes PTY output */
-  onPtyOutput?: (pid: number, data: Uint8Array) => void;
-  /**
-   * Run the listed guest SDK programs (compiler, linker, archiver, symbol
-   * lister) as the build machine's native SDK tool when every path they use
-   * is on a host-backed `extraMounts` entry. Off by default; Node only. A
-   * delegated tool acts with this process's permissions on those mounts.
-   * See docs/sdk-guide.md, "Running SDK tools natively".
-   */
-  sdkToolDelegation?: SdkToolDelegationOptions;
-  extraMounts?: Array<{
-    mountPoint: string;
-    hostPath: string;
-    readonly?: boolean;
-    /** Native files also keep the guest's permission bits. */
-    nativePermissions?: boolean;
-    /** Virtual owner for existing host-backed mount entries. Defaults to root. */
-    uid?: number;
-    /** Virtual group for existing host-backed mount entries. Defaults to root. */
-    gid?: number;
-    /**
-     * When `hostPath` does not exist, create it before boot from the image's
-     * directory at `mountPoint`, so the tree the image holds there is served
-     * from the host instead (for example, so SDK tool delegation reaches it).
-     * Every entry must be owned by `uid`/`gid`; set-ID bits, devices, FIFOs
-     * and sockets are refused. The parent of `hostPath` must exist, and
-     * must be case-sensitive if the tree has names that differ only in case.
-     * An existing `hostPath` is mounted as it is. See docs/sdk-guide.md,
-     * "Compiling against files in the image".
-     */
-    seedFromImage?: boolean;
-  }>;
   /**
    * Mount a private copy of each host directory. Changes in the guest are
    * never written back.
    */
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
 }
+
+export type NodeMachineOptions = NodeKernelHostOptions & InternalNodeOptions;
+
+const NODE_OPTIONS: Names<NodeKernelHostOptions> = {
+  ...COMPUTER_OPTIONS, maxPages: true, enableTcpNetwork: true, enableUdpNetwork: true, publishTcpListeners: true,
+  onStdout: true, onStderr: true, onPtyOutput: true, sdkToolDelegation: true, extraMounts: true,
+};
+
+/** The arguments for `new NodeKernelHost(...)` from all options in one object. */
+export const nodeOptions = (all: NodeMachineOptions = {}) => splitOptions<NodeKernelHostOptions, InternalNodeOptions>(all, NODE_OPTIONS);
 
 export type NodeImageSource =
   | ImageSource
@@ -188,8 +207,11 @@ export type NodeImageSource =
   /** No image: programs see the files of this computer, as they are. */
   | "host";
 
-export interface NodeStartOptions extends StartOptions<NodeImageSource> {
-  lazyFiles?: LazyFiles & {
+export type NodeStartOptions = StartOptions<NodeImageSource>;
+
+/** The same, with what only our own code uses. */
+export interface NodeMachineStartOptions extends StartOptions<NodeImageSource, SavedComputer, MachineLazyFiles> {
+  lazyFiles?: MachineLazyFiles & {
     /**
      * Fetch these files from other addresses than the image records, each when
      * a program first reads it. Nothing else is fetched. An address can be a
@@ -210,7 +232,31 @@ function readImageSource(from: NodeImageSource): Partial<Pick<NodePlatform, "ima
   return { imageFile: from.file, imageFileIntegrity: from.integrity };
 }
 
-export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
+/** A computer in this process. The options of the constructor are about its
+ * hardware, its network and the host directories that it mounts. */
+export class NodeKernelHost extends Computer {
+  constructor(options?: NodeKernelHostOptions);
+  /** @internal */
+  constructor(options: NodeKernelHostOptions | undefined, internal: InternalNodeOptions);
+  constructor(options: NodeKernelHostOptions = {}, internal: InternalNodeOptions = {}) {
+    super();
+    checkNames("NodeKernelHost", options, NODE_OPTIONS);
+    setMachine(this, new NodeMachine({ ...options, ...internal }));
+  }
+
+  /** Start the computer. Programs can run once this resolves (`spawn`). */
+  async start(options: NodeStartOptions): Promise<void> {
+    checkStart(options);
+    await internals(this).start(options);
+  }
+
+  /** Save the computer's files as an image, from which a computer can start
+   * anywhere, in a new file at `path`. Programs may go on meanwhile. */
+  exportBootableImage(path: string): Promise<{ length: number }> { return internals(this).exportBootableImage(path); }
+}
+
+/** The machine behind a `NodeKernelHost`; see `internals()`. */
+export class NodeMachine extends MachineHost<MainToKernelMessage> {
   protected readonly hostName = "NodeKernelHost";
   private worker!: NodeThreadWorker;
   private readonly openHostFiles = new HostFileTable();
@@ -226,17 +272,17 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   private sdkToolDelegation?: Promise<SdkToolDelegationService>;
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
-  protected options: NodeKernelHostOptions;
+  protected options: NodeMachineOptions;
   /** Its disk may need longer at the end. */
   private saved = false;
 
-  constructor(options?: NodeKernelHostOptions) {
+  constructor(options: NodeMachineOptions) {
     super();
-    this.options = options ?? {};
+    this.options = options;
   }
 
   /** Start the computer. Programs can run once this resolves (`spawn`). */
-  async start(options: NodeStartOptions): Promise<void> {
+  async start(options: NodeMachineStartOptions): Promise<void> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.ownedJobLifetime.token.closed) throw new Error("Previous kernel worker namespace is still active");
     const { from, savedComputer, lazyFiles = {}, nosuid } = options;
@@ -417,7 +463,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
    * image, read through a machine of its own that starts from the same image
    * with no mounts and is gone before this machine starts.
    */
-  private async seedMountsFromImage(start: NodeStartOptions): Promise<void> {
+  private async seedMountsFromImage(start: NodeMachineStartOptions): Promise<void> {
     const missing = (this.options.extraMounts ?? []).filter(
       (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
     );
@@ -427,7 +473,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       throw new Error("seedFromImage cannot read a saved computer: a second machine would share its storage");
     }
     const { rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages } = this.options;
-    const reader = new NodeKernelHost({
+    const reader = new NodeMachine({
       rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages, exchange: { activation: "off" },
     });
     try {

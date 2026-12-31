@@ -21,7 +21,7 @@ import { describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRecords, hostKeyPress } from "../src/input/host-input";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { reportInput } from "./support/machine-requests";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -176,7 +176,7 @@ describe("retro-emulators CLI", () => {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
     });
     const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);
-    const press = (code: string) => host.reportInput(hostKeyPress(code, true));
+    const press = (code: string) => internals(host).reportInput(hostKeyPress(code, true));
     try {
       await host.start({ from: await image.saveImage() });
       const program = readFileSync(nes!);

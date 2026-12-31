@@ -22,7 +22,7 @@
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
 import { resolveBinary } from "../host/src/binary-resolver";
 import { prepareDefaultRunExampleRootfs } from "../examples/run-example-rootfs";
 
@@ -110,7 +110,7 @@ async function runProbe(request: ProbeRequest) {
   if (status === null) {
     // A probe that outlives its budget must not keep running in the shared
     // kernel: end it and every descendant, then report the timeout.
-    const processes = await host.enumProcs();
+    const processes = await internals(host).enumProcs();
     const family = new Set([pid]);
     for (let grew = true; grew;) {
       grew = false;

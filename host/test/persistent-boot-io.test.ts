@@ -17,7 +17,7 @@ vi.mock("node:worker_threads", async importOriginal => {
   } };
 });
 
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
@@ -33,7 +33,7 @@ describe("the physical reads of a saved computer", () => {
       const counts = new SharedArrayBuffer(32);
       const values = new BigUint64Array(counts);
       setEnvironmentData("kandelo-persistent-io-probe", { counts, path: disk, guard: { start: 0, end: 0 } });
-      host = new NodeKernelHost({ kernelMaxPages: 1024, maxPages: 1024 });
+      host = new NodeKernelHost({ maxPages: 1024 }, { kernelMaxPages: 1024 });
       await host.start({
         from: { file: fixture.path },
         kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
@@ -42,7 +42,7 @@ describe("the physical reads of a saved computer", () => {
       values.fill(0n);
       const offset = 5 * 1024 * 1024 + 37;
       const length = 1024 * 1024 - 257;
-      const actual = await host.readFileRangeFromVfs("/large", offset, length);
+      const actual = await internals(host).readFileRangeFromVfs("/large", offset, length);
       const bytes = Number(Atomics.load(values, 0));
       const calls = Number(Atomics.load(values, 1));
       console.log("persistent positioned physical reads", JSON.stringify({ offset, length, bytes, calls }));
@@ -50,7 +50,7 @@ describe("the physical reads of a saved computer", () => {
       expect(bytes).toBeGreaterThan(0);
       expect(bytes).toBeLessThan(length * 5);
       expect(Number(Atomics.load(values, 2))).toBeLessThanOrEqual(65536);
-      expect(await host.getKernelMemoryPages()).toBeLessThanOrEqual(1024);
+      expect(await internals(host).getKernelMemoryPages()).toBeLessThanOrEqual(1024);
     } finally {
       await host?.destroy();
       setEnvironmentData("kandelo-persistent-io-probe", previous);
@@ -72,7 +72,10 @@ describe("the physical reads of a saved computer", () => {
         const disk = join(stage, "computer.g0.volume");
         const boot = async (existing: boolean) => {
           const host = new NodeKernelHost({
-            kernelMaxPages: 1024, maxPages: 1024 });
+            maxPages: 1024,
+          }, {
+            kernelMaxPages: 1024,
+          });
           try { await host.start({
             from: { file: fixture.path },
             kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,

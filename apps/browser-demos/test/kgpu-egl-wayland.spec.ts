@@ -57,7 +57,7 @@ test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); })
 async function run(page: import('@playwright/test').Page, points: (w: number, h: number) => [number, number][]) {
     await page.goto(`/@fs${out}/index.html`);
     return page.evaluate(async ({ root, out, pointsSource }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const { attachKgpuDisplaySink } = await import(`/@fs${root}/host/src/kgpu/display-sink.ts`);
         const pointsOf = new Function(`return ${pointsSource}`)() as (w: number, h: number) => [number, number][];
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -81,8 +81,6 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
         let stdout = '', stderr = '', partial = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
-            displayPort: display.port1,
             onStdout: (bytes: Uint8Array) => {
                 const text = new TextDecoder().decode(bytes);
                 stdout += text;
@@ -93,10 +91,13 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
             },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
+            displayPort: display.port1,
         });
         try {
-            await host.start({ from: image, kernel, transferImage: true });
-            const child = await host.spawn('/bin/kgpu-egl-wayland', ['/bin/kgpu-egl-wayland', '--hold', '800'],
+            await internals(host).start({ from: image, kernel, transferImage: true });
+            const child = await internals(host).spawn('/bin/kgpu-egl-wayland', ['/bin/kgpu-egl-wayland', '--hold', '800'],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             await Promise.all(pending);

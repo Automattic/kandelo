@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
@@ -67,6 +67,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const downloads: string[] = [];
     const host = new NodeKernelHost({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+    }, {
       onLazyDownload: ({ status, url }) => { if (status === "complete") downloads.push(url); },
     });
     const read = async (name: string) => {
@@ -75,7 +76,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
       return { status, stdout };
     };
     try {
-      await host.start({
+      await internals(host).start({
         from: await fs.saveImage(),
         kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
         lazyFiles: { closedAssets: [
@@ -114,7 +115,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.start({
+      await internals(host).start({
         from: await fs.saveImage(),
         kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
         lazyFiles: { sources: [{ url, sourceUrl: `http://127.0.0.1:${port}/blob`, sha256: integrity(archive).sha256, size: archive.length }] },

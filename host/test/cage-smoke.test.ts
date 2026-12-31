@@ -26,7 +26,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -81,9 +81,9 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
           ...groupedProgram(CLIENT_PATH, new Uint8Array(readFileSync(clientBin!))),
         ]),
         });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const { exit: cageExit } = await host.spawn("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
+        const { exit: cageExit } = await internals(host).spawn("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
           memoryGroup: SESSION_MEMORY_GROUP,
           env: [...WLROOTS_ENV, "PATH=/usr/bin"],
         });
@@ -94,13 +94,13 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
         expect(out.value).toContain("PRESENTATION_CLOCK id=1");
         expect(out.value).toMatch(/PRESENTED sec=\d+ nsec=\d+ refresh=\d+ seq=\d+/);
 
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, 40]));
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, 40]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, 40]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_Y, 40]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         const cageCode = await Promise.race([
           cageExit,

@@ -25,7 +25,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -150,26 +150,26 @@ describe.skip("qtgallery — the theme gallery on the wayland desktop", () => {
       const dump = () =>
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
       const moveTo = (x: number, y: number) => {
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       const click = () => {
-        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: [`WLC_THEME_DIR=${themesDir}`],

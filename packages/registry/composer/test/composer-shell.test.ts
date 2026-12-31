@@ -54,6 +54,7 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
     const host = new NodeKernelHost({
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
+    }, {
       onLazyDownload: (event) => { downloads.push(event); },
     });
     async function run(command: string) {

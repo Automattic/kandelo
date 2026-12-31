@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { readMachineRequest } from "./support/machine-requests";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +30,7 @@ async function testableHost(
   const host = new NodeKernelHost({
     onHostDiagnostic: (diagnostic) => onDiagnostic(diagnostic.message),
   });
-  const testable = host as unknown as TestableNodeKernelHost;
+  const testable = internals(host) as unknown as TestableNodeKernelHost;
   const terminate = vi.fn(async () => 0);
   testable.workerStarted = true;
   testable.initialized = true;
@@ -47,7 +47,7 @@ async function testableHost(
   testable.request = request;
   testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
   const heard = vi.fn();
-  host.subscribeLazyDownloads(heard);
+  internals(host).subscribeLazyDownloads(heard);
   const expectNothingKept = async () => {
     expect(testable.pendingRequests.size).toBe(0);
     await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
@@ -69,13 +69,13 @@ describe("kernel host destroy containment boundary", () => {
     const image = await filesystem.saveImage();
     const wasm = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));
     const savedComputer = { name: join(directory, "journal") };
-    const host = new NodeKernelHost({ kernelMaxPages: 1024 });
+    const host = new NodeKernelHost({}, { kernelMaxPages: 1024 });
     let recovered: NodeKernelHost | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await host.start({ from: image, kernel: wasm.slice().buffer, savedComputer });
       await host.writeFileToVfs("/state", new TextEncoder().encode("before shutdown"), 0o600);
-      const worker = (host as unknown as { worker: Worker }).worker;
+      const worker = (internals(host) as unknown as { worker: Worker }).worker;
       const emit = worker.emit;
       const post = worker.postMessage;
       const blocked = new Set<number>();
@@ -121,7 +121,7 @@ describe("kernel host destroy containment boundary", () => {
         worker.emit = emit;
         worker.postMessage = post;
       }
-      recovered = new NodeKernelHost({ kernelMaxPages: 1024 });
+      recovered = new NodeKernelHost({}, { kernelMaxPages: 1024 });
       await recovered.start({ from: image, kernel: wasm.slice().buffer, savedComputer: { ...savedComputer, mustExist: true } });
       expect(new TextDecoder().decode((await recovered.readFileFromVfs("/state"))!)).toBe("before shutdown");
     } finally {
@@ -147,7 +147,7 @@ describe("kernel host destroy containment boundary", () => {
     let acknowledge!: (value: { gracefulDetachComplete: boolean }) => void;
     const acknowledgement = new Promise<{ gracefulDetachComplete: boolean }>(resolve => { acknowledge = resolve; });
     testable.request = vi.fn((requestId, message) => message.type === "destroy"
-      ? acknowledgement : request.call(host, requestId, message));
+      ? acknowledgement : request.call(testable, requestId, message));
 
     const destroyed = host.destroy();
     const duringShutdown = Promise.allSettled([
@@ -197,7 +197,7 @@ describe("kernel host destroy containment boundary", () => {
     try {
       const { host, testable } = await testableHost(() => {});
       testable.request = vi.fn(async () => ({ gracefulDetachComplete: true }));
-      const unsubscribe = host.subscribeSyscalls(vi.fn());
+      const unsubscribe = internals(host).subscribeSyscalls(vi.fn());
 
       expect(vi.getTimerCount()).toBe(1);
       await host.destroy();

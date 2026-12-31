@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { localBinariesDir } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
@@ -93,7 +93,7 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
         ]),
         });
 
-        const { exit: cageExit } = await host.spawn("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
+        const { exit: cageExit } = await internals(host).spawn("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
           env: [...WLROOTS_ENV, "HOME=/root", "GDK_BACKEND=wayland"],
           memoryGroup: SESSION_MEMORY_GROUP,
         });

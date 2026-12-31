@@ -1,4 +1,4 @@
-import { BrowserKernel } from "../../../../../host/src/browser-kernel-host";
+import { BrowserKernel, internals } from "../../../../../host/src/browser-kernel-host";
 import { createEmptyBuildFs } from "../../../../../apps/browser-demos/lib/kernel-owned-boot";
 import {
   ensureDir,
@@ -43,7 +43,7 @@ async function waitForProcessMemory(
 ): Promise<number> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    const proc = (await kernel.enumProcs()).find((p) => p.pid === pid);
+    const proc = (await internals(kernel).enumProcs()).find((p) => p.pid === pid);
     if (proc?.memoryBytes != null) return proc.memoryBytes;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -53,7 +53,7 @@ async function waitForProcessMemory(
 async function processLeaked(kernel: BrowserKernel, pid: number): Promise<boolean> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const procs = await kernel.enumProcs();
+    const procs = await internals(kernel).enumProcs();
     if (!procs.some((p) => p.pid === pid)) return false;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

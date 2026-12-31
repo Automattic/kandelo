@@ -47,16 +47,18 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, root, mode, directSyscalls }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernelWasm = await (await fetch("/__reads_kernel")).arrayBuffer();
       const image = await (await fetch("/__reads_image")).arrayBuffer();
       const opfs = await navigator.storage.getDirectory();
       const name = `direct-reads-${crypto.randomUUID()}`;
-      const kernel = new BrowserKernel({ directSyscalls,
+      const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => { state.diagnostics.push(value); },
+      }, {
+        directSyscalls,
       });
       try {
         if (root === "image") {
@@ -68,11 +70,11 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
           await writer.close();
           await kernel.start({ from: { file: vfsImageFile }, kernel: kernelWasm,
             savedComputer: root === "journaled KIFS computer" ? { name } : undefined });
-          if (root === "journaled KIFS computer" && !kernel.getRootfsJournalEnabled()) throw new Error("the journal is absent");
+          if (root === "journaled KIFS computer" && !internals(kernel).getRootfsJournalEnabled()) throw new Error("the journal is absent");
         }
         const child = await kernel.spawn("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
         const status = await child.exit;
-        const counts = await kernel.getDirectSyscallCounts();
+        const counts = await internals(kernel).getDirectSyscallCounts();
         await kernel.destroy();
         return { ...state, status, counts, shutdown: kernel.getPersistenceShutdownFailure() };
       } finally {

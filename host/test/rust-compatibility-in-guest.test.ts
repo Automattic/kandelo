@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
 import { rustCompilerEnv } from "./fixtures/rust-compiler";
 import { rustCompatibilityFiles } from "./fixtures/rust-compatibility-project";
@@ -22,13 +22,13 @@ describe.skipIf(!available)("Rust native compatibility inside Kandelo", () => {
     const host = new NodeKernelHost({ maxWorkers: 8,
     });
     try {
-      await host.start({
+      await internals(host).start({
         from: image,
         kernel: Uint8Array.from(kernel!).buffer,
         lazyFiles: { closedAssets: assets },
         savedComputer: { name: join(work, "journal") },
       });
-      const results = await exerciseRustNativeCompatibility(host, rustCompilerEnv);
+      const results = await exerciseRustNativeCompatibility(internals(host), rustCompilerEnv);
       expect(results["native-process-and-thread-tests"]!.stdout).toContain("synchronization ... ok");
     } finally {
       await host.destroy();

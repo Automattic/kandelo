@@ -72,7 +72,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       sudoers,
       terminalSessionJson,
     }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserKernel, internals } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const { KandeloImageFs } = await import(
@@ -184,15 +184,17 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       const diagnostics: string[] = [];
       const kernel = new BrowserKernel({
         maxWorkers: 4,
-        env: ["TERM=xterm-kandelo", "PATH=/usr/local/bin:/usr/bin:/bin"],
         onHostDiagnostic(diagnostic: { message: string }) {
           diagnostics.push(diagnostic.message);
         },
+      }, {
+        env: ["TERM=xterm-kandelo", "PATH=/usr/local/bin:/usr/bin:/bin"],
       });
       const spawns: Array<{ path: string; argv: string[]; pid: number }> = [];
       const terminalTexts = new Map<string, () => string>();
-      const originalSpawnFromVfs = kernel.spawn.bind(kernel);
-      kernel.spawn = async (
+      const machine = internals(kernel);
+      const originalSpawnFromVfs = machine.spawn.bind(machine);
+      machine.spawn = async (
         path: string,
         argv: string[],
         options?: Parameters<typeof originalSpawnFromVfs>[2],
@@ -235,7 +237,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       try {
         await kernel.start({ from: image, kernel: kernelWasm });
         const host = new LiveKernelHost({
-          kernel,
+          kernel: machine,
           status: "running",
         });
         host.setTerminalSessionPolicy(experimentalTerminalSessionPolicy(
@@ -335,7 +337,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
 
         host.removePty("/dev/pts/1");
         await waitFor(
-          async () => !(await kernel.enumProcs()).some(
+          async () => !(await internals(kernel).enumProcs()).some(
             (proc: { pid: number }) => proc.pid === secondaryPid,
           ),
           "removed secondary process",

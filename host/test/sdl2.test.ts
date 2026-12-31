@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
@@ -40,19 +40,22 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
 
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
-  const host = new NodeKernelHost({ maxPages: 16384, kernelMaxPages: 1024,
-    memoryGroups: TEST_MEMORY_GROUPS,
+  const host = new NodeKernelHost({
+    maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
+  }, {
+    kernelMaxPages: 1024,
+    memoryGroups: TEST_MEMORY_GROUPS,
   });
   try {
     await host.start({
       from: rootfsImage,
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
     });
-    host.reportInput(evdevRangeRecord(1280, 720));
-    const { exit } = await host.spawn("/usr/bin/sdl2", ["sdl2"], { memoryGroup: DISPLAY_GROUP });
+    internals(host).reportInput(evdevRangeRecord(1280, 720));
+    const { exit } = await internals(host).spawn("/usr/bin/sdl2", ["sdl2"], { memoryGroup: DISPLAY_GROUP });
     const code = await exit;
     expect(code, `${stdout}\n${stderr}`).toBe(1);
     expect(stdout).toContain("sdl2: SDL_Init OK");
@@ -64,7 +67,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
     expect(stdout).not.toContain("sdl2: editor loaded");
     expect(stdout).not.toContain("sdl2: OK frames=");
     // No renderer: no GPU worker was ever started.
-    expect(await host.getGpuStatus()).toMatchObject({ workersStarted: 0 });
+    expect(await internals(host).getGpuStatus()).toMatchObject({ workersStarted: 0 });
     expect(diagnostics).toEqual([]);
   } finally { await host.destroy(); }
   // The first launch after a rebuild compiles the kernel and the 2 MiB

@@ -67,7 +67,7 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const observations = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, script }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     const root = await navigator.storage.getDirectory();
     const name = "development-inodes-" + crypto.randomUUID();
     const base = await root.getFileHandle(name, { create: true });
@@ -80,9 +80,10 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
       let output = "";
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        kernelMaxPages: 2048,
         onStdout: bytes => { output += decoder.decode(bytes); },
         onStderr: bytes => { output += decoder.decode(bytes); },
+      }, {
+        kernelMaxPages: 2048,
       });
       try {
         await kernel.start({
@@ -90,9 +91,9 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
           kernel: kernelWasm,
           savedComputer: { name, mustExist: phase === "recover" },
         });
-        const bootPages = await kernel.getKernelMemoryPages();
+        const bootPages = await internals(kernel).getKernelMemoryPages();
         const { exit } = await kernel.spawn("/bin/bash", ["bash", "-c", script, "bash", phase], { uid: 0, gid: 0 });
-        observations.push({ phase, code: await exit, output, bootPages, finalPages: await kernel.getKernelMemoryPages() });
+        observations.push({ phase, code: await exit, output, bootPages, finalPages: await internals(kernel).getKernelMemoryPages() });
       } finally {
         await kernel.destroy();
       }
@@ -138,7 +139,7 @@ for (const scenario of [
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, kernelMaxPages }) => {
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       const root = await navigator.storage.getDirectory();
       const name = "mapping-memory-" + crypto.randomUUID();
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -153,9 +154,11 @@ for (const scenario of [
         for (const recovered of [false, true]) {
           let output = "";
           const decoder = new TextDecoder();
-          const kernel = new BrowserKernel({ kernelMaxPages,
+          const kernel = new BrowserKernel({
             onStdout: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
             onStderr: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
+          }, {
+            kernelMaxPages,
           });
           closed = false;
           try {
@@ -166,7 +169,7 @@ for (const scenario of [
             });
             const { exit } = await kernel.spawn("/bin/mapping-memory",
               ["mapping-memory", recovered ? "verify" : "write"], { uid: 0, gid: 0 });
-            phases.push({ recovered, code: await exit, output, pages: await kernel.getKernelMemoryPages() });
+            phases.push({ recovered, code: await exit, output, pages: await internals(kernel).getKernelMemoryPages() });
           } finally {
             await kernel.destroy();
             closed = true;
@@ -204,7 +207,7 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, last }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     const root = await navigator.storage.getDirectory();
     const name = "many-addresses-" + crypto.randomUUID();
     const directory = await root.getDirectoryHandle(name, { create: true });
@@ -215,10 +218,10 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
       const writer = await base.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const kernel = new BrowserKernel({ kernelMaxPages: 4096 });
+      const kernel = new BrowserKernel({}, { kernelMaxPages: 4096 });
       try {
         await kernel.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
-        return { size: (await kernel.statVfsPath(last))?.size, pages: await kernel.getKernelMemoryPages() };
+        return { size: (await internals(kernel).statVfsPath(last))?.size, pages: await internals(kernel).getKernelMemoryPages() };
       } finally { await kernel.destroy(); closed = true; }
     } finally {
       if (closed) {
@@ -334,7 +337,7 @@ for (const deflated of [false, true]) {
       await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, name, size, memberPaths }) => {
-        const { BrowserKernel } = await import(moduleUrl);
+        const { BrowserKernel, internals } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
         const original = await directory.getFileHandle("base", { create: true });
         const checkpoint = await directory.getFileHandle("checkpoint", { create: true });
@@ -345,8 +348,10 @@ for (const deflated of [false, true]) {
         const memory: { phase: string; pages: number }[] = [];
         for (const phase of ["initial", "recover", "checkpoint"]) {
           let stderr = "";
-          const kernel = new BrowserKernel({ kernelMaxPages: 1024,
+          const kernel = new BrowserKernel({
             onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+          }, {
+            kernelMaxPages: 1024,
           });
           try {
             await kernel.start({
@@ -360,17 +365,17 @@ for (const deflated of [false, true]) {
               });
               if (await exit !== 0) throw new Error("Archive guest read failed: " + stderr);
             }
-            const tail = await kernel.readFileRangeFromVfs("/large", size - 65_537, 65_537);
+            const tail = await internals(kernel).readFileRangeFromVfs("/large", size - 65_537, 65_537);
             if (tail?.length !== 65_537 || !tail.every(byte => byte === 86)) throw new Error("Wrong archive tail bytes");
             let total = 0;
             for (let offset = 0; offset < size; offset += 1024 * 1024) {
-              const bytes = await kernel.readFileRangeFromVfs("/large", offset, 1024 * 1024);
+              const bytes = await internals(kernel).readFileRangeFromVfs("/large", offset, 1024 * 1024);
               if (bytes?.length !== 1024 * 1024 || !bytes.every(byte => byte === 86)) throw new Error("Wrong archive member bytes");
               total += bytes.length;
             }
             if (total !== size) throw new Error("Short archive member");
-            memory.push({ phase, pages: await kernel.getKernelMemoryPages() });
-            if (phase === "recover") await kernel.exportRootfsImageToFile(checkpoint);
+            memory.push({ phase, pages: await internals(kernel).getKernelMemoryPages() });
+            if (phase === "recover") await internals(kernel).exportRootfsImageToFile(checkpoint);
           } finally {
             await kernel.destroy();
           }
@@ -413,8 +418,9 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
     const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
     const diagnostics: string[] = [];
     const kernel = new BrowserKernel({
-      kernelMaxPages: 1024,
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
+    }, {
+      kernelMaxPages: 1024,
     });
     const options = { from: { file }, kernel: kernelWasm, savedComputer: { name } };
     await kernel.start(options);
@@ -425,7 +431,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
       const failures = diagnostics.filter(message => message.startsWith("kernel worker destroy:"));
       if (failures.length > 0) return { diagnostics: failures };
       const failed = await pending;
-      const reopened = new BrowserKernel({ kernelMaxPages: 1024 });
+      const reopened = new BrowserKernel({}, { kernelMaxPages: 1024 });
       try {
         await reopened.start({ ...options, savedComputer: { name, mustExist: true } });
         const bytes = await reopened.readFileFromVfs("/pending");
@@ -487,7 +493,8 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
     await writer.close();
     const events: { status: string; loadedBytes: number; elapsedMs: number }[] = [];
     let started = 0;
-    const kernel = new BrowserKernel({ kernelMaxPages: 1024,
+    const kernel = new BrowserKernel({}, {
+      kernelMaxPages: 1024,
       onLazyDownload: event => events.push({ status: event.status, loadedBytes: event.loadedBytes, elapsedMs: performance.now() - started }),
     });
     try {

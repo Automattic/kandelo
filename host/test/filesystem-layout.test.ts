@@ -12,7 +12,7 @@ import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manif
 import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import { ensureDirRecursive, symlink, writeVfsFile } from "../../images/vfs/lib/image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
@@ -145,10 +145,10 @@ describe("Kandelo FHS image layout", () => {
             from: image,
             savedComputer: { name: join(directory, "journal"), mustExist: recovered },
           });
-          const runtime = await host.statVfsPath("/run/user/1000");
+          const runtime = await internals(host).statVfsPath("/run/user/1000");
           expect(runtime).toMatchObject({ uid: 1000, gid: 1000 });
           expect(runtime!.mode & 0o7777).toBe(0o700);
-          expect((await host.statVfsPath("/var/tmp"))!.mode & 0o7777).toBe(0o1777);
+          expect((await internals(host).statVfsPath("/var/tmp"))!.mode & 0o7777).toBe(0o1777);
           const source = recovered
             ? '[[ $(</var/tmp/fhs-marker) == retained && ! -e /run/user/1000/fhs-marker && ! -e /tmp/fhs-marker ]]'
             : '[[ -L /var/run ]] && printf retained > /var/tmp/fhs-marker && printf transient > /var/run/user/1000/fhs-marker && printf transient > /tmp/fhs-marker';

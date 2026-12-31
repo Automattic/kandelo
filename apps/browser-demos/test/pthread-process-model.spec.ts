@@ -30,16 +30,17 @@ for (const probe of probes) {
     ));
     await page.goto("/trap-signal-test.html");
     const results = await page.evaluate(async ({ moduleUrl, image, path, argument, pty }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
       const decoder = new TextDecoder();
       let stdout = "", stderr = "";
       const diagnostics: string[] = [];
       const host = new BrowserKernel({
         maxMemoryPages: 2048,
-        kernelMaxPages: 1024,
         onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+      }, {
+        kernelMaxPages: 1024,
       });
       try {
         await host.start({ from: new Uint8Array(image) });
@@ -48,14 +49,13 @@ for (const probe of probes) {
           stdout = "";
           stderr = "";
           diagnostics.length = 0;
-          const { pid, exit } = await host.spawn(path, [path, argument], {
+          const { pid, exit } = await internals(host).spawn(path, [path, argument], {
             ...(backend === "memory-group" ? { memoryGroup: { create: { memoryBytes: 2048 * 65536 } } } : {}), pty,
           });
           if (pty) {
             host.onPtyOutput(pid, (bytes: Uint8Array) => { stdout += decoder.decode(bytes); });
           }
           const status = await exit;
-          if (pty) host.clearPtyOutput(pid);
           results.push({
             backend, status, stdout: stdout.replaceAll("\r\n", "\n"),
             stderr, diagnostics: [...diagnostics],

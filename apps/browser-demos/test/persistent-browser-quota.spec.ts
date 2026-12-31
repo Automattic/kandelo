@@ -39,7 +39,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       if (observed.overrideActive !== limited) throw new Error("Browser quota override did not reach the requested state");
     });
     const result = await page.evaluate(async parameters => {
-      const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
       const setQuota = (window as unknown as { setManagedQuota(limited: boolean): Promise<void> }).setManagedQuota;
       const blockSource = (window as unknown as { blockImportedSource(): Promise<void> }).blockImportedSource;
       const root = await navigator.storage.getDirectory();
@@ -68,8 +68,13 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       let closed = true;
       let verified = false;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({ kernelMaxPages: 3072, maxMemoryPages: 1024, memoryProfile: "constrained",
-          onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); } });
+        active = new BrowserKernel({
+          maxMemoryPages: 1024,
+          onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); },
+        }, {
+          kernelMaxPages: 3072,
+          memoryProfile: "constrained",
+        });
         closed = false;
         await active.start({
           from: { file: base },
@@ -82,7 +87,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         if (active === undefined) return null;
         const current = active;
         await current.destroy();
-        closed = !current.hasUnconfirmedKernelQuiescence();
+        closed = !internals(current).hasUnconfirmedKernelQuiescence();
         if (!closed) throw new Error("Quota test could not prove kernel shutdown");
         active = undefined;
         return current.getPersistenceShutdownFailure();
@@ -103,15 +108,15 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         if (failure === undefined) throw new Error("Browser quota failed to refuse a write beyond its available space");
         const live = await readState(limited);
         const storageLeft = await new Promise(resolve => {
-          if (limited.getDiskStorage() === "full") resolve("full");
-          else limited.onDiskStorageChange(left => { if (left === "full") resolve(left); });
+          if (internals(limited).getDiskStorage() === "full") resolve("full");
+          else internals(limited).onDiskStorageChange(left => { if (left === "full") resolve(left); });
         });
         const shutdownFailure = await close();
         await setQuota(false);
         await blockSource();
         const recovered = await boot(true);
         const restored = await readState(recovered);
-        const memoryPages = await recovered.getKernelMemoryPages();
+        const memoryPages = await internals(recovered).getKernelMemoryPages();
         await writePressure(recovered);
         const recoveryShutdownFailure = await close();
         const reopened = await boot(true);
@@ -125,7 +130,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
           && recoveryShutdownFailure === null && retryShutdownFailure === null;
         return { failure, live, restored, originalAfterRetry, retryBytes, retryContentsIntact, shutdownFailure,
           recoveryShutdownFailure, retryShutdownFailure, memoryPages, nativeFailures, storageDiagnostics, storageLeft,
-          storageLeftAfterRetry: reopened.getDiskStorage() };
+          storageLeftAfterRetry: internals(reopened).getDiskStorage() };
       } finally {
         await setQuota(false);
         await close();

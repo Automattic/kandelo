@@ -60,12 +60,13 @@ describe.runIf(havePrereqs)(
 
         let stdout = "";
         const host = new NodeKernelHost({
-          sessionSeedTrees: [
-            { destinationPath: "/var/lib/kandelo-tests/runner", sourcePath: seedRoot },
-          ],
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },
+        }, {
+          sessionSeedTrees: [
+            { destinationPath: "/var/lib/kandelo-tests/runner", sourcePath: seedRoot },
+          ],
         });
 
         try {

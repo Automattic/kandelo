@@ -38,11 +38,13 @@ for (const directSyscalls of [true, false]) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls, alone, stopped }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       let stdout = "";
       const exits: (number | undefined)[] = [];
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
+      const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      }, {
+        directSyscalls,
         onProcessEvent: (event: { kind: string; exitStatus?: number }) => {
           if (event.kind === "exit") exits.push(event.exitStatus);
         },
@@ -62,11 +64,11 @@ for (const directSyscalls of [true, false]) {
         const asleep = await held();
         if (stopped) {
           await kernel.signalProcess(program.pid, 19);
-          const state = async () => (await kernel.enumProcs()).find((process: { pid: number }) => process.pid === program.pid)?.state;
+          const state = async () => (await internals(kernel).enumProcs()).find((process: { pid: number }) => process.pid === program.pid)?.state;
           while (await state() !== "T") await new Promise(done => setTimeout(done, 5));
         }
         const start = performance.now();
-        if (alone) await kernel.terminateProcess(program.pid);
+        if (alone) await internals(kernel).terminateProcess(program.pid);
         else { destroyed = true; await kernel.destroy(); }
         const took = performance.now() - start;
         const deadline = performance.now() + 5_000;

@@ -69,28 +69,29 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
-            gpuTestHooks: { loseContextAfter: loseAfter },
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
+            gpuTestHooks: { loseContextAfter: loseAfter },
         });
         const run = async (frames: string): Promise<Run> => {
             stdout = ''; stderr = '';
-            const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
+            const child = await internals(host).spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
-            await (window as unknown as GroupsEnded).groupsEnded(host);
+            await (window as unknown as GroupsEnded).groupsEnded(internals(host));
             return { code, stdout, stderr };
         };
         try {
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             const lost = await run('1000');
             // The kernel restarts the device 100 ms after the reset, or, the
             // lost run's group having ended with it, when the next run's
@@ -106,8 +107,8 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
             // An exit is reported a moment before the program's group ends
             // and its worker stops. The kernel says when both are done.
             const parked = async () => {
-                for (const deadline = Date.now() + 30_000; (await host.getGpuStatus())?.state !== 'parked';) {
-                    if (Date.now() > deadline) throw new Error(`the GPU did not park: ${JSON.stringify(await host.getGpuStatus())}`);
+                for (const deadline = Date.now() + 30_000; (await internals(host).getGpuStatus())?.state !== 'parked';) {
+                    if (Date.now() > deadline) throw new Error(`the GPU did not park: ${JSON.stringify(await internals(host).getGpuStatus())}`);
                     await new Promise(resolve => setTimeout(resolve, 10));
                 }
             };
@@ -115,8 +116,8 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
             // The manual restart answers at once while the device is not
             // faulted: the last run's group has ended, so no worker runs,
             // and there is nothing to restart.
-            await host.restartGpu();
-            return { lost, attempts, diagnostics, gpu: await host.getGpuStatus() };
+            await internals(host).restartGpu();
+            return { lost, attempts, diagnostics, gpu: await internals(host).getGpuStatus() };
         } finally {
             await host.destroy();
         }
@@ -160,11 +161,11 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         const states: { state: string; resets: number; delayMs?: number }[] = [];
-        const host = new BrowserKernel({
+        const host = new BrowserKernel({}, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number; delayMs?: number }) => states.push(state),
@@ -176,18 +177,18 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
             }
         };
         try {
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             for (let loss = 1; loss <= 4; loss++) {
-                const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+                const child = await internals(host).spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
                     { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 await child.exit;
                 await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
-                await (window as unknown as GroupsEnded).groupsEnded(host);
+                await (window as unknown as GroupsEnded).groupsEnded(internals(host));
             }
-            const down = states.slice(), gpuDown = await host.getGpuStatus();
-            await host.restartGpu();
+            const down = states.slice(), gpuDown = await internals(host).getGpuStatus();
+            await internals(host).restartGpu();
             await settled(down.length + 1);
-            return { down, gpuDown, states, gpu: await host.getGpuStatus() };
+            return { down, gpuDown, states, gpu: await internals(host).getGpuStatus() };
         } finally {
             await host.destroy();
         }
@@ -222,7 +223,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const { mountGpuDeviceToast } = await import(`/@fs${root}/apps/browser-demos/test/support/gpu-device-toast-harness.tsx`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
@@ -230,25 +231,25 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         document.body.append(container);
         const states: { state: string; resets: number }[] = [];
         let toast: ReturnType<typeof mountGpuDeviceToast> | undefined;
-        const host = new BrowserKernel({
+        const host = new BrowserKernel({}, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number }) => { states.push(state); toast?.show(state as never); },
         });
-        toast = mountGpuDeviceToast(container, () => host.restartGpu());
-        (window as unknown as { kgpuRestart: unknown }).kgpuRestart = { host, states, toast };
-        await host.start({ from: image, kernel, transferImage: true });
+        toast = mountGpuDeviceToast(container, () => internals(host).restartGpu());
+        (window as unknown as { kgpuRestart: unknown }).kgpuRestart = { host, internals, states, toast };
+        await internals(host).start({ from: image, kernel, transferImage: true });
         // As device_state_reaches_the_embedder: each run costs one reset,
         // and the next starts once the kernel has restarted the device.
         for (let loss = 1; loss <= 4; loss++) {
-            const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+            const child = await internals(host).spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             await child.exit;
             for (const deadline = Date.now() + 30_000; states.length < (loss < 4 ? 2 * loss : 2 * loss - 1);) {
                 if (Date.now() > deadline) throw new Error(`device states: ${JSON.stringify(states)}`);
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
-            await (window as unknown as GroupsEnded).groupsEnded(host);
+            await (window as unknown as GroupsEnded).groupsEnded(internals(host));
         }
         if (states.at(-1)?.state !== 'down') throw new Error(`device states: ${JSON.stringify(states)}`);
     }, { root, out, loseAfter: LOSE_AFTER });
@@ -260,8 +261,8 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
     { timeout: 30_000 }).toBe('up');
     await expect(notice).toHaveCount(0);
     const gpu = await page.evaluate(async () => {
-        const { host, toast } = (window as unknown as { kgpuRestart: { host: any; toast: { unmount(): void } } }).kgpuRestart;
-        try { return await host.getGpuStatus(); } finally { toast.unmount(); await host.destroy(); }
+        const { host, internals, toast } = (window as unknown as { kgpuRestart: { host: any; internals: any; toast: { unmount(): void } } }).kgpuRestart;
+        try { return await internals(host).getGpuStatus(); } finally { toast.unmount(); await host.destroy(); }
     });
     writeFileSync(info.outputPath('restart-click.json'), JSON.stringify({ engine: info.project.name, gpu, pageErrors }, null, 2) + '\n');
     // As above: up again, and waiting for a group that has the GPU.

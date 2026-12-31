@@ -83,7 +83,7 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const results = await page.evaluate(
       async (options) => {
-        const [{ BrowserKernel }, { checkRustSdkUpgrade }] = await Promise.all([
+        const [{ BrowserKernel, internals }, { checkRustSdkUpgrade }] = await Promise.all([
           import(options.kernelModule),
           import(options.fixtureModule),
         ]);
@@ -103,13 +103,13 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
           savedComputer: { name },
         };
         try {
-          await host.start(boot);
+          await internals(host).start(boot);
           return await checkRustSdkUpgrade(
             () => host,
             async () => {
               await host.destroy();
               host = createHost();
-              await host.start({ ...boot, savedComputer: { name, mustExist: true } });
+              await internals(host).start({ ...boot, savedComputer: { name, mustExist: true } });
             },
             options.driverSize,
             options.identity,

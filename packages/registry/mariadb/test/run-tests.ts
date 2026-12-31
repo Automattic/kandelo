@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
 import { readGuestJob } from "../../../../host/test/fixtures/guest-job";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
@@ -59,10 +59,11 @@ async function runGuest(
   let stderr = "";
   const host = new NodeKernelHost({
     maxWorkers: 12,
-    offlineEgressLink: true,
     onStderr: (_pid, data) => {
       stderr = (stderr + Buffer.from(data)).slice(-4_096);
     },
+  }, {
+    offlineEgressLink: true,
   });
 
   const mysqltest = async (test: string, limit: number, resultPath?: string) => {
@@ -80,14 +81,14 @@ async function runGuest(
       argv.push(`--result-file=${guestResult}`);
       if (resultFiles.record) argv.push("--record");
     }
-    const { exit } = await host.spawn("/usr/bin/mysqltest", argv, {
+    const { exit } = await internals(host).spawn("/usr/bin/mysqltest", argv, {
       env: mariaDbTestEnvironment(port),
       cwd: testRoot,
       uid: MARIADB_UID,
       gid: MARIADB_GID,
       ownedJob: { id, timeoutMs: limit },
     });
-    const [result] = await Promise.all([readGuestJob(host, id, limit + 15_000, { allowTruncatedOutput: true }), exit]);
+    const [result] = await Promise.all([readGuestJob(internals(host), id, limit + 15_000, { allowTruncatedOutput: true }), exit]);
     const code = result.status === "completed" ? result.exitCode ?? -1 : -1;
     if (resultFiles?.record && resultPath && code === 0) {
       const recorded = await host.readFileFromVfs(guestResult);

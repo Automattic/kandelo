@@ -195,6 +195,7 @@ async function init() {
     onStderr: (data) => {
       testStderr += decoder.decode(data);
     },
+  }, {
     onListenTcp: (_pid, port) => {
       appendLog(`service listening on :${port}\n`, "info");
       if (port === MYSQL_PORT) portReadyResolve?.();

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { createRustCargoImage, resolveRustCargoArtifacts } from './fixtures/rust-cargo';
 import { rustCompilerEnv } from './fixtures/rust-compiler';
 import { exerciseRustCoverage } from './fixtures/rust-coverage';
@@ -18,13 +18,13 @@ describe.skipIf(!available)('Rust coverage inside Kandelo',()=>{
   const work=mkdtempSync(join(tmpdir(),'kandelo-rust-coverage-'));
   const host=new NodeKernelHost({maxWorkers:8});
   try{
-   await host.start({
+   await internals(host).start({
      from: image,
      kernel: Uint8Array.from(kernel!).buffer,
      lazyFiles: { closedAssets: assets },
      savedComputer: { name: join(work,'journal') },
    });
-   const result=await exerciseRustCoverage(host,rustCompilerEnv);
+   const result=await exerciseRustCoverage(internals(host),rustCompilerEnv);
    const output=process.env.KANDELO_TEST_REPORT_DIR;
    if(output){mkdirSync(output,{recursive:true});writeFileSync(join(output,`rust-coverage-node-${randomUUID()}.json`),JSON.stringify(result,null,2)+'\n');}
    expect(result.profileFiles.subprocess).toHaveLength(2);

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { FORK_RESUME_MODULE } from "../src/generated/program-extensions";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { bashForkExpected, bashForkScript } from "./fixtures/bash-fork-resume";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
@@ -48,9 +48,10 @@ describe.skipIf(!bashBinary)("bash forks", () => {
       let stdout = "";
       let stderr = "";
       const host = new NodeKernelHost({
-        memoryGroups: TEST_MEMORY_GROUPS,
         onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+      }, {
+        memoryGroups: TEST_MEMORY_GROUPS,
       });
       const kernel = new Uint8Array(readFileSync(kernelPath!));
       await host.start({
@@ -58,7 +59,7 @@ describe.skipIf(!bashBinary)("bash forks", () => {
         kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength),
       });
       try {
-        const shell = await host.spawn("/bin/bash", ["bash", "-c", bashForkScript], {
+        const shell = await internals(host).spawn("/bin/bash", ["bash", "-c", bashForkScript], {
           memoryGroup: memoryGroupOfPages(8192),
           stdin: new Uint8Array(),
           env: ["PATH=/bin:/usr/bin"],
@@ -67,7 +68,7 @@ describe.skipIf(!bashBinary)("bash forks", () => {
         expect(stdout.trimEnd()).toBe(bashForkExpected);
         expect(stderr).toBe("");
         // The group ended with its last member.
-        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
+        await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
       } finally {
         await host.destroy();
       }

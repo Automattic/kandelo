@@ -15,7 +15,7 @@ test("worker inspection reports native guest writes, mount-crossing links and la
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, command }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     const kernel = new BrowserKernel();
     try {
       await kernel.start({
@@ -23,13 +23,13 @@ test("worker inspection reports native guest writes, mount-crossing links and la
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const base = await kernel.readDirFromVfs("/inspection");
-      const followed = await kernel.statVfsPath("/inspection/current");
+      const followed = await internals(kernel).statVfsPath("/inspection/current");
       const missingDir = await kernel.readDirFromVfs("/missing");
-      const missingStat = await kernel.statVfsPath("/missing");
+      const missingStat = await internals(kernel).statVfsPath("/missing");
       const large = await kernel.readDirFromVfs("/large");
       const { exit } = await kernel.spawn("/bin/bash", ["bash", "-c", command], { env: ["PATH=/bin:/usr/bin"] });
       const status = await exit;
-      const changed = await kernel.statVfsPath("/inspection/guest/data");
+      const changed = await internals(kernel).statVfsPath("/inspection/guest/data");
       const listing = await kernel.readDirFromVfs("/inspection/guest");
       const bytes = await kernel.readFileFromVfs("/inspection/guest/data");
       return { base, followed, missingDir, missingStat, large, status, changed, listing, text: new TextDecoder().decode(bytes) };

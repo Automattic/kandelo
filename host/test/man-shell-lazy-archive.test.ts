@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
 // End-to-end Node-host proof that every manual page a shell image carries
@@ -349,7 +349,7 @@ async function runInShell(
   });
 
   try {
-    await host.start({
+    await internals(host).start({
       from: imageBytes,
       kernel: asArrayBuffer(kernelBytes),
       lazyFiles: usePartial ? undefined : {

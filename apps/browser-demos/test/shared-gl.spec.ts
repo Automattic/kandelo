@@ -43,27 +43,28 @@ for (const variant of ["shared", "mixed", "plugin"] as const) {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, variant, program }) => {
-      const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+      const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", `${variant}.image`]
         .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
       let stdout = "", stderr = "";
       const diagnostics: unknown[] = [];
       const host = new BrowserKernel({
-        gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
         onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+      }, {
+        gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
       });
       try {
-        await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
+        await internals(host).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
         const codes: number[] = [];
         for (let run = 0; run < 2; run++) {
-          const { exit } = await host.spawn(program, ["shared-gl"], {
+          const { exit } = await internals(host).spawn(program, ["shared-gl"], {
             memoryGroup: { create: { name: "display", memoryBytes: 2048 * 65536, gpu: true, mode: 0o777 }, joinExisting: true },
           });
           codes.push(await exit);
         }
-        return { codes, stdout, stderr, diagnostics, libraries: (await host.getWasmModuleCacheStats()).libraries };
+        return { codes, stdout, stderr, diagnostics, libraries: (await internals(host).getWasmModuleCacheStats()).libraries };
       } finally { await host.destroy(); }
     }, { root, out, variant, program: SHARED_GL_PROGRAM });
     expect(result, JSON.stringify([result, consoleErrors])).toEqual({

@@ -1,12 +1,14 @@
 /**
- * What `NodeKernelHost` and `BrowserKernel` have in common: the requests to a
- * machine's kernel Worker, and what comes from it. Each of the two starts and
- * ends the Worker, and handles what only its platform has.
+ * The machine behind `NodeKernelHost` and `BrowserKernel`, as far as both are
+ * alike: the requests to its kernel Worker, and what comes from it. `NodeMachine`
+ * and `BrowserMachine` start and end the Worker, and handle what only their
+ * platform has. Our own code gets a machine with `internals()`.
  */
 import {
   encodeClipboardText, offerRefusal, readOfferAnswer, selectionRefusal,
   type ClipboardOfferResult, type GuestClipboardResult,
 } from "./clipboard";
+import type { ComputerOptions, SpawnOptions } from "./computer";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import { ExchangeController } from "./exchange-controller";
 import { ERRNO, FILE_MODES } from "./generated/abi";
@@ -56,8 +58,8 @@ import {
 } from "./vfs/vfs";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 
-/** The options that mean the same on both hosts. */
-export interface MachineHostOptions {
+/** The options that both machines have beside those of `ComputerOptions`. */
+export interface InternalOptions {
   /**
    * The machine's memory-group budget: how many bytes all groups together
    * may reserve, and how many groups may exist. The kernel creates groups,
@@ -85,9 +87,6 @@ export interface MachineHostOptions {
   exchange?: { activation?: "on-demand" | "off" };
   /** Enable the guest-local linux-run service. No Linux instance starts until use. */
   linux?: boolean | LinuxOptions;
-  /** How many processes of the largest size the default of
-   * `maxProcessMemoryBytes` has room for (default: 4). */
-  maxWorkers?: number;
   kernelMaxPages?: number;
   rootfsMetadataBytes?: number;
   maxVfsFileReadBytes?: number;
@@ -120,8 +119,6 @@ export interface MachineHostOptions {
   directSyscalls?: boolean;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
-  /** Called for host-runtime diagnostics that are not guest stderr. */
-  onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
   /**
    * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
    * `restarting` with the delay the kernel chose, `down` when the kernel's
@@ -142,8 +139,10 @@ export interface MachineHostOptions {
   onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
 }
 
-/** How to run a program. */
-export interface SpawnOptions {
+export interface MachineOptions extends ComputerOptions, InternalOptions {}
+
+/** How to run a program, with what only our own code uses. */
+export interface MachineSpawnOptions extends SpawnOptions {
   /**
    * Start this root in a memory group: `{ create }` makes a new group for
    * it, `{ name }` joins a live one. The host relays the request with the
@@ -154,23 +153,6 @@ export interface SpawnOptions {
   memoryGroup?: MemoryGroupLaunch;
   /** Own this process and its descendants as one cancellable command family. */
   ownedJob?: { id: string; timeoutMs: number };
-  env?: string[];
-  cwd?: string;
-  /** Initial real/effective user ID for the process. */
-  uid?: number;
-  /** Initial real/effective group ID for the process. */
-  gid?: number;
-  /**
-   * All of the program's input, or `"open"` if `appendStdinData` and
-   * `setStdinData` will give it. Without it, the program finds the end of its
-   * input at once. Not for a program with a terminal, which reads that.
-   */
-  stdin?: Uint8Array | "open";
-  /** Run the program on a terminal. */
-  pty?: boolean;
-  /** The terminal's first size, which the program finds when it starts. */
-  ptyCols?: number;
-  ptyRows?: number;
 }
 
 export interface VfsFileSnapshot {
@@ -206,7 +188,7 @@ function startError({ error, recovery }: InitErrorMessage): Error {
 
 /** `Own` are the messages that only this host sends. */
 export abstract class MachineHost<Own extends { type: string }> {
-  protected abstract options: MachineHostOptions;
+  protected abstract options: MachineOptions;
   /** For messages to a developer. A bundler may rename the class. */
   protected abstract readonly hostName: string;
   protected initialized = false;
@@ -446,7 +428,7 @@ export abstract class MachineHost<Own extends { type: string }> {
    * not have. Resolves once it has started, with how it ends.
    */
   async spawn(
-    program: string | ArrayBuffer | Uint8Array, argv: string[], options: SpawnOptions = {},
+    program: string | ArrayBuffer | Uint8Array, argv: string[], options: MachineSpawnOptions = {},
   ): Promise<{ pid: number; exit: Promise<number> }> {
     const { pty = false, ownedJob, env, ptyRows, ptyCols, stdin = pty ? "open" : new Uint8Array(), ...how } = options;
     // The caller keeps its bytes.
@@ -505,6 +487,8 @@ export abstract class MachineHost<Own extends { type: string }> {
     exit.catch(() => {});
     return exit;
   }
+
+  abstract destroy(): Promise<void>;
 
   /** End the Workers of a kernel that failed. Must not throw. */
   protected abstract endFailedWorkers(): void;

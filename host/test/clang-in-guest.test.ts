@@ -5,7 +5,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/binary-resolver";
-import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, internals, type NodeMachineOptions, type NodeMachineStartOptions } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { guestCompileCommand, guestCompilerCases } from "./fixtures/in-guest-compiler";
@@ -46,20 +46,21 @@ type GuestRun = (command: string) => Promise<{ exitCode: number; stdout: string;
 type CompilerCase = typeof guestCompilerCases[number];
 
 async function withGuest(
-  start: Omit<NodeStartOptions, "kernel">,
-  onLazyDownload: NodeKernelHostOptions["onLazyDownload"],
+  start: Omit<NodeMachineStartOptions, "kernel">,
+  onLazyDownload: NodeMachineOptions["onLazyDownload"],
   check: (host: NodeKernelHost, run: GuestRun) => Promise<void>,
 ): Promise<void> {
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    onLazyDownload,
     onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
+  }, {
+    onLazyDownload,
   });
   try {
-    await host.start({ ...start, kernel: arrayBuffer(artifacts[0]!) });
+    await internals(host).start({ ...start, kernel: arrayBuffer(artifacts[0]!) });
     await check(host, async (command) => {
       stdout = "";
       stderr = "";

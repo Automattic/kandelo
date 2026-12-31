@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../../../host/src/generated/abi";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import type { HostDiagnostic } from "../../../../host/src/host-diagnostic";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
@@ -87,6 +87,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
           stderr += stderrDecoder.decode(data, { stream: true });
         },
         onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+      }, {
         onProcessEvent: (event) => events.push(event),
       });
 
@@ -114,7 +115,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
           () => stdout,
           { timeout: 10_000, interval: 50 },
         ).toContain("[  OK  ] one-shot");
-        const socket = await host.statVfsPath("/run/kandelo-services/dinitctl");
+        const socket = await internals(host).statVfsPath("/run/kandelo-services/dinitctl");
         expect((socket?.mode ?? 0) & 0o170000).toBe(0o140000);
 
         // A successful scripted service means dinit launched the helper, reaped
@@ -135,7 +136,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
           expect.objectContaining({ kind: "spawn", ppid: dinitPid }),
           expect.objectContaining({ kind: "exit", exitStatus: 0 }),
         ]));
-        expect((await host.enumProcs()).some(({ pid }) => pid === dinitPid))
+        expect((await internals(host).enumProcs()).some(({ pid }) => pid === dinitPid))
           .toBe(true);
         expect(stderr).not.toContain("libc++abi: terminating");
         expect(diagnostics).toEqual([]);

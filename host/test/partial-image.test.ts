@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { isExternalLazyReference, normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
 import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
@@ -150,9 +150,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       // Test the explicit opt-in with its selected prepared image. Production
       // hosts never infer this capability from image metadata.
       maxWorkers: 8,
-      memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+    }, {
+      memoryGroups: TEST_MEMORY_GROUPS,
       onLazyDownload: (event) => {
         if (event.status !== "progress") lazy.push(`${event.status} ${event.url}${"error" in event ? ` ${String(event.error)}` : ""}`);
       },
@@ -209,14 +210,14 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       }
       // The base shell's compatible outputs come from their producer settings.
       // This must work even when no compositor or desktop package was selected.
-      const grouped = await host.spawn('/bin/bash', ['bash', '-c',
+      const grouped = await internals(host).spawn('/bin/bash', ['bash', '-c',
         "printf 'generic-shared-path\\n' | grep shared | sed 's/generic-shared/producer-shared/'"], {
         memoryGroup: memoryGroupOfPages(8192), stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
       });
       expect(await grouped.exit, stderr).toBe(0);
       expect(stdout).toContain('producer-shared-path');
       // The group ended with its last member.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
       if (manifest!.packages.includes("tmux")) expect(stdout).toMatch(/tmux \d/);
       if (manifest!.packages.includes("less")) expect(stdout).toMatch(/less \d+/);
       if (manifest!.packages.includes("fbdoom")) expect(stdout).toContain("fbdoom-wrapper-ok");

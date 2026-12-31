@@ -24,9 +24,10 @@ const workersEnd = (): Promise<boolean> =>
 window.runBundledKernel = async ({ kernelWasm, vfsImage, directSyscalls, argv }) => {
   const output = { stdout: "", stderr: "" };
   const kernel = new BrowserKernel({
-    directSyscalls,
     onStdout: (data: Uint8Array) => { output.stdout += new TextDecoder().decode(data); },
     onStderr: (data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
+  }, {
+    directSyscalls,
   });
   try {
     await kernel.start({ from: vfsImage, kernel: kernelWasm });

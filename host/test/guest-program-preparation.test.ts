@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { createProgramCompatibilityImage, frozenPreparationSource } from "./fixtures/program-compatibility";
 
@@ -20,7 +20,7 @@ describe("normal-package guest preparation", () => {
 
   async function run(argv: string[], path = "/bin/wasm-fork-instrument", uid = 1000) {
     const id = `guest-preparation-${++sequence}`;
-    const process = await host.spawn(path, argv, {
+    const process = await internals(host).spawn(path, argv, {
       uid, gid: uid, cwd: "/work",
       env: ["HOME=/work", "PATH=/bin", "TMPDIR=/work/temporary", "SQLITE_TMPDIR=/work/temporary", "WASM_OPT=/bin/wasm-opt", "BINARYEN_CORES=1"],
       ownedJob: { id, timeoutMs: 120_000 },
@@ -30,12 +30,12 @@ describe("normal-package guest preparation", () => {
     let cursor = 0;
     let output = "";
     for (;;) {
-      const result = await host.readOwnedJob(id, cursor, 16384);
+      const result = await internals(host).readOwnedJob(id, cursor, 16384);
       if (result.expired) throw new Error("Guest preparation output expired");
       output = (output + result.chunks.map(chunk => new TextDecoder().decode(chunk.bytes)).join("")).slice(-65536);
       cursor = result.next;
       if (result.terminationObserved) {
-        await host.releaseOwnedJob(id);
+        await internals(host).releaseOwnedJob(id);
         return { status: result.status, exitCode: result.exitCode, output };
       }
       if (Date.now() >= deadline) throw new Error("Guest preparation did not retire");

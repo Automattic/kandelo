@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { createServer } from "node:net";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../../images/vfs/lib/image-helpers";
 import {
@@ -38,7 +38,7 @@ async function boot() {
     onStdout: record,
     onStderr: record,
   });
-  await host.start({
+  await internals(host).start({
     from: await fs.saveImage(),
     lazyFiles: { urlBase: "https://freeciv.test/", assetDirectory: "https://freeciv.test/", closedAssets: [{
       url: "https://freeciv.test/assets/programs/wasm32/freeciv-browser-bundle/freeciv.zip",
