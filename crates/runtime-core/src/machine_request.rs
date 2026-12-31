@@ -60,6 +60,7 @@ enum Kind {
     GiveInput { pid: u32, length: u64, last: bool },
     Type { pid: u32, length: u64 },
     ResizeTerminal { pid: u32, rows: u16, columns: u16 },
+    CloseTerminal { pid: u32 },
     ReportInput { length: u64 },
     ReportDisplay { crtc: u32, report: DisplayReport },
     OfferText { length: u64, timeout_ms: u32 },
@@ -249,6 +250,7 @@ impl Request {
                 rows: u16::try_from(values[1]).map_err(|_| Errno::EINVAL)?,
                 columns: u16::try_from(values[2]).map_err(|_| Errno::EINVAL)?,
             },
+            wire::KIND_CLOSE_TERMINAL if unused(1) => Kind::CloseTerminal { pid: number(values[0])? },
             wire::KIND_REPORT_INPUT if unused(1) => {
                 if values[0] > wire::MAX_INPUT_REPORT {
                     return Err(Errno::EMSGSIZE);
@@ -600,6 +602,12 @@ impl Request {
                     owe_settle();
                     return Ok(0);
                 }
+                Kind::CloseTerminal { pid } => {
+                    let index = terminal(table, pid)?;
+                    crate::pty::get_pty(index).ok_or(Errno::ESRCH)?.close_master();
+                    owe_settle();
+                    return Ok(0);
+                }
                 Kind::ReportDisplay { crtc, report } => {
                     let (width, height) = crate::dri::kms::report_display(crtc, report).ok_or(Errno::ENXIO)?;
                     owe_settle();
@@ -846,10 +854,13 @@ fn init(table: &ProcessTable) -> Result<&Process, Errno> {
     table.get(SYNTHETIC_INIT_PID).ok_or(Errno::ESRCH)
 }
 
-/// The terminal that the host started `pid` with, while that program runs.
+/// The terminal that the host started `pid` with, while that program runs and
+/// the owner has not closed it.
 fn terminal(table: &ProcessTable, pid: u32) -> Result<usize, Errno> {
     let runs = table.get(pid).is_some_and(|process| process.is_live_explicit_tid(pid));
-    crate::pty::started_with(pid).filter(|_| runs).ok_or(Errno::ESRCH)
+    crate::pty::started_with(pid)
+        .filter(|&index| runs && crate::pty::get_pty(index).is_some_and(|pty| pty.master_refs != 0))
+        .ok_or(Errno::ESRCH)
 }
 
 /// Programs may wait for what this request brought.
@@ -1367,7 +1378,9 @@ mod tests {
         crate::rootfs::set_enabled(false);
         let pid = machine.table.create_process().unwrap();
         let index = crate::pty::alloc_pty(0, 0).unwrap();
-        crate::pty::get_pty(index).unwrap().started_with = pid;
+        let pty = crate::pty::get_pty(index).unwrap();
+        (pty.started_with, pty.master_refs, pty.slave_refs) = (pid, 1, 1);
+        pty.terminal.session_id = pid as i32;
         let typed = |pid: u32| {
             [record(wire::KIND_TYPE, b"", [pid.into(), 3, 0, 0]), b"ls\r".to_vec()].concat()
         };
@@ -1382,6 +1395,12 @@ mod tests {
         for absent in [0, 999, SYNTHETIC_INIT_PID] {
             assert_eq!(machine.ask(&typed(absent), 4096), Err(Errno::ESRCH));
             assert_eq!(machine.ask(&resize(absent), 4096), Err(Errno::ESRCH));
+        }
+        let close = record(wire::KIND_CLOSE_TERMINAL, b"", [pid.into(), 0, 0, 0]);
+        assert_eq!(machine.ask(&close, 4096), Ok(Vec::new()));
+        assert!(crate::process_table::has_pending_exits(), "the program is about to hear of it");
+        for request in [close, typed(pid), resize(pid)] {
+            assert_eq!(machine.ask(&request, 4096), Err(Errno::ESRCH));
         }
         crate::pty::free_pty(index);
         assert!(machine.requests.requests.is_empty());
@@ -1739,6 +1758,7 @@ mod tests {
             (wire::KIND_TYPE, [100, 0, 1, 0]),
             (wire::KIND_RESIZE_TERMINAL, [100, 1 << 16, 80, 0]),
             (wire::KIND_RESIZE_TERMINAL, [100, 24, 1 << 16, 0]),
+            (wire::KIND_CLOSE_TERMINAL, [100, 1, 0, 0]),
             (wire::KIND_OFFER_FILES, [1, 0, 0, 0]),
             (wire::KIND_CANCEL_OFFER, [0; 4]),
             (wire::KIND_ACCEPT_OUTPUTS, [2, 0, 0, 0]),
@@ -1765,6 +1785,7 @@ mod tests {
             [record(wire::KIND_GIVE_INPUT, b"", [100, 2, 1, 0]), b"ab".to_vec()].concat(),
             [record(wire::KIND_TYPE, b"", [100, 2, 0, 0]), b"ab".to_vec()].concat(),
             record(wire::KIND_RESIZE_TERMINAL, b"", [100, 24, 80, 0]),
+            record(wire::KIND_CLOSE_TERMINAL, b"", [100, 0, 0, 0]),
             record(wire::KIND_CANCEL_OFFER, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0; 4]),
             record(wire::KIND_READ_OUTPUT, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0, 9, 0, 0]),
             record(wire::KIND_RELEASE_OUTPUT, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0; 4]),

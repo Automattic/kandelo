@@ -449,6 +449,7 @@ export interface KernelLike {
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void;
   ptyWrite(pid: number, data: Uint8Array): void;
   ptyResize(pid: number, rows: number, cols: number): void;
+  ptyClose(pid: number): void;
   terminateProcess(pid: number, status?: number): Promise<void>;
   destroy?(): Promise<void>;
   /**
@@ -2470,7 +2471,7 @@ export class ActiveComputer {
       session.processGeneration !== processGeneration ||
       this.kernel !== kernel
     ) {
-      void kernel.terminateProcess(pid).catch(() => {});
+      kernel.ptyClose(pid);
       throw new Error(`ActiveComputer.attachPty: ${sessionKey} was removed during launch`);
     }
 
@@ -2654,7 +2655,8 @@ export class ActiveComputer {
     session.closed = true;
     if (pid > 0) {
       this.shellPids.delete(pid);
-      void kernel?.terminateProcess(pid).catch(() => {});
+      // The shell hears of it, and tells its jobs.
+      kernel?.ptyClose(pid);
     }
   }
 

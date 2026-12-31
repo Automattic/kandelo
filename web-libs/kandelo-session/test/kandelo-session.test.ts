@@ -1334,6 +1334,7 @@ describe("ActiveComputer: shell command queue", () => {
         output.set(pid, callback); callback(encoder.encode("kandelo$ "));
       },
       ptyResize() {},
+      ptyClose() {},
       ptyWrite(pid: number, bytes: Uint8Array) { writes.push([pid, new TextDecoder().decode(bytes)]); },
     } as any });
     host.setDefaultShell({ programPath: "/bin/bash", argv: ["bash", "-i"], env: ["PS1=kandelo$ "] });
@@ -1357,6 +1358,7 @@ describe("ActiveComputer: shell command queue", () => {
             callback(encoder.encode("kandelo$ "));
           },
           ptyResize() {},
+          ptyClose() {},
           ptyWrite: write,
         } as any,
       });
@@ -1394,6 +1396,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode("kandelo$ "));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(_pid: number, bytes: Uint8Array) {
           writes.push(new TextDecoder().decode(bytes));
         },
@@ -1449,6 +1452,7 @@ describe("ActiveComputer: shell command queue", () => {
           outputPids.push(pid);
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(pid: number) {
           writePids.push(pid);
         },
@@ -1479,6 +1483,7 @@ describe("ActiveComputer: shell command queue", () => {
         spawn,
         onPtyOutput() {},
         ptyResize() {},
+        ptyClose() {},
         ptyWrite() {},
       } as any,
     });
@@ -1556,6 +1561,7 @@ describe("ActiveComputer: shell command queue", () => {
         spawn,
         onPtyOutput() {},
         ptyResize() {},
+        ptyClose() {},
         ptyWrite() {},
         // The shell (pid 100) is no longer in the process table.
         enumProcs: async () => [{ pid: 1 }],
@@ -1602,6 +1608,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode("kandelo$ "));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(_pid: number, _data: Uint8Array) {
           onOutput?.(encoder.encode("cat > /tmp/k <<'EOF'\n> echo ok\n> "));
           void finalPrompt.then(() => {
@@ -1650,6 +1657,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode("kandelo$ "));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(_pid: number, _data: Uint8Array) {
           onOutput?.(encoder.encode("printf 'literal$ '\n"));
           void finalPrompt.then(() => {
@@ -1693,6 +1701,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode("kandelo$ "));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(_pid: number, data: Uint8Array) {
           writes.push(data);
         },
@@ -1748,6 +1757,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode(`spawned:${pid}\nkandelo$ `));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(pid: number, data: Uint8Array) {
           const text = decoder.decode(data);
           writes.push({ pid, text });
@@ -1818,6 +1828,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode(`spawned:${pid}\nkandelo$ `));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(pid: number, data: Uint8Array) {
           writes.push(pid);
           callbacks.get(pid)?.(encoder.encode(`write:${pid}:${decoder.decode(data)}kandelo$ `));
@@ -1874,6 +1885,7 @@ describe("ActiveComputer: shell command queue", () => {
           callback(encoder.encode(`spawned:${pid}\nkandelo$ `));
         },
         ptyResize() {},
+        ptyClose() {},
         ptyWrite(pid: number, data: Uint8Array) {
           writes.push(pid);
           callbacks.get(pid)?.(encoder.encode(`write:${pid}:${decoder.decode(data)}kandelo$ `));
@@ -1948,6 +1960,7 @@ function terminalSessionHarness(
   const terminateProcess = vi.fn(async (pid: number, status = 0) => {
     exitResolvers.get(pid)?.(status);
   });
+  const ptyClose = vi.fn((pid: number) => { exitResolvers.get(pid)?.(129); });
   let nextPid = 1;
   let nextSpawnError: Error | null = null;
   let maximumActiveProcesses = 0;
@@ -1988,6 +2001,7 @@ function terminalSessionHarness(
     },
     ptyWrite: vi.fn(),
     ptyResize: vi.fn(),
+    ptyClose,
     terminateProcess,
     destroy: vi.fn(async () => {}),
     enumProcs: vi.fn(async () => [999, ...activePids].map((pid) => ({
@@ -2023,6 +2037,7 @@ function terminalSessionHarness(
     output(pid: number, text: string) {
       outputCallbacks.get(pid)?.(encoder.encode(text));
     },
+    ptyClose,
     spawns,
     terminateProcess,
   };
@@ -2272,7 +2287,7 @@ describe("ActiveComputer: supervised terminal sessions", () => {
   );
 
   it.each(["remove", "detach", "reboot", "destroy"] as const)(
-    "terminates an active login process on $transition",
+    "closes the terminal of an active login process on $transition",
     async (transition) => {
       vi.useFakeTimers();
       const harness = terminalSessionHarness();
@@ -2285,7 +2300,7 @@ describe("ActiveComputer: supervised terminal sessions", () => {
       else await harness.host.halt();
       await settleTerminalSessionWork();
 
-      expect(harness.terminateProcess).toHaveBeenCalledWith(1);
+      expect(harness.ptyClose).toHaveBeenCalledWith(1);
       expect(harness.activePids).toEqual(new Set());
       if (transition === "destroy") {
         expect(harness.kernel.destroy).toHaveBeenCalledOnce();
@@ -3716,7 +3731,7 @@ describe("ActiveComputer: KMS display size lifecycle", () => {
 it("owns a fresh PTY through its normal configured account and does not adopt another terminal", async () => {
   const spawn = vi.fn(async () => ({ pid: 100, exit: new Promise<number>(() => {}) }));
   const host = new ActiveComputer({ kernel: {
-    spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
+    spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyClose() {}, ptyWrite() {},
   } as any });
   host.setDefaultShell({ programPath: "/bin/bash", argv: ["bash", "-i"], env: ["HOME=/home/maker"], uid: 1000, gid: 1000 });
   const handle = await host.attachPty("/dev/pts/4", undefined, { id: "activity-one", timeoutMs: 0 });
@@ -3736,7 +3751,7 @@ it("an owned terminal's root exit cannot restart a login outside its family", as
     const exit = new Promise<number>(resolve => { finish = resolve; });
     const spawn = vi.fn(async () => ({ pid: 100, exit }));
     const host = new ActiveComputer({ kernel: {
-      spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
+      spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyClose() {}, ptyWrite() {},
     } as any });
     const login = { programPath: "/bin/login", argv: ["login", "-p", "-f", "maker"], uid: 0, gid: 0 };
     host.setTerminalSessionPolicy({ initial: login, afterExit: login, shortRunThresholdMs: 2000, initialRestartDelayMs: 250, maximumRestartDelayMs: 5000 });

@@ -6069,3 +6069,12 @@ Worker of the old program is gone, or `DROP` if the process ended before.
 effect `STOPPED`, which is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 210
+
+The owner of a computer can close a program's terminal (`KIND_CLOSE_TERMINAL` of
+`machine_request_wire`). The kernel then tells the leader of the terminal's
+session with SIGHUP. The page used to end the shell with
+`kernel_mark_process_failed`, so the shell's jobs heard nothing.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

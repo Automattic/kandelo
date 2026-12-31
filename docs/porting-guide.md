@@ -715,6 +715,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `setStdinData` | both | Gives a program all of its input |
 | `ptyWrite` | both | Types into a program's terminal |
 | `ptyResize` | both | Changes the size of a terminal |
+| `ptyClose` | both | Closes a terminal: its program gets `SIGHUP` |
 | `onPtyOutput` | both | Gives what a program writes to its terminal, also what it wrote before this call |
 | `readFileFromVfs` | both | Reads a file |
 | `readDirFromVfs` | both | Lists a directory, with sizes, modes and owners |
@@ -930,6 +931,7 @@ kernel.appendStdinData(pid, data)    // Write the bytes, keep open (interactive)
 // PTY operations (for terminal demos)
 kernel.ptyWrite(pid, data)           // Write to PTY master
 kernel.ptyResize(pid, rows, cols)    // Resize PTY
+kernel.ptyClose(pid)                 // Close PTY: the program gets SIGHUP
 kernel.onPtyOutput(pid, callback)    // Receive PTY output, also what came before
 
 // Connect to a server in the machine, for clients on the page such as MySQL's
