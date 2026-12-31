@@ -1865,12 +1865,22 @@ pub fn collect_dri_release_effects(
     effects
 }
 
-/// Build a synthetic WasmStat for a virtual device.
+/// Build a synthetic WasmStat for a virtual device. `uid` and `gid` are those
+/// of the caller, who appears as the owner of a device that has none.
 fn virtual_device_stat(dev: VirtualDevice, uid: u32, gid: u32) -> WasmStat {
     use wasm_posix_shared::mode::S_IFCHR;
-    // The kernel log is readable by everyone and writable by no one: a write
-    // is refused whoever asks, so the mode must not promise otherwise.
-    let permissions = if dev == VirtualDevice::Kmsg { 0o444 } else { 0o666 };
+    let (uid, gid, permissions) = match dev {
+        // What a person types, points at and pastes, passwords too.
+        VirtualDevice::InputEvent { .. } | VirtualDevice::Mice | VirtualDevice::Clipboard => {
+            (0, crate::devfs::INPUT_GID, 0o660)
+        }
+        // What a person sees. The render node shows nothing.
+        VirtualDevice::Fb0 | VirtualDevice::DriCard0 => (0, crate::devfs::VIDEO_GID, 0o660),
+        // The kernel log is readable by everyone and writable by no one: a write
+        // is refused whoever asks, so the mode must not promise otherwise.
+        VirtualDevice::Kmsg => (uid, gid, 0o444),
+        _ => (uid, gid, 0o666),
+    };
     WasmStat {
         st_dev: 5,
         st_ino: dev.ino(),
@@ -3633,8 +3643,36 @@ fn record_device_first_open(host: &mut dyn HostIO, device: VirtualDevice, pid: u
     }
 }
 
+/// `open(2)` of a device the kernel serves itself. The owner, group and mode
+/// that `stat` shows decide who may.
+fn open_virtual_device(proc: &mut Process, host: &mut dyn HostIO, device: VirtualDevice, oflags: u32, resolved: Vec<u8>) -> Result<i32, Errno> {
+    let stat = virtual_device_stat(device, proc.effective_uid(), proc.effective_gid());
+    check_access(proc, &stat, open_access_mask(oflags, &stat))?;
+    if device.belongs_to_host() {
+        host.hand_to_kernel_worker()?;
+    }
+    let status_flags = oflags & !CREATION_FLAGS;
+    let fd_flags = oflags_to_fd_flags(oflags);
+    if device == VirtualDevice::Dsp {
+        // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
+        // sox, mpg123, …) uses O_RDWR — an app that only writes still opens
+        // read-write, exactly as on a real OSS card. Accept O_WRONLY and
+        // O_RDWR (both can write PCM); reject O_RDONLY, since kandelo has no
+        // capture source. Reads on the resulting descriptor are unsupported.
+        if !matches!(status_flags & O_ACCMODE, O_WRONLY | O_RDWR) {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        return open_pcm_descriptor(proc, host, status_flags, fd_flags, &resolved);
+    }
+    publish_virtual_device_fd(proc, host, device, status_flags, fd_flags, resolved)
+}
+
 fn publish_virtual_device_fd(proc: &mut Process, host: &mut dyn HostIO, device: VirtualDevice, status_flags: u32, fd_flags: u32, resolved: Vec<u8>) -> Result<i32, Errno> {
     let fd = proc.open_descriptor(FileType::CharDevice, status_flags, &resolved, fd_flags, |proc, description| {
+        // A descriptor that only names the device takes it from nobody.
+        if status_flags & O_PATH != 0 {
+            return Ok(device.host_handle());
+        }
         install_dri_state_on_open(description, device, proc.pid)?;
         install_input_state_on_open(description, device)?;
         match device {
@@ -3646,7 +3684,9 @@ fn publish_virtual_device_fd(proc: &mut Process, host: &mut dyn HostIO, device: 
         }
         Ok(device.host_handle())
     })?;
-    record_device_first_open(host, device, proc.pid);
+    if status_flags & O_PATH == 0 {
+        record_device_first_open(host, device, proc.pid);
+    }
     Ok(fd)
 }
 
@@ -3857,23 +3897,7 @@ pub fn sys_open(
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
-        if dev.belongs_to_host() {
-            host.hand_to_kernel_worker()?;
-        }
-        let status_flags = oflags & !CREATION_FLAGS;
-        if dev == VirtualDevice::Dsp {
-            // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
-            // sox, mpg123, …) uses O_RDWR — an app that only writes still opens
-            // read-write, exactly as on a real OSS card. Accept O_WRONLY and
-            // O_RDWR (both can write PCM); reject O_RDONLY, since kandelo has no
-            // capture source. Reads on the resulting descriptor are unsupported.
-            if !matches!(status_flags & O_ACCMODE, O_WRONLY | O_RDWR) {
-                return Err(Errno::EOPNOTSUPP);
-            }
-            return open_pcm_descriptor(proc, host, status_flags, oflags_to_fd_flags(oflags), &resolved);
-        }
-        let fd_flags = oflags_to_fd_flags(oflags);
-        return publish_virtual_device_fd(proc, host, dev, status_flags, fd_flags, resolved);
+        return open_virtual_device(proc, host, dev, oflags, resolved);
     }
 
     // /dev/ptmx — allocate a new PTY master
@@ -18119,23 +18143,7 @@ pub fn sys_openat(
 
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
-        if dev.belongs_to_host() {
-            host.hand_to_kernel_worker()?;
-        }
-        let status_flags = oflags & !CREATION_FLAGS;
-        if dev == VirtualDevice::Dsp {
-            // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
-            // sox, mpg123, …) uses O_RDWR — an app that only writes still opens
-            // read-write, exactly as on a real OSS card. Accept O_WRONLY and
-            // O_RDWR (both can write PCM); reject O_RDONLY, since kandelo has no
-            // capture source. Reads on the resulting descriptor are unsupported.
-            if !matches!(status_flags & O_ACCMODE, O_WRONLY | O_RDWR) {
-                return Err(Errno::EOPNOTSUPP);
-            }
-            return open_pcm_descriptor(proc, host, status_flags, oflags_to_fd_flags(oflags), &resolved);
-        }
-        let fd_flags = oflags_to_fd_flags(oflags);
-        return publish_virtual_device_fd(proc, host, dev, status_flags, fd_flags, resolved);
+        return open_virtual_device(proc, host, dev, oflags, resolved);
     }
 
     // /dev/ptmx — allocate a new PTY master
@@ -60723,6 +60731,7 @@ impl HostIO for RelSymlinkMock {
         kms::reset_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
+        proc.setgroups(&[crate::devfs::VIDEO_GID]).unwrap();
         proc.seteuid(1000).unwrap();
         // core_setmaster master-drop-set-user: the first opener became master
         // and may drop and re-take it without privileges.
@@ -64296,6 +64305,60 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         assert!(sys_open(&mut proc1, &mut host, b"/dev/input/event0", O_RDONLY, 0).is_ok());
         assert!(sys_open(&mut proc2, &mut host, b"/dev/input/event0", O_RDONLY, 0).is_ok());
+    }
+
+    /// What a person does with the machine belongs to root and the group of the
+    /// device. No way of opening it gets around that.
+    #[test]
+    fn only_root_and_its_group_open_a_device_of_the_person_at_the_machine() {
+        use crate::devfs::{INPUT_GID, VIDEO_GID};
+        let _mice = MICE_OWNER_LOCK.lock().unwrap();
+        let _framebuffer = crate::framebuffer::lock_device_for_test();
+        let _display = crate::dri::master::lock_for_test();
+        let _clipboard = crate::clipboard::TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        reset_mice_state();
+        crate::clipboard::reset_for_test();
+        let devices: [(&[u8], u32); 6] = [
+            (b"/dev/input/event0", INPUT_GID),
+            (b"/dev/input/event1", INPUT_GID),
+            (b"/dev/input/mice", INPUT_GID),
+            (b"/dev/kandelo/clipboard", INPUT_GID),
+            (b"/dev/fb0", VIDEO_GID),
+            (b"/dev/dri/card0", VIDEO_GID),
+        ];
+        for (path, gid) in devices {
+            let shows = |stat: WasmStat| assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (0, gid, 0o660));
+            let mut host = MockHostIO::new();
+            let mut other = Process::new(95_101);
+            // Every group but the right one.
+            set_test_credentials(&mut other, 33, 33, 33, 33, &[1000, INPUT_GID + VIDEO_GID - gid]);
+            shows(sys_stat(&mut other, &mut host, path).unwrap());
+            for flags in [O_RDONLY, O_WRONLY, O_RDWR, O_RDONLY | O_NONBLOCK | O_CLOEXEC] {
+                assert_eq!(sys_open(&mut other, &mut host, path, flags, 0), Err(Errno::EACCES));
+                assert_eq!(sys_openat(&mut other, &mut host, AT_FDCWD, path, flags, 0), Err(Errno::EACCES));
+            }
+            assert_eq!(sys_access(&mut other, &mut host, path, R_OK), Err(Errno::EACCES));
+
+            // A descriptor that only names the device is no way in, and does
+            // not take the device from those below.
+            let named = sys_open(&mut other, &mut host, path, O_RDWR | O_PATH, 0).unwrap();
+            assert_eq!(sys_read(&mut other, &mut host, named, &mut [0; 24]), Err(Errno::EBADF));
+            assert_eq!(sys_write(&mut other, &mut host, named, &[0; 24]), Err(Errno::EBADF));
+            assert_eq!(sys_ioctl(&mut other, &mut host, named, 0x4602, &mut [0; 80]), Err(Errno::EBADF));
+            let size = crate::framebuffer::geometry().smem_len() as usize;
+            assert_eq!(sys_mmap(&mut other, &mut host, 0, size, 3, 1, named, 0), Err(Errno::EBADF));
+            let link = alloc::format!("/proc/self/fd/{named}");
+            assert_eq!(sys_open(&mut other, &mut host, link.as_bytes(), O_RDONLY, 0), Err(Errno::EACCES));
+
+            // Root, a member of the group, and a program that has it as its own.
+            for (uid, own, groups) in [(0, 0, &[][..]), (1000, 1000, &[10, gid][..]), (1000, gid, &[][..])] {
+                let mut user = Process::new(95_102);
+                set_test_credentials(&mut user, uid, uid, own, own, groups);
+                let fd = sys_open(&mut user, &mut host, path, O_RDWR, 0).unwrap();
+                shows(sys_fstat(&mut user, &mut host, fd).unwrap());
+                sys_close(&mut user, &mut host, fd).unwrap();
+            }
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ import {
   registerDeclaredShellLazyArchive,
   SHELL_LAZY_ARCHIVE_SPECS,
 } from "../../../../images/vfs/scripts/shell-lazy-archives";
+import { DEVICE_GROUPS } from "../../../../host/test/support/device-groups";
 
 const bundle = tryResolveBinary("programs/wasm32/freeciv-browser-bundle/freeciv.zip");
 const encoder = new TextEncoder();
@@ -56,7 +57,7 @@ describe.skipIf(!bundle)("Freeciv package runtime", () => {
         const { exit } = await host.spawn(
           `/usr/libexec/freeciv/${name}.wasm`,
           [`freeciv-${name}`, "--version"],
-          { env, uid: 1000, gid: 1000, cwd: "/home/maker" },
+          { env, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, cwd: "/home/maker" },
         );
         expect(await exit, output()).toBe(0);
       }
@@ -78,7 +79,7 @@ describe.skipIf(!bundle)("Freeciv package runtime", () => {
         "/usr/libexec/freeciv/server.wasm",
         ["freeciv-server", "--Announce", "none", "--bind", "127.0.0.1", "--port", String(port),
           "--exit-on-end", "--saves", "/home/maker", ...extra],
-        { env, uid: 1000, gid: 1000, cwd: "/home/maker",
+        { env, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, cwd: "/home/maker",
           stdin: encoder.encode(stdin) },
       );
       expect(await exit, output()).toBe(0);

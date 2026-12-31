@@ -52,6 +52,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { sessionRootfs } from './wlroots-session';
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
+import { DEVICE_GROUPS } from './support/device-groups';
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15, SIGKILL = 9;
@@ -702,7 +703,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // The image's ordinary account, and its fonts as the desktop
       // profiles name them (images/vfs/scripts/build-source-rootfs-shell-image.ts).
       const env = [...WLROOTS_KGPU_ENV, 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf'];
-      const user = { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, stdin: new Uint8Array() };
+      const user = { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, stdin: new Uint8Array() };
       const { pid: sway } = await internals(m.host).spawn('/bin/bash', ['bash', '-c',
         `printf 'swaybg_command -\\nexec ${FOOT}\\n' > /tmp/sway.conf && exec sway -V -c /tmp/sway.conf`], { ...user, env });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,

@@ -245,6 +245,8 @@ const ROOT_GID = 0;
 const ROOT_HOME = "/root";
 const DEMO_UID = 1000;
 const DEMO_GID = 1000;
+/** The group that may open the screen (`crates/runtime-core/src/devfs.rs`). */
+const VIDEO_GID = 44;
 const DEMO_USER = "maker";
 const DEMO_HOME = "/home/maker";
 
@@ -2828,6 +2830,7 @@ async function spawnLazy(
       cwd: DEMO_HOME,
       uid: DEMO_UID,
       gid: DEMO_GID,
+      groups: [VIDEO_GID],
     })).exit;
     assertCurrent();
     tick(`${argv[0]} exited`);

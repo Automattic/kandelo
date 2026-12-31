@@ -7,5 +7,7 @@ games:x:60:
 redis:x:100:
 mysql:x:101:
 wheel:x:10:maker
+input:x:23:maker
+video:x:44:maker
 exchange:x:120:maker
 maker:x:1000:

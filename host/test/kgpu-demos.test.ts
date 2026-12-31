@@ -34,6 +34,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { resolvePackagePrefix } from './package-prefix';
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
 import { evdevRecords } from "../src/input/host-input";
+import { DEVICE_GROUPS } from './support/device-groups';
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
@@ -584,7 +585,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
       internals(host).kmsAttachStats(1, sab);
       // The image's ordinary account (Freeciv refuses to run as root).
       const { exit } = await internals(host).spawn('/bin/bash', ['bash', '-c', `exec ${command}`], {
-        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
         stdin: new Uint8Array() });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -652,11 +653,11 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
         'XDG_CONFIG_HOME=/usr/share/kandelo', 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf', 'WLR_RENDERER=pixman'];
       // The compositor creates the display group and its client joins it.
       await internals(host).spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/sway -c /usr/share/kandelo/sway/config'],
-        { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: swayEnv, stdin: new Uint8Array() });
+        { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, env: swayEnv, stdin: new Uint8Array() });
       // Foot's start-up line: Sway's socket is up and serving clients.
       await until(() => /dead keys will not work/.test(stderr), 180_000, () => stderr.slice(-4000));
       const { exit } = await internals(host).spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/freeciv'], {
-        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000,
+        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, groups: DEVICE_GROUPS,
         env: ['HOME=/tmp', 'PATH=/usr/bin:/bin', 'XDG_RUNTIME_DIR=/tmp', 'WAYLAND_DISPLAY=wayland-1'],
         stdin: new Uint8Array() });
       const code = await within(exit, 240_000, 'freeciv exit');
@@ -713,7 +714,7 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
         const spawn = (command: string) => internals(host).spawn('/bin/bash', ['bash', '-c', command], {
           // Each launch gets a group of its own: the first one's ends when
           // its program does.
-          memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+          memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
           stdin: new Uint8Array() });
         const detail = () => JSON.stringify({ stdout, stderr, diagnostics });
         const code = await within((await spawn('exec /usr/bin/scummvm')).exit, 120_000, 'the exec failure');

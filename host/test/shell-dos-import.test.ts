@@ -7,6 +7,7 @@ import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { dosVgaExecutable } from "../../apps/browser-demos/test/support/dos-program";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
+import { DEVICE_GROUPS } from "./support/device-groups";
 
 const home = "/home/maker";
 const environment = ["HOME=" + home, "USER=maker", "PATH=/usr/bin:/bin", "PYTHONHOME=/usr", "TMPDIR=/tmp"];
@@ -38,7 +39,7 @@ describe("DOS and content imports in the built Kandelo shell", () => {
       onLazyDownload: event => downloads.push(event),
     });
     await host.start({ from: image, kernel });
-    const spawn = (path: string, args: string[]) => host.spawn(path, args, { env: environment, uid: 1000, gid: 1000, cwd: home });
+    const spawn = (path: string, args: string[]) => host.spawn(path, args, { env: environment, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, cwd: home });
     const engineDownloads = () => downloads.filter(e => e.status === "complete" && /dosbox-pure(?:\.wasm|\/dosbox-pure\.wasm)/.test(e.url));
     try {
       expect(downloads).toEqual([]);
@@ -96,7 +97,7 @@ else:
       const notice = new TextEncoder().encode("Authored fixture notice.\n");
       await host.writeFileToVfs(home + "/bundle.zip", zipSync({ "game/PLAY.EXE": dosVgaExecutable(), "game/LICENSE.txt": notice }));
       const child = await host.spawn("/usr/bin/game-play", ["game-play", home + "/bundle.zip"], {
-        env: environment, uid: 1000, gid: 1000, cwd: home,
+        env: environment, uid: 1000, gid: 1000, groups: DEVICE_GROUPS, cwd: home,
       });
       await Promise.race([
         expect.poll(() => stderr, { timeout: 180_000 }).toContain("running x86 interpreter"),

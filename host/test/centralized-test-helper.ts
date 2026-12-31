@@ -101,6 +101,7 @@ export interface RunProgramOptions {
   uid?: number;
   /** Initial real/effective group ID. */
   gid?: number;
+  groups?: readonly number[];
   /** The machine's memory-group budget (NodeComputer default when omitted). */
   memoryGroups?: MemoryGroupMachineOptions;
   /** Start the program in a memory group, as `NodeComputer.spawn` takes it. */
@@ -359,6 +360,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     cwd: options.cwd,
     uid: options.uid,
     gid: options.gid,
+    groups: options.groups,
     stdin: stdinData,
     // The display launch asks the kernel for a GPU group of its own, as a
     // KMS computer's start command does with kandelo-memgroup.
@@ -641,7 +643,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       type: "run_program", requestId: 1, program: loadProgramWasm(options.programPath), hear: false,
       order: encodeOwnerProgram({
         argv: options.argv ?? [options.programPath], env: options.env ?? [],
-        cwd: options.cwd, uid: options.uid, gid: options.gid,
+        cwd: options.cwd, uid: options.uid, gid: options.gid, groups: options.groups,
       }),
       stdin: options.stdinBytes ?? (options.stdin === undefined ? undefined : new TextEncoder().encode(options.stdin)),
     });

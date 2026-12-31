@@ -110,7 +110,7 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
     kernel: await (await fetch(kernelUrl)).arrayBuffer(),
   });
   if (caselist) await kernel.writeFileToVfs(caselistPath, new Uint8Array(caselist), 0o644);
-  const child = await internals(kernel).spawn(path, args, { env: [], uid: 1000, gid: 1000,
+  const child = await internals(kernel).spawn(path, args, { env: [], uid: 1000, gid: 1000, groups: [23, 44],
     memoryGroup: { create: { memoryBytes: groupPages * 65536, gpu: true } } });
   child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
   // The group's admission right after the launch, while dEQP starts:
