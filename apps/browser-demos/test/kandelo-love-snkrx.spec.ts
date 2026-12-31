@@ -31,6 +31,10 @@
 // Firefox clears the simulation floor with a thin margin (48.5-53.3
 // updates/s after the LÖVE audio fix); see docs/browser-support.md.
 //
+// What one run shows: a collapse, not a loss. The same code drew 30 to 53
+// frames/s in Chromium on one day (nine runs), so compare two states by
+// several runs of each in turns.
+//
 // Run: npx playwright test test/kandelo-love-snkrx.spec.ts --project=chromium
 import { setInternalsOpen } from "./support/dock";
 import { kmsSurface } from "./support/kms-geometry";

@@ -5,7 +5,7 @@ import { gotoInPreview, machineAppPrefix, machineUrl } from "./support/kandelo-m
 import { loginToWordPress } from "./support/wordpress-login";
 import { publishWordPressPost } from "./support/wordpress-editor";
 import { clickDockTool } from "./support/dock";
-import { currentComputerMetadata } from "./support/computer-library";
+import { CANONICAL_IMAGES, currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
 // POSIX `ps -o pid=,args=` lists each process's ID and command line with no
@@ -82,7 +82,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   await reopened.getByRole("button", { name: "Web", exact: true }).click();
   await reopened.getByRole("button", { name: "Library", exact: true }).click();
   await reopened.getByRole("button", { name: "+ New computer", exact: true }).click();
-  await expect(reopened.locator("[data-image-id]")).toHaveCount(3);
+  await expect(reopened.locator(CANONICAL_IMAGES)).toHaveCount(3);
   await reopened.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/image-families-library-${testInfo.project.name}.png`) });
 });
 
