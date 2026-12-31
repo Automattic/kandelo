@@ -582,7 +582,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       let ns: bigint;
       if (clockId === 1) ns = monotonicNs();
       else if (clockId === 0 && realtimeNs !== null) ns = realtimeNs();
-      else return -ENOSYS; // CPU clocks are host-accounted; eligibility refuses them
+      else return -ENOSYS; // The kernel asks for no other clock.
       // Prove both destinations before writing either, as the kernel Worker
       // does: a bad pointer is EFAULT, never a throw with the lock held.
       const sec = checkedKernelRange(memory, secPtr, 8);
