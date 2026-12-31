@@ -2,6 +2,10 @@ import { expect, type Locator, type Page } from "../../playwright-test";
 import { readFileSync, statSync } from "node:fs";
 import { partialLibrarySelection } from "./partial-library-selection.ts";
 
+/** The starting computers of the Library, without the partial image that a
+ * worktree can have beside them (`./run.sh partial`). */
+export const CANONICAL_IMAGES = '[data-image-id]:not([data-image-id^="partial-"])';
+
 /** The dialog asking whether to keep a computer, with its warning already checked. */
 export async function keepComputerDialog(page: Page): Promise<Locator> {
   const dialog = page.getByRole("dialog", { name: /^Keep “.*” on this device\?$/ });
@@ -47,7 +51,7 @@ export async function configureNewComputer(page: Page, profileId: string, title?
   // Canonical remains the default. Partial runs require the explicit
   // manifest+prepared-URL opt-in above and select only that exact row.
   const image = page.locator(partial === null
-    ? '[data-image-id]:not([data-image-id^="partial-"])'
+    ? CANONICAL_IMAGES
     : `[data-image-id="${partial.imageId}"]`);
   await expect(image).toHaveCount(1);
   await image.getByRole("button").click();

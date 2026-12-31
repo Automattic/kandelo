@@ -2,7 +2,7 @@ import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { machineUrl, previewFrame } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
-import { bootStoredComputer, configureNewComputer, currentComputerMetadata } from "./support/computer-library";
+import { bootStoredComputer, CANONICAL_IMAGES, configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { resolve } from "node:path";
 
 async function ready(page: Page): Promise<void> {
@@ -86,7 +86,7 @@ test("Library groups images, creates named computers and changes a computer's bo
   await expect(library.locator(`[data-computer-id="${firstId}"]`).getByLabel("Initial image: Base Shell", { exact: true })).toBeVisible();
   await expect(page.getByRole("navigation").getByRole("button", { name: "New", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "+ New computer", exact: true }).click();
-  await expect(page.locator("[data-image-id]")).toHaveCount(3);
+  await expect(page.locator(CANONICAL_IMAGES)).toHaveCount(3);
   await expect(page.locator('[data-image-id="browser-web-stack"]')).toHaveCount(1);
   await expect(page.locator('[data-image-id="browser-wordpress-family"]')).toHaveCount(1);
   await expect(page.locator('[data-image-id="browser-main-shell"]')).toHaveCount(1);

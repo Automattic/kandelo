@@ -2265,6 +2265,22 @@ to the list. Do not instrument every function whose address is taken.
 **Files:** `crates/fork-instrument/src/facts/side.rs`,
 `crates/fork-instrument/src/call_graph.rs`
 
+### Judge SNKRX's rates by several runs
+
+`kandelo-love-snkrx.spec.ts` judges one run of 20 seconds. Its floor of 18
+frames per second would not notice a loss of 40 percent: on 2026-12-31 the
+slowest of 19 runs in Chromium drew 29. A higher floor alone would not help,
+because the same code drew 30 to 53 in nine runs. In Firefox the floor of 48
+updates per second is as high as what a correct state gives (47.3 and 48.3 in
+two single runs), so the test can fail without a defect.
+
+Measure each browser several times on a settled state and a quiet machine.
+Then find what makes the runs differ, or let the test take several runs and
+judge their middle value, with floors for each browser from those numbers.
+Those of 2026-12-31 will not do: builds ran beside most of them.
+
+**Files:** `apps/browser-demos/test/kandelo-love-snkrx.spec.ts`
+
 ### Key baseline test results on what each suite reads
 
 `tests/baselines/` records the failures last observed on main, one record per
