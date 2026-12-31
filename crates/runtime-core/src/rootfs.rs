@@ -6574,6 +6574,22 @@ pub(crate) mod tests {
         release_handle(handle);
     }
 
+    /// Its version is known before its bytes. Without this, the host took that
+    /// for a library that needs nothing, and libc fetched the rest one by one.
+    #[test]
+    fn a_library_on_its_way_does_not_say_that_it_needs_nothing() {
+        let _guard = TestGuard::acquire();
+        set_enabled(true);
+        build_lazy_tree();
+        replace_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let process = crate::process::Process::new(1);
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let version = crate::syscalls::inspect_namespace_file_version(&process, &mut host, b"/lazy/f");
+        assert!(version.unwrap() > 0);
+        let library = crate::syscalls::inspect_namespace_library(&process, &mut host, b"/lazy/f");
+        assert_eq!(library, Ok(Some((0, Default::default()))));
+    }
+
     #[test]
     fn kifs_v3_reads_archive_members_from_the_mounted_descriptor() {
         let _guard = TestGuard::acquire();

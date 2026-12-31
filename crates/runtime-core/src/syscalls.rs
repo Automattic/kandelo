@@ -2784,9 +2784,9 @@ pub fn inspect_namespace_file_version(
     Ok(version.flatten().unwrap_or(0))
 }
 
-/// The same of a library, with what it needs. That is nothing for a file
-/// without a version, whose bytes may still have to be fetched, and for a file
-/// that is no library. `None` when there is no regular file.
+/// The same of a library, with what it needs. It is zero and nothing while the
+/// file's bytes still have to be fetched, and for a file that is no library.
+/// `None` when there is no regular file.
 pub fn inspect_namespace_library(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -2819,7 +2819,10 @@ pub fn inspect_namespace_library(
             return (0, Default::default());
         };
         let library = Library { host: core::cell::RefCell::new(host), handle, length };
-        (version, wasm_artifact::library::needs(&library).unwrap_or_default())
+        // A file still on its way may have a version already, but it can't say
+        // what it needs. 0 has the host ask again once the content is there.
+        wasm_artifact::library::needs(&library)
+            .map_or_else(|_| (0, Default::default()), |needs| (version, needs))
     })
 }
 
