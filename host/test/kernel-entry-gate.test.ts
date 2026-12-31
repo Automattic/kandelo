@@ -584,6 +584,38 @@ describe("KernelEntryGate", () => {
     expect(onFatal).toHaveBeenCalledWith(caughtInScope);
   });
 
+  it("stays closed when an entry swallows the failure of an export", () => {
+    const onFatal = vi.fn();
+    const gate = new KernelEntryGate(onFatal);
+    const { gated } = testInstance(4, gate, {
+      kernel_commit_process_exit: () => { throw new Error("trap"); },
+    });
+    let errno = 0;
+    const later = vi.fn();
+
+    expect(() => gate.runOrDeferVoidIngress("swallowed trap", (scope) => {
+      const commit = createKernelEntryScopedInstance(gated, scope).exports
+        .kernel_commit_process_exit as (status: number) => number;
+      try { commit(1); } catch { errno = 5; }
+      return undefined;
+    })).toThrow("kernel export kernel_commit_process_exit failed");
+
+    expect(errno).toBe(5);
+    expect(onFatal).toHaveBeenCalledOnce();
+    expect(gate.runOrDeferVoidIngress("later", later)).toBe(true);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it("refuses an entry that goes on after it returned", () => {
+    const onFatal = vi.fn();
+    const gate = new KernelEntryGate(onFatal);
+
+    expect(() => gate.runOrDeferVoidIngress(
+      "asynchronous entry", (async () => undefined) as unknown as () => undefined,
+    )).toThrow(/asynchronous entry failed/);
+    expect(onFatal).toHaveBeenCalledOnce();
+  });
+
   it("does not brand reentry or failures of an ingress itself", () => {
     const gate = new KernelEntryGate();
     let reentryFailure!: unknown;
