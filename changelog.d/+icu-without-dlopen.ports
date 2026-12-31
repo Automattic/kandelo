@@ -1,0 +1,1 @@
+Freeciv builds again: ICU no longer brings the loader for shared libraries into programs that load none.
