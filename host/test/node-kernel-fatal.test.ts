@@ -151,6 +151,48 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
+  it("ends the Linux Worker too when a later step of the start fails", async () => {
+    const host = new NodeKernelHost({
+      linux: true, offlineEgressLink: true, sdkToolDelegation: { driver: "not/absolute" },
+    });
+    const { worker, init } = await startingHost(host);
+    const refused = expect(init).rejects.toThrow("sdkToolDelegation.driver must be an absolute host path");
+    worker.emit("message", { type: "ready" } satisfies KernelToMainMessage);
+    const [linux, { controlPort }] = await vi.waitFor(() => {
+      for (const candidate of workerMock.MockNodeWorker.instances) {
+        const init = (candidate.sent as unknown[]).find((message): message is { controlPort: MessagePort } =>
+          typeof message === "object" && message !== null && "controlPort" in message);
+        if (init) return [candidate, init] as const;
+      }
+      throw new Error("no Linux Worker");
+    });
+    controlPort.onmessage = ({ data }) => {
+      if (data.type === "close") controlPort.postMessage({ type: "closed" });
+    };
+    controlPort.postMessage({ type: "ready" });
+    const service = await vi.waitFor(() => {
+      const message = worker.lastMessage("host_tcp_service_add");
+      if (!message) throw new Error("the Linux service is not registered");
+      return message;
+    });
+    worker.emit("message", {
+      type: "response", requestId: service.requestId, result: undefined,
+    } satisfies KernelToMainMessage);
+    // The kernel ends like that of any machine, so that a saved computer is whole.
+    const destroy = vi.waitFor(() => {
+      const message = worker.lastMessage("destroy");
+      if (!message) throw new Error("the kernel is not asked to end");
+      worker.emit("message", {
+        type: "response", requestId: message.requestId, result: { gracefulDetachComplete: true },
+      } satisfies KernelToMainMessage);
+    });
+
+    await refused;
+    expect(linux.terminate).toHaveBeenCalledOnce();
+    await destroy;
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   it("rejects pending, process-exit, and future work after kernel_fatal", async () => {
     const { host, worker } = await initializedHost();
     const owner = host.getOwnedJobLifetime();
