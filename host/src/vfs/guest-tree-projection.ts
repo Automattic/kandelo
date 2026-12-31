@@ -147,7 +147,8 @@ async function copyFile(reader: GuestTreeReader, guest: string, native: string, 
     while (offset < size) {
       const bytes = await reader.readFileRangeFromVfs(guest, offset, Math.min(MAX_VFS_FILE_RANGE_BYTES, size - offset));
       if (bytes === null || bytes.byteLength === 0) break;
-      writeSync(fd, bytes);
+      // A disk that is nearly full takes less than it is given.
+      for (let done = 0; done < bytes.byteLength;) done += writeSync(fd, bytes, done);
       offset += bytes.byteLength;
     }
     if (offset !== size) throw new Error(`${guest} changed while it was projected`);
