@@ -1910,9 +1910,6 @@ async function bootProfile(
       onGpuDeviceState: (state) => {
         if (isCurrent()) host.setGpuDeviceState(state);
       },
-      onHttpBridgePendingRequests: (count) => {
-        if (isCurrent()) host.setWebPreviewPendingRequests(count);
-      },
       onListenTcp: (pid, port) => {
         if (!isCurrent()) return;
         seenPorts.add(port);

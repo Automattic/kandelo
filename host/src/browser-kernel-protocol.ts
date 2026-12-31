@@ -35,7 +35,6 @@ export interface BrowserPlatform {
    * Null if a saved computer's own disk has everything.
    */
   image: { bytes: Uint8Array } | { file: OpfsFileReference; integrity?: ImageIntegrity } | null;
-  bridgePort?: MessagePort;
   /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
    * GPU worker's executor. Absent, the machine has no renderer and kgpu
    * context creation answers ENODEV. */
@@ -223,15 +222,6 @@ export interface FbForgetGenerationMessage {
   generation: number;
 }
 
-/**
- * Number of service-worker preview requests currently being served through
- * the transferred HTTP bridge.
- */
-export interface HttpBridgePendingMessage {
-  type: "http_bridge_pending";
-  count: number;
-}
-
 export type KernelToMainMessage =
   | SharedToOwner
   | ReadyMessage
@@ -248,5 +238,4 @@ export type KernelToMainMessage =
   | FbWriteMessage
   | FbReleaseGenerationMessage
   | FbForgetGenerationMessage
-  | HttpBridgePendingMessage
   | RootfsImageExportProgressMessage;
