@@ -1615,6 +1615,7 @@
     "GROUPED_SIDE_MODULE_V1": 606,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
+    "LIBRARIES": 608,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
     "STACK_FAULT_V1": 603,
@@ -1680,6 +1681,17 @@
         }
       ],
       "607": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "608": [
         {
           "argIndex": 0,
           "direction": "inout",
@@ -2629,7 +2641,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 179,
+      "required_host_adapter_version": 180,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2932,7 +2944,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 179,
+    "version": 180,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

@@ -28,7 +28,7 @@ export interface LibraryImage {
    * mapped. The reader writes it once, for every program.
    */
   readonly loaderMetadata: SharedArrayBuffer | undefined;
-  /** The fork archive's name for these bytes: their SHA-256. */
+  /** The name of these bytes in the kernel's list: their SHA-256. */
   readonly templateId: Uint8Array;
 }
 
@@ -112,9 +112,8 @@ const unknownToThreads = new WeakSet<LibraryImage>();
  * launch message. `threaded` says that the process has, or had, other
  * threads: they were not given this image.
  *
- * WHY: without the image, the loader copies the library's bytes for the fork
- * archive and hashes and compares them for each library loaded after it. That
- * took 40 seconds and gigabytes for LLVM's 340 MB.
+ * WHY: without the image, the loader hashes the library's bytes and copies them
+ * into the process's memory. For LLVM's 340 MB that takes seconds.
  */
 export function installCompiledImage(image: LibraryImage, threaded: boolean): void {
   byVersion.set(image.version, image);
@@ -139,6 +138,16 @@ export const libraryImageByTemplateId = (id: Uint8Array): LibraryImage | undefin
 /** The image that a view of module bytes belongs to, when it is one. */
 export const libraryImageOf = (bytes: ArrayBufferView): LibraryImage | undefined =>
   byBytes.get(bytes.buffer);
+
+const digests = new WeakMap<ArrayBufferLike, Uint8Array>();
+
+/** The SHA-256 of a library's bytes, which are a whole buffer that never
+ * changes. It is computed once: 340 MB take seconds. */
+export function digestOfModuleBytes(bytes: Readonly<Uint8Array>): Uint8Array {
+  let digest = libraryImageOf(bytes)?.templateId ?? digests.get(bytes.buffer);
+  if (digest === undefined) digests.set(bytes.buffer, digest = computeForkModuleTemplateIdSync(bytes));
+  return digest;
+}
 
 /** Module bytes the caller may keep. An image never changes, so only other
  * bytes are copied. */

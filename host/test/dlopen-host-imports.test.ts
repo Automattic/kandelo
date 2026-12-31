@@ -9,6 +9,7 @@ import {
   CH_RETURN,
   CH_STATUS,
   CH_SYSCALL,
+  EXTENSION_REQUEST_LIBRARIES,
   EXTENSION_REQUEST_PSYNC_V1,
 } from "../src/generated/abi";
 import {
@@ -21,6 +22,7 @@ import { processDataView, readProcessBytes, writeProcessBytes } from "../src/pro
 import {
   LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_RETIRE,
 } from "../src/generated/program-extensions";
+import { libraryListAnswers } from "./support/library-list";
 import { readLibraryFile } from "./support/wasm-reader";
 
 setLibraryReader(readLibraryFile);
@@ -70,7 +72,8 @@ function groupedImports(
     "0061736d010000000607017f0041d2090b07080104646174610300", "hex"))));
   // Pages 0 and 1 hold the channel, the root, and the caller's bytes. Archive
   // blocks land in the two remaining mapped pages. A real kernel answers this
-  // wait; the fixture only completes mmap and munmap.
+  // wait; the fixture completes mmap, munmap and the list of libraries.
+  const answerList = libraryListAnswers(source);
   let nextMapping = 2 * page;
   const syscalls: number[] = [];
   const wait = vi.fn((address: number, expected: number) => {
@@ -92,6 +95,10 @@ function groupedImports(
       nextMapping += requested;
     } else if (syscall === ABI_SYSCALLS.Munmap) {
       result = 0;
+    } else if (syscall === EXTENSION_REQUEST_LIBRARIES) {
+      const [buffer, size, op, argument, after] = Array.from({ length: 5 }, (_, index) =>
+        Number(view.getBigInt64(channelOffset + CH_ARGS + index * CH_ARG_SIZE, true)));
+      result = answerList(buffer!, size!, op!, argument!, after!);
     }
     view.setBigInt64(channelOffset + CH_RETURN, BigInt(result), true);
     view.setUint32(channelOffset + CH_ERRNO, result < 0 ? 38 : 0, true);
@@ -129,7 +136,7 @@ describe("grouped loader metadata", () => {
     expect(main).toBe(1);
     writeProcessBytes(source, page - 2, new TextEncoder().encode("data"));
     expect((support.imports.__wasm_dlsym as DlsymImport)(main, page - 2, 4)).toBe(1234);
-    expect(support.readForkState()).toMatchObject({ libraries: [], generation: 0 });
+    expect(support.libraries.generation()).toBe(0);
     expect(wait).not.toHaveBeenCalled();
   });
   it("copies loader errors through split output pages", () => {
@@ -148,7 +155,7 @@ describe("grouped loader metadata", () => {
     const length = (support.imports.__wasm_dlerror as DlerrorImport)(16384, 256);
     expect(new TextDecoder().decode(readProcessBytes(source, 16384, length))).toContain("this grouped loader has no side-module binding");
     expect((support.imports.__wasm_dlopen as DlopenImport)(0, 0, 0, 0)).toBe(1);
-    expect(support.readForkState()).toMatchObject({ libraries: [], generation: 0 });
+    expect(support.libraries.generation()).toBe(0);
     expect(wait).not.toHaveBeenCalled();
   });
   it("loads any side module through its variant and refuses one without a variant before allocation", () => {
@@ -171,7 +178,8 @@ describe("grouped loader metadata", () => {
     expect(resolveVariant).toHaveBeenCalledTimes(2);
     const loadingSyscalls = syscalls.length;
     expect(loadingSyscalls).toBeGreaterThan(0);
-    expect(syscalls.every(syscall => syscall === ABI_SYSCALLS.Mmap || syscall === ABI_SYSCALLS.Munmap)).toBe(true);
+    const known = [ABI_SYSCALLS.Mmap, ABI_SYSCALLS.Munmap, EXTENSION_REQUEST_LIBRARIES];
+    expect(syscalls.filter((syscall) => !known.includes(syscall))).toEqual([]);
     const missing = "/usr/lib/libmissing.so";
     writeProcessBytes(source, page - 2, STAGED_CTOR_SIDE_MODULE);
     writeProcessBytes(source, 8192, new TextEncoder().encode(missing));
@@ -237,7 +245,8 @@ describe("grouped loader metadata", () => {
     expect(rejected > 0 ? call(LOADER_ADVANCE, [rejected, 0, 0, 0]) : rejected).toBeLessThan(0);
     expect(resolveVariant).toHaveBeenCalledTimes(2);
     expect(resolveVariant).toHaveBeenLastCalledWith(missing, bytes);
-    expect(syscalls).toHaveLength(syscallCount);
+    // Only the list is told, which is as before.
+    expect(syscalls.slice(syscallCount)).toEqual([EXTENSION_REQUEST_LIBRARIES]);
   });
 });
 
@@ -349,10 +358,7 @@ describe("dlopen host import pointer widths", () => {
       new Uint8Array(memory.buffer, archiveControlAddr - 32, 32),
     );
 
-    expect(support.readForkState()).toMatchObject({
-      nextHandle: 2,
-      libraries: [],
-    });
+    expect(support.libraries.generation()).toBe(0);
     expect(() => support.acquireArchiveReader()).toThrow(
       "cannot acquire the dynamic-loader archive reader",
     );
@@ -477,6 +483,7 @@ describe("dlopen host import pointer widths", () => {
     bytes.set(name, nameOffset);
 
     let nextMapping = 16_384;
+    const answerList = libraryListAnswers(memory);
     const wait = vi.spyOn(Atomics, "wait").mockImplementation(
       (array, index, expected) => {
         if (Atomics.load(array, index) !== expected) return "not-equal";
@@ -489,11 +496,14 @@ describe("dlopen host import pointer widths", () => {
         }
         const view = new DataView(memory.buffer);
         const syscall = view.getInt32(channelOffset + CH_SYSCALL, true);
+        const argument = (index: number) => Number(view.getBigInt64(channelOffset + CH_ARGS + index * CH_ARG_SIZE, true));
         const result = syscall === ABI_SYSCALLS.Mmap
           ? nextMapping
           : syscall === ABI_SYSCALLS.Munmap
             ? 0
-            : -1;
+            : syscall === EXTENSION_REQUEST_LIBRARIES
+              ? answerList(argument(0), argument(1), argument(2), argument(3), argument(4))
+              : -1;
         if (syscall === ABI_SYSCALLS.Mmap) nextMapping += 8_192;
         view.setBigInt64(channelOffset + CH_RETURN, BigInt(result), true);
         view.setUint32(

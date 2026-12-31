@@ -30,7 +30,7 @@ const include = [
   "test/memory-group-import-guard.test.ts",
   "test/grouped-worker-initialization.test.ts",
   "test/channel-completion-wait.test.ts",
-  "test/dylink-fork-archive.test.ts",
+  "test/process-libraries.test.ts",
   "test/fork-module-state.test.ts",
   "test/kernel-public-scratch.test.ts",
   "test/kernel-large-transfer-protocol.test.ts",

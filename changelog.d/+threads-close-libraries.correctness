@@ -1,0 +1,1 @@
+**Threads can open and close libraries at the same time.** A program whose threads both used `dlopen()` and `dlclose()` could end with "conflicting mmap ownership", when a library got the address of memory that another thread had given back.

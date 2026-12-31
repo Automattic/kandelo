@@ -5700,3 +5700,14 @@ lives: what ends it ends a program that is there.
 `kernel_shared_mapping_inherit` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 180
+
+The kernel keeps the list of the shared libraries that a process has loaded, and
+the changes of its function table (`wasm_posix_shared::libraries`). Workers read and
+change it with request 608, `extension_requests::LIBRARIES`, with the first 32 KiB of
+their channel's data area as the buffer. Before, the host kept the list as records
+in the program's memory. `DLOPEN_HEAD_OFFSET_*`, the word that pointed at them, is
+gone, and its place in the control record is free.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

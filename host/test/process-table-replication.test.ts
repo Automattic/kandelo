@@ -3,10 +3,8 @@ import type { DlopenSupport } from "../src/worker-main";
 import {
   __testCreateProcessTableReplicationOwner,
 } from "../src/worker-main";
-import {
-  DylinkForkArchive,
-  type DylinkForkTablePatch,
-} from "../src/dylink-fork-archive";
+import type { LibraryList, ProcessLibraries, TableChange } from "../src/process-libraries";
+import { libraryListFixture } from "./support/library-list";
 import type { ForkActivationRegistry } from "../src/fork-activation-registry";
 
 interface TestTableReplicationOwner {
@@ -20,37 +18,16 @@ interface TestTableReplicationOwner {
   reconcileNow(): number;
 }
 
-function archiveFixture() {
-  const memory = new WebAssembly.Memory({ initial: 8, maximum: 8 });
-  let head = 0;
-  let next = 4_096;
-  const archive = new DylinkForkArchive(
-    memory,
-    4,
-    () => head,
-    (value) => { head = value; },
-    (size) => {
-      const address = next;
-      next += Math.ceil(size / 8) * 8;
-      return { address, size };
-    },
-    () => {},
-    "process table test archive",
-  );
-  archive.sync({ nextHandle: 2, libraries: [] });
-  return { archive, memory };
-}
-
-function dlopenFixture(archive: DylinkForkArchive): DlopenSupport {
+function dlopenFixture(libraries: ProcessLibraries): DlopenSupport {
   let writerDepth = 0;
   let readerDepth = 0;
   let writerObserver = () => {};
   return {
     imports: {},
-    readForkState: () => archive.read(),
+    readForkState: () => libraries.read(),
     replayDlopens: () => {},
     resetForkChildLock: () => {},
-    archive,
+    libraries,
     acquireArchiveWriter: () => {
       if (writerDepth++ === 0) writerObserver();
     },
@@ -86,9 +63,8 @@ function dlopenFixture(archive: DylinkForkArchive): DlopenSupport {
   };
 }
 
-function patch(generation?: number): DylinkForkTablePatch {
+function patch(): TableChange {
   return {
-    ...(generation === undefined ? {} : { generation }),
     activationId: 0,
     ownerId: 1,
     start: 0,
@@ -102,8 +78,8 @@ function patch(generation?: number): DylinkForkTablePatch {
 
 describe("process table replication publication", () => {
   it("uses patches normally and transparently compacts at the journal bound", () => {
-    const { archive } = archiveFixture();
-    const dlopen = dlopenFixture(archive);
+    const libraries = libraryListFixture().worker();
+    const dlopen = dlopenFixture(libraries);
     let checkpoints = 0;
     let typedFallback = false;
     const registry = {
@@ -129,31 +105,31 @@ describe("process table replication publication", () => {
       owner.beginMutation();
       owner.commit(0, 1, 0, 1);
     }
-    expect(archive.read().tablePatches).toHaveLength(256);
+    expect(libraries.read().tableChanges).toHaveLength(256);
     expect(checkpoints).toBe(0);
 
     owner.beginMutation();
     owner.commit(0, 1, 0, 1);
     expect(checkpoints).toBe(1);
-    expect(archive.read()).toMatchObject({
-      tableStateRoot: 512,
-      tablePatches: [],
+    expect(libraries.read()).toMatchObject({
+      savedTable: 512,
+      tableChanges: [],
     });
 
     typedFallback = true;
     owner.beginMutation();
     owner.commit(0, 1, 0, 1);
     expect(checkpoints).toBe(2);
-    expect(archive.read().tablePatches).toEqual([]);
+    expect(libraries.read().tableChanges).toEqual([]);
   });
 
   it("skips only the fork child's copied baseline and applies later patches", () => {
-    const { archive } = archiveFixture();
-    archive.publishTablePatch(patch());
+    const libraries = libraryListFixture().worker();
+    libraries.addTableChange(patch());
     const applied: number[] = [];
     const registry = {
-      applyFuncrefTablePatch: (value: DylinkForkTablePatch) => {
-        applied.push(value.generation!);
+      applyFuncrefTablePatch: (value: LibraryList["tableChanges"][number]) => {
+        applied.push(value.generation);
       },
       restoreTableState: () => {
         throw new Error("fork child must use its normal KFMS capture");
@@ -162,7 +138,7 @@ describe("process table replication publication", () => {
     const child = __testCreateProcessTableReplicationOwner({
       generationAddress: 64,
       registry,
-      dlopen: dlopenFixture(archive),
+      dlopen: dlopenFixture(libraries),
       releaseTableState: () => {},
       materializeModules: () => {},
       restoreSnapshots: false,
@@ -171,15 +147,15 @@ describe("process table replication publication", () => {
 
     child.reconcileNow();
     expect(applied).toEqual([]);
-    archive.publishTablePatch(patch());
+    libraries.addTableChange(patch());
     child.reconcileNow();
-    expect(applied).toEqual([3]);
+    expect(applied).toEqual([2]);
   });
 
   it("observes a borrowed immutable generation without acquiring its writer", () => {
-    const { archive } = archiveFixture();
-    archive.publishTablePatch(patch());
-    const dlopen = dlopenFixture(archive);
+    const libraries = libraryListFixture().worker();
+    libraries.addTableChange(patch());
+    const dlopen = dlopenFixture(libraries);
     let writerAcquisitions = 0;
     dlopen.withArchiveWriter = <T>(_operation: () => T): T => {
       writerAcquisitions++;
@@ -205,7 +181,7 @@ describe("process table replication publication", () => {
       label: "borrowed vfork child",
     }) as TestTableReplicationOwner;
 
-    expect(child.reconcileNow()).toBe(archive.generation());
+    expect(child.reconcileNow()).toBe(libraries.generation());
     expect(writerAcquisitions).toBe(0);
     expect(() => child.beginMutation()).toThrow(
       "borrowed snapshot attempted archive mutation",

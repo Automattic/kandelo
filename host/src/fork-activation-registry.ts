@@ -40,9 +40,8 @@ import {
   ForkFunctionCatalog,
 } from "./fork-function-catalog";
 import type {
-  DylinkForkTablePatch,
-  DylinkForkTablePatchRun,
-} from "./dylink-fork-archive";
+  TableChange,
+} from "./process-libraries";
 import { type ForkObjectCodec, forkObjectCodecFromInstance, ForkReferences } from "./fork-references";
 import {
   clearForkStaticRootTable,
@@ -590,7 +589,7 @@ export class ForkActivationRegistry {
     ownerId: number,
     firstIndexValue: number | bigint,
     lengthValue: number | bigint,
-  ): DylinkForkTablePatch | null {
+  ): TableChange | null {
     this.requireIdle("capture a table mutation patch");
     const table = this.requireActivationTable(activationId, ownerId);
     const firstIndex = checkedTableMutationIndex(
@@ -617,7 +616,7 @@ export class ForkActivationRegistry {
 
     const start = Number(firstIndex);
     const count = Number(length);
-    const runs: DylinkForkTablePatchRun[] = [];
+    const runs: TableChange["runs"][number][] = [];
     for (let offset = 0; offset < count; offset++) {
       let value: unknown;
       try {
@@ -625,7 +624,7 @@ export class ForkActivationRegistry {
       } catch {
         return null;
       }
-      let recipe: DylinkForkTablePatchRun["function"];
+      let recipe: TableChange["runs"][number]["function"];
       if (value === null) {
         recipe = null;
       } else if (typeof value === "function") {
@@ -674,15 +673,14 @@ export class ForkActivationRegistry {
    * Apply one stable null/funcref patch with this Worker's own function
    * objects. The process writer lock is held by the caller.
    */
-  applyFuncrefTablePatch(patch: DylinkForkTablePatch): void {
+  applyFuncrefTablePatch(patch: TableChange): void {
     this.requireIdle("apply a table mutation patch");
     const table = this.requireActivationTable(
       patch.activationId,
       patch.ownerId,
     );
     if (
-      patch.generation === undefined
-      || !Number.isSafeInteger(patch.start)
+      !Number.isSafeInteger(patch.start)
       || patch.start < 0
       || !Number.isSafeInteger(patch.tableLength)
       || patch.tableLength < 0
