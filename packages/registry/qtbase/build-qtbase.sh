@@ -72,9 +72,8 @@
 #
 # FEATURE_process is on, carried by src/forkfd-generic-on-wasm.patch.
 # Qt defines __linux__ here (see above), which routes its bundled forkfd
-# to forkfd_linux.c — raw clone(2) does not exist on this kernel, and
-# musl's clone() references __post_Fork, pulling musl's _Fork.o and
-# duplicating the glue's _Fork at link. The patch keeps wasm on forkfd's
+# to forkfd_linux.c — clone(2) makes no process on this kernel, it fails
+# with ENOSYS. The patch keeps wasm on forkfd's
 # generic fork() fallback, which routes through the glue's kernel_fork;
 # the kernel's waitid(WNOWAIT) and SIGCHLD delivery carry the rest.
 #

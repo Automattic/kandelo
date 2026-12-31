@@ -24,6 +24,7 @@ const concurrentForkBinary = tryResolveBinary(
   "programs/fork-from-concurrent-threads.wasm",
 );
 const hasConcurrentFork = !!concurrentForkBinary;
+const cloneAndForkBinary = tryResolveBinary("programs/clone-and-fork.wasm");
 
 describe("fork-from-non-main-thread", () => {
   it.skipIf(!hasFork)(
@@ -77,4 +78,10 @@ describe("fork-from-non-main-thread", () => {
     },
     70_000,
   );
+
+  it.skipIf(!cloneAndForkBinary)("a program with clone() can fork, too", async () => {
+    const result = await runCentralizedProgram({ programPath: cloneAndForkBinary!, argv: ["clone-and-fork"], timeout: 15_000, useDefaultRootfs: false });
+    expect(result.stdout).toBe("PASS\n");
+    expect(result.exitCode).toBe(0);
+  }, 20_000);
 });
