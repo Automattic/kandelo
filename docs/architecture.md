@@ -5515,12 +5515,13 @@ feeds on cancelled gestures, lost capture, blur, or teardown.
 
 ### Who may open the devices
 
-Some devices show, or take, what a person does with the machine. They belong to
-root and a group, with mode `0660`:
+Some devices show, or take, what a person does with the machine, or reach the
+person. They belong to root and a group, with mode `0660`:
 
 | Group | Devices | What they carry |
 |---|---|---|
 | `input` (23) | `/dev/input/event0`, `event1`, `mice`, `/dev/kandelo/clipboard` | what is typed, pointed at and pasted, passwords too |
+| `audio` (29) | `/dev/dsp` | what the person hears; it also has room for only 16 streams |
 | `video` (44) | `/dev/fb0`, `/dev/dri/card0` | the screen |
 
 `open` checks the owner and mode that `stat` shows, as for a file. The render

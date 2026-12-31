@@ -13857,7 +13857,7 @@ fn settle_wakeup_sources() {
     // the host's park timer re-armed, which the completion settle does.
     let direct_deadlines = crate::wait_park::with(|parks| parks.take_direct_deadlines_changed());
     // So does a call that changes the memory of a group.
-    let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
+    let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.take_sooner_group_call();
     if settle_parks() || direct_deadlines || group_calls {
         crate::wakeup::push_completions();
     }

@@ -261,7 +261,7 @@ async function scriptFragment(script: string, id: string) {
   const descriptor: BootDescriptor = {
     version: 1, id, title: "LÖVE API probe",
     base: "kandelo:shell@abi50",
-    runtime: { arch: "wasm32", kernel: "kernel@local", memoryPages: 2048, features: [], time: "real" },
+    runtime: { arch: "wasm32", kernel: "kernel@local", features: [], time: "real" },
     packages: [], mounts: [{ path: "/", source: "image", ref: "shell.vfs@local" }],
     boot: { argv: ["/bin/login"], cwd: "/root", env: {},
       inputs: [await createInlineBootInput({ id: "script", filename: "pointer.sh",

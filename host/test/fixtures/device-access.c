@@ -1,10 +1,10 @@
 /*
  * device-access DEVICE -- what the user who runs this can do with a device
- * that shows, or takes, what a person does with the machine.
+ * of the person at the machine.
  *
  * Prints the device's owner, group and mode, whether access() allows reading,
  * and whether it opens. If it opens, prints READY and then what a program gets
- * out of it: the next key, the next offered text, or the screen.
+ * out of it: the next key, the next offered text, the screen, or sound.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/soundcard.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -49,6 +50,12 @@ static int use(const char *device, int fd)
     } else if (strcmp(device, "/dev/dri/card0") == 0) {
         if (ioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0) {
             printf("holds the display\n");
+            return 0;
+        }
+    } else if (strcmp(device, "/dev/dsp") == 0) {
+        static const char silence[1024];
+        if (write(fd, silence, sizeof silence) == sizeof silence && ioctl(fd, SNDCTL_DSP_SYNC, 0) == 0) {
+            printf("plays\n");
             return 0;
         }
     } else {

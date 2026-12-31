@@ -803,7 +803,7 @@ the margin are translator loop hoisting and lower syscall latency.
 - The page reports pointer events as they are (`host/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). A framebuffer program gets mouse motion only while the lock is held. Press `Esc` to release the lock.
 - Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
-- Only root and members of the group `input` can open the devices of `/dev/input`, and only root and `video` the screen (`/dev/fb0`, `/dev/dri/card0`). `maker` is in both ([architecture](architecture.md#who-may-open-the-devices)).
+- Only root and members of the group `input` can open the devices of `/dev/input`, only root and `video` the screen (`/dev/fb0`, `/dev/dri/card0`), and only root and `audio` the sound (`/dev/dsp`). `maker` is in all three ([architecture](architecture.md#who-may-open-the-devices)).
 - Single-owner device (one process can hold `/dev/input/mice` open at a time; second open from another pid returns `EBUSY`).
 
 The kernel remembers the key code delivered for each held key, so its release
@@ -3469,8 +3469,8 @@ declare these blocks.
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
   `kms`, `evdev-input`, `clipboard`) and
-  `requests` (`memoryPages`, `maxWorkers`) which the host clamps to its own
-  policy.
+  `requests` (`maxProgramMemory`, a size such as `256M`, and `maxWorkers`),
+  which the host clamps to its own policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
   offer on it, and a copy chord over the machine into a copy-out from it;

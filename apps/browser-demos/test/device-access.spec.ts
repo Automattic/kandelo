@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
-import { DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "../../../host/test/support/device-groups";
+import { AUDIO_GROUP, DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "../../../host/test/support/device-groups";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser half of host/test/device-access.test.ts: a program of another
-// user cannot open what shows, or takes, what a person does with the machine.
+// user cannot open the devices of the person at the machine.
 const DEVICES = [
   ["/dev/input/event0", INPUT_GROUP],
   ["/dev/input/event1", INPUT_GROUP],
@@ -15,6 +15,7 @@ const DEVICES = [
   ["/dev/kandelo/clipboard", INPUT_GROUP],
   ["/dev/fb0", VIDEO_GROUP],
   ["/dev/dri/card0", VIDEO_GROUP],
+  ["/dev/dsp", AUDIO_GROUP],
 ] as const;
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -75,7 +76,7 @@ test("the devices of the person at the machine open for their groups only", asyn
     urls: { computer: url("../../../host/src/owner/browser/computer.ts"), input: url("../../../host/src/input/host-input.ts") },
     devices: DEVICES, groups: DEVICE_GROUPS,
   });
-  const gives = ["key 30:1\n", "", "", "text pasted password\n", "holds the screen\n", "holds the display\n"];
+  const gives = ["key 30:1\n", "", "", "text pasted password\n", "holds the screen\n", "holds the display\n", "plays\n"];
   expect(results).toEqual(DEVICES.map(([, group], index) => [
     `0 0:${group} 660 access=0 Permission denied\n`,
     `0 0:${group} 660 access=1 opened\nREADY\n${gives[index]}`,

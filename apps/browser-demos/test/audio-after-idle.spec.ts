@@ -61,7 +61,7 @@ test("sounds play at their real length after a machine has been silent", async (
       const silentActivity = [...state.activity];
       for (let sound = 0; sound < sounds; sound += 1) {
         await new Promise(resolve => setTimeout(resolve, 1_500));
-        const child = await kernel.spawn("/bin/tone", ["tone", "tone", "8000", String(frames)], { uid: 1000, gid: 1000 });
+        const child = await kernel.spawn("/bin/tone", ["tone", "tone", "8000", String(frames)], { uid: 1000, gid: 1000, groups: [29] });
         statuses.push(await child.exit);
       }
       const { producer, consumer } = await internals(kernel).getAudioTransportSnapshot();

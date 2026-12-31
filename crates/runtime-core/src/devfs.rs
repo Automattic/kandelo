@@ -11,11 +11,12 @@ use alloc::vec::Vec;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFSOCK};
 use wasm_posix_shared::{Errno, WasmStat};
 
-/// The reserved groups of the devices that show, or take, what a person does
-/// with the machine. The base rootfs declares them in `/etc/group`, and only
-/// root and their members open the devices. `input` has the keyboard, the
-/// pointer and the clipboard, `video` the screen.
+/// The reserved groups of the devices that belong to the person at the machine.
+/// The base rootfs declares them in `/etc/group`, and only root and their
+/// members open the devices. `input` has the keyboard, the pointer and the
+/// clipboard, `audio` the sound, `video` the screen.
 pub const INPUT_GID: u32 = 23;
+pub const AUDIO_GID: u32 = 29;
 pub const VIDEO_GID: u32 = 44;
 
 /// Sentinel host_handle for devfs directory OFDs.

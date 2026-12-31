@@ -85,10 +85,11 @@ describe("getpwent via rootfs.kandelo-disk mount", () => {
     expect(result.stdout).toContain("GRENT 5 name=games gid=60");
     expect(result.stdout).toContain("GRENT 8 name=wheel gid=10");
     expect(result.stdout).toContain("GRENT 9 name=input gid=23");
-    expect(result.stdout).toContain("GRENT 10 name=video gid=44");
-    expect(result.stdout).toContain("GRENT 11 name=exchange gid=120");
-    expect(result.stdout).toContain("GRENT 12 name=maker gid=1000");
-    expect(result.stdout).toContain("GRENT count=13");
+    expect(result.stdout).toContain("GRENT 10 name=audio gid=29");
+    expect(result.stdout).toContain("GRENT 11 name=video gid=44");
+    expect(result.stdout).toContain("GRENT 12 name=exchange gid=120");
+    expect(result.stdout).toContain("GRENT 13 name=maker gid=1000");
+    expect(result.stdout).toContain("GRENT count=14");
   });
 
   it("resolves canonical service names and aliases from the rootfs image", async () => {

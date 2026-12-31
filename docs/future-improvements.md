@@ -496,6 +496,19 @@ and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 
+### Wake a program that waits for room when the room is there
+
+A parent hears that its child has ended before the child has left their memory
+group. If the group is full until then, a fork, a new thread or more memory
+waits (`group_room.rs`). The kernel looks again every millisecond. It knows the
+moment when the child's place comes back (`group_place`, `release_group_thread`),
+so it could make the waiting call due then. A look after a time would still be
+needed for a Worker that never leaves. Test: `room` in
+`host/test/support/grouped-programs.ts`, and a count of the looks.
+
+**Files:** `crates/runtime-core/src/group_operation.rs`,
+`crates/runtime-core/src/group_room.rs`
+
 ### Publish files from the host atomically
 
 `writeFileToVfs` on both hosts resolves once the kernel has the file on a saved
@@ -535,21 +548,19 @@ returns to its queue. An OSS mmap fast path would let a producer fill its
 buffer without a kernel entry, but the relay would still wait. A dedicated
 audio Worker would not help on its own.
 
-### Decide who may use sound and the console
+### Decide who may write to the console
 
-The keyboard, the pointer, the clipboard and the screen belong to a group
-([architecture](architecture.md#who-may-open-the-devices)). Two devices are still
-open to every user. Neither shows what a person does:
+The keyboard, the pointer, the clipboard, the sound and the screen belong to a
+group ([architecture](architecture.md#who-may-open-the-devices)).
+`/dev/console` is still open to every user. It only takes output, which goes to
+the host's log. A program of another user can write lines there that look like
+someone else's. Linux and the BSDs give the console to root or to the person
+logged in at it.
 
-- `/dev/dsp` only plays. A program of another user can make noise, or use up the
-  16 channels. Linux gives sound to the group `audio`. That has to come before
-  any sound input, which would be a microphone.
-- `/dev/console` only takes output, which goes to the host's log. A program of
-  another user can write lines there that look like someone else's. Linux and
-  the BSDs give the console to root or to the person logged in at it.
-
-A new group means that people have to add it to computers they saved, so do
-both at once.
+Nothing that a person does shows there, so this is less urgent than the other
+devices were. If the console gets a group, people have to add it to computers
+they saved. Making it root's alone would avoid that, but then find out first
+which services and programs write there as another user.
 
 ### Keep programs of one user apart at the screen
 
@@ -1053,23 +1064,6 @@ without device storage is `EGL_BAD_MATCH`. Direct YUV scanout, as used by
 `mpv --vo=drm`, would need the presenter to convert YUV to RGB at scanout.
 
 ## Browser
-
-### Give an image's memory request in bytes
-
-An image says in `/etc/kandelo/demo.json` how much memory one of its programs may
-need, as `runtime.requests.memoryPages`. Links that start a computer have the same
-number as `runtime.memoryPages`. A page of 64 KiB is a detail of WebAssembly. The
-option of `NodeComputer` and `BrowserComputer` is in bytes (`maxProgramMemoryBytes`),
-and the memory of a memory group is a size such as `512M`.
-
-Take a size in both places too. Links and saved computers that people have contain
-the old form, so go on reading it, and refuse a file that has both. New images and
-links get only the new form.
-
-**Files:** `web-libs/kandelo-session/src/demo-config.ts`,
-`web-libs/kandelo-session/src/kernel-host.ts` (`BootDescriptor`),
-`apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`,
-`packages/registry/*/*demo.json`, `docs-site/guide/vfs-images.md`
 
 ### Qualify the desktop shortcut presets
 

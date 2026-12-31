@@ -155,7 +155,6 @@ async function bootScriptFragment(text: string): Promise<string> {
     runtime: {
       arch: "wasm32",
       kernel: "kernel@local",
-      memoryPages: 2048,
       features: [],
       time: "real",
     },

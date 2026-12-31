@@ -298,6 +298,18 @@ impl ProcessTable {
         self.group_operations().told.is_none_or(|told| next < told)
     }
 
+    /// The same, for the step that then has the host collect completions. The
+    /// host asks for the next deadline once it has collected all, so it counts
+    /// as told. Else that step would send it to collect again and again, and it
+    /// would never get to ask.
+    pub fn take_sooner_group_call(&mut self) -> bool {
+        let sooner = self.group_call_is_sooner();
+        if sooner {
+            self.tell_next_group_call();
+        }
+        sooner
+    }
+
     /// Go on with every waiting call for which it is time at `now`, and answer
     /// those that are over.
     pub fn settle_group_calls(&mut self, now: MonotonicNs, forks: &mut dyn Forks, host: &mut dyn HostIO) {

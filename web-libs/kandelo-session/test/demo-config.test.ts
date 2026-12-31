@@ -5,8 +5,8 @@ import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
 import { TRACKED_DEMO_CONFIG_SOURCES } from "../../../images/vfs/scripts/tracked-demo-config";
 import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
-  MAX_REQUESTED_MEMORY_PAGES,
   MAX_REQUESTED_WORKERS,
+  memorySizeBytes,
   parseKandeloDemoConfig,
   validateKandeloDemoConfig,
   resolveDemoWeb,
@@ -64,7 +64,7 @@ describe("runtime block", () => {
       runtime: {
         memoryGroup: { name: "display", memory: "512M", gpu: true },
         features: ["kms", "evdev-input"],
-        requests: { memoryPages: 4096, maxWorkers: 12 },
+        requests: { maxProgramMemory: "256M", maxWorkers: 12 },
       },
     }))).not.toThrow();
   });
@@ -173,12 +173,15 @@ describe("runtime block", () => {
   });
 
   // Review Focus 1: an untrusted image must not get to ask for 128 GiB.
-  it("rejects an absurd memoryPages request", () => {
+  it.each(["128G", "1025M", "1K", "0M", "-1M", "256MB", "", 268435456])("rejects %j as the memory of a program", (maxProgramMemory) => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { requests: { memoryPages: 2147483647 } },
-    }))).toThrow(
-      new RegExp(`memoryPages exceeds the ${MAX_REQUESTED_MEMORY_PAGES}-page ceiling`),
-    );
+      runtime: { requests: { maxProgramMemory } },
+    }))).toThrow(/maxProgramMemory must be a size from 1M to 1G/);
+  });
+
+  it("reads sizes in bytes", () => {
+    expect(["65536", "64K", "256M", "1G"].map(memorySizeBytes)).toEqual([65536, 65536, 256 * 1024 ** 2, 1024 ** 3]);
+    expect(["1T", "1.5G", " 1G", "1g", undefined].map(memorySizeBytes)).toEqual(Array(5).fill(undefined));
   });
 
   it("rejects an absurd maxWorkers request", () => {
@@ -189,10 +192,10 @@ describe("runtime block", () => {
     );
   });
 
-  it("rejects a non-integer memoryPages request", () => {
+  it("rejects a non-integer maxWorkers request", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { requests: { memoryPages: 4096.5 } },
-    }))).toThrow(/memoryPages must be a positive integer/);
+      runtime: { requests: { maxWorkers: 4.5 } },
+    }))).toThrow(/maxWorkers must be a positive integer/);
   });
 
   it("rejects a zero or negative request", () => {

@@ -497,7 +497,6 @@ export interface BootDescriptor {
 export interface RuntimeConfig {
   arch: "wasm32" | "wasm64";
   kernel: string;                   // "kernel@sha256:..."
-  memoryPages: number;              // process memory in 64 KiB pages
   features: string[];               // ["shared-array-buffer","pty","tcp-bridge"]
   time: "real" | "frozen" | "deterministic";
 }
@@ -1255,7 +1254,6 @@ const DEFAULT_DESCRIPTOR: BootDescriptor = {
   runtime: {
     arch: "wasm32",
     kernel: "kernel@sha256:unknown",
-    memoryPages: 4096,
     features: ["shared-array-buffer", "pty"],
     time: "real",
   },

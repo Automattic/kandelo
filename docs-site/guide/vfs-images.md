@@ -279,8 +279,8 @@ A profile may also declare:
 - `identity` — `title`, `summary`, `accent` (`#rrggbb`), `glyph` (1–4
   characters), and optionally `packages`.
 - `runtime` — `features` (`framebuffer`, `kms`, `evdev-input`,
-  `clipboard`) and `requests` (`memoryPages`, `maxWorkers`), which the host
-  clamps to its own policy; and optionally `memoryGroup`, the
+  `clipboard`) and `requests` (`maxProgramMemory`, a size such as `256M`, and
+  `maxWorkers`), which the host clamps to its own policy; and optionally `memoryGroup`, the
   [memory group](memory-groups.md)
   the profile's grouped launches start in: `name`, `memory` (a size such as
   `512M`) and `gpu`. Every machine's KMS display is drawn by its GPU
