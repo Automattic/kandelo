@@ -766,8 +766,13 @@ export abstract class Machine<Own extends { type: string }> {
   }
 
   /**
-   * Hear of changes of paths under `prefix` in the machine. The kernel keeps
-   * them only while somebody listens.
+   * Hear of changes that programs of the machine make to paths under `prefix`.
+   * The kernel keeps them only while somebody listens.
+   *
+   * What other programs of the computer change in a mounted host directory is
+   * NOT reported, and nothing says so: read the directory again when its
+   * contents matter (docs/architecture.md, "Changes that outside programs make
+   * are not reported").
    */
   subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
     assertVfsWatchPrefix(prefix);

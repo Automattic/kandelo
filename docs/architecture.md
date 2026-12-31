@@ -4476,8 +4476,11 @@ remains supported and is separate from lazy archive activation.
 
 ### Filesystem change notifications
 
-`subscribeVfsChanges(prefix, callback)` observes native rootfs and scratch
-storage on both hosts. Rust queues a changed canonical path when a writable
+`subscribeVfsChanges(prefix, callback)` observes what programs of the machine
+change: in the rootfs, in scratch storage and in mounted host directories. It
+does not observe
+[what programs outside the machine change](#changes-that-outside-programs-make-are-not-reported)
+in a host directory. Rust queues a changed canonical path when a writable
 file description closes, a name is renamed or unlinked, or the host stages
 file bytes. Read-only closes produce no event. With no watchers, this path
 allocates no notification records.
@@ -4502,10 +4505,9 @@ file path. Closing an inode with no remaining names needs no further hint;
 its unlink already reported the directory change. These metadata checks
 run only while subscriptions are active.
 
-These hints are not a durable change log. Mapped writes and external changes
-to Node foreign mounts are not reported, and an inode modified through a
-hard-link name is not reported under every alias. See [WebMCP](webmcp.md)
-for the consumer-facing contract.
+These hints are not a durable change log. Mapped writes are not reported, and an
+inode modified through a hard-link name is not reported under every alias. See
+[WebMCP](webmcp.md) for the consumer-facing contract.
 
 Guest processes can subscribe through the optional `vfs-events` kernel feature.
 An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
@@ -4521,6 +4523,30 @@ write and update it as names are committed. The shared index budget is
 2 MiB. If a directory exceeds the budget, the kernel enumerates its names
 directly. The last watch releases its index. See
 [guest VFS events](posix-status.md) for the record format.
+
+#### Changes that outside programs make are not reported
+
+**Nobody in Kandelo is told when a program outside the machine changes a mounted
+host directory.** This concerns `extraMounts` on Node.js and `--mount` of the
+Wasmtime runner; browsers have no host directories. "Outside" is any program that
+does not run in this machine: an editor, `git` or a build tool on the host, and
+also another Kandelo machine that mounts the same directory.
+
+| Who watches a host directory | A program of this machine changes it | An outside program changes it |
+|---|---|---|
+| The machine's owner, with `subscribeVfsChanges` (internal; Kandelo's own page uses it) | reported | **not reported, and nothing says so** |
+| A program in the machine, with `/dev/kandelo/fs-events` | binding fails with `ENOTSUP` | binding fails with `ENOTSUP` |
+| A program in the machine, with `inotify` | `ENOSYS`, as everywhere in Kandelo | `ENOSYS` |
+
+Only the report is missing. A program that opens, lists or reads the directory
+again finds it as it is now; a shared mapping has
+[a limit of its own](#host-files-that-outside-programs-use-too). So a program that
+looks again at intervals works: development servers and test runners usually have
+an option for it, often called "polling". An owner that shows the contents of a
+host directory has to read it again when they matter.
+
+**Why:** the kernel sees the changes that go through it. For the others it would
+have to ask the host to watch the native directory. No host does that today.
 
 ### Requests of the machine's owner
 
@@ -4738,8 +4764,9 @@ The kernel refuses a mount point that is not a canonical absolute path, is
 given twice, or that a scratch mount would hide. With `readonly`, the kernel
 refuses every change with `EROFS` (`hostdir::check_writable`), and `statfs`
 reports `ST_RDONLY`. Programs of the host may use
-a directory of `extraMounts` at the same time, with
-[one limit for mapped files](#host-files-that-outside-programs-use-too).
+a directory of `extraMounts` at the same time, with two limits: a
+[shared mapping](#host-files-that-outside-programs-use-too) does not notice their
+changes, and [nobody is told of them](#changes-that-outside-programs-make-are-not-reported).
 When a foreign mount supplies a child of a rootfs directory, guest
 directory reads and host namespace inspection expose its name even if the
 image has no entry at that mount point.

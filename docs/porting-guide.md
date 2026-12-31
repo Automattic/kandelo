@@ -694,7 +694,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `enableTcpNetwork` | Node.js | Programs reach the network of this computer over TCP |
 | `enableUdpNetwork` | Node.js | And over UDP |
 | `publishTcpListeners` | Node.js | Servers in the computer can be reached from this computer's network |
-| `extraMounts` | Node.js | Directories of this computer that programs see |
+| `extraMounts` | Node.js | Directories of this computer that programs see. Nobody is told when [other programs change them](architecture.md#changes-that-outside-programs-make-are-not-reported) |
 | `sdkToolDelegation` | Node.js | [Compilers run natively](sdk-guide.md#turning-it-on) |
 | `corsProxy` | browser | A proxy through which programs reach other sites |
 
