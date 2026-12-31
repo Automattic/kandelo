@@ -73,8 +73,9 @@ test.beforeAll(async () => {
     ["/kernel.wasm", readFileSync(resolveBinary("kernel.wasm"))],
     ["/image", await image.saveImage()],
   ]);
-  // The app's own output settings (vite.config.ts): terser, and each Worker
-  // in one file.
+  // As the app is built (vite.config.ts): terser, and each Worker in one file.
+  // Unlike the app, terser may move functions into their callers here. Others
+  // bundle the host package with its defaults, and it must hold there too.
   const built = await build({
     configFile: false,
     logLevel: "error",

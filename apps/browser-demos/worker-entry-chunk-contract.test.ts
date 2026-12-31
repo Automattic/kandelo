@@ -121,3 +121,27 @@ test("a worker nested in a page is emitted minified and in one-byte characters",
     assert.deepEqual(sent, ["worker — control… → done"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+test("a function called from a single place is not moved into its caller", async () => {
+  // Moved there, the closure it makes would keep the caller's variables.
+  const root = mkdtempSync(join(tmpdir(), "kandelo-worker-closure-"));
+  try {
+    writeFileSync(join(root, "worker.ts"), `function closureOf(value: string) { return () => value; }
+    globalThis.load = (name: string) => {
+      const large = name.repeat(1000);
+      globalThis.use(() => large);
+      return closureOf(name);
+    };`);
+    writeFileSync(join(root, "page.ts"),
+      `new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });`);
+    const { minify, terserOptions } = config.build ?? {};
+    const { format, rollupOptions } = config.worker ?? {};
+    const result = await viteBuild({ configFile: false, root, logLevel: "silent",
+      worker: { format, rollupOptions },
+      build: { write: false, minify, terserOptions, rollupOptions: { input: join(root, "page.ts") } } });
+    assert.ok("output" in result);
+    const worker = result.output.find(item => /worker-.*\.js$/u.test(item.fileName));
+    assert.ok(worker);
+    const code = worker.type === "chunk" ? worker.code : String(worker.source);
+    assert.match(code, /function \w+\((\w+)\)\{return\(\)=>\1\}/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
