@@ -91,14 +91,14 @@ test("the partial image boots as its own machine with only its activities", asyn
   // The activity list is the image's own: exactly the activities it kept.
   await page.getByRole("button", { name: "Activities", exact: true }).click();
   const panel = page.getByRole("region", { name: "Installed activities" });
-  for (const activity of manifest!.activities.filter((id) => id !== "shell")) {
-    await expect(panel.locator(`[data-image-activity="${activity}"]`)).toBeVisible();
+  await expect(panel.locator("[data-image-activity]")).not.toHaveCount(0);
+  const shown: (string | null)[] = [];
+  for (const category of await panel.getByRole("group", { name: "Activity categories" }).getByRole("button").all()) {
+    await category.click();
+    await expect(category).toHaveAttribute("aria-pressed", "true");
+    for (const row of await panel.locator("[data-image-activity]").all()) shown.push(await row.getAttribute("data-image-activity"));
   }
-  for (const absent of ["quake", "scummvm", "freeciv", "ffplay"]) {
-    if (!manifest!.activities.includes(absent)) {
-      await expect(panel.locator(`[data-image-activity="${absent}"]`)).toHaveCount(0);
-    }
-  }
+  expect(shown.sort()).toEqual([...manifest!.activities].sort());
 
   await page.screenshot({ path: test.info().outputPath("partial-image-activities.png") });
 
