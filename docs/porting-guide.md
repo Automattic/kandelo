@@ -294,6 +294,27 @@ A GL program runs in its machine's memory group, so it shares memory with
 every other program there, and they must trust one another
 ([kgpu security model](architecture.md#security-model)).
 
+### Keyboard and pointer for games
+
+A game has to know when a key goes down and when it comes up. A terminal carries
+characters only. Choose by where the program draws:
+
+| The program | How it gets keys |
+|---|---|
+| draws on the bare screen (`/dev/fb0`, KMS) | reads evdev: `/dev/input/event0` for the keyboard, `/dev/input/event1` for the pointer. SDL2 does this by itself. |
+| is a window on a desktop | from the desktop, over Wayland |
+| already switches its terminal's keyboard mode (`KDSKBMODE`), as fbDOOM does | leave it; the mode works while the program owns `/dev/fb0` |
+| runs inside a terminal window | characters only, no releases |
+
+evdev comes from Linux; FreeBSD and DragonFly BSD have it too. The key codes of
+the terminal mode are Linux's own. Do not add that mode to a program that does not
+have it.
+
+A program that draws on `/dev/fb0` and reads evdev must also keep its keys out of
+its terminal, or everything typed in the game lands in the shell afterward: set
+`KDSKBMODE` to `K_OFF` while it runs, and back when it ends. A program that draws
+through KMS, as SDL2 does here, need not: its keys never go to a terminal.
+
 ### Step 3: Test it
 
 ```bash
