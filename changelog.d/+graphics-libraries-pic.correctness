@@ -1,0 +1,1 @@
+**A shared library can contain libdrm and libgbm.** The SDK's copies were not compiled as position-independent code, so linking them into a shared library, as SDL 3 does for its KMS/DRM video driver, failed with "recompile with -fPIC".

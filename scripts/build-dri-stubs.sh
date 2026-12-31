@@ -146,6 +146,8 @@ CFLAGS=(
     -O2
     -matomics -mbulk-memory
     -fno-trapping-math
+    # SDL and wlroots link this into shared libraries of their own.
+    -fPIC
 )
 
 echo "Building libgbm.a (libgbm_stub.c)..."

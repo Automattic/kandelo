@@ -138,6 +138,8 @@ echo "==> Compiling the libdrm KMS subset..."
     cd "$BUILD_DIR"
     CFLAGS=(
         -O2 -std=gnu11
+        # SDL and wlroots link this into shared libraries of their own.
+        -fPIC
         -include xf86drm_compat.h
         -I.
         $REPRO_FLAGS
