@@ -1,0 +1,1 @@
+**An application hears when the worker supervisor of its computer fails.** The message was only printed on the console. `onHostDiagnostic` gets it now, as it gets the same about the kernel's worker.

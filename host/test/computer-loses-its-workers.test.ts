@@ -65,7 +65,7 @@ it("a computer whose Workers did not end well can start again", async () => {
   expect(workers.alive).toEqual([]);
 });
 
-it.each([["kernel", 0], ["supervisor", 1]])("the files that programs hold are closed when the %s ends by itself", async (_whose, which) => {
+it.each([["kernel worker", 0], ["worker supervisor", 1]])("the application hears that the %s ended by itself, and the files that programs held are closed", async (whose, which) => {
   const hostPath = mkdtempSync(join(tmpdir(), "held-"));
   writeFileSync(join(hostPath, "file"), "text");
   const { ino } = statSync(join(hostPath, "file"));
@@ -73,9 +73,11 @@ it.each([["kernel", 0], ["supervisor", 1]])("the files that programs hold are cl
     try { return fstatSync(Number(fd)).ino === ino; } catch { return false; }
   }).length;
   try {
+    const sources: string[] = [];
     let heard = (): void => {};
     const open = new Promise<void>((resolve) => { heard = resolve; });
-    const computer = new NodeComputer({ extraMounts: [{ mountPoint: "/mnt/host", hostPath }], onStdout: () => heard() });
+    const computer = new NodeComputer({ extraMounts: [{ mountPoint: "/mnt/host", hostPath }], onStdout: () => heard(),
+      onHostDiagnostic: ({ source }) => sources.push(source) });
     await computer.start({ from: image() });
     const { exit } = await computer.spawn("/bin/hold", ["hold", "/mnt/host/file"]);
     const failed = expect(exit).rejects.toThrow("unexpectedly");
@@ -85,6 +87,7 @@ it.each([["kernel", 0], ["supervisor", 1]])("the files that programs hold are cl
     await failed;
     await computer.destroy();
     expect(held()).toBe(0);
+    expect(sources).toEqual([whose]);
     expect(workers.alive).toEqual([]);
   } finally {
     rmSync(hostPath, { recursive: true, force: true });

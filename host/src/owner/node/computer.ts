@@ -351,8 +351,8 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
       if (this.supervisor !== supervisor || this.kernelWorkerExitExpected || this.kernelFatalError !== null) return;
       const error = new Error(`Worker supervisor ${reason}`);
       this.failActiveComputer(error);
-      console.error(`[NodeComputer] ${error.message}`);
       this.endFailedWorkers();
+      this.reportWorkerFailure(error.message, "worker supervisor");
     };
     supervisor.on("error", (err) => supervisorFailed(`error: ${err instanceof Error ? err.message : String(err)}`));
     supervisor.on("exit", (code) => supervisorFailed(`exited unexpectedly (code ${code})`));
