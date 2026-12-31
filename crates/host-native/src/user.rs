@@ -121,8 +121,9 @@ impl User {
     /// Have the program behind `handle` run, with pipes for its streams. The
     /// kernel makes its process, which this returns, and then launches it.
     pub fn run(&mut self, mut kernel: Kernel, handle: u64, argv: &[Vec<u8>], env: &[Vec<u8>]) -> Result<u32> {
-        // Neither a group nor a directory: it starts where every process does.
-        let texts = [&[][..], &[]].into_iter().chain(argv.iter().chain(env).map(Vec::as_slice));
+        // No memory group, no supplementary groups and no directory: it starts
+        // where every process does.
+        let texts = [&[][..], &[], &[]].into_iter().chain(argv.iter().chain(env).map(Vec::as_slice));
         let mut body = vec![0; run_program::TEXTS_OFFSET];
         for (offset, count) in [(run_program::ARGUMENTS_OFFSET, argv.len()), (run_program::VARIABLES_OFFSET, env.len())] {
             body[offset..][..4].copy_from_slice(&(count as u32).to_le_bytes());

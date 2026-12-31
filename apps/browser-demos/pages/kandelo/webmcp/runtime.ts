@@ -15,13 +15,14 @@ export interface WebMcpIdentity {
   env: string[];
 }
 
-/** What `/etc/passwd` says about the identity: where it lives and which shell runs its scripts. */
+/** What `/etc/passwd` says about the identity: its name, where it lives and which shell runs its scripts. */
 interface Account {
+  name: string;
   home: string;
   shell: string;
 }
 
-const FALLBACK_ACCOUNT: Account = { home: "/", shell: "/bin/sh" };
+const FALLBACK_ACCOUNT: Account = { name: "", home: "/", shell: "/bin/sh" };
 
 // Identity and the job records this session holds. The identity exists so a
 // machine that changed under an in-flight operation is reported rather than
@@ -181,9 +182,27 @@ export function passwdAccount(passwd: string, uid: number): Account | null {
   for (const line of passwd.split("\n")) {
     const fields = line.split(":");
     if (fields.length < 7 || Number(fields[2]) !== uid) continue;
-    return { home: fields[5] || FALLBACK_ACCOUNT.home, shell: fields[6] || FALLBACK_ACCOUNT.shell };
+    return { name: fields[0], home: fields[5] || FALLBACK_ACCOUNT.home, shell: fields[6] || FALLBACK_ACCOUNT.shell };
   }
   return null;
+}
+
+/**
+ * The groups that the image's `/etc/group` gives to `user`, as `login` and
+ * `initgroups` read them. A command of the agent can so do what the same
+ * account can do in a terminal, such as draw on the screen.
+ */
+export function accountGroups(group: string, user: string): number[] {
+  if (user === "") return [];
+  return group.split("\n").map(line => line.split(":"))
+    .filter(([, , id, members]) => /^\d+$/.test(id ?? "") && members?.split(",").includes(user))
+    .map(([, , id]) => Number(id));
+}
+
+/** Read for each job, as each login reads them: the file can change. */
+async function jobGroups(host: ActiveComputer, account: Account): Promise<number[]> {
+  const bytes = await host.readVfsFile("/etc/group").catch(() => null);
+  return bytes ? accountGroups(decoder.decode(bytes), account.name) : [];
 }
 
 /** The baseline, then the account's home when the baseline names none, then the caller's entries. */
@@ -218,6 +237,7 @@ export async function startGuestJob(host: ActiveComputer, id: string, args: { sc
   }
   if (args.script.includes("\0")) throw new ToolError("INVALID_ARGUMENT", "Script must not contain NUL");
   const account = await sessionAccount(host, session);
+  const groups = await jobGroups(host, account);
   assertCurrent(host, session);
   const { uid, gid, env } = session.identity;
   await startSessionJob(host, id, account.shell, [account.shell.slice(account.shell.lastIndexOf("/") + 1), "-c", args.script], {
@@ -225,6 +245,7 @@ export async function startGuestJob(host: ActiveComputer, id: string, args: { sc
     env: jobEnv(env, account.home, args.env ?? {}),
     uid,
     gid,
+    groups,
     timeoutMs: args.timeoutMs ?? 30000,
     ...(args.stdin && { stdin: args.stdin }),
   });
@@ -235,9 +256,10 @@ export async function startGuestProgram(host: ActiveComputer, id: string, argv: 
   const session = requireSession(host);
   if (argv.some(item => item.includes("\0"))) throw new ToolError("INVALID_ARGUMENT", "Arguments must not contain NUL");
   const account = await sessionAccount(host, session);
+  const groups = await jobGroups(host, account);
   assertCurrent(host, session);
   const { uid, gid, env } = session.identity;
-  await startSessionJob(host, id, argv[0], argv, { cwd: account.home, env: jobEnv(env, account.home, {}), uid, gid, timeoutMs });
+  await startSessionJob(host, id, argv[0], argv, { cwd: account.home, env: jobEnv(env, account.home, {}), uid, gid, groups, timeoutMs });
 }
 
 /** Start `program` as a job this session owns and releases; `options` choose its account, directory and environment. */

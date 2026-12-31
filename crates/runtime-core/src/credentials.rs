@@ -22,6 +22,12 @@ impl SupplementaryGroups {
         result.length = groups.len();
         Ok(result)
     }
+
+    pub fn try_push(&mut self, group: u32) -> Result<(), Errno> {
+        *self.values.get_mut(self.length).ok_or(Errno::EINVAL)? = group;
+        self.length += 1;
+        Ok(())
+    }
 }
 
 impl Deref for SupplementaryGroups {
@@ -50,9 +56,7 @@ impl FromIterator<u32> for SupplementaryGroups {
     fn from_iter<Groups: IntoIterator<Item = u32>>(groups: Groups) -> Self {
         let mut result = Self::new();
         for group in groups {
-            assert!(result.length < NGROUPS_MAX);
-            result.values[result.length] = group;
-            result.length += 1;
+            result.try_push(group).unwrap();
         }
         result
     }

@@ -491,6 +491,7 @@ interface InitLaunch {
   cwd: string;
   uid: number;
   gid: number;
+  groups?: number[];
   env: string[];
 }
 
@@ -1475,6 +1476,7 @@ function initLaunchForMachine(init: DemoInitConfig): InitLaunch | null {
     // root by omission.
     uid: init.uid,
     gid: init.gid,
+    groups: init.groups,
     env: [...pid1BaselineEnv(init.uid), ...hostSuppliedInitEnv()],
   };
 }
@@ -2272,6 +2274,7 @@ async function bootProfile(
           cwd: initLaunch.cwd,
           uid: initLaunch.uid,
           gid: initLaunch.gid,
+          groups: initLaunch.groups,
           stdin: new Uint8Array(),
         },
       ).catch((error: unknown) => {

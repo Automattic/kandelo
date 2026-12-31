@@ -1055,7 +1055,8 @@ pub mod machine_request_wire {
         /// `u32`: how many arguments and how many variables there are.
         pub const ARGUMENTS_OFFSET: usize = 28;
         pub const VARIABLES_OFFSET: usize = 32;
-        /// Then come the memory group's name or record, the working directory
+        /// Then come the memory group's name or record, the supplementary groups
+        /// (`u32` each, after the length of all of them), the working directory
         /// (empty for that of a new process), the arguments and the variables.
         pub const TEXTS_OFFSET: usize = 36;
 
@@ -4040,7 +4041,7 @@ pub mod abi {
     /// 206: a request waits for the end of all sound (`KIND_SOUND_END`).
     /// 207: `kernel_program_take_memory` tells a reaped process (`REAPED`) from
     ///     one that never was.
-    pub const HOST_ADAPTER_VERSION: u32 = 207;
+    pub const HOST_ADAPTER_VERSION: u32 = 208;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
