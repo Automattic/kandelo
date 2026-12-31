@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const execCallerBinary = tryResolveBinary("programs/exec-caller.wasm");
 const execChildBinary = tryResolveBinary("programs/exec-child.wasm");

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { createDirectoryMutationFixture, directoryMutationKernel } from "./fixtures/directory-mutation-build";
 import { readRustCompilerJob as readGuestJob } from "./fixtures/rust-guest-job";
 
@@ -10,7 +10,7 @@ describe.skipIf(!directoryMutationKernel)("Directory cookies during mutation", (
   it.each(["a saved computer", "a boot image"])("moves and deletes every entry and seeks after unlink on %s and tmpfs", async (root) => {
     const fixture = await createDirectoryMutationFixture();
     const directory = mkdtempSync(join(tmpdir(), "kandelo-directory-mutation-"));
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({
         from: fixture.image,

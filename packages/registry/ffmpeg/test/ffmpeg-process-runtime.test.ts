@@ -7,8 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
@@ -46,15 +46,15 @@ async function until(pred: () => boolean, ms: number): Promise<void> {
   }
 }
 
-/** Run ffmpeg under NodeKernelHost directly so the test can signal it or type into its PTY. */
+/** Run ffmpeg under NodeComputer directly so the test can signal it or type into its PTY. */
 async function interactive(
   argv: string[],
-  drive: (host: NodeKernelHost, pid: number, output: () => string) => Promise<void>,
+  drive: (host: NodeComputer, pid: number, output: () => string) => Promise<void>,
   pty: boolean,
 ): Promise<number> {
   let out = "";
   const append = (_pid: number, d: Uint8Array) => { out += new TextDecoder().decode(d); };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 4,
     onStdout: append,
     onStderr: append,

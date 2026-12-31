@@ -1,5 +1,5 @@
-import { assertBrowserComputerId, browserComputerDirectory, browserComputersDirectory, browserComputerStorageName } from "../../../host/src/browser-computer-storage";
-import { acquireBrowserPersistenceComputerLease } from "../../../host/src/browser-persistence-computer-lease";
+import { assertBrowserComputerId, browserComputerDirectory, browserComputersDirectory, browserComputerStorageName } from "../../../host/src/kernel/browser/computer-storage";
+import { acquireBrowserPersistenceComputerLease } from "../../../host/src/owner/browser/persistence-computer-lease";
 import { validateBootDescriptor } from "./boot-descriptor";
 import type { BootDescriptor } from "./kernel-host";
 import type { ComputerLazyAddresses, ComputerRetention, StoredComputer } from "./computer-library";

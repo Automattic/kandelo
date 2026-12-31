@@ -4,7 +4,7 @@
  * presenter draws.
  *
  * Ownership: the executor decides every frame; `KgpuHost` relays each one
- * from the GPU worker to `BrowserKernelOptions.displayPort`. The sink
+ * from the GPU worker to `BrowserComputerOptions.displayPort`. The sink
  * only shows them: it checks that each frame is newer than the last,
  * shows it with a `bitmaprenderer` context (`transferFromImageBitmap`,
  * which takes the bitmap without a copy), and acknowledges it, so the

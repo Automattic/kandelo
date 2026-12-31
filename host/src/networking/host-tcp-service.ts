@@ -15,7 +15,7 @@
  * it: each end has a `ServiceStream`, which says how much it still takes, so
  * neither side queues more than a window for a slow reader.
  */
-import type { GuestTcpPeer, NetworkAddress, NetworkStreams } from "../types";
+import type { GuestTcpPeer, NetworkAddress, NetworkStreams } from "../shared/types";
 import { ERRNO } from "../generated/abi";
 import { EagainError } from "./eagain-error";
 import type { SegmentPort } from "./remote-segment-port";

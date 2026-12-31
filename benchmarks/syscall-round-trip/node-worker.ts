@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 import { NodePlatformIO } from "../../host/src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../../host/src/worker-adapter";
+import { NodeWorkerAdapter } from "../../host/src/shared/worker-adapter";
 import { runSdkExecution } from "../../host/test/fixtures/grouped-sdk-execution";
 
 const { grouped, kernelPath, imageModulePath, ordinaryPath, programPath, processEntry, batchSize } = workerData;

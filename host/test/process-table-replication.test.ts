@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { DlopenSupport } from "../src/worker-main";
+import type { DlopenSupport } from "../src/program/main";
 import {
   __testCreateProcessTableReplicationOwner,
-} from "../src/worker-main";
-import type { LibraryList, ProcessLibraries, TableChange } from "../src/process-libraries";
+} from "../src/program/main";
+import type { LibraryList, ProcessLibraries, TableChange } from "../src/program/process-libraries";
 import { libraryListFixture } from "./support/library-list";
-import type { ForkActivationRegistry } from "../src/fork-activation-registry";
+import type { ForkActivationRegistry } from "../src/program/fork-activation-registry";
 
 interface TestTableReplicationOwner {
   beginMutation(): bigint;

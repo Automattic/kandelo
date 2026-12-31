@@ -81,7 +81,7 @@ throwing and catching modules use the same tag identity. The program ABI
 records that identity as the `env.__cpp_exception` import, "C++ exception
 tag shared with the host" (`crates/program-abi/src/lib.rs`), which the host
 supplies from the main program's export or from a process-owned tag
-(`host/src/dylink.ts`, `host/src/worker-main.ts`).
+(`host/src/program/dylink.ts`, `host/src/program/main.ts`).
 
 Since llvm-project #185770, LLVM 23's libunwind defines the tag and
 compiled code only references it. Upstream expects one libunwind per

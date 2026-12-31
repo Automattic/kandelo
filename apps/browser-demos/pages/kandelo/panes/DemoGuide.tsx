@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { DemoActionConfig, DemoGuideConfig } from "../../../../../web-libs/kandelo-session/src/demo-config";
-import { useKernelHost, useStatus, useWebPreview } from "../kernel-host/react";
+import { useActiveComputer, useStatus, useWebPreview } from "../kernel-host/react";
 import { countUsage } from "../app/usage-events";
 
 export interface DemoGuideProps {
@@ -12,7 +12,7 @@ export interface DemoGuideProps {
 }
 
 export const DemoGuide: React.FC<DemoGuideProps> = ({ guide, busy = false, onClose, onOpenTerminal, onRunWebAction }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const webPreview = useWebPreview();
   const descriptor = host.getBootDescriptor();

@@ -33,8 +33,8 @@
  *   nothing it produces reaches guest memory or the kernel.
  */
 import { ByteRing } from "../device-worker/ring";
-import { retryKernelEntryResult } from "../kernel-entry-retry";
-import type { WorkerHandle } from "../worker-adapter";
+import { retryKernelEntryResult } from "../kernel/entry-retry";
+import type { WorkerHandle } from "../shared/worker-adapter";
 import {
   DEVICE_NOTICE_WIRE, KGPU_COMPLETION_SIZE, KGPU_COMPLETION_VBLANK, KGPU_OUTBOX_CAPACITY,
   KGPU_HOST_CONTRACT, KGPU_RECORD_FIELDS,
@@ -102,7 +102,7 @@ export interface KgpuHostConfig {
   /** Specs only: hooks the first GPU worker runs
    * (`GpuWorkerInit.testHooks`). */
   testHooks?: GpuWorkerInit["testHooks"];
-  /** The embedder's display (`BrowserKernelOptions.displayPort`, Task
+  /** The embedder's display (`BrowserComputerOptions.displayPort`, Task
    * 8b): the presenter's frames are relayed here, to an
    * `attachKgpuDisplaySink`, and its acknowledgements relayed back. With
    * none, each frame is acknowledged (and its bitmap closed) at once. */

@@ -1,5 +1,5 @@
 import { PROGRAM_CONTROL } from "../../src/generated/abi";
-import { ProcessMemories, type ProcessMemoriesOptions } from "../../src/process-memories";
+import { ProcessMemories, type ProcessMemoriesOptions } from "../../src/kernel/process-memories";
 
 const { facts: FACT, effects: EFFECT } = PROGRAM_CONTROL;
 

@@ -1,7 +1,7 @@
 import { MessageChannel } from "node:worker_threads";
 import { vi } from "vitest";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, type NodeMachineOptions, type SpawnOptions, internals, nodeOptions } from "../../src/node-kernel-host";
+import { NodeComputer, type NodeMachineOptions, type SpawnOptions, internals, nodeOptions } from "../../src/owner/node/computer";
 
 /** A disk with what the C library looks for, and nothing else. */
 export async function smallImage(): Promise<Uint8Array> {
@@ -14,7 +14,7 @@ export async function smallImage(): Promise<Uint8Array> {
 export interface Run { exitCode: number; stdout: string; stderr: string }
 
 /** Link a running machine to the host of a session. Resolves with its address. */
-export async function link(host: NodeKernelHost, joiner: NodeKernelHost, maxPayload = 65507): Promise<string> {
+export async function link(host: NodeComputer, joiner: NodeComputer, maxPayload = 65507): Promise<string> {
   const { port1, port2 } = new MessageChannel();
   const joined = internals(joiner).joinRemoteNetwork({ port: port2, maxPayload, maxControlBytes: 65536 });
   await internals(host).attachRemotePeer({ port: port1, maxPayload, maxControlBytes: 65536 });
@@ -26,7 +26,7 @@ export async function link(host: NodeKernelHost, joiner: NodeKernelHost, maxPayl
  * `n` has the address 10.89.0.(n+1); machine 0 hosts.
  */
 export class SessionRoom {
-  readonly hosts: NodeKernelHost[] = [];
+  readonly hosts: NodeComputer[] = [];
   readonly #outputs: { stdout: string; stderr: string }[] = [];
 
   static async open(count: number, options: NodeMachineOptions = {}): Promise<SessionRoom> {
@@ -34,7 +34,7 @@ export class SessionRoom {
     const image = await smallImage();
     for (let number = 0; number < count; number++) {
       const output = { stdout: "", stderr: "" };
-      const host = new NodeKernelHost(...nodeOptions({ maxPages: 4096, ...options,
+      const host = new NodeComputer(...nodeOptions({ maxPages: 4096, ...options,
         onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
       }));

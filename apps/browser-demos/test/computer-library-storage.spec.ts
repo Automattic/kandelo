@@ -5,8 +5,8 @@ import { resolve } from "node:path";
 const urls = {
   store: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts"),
   library: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/computer-library.ts"),
-  storage: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-computer-storage.ts"),
-  lease: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-persistence-computer-lease.ts"),
+  storage: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/kernel/browser/computer-storage.ts"),
+  lease: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/owner/browser/persistence-computer-lease.ts"),
 };
 
 test("a local image is owned by its computer and expires with it", async ({ page }) => {

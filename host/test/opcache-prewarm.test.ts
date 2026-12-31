@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import {
   ensureDirRecursive,
   writeVfsFile,
 } from "../../images/vfs/lib/image-helpers";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { prewarmOpcache } from "../../images/vfs/scripts/opcache-prewarm";
 import { startOpcacheCompiler } from "../../images/vfs/scripts/opcache-fpm";
 
@@ -116,7 +116,7 @@ describe.skipIf(!OPCACHE_AVAILABLE)("opcache prewarmer", () => {
     // bytecode under its own SAPI identity.
     writeVfsFile(fs, filename, "<?php this is invalid php ;\n");
     const chunks: Buffer[] = [];
-    const host = new NodeKernelHost({ maxWorkers: 8,
+    const host = new NodeComputer({ maxWorkers: 8,
       onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
     });
     try {
@@ -353,7 +353,7 @@ async function runPhpFromImage(
 
   const stdoutChunks: Uint8Array[] = [];
   const stderrChunks: Uint8Array[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => stdoutChunks.push(new Uint8Array(data)),
     onStderr: (_pid, data) => stderrChunks.push(new Uint8Array(data)),
   });

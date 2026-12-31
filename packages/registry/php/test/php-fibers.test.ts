@@ -3,9 +3,9 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { EXTENSION_REQUEST_STACK_FAULT_V1 } from "../../../../host/src/generated/abi";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 import { ensureDirRecursive, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import {
@@ -267,7 +267,7 @@ catch_workers_output = yes
     const errors: Buffer[] = [];
     const owner = { uid: 65534, gid: 65534 };
     const read = (path: string) => new Uint8Array(readFileSync(path)).buffer;
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 8,
       onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
       onStderr: (_pid, bytes) => errors.push(Buffer.from(bytes)),

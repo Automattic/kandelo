@@ -392,9 +392,9 @@ marking either task complete.
 
 **Files:**
 
-- Modify: `host/src/browser-kernel-host.ts`
-- Modify: `host/src/browser-kernel-protocol.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
+- Modify: `host/src/owner/browser/computer.ts`
+- Modify: `host/src/owner/browser/messages.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
 - Modify: `host/src/vfs/browser-lazy-fetcher.ts`
 - Modify: `packages/registry/program-packages.json`
 - Modify: `apps/browser-demos/lib/browser-cors-proxy.ts`
@@ -507,9 +507,9 @@ scripts/dev-shell.sh bash -c 'cd apps/browser-demos && \
   npx playwright test test/kandelo-merge-gate.spec.ts \
   --project=chromium'
 if rg -n "corsProxyUrl" \
-  host/src/browser-kernel-host.ts \
-  host/src/browser-kernel-protocol.ts \
-  host/src/browser-kernel-worker-entry.ts \
+  host/src/owner/browser/computer.ts \
+  host/src/owner/browser/messages.ts \
+  host/src/kernel/browser/kernel-worker.ts \
   host/src/vfs/browser-lazy-fetcher.ts \
   packages/registry/program-packages.json \
   apps/browser-demos/lib apps/browser-demos/pages; then
@@ -521,9 +521,9 @@ git diff --check
 - [ ] Commit only Task 3:
 
 ```bash
-git add host/src/browser-kernel-host.ts \
-  host/src/browser-kernel-protocol.ts \
-  host/src/browser-kernel-worker-entry.ts \
+git add host/src/owner/browser/computer.ts \
+  host/src/owner/browser/messages.ts \
+  host/src/kernel/browser/kernel-worker.ts \
   host/src/vfs/browser-lazy-fetcher.ts \
   packages/registry/program-packages.json \
   apps/browser-demos/lib/browser-cors-proxy.ts \
@@ -611,9 +611,9 @@ scripts/dev-shell.sh bash -c 'cd apps/browser-demos && \
   npx playwright test test/browser-cors-proxy.spec.ts \
   --project=chromium'
 if rg -n "corsProxyUrl|proxy\.local|isNpmRegistry|Packument" \
-  host/src/browser-kernel-host.ts \
-  host/src/browser-kernel-protocol.ts \
-  host/src/browser-kernel-worker-entry.ts \
+  host/src/owner/browser/computer.ts \
+  host/src/owner/browser/messages.ts \
+  host/src/kernel/browser/kernel-worker.ts \
   host/src/networking/fetch-backend.ts \
   host/src/networking/tls-network-backend.ts \
   host/src/vfs/browser-lazy-fetcher.ts \

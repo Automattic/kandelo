@@ -21,10 +21,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { encodeComputerStart } from "../src/computer-start";
-import { readImportedMemoryLimits } from "../src/constants";
+import { encodeComputerStart } from "../src/kernel/computer-start";
+import { readImportedMemoryLimits } from "../src/shared/constants";
 import { ERRNO } from "../src/generated/abi";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -79,7 +79,7 @@ async function instantiateKernel(
   image: Uint8Array,
 ): Promise<KernelUnderTest> {
   const module = await WebAssembly.compile(kernelBytes as BufferSource);
-  // Matches `host/src/kernel.ts`'s kernel memory: shared, starting at the
+  // Matches `host/src/kernel/instance.ts`'s kernel memory: shared, starting at the
   // kernel Wasm's declared minimum.
   const memory = new WebAssembly.Memory({
     initial: kernelMemoryPages(kernelBytes),
@@ -200,7 +200,7 @@ describe("the kernel mounts the root image", () => {
     for (const imp of WebAssembly.Module.imports(module)) {
       if (imp.module !== "env" || imp.name === "memory") continue;
       // A host with the import declared but no image installed answers ENOSYS,
-      // exactly as `WasmPosixKernel` does before `setRootfsImageProvider`.
+      // exactly as `KernelInstance` does before `setRootfsImageProvider`.
       env[imp.name] =
         imp.kind === "function"
           ? imp.name === "host_image_read"

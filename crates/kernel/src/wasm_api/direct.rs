@@ -903,7 +903,7 @@ fn futex_waits(op: u32) -> bool {
 /// Whether `raw`, a guest address the kernel itself will use, is one a caller
 /// of `pointer_width` can pass. The channel's host checks such a slot (a
 /// requeue's second word, a sleep's two timespecs) before the kernel sees it
-/// (`kernel-worker.ts`, `#checkProcessPointerArgument`): a
+/// (`kernel/driver.ts`, `#checkProcessPointerArgument`): a
 /// wasm32 value must be zero- or sign-extended from 32 bits, and any value
 /// must be a safe JavaScript integer. A value that fails is left to the
 /// channel, so it fails exactly as it always has.

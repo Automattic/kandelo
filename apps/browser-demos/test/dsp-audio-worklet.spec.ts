@@ -116,7 +116,7 @@ test("the production AudioWorklet drains /dev/dsp after a trusted resume", async
     expect(held.settled).toBe(false);
 
     // Playwright's physical click dispatches a trusted event. The page's click
-    // handler calls BrowserKernel.resumeAudio() directly in that activation.
+    // handler calls BrowserComputer.resumeAudio() directly in that activation.
     await page.getByRole("button", { name: "Resume audio" }).click();
     await expect.poll(
       () => page.evaluate((): AudioSnapshot => (window as any).__audioTestSnapshot()),

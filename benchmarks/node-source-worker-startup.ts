@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   NodeWorkerAdapter,
   type WorkerHandle,
-} from "../host/src/worker-adapter";
+} from "../host/src/shared/worker-adapter";
 
 type Mode = "bundle" | "tsx";
 

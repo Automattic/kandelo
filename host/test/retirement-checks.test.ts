@@ -1,6 +1,6 @@
 /**
  * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
- * Adding retirement checks to programs (host/src/retirement-checks.ts): the
+ * Adding retirement checks to programs (host/src/program/retirement-checks.ts): the
  * kernel's own rewriter module, how a process Worker compiles guest code
  * with it, the rewriter Worker's service, and what a program does when
  * checks cannot be added. crates/retirement-checks tests the rewriting; the
@@ -21,15 +21,15 @@ import {
   retirementChecksMaxPages,
   retirementImports,
   useRetirementChecks,
-} from "../src/retirement-checks";
+} from "../src/program/retirement-checks";
 import {
   RetirementChecksService,
   type RetirementChecksReply,
   type RetirementChecksWorker,
-} from "../src/retirement-checks-service";
-import { prepareChannel } from "../src/process-memory-views";
-import { WasmModuleCache } from "../src/wasm-module-cache";
-import { wasmModuleImports } from "../src/wasm-module-reflection";
+} from "../src/kernel/retirement-checks-service";
+import { prepareChannel } from "../src/program/process-memory-views";
+import { WasmModuleCache } from "../src/kernel/wasm-module-cache";
+import { wasmModuleImports } from "../src/program/wasm-module-reflection";
 import { kernelRetirementChecksModule } from "./support/syscall-submit-module";
 
 const HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];

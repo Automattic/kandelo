@@ -1,7 +1,7 @@
 import { totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import type { MachineUsage } from "../src/types";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import type { MachineUsage } from "../src/shared/types";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const PROGRAMS = [

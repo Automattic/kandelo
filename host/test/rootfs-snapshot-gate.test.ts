@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { RootfsSnapshotGate } from "../src/rootfs-snapshot-gate";
+import { RootfsSnapshotGate } from "../src/kernel/rootfs-snapshot-gate";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

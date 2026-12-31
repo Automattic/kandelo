@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -32,10 +32,10 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
   const moduleUrl = (path: string) =>
     new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
   await page.evaluate(async (urls) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ urls.kernel);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ urls.kernel);
     const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
-    const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
+    const kernel = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     const state = (window as any).__pointer = { output: "", kernel, exit: null as any };
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__pointer_image")).arrayBuffer()),
@@ -44,7 +44,7 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
     internals(kernel).attachInputSource(new BrowserInputSource(window));
     state.exit = (await kernel.spawn("/bin/pointer-devices", ["pointer-devices", "2"], {})).exit;
   }, {
-    kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    kernel: moduleUrl("../../../host/src/owner/browser/computer.ts"),
     input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
   });
   try {

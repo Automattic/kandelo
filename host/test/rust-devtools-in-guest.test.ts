@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
 import { rustCompilerEnv } from "./fixtures/rust-compiler";
 import { exerciseRustDevtools, rustDevtoolFiles } from "./fixtures/rust-devtools";
@@ -18,7 +18,7 @@ describe.skipIf(!available)("Rust developer tools inside Kandelo", () => {
     const [kernel, bundle] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCargoImage(bundle!, rustDevtoolFiles);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-devtools-"));
-    const host = new NodeKernelHost({ maxWorkers: 8,
+    const host = new NodeComputer({ maxWorkers: 8,
     });
     try {
       await internals(host).start({

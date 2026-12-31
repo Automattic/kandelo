@@ -1,8 +1,8 @@
 import {
   LIBRARIES_CHANGE as CHANGE, LIBRARIES_CHUNK_BYTES, LIBRARIES_HEADER as HEADER, LIBRARIES_OP as OP,
 } from "../../src/generated/abi";
-import { ProcessLibraries } from "../../src/process-libraries";
-import { readProcessBytes, writeProcessBytes, type ProcessMemorySource } from "../../src/process-memory-views";
+import { ProcessLibraries } from "../../src/program/process-libraries";
+import { readProcessBytes, writeProcessBytes, type ProcessMemorySource } from "../../src/program/process-memory-views";
 
 const MAX_CHANGES = 256;
 

@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const shellPaths = {
@@ -42,7 +42,7 @@ describe("Node native rootfs lazy cohort", () => {
     fs.registerLazyFile("/bin/unused", "binaries/programs/wasm32/no-such-cohort-program.wasm", 4, 0o755);
     const previous = process.env.WASM_POSIX_XTASK_BIN;
     process.env.WASM_POSIX_XTASK_BIN = wrapper;
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({ from: await fs.saveImage() });
       // Artifact admission may use the checker during boot. Count only the
@@ -97,7 +97,7 @@ describe("Node native rootfs lazy cohort", () => {
       process.env.WASM_POSIX_XTASK_BIN = wrapper;
       let stdout = "";
       let stderr = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       });

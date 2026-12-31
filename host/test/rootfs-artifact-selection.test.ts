@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
-import { BinaryNotFoundError } from "../src/binary-resolver";
-import { resolveRootfsArtifact, ROOTFS_ARTIFACT_REQUESTS } from "../src/node-kernel-host";
+import { BinaryNotFoundError } from "../src/shared/binary-resolver";
+import { resolveRootfsArtifact, ROOTFS_ARTIFACT_REQUESTS } from "../src/owner/node/computer";
 
 test("default rootfs prefers the registry program over an older packaged alias", () => {
   const resolver = vi.fn((request: string) => request === "programs/rootfs.kandelo-disk" ? "/current/rootfs" : "/old/rootfs");

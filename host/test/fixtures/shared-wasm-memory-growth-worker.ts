@@ -1,6 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 
-import { synchronizeReceivedSharedWasmMemory } from "../../src/shared-wasm-memory-growth";
+import { synchronizeReceivedSharedWasmMemory } from "../../src/program/shared-wasm-memory-growth";
 
 type Initialization = {
   memory: WebAssembly.Memory;

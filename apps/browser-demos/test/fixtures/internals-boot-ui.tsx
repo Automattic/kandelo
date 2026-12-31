@@ -2,14 +2,14 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { App } from "../../pages/kandelo/app/App";
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
-import { LiveKernelHost } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputer } from "../../../../web-libs/kandelo-session/src/kernel-host";
 import "../../pages/kandelo/tokens.css";
 import "../../pages/kandelo/styles.css";
 
 // This exercises the actual app's boot presentation lifecycle, without a
 // kernel or guest. A profile's descriptor is enriched after image composition.
-const host = new LiveKernelHost({
+const host = new ActiveComputer({
   status: "booting",
   presentation: {
     bootPrimary: "syslog",
@@ -21,7 +21,7 @@ const host = new LiveKernelHost({
 host.setDescriptor({ ...host.getBootDescriptor(), id: "loading-profile", title: "Loading profile" });
 host.pushDmesg({ t: 0, level: "info", facility: "init", msg: "Boot composition started" });
 const root = createRoot(document.getElementById("root")!);
-root.render(<KernelHostProvider host={host}><App invitationOpen={false} /></KernelHostProvider>);
+root.render(<ActiveComputerProvider host={host}><App invitationOpen={false} /></ActiveComputerProvider>);
 
 Object.assign(window, {
   __internalsBootTest: {

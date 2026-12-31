@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServiceControls } from "./service-controls";
-import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 function fixture() {
   const commands: string[] = [];
@@ -13,7 +13,7 @@ function fixture() {
     startOwnedJob: async (_id: string, _program: string, argv: string[], options: { uid?: number }) => { assert.equal(options.uid, 1000); commands.push(argv[2]); },
     readOwnedJob: async () => ({ expired: false, terminationObserved: true, status: "completed", exitCode: 0, next: 1, chunks: [{ stream: "stdout", bytes: new TextEncoder().encode("KANDELO_SERVICES\t1\nweb-php\trunning\tdisabled\n") }] }),
     releaseOwnedJob: async (id: string) => { released.push(id); },
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   host.captureOwnedJobs = () => ({ closed: () => false, start: host.startOwnedJob.bind(host), read: host.readOwnedJob.bind(host), release: host.releaseOwnedJob.bind(host) });
   return { host, commands, released };
 }

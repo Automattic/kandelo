@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 describe("native deferred content integrity", () => {
   // The server answers each request with the next body in `bodies`, then
   // repeats the last one.
   async function readThrough(bodies: Uint8Array[], good: Uint8Array,
-    reads: (host: NodeKernelHost, fetches: () => number, diagnostics: Array<{ source: string; message: string }>) => Promise<void>) {
+    reads: (host: NodeComputer, fetches: () => number, diagnostics: Array<{ source: string; message: string }>) => Promise<void>) {
     let fetches = 0;
     const server = createServer((_request, response) => {
       const bytes = bodies[Math.min(fetches++, bodies.length - 1)];
@@ -21,7 +21,7 @@ describe("native deferred content integrity", () => {
     const fs = KandeloImageFs.create();
     fs.registerLazyFile("/data", url, good.length, 0o644, createHash("sha256").update(good).digest("hex"));
     const diagnostics: Array<{ source: string; message: string }> = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic) });
     try {
       await host.start({ from: await fs.saveImage() });

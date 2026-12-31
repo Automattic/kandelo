@@ -11,8 +11,8 @@
 
 import { readFileSync, existsSync, writeFileSync, appendFileSync } from "fs";
 import { resolve, dirname } from "path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { findRepoRoot, tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { findRepoRoot, tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 
 const scriptDir = dirname(new URL(import.meta.url).pathname);
 const repoRoot = findRepoRoot();
@@ -43,7 +43,7 @@ async function main() {
     // Capture BEAM output to files for debugging
     try { writeFileSync('/tmp/beam-stdout.log', ''); writeFileSync('/tmp/beam-stderr.log', ''); } catch {}
 
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
         maxWorkers: 8,
         onStdout: (_pid, data) => {
             outputSeen = true;

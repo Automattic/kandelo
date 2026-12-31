@@ -3,9 +3,9 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { WasmModuleCache } from "../src/wasm-module-cache";
-import { wasmModuleImports } from "../src/wasm-module-reflection";
-import { importsStatCache } from "../src/stat-lease";
+import { WasmModuleCache } from "../src/kernel/wasm-module-cache";
+import { wasmModuleImports } from "../src/program/wasm-module-reflection";
+import { importsStatCache } from "../src/program/stat-lease";
 
 /** An empty module plus one custom section, so `tag` changes the bytes. */
 function moduleBytes(tag: string, padding = 0): ArrayBuffer {

@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
+  createKernelDriverTestDouble,
   type CentralizedKernelCallbacks,
-} from "../src/kernel-worker";
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
   KernelReentrantEntryError,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -133,7 +133,7 @@ function makeHarness(
     "clone/exit entry test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     callbacks,
   }) as unknown as Record<string, any>;
   Object.assign(worker, {

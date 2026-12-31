@@ -23,8 +23,8 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { localBinariesDir } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { localBinariesDir } from "../src/shared/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -72,7 +72,7 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
       const out = { value: "" };
       const err = { value: "" };
       const diagnostics: unknown[] = [];
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },

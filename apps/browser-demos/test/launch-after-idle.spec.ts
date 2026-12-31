@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -10,7 +10,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // its messages for a second (WEBKIT-WORKER-OVERDUE-TIMER-STALL in
 // tests/runtime-workarounds), which made every fork, exec, posix_spawn and
 // pthread_create on an idle machine take one second longer
-// (host/src/worker-event-loop-turns.ts).
+// (host/src/program/worker-event-loop-turns.ts).
 //
 // WHY 800 ms and the median of three: a stalled launch takes at least a
 // second, others tens of milliseconds. The first launch can escape the stall,
@@ -37,11 +37,11 @@ for (const directSyscalls of [true, false]) {
     await page.route("**/__idle_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.route("**/__idle_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer } = await import(/* @vite-ignore */ url);
       const output = { stdout: "", stderr: "" };
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { output.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
       }, {

@@ -4,7 +4,7 @@
  * (programs/wlterm/vt100.c) that renders with libwpkdraw (Phase 1), and a
  * forkpty()'d shell drives the grid. This is the end-to-end wayland demo:
  * cage (the wlroots kiosk compositor) + toolkit client + terminal + child
- * process, all under one NodeKernelHost, talking over the AF_UNIX socket
+ * process, all under one NodeComputer, talking over the AF_UNIX socket
  * at /tmp/wayland-0.
  *
  * The flow, and what each step proves:
@@ -31,8 +31,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -104,7 +104,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
     async ({ compositor, shift, letter }) => {
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -179,7 +179,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
     async () => {
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

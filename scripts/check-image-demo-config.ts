@@ -37,7 +37,7 @@ import {
   snapshotSourceOnlyBinary,
   sourceOnlyBinaryRoot,
   tryResolveBinary,
-} from "../host/src/binary-resolver.ts";
+} from "../host/src/shared/binary-resolver.ts";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs.ts";
 import { KANDELO_DEMO_CONFIG_PATH } from "../web-libs/kandelo-session/src/demo-config.ts";
 import {

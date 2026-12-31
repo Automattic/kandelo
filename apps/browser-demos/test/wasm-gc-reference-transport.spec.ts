@@ -2,7 +2,7 @@ import { expect, test } from "../playwright-test";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   forkAnyrefTransitProviderBytes,
-} from "../../../host/src/fork-anyref-transit";
+} from "../../../host/src/program/fork-anyref-transit";
 import {
   FORK_TABLES_GC_TRANSIT_GET,
   FORK_TABLES_GC_TRANSIT_SET,

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { persistentBaseFixture, PERSISTENT_BOOTSTRAP_CERTIFICATE_URL } from "../../../host/test/fixtures/persistent-base-image";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../../host/src/networking/browser-mitm-ca-env";
 import { opfsTest as test } from "./support/opfs-page";
@@ -24,11 +24,11 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
       await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async parameters => {
-        const { BrowserKernel, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+        const { BrowserComputer, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/owner/browser/computer");
         const root = await navigator.storage.getDirectory();
         const name = `bootstrap-files-${crypto.randomUUID()}`;
         const directory = await root.getDirectoryHandle(name, { create: true });
-        let active: InstanceType<typeof BrowserKernel> | undefined;
+        let active: InstanceType<typeof BrowserComputer> | undefined;
         let clean = false;
         let inputClosed = false;
         try {
@@ -41,7 +41,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
           const lengths: number[] = [];
           const marker = "/etc/ssl/certs/guest-owned-marker";
           for (let phase = 0; phase < 3; phase++) {
-            active = new BrowserKernel({ maxPages: 1024 }, { kernelMaxPages: 3072, memoryProfile: "constrained" });
+            active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 3072, memoryProfile: "constrained" });
             await active.start({
               from: { file: base },
               kernel: kernelWasm,
@@ -77,7 +77,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
             await root.removeEntry(name, { recursive: true });
           }
         }
-      }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/owner/browser/computer.ts")}`, baseURL).href,
         imageUrl, kernelUrl, caPath: BROWSER_MITM_CA_BUNDLE_PATH });
       expect(result.lengths).toHaveLength(3);
       expect(result.lengths.every(length => length > 0 && length < 65536)).toBe(true);

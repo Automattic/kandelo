@@ -40,9 +40,9 @@ import { describe, expect, it } from "vitest";
 import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
-} from "../src/binary-resolver";
-import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+} from "../src/shared/binary-resolver";
+import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/shared/constants";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
@@ -387,7 +387,7 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       let stdout = "";
       let stderr = "";
       const lazyBase = "https://kandelo.invalid/";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       });

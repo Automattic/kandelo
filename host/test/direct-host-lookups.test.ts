@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A process Worker looks names up in host directories itself
@@ -36,7 +36,7 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   symlinkSync("nowhere", join(hostPath, "dangling"));
   symlinkSync("loop", join(hostPath, "loop"));
   let output = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },

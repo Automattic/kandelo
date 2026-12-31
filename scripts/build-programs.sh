@@ -1574,7 +1574,7 @@ fi
 # checkout's kandelo.abi.contract digest, but these programs and fixtures are
 # compiled here, outside that engine. Without the stamp the host reports a
 # binary built seconds ago as a "legacy binary [that] predates the
-# ABI-contract-digest rollout" (host/src/constants.ts) — a false claim that also
+# ABI-contract-digest rollout" (host/src/shared/constants.ts) — a false claim that also
 # writes to stderr, which breaks tests asserting the host stays quiet. Stamp
 # them here so a locally built guest carries the same ABI identity a
 # package-built one does. Only this run's recorded outputs are stamped; see

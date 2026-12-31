@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createOwnedJobLifetime } from "../src/owned-job-lifetime";
+import { createOwnedJobLifetime } from "../src/owner/owned-job-lifetime";
 
 describe("owned job namespace lifetime", () => {
   it("publishes an immutable observation, not a mutable retirement capability", () => {

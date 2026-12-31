@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { initialAddressSpaceBytes } from "./support/program-layout";
 import { runCentralizedProgram } from "./centralized-test-helper";
 

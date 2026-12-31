@@ -1,0 +1,10 @@
+**The host package says "computer" now, as Kandelo itself does.** What you start with it is a whole computer with files, programs, terminals and a network, and the old names spoke only of its kernel. Two classes and both packages have new names:
+
+| It was | Use |
+|---|---|
+| `NodeKernelHost`, `NodeKernelHostOptions` | `NodeComputer`, `NodeComputerOptions` |
+| `BrowserKernel`, `BrowserKernelOptions` | `BrowserComputer`, `BrowserComputerOptions` |
+| the package `wasm-posix-host` | `@kandelo/host` |
+| the package `wasm-posix-sdk` | `@kandelo/sdk` |
+
+Nothing else about them changes. The commands of the SDK keep their names for now.

@@ -22,7 +22,7 @@ import {
   runCentralizedProgram,
 } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { packagePrefixForBinary } from "./package-prefix";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

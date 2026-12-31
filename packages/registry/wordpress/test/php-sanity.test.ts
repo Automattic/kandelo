@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../..");

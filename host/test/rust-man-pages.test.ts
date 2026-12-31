@@ -1,8 +1,8 @@
 import{existsSync,readFileSync}from'node:fs';
 import{join}from'node:path';
 import{describe,expect,it}from'vitest';
-import{NodeKernelHost}from'../src/node-kernel-host';
-import{findRepoRoot,tryResolveBinary}from'../src/binary-resolver';
+import{NodeComputer}from'../src/owner/node/computer';
+import{findRepoRoot,tryResolveBinary}from'../src/shared/binary-resolver';
 const repo=findRepoRoot(),partial=join(repo,'local-binaries/partial');
 const manifestPath=join(partial,'partial.json');
 const manifest:{file:string;selection:string[]}|null=existsSync(manifestPath)?JSON.parse(readFileSync(manifestPath,'utf8')):null;
@@ -13,7 +13,7 @@ describe.skipIf(!available)('Rust manuals in the shell',()=>{
  it('loads matching upstream pages lazily through man lookup and rendering',async()=>{
   const image=new Uint8Array(readFileSync(join(partial,manifest!.file)));
   let stdout='',stderr='';
-  const host=new NodeKernelHost({onStdout:(_pid,data)=>{stdout+=new TextDecoder().decode(data);},onStderr:(_pid,data)=>{stderr+=new TextDecoder().decode(data);}});
+  const host=new NodeComputer({onStdout:(_pid,data)=>{stdout+=new TextDecoder().decode(data);},onStderr:(_pid,data)=>{stderr+=new TextDecoder().decode(data);}});
   const pages=['cargo','cargo-test','rustc','rustdoc'];
   const script=['set -eu',...pages.flatMap(page=>[`printf '\\nMAN_BEGIN_${page}\\n'`,`MANPAGER=cat man 1 ${page}`,`printf '\\nMAN_END_${page}\\n'`])].join('\n');
   try{

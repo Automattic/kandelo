@@ -1,6 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { termchatImage, terminalText, transferBytes } from "./image";
 
 describe("termchat over ordinary guest sockets and PTYs", () => {
@@ -9,7 +9,7 @@ describe("termchat over ordinary guest sockets and PTYs", () => {
     const errors: string[] = [];
     const diagnostics: unknown[] = [];
     const image = await termchatImage();
-    const machines = outputs.map((_, i) => new NodeKernelHost({
+    const machines = outputs.map((_, i) => new NodeComputer({
       onStderr: (_pid, bytes) => errors.push(new TextDecoder().decode(bytes)),
       onHostDiagnostic: value => diagnostics.push(value),
     }, {

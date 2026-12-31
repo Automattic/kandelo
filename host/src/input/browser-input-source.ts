@@ -15,7 +15,7 @@ import {
   hostPointerRecord,
   hostWheelRecord,
 } from "./host-input.js";
-import type { ClipboardOfferFailure, ClipboardOfferResult } from "../clipboard.js";
+import type { ClipboardOfferFailure, ClipboardOfferResult } from "../owner/clipboard.js";
 
 const { kinds: KIND, keyFlags: KEY } = HOST_INPUT_WIRE;
 

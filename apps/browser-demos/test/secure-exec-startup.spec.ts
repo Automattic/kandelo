@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   here,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
@@ -52,7 +52,7 @@ test("ordinary startup receives the kernel-owned non-secure marker", async ({
     imageModuleBytes,
     probeBytes,
   }) => {
-    const { BrowserKernel } = await import(
+    const { BrowserComputer } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const { KandeloImageFs } = await import(
@@ -62,7 +62,7 @@ test("ordinary startup receives the kernel-owned non-secure marker", async ({
     let stdout = "";
     let stderr = "";
     const hostDiagnostics: unknown[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       maxWorkers: 2,
       onStdout: (_pid: number, data: Uint8Array) => {
         stdout += new TextDecoder().decode(data);
@@ -127,7 +127,7 @@ test("browser worker preserves postcommit secure-exec state", async ({
     imageModuleBytes,
     probeBytes,
   }) => {
-    const { BrowserKernel } = await import(
+    const { BrowserComputer } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const { KandeloImageFs } = await import(
@@ -163,7 +163,7 @@ test("browser worker preserves postcommit secure-exec state", async ({
       let stdout = "";
       let stderr = "";
       const hostDiagnostics: unknown[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += new TextDecoder().decode(data);

@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import { NodeKernelHost, type NodeMachine, internals } from '../src/node-kernel-host';
-import { resolveBinary } from '../src/binary-resolver';
+import { NodeComputer, type NodeMachine, internals } from '../src/owner/node/computer';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { reaped } from './support/grouped-programs';
@@ -27,7 +27,7 @@ it.each([
   ['vfs', 'executable-identity', true], ['vfs', 'executable-identity', false],
 ] as const)('runs public trusted %s launch %s (compatible=%s)', async (mode, name, compatible) => {
   const fixture = compileSdkFixture(new URL(`./fixtures/${name === 'dri-mapping-fork' ? 'dri-mapping-fork.c' : `grouped-sdk-${name}.c`}`, import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     let path = fixture.programPath;
     if (compatible) {
@@ -42,7 +42,7 @@ it.each([
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -87,7 +87,7 @@ it.each([
 
 it('reclaims repeated grouped host roots while preserving their child waits', async () => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-fork.c', import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const path = fixture.programPath + '.grouped.wasm';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
@@ -95,7 +95,7 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
     const image = KandeloImageFs.create(); image.mkdir('/tmp', 0o1777);
     const rootfsImage = await image.saveImage(); image.reset();
     const diagnostics: unknown[] = []; let stderr = '';
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
@@ -128,7 +128,7 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
 
 it('rolls back repeated initial grouped image allocation refusals before a Worker exists', async () => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-fork.c', import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
@@ -140,7 +140,7 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -168,11 +168,11 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
 
 it('refuses dumb buffers to an ordinary process (direct-DRM-alias negative control)', async () => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-dri-direct.c', import.meta.url), [], {forkInstrument: true});
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const fs = KandeloImageFs.create(); const image = await fs.saveImage(); fs.reset();
     let stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
@@ -197,7 +197,7 @@ const INSPECTION_GROUP = memoryGroupOfPages(2048, { maximumProcesses: 4, maximum
 
 it('inspects independent group counters without allocation or double-counting shared aliases', async () => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-inspection.c', import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
@@ -206,7 +206,7 @@ it('inspects independent group counters without allocation or double-counting sh
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -250,7 +250,7 @@ it('inspects independent group counters without allocation or double-counting sh
 
 it.each([false, true])('destroys a live memory group through kernel-selected stop (stopped=%s)', async stopped => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-inspection.c', import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
@@ -259,7 +259,7 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import * as G from '../src/generated/program-extensions';
 import { initializeGroupMemoryMetadata } from './support/group-memory-layout';
-import { MemoryGroupProtocolFault, type MemoryGroupTaskReceipt } from '../src/memory-group-protocol';
-import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
+import { MemoryGroupProtocolFault, type MemoryGroupTaskReceipt } from '../src/shared/memory-group-protocol';
+import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/program/process-address-space';
 import { encodeProcessMemoryDescriptor, decodeProcessMemoryDescriptor,
-  type GroupReplicaMemoryDescriptor, type GroupReplicaMemoryLaunchBinding } from '../src/process-memory-descriptor';
+  type GroupReplicaMemoryDescriptor, type GroupReplicaMemoryLaunchBinding } from '../src/program/process-memory-descriptor';
 const P = 65536;
 function fixture() {
   const memory = new WebAssembly.Memory({ initial: 16, maximum: 32, shared: true });

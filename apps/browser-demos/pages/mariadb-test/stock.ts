@@ -1,4 +1,4 @@
-import { BrowserKernel, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, internals } from "@host/owner/browser/computer";
 import {
   MARIADB_STOCK_VARDIR, mariaDbStockCommand,
 } from "../../../../packages/registry/mariadb/test/stock-command";
@@ -24,7 +24,7 @@ export async function runMariadbStock(
   }
 
   const staged = await stageRawVfsSourceImage(response, () => {});
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 12,
     onStdout: (_pid, data) => write("stdout", decoders.stdout.decode(data, { stream: true })),
     onStderr: (_pid, data) => write("stderr", decoders.stderr.decode(data, { stream: true })),

@@ -23,7 +23,7 @@ import {
   normalizePath,
   type ViteDevServer,
 } from "vite";
-import { binaryProgramCacheRoot } from "../../../host/src/binary-resolver";
+import { binaryProgramCacheRoot } from "../../../host/src/shared/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { createBinaryDevAccess } from "../binary-dev-access";
 

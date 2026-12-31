@@ -1,10 +1,10 @@
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { DeferredWorkerHandle } from "../src/deferred-worker-handle";
-import type { ProcessGenerationEventData } from "../src/process-generation-observation";
-import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
-import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
+import { DeferredWorkerHandle } from "../src/program/deferred-worker-handle";
+import type { ProcessGenerationEventData } from "../src/shared/process-generation-observation";
+import { MockWorkerHandle, type WorkerHandle } from "../src/shared/worker-adapter";
+import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/program/worker-quiescence";
 import { CHILD, programRuntimeFixture } from "./support/program-runtime-fixture";
 
 type Mode = "started" | "constructor-failure";

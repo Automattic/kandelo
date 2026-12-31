@@ -1,11 +1,11 @@
 import * as React from "react";
-import { useKernelHost, useStatus } from "../kernel-host/react";
+import { useActiveComputer, useStatus } from "../kernel-host/react";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 import { createExportSink, excludedExportPath, exportChildPath, exportFilesZip, supportsStreamingExport, type ExportProgress } from "./export-files";
 import type { ExportSink } from "./export-files";
 
 export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const madeAt = host.madeOfOwnImageAt;
   const [mode, setMode] = React.useState<"changes" | "all">("changes");

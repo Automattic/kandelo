@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { KernelHost, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
 import type { ShellTerminal } from "../panes/Shell";
 import { registerWebMcp, type AppBindings } from "./adapter.ts";
 import type { ModelContextTool } from "./model-context";
@@ -45,7 +45,7 @@ async function mounted() {
     readOwnedJob: async () => completed,
     releaseOwnedJob: async () => {},
     injectPtyOutput: () => true,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   setWebMcpSession(host, { uid: 1000, gid: 1000, env: [] });
   const bindings = {
     host,

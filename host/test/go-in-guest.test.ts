@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import {
   goGuestAbiDigest, goGuestArtifacts, goGuestLazyBase, goGuestOutput, goGuestOutputPath,
   goGuestShellCommand, goGuestShellOptions,
@@ -11,7 +11,7 @@ it("builds and runs a local Go module offline from the Kandelo shell", async () 
   let stderr = "";
   const stdoutDecoder = new TextDecoder();
   const stderrDecoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     enableTcpNetwork: false,
     onStdout: (_pid, bytes) => { stdout += stdoutDecoder.decode(bytes, { stream: true }); },
     onStderr: (_pid, bytes) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },

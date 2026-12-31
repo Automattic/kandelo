@@ -1,10 +1,10 @@
 import * as React from "react";
 import * as ReactDOM from "react-dom/client";
 
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { Shell } from "../../pages/kandelo/panes/Shell";
 import type {
-  KernelHost,
+  ActiveComputer,
   PtyHandle,
 } from "../../../../web-libs/kandelo-session/src/kernel-host";
 import { ExchangeSession } from "../../../../web-libs/kandelo-session/src/exchange-session";
@@ -53,12 +53,12 @@ export function mountDelayedPtyShell(
     // Shell asks for this while rendering, too.
     subscribeProgramsOfOtherVersion: () => () => {},
     getProgramsOfOtherVersion: () => false,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
 
   const root = ReactDOM.createRoot(container);
   root.render(
     React.createElement(
-      KernelHostProvider,
+      ActiveComputerProvider,
       { host },
       React.createElement(Shell, { autoFocus: true }),
     ),

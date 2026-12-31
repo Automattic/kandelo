@@ -1,8 +1,8 @@
 import { test, expect } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
@@ -10,7 +10,7 @@ test("LÖVE headless audio API plays in real time on Node", async () => {
   const root = makeHostScratchTempRoot("love-audio-");
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
@@ -50,7 +50,7 @@ test("LÖVE reports an unavailable graphics context without trapping", async () 
   writeFileSync(join(root, "main.lua"), 'error("main must not run without graphics")');
   let stderr = "";
   const diagnostics: string[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStderr: (_, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
   });

@@ -14,8 +14,8 @@ import {
   writeSeqlockedU64,
   type PcmTransportDescriptor,
 } from "../src/audio/pcm-transport";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
-import { MACHINE_REQUEST } from "../src/machine-request";
+import type { KernelDriver } from "../src/kernel/driver";
+import { MACHINE_REQUEST } from "../src/shared/request-record";
 
 export interface PcmTransportTestOptions {
   activeCapacityBytes?: number;
@@ -153,6 +153,6 @@ export function recordDevicePcm(
 }
 
 /** Whether all sound has been played within a second. */
-export function soundEnds(kernel: CentralizedKernelWorker): Promise<boolean> {
+export function soundEnds(kernel: KernelDriver): Promise<boolean> {
   return kernel.requests.ask(MACHINE_REQUEST.soundEnd, "", [1000]).then(() => true, () => false);
 }

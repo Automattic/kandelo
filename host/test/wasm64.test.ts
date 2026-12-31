@@ -6,7 +6,7 @@
 import { describe, test, expect, vi } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { detectPtrWidth } from "./support/pointer-width";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { readFileSync } from "node:fs";
 
 

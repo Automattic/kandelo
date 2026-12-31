@@ -1,7 +1,7 @@
 /**
  * End-to-end gate for the evdev path. Spawns `input-evdev-smoke`
  * inside the centralized kernel, then reports evdev events to it with
- * `NodeKernelHost.reportInput`.
+ * `NodeComputer.reportInput`.
  *
  * The host reports events only after the fixture says it has opened the
  * matching device: `push_event` fans out when they arrive, so an OFD must
@@ -10,8 +10,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const fixtureBinary = tryResolveBinary("programs/input-evdev-smoke.wasm");
@@ -59,7 +59,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
       const stdout = { value: "" };
       const stderr = { value: "" };
 
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout.value += new TextDecoder().decode(data);
         },

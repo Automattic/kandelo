@@ -1177,7 +1177,7 @@ fi
 # intentionally omitted.
 #
 # Both directions matter. A macro left defined for a symbol the package does not
-# export lets wasm-ld emit it as an `env.` import, which worker-main.ts fills
+# export lets wasm-ld emit it as an `env.` import, which program/main.ts fills
 # with a throwing stub: the first call kills the *calling process* (the host
 # reports the trap and the kernel marks that pid SIGSEGV-terminated; the kernel
 # itself is unaffected). A macro undefined for a symbol the package does export

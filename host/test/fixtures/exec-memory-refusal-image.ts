@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../src/shared/binary-resolver";
 
 export const EXEC_MEMORY_REFUSAL_LIMITS = {
   maxPages: 4096,

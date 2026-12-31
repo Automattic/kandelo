@@ -1,4 +1,4 @@
-import { browserPersistenceDirectory } from "../../../../../host/src/browser-computer-storage";
+import { browserPersistenceDirectory } from "../../../../../host/src/kernel/browser/computer-storage";
 import type { ComputerLazyAddresses } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { OlderComputerError } from "../../../../../host/src/vfs/saved-computer";
 import type { StagedSourceImage } from "./opfs-source-image";

@@ -5,7 +5,7 @@
  * channel-request-kernel.test.ts.
  */
 import { afterEach, expect, it, vi } from "vitest";
-import { createCentralizedKernelWorkerTestDouble, type ThreadLaunch } from "../src/kernel-worker";
+import { createKernelDriverTestDouble, type ThreadLaunch } from "../src/kernel/driver";
 import {
   ABI_SYSCALLS, CH_ERRNO, CH_RETURN, CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
@@ -19,7 +19,7 @@ function cloning(start: (thread: ThreadLaunch) => Promise<void> = () => new Prom
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
   const onKernelFatal = vi.fn();
   const onClone = vi.fn(start);
-  const worker: any = createCentralizedKernelWorkerTestDouble({ callbacks: { onClone, onKernelFatal } });
+  const worker: any = createKernelDriverTestDouble({ callbacks: { onClone, onKernelFatal } });
   const threadExit = vi.fn(() => 0);
   installKernelWorkerTestScratch(worker, kernelMemory, 128, 4, {
     kernelExports: {

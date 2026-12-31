@@ -20,7 +20,7 @@ export const GPU_WORKER_INIT = "kandelo.kgpu.worker-init.v1" as const;
  * and a 256 MiB ceiling; the worker supplies its own, smaller ceiling.
  *
  * WHY 16 MiB: JavaScriptCore charges a Memory's declared maximum against
- * the page's reservation pool at construction (runtime-memory-profile.ts),
+ * the page's reservation pool at construction (shared/runtime-memory-profile.ts),
  * so the ceiling is spent whether or not it is used. Slice 1's steady state
  * is the worker's three reusable buffers -- one outbox-sized record (256
  * KiB), one maximal stream (1 MiB) and one poll's completions (2 KiB) --

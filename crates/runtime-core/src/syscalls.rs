@@ -21607,7 +21607,7 @@ fn filesystem_pathconf_value(
 /// answers from [`filesystem_pathconf_value`], its own single authority.
 ///
 /// The alternative — a host restating limits the kernel already owns — is what
-/// this replaces: `host/src/pathconf.ts` carried a second copy of this table
+/// this replaces: `host/src/kernel/pathconf.ts` carried a second copy of this table
 /// for the JavaScript hosts, and the two had drifted on `_PC_PIPE_BUF`.
 fn host_pathconf_or_default(
     host: &mut dyn HostIO,
@@ -26736,7 +26736,7 @@ pub(crate) mod tests {
 
     // --- futex: the kernel owns the wait (crate::wait_park) ----------------
     //
-    // These replace host-side checks that lived in kernel-worker.ts's
+    // These replace host-side checks that lived in kernel/driver.ts's
     // handleFutex before the wait moved into the kernel: every one of them is
     // now a kernel decision, made once for every host.
 
@@ -41859,7 +41859,7 @@ pub(crate) mod tests {
         // (where it describes FIFOs creatable inside it), and `{PIPE_BUF}` has
         // a `<limits.h>` minimum of 512 — so neither `None` (-1, "no limit")
         // nor EINVAL is conforming there. This is the divergence the host copy
-        // in `host/src/pathconf.ts` carried: it answered -1 while this table
+        // in `host/src/kernel/pathconf.ts` carried: it answered -1 while this table
         // answered EINVAL, and which one a guest saw depended only on whether
         // its path routed through `host_fpathconf`.
         let value = filesystem_pathconf_value(pc::PIPE_BUF, true, None);
@@ -54098,7 +54098,7 @@ impl HostIO for RelSymlinkMock {
                                                 // depends on) cannot be verified here — `proc.memory` is metadata
                                                 // only on the host, and the addresses returned above don't back any
                                                 // real bytes in this test process. The host-side copy is performed
-                                                // in `host/src/kernel-worker.ts`'s SYS_MREMAP post-syscall fixup.
+                                                // in `host/src/kernel/driver.ts`'s SYS_MREMAP post-syscall fixup.
     }
 
     #[test]

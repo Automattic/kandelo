@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { readGuestJob } from "../../../../host/test/fixtures/guest-job";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
@@ -57,7 +57,7 @@ async function runGuest(
   if (product === undefined) throw new Error("Missing the canonical MariaDB test product");
   const { boot } = product;
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 12,
     onStderr: (_pid, data) => {
       stderr = (stderr + Buffer.from(data)).slice(-4_096);

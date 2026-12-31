@@ -1,8 +1,8 @@
 // A thread and its program may end in any order. The kernel may have forgotten
 // a thread when the host reports its end, which must not stop the computer.
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
+import type { KernelDriver } from "../src/kernel/driver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { giveInput } from "./support/machine-requests";
@@ -14,7 +14,7 @@ beforeAll(() => {
 }, 600_000);
 afterAll(() => program?.cleanup());
 
-const run = (mode: string, onKernelReady: (kernel: CentralizedKernelWorker) => void) =>
+const run = (mode: string, onKernelReady: (kernel: KernelDriver) => void) =>
   runCentralizedProgram({ programPath: program.programPath, argv: [program.programPath, mode], onKernelReady });
 
 const byte = new TextEncoder().encode("x");
@@ -22,7 +22,7 @@ const byte = new TextEncoder().encode("x");
 interface Thread { pid: number; tid: number; source: WebAssembly.Memory }
 
 /** Call `then` for each thread before its Worker is made. */
-function onThread(kernel: CentralizedKernelWorker, then: (thread: Thread) => void): void {
+function onThread(kernel: KernelDriver, then: (thread: Thread) => void): void {
   const { direct } = kernel, attachment = direct.attachment.bind(direct);
   const { processes } = kernel as unknown as { processes: Map<number, { channels: Thread[] }> };
   direct.attachment = (pid, tid, ...rest) => {

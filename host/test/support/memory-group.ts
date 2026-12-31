@@ -1,4 +1,4 @@
-import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/memory-group-launch';
+import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/shared/memory-group-launch';
 
 /** Bytes in one 64 KiB Wasm page, for tests that size a group in pages. */
 export const WASM_PAGE_BYTES = 65536;

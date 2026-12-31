@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { groupMemoryObservationFixture } from './support/group-memory-layout';
-import { GroupProcessAddressSpace } from "../src/process-address-space";
-import { prepareProcessNativeObservationI32, type ProcessMemorySource } from "../src/process-memory-views";
-import type { ChannelListeners } from "../src/channel-listeners";
+import { GroupProcessAddressSpace } from "../src/program/process-address-space";
+import { prepareProcessNativeObservationI32, type ProcessMemorySource } from "../src/program/process-memory-views";
+import type { ChannelListeners } from "../src/kernel/channel-listeners";
 import { CH_STATUS } from "../src/generated/abi";
 import {
-  CentralizedKernelWorker,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  KernelDriver,
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 
 type ChannelFixture = {
   pid: number;
@@ -18,7 +18,7 @@ type ChannelFixture = {
   i32View: Int32Array;
 };
 
-type ListenerHarness = Omit<CentralizedKernelWorker, "channelListeners"> & {
+type ListenerHarness = Omit<KernelDriver, "channelListeners"> & {
   processes: Map<
     number,
     {
@@ -84,7 +84,7 @@ function createHarness(channels: ChannelFixture[]): ListenerHarness {
     }
   }
 
-  const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+  const worker = Object.assign(createKernelDriverTestDouble(), {
     processes,
   }) as ListenerHarness;
   return worker;

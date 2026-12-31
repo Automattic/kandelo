@@ -2,8 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
@@ -85,7 +85,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const { changed, when } = factWaiter(signal);
     let output = "";
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     }, {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
@@ -120,7 +120,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     let sleepingPid: number | undefined;
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     }, {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
@@ -173,7 +173,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     let shellSentSigcont = false;
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     }, {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },

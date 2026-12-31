@@ -3,15 +3,15 @@
  *
  * WHY: On the browser host, the kernel runs in a dedicated Web Worker whose
  * V8 stack size is fixed and small — the `new Worker()` API exposes no
- * stack-size knob (host/src/worker-adapter-browser.ts). CPython compiles
+ * stack-size knob (host/src/shared/browser/worker-adapter.ts). CPython compiles
  * every stdlib module from source the first time it is imported, and that
  * compile pass (tokenizer -> parser -> AST -> symtable -> code generator)
  * recurses deeply; amplified by the fork-instrument JS trampoline
  * (__wpk_fork_unwind_transport_indirect_*) that wraps each guest indirect
  * call, importing notes-app's wsgiref/http.server/email chain overflows the
  * browser worker's stack and takes the whole kernel worker down. The Node
- * host survives only because NodeKernelHost gives its worker a 32 MB stack
- * (nodeWorkerStackSizeMb() in host/src/worker-adapter.ts).
+ * host survives only because NodeComputer gives its worker a 32 MB stack
+ * (nodeWorkerStackSizeMb() in host/src/shared/worker-adapter.ts).
  *
  * The fix is the same shape as images/vfs/scripts/opcache-prewarm.ts does
  * for PHP: precompile the bytecode at *build* time (on the Node host, which
@@ -26,7 +26,7 @@
  * the default timestamp-based check recompile from source on first import
  * and defeat the whole prewarm. Unchecked-hash `.pyc` are used verbatim.
  *
- * Mechanism mirrors opcache-prewarm: boot a NodeKernelHost against a
+ * Mechanism mirrors opcache-prewarm: boot a NodeComputer against a
  * snapshot of the half-built image, run the Kandelo CPython (magic 3.13 —
  * host python is 3.14 and would write wrong-magic `.pyc`) under the kernel
  * to (1) `compileall` the roots and (2) dump every produced `__pycache__/
@@ -37,7 +37,7 @@
  * not fail the image build unless `KANDELO_PYTHON_PREWARM_STRICT=1`.
  */
 import { dirname } from "node:path";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../host/src/owner/node/computer";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 
@@ -84,7 +84,7 @@ export async function prewarmPythonBytecode(
     const imageBytes = await fs.saveImage();
 
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => {
         activeStdoutSink?.(new Uint8Array(data));
       },

@@ -11,8 +11,8 @@ import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { ForkModuleImports, readForkImports } from "../src/fork-module-imports";
-import { ForkModuleStateRecordKind } from "../src/fork-module-state";
+import { ForkModuleImports, readForkImports } from "../src/program/fork-module-imports";
+import { ForkModuleStateRecordKind } from "../src/program/fork-module-state";
 import {
   RETIREMENT_IMPORT_CHANNEL,
   RETIREMENT_IMPORT_MODULE,
@@ -471,7 +471,7 @@ describe("the globals and tables that a module imports", () => {
     expect(records.records().map(({ ownerId }) => ownerId)).toEqual([2]);
   });
 
-  // A library's own list does not name them (retirement-checks.ts).
+  // A library's own list does not name them (program/retirement-checks.ts).
   it("records nothing of the imports that a Worker added to a library", () => {
     const module = compileModule(
       `(module (import "env" "base" (global $base i32))

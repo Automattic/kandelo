@@ -1,14 +1,14 @@
 import { describe, expect, it, } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  CentralizedKernelWorker,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
-import { resolveBinary } from "../src/binary-resolver";
+  KernelDriver,
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
-describe("CentralizedKernelWorker", () => {
+describe("KernelDriver", () => {
   it("drains queued PTY output when a listener registers", async () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -21,7 +21,7 @@ describe("CentralizedKernelWorker", () => {
       initial: 2,
       maximum: 2,
     });
-    const kernelWorker = createCentralizedKernelWorkerTestDouble();
+    const kernelWorker = createKernelDriverTestDouble();
     installKernelWorkerTestScratch(
       kernelWorker,
       kernelMemory,
@@ -57,7 +57,7 @@ describe("CentralizedKernelWorker", () => {
   it("should initialize the kernel from wasm bytes", async () => {
     const wasmBytes = readFileSync(resolveBinary("kernel.wasm"));
 
-    const kernelWorker = new CentralizedKernelWorker(
+    const kernelWorker = new KernelDriver(
       {},
       new NodePlatformIO(),
     );

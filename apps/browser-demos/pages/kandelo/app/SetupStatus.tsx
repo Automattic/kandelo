@@ -50,7 +50,7 @@ export function SetupStatus({ error, failure }: { error?: string; failure?: unkn
     </div>;
   }
   return <div style={{ padding: 32, maxWidth: 780 }}>
-    <strong>{error ? "LiveKernelHost setup failed" : "Preparing this computer…"}</strong>
+    <strong>{error ? "ActiveComputer setup failed" : "Preparing this computer…"}</strong>
     {error && <pre role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</pre>}
     {checked?.diagnosis && <div className="kstorage-related">
       <StorageTroubleshooter problem={checked.diagnosis} facts={checked.facts}

@@ -1,14 +1,14 @@
-// React glue around the KernelHost interface. The Kandelo UI's only
+// React glue around the ActiveComputer interface. The Kandelo UI's only
 // dependency on the host is via these hooks — never reach for kernel
 // objects directly inside a component.
 //
 // Provider lives at the App root; every pane downstream reads through
-// `useKernelHost()`. Status/dmesg/snapshot hooks subscribe + manage their
+// `useActiveComputer()`. Status/dmesg/snapshot hooks subscribe + manage their
 // own state buckets so components only re-render when their slice changes.
 
 import * as React from "react";
 import type {
-  KernelHost, MachineStatus, DmesgLine, Snapshot, WebPreviewState, DemoPresentation,
+  ActiveComputer, MachineStatus, DmesgLine, Snapshot, WebPreviewState, DemoPresentation,
   SurfaceAvailability, GalleryItem, GalleryTab, LazyDownloadEvent, LazyDownloadSummary,
   MachineProgress, DiskStorage,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
@@ -24,38 +24,38 @@ import type {
   ExchangeOutputView,
 } from "../../../../../web-libs/kandelo-session/src/exchange-session";
 
-const KernelHostContext = React.createContext<KernelHost | null>(null);
+const ActiveComputerContext = React.createContext<ActiveComputer | null>(null);
 const LAZY_DOWNLOAD_COMPLETE_VISIBLE_MS = 2400;
 
-export const KernelHostProvider: React.FC<{
-  host: KernelHost;
+export const ActiveComputerProvider: React.FC<{
+  host: ActiveComputer;
   children: React.ReactNode;
 }> = ({ host, children }) =>
-  <KernelHostContext.Provider value={host}>{children}</KernelHostContext.Provider>;
+  <ActiveComputerContext.Provider value={host}>{children}</ActiveComputerContext.Provider>;
 
-export function useKernelHost(): KernelHost {
-  const host = React.useContext(KernelHostContext);
+export function useActiveComputer(): ActiveComputer {
+  const host = React.useContext(ActiveComputerContext);
   if (!host) {
-    throw new Error("useKernelHost() called outside <KernelHostProvider>");
+    throw new Error("useActiveComputer() called outside <ActiveComputerProvider>");
   }
   return host;
 }
 
 /** Explicitly remove a logical terminal in response to a user UI action. */
 export function useRemovePty(): (path: string) => void {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   return React.useCallback((path: string) => host.removePty(path), [host]);
 }
 
 export function useStatus(): MachineStatus {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [s, setS] = React.useState<MachineStatus>(() => host.getStatus());
   React.useEffect(() => host.subscribeStatus(setS), [host]);
   return s;
 }
 
 export function useDmesg(): DmesgLine[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [lines, setLines] = React.useState<DmesgLine[]>(() => host.dmesgHistory());
   React.useEffect(() => {
     setLines(host.dmesgHistory());
@@ -73,7 +73,7 @@ export function useDmesg(): DmesgLine[] {
  * this component mounts — an eager image starts loading at module load.
  */
 export function useMachineProgress(): MachineProgress | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [progress, setProgress] = React.useState<MachineProgress | null>(() =>
     host.getMachineProgress()
   );
@@ -87,7 +87,7 @@ export function useMachineProgress(): MachineProgress | null {
 type VisibleLazyDownload = LazyDownloadEvent & { notificationGeneration: number };
 
 export function useLazyDownloads(): VisibleLazyDownload[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const generation = React.useRef(0);
   const [items, setItems] = React.useState<VisibleLazyDownload[]>([]);
 
@@ -154,7 +154,7 @@ export function useLazyDownloads(): VisibleLazyDownload[] {
 }
 
 export function useLazyDownloadSummaries(): LazyDownloadSummary[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [items, setItems] = React.useState<LazyDownloadSummary[]>(() =>
     host.lazyDownloadSummaries()
   );
@@ -170,7 +170,7 @@ export function useLazyDownloadSummaries(): LazyDownloadSummary[] {
 }
 
 export function useDiskStorage(): DiskStorage {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   return React.useSyncExternalStore(
     React.useCallback((changed) => host.subscribeDiskStorage(changed), [host]),
     () => host.getDiskStorage(),
@@ -178,7 +178,7 @@ export function useDiskStorage(): DiskStorage {
 }
 
 export function useProgramsOfOtherVersion(): boolean {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   return React.useSyncExternalStore(
     React.useCallback((changed) => host.subscribeProgramsOfOtherVersion(changed), [host]),
     () => host.getProgramsOfOtherVersion(),
@@ -190,7 +190,7 @@ export function useProgramsOfOtherVersion(): boolean {
  * first snapshot resolves.
  */
 export function useSnapshot(): Snapshot | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [snap, setSnap] = React.useState<Snapshot | null>(null);
   React.useEffect(() => {
@@ -202,7 +202,7 @@ export function useSnapshot(): Snapshot | null {
 }
 
 export function useWebPreview(): WebPreviewState | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [state, setState] = React.useState<WebPreviewState | null>(() => host.getWebPreview());
   React.useEffect(() => {
@@ -213,7 +213,7 @@ export function useWebPreview(): WebPreviewState | null {
 }
 
 export function usePresentation(): DemoPresentation {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState<DemoPresentation>(() => host.getPresentation());
   React.useEffect(() => {
     setState(host.getPresentation());
@@ -223,7 +223,7 @@ export function usePresentation(): DemoPresentation {
 }
 
 export function useSurfaceAvailability(): SurfaceAvailability {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState<SurfaceAvailability>(() => host.getSurfaceAvailability());
   React.useEffect(() => {
     setState(host.getSurfaceAvailability());
@@ -233,7 +233,7 @@ export function useSurfaceAvailability(): SurfaceAvailability {
 }
 
 export function useDemoGuide(): DemoGuideConfig | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState<DemoGuideConfig | null>(() => host.getDemoGuide());
   React.useEffect(() => {
     setState(host.getDemoGuide());
@@ -244,7 +244,7 @@ export function useDemoGuide(): DemoGuideConfig | null {
 
 /** The image's exchange presentation hints (picker label and filter). */
 export function useDemoExchange(): DemoExchangeConfig | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState<DemoExchangeConfig | null>(() => host.getDemoExchange());
   React.useEffect(() => {
     setState(host.getDemoExchange());
@@ -255,7 +255,7 @@ export function useDemoExchange(): DemoExchangeConfig | null {
 
 /** Kandelo exchange: whether and how the machine accepts files. */
 export function useExchangeConsumer(): ExchangeConsumerStateView | null {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState(() => host.getExchange().consumer);
   React.useEffect(() => {
     const exchange = host.getExchange();
@@ -267,7 +267,7 @@ export function useExchangeConsumer(): ExchangeConsumerStateView | null {
 
 /** Kandelo exchange: offered batches, for the drop toasts. */
 export function useExchangeBatches(): readonly ExchangeBatchView[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState(() => host.getExchange().batches);
   React.useEffect(() => {
     const exchange = host.getExchange();
@@ -279,7 +279,7 @@ export function useExchangeBatches(): readonly ExchangeBatchView[] {
 
 /** Kandelo exchange: outputs waiting in the tray. */
 export function useExchangeOutputs(): readonly ExchangeOutputView[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState(() => host.getExchange().outputs);
   React.useEffect(() => {
     const exchange = host.getExchange();
@@ -290,7 +290,7 @@ export function useExchangeOutputs(): readonly ExchangeOutputView[] {
 }
 
 export function useDemoDockActions(): DemoDockActionConfig[] {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [state, setState] = React.useState<DemoDockActionConfig[]>(() => host.getDemoDockActions());
   React.useEffect(() => {
     setState(host.getDemoDockActions());
@@ -303,7 +303,7 @@ export function useGalleryItems(tab: GalleryTab = "presets"): {
   items: GalleryItem[];
   loading: boolean;
 } {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [items, setItems] = React.useState<GalleryItem[]>([]);
   const [loading, setLoading] = React.useState(true);
 

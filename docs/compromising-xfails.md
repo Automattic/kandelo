@@ -34,9 +34,9 @@ This file is the counterpart to [wasm-limitations.md](wasm-limitations.md), whic
 **Root cause (fixed):** `__NR_exit_group` was aliased to `__NR_exit` (both = 34) in the wasm syscall headers. When a non-main thread called `exit()` / `_Exit()` → `SYS_exit_group`, it emitted syscall 34. The host's channel dispatcher saw syscall 34 from a non-main channel and ran the *thread-exit* path (remove channel only), leaving the main process worker to spin forever. Tests that called `exit(0)` from a spawned thread therefore hung.
 
 **Fix:**
-- `libc/musl-overlay/arch/wasm{32,64}posix/bits/syscall.h.in`: give `__NR_exit_group` its own number (387, matching what `host/src/kernel-worker.ts` already expected).
+- `libc/musl-overlay/arch/wasm{32,64}posix/bits/syscall.h.in`: give `__NR_exit_group` its own number (387, matching what `host/src/kernel/driver.ts` already expected).
 - `crates/kernel/src/wasm_api.rs`: dispatch 387 → `kernel_exit` alongside 34.
-- `host/src/node-kernel-worker-entry.ts`: on process exit, terminate surviving thread workers so they don't linger after their parent is gone.
+- `host/src/kernel/node/kernel-worker.ts`: on process exit, terminate surviving thread workers so they don't linger after their parent is gone.
 
 Backward compatible — old user binaries still emit syscall 34 for exit_group and get the existing (main-only) behavior; no `ABI_VERSION` bump required.
 

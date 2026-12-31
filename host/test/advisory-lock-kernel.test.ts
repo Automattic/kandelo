@@ -10,17 +10,17 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import { HostDirectories, NodePlatformIO } from "../src/vfs/host-directories";
-import type { PlatformIO } from "../src/types";
+import type { PlatformIO } from "../src/shared/types";
 import { NodeTimeProvider } from "../src/vfs/time";
 
-import type { ProcessLayout } from "../src/process-layout";
+import type { ProcessLayout } from "../src/kernel/process-layout";
 import { registerTestProcess, type TestProcess } from "./support/test-process";
-import { CH_TOTAL_SIZE } from "../src/constants";
+import { CH_TOTAL_SIZE } from "../src/shared/constants";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -71,7 +71,7 @@ function channelArgument(
 }
 
 type AdvisoryLockTestWorker =
-  ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
+  ReturnType<typeof createKernelDriverTestDouble>;
 
 interface ChannelTransferBuffer {
   copyFrom(source: Uint8Array, targetOffset: number): void;
@@ -283,7 +283,7 @@ function lock(
 async function makeWorker(
   platform: PlatformIO = new NodePlatformIO(),
 ): Promise<AdvisoryLockTestWorker> {
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     config: {
     },
     io: platform,

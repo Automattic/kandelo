@@ -4,7 +4,7 @@
  * The Node/Playwright driver parses .phpt files and asks this page to run
  * transient PHP scripts inside a VFS image containing php-src test assets.
  */
-import { BrowserKernel, type BrowserMachine, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, type BrowserMachine, internals } from "@host/owner/browser/computer";
 import { resolveBrowserCorsProxyConfig } from "../../lib/browser-cors-proxy";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
@@ -44,8 +44,8 @@ declare global {
 
 let kernelBytes: ArrayBuffer | null = null;
 let initialFs: KandeloImageFs | null = null;
-let kernel: BrowserKernel | null = null;
-let kernelInitialization: Promise<BrowserKernel> | null = null;
+let kernel: BrowserComputer | null = null;
+let kernelInitialization: Promise<BrowserComputer> | null = null;
 let activeOutput: { stdout: string; stderr: string; output: string } | null = null;
 
 async function createFs(vfsImageBytes: Uint8Array): Promise<KandeloImageFs> {
@@ -122,7 +122,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> {
+async function ensureKernel(uid?: number, gid?: number): Promise<BrowserComputer> {
   if (kernel) return kernel;
   if (kernelInitialization) return kernelInitialization;
 
@@ -133,7 +133,7 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
     const buildFs = initialFs;
     prepareGuestWritableWorkspace(buildFs, "/var/lib/kandelo-tests/php", uid, gid);
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
-    const nextKernel = new BrowserKernel({
+    const nextKernel = new BrowserComputer({
       maxWorkers: 4,
       corsProxy: import.meta.env.VITE_PHP_TEST_APP_CORS_PROXY === "1"
         ? resolveBrowserCorsProxyConfig({
@@ -182,7 +182,7 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
   }
 }
 
-async function terminateRemainingProcesses(runtime: BrowserKernel): Promise<void> {
+async function terminateRemainingProcesses(runtime: BrowserComputer): Promise<void> {
   const processes = await internals(runtime).enumProcs();
   if (processes.length === 0) return;
   const results = await Promise.allSettled(
@@ -232,7 +232,7 @@ async function init() {
         durationMs: Math.round(performance.now() - start),
       };
     }
-    let runtime: BrowserKernel | null = null;
+    let runtime: BrowserComputer | null = null;
     let previousScript: Awaited<ReturnType<BrowserMachine["readFileSnapshotFromVfs"]>> = null;
     let scriptStaged = false;
     let timeoutId: number | undefined;

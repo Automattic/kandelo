@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-  type CentralizedKernelWorker,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+  type KernelDriver,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
   KernelReentrantEntryError,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
@@ -19,7 +19,7 @@ const TELEMETRY_EXPORT_NAMES = [
 ] as const;
 
 interface TelemetryHarness {
-  readonly worker: CentralizedKernelWorker;
+  readonly worker: KernelDriver;
   readonly gate: KernelEntryGate;
   readonly gatedInstance: WebAssembly.Instance;
   readonly implementations: Record<string, unknown>;
@@ -68,7 +68,7 @@ function makeHarness(
     "telemetry entry test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
     gate,

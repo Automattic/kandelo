@@ -22,9 +22,9 @@ import {
   HEAP_SAFEPOINT_UNBOUNDED,
   createHeapSafepointImport,
   engineHoldsHeapAccessWhileWaiting,
-} from "../src/heap-safepoint";
-import { keptReachable } from "../src/keep-reachable";
-import { buildKernelImportsForTest } from "../src/worker-main";
+} from "../src/program/heap-safepoint";
+import { keptReachable } from "../src/program/keep-reachable";
+import { buildKernelImportsForTest } from "../src/program/main";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const USER_AGENTS = {

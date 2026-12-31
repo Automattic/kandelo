@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { VfsChangeEvent } from "../src/vfs/types";
 import { assertVfsWatchPrefix } from "../src/vfs/vfs";
 
-const guestErrors = new WeakMap<NodeKernelHost, string[]>();
+const guestErrors = new WeakMap<NodeComputer, string[]>();
 
-async function boot(): Promise<NodeKernelHost> {
+async function boot(): Promise<NodeComputer> {
   const fs = KandeloImageFs.create();
   fs.mkdir("/bin", 0o755);
   fs.mkdir("/etc", 0o755);
@@ -18,7 +18,7 @@ async function boot(): Promise<NodeKernelHost> {
   fs.writeFile("/bin/coreutils", readFileSync(resolveBinary("programs/coreutils/coreutils.wasm")), 0o755);
   for (const command of ["mv", "rm", "cat"]) fs.symlink("/bin/coreutils", `/bin/${command}`);
   const stderr: string[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
     onHostDiagnostic: diagnostic => stderr.push(JSON.stringify(diagnostic)),
   });
@@ -31,7 +31,7 @@ async function boot(): Promise<NodeKernelHost> {
   return host;
 }
 
-async function run(host: NodeKernelHost, script: string) {
+async function run(host: NodeComputer, script: string) {
   const process = await host.spawn("/bin/bash", ["bash", "-c", `set -e; ${script}`], { env: ["PATH=/bin"] });
   expect(await process.exit, guestErrors.get(host)?.join("")).toBe(0);
 }
@@ -75,7 +75,7 @@ describe("native filesystem change events", () => {
   it("reports a change that no later call of the program follows", async () => {
     const bytes = readFileSync(resolveBinary("programs/file-change-then-block.wasm"));
     let stdout = "";
-    const host = new NodeKernelHost({ onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); } });
+    const host = new NodeComputer({ onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); } });
     const events: VfsChangeEvent[] = [];
     try {
       await host.start({ from: "host" });
@@ -189,7 +189,7 @@ describe("native filesystem change events", () => {
 
 describe("the name of a watched directory", () => {
   it("refuses ambiguous watch names before sending them to a worker", () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     for (const prefix of ["relative", "/etc/../mcp", "/etc//mcp", "/etc/mcp/", "/a\0b"]) {
       expect(() => assertVfsWatchPrefix(prefix)).toThrow("canonical absolute");
       expect(() => internals(host).subscribeVfsChanges(prefix, () => {})).toThrow("canonical absolute");

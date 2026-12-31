@@ -1,4 +1,4 @@
-import type { OwnedJobRead } from "../../src/owned-jobs";
+import type { OwnedJobRead } from "../../src/kernel/owned-jobs";
 import { nativeCSource, rustCompatibilityFiles } from "./rust-compatibility-project";
 import { readRustCompilerJob } from "./rust-guest-job";
 

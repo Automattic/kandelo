@@ -27,7 +27,7 @@
 #ifdef LIBRARY
 #include <stdint.h>
 /* Initialised data gives the library a start function, for which the loader
- * compiles it a second time on WebKit (host/src/dylink.ts, withDeferredStart). */
+ * compiles it a second time on WebKit (host/src/program/dylink.ts, withDeferredStart). */
 uint32_t library_seed = 1;
 void library_compute_forever(void (*ready)(void)) {
     ready();

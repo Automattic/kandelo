@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 const programBinary = resolveBinary("programs/libdrm-kms-smoke.wasm");
 

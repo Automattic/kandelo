@@ -545,7 +545,7 @@ pub mod abi {
     pub const WPK_FORK_REFERENCE_SECTION_VECTOR_INDEX: u16 = 4;
     pub const WPK_FORK_REFERENCE_SECTION_VECTOR_ENTRIES: u16 = 5;
     // As above: a host now writes a record for each imported global or table
-    // that it cannot make by itself (`host/src/fork-module-imports.ts`). These
+    // that it cannot make by itself (`host/src/program/fork-module-imports.ts`). These
     // constants, and those of the table bindings below, describe one list of
     // all of them, which nothing writes or reads any more.
     pub const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER: u32 = 2;
@@ -888,7 +888,7 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
     pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
     /// What the generator's memory has room for besides the programs' resume
-    /// maps, and what it needs for each byte of a map. `fork-resume-budget.ts`
+    /// maps, and what it needs for each byte of a map. `shared/fork-resume-budget.ts`
     /// says how these were measured.
     pub const WPK_FORK_RESUME_MODULE_BASE_BYTES: u64 = 64 << 20;
     pub const WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE: u64 = 4;

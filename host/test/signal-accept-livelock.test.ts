@@ -10,15 +10,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import {
   allocateKernelScratchRegion,
-} from "../src/kernel-scratch";
+} from "../src/kernel/scratch";
 import {
   CHANNEL_STATUS_PENDING,
   CH_ARGS,
@@ -48,7 +48,7 @@ interface TestChannel {
 }
 
 interface SignalHarness {
-  readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
+  readonly worker: ReturnType<typeof createKernelDriverTestDouble>;
   readonly implementations: Record<string, unknown>;
   /** Have the kernel report that a process ended. */
   readonly end: (pid: number, status: number) => void;
@@ -130,7 +130,7 @@ function createWorkerHarness(
     "signal wake test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     callbacks: { onExit, onKernelFatal },
   });
   playGuestsOf(worker);

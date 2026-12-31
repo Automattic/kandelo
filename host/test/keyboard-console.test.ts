@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { hostKeyPress, hostKeyRecord } from "../src/input/host-input";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -31,7 +31,7 @@ describe("the keyboard of a framebuffer program", () => {
     let out = "";
     let ready = () => {};
     const isReady = new Promise<void>((resolve) => { ready = resolve; });
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onPtyOutput: (_pid, data) => {
         out += new TextDecoder().decode(data);
         if (out.includes("READY")) ready();

@@ -15,19 +15,19 @@ test("boots a portable VFS image exported from a saved OPFS computer", async ({ 
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-portable-source.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-portable-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/owner/browser/computer.ts"), baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, assets }) => {
-      const { BrowserKernel, browserOptions, internals } = await import(adapterUrl);
+      const { BrowserComputer, browserOptions, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `portable-kifs-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
       const portable = await root.getFileHandle(name + ".vfs", { create: true });
       const options = { memoryProfile: "constrained" };
-      const source = new BrowserKernel(...browserOptions(options));
-      const restored = new BrowserKernel(...browserOptions(options));
+      const source = new BrowserComputer(...browserOptions(options));
+      const restored = new BrowserComputer(...browserOptions(options));
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
       try {
         await (await fetch(imageUrl)).body!.pipeTo(await file.createWritable());
@@ -72,12 +72,12 @@ test("preserves guest file and directory identities across namespace changes and
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-guest.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-v3-guest-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/owner/browser/computer.ts"), baseURL).href;
     await page.route(imageUrl, (route) => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, (route) => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, program, assets }) => {
-      const { BrowserKernel, internals } = await import(adapterUrl);
+      const { BrowserComputer, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-v3-guest-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -90,7 +90,7 @@ test("preserves guest file and directory identities across namespace changes and
       const boot = async (volume: FileSystemFileHandle, ...args: string[]) => {
         const decoder = new TextDecoder();
         let output = "";
-        const kernel = new BrowserKernel({
+        const kernel = new BrowserComputer({
           onStdout: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
           onStderr: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
         }, {
@@ -162,7 +162,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
     await page.route(url("/capacity-kernel.wasm"), route => route.fulfill({ body: inputs.kernel }));
     await page.goto(url("/trap-signal-test.html"));
     const result = await page.evaluate(async ({ adapterUrl, count }) => {
-      const { BrowserKernel, internals } = await import(adapterUrl);
+      const { BrowserComputer, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-shell-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -179,7 +179,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           let output = "";
           const decoder = new TextDecoder();
           const write = (bytes: Uint8Array) => { output += decoder.decode(bytes); };
-          const host = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => write(data), onStderr: (_pid: number, data: Uint8Array) => write(data) }, { memoryProfile: "constrained" });
+          const host = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => write(data), onStderr: (_pid: number, data: Uint8Array) => write(data) }, { memoryProfile: "constrained" });
           try {
             const start = performance.now();
             await host.start({
@@ -217,7 +217,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
         const disks = await root.getDirectoryHandle("kandelo-persistent-overlay");
         for await (const entry of (disks as any).keys()) if (entry.startsWith(name)) await disks.removeEntry(entry);
       }
-    }, { adapterUrl: url("/@fs/" + join(repository, "host/src/browser-kernel-host.ts")), count: count! });
+    }, { adapterUrl: url("/@fs/" + join(repository, "host/src/owner/browser/computer.ts")), count: count! });
     expect(result.rounds[0]!.output).toContain(`capacity entries=${count} `);
     expect(result.rounds[1]!.output).toContain("restart-passed");
     expect(result.rounds[2]!.output).toContain("restart-passed");

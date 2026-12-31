@@ -3,14 +3,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // The kernel Worker takes the kernel lock blocking. When a process Worker
 // holding the lock ends while the kernel Worker sleeps waiting for it, the
-// Worker supervisor (host/src/worker-supervisor.ts), which owns the Worker
+// Worker supervisor (host/src/supervisor/supervisor.ts), which owns the Worker
 // and never takes the lock, sees the exit, poisons the lock for that
 // Worker, and the kernel Worker's wait ends in a trap: the machine fails
 // with a message naming the dead Worker's process instead of hanging
@@ -63,7 +63,7 @@ describe("a Worker that dies holding the kernel lock", () => {
     const grouped = compileSdkFixture(fixture, ["-pthread"], { forkInstrument: true });
     const previous = process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK;
     process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK = "1";
-    let host: NodeKernelHost | undefined;
+    let host: NodeComputer | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const path = `${grouped.programPath}.grouped.wasm`;
@@ -73,7 +73,7 @@ describe("a Worker that dies holding the kernel lock", () => {
       image.mkdir("/tmp", 0o1777);
       const rootfsImage = await image.saveImage();
       image.reset();
-      host = new NodeKernelHost({ maxPages: 2048 }, { kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
+      host = new NodeComputer({ maxPages: 2048 }, { kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
       await host.start({ from: rootfsImage });
       let pid: number | undefined;
       const outcome = await Promise.race([

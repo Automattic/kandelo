@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { readMachineRequest } from "./support/machine-requests";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Worker } from "node:worker_threads";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
-type TestableNodeKernelHost = {
+type TestableNodeComputer = {
   workerStarted: boolean;
   initialized: boolean;
   worker: { terminate: ReturnType<typeof vi.fn>; postMessage: ReturnType<typeof vi.fn> };
@@ -22,15 +22,15 @@ type TestableNodeKernelHost = {
 async function testableHost(
   onDiagnostic: (message: string) => void,
 ): Promise<{
-  host: NodeKernelHost;
-  testable: TestableNodeKernelHost;
+  host: NodeComputer;
+  testable: TestableNodeComputer;
   terminate: ReturnType<typeof vi.fn>;
   expectNothingKept: () => Promise<void>;
 }> {
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onHostDiagnostic: (diagnostic) => onDiagnostic(diagnostic.message),
   });
-  const testable = internals(host) as unknown as TestableNodeKernelHost;
+  const testable = internals(host) as unknown as TestableNodeComputer;
   const terminate = vi.fn(async () => 0);
   testable.workerStarted = true;
   testable.initialized = true;
@@ -69,8 +69,8 @@ describe("kernel host destroy containment boundary", () => {
     const image = await filesystem.saveImage();
     const wasm = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));
     const savedComputer = { name: join(directory, "journal") };
-    const host = new NodeKernelHost({}, { kernelMaxPages: 1024 });
-    let recovered: NodeKernelHost | undefined;
+    const host = new NodeComputer({}, { kernelMaxPages: 1024 });
+    let recovered: NodeComputer | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await host.start({ from: image, kernel: wasm.slice().buffer, savedComputer });
@@ -121,7 +121,7 @@ describe("kernel host destroy containment boundary", () => {
         worker.emit = emit;
         worker.postMessage = post;
       }
-      recovered = new NodeKernelHost({}, { kernelMaxPages: 1024 });
+      recovered = new NodeComputer({}, { kernelMaxPages: 1024 });
       await recovered.start({ from: image, kernel: wasm.slice().buffer, savedComputer: { ...savedComputer, mustExist: true } });
       expect(new TextDecoder().decode((await recovered.readFileFromVfs("/state"))!)).toBe("before shutdown");
     } finally {

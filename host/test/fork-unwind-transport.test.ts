@@ -8,7 +8,7 @@ import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
   FORK_UNWIND_TAG_IMPORT_NAME,
   isForkUnwindException,
-} from "../src/fork-unwind-transport";
+} from "../src/program/fork-unwind-transport";
 
 function throwingModule(): WebAssembly.Module {
   const dir = mkdtempSync(join(tmpdir(), "kandelo-unwind-tag-"));

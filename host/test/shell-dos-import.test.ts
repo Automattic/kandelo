@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { dosVgaExecutable } from "../../apps/browser-demos/test/support/dos-program";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
@@ -31,7 +31,7 @@ describe("DOS and content imports in the built Kandelo shell", () => {
       expect(fs.isPathDeferred(path), path).toBe(true);
     let stdout = "", stderr = "";
     const downloads: LazyDownloadEvent[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
     }, {
@@ -61,7 +61,7 @@ describe("DOS and content imports in the built Kandelo shell", () => {
 
   it("runs ordinary Python subprocesses with pipes, status and exec errors", async () => {
     let stdout = "", stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
     });
@@ -87,7 +87,7 @@ else:
 
   it("uses the installed guest Python, ZIP importer and actual detectors before launching DOSBox", async () => {
     let stdout = "", stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
     });

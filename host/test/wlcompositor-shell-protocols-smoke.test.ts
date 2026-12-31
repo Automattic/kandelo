@@ -15,8 +15,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -71,7 +71,7 @@ describe.skip("wlcompositor — global shortcuts, idle notify, session lock", ()
 
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

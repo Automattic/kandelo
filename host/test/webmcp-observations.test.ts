@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
-import type { KernelHost } from '../../web-libs/kandelo-session/src/kernel-host';
+import type { ActiveComputer } from '../../web-libs/kandelo-session/src/kernel-host';
 import { beginPreviewNavigation, getPreviewProgress, observePreviewRequest, previewDocumentLoaded, previewRendered, resetPreviewProgress } from '../../apps/browser-demos/pages/kandelo/panes/preview-progress';
 import { compactToolCatalog } from '../../apps/browser-demos/pages/kandelo/webmcp/discovery';
 
 it('does not let late HTTP, load or paint observations complete a newer navigation', () => {
-  const host = {} as KernelHost;
+  const host = {} as ActiveComputer;
   const first = beginPreviewNavigation(host, '/first');
   const reply = observePreviewRequest(host, '/first')!;
   const second = beginPreviewNavigation(host, '/second?q=1#title');

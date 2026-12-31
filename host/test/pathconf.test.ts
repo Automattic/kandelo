@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PATHCONF_NAMES } from "../src/generated/abi";
-import { backendPathconf } from "../src/pathconf";
+import { backendPathconf } from "../src/kernel/pathconf";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
 

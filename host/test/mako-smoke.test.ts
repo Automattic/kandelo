@@ -35,8 +35,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { localBinariesDir, resolveBinary, tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { localBinariesDir, resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord } from "../src/input/host-input";
 
@@ -53,7 +53,7 @@ if ((!compositorBin || !daemonBin) && process.env.KANDELO_REQUIRE_MAKO_SMOKE ===
   throw new Error("Build wayland-demo and dbus explicitly before running the mako smoke");
 }
 // This is a normal SDK-built program fixture, not a package output in the
-// SourceOnly projection. NodeKernelHost still checks its program ABI.
+// SourceOnly projection. NodeComputer still checks its program ABI.
 const notifyBin = join(localBinariesDir(), "programs/wasm32/glib_gdbus_smoke.wasm");
 
 const CANVAS_W = 1920;
@@ -166,7 +166,7 @@ describe.skip("mako — upstream notification daemon on wlcompositor + dbus", ()
 
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

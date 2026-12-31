@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn sdk_imports_are_supplied_by_the_shared_process_worker() {
         let repo = crate::repo_root();
-        let host = std::fs::read_to_string(repo.join("host/src/worker-main.ts")).unwrap();
+        let host = std::fs::read_to_string(repo.join("host/src/program/main.ts")).unwrap();
         let sources = [
             "libc/musl-overlay/crt/crt1.c",
             "libc/musl-overlay/src/env/__libc_start_main.c",

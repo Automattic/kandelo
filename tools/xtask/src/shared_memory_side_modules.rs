@@ -2,7 +2,7 @@
 //!
 //! A memory-group process loads a side module only through the translated
 //! variant installed at `libexec/kandelo/memory-group/<sha256 of the ordinary
-//! library>/program.wasm` (host/src/worker-main.ts). The manifest loader lists
+//! library>/program.wasm` (host/src/program/main.ts). The manifest loader lists
 //! the side modules a package derives variants for
 //! (`DepsManifest::shared_memory_side_modules`); this module produces them
 //! with the SDK translator (`wasm32posix-shared-memory --side-module`) in the

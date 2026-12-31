@@ -1,8 +1,8 @@
 /**
- * Host-initiated signal delivery: `NodeKernelHost.signalProcess`.
+ * Host-initiated signal delivery: `NodeComputer.signalProcess`.
  *
  * This is the Node half of a capability the browser host exposes identically
- * (`BrowserKernel.signalProcess`), used by the browser demos' dock actions
+ * (`BrowserComputer.signalProcess`), used by the browser demos' dock actions
  * to stop the process holding a single-owner device before relaunching it.
  *
  * Unlike `terminateProcess`, which tears the wasm worker down from the host,
@@ -12,8 +12,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { findRepoRoot } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { findRepoRoot } from "../src/shared/binary-resolver";
 
 const SIGTERM = 15;
 
@@ -25,7 +25,7 @@ function programBytes(name: string): ArrayBuffer {
 describe("host-initiated signal delivery", () => {
   it("SIGTERM terminates a process blocked in pause()", { timeout: 30_000 }, async () => {
     const exited = new Map<number, number | undefined>();
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onProcessEvent: (event) => {
         if (event.kind === "exit") exited.set(event.pid, event.exitStatus);
       },
@@ -54,7 +54,7 @@ describe("host-initiated signal delivery", () => {
   });
 
   it("signalling an unknown pid reports ESRCH rather than pretending", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     await host.start({ from: "host" });
     try {
       expect(await host.signalProcess(999_999, SIGTERM)).toBe(false);

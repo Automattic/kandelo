@@ -1,10 +1,10 @@
 import * as React from "react";
-import type { KernelHost, MachineStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, MachineStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { ComputerServiceAction, ComputerServiceStatus } from "../../../../../web-libs/kandelo-session/src/computer-services";
 import { ServiceSupervisorStartingError } from "../../../../../web-libs/kandelo-session/src/computer-services";
 import { builtInIdOrCustom, countUsage } from "./usage-events";
 
-export function useServiceControls(host: KernelHost, status: MachineStatus) {
+export function useServiceControls(host: ActiveComputer, status: MachineStatus) {
   const [entries, setEntries] = React.useState<ComputerServiceStatus[]>([]);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);

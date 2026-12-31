@@ -1,10 +1,10 @@
-import { bindProgramFacts, type ProgramFacts } from "../../src/program-facts";
+import { bindProgramFacts, type ProgramFacts } from "../../src/program/program-facts";
 
 const KINDS = ["function", "table", "memory", "global", "tag"];
 
 /**
  * Facts of a program that a test builds by hand and starts without a kernel,
- * whose reader would answer (host/src/program-facts.ts). It neither forks nor
+ * whose reader would answer (host/src/program/program-facts.ts). It neither forks nor
  * loads libraries, so nothing asks for the types of its functions.
  */
 export function plainProgramFacts(module: WebAssembly.Module, more: Partial<ProgramFacts> = {}): SharedArrayBuffer {

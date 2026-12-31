@@ -2,9 +2,9 @@ import { expect, test } from "../playwright-test";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
-import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
-import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
+import type { HostDiagnostic } from "../../../host/src/shared/host-diagnostic";
+import type { WasmModuleCacheStats } from "../../../host/src/kernel/wasm-module-cache";
 
 // The kernel worker compiles a program's thread-patched module once and
 // shares it with every thread of every process running those bytes. This

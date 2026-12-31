@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroupMemoryResources, GroupMemoryResourceError } from '../src/group-memory-resources';
+import { GroupMemoryResources, GroupMemoryResourceError } from '../src/kernel/group-memory-resources';
 import { ERRNO } from '../src/generated/abi';
 import { GROUP_MEMORY_SCAN_BYTES } from '../src/generated/group-memory-scan';
-import { publishMemoryGroupNotification } from '../src/memory-group-notification';
+import { publishMemoryGroupNotification } from '../src/program/memory-group-notification';
 
 const PAGE = 65536;
 describe('kernel-issued foreign memory resources', () => {

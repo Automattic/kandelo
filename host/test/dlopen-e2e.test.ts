@@ -13,7 +13,7 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { resolvePackagePrefix } from "./package-prefix";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

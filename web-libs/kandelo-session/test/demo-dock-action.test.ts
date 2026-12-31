@@ -14,7 +14,7 @@ import {
   shellPromptReturned,
   type DockActionPhase,
 } from "../src/demo-dock-action";
-import type { KernelHost } from "../src/kernel-host";
+import type { ActiveComputer } from "../src/kernel-host";
 
 const ACTION: DemoDockCommandConfig = {
   id: "play",
@@ -107,7 +107,7 @@ describe("runDemoDockAction", () => {
   const BASE_HOST = {};
   it("does not interrupt TTY1 for an activity without its own stop handler", async () => {
     const interruptShellForeground = vi.fn(async () => {});
-    const host = { ...BASE_HOST, interruptShellForeground } as unknown as KernelHost;
+    const host = { ...BASE_HOST, interruptShellForeground } as unknown as ActiveComputer;
     await expect(runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3" })).rejects.toThrow("requires its own stop handler");
     expect(interruptShellForeground).not.toHaveBeenCalled();
   });
@@ -115,7 +115,7 @@ describe("runDemoDockAction", () => {
   it("follows the selected activity's terminal instead of TTY1", async () => {
     const close = vi.fn();
     const attachPty = vi.fn(async () => ({ onData: () => () => {}, close }));
-    const host = { ...BASE_HOST, attachPty } as unknown as KernelHost;
+    const host = { ...BASE_HOST, attachPty } as unknown as ActiveComputer;
     const stop = await followShellOutput(host, () => {}, "/dev/pts/3");
     expect(attachPty).toHaveBeenCalledWith("/dev/pts/3");
     stop();
@@ -123,7 +123,7 @@ describe("runDemoDockAction", () => {
   });
   it("keeps a menu command in the activity's owned terminal", async () => {
     const dispatchShellCommand = vi.fn(async () => {});
-    const host = { ...BASE_HOST, dispatchShellCommand } as unknown as KernelHost;
+    const host = { ...BASE_HOST, dispatchShellCommand } as unknown as ActiveComputer;
     await runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3", stop: async () => {} });
     expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.objectContaining({ path: "/dev/pts/3" }));
     expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.not.objectContaining({ memoryGroup: expect.anything() }));
@@ -136,7 +136,7 @@ describe("runDemoDockAction", () => {
         await opts?.beforeWrite?.();
         calls.push(command);
       }),
-    } as unknown as KernelHost;
+    } as unknown as ActiveComputer;
     const phases: DockActionPhase[] = [];
 
     await runDemoDockAction(host, ACTION, { onPhase: (p) => phases.push(p) });
@@ -155,7 +155,7 @@ describe("runDemoDockAction", () => {
         await opts?.beforeWrite?.();
         calls.push(command);
       }),
-    } as unknown as KernelHost;
+    } as unknown as ActiveComputer;
 
     await runDemoDockAction(host, ACTION, { stop: async () => { calls.push("stop"); } });
 
@@ -169,7 +169,7 @@ describe("runDemoDockAction", () => {
         throw new Error("the foreground program did not exit");
       }),
       dispatchShellCommand,
-    } as unknown as KernelHost;
+    } as unknown as ActiveComputer;
 
     await expect(runDemoDockAction(host, ACTION)).rejects.toThrow(/did not exit/);
     expect(dispatchShellCommand).not.toHaveBeenCalled();
@@ -180,7 +180,7 @@ describe("runDemoDockAction", () => {
     const host = { ...BASE_HOST,
       interruptShellForeground,
       dispatchShellCommand: vi.fn(async () => {}),
-    } as unknown as KernelHost;
+    } as unknown as ActiveComputer;
 
     await runDemoDockAction(host, ACTION, { stopTimeoutMs: 1234 });
 

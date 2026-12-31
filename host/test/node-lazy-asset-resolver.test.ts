@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { NodeLazyAssetResolver } from "../src/node-lazy-asset-resolver";
-import { MockWorkerAdapter } from "../src/worker-adapter";
-import { resolveBinary } from "../src/binary-resolver";
-import * as compiledEntry from "../src/compiled-worker-entry";
+import { NodeLazyAssetResolver } from "../src/vfs/node/lazy-asset-resolver";
+import { MockWorkerAdapter } from "../src/shared/worker-adapter";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import * as compiledEntry from "../src/shared/compiled-worker-entry";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";

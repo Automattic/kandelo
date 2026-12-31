@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeComputer } from "../host/src/owner/node/computer";
 
 const guestWorkdir = "/var/lib/kandelo-tests/sqlite";
 const guestProgram = guestWorkdir + "/testfixture.wasm";
@@ -21,7 +21,7 @@ async function main(): Promise<number> {
     }
     return value;
   });
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [
       { mountPoint: guestWorkdir, hostPath: workdir, uid, gid },
       { mountPoint: "/tcl", hostPath: tclLibrary, readonly: true },

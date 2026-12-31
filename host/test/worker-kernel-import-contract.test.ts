@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { assertSupportedKernelFunctionImports } from "../src/worker-main";
+import { assertSupportedKernelFunctionImports } from "../src/program/main";
 
 function section(id: number, payload: number[]): number[] {
   return [id, payload.length, ...payload];

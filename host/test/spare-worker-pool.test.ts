@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SpareWorkerPool } from "../src/spare-worker-pool";
+import { SpareWorkerPool } from "../src/shared/spare-worker-pool";
 
 interface FakeWorker {
   id: number;

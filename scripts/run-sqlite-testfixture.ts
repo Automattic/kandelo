@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeComputer } from "../host/src/owner/node/computer";
 
 const sqliteUid = 1000;
 const sqliteGid = 1000;
@@ -15,7 +15,7 @@ async function main(): Promise<number> {
   // Large sort cases spill multiple gigabytes. Give SQLite a private
   // disk-backed temporary directory while test DBs stay in guest /tmp.
   const spill = mkdtempSync(join(tmpdir(), "kandelo-sqlite-"));
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [
       { mountPoint: "/sqlite", hostPath: source, readonly: true },
       { mountPoint: "/tcl", hostPath: library, readonly: true },

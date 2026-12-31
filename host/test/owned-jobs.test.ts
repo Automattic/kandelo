@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { KernelReentrantEntryError } from '../src/kernel-entry-gate';
-import { OwnedJobs } from '../src/owned-jobs';
+import { KernelReentrantEntryError } from '../src/kernel/entry-gate';
+import { OwnedJobs } from '../src/kernel/owned-jobs';
 import { readGuestJob } from "./fixtures/guest-job";
 
 afterEach(() => vi.useRealTimers());

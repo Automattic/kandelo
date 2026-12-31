@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../../../host/src/generated/abi";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { addDinitInit } from "../../../../images/vfs/scripts/dinit-image-helpers";
@@ -53,7 +53,7 @@ describe.skipIf(!hasArtifacts)("dinit service switch", () => {
     "restarts a shared service's dependencies once when another dependent requires it during its stop",
     { timeout: 60_000 },
     async () => {
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       await host.start({ from: await createSwitchImage() });
       const dinitctl = programBytes(dinitctlBinary!);
       const control = (...args: string[]) =>

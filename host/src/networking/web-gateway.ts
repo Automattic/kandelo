@@ -1,4 +1,4 @@
-import type { NetworkIO } from "../types";
+import type { NetworkIO } from "../shared/types";
 import { corsProxyFetchUrl } from "./cors-proxy-url";
 import { fetchWithProxySession } from "./cors-proxy-session";
 import { EagainError } from "./eagain-error";

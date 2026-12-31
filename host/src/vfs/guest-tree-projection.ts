@@ -1,7 +1,7 @@
 /**
  * Project a directory tree out of a guest filesystem into a new native
  * directory, so the tree can be mounted back as a host-backed `extraMounts`
- * entry (`NodeKernelHost` option `seedFromImage`).
+ * entry (`NodeComputer` option `seedFromImage`).
  *
  * A host-backed mount presents every existing entry as owned by the mount's
  * `uid`/`gid` and keeps the native permission bits, so the projection keeps
@@ -29,7 +29,7 @@ const S_IFLNK = 0o120000;
 const S_ISUID = 0o4000;
 const S_ISGID = 0o2000;
 
-/** The guest filesystem reads a projection needs (`NodeKernelHost` has both). */
+/** The guest filesystem reads a projection needs (`NodeComputer` has both). */
 export interface GuestTreeReader {
   readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null>;
   readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null>;

@@ -10,14 +10,14 @@ import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { bindProgramFacts } from "../src/program-facts";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { bindProgramFacts } from "../src/program/program-facts";
 import { plainProgramFacts } from "./support/program-facts";
 import { LOADER3_IMPORT, LOADER3_MODULE } from "../src/generated/program-extensions";
 import {
   installLibraryImages, libraryImageByTemplateId, libraryImageByVersion, type LibraryImage,
-} from "../src/library-image";
-import { SharedLibraries } from "../src/shared-libraries";
+} from "../src/program/library-image";
+import { SharedLibraries } from "../src/kernel/shared-libraries";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
 import { readLibraryFile } from "./support/wasm-reader";

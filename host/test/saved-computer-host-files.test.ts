@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { persistentBaseFixture } from "./fixtures/persistent-base-image";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 const kernelPath = resolveBinary("kernel.wasm");
 
@@ -18,8 +18,8 @@ function copyComputer(directory: string, computer: string, copy: string): void {
   }
 }
 
-async function boot(path: string, journal: string, requireExisting = false): Promise<NodeKernelHost> {
-  const host = new NodeKernelHost();
+async function boot(path: string, journal: string, requireExisting = false): Promise<NodeComputer> {
+  const host = new NodeComputer();
   try {
     const kernel = readFileSync(kernelPath);
     await host.start({

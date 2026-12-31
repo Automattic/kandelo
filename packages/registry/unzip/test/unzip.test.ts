@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { makeHostScratchTempRoot, runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 

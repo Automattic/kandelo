@@ -17,31 +17,31 @@ import { advanceLazyDownloadSummary } from "./lazy-download";
 import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/session-links";
-import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
+import type { MemoryGroupUsage } from "../../../host/src/shared/memory-group-usage";
 import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
-// KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
+// ActiveComputer — the contract between Kandelo session UI and the kernel/host runtime.
 //
 // Every Kandelo UI surface (Sidebar, LiveURLBar, MachineView, Inspector tabs,
 // Gallery, Share dialog, System Config, EmptyState) consumes this one
-// interface. LiveKernelHost wraps the real host runtime in host/src/.
+// interface. ActiveComputer wraps the real host runtime in host/src/.
 //
 // The full schema for BootDescriptor is `docs/plans/2026-05-11-shareable-
 // computer-url-design.md`. The encode/decode/snapshot machinery lives under
 // web-libs/kandelo-session/src/{boot-descriptor,snapshot}.ts;
-// LiveKernelHost.snapshot will call into those.
+// ActiveComputer.snapshot will call into those.
 //
 // This file is the reusable session surface shared by the browser app and
 // future embedders. Runtime-specific boot wiring lives in the consuming page.
 
 // ── Kernel surface this file consumes ──────────────────────────────────────
 //
-// LiveKernelHost wraps a "browser-kernel-shaped" object. We don't import the
+// ActiveComputer wraps a "browser-kernel-shaped" object. We don't import the
 // browser demo kernel here. Instead we describe the minimum surface the UI
 // needs so any concrete kernel (KernelLike today, a thinner host-side wrapper
 // later) satisfies it.
 //
-// All methods match `BrowserKernel`'s existing signatures verbatim.
+// All methods match `BrowserComputer`'s existing signatures verbatim.
 
 /**
  * Ownership, type and size of one VFS path, as the kernel worker reports it.
@@ -102,7 +102,7 @@ export interface KernelVfsReader {
 
 /**
  * Snapshot record returned by `KernelLike.enumProcs`. Mirrors
- * `host/src/process-answers.ts: ProcessSnapshot`. Duplicated as a local
+ * `host/src/owner/process-answers.ts: ProcessSnapshot`. Duplicated as a local
  * structural type so this file doesn't depend on host/'s wire types.
  */
 export interface KernelProcessSnapshot {
@@ -129,7 +129,7 @@ export interface FramebufferRegistryLike {
 
 /**
  * Raw syscall trace event surfaced by `KernelLike.subscribeSyscalls`.
- * Mirrors host/src/process-answers.ts: SyscallTraceEvent — duplicated
+ * Mirrors host/src/owner/process-answers.ts: SyscallTraceEvent — duplicated
  * as a structural type so kandelo-session doesn't pull host's wire types.
  */
 export interface KernelSyscallEvent {
@@ -202,7 +202,7 @@ export interface MachineProgress {
 
 /**
  * Teardown progress from the kernel worker. Mirrors
- * host/src/browser-kernel-protocol.ts: DestroyProgressEvent — duplicated as a
+ * host/src/owner/browser/messages.ts: DestroyProgressEvent — duplicated as a
  * structural type for the same reason as LazyDownloadEvent above.
  */
 export interface DestroyProgressEvent {
@@ -295,7 +295,7 @@ export interface KernelLike {
    * creates a group or backing. */
   getMemoryGroupUsage?(): Promise<readonly MemoryGroupUsage[]>;
   /** Start a new kgpu GPU worker after the kernel kept the device down
-   * (`BrowserKernel.restartGpu`, Rust GPU slice 6 ruling H9). */
+   * (`BrowserComputer.restartGpu`, Rust GPU slice 6 ruling H9). */
   restartGpu?(): Promise<void>;
   getLinuxMemoryUsage?(): Promise<{ instances: number; configuredBytes: number } | null>;
   // WHY there is no synchronous VFS handle here: the kernel worker owns the
@@ -310,7 +310,7 @@ export interface KernelLike {
   /** Have downloads that failed tried again when a file next needs them. */
   retryDownloads?(): Promise<void>;
   /** List a directory. Resolves null when the path does not exist. */
-  /** `madeAt`: see `KernelHost.madeOfOwnImageAt`. */
+  /** `madeAt`: see `ActiveComputer.madeOfOwnImageAt`. */
   readDirFromVfs?(path: string, madeAt?: number): Promise<KernelVfsDirEntry[] | null>;
   /** Describe a path, following symlinks. Resolves null when it is missing. */
   statVfsPath?(path: string): Promise<KernelVfsPathStat | null>;
@@ -662,7 +662,7 @@ export interface FramebufferHandle {
   /**
    * Return a compatibility handle for the machine-level PCM output.
    *
-   * @deprecated PCM is not framebuffer-scoped. Call `KernelHost.resumeAudio`
+   * @deprecated PCM is not framebuffer-scoped. Call `ActiveComputer.resumeAudio`
    * from a trusted user gesture instead. Closing this compatibility handle
    * does not stop machine audio.
    */
@@ -678,7 +678,7 @@ export interface FramebufferHandle {
 /**
  * Legacy Web Audio-shaped output handle retained for source compatibility.
  *
- * @deprecated Use the machine-level audio methods on `KernelHost`.
+ * @deprecated Use the machine-level audio methods on `ActiveComputer`.
  */
 export interface AudioOutputHandle {
   resume(): Promise<void>;
@@ -1052,320 +1052,6 @@ export interface BootableImageArtifact {
   release(): Promise<void>;
 }
 
-export interface KernelHost {
-  /** When this computer was made, if that was of an image that a person has, in
-   * milliseconds since 1970. Its disk may not say which files came with it. */
-  madeOfOwnImageAt?: number;
-  captureOwnedJobs?(): KernelOwnedJobScope;
-  services?: import("./computer-services").ComputerServiceController;
-  readonly computers?: import("./computer-library").ComputerLibrary;
-  readonly imageActivities?: import("./image-activities").ImageActivityController;
-  getDisplayOwners?(): number[];
-  // status
-  getStatus(): MachineStatus;
-  subscribeStatus(cb: (s: MachineStatus) => void): () => void;
-
-  // descriptor lifecycle
-  getBootDescriptor(): BootDescriptor;
-  applyBootDescriptor(desc: BootDescriptor): Promise<void>;
-  halt(): Promise<void>;
-  reboot(): Promise<void>;
-
-  // dmesg ring
-  subscribeDmesg(cb: (line: DmesgLine) => void): () => void;
-  dmesgHistory(): DmesgLine[];
-
-  // Machine switch progress. Null outside an in-flight switch.
-  getMachineProgress(): MachineProgress | null;
-  subscribeMachineProgress(
-    cb: (progress: MachineProgress | null) => void,
-  ): () => void;
-
-  // Lazy VFS materialization progress
-  subscribeLazyDownloads(cb: (event: LazyDownloadEvent) => void): () => void;
-  /** Bounded chronological log for low-level diagnostics. */
-  lazyDownloadHistory(): LazyDownloadEvent[];
-  /** Subscribe to summary-ledger changes, including kernel-lifecycle resets. */
-  subscribeLazyDownloadSummaries(cb: () => void): () => void;
-  /** One authoritative latest record per asset for this kernel lifecycle. */
-  lazyDownloadSummaries(): LazyDownloadSummary[];
-
-  // Process lifecycle — fires on spawn/exec/exit. Inspector tabs use this
-  // to refetch enumProcs / readMemMap instead of polling on a timer.
-  subscribeProcessEvents(cb: (event: ProcessEvent) => void): () => void;
-
-  // shell / pty
-  /**
-   * Attach to the PTY at `path`, starting its program if needed.
-   *
-   * `opts` is the size of the terminal that will display this PTY. Pass it
-   * only from a surface that renders the output (the Shell pane's xterm):
-   * the winsize belongs to whatever the user is looking at, so a sized
-   * attach sets it (TIOCSWINSZ, SIGWINCH on change). Programmatic writers —
-   * boot-link scripts, demo actions, output followers — omit `opts` and
-   * leave the winsize alone; a full-screen program they launch (vim, nano)
-   * then sizes itself to the visible terminal rather than to a guess.
-   * `ownedJob` is only allowed on a fresh path: the login/shell and every
-   * descendant then belong to that family. A normal UI attach does not own
-   * or cancel the terminal merely by opening/closing a rendering handle.
-   */
-  attachPty(path?: string, opts?: PtySize, ownedJob?: { id: string; timeoutMs: number }): Promise<PtyHandle>;
-  /** Remove the logical PTY, including its process and pending restart. */
-  removePty(path: string): void;
-  /**
-   * Resolve after a command has been written, without waiting for a prompt.
-   *
-   * Every terminal is ordinary: its login runs as the terminal's user with
-   * no memory group. With `memoryGroup` the command is a grouped launch:
-   * the line written to the shell is
-   * `kandelo-memgroup ... -- /bin/sh -c '<command>'`
-   * (`memoryGroupShellCommand`), so the logged-in user creates the
-   * machine's memory group, or joins it, and the command and every program
-   * it starts run there. That user owns the group and can join it by name
-   * from any of their terminals. The line is what the terminal shows and
-   * what the shell's history keeps. A machine that declares no memory group
-   * refuses a grouped launch before anything is written.
-   */
-  dispatchShellCommand(command: string, opts?: {
-    /** Explicit logical terminal; activity launches allocate a fresh one. */
-    path?: string;
-    /** Awaited after queue/prompt readiness, immediately before writing. */
-    beforeWrite?: () => void | Promise<void>;
-    /** Run the command in the machine's memory group. */
-    memoryGroup?: boolean;
-  }): Promise<void>;
-  /** Write a command and resolve once the shell prints its next prompt.
-   * `memoryGroup` is as for `dispatchShellCommand`. */
-  runShellCommand(command: string, opts?: { memoryGroup?: boolean }): Promise<void>;
-  /**
-   * Run `command` as the program of the machine's own terminal
-   * (`/dev/pts/0`): the terminal's login starts as for any terminal, and
-   * its shell execs the command, so no shell stays behind it. With
-   * `memoryGroup` the shell execs `kandelo-memgroup`, which joins the
-   * machine's memory group or creates it and then execs the command's
-   * program (`execShellCommand`); the logged-in user therefore owns the
-   * group. When the program exits, the terminal session's after-exit
-   * program starts the way the policy says. A process still running on the
-   * terminal (a program, or the shell left after one exited) is ended
-   * first; a grouped start on a machine that declares no memory group is
-   * refused before that. Resolves once the command is written. A kgpu
-   * display machine starts its command and its dock actions this way, in
-   * its memory group, and the shell a user lands in afterwards is an
-   * ordinary login shell. With `untilExit` it resolves
-   * once the command's program has exited and the after-exit program prints
-   * its prompt, as `runShellCommand` does, and resolves with the program's
-   * exit status: the status the kernel reported when that process exited
-   * (its exit code, or 128 + the signal number), the value `spawn`'s
-   * `exit` carries. The shell execs the utility and the utility execs the
-   * program, all in the terminal's one login process, so its pid, and this
-   * status, are the program's own. A shell's `$?` cannot report it: the
-   * program replaced the shell that would have waited for it (Rust GPU
-   * slice 7, ruling C1). Without `untilExit` it resolves with `undefined`.
-   */
-  startMachineProgram(command: string, opts: {
-    memoryGroup: boolean;
-    /** Awaited after the shell is ready, immediately before writing. */
-    beforeWrite?: () => void | Promise<void>;
-    untilExit?: boolean;
-  }): Promise<number | undefined>;
-  /**
-   * Show `text` on the terminal attached at `path` without sending anything
-   * to the guest: the bytes reach the terminal's output listeners and its
-   * replay history only. Returns false when no terminal is attached there.
-   */
-  injectPtyOutput(path: string, text: string): boolean;
-  /**
-   * Type the terminal's interrupt character (Ctrl+C) into the machine's
-   * shell PTY and resolve once the shell prints its next prompt, i.e. once
-   * the foreground job has actually exited. Rejects if no prompt appears
-   * within `timeoutMs`: the job ignored SIGINT, and the caller must not
-   * pretend it stopped.
-   */
-  interruptShellForeground(opts?: { timeoutMs?: number }): Promise<void>;
-
-  // VFS / procfs
-  readFile(path: string): Promise<Uint8Array>;
-  readFileText(path: string): Promise<string>;
-  readDir(path: string): Promise<VfsDirent[]>;
-  stat(path: string): Promise<VfsDirent | null>;
-  /**
-   * Write `bytes` to `path` in the live guest VFS. The parent directory must
-   * already exist. Callers are responsible for validating both the path and
-   * the payload — this is a raw capability, not a policy layer.
-   */
-  writeFile(path: string, bytes: Uint8Array, mode?: number): Promise<void>;
-  /**
-   * Subscribe to changes of paths under `prefix` in the live guest VFS. Files
-   * present at boot never emit; list the directory once, then watch it.
-   */
-  subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void;
-
-  // Raw peers of readFile/readDir. These report the values the VFS
-  // holds rather than the strings the Inspector renders, and a path that is
-  // not there resolves null instead of throwing. Callers that present a
-  // listing to a person want readFile/readDir; callers that hand bytes and
-  // numbers to a program want these.
-  readVfsFile(path: string, maxBytes?: number): Promise<Uint8Array | null>;
-  readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null>;
-  captureVfsReader(): KernelVfsReader;
-  exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact>;
-
-  // owned jobs
-  /**
-   * Start `program` as a command family this host owns. Ownership survives
-   * exec, fork and setsid, so cancelling the job terminates every descendant
-   * and the job reports the root's exit status once all of them are gone.
-   */
-  startOwnedJob(
-    id: string,
-    program: string,
-    argv: string[],
-    options: KernelOwnedJobOptions,
-  ): Promise<void>;
-  /** Read one owned job, cancelling it first when `cancel` is true. */
-  readOwnedJob(
-    id: string,
-    offset?: number,
-    limit?: number,
-    cancel?: boolean,
-  ): Promise<KernelOwnedJobRead>;
-  /**
-   * Forget a finished job's record and free the slot it holds. A kernel holds
-   * a bounded number of job records, so a caller that runs many commands
-   * releases the ones it has finished reading. Rejects while the family is
-   * still live, and a released job reads back as an unknown job.
-   */
-  releaseOwnedJob(id: string): Promise<void>;
-
-  // process control
-  /**
-   * Deliver a POSIX signal to `pid`. Resolves false when the process no longer
-   * exists. Rejects when the attached kernel cannot signal.
-   */
-  signalProcess(pid: number, signum: number): Promise<boolean>;
-
-  // network sessions
-  /** Start hosting a session; resolves this machine's session address. */
-  hostRemoteNetwork(): Promise<string>;
-  /** Join the session at the other end of `peer`; resolves the assigned address. */
-  joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string>;
-  /** Admit one more computer to the session this machine hosts. */
-  attachRemotePeer(peer: RemoteSegmentPeer): Promise<number>;
-  /** End this machine's part in its session. A host ends it for everyone. */
-  leaveRemoteNetwork(): Promise<void>;
-  remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot>;
-
-  // inspector
-  enumProcs(): Promise<ProcessInfo[]>;
-  readMemMap(pid: number): Promise<MemMapEntry[]>;
-  getMounts(): Promise<MountInfo[]>;
-  getFilesystemConfiguration?(): FilesystemConfiguration | null;
-  getKernelState(): Promise<KernelStateKV[]>;
-  subscribeSyscalls(cb: (e: SyscallEvent) => void, filter?: SyscallFilter): () => void;
-  syscallHistory(filter?: SyscallFilter): SyscallEvent[];
-
-  // Machine-level physical/default PCM sink. Browser callers should invoke
-  // resumeAudio directly from a trusted user gesture.
-  prepareAudio(): Promise<void>;
-  resumeAudio(): Promise<void>;
-  suspendAudio(): Promise<void>;
-  /** Silence the sink without suspending it: a guest writing to /dev/dsp
-   *  keeps running, which it does not while the sink is suspended. */
-  setAudioMuted(muted: boolean): void;
-  getAudioState(): MachineAudioState;
-  subscribeAudioState(cb: (state: MachineAudioState) => void): () => void;
-  /** Latched: has any guest in this machine opened the audio device? */
-  getAudioActivity(): boolean;
-  subscribeAudioActivity(cb: (active: boolean) => void): () => void;
-
-  /** What is left of the room for this computer's disk; `enough` for one that
-   *  is not saved. */
-  getDiskStorage(): DiskStorage;
-  subscribeDiskStorage(cb: (left: DiskStorage) => void): () => void;
-
-  /** Whether the kernel refused the programs this computer starts with, because
-   *  they were built for another version of Kandelo. Its files can be read. */
-  getProgramsOfOtherVersion(): boolean;
-  subscribeProgramsOfOtherVersion(cb: (is: boolean) => void): () => void;
-
-  // framebuffer — mirrors /dev/fb0 into a 2D canvas and returns a handle
-  // that the embedder uses to forward keyboard and mouse input for the bound
-  // process. PCM output is machine-level; startAudio remains as a deprecated
-  // compatibility adapter.
-  attachFramebuffer(canvas: HTMLCanvasElement): FramebufferHandle;
-
-  /** Override the image's KMS bitmap scale for a launch; null restores it.
-   * Applied on a fresh measured size report, before the client selects a mode. */
-  setKmsDisplayScale?(scale: number | null): void;
-  whenKmsDisplaySized?(crtcId: number, timeoutMs: number): Promise<{ width: number; height: number } | undefined>;
-  attachKmsDisplay(
-    canvas: HTMLCanvasElement,
-    crtcId?: number,
-    opts?: KmsDisplayAttachOptions,
-  ): KmsDisplayHandle | null;
-  // The one canvas a display pane mounts for a CRTC, kept for the kernel's
-  // lifetime so a pane remount cannot strand a program's WebGL context on
-  // a detached element. `size` applies only when the canvas is created.
-  kmsDisplayCanvas(
-    crtcId?: number,
-    size?: { width: number; height: number },
-  ): HTMLCanvasElement;
-
-  /**
-   * Whether an attached kernel has a KMS display. Every machine is a kgpu
-   * display machine (the Rust GPU switch), whose GPU worker's presenter
-   * draws the display; false only while no such kernel is attached.
-   */
-  hasKmsDisplay(): boolean;
-
-  // web preview — service demos can expose an HTTP bridge endpoint.
-  openWebPreview?(target: WebPreviewTarget): Promise<void>;
-  closeNetworkWebPreview?(): void;
-  getWebPreview(): WebPreviewState | null;
-  subscribeWebPreview(cb: (state: WebPreviewState | null) => void): () => void;
-
-  // presentation — declares what users should see by default for this demo.
-  getPresentation(): DemoPresentation;
-  subscribePresentation(cb: (state: DemoPresentation) => void): () => void;
-  getSurfaceAvailability(): SurfaceAvailability;
-  subscribeSurfaceAvailability(cb: (state: SurfaceAvailability) => void): () => void;
-  getDemoGuide(): DemoGuideConfig | null;
-  subscribeDemoGuide(cb: (state: DemoGuideConfig | null) => void): () => void;
-  /** Kandelo exchange presentation hints declared by the current VFS image. */
-  getDemoExchange(): DemoExchangeConfig | null;
-  subscribeDemoExchange(cb: (state: DemoExchangeConfig | null) => void): () => void;
-  /** Dock buttons declared by the current VFS image; empty when none. */
-  getDemoDockActions(): DemoDockActionConfig[];
-  subscribeDemoDockActions(cb: (state: DemoDockActionConfig[]) => void): () => void;
-  /** Paste gestures that could not reach the guest (`clipboard` feature). */
-  subscribeClipboardPasteFailures(cb: (failure: ClipboardPasteFailure) => void): () => void;
-  /**
-   * The kgpu device's state as the kernel last decided it (Rust GPU slice
-   * 6 ruling H9), or null when the attached kernel has not reset its
-   * device. The embedder reports it (`setGpuDeviceState`); a KMS pane shows
-   * it (`gpuDeviceNotice`).
-   */
-  getGpuDeviceState(): GpuDeviceState | null;
-  subscribeGpuDeviceState(cb: (state: GpuDeviceState | null) => void): () => void;
-  /** The embedder's restart of a device the kernel keeps down: the
-   * attached kernel's `restartGpu()`. Rejects with no kernel attached. */
-  restartGpu(): Promise<void>;
-  /**
-   * Kandelo exchange for the attached machine: its consumer state, offered
-   * batches and the output tray. Follows the kernel: empty until one is
-   * attached, and reset when it is replaced or detached.
-   */
-  getExchange(): ExchangeSession;
-
-  // sharing
-  snapshot(opts?: SnapshotOptions): Promise<Snapshot>;
-
-  // gallery / library
-  subscribeGallery(cb: () => void): () => void;
-  galleryQuery(q: GalleryQuery): Promise<GalleryItem[]>;
-  saveCurrentToGallery(title: string): Promise<GalleryItem>;
-}
-
 // ── A tiny helper for typed subscribe-set bookkeeping ──────────────────────
 
 class ListenerSet<T> {
@@ -1416,7 +1102,7 @@ function ptyBufferEndsWithPrompt(buffer: string, prompt: string | null = null): 
   return /(?:^|\n)[^\n]*[$#] $/.test(plain);
 }
 
-function shellPrompt(shell: NonNullable<LiveKernelHostOptions["shell"]>): string | null {
+function shellPrompt(shell: NonNullable<ActiveComputerOptions["shell"]>): string | null {
   const ps1 = shell.env?.find((entry) => entry.startsWith("PS1="));
   return ps1 ? ps1.slice("PS1=".length) : null;
 }
@@ -1483,12 +1169,12 @@ function validateTerminalSessionPolicy(policy: TerminalSessionPolicy): void {
   for (const [label, program] of programs) {
     if (!program.programPath.startsWith("/")) {
       throw new Error(
-        `LiveKernelHost.setTerminalSessionPolicy ${label}.programPath must be absolute`,
+        `ActiveComputer.setTerminalSessionPolicy ${label}.programPath must be absolute`,
       );
     }
     if (program.argv.length === 0) {
       throw new Error(
-        `LiveKernelHost.setTerminalSessionPolicy ${label}.argv must not be empty`,
+        `ActiveComputer.setTerminalSessionPolicy ${label}.argv must not be empty`,
       );
     }
   }
@@ -1501,25 +1187,25 @@ function validateTerminalSessionPolicy(policy: TerminalSessionPolicy): void {
     policy.maximumRestartDelayMs < policy.initialRestartDelayMs
   ) {
     throw new Error(
-      "LiveKernelHost.setTerminalSessionPolicy requires bounded non-negative restart timings",
+      "ActiveComputer.setTerminalSessionPolicy requires bounded non-negative restart timings",
     );
   }
 }
 
-// ── LiveKernelHost — wraps the real host runtime in host/src/ ──────────────
+// ── ActiveComputer — wraps the real host runtime in host/src/ ──────────────
 //
-// LiveKernelHost owns the UI-facing session state: status, descriptor,
+// ActiveComputer owns the UI-facing session state: status, descriptor,
 // presentation, dmesg, gallery data, web preview, and per-surface availability.
 // When attached to a KernelLike it exposes PTY, VFS, process, syscall, and
-// framebuffer surfaces through the KernelHost contract. Calls that depend on
+// framebuffer surfaces through the ActiveComputer contract. Calls that depend on
 // an unavailable kernel capability fail loudly so the UI can render a specific
 // missing-endpoint state.
 
-export interface LiveKernelHostOptions {
+export interface ActiveComputerOptions {
   /**
    * The browser-side kernel to wrap. Once provided, attachPty will spawn its
    * shell on this kernel. May be set/replaced later via attachKernel() — the
-   * UI is expected to construct a LiveKernelHost early (so subscriptions can
+   * UI is expected to construct a ActiveComputer early (so subscriptions can
    * attach) and hand the kernel over once it has booted.
    */
   kernel?: KernelLike;
@@ -1550,7 +1236,7 @@ export interface LiveKernelHostOptions {
   /** Initial presentation intent surfaced to the UI. */
   presentation?: DemoPresentation;
   /** Live-mode reboot hook supplied by the browser page. */
-  applyBootDescriptor?: (desc: BootDescriptor, host: LiveKernelHost) => Promise<void>;
+  applyBootDescriptor?: (desc: BootDescriptor, host: ActiveComputer) => Promise<void>;
   /** Preset list for galleryQuery("presets"). */
   galleryItems?: GalleryItem[];
 }
@@ -1596,7 +1282,7 @@ const DEFAULT_SURFACE_AVAILABILITY: SurfaceAvailability = {
 
 const NOT_IMPLEMENTED = (m: string) =>
   new Error(
-    `LiveKernelHost.${m} is not implemented yet. ` +
+    `ActiveComputer.${m} is not implemented yet. ` +
     `Wire it to host/src/ when the matching kernel endpoint lands ` +
     `(see docs/plans/2026-05-14-kandelo-ui-followups.md).`
   );
@@ -1630,15 +1316,17 @@ const NOT_IMPLEMENTED = (m: string) =>
 export function execShellCommand(command: string, memoryGroup?: DemoMemoryGroupConfig): string {
   const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$`]*\s+)*)(.*)$/s.exec(command.trim())!;
   const [, assignments, rest] = match as unknown as [string, string, string];
-  if (rest === "") throw new Error("LiveKernelHost.startMachineProgram: the command names no program");
+  if (rest === "") throw new Error("ActiveComputer.startMachineProgram: the command names no program");
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
-    throw new Error("LiveKernelHost.startMachineProgram: a leading assignment must be a plain NAME=value word");
+    throw new Error("ActiveComputer.startMachineProgram: a leading assignment must be a plain NAME=value word");
   }
   const program = memoryGroup === undefined ? rest : `${memoryGroupShellPrefix(memoryGroup)} ${rest}`;
   return `${assignments}exec ${program} || exit $?`;
 }
 
-export class LiveKernelHost implements KernelHost {
+export class ActiveComputer {
+  /** When this computer was made, if that was of an image that a person has, in
+   * milliseconds since 1970. Its disk may not say which files came with it. */
   madeOfOwnImageAt?: number;
   services?: import("./computer-services").ComputerServiceController;
   private filesystemConfiguration: Readonly<FilesystemConfiguration> | null = null;
@@ -1686,11 +1374,11 @@ export class LiveKernelHost implements KernelHost {
 
   private _descriptor: BootDescriptor;
   private presentation: DemoPresentation;
-  private applyBootDescriptorImpl?: NonNullable<LiveKernelHostOptions["applyBootDescriptor"]>;
+  private applyBootDescriptorImpl?: NonNullable<ActiveComputerOptions["applyBootDescriptor"]>;
   private galleryItems: GalleryItem[];
   private webPreview: WebPreviewState | null = null;
   private webPreviewHandler?: { open: (target: WebPreviewTarget) => Promise<void>; closeNetwork: () => void; dispose: () => void };
-  setWebPreviewHandler(handler: NonNullable<LiveKernelHost["webPreviewHandler"]>): void {
+  setWebPreviewHandler(handler: NonNullable<ActiveComputer["webPreviewHandler"]>): void {
     this.webPreviewHandler?.dispose();
     this.webPreviewHandler = handler;
   }
@@ -1717,7 +1405,7 @@ export class LiveKernelHost implements KernelHost {
    *  detaching it forgets the group. */
   private memoryGroup?: DemoMemoryGroupConfig;
   private vfsReadGeneration = 0;
-  private shell?: NonNullable<LiveKernelHostOptions["shell"]>;
+  private shell?: NonNullable<ActiveComputerOptions["shell"]>;
   private terminalSessions?: TerminalSessionPolicy;
   private ptySessions = new Map<string, LivePtySession>();
   private ptyAttachPromises = new Map<string, Promise<LivePtySession>>();
@@ -1789,7 +1477,7 @@ export class LiveKernelHost implements KernelHost {
     Set<(size: { width: number; height: number } | undefined) => void>
   >();
 
-  constructor(opts: LiveKernelHostOptions = {}) {
+  constructor(opts: ActiveComputerOptions = {}) {
     this._status = opts.status ?? "idle";
     this._descriptor = opts.descriptor ?? DEFAULT_DESCRIPTOR;
     this.presentation = opts.presentation ?? DEFAULT_PRESENTATION;
@@ -1941,9 +1629,9 @@ export class LiveKernelHost implements KernelHost {
   }
 
   /** Configure the program attachPty spawns by default. */
-  setDefaultShell(shell: NonNullable<LiveKernelHostOptions["shell"]>): void {
+  setDefaultShell(shell: NonNullable<ActiveComputerOptions["shell"]>): void {
     if (!shell.programPath && !shell.programBytes) {
-      throw new Error("LiveKernelHost.setDefaultShell requires programPath or programBytes");
+      throw new Error("ActiveComputer.setDefaultShell requires programPath or programBytes");
     }
     this.shell = shell;
     this.terminalSessions = undefined;
@@ -1999,6 +1687,11 @@ export class LiveKernelHost implements KernelHost {
     this.demoGuideListeners.emit(this.getDemoGuide());
   }
 
+  /**
+   * Kandelo exchange for the attached machine: its consumer state, offered
+   * batches and the output tray. Follows the kernel: empty until one is
+   * attached, and reset when it is replaced or detached.
+   */
   getExchange(): ExchangeSession {
     return this.exchange;
   }
@@ -2101,6 +1794,31 @@ export class LiveKernelHost implements KernelHost {
     return this.memoryGroup;
   }
 
+  /**
+   * Run `command` as the program of the machine's own terminal
+   * (`/dev/pts/0`): the terminal's login starts as for any terminal, and
+   * its shell execs the command, so no shell stays behind it. With
+   * `memoryGroup` the shell execs `kandelo-memgroup`, which joins the
+   * machine's memory group or creates it and then execs the command's
+   * program (`execShellCommand`); the logged-in user therefore owns the
+   * group. When the program exits, the terminal session's after-exit
+   * program starts the way the policy says. A process still running on the
+   * terminal (a program, or the shell left after one exited) is ended
+   * first; a grouped start on a machine that declares no memory group is
+   * refused before that. Resolves once the command is written. A kgpu
+   * display machine starts its command and its dock actions this way, in
+   * its memory group, and the shell a user lands in afterwards is an
+   * ordinary login shell. With `untilExit` it resolves
+   * once the command's program has exited and the after-exit program prints
+   * its prompt, as `runShellCommand` does, and resolves with the program's
+   * exit status: the status the kernel reported when that process exited
+   * (its exit code, or 128 + the signal number), the value `spawn`'s
+   * `exit` carries. The shell execs the utility and the utility execs the
+   * program, all in the terminal's one login process, so its pid, and this
+   * status, are the program's own. A shell's `$?` cannot report it: the
+   * program replaced the shell that would have waited for it (Rust GPU
+   * slice 7, ruling C1). Without `untilExit` it resolves with `undefined`.
+   */
   async startMachineProgram(command: string, opts: {
     memoryGroup: boolean;
     beforeWrite?: () => void | Promise<void>;
@@ -2108,9 +1826,9 @@ export class LiveKernelHost implements KernelHost {
   }): Promise<number | undefined> {
     const kernel = this.kernel;
     const policy = this.terminalSessions;
-    if (!kernel) throw new Error("LiveKernelHost.startMachineProgram: no kernel attached");
-    if (!policy) throw new Error("LiveKernelHost.startMachineProgram: no terminal session policy");
-    if (/[\r\n]/.test(command)) throw new Error("LiveKernelHost.startMachineProgram: the command must be one line");
+    if (!kernel) throw new Error("ActiveComputer.startMachineProgram: no kernel attached");
+    if (!policy) throw new Error("ActiveComputer.startMachineProgram: no terminal session policy");
+    if (/[\r\n]/.test(command)) throw new Error("ActiveComputer.startMachineProgram: the command must be one line");
     // WHY here: a start the shell cannot be given (a memory group the
     // machine does not have, a command `exec` cannot take) must be refused
     // before the terminal's current program is ended for it.
@@ -2176,6 +1894,11 @@ export class LiveKernelHost implements KernelHost {
     return programExit!;
   }
 
+  /**
+   * Show `text` on the terminal attached at `path` without sending anything
+   * to the guest: the bytes reach the terminal's output listeners and its
+   * replay history only. Returns false when no terminal is attached there.
+   */
   injectPtyOutput(path: string, text: string): boolean {
     const session = this.ptySessions.get(path || "/dev/pts/0");
     if (!session || session.closed) return false;
@@ -2257,8 +1980,8 @@ export class LiveKernelHost implements KernelHost {
   }
 
   /**
-   * Emit a process lifecycle event. The kernel host (BrowserKernel /
-   * NodeKernelHost / future surfaces) calls this when the kernel-worker
+   * Emit a process lifecycle event. The kernel host (BrowserComputer /
+   * NodeComputer / future surfaces) calls this when the kernel-worker
    * reports a spawn, exec, or exit so subscribed UI panes can refresh
    * their view of the process table.
    */
@@ -2409,6 +2132,11 @@ export class LiveKernelHost implements KernelHost {
     });
   }
 
+  /**
+   * Whether an attached kernel has a KMS display. Every machine is a kgpu
+   * display machine (the Rust GPU switch), whose GPU worker's presenter
+   * draws the display; false only while no such kernel is attached.
+   */
   hasKmsDisplay(): boolean {
     return this.kernel !== undefined && this.displayPort !== null;
   }
@@ -2425,7 +2153,7 @@ export class LiveKernelHost implements KernelHost {
     this.displayPort = null;
   }
 
-  // ── KernelHost: status ───────────────────────────────────────────────────
+  // ── ActiveComputer: status ───────────────────────────────────────────────────
 
   getStatus(): MachineStatus {
     return this._status;
@@ -2435,7 +2163,7 @@ export class LiveKernelHost implements KernelHost {
     return this.statusListeners.add(cb);
   }
 
-  // ── KernelHost: descriptor lifecycle ─────────────────────────────────────
+  // ── ActiveComputer: descriptor lifecycle ─────────────────────────────────────
 
   getBootDescriptor(): BootDescriptor {
     return structuredClone(this._descriptor);
@@ -2483,7 +2211,7 @@ export class LiveKernelHost implements KernelHost {
     await this.applyBootDescriptor(this.getBootDescriptor());
   }
 
-  // ── KernelHost: dmesg ────────────────────────────────────────────────────
+  // ── ActiveComputer: dmesg ────────────────────────────────────────────────────
 
   subscribeDmesg(cb: (line: DmesgLine) => void): () => void {
     return this.dmesgListeners.add(cb);
@@ -2497,14 +2225,17 @@ export class LiveKernelHost implements KernelHost {
     return this.lazyDownloadListeners.add(cb);
   }
 
+  /** Bounded chronological log for low-level diagnostics. */
   lazyDownloadHistory(): LazyDownloadEvent[] {
     return this.lazyDownloadRing.map((event) => ({ ...event }));
   }
 
+  /** Subscribe to summary-ledger changes, including kernel-lifecycle resets. */
   subscribeLazyDownloadSummaries(cb: () => void): () => void {
     return this.lazyDownloadSummaryListeners.add(cb);
   }
 
+  /** One authoritative latest record per asset for this kernel lifecycle. */
   lazyDownloadSummaries(): LazyDownloadSummary[] {
     return Array.from(
       this.lazyDownloadSummariesById.values(),
@@ -2516,7 +2247,7 @@ export class LiveKernelHost implements KernelHost {
     return this.processListeners.add(cb);
   }
 
-  // ── KernelHost: PTY ──────────────────────────────────────────────────────
+  // ── ActiveComputer: PTY ──────────────────────────────────────────────────────
 
   async attachPty(
     path: string = "/dev/pts/0",
@@ -2525,14 +2256,14 @@ export class LiveKernelHost implements KernelHost {
   ): Promise<PtyHandle> {
     if (!this.kernel) {
       throw new Error(
-        "LiveKernelHost.attachPty: no kernel attached. " +
+        "ActiveComputer.attachPty: no kernel attached. " +
         "Call attachKernel(browserKernel) once the kernel has booted, " +
         "or pass { kernel } to the constructor."
       );
     }
     if (!this.shell && !this.terminalSessions) {
       throw new Error(
-        "LiveKernelHost.attachPty: no terminal program configured. " +
+        "ActiveComputer.attachPty: no terminal program configured. " +
         "Call setDefaultShell(...) or setTerminalSessionPolicy(...) before attachPty()."
       );
     }
@@ -2601,6 +2332,7 @@ export class LiveKernelHost implements KernelHost {
     };
   }
 
+  /** Remove the logical PTY, including its process and pending restart. */
   removePty(path: string): void {
     const sessionKey = path || "/dev/pts/0";
     const session = this.ptySessions.get(sessionKey);
@@ -2632,7 +2364,7 @@ export class LiveKernelHost implements KernelHost {
   private async ensurePtySession(
     sessionKey: string,
     kernel: KernelLike,
-    shell: LiveKernelHostOptions["shell"],
+    shell: ActiveComputerOptions["shell"],
     policy: TerminalSessionPolicy | undefined,
     opts: PtySize | undefined,
     ownedJob?: { id: string; timeoutMs: number },
@@ -2707,7 +2439,7 @@ export class LiveKernelHost implements KernelHost {
     sessionKey: string,
     session: LivePtySession,
     kernel: KernelLike,
-    program: NonNullable<LiveKernelHostOptions["shell"]>,
+    program: NonNullable<ActiveComputerOptions["shell"]>,
     ownedJob?: { id: string; timeoutMs: number },
   ): Promise<{ pid: number; exit: Promise<number> }> {
     const logicalGeneration = session.logicalGeneration;
@@ -2734,7 +2466,7 @@ export class LiveKernelHost implements KernelHost {
       this.kernel !== kernel
     ) {
       void kernel.terminateProcess(pid).catch(() => {});
-      throw new Error(`LiveKernelHost.attachPty: ${sessionKey} was removed during launch`);
+      throw new Error(`ActiveComputer.attachPty: ${sessionKey} was removed during launch`);
     }
 
     session.pid = pid;
@@ -2942,12 +2674,12 @@ export class LiveKernelHost implements KernelHost {
     }
   }
 
-  // ── KernelHost: VFS ──────────────────────────────────────────────────────
+  // ── ActiveComputer: VFS ──────────────────────────────────────────────────────
 
   async readFile(path: string): Promise<Uint8Array> {
     if (!this.kernel?.readFileFromVfs) {
       throw new Error(
-        `LiveKernelHost.readFile(${path}): the attached kernel cannot read ` +
+        `ActiveComputer.readFile(${path}): the attached kernel cannot read ` +
         `from the VFS (no readFileFromVfs).`,
       );
     }
@@ -2970,17 +2702,21 @@ export class LiveKernelHost implements KernelHost {
   async writeFile(path: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
     if (!this.kernel?.writeFileToVfs) {
       throw new Error(
-        `LiveKernelHost.writeFile(${path}): the attached kernel cannot write ` +
+        `ActiveComputer.writeFile(${path}): the attached kernel cannot write ` +
         `to the VFS (no writeFileToVfs).`,
       );
     }
     await this.kernel.writeFileToVfs(path, bytes, mode);
   }
 
+  /**
+   * Subscribe to changes of paths under `prefix` in the live guest VFS. Files
+   * present at boot never emit; list the directory once, then watch it.
+   */
   subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
     if (!this.kernel?.subscribeVfsChanges) {
       throw new Error(
-        "LiveKernelHost.subscribeVfsChanges: the attached kernel cannot report VFS changes.",
+        "ActiveComputer.subscribeVfsChanges: the attached kernel cannot report VFS changes.",
       );
     }
     return this.kernel.subscribeVfsChanges(prefix, cb);
@@ -2996,7 +2732,7 @@ export class LiveKernelHost implements KernelHost {
       return bytes;
     }
     if (!kernel?.readFileFromVfs) {
-      throw new Error("LiveKernelHost.readVfsFile: the attached kernel has no VFS surface.");
+      throw new Error("ActiveComputer.readVfsFile: the attached kernel has no VFS surface.");
     }
     return kernel.readFileFromVfs(path);
   }
@@ -3036,7 +2772,7 @@ export class LiveKernelHost implements KernelHost {
 
   async readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null> {
     if (!this.kernel?.readDirFromVfs) {
-      throw new Error("LiveKernelHost.readVfsDir: the attached kernel has no VFS surface.");
+      throw new Error("ActiveComputer.readVfsDir: the attached kernel has no VFS surface.");
     }
     return this.kernel.readDirFromVfs(path);
   }
@@ -3069,7 +2805,7 @@ export class LiveKernelHost implements KernelHost {
     };
   }
 
-  // ── KernelHost: owned jobs ──────────────────────────────────────────────
+  // ── ActiveComputer: owned jobs ──────────────────────────────────────────────
 
   captureOwnedJobs(): KernelOwnedJobScope {
     const kernel = this.kernel;
@@ -3095,6 +2831,11 @@ export class LiveKernelHost implements KernelHost {
     };
   }
 
+  /**
+   * Start `program` as a command family this host owns. Ownership survives
+   * exec, fork and setsid, so cancelling the job terminates every descendant
+   * and the job reports the root's exit status once all of them are gone.
+   */
   async startOwnedJob(
     id: string,
     program: string,
@@ -3103,7 +2844,7 @@ export class LiveKernelHost implements KernelHost {
   ): Promise<void> {
     if (!this.kernel?.readOwnedJob) {
       throw new Error(
-        "LiveKernelHost.startOwnedJob: the attached kernel cannot own a command family.",
+        "ActiveComputer.startOwnedJob: the attached kernel cannot own a command family.",
       );
     }
     const spawned = await this.kernel.spawn(program, argv, {
@@ -3120,6 +2861,7 @@ export class LiveKernelHost implements KernelHost {
     void spawned.exit.catch(() => {});
   }
 
+  /** Read one owned job, cancelling it first when `cancel` is true. */
   async readOwnedJob(
     id: string,
     offset?: number,
@@ -3128,52 +2870,62 @@ export class LiveKernelHost implements KernelHost {
   ): Promise<KernelOwnedJobRead> {
     if (!this.kernel?.readOwnedJob) {
       throw new Error(
-        "LiveKernelHost.readOwnedJob: the attached kernel cannot own a command family.",
+        "ActiveComputer.readOwnedJob: the attached kernel cannot own a command family.",
       );
     }
     return this.kernel.readOwnedJob(id, offset, limit, cancel);
   }
 
+  /**
+   * Forget a finished job's record and free the slot it holds. A kernel holds
+   * a bounded number of job records, so a caller that runs many commands
+   * releases the ones it has finished reading. Rejects while the family is
+   * still live, and a released job reads back as an unknown job.
+   */
   async releaseOwnedJob(id: string): Promise<void> {
     if (!this.kernel?.releaseOwnedJob) {
       throw new Error(
-        "LiveKernelHost.releaseOwnedJob: the attached kernel cannot own a command family.",
+        "ActiveComputer.releaseOwnedJob: the attached kernel cannot own a command family.",
       );
     }
     await this.kernel.releaseOwnedJob(id);
   }
 
-  // ── KernelHost: process control ─────────────────────────────────────────
+  // ── ActiveComputer: process control ─────────────────────────────────────────
 
   async signalProcess(pid: number, signum: number): Promise<boolean> {
     if (!this.kernel?.signalProcess) {
       throw new Error(
-        "LiveKernelHost.signalProcess: the attached kernel cannot deliver signals.",
+        "ActiveComputer.signalProcess: the attached kernel cannot deliver signals.",
       );
     }
     return this.kernel.signalProcess(pid, signum);
   }
 
-  // ── KernelHost: network sessions ────────────────────────────────────────
+  // ── ActiveComputer: network sessions ────────────────────────────────────────
 
   private remoteNetwork() {
     const kernel = this.kernel;
     if (!kernel?.hostRemoteNetwork || !kernel.joinRemoteNetwork || !kernel.attachRemotePeer
       || !kernel.leaveRemoteNetwork || !kernel.remoteNetworkSnapshot) {
-      throw new Error("LiveKernelHost: the attached kernel cannot join network sessions.");
+      throw new Error("ActiveComputer: the attached kernel cannot join network sessions.");
     }
     return kernel as Required<Pick<KernelLike, "hostRemoteNetwork" | "joinRemoteNetwork" | "attachRemotePeer" | "leaveRemoteNetwork" | "remoteNetworkSnapshot">>;
   }
+  /** Start hosting a session; resolves this machine's session address. */
   async hostRemoteNetwork(): Promise<string> { return this.remoteNetwork().hostRemoteNetwork(); }
+  /** Join the session at the other end of `peer`; resolves the assigned address. */
   async joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string> { return this.remoteNetwork().joinRemoteNetwork(peer); }
+  /** Admit one more computer to the session this machine hosts. */
   async attachRemotePeer(peer: RemoteSegmentPeer): Promise<number> { return this.remoteNetwork().attachRemotePeer(peer); }
+  /** End this machine's part in its session. A host ends it for everyone. */
   async leaveRemoteNetwork(): Promise<void> { return this.remoteNetwork().leaveRemoteNetwork(); }
   async remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> { return this.remoteNetwork().remoteNetworkSnapshot(); }
 
   async readDir(path: string): Promise<VfsDirent[]> {
     if (!this.kernel?.readDirFromVfs) {
       throw new Error(
-        `LiveKernelHost.readDir(${path}): the attached kernel cannot list ` +
+        `ActiveComputer.readDir(${path}): the attached kernel cannot list ` +
         `the VFS (no readDirFromVfs).`,
       );
     }
@@ -3201,7 +2953,7 @@ export class LiveKernelHost implements KernelHost {
   async stat(path: string): Promise<VfsDirent | null> {
     if (!this.kernel?.statVfsPath) {
       throw new Error(
-        `LiveKernelHost.stat(${path}): the attached kernel cannot stat ` +
+        `ActiveComputer.stat(${path}): the attached kernel cannot stat ` +
         `the VFS (no statVfsPath).`,
       );
     }
@@ -3266,7 +3018,7 @@ export class LiveKernelHost implements KernelHost {
     };
   }
 
-  // ── KernelHost: inspector ────────────────────────────────────────────────
+  // ── ActiveComputer: inspector ────────────────────────────────────────────────
 
   async enumProcs(): Promise<ProcessInfo[]> {
     // The process table is kernel state, read through kernel_enum_procs.
@@ -3274,7 +3026,7 @@ export class LiveKernelHost implements KernelHost {
     // host-side directory walk could only ever describe a static rootfs.
     if (!this.kernel?.enumProcs) {
       throw new Error(
-        "LiveKernelHost.enumProcs: the attached kernel cannot enumerate " +
+        "ActiveComputer.enumProcs: the attached kernel cannot enumerate " +
         "processes (no enumProcs).",
       );
     }
@@ -3378,8 +3130,8 @@ export class LiveKernelHost implements KernelHost {
   subscribeSyscalls(cb: (e: SyscallEvent) => void, filter?: SyscallFilter): () => void {
     if (!this.kernel?.subscribeSyscalls) {
       throw new Error(
-        "LiveKernelHost.subscribeSyscalls: kernel exposes no syscall trace. " +
-        "Wrap a BrowserKernel/NodeKernelHost ≥ ABI 9 to enable.",
+        "ActiveComputer.subscribeSyscalls: kernel exposes no syscall trace. " +
+        "Wrap a BrowserComputer/NodeComputer ≥ ABI 9 to enable.",
       );
     }
     const t0 = performance.now();
@@ -3448,6 +3200,8 @@ export class LiveKernelHost implements KernelHost {
     await this.kernel?.suspendAudio?.();
   }
 
+  /** Silence the sink without suspending it: a guest writing to /dev/dsp
+   *  keeps running, which it does not while the sink is suspended. */
   setAudioMuted(muted: boolean): void {
     this.audioMuted = muted;
     this.kernel?.setAudioMuted?.(muted);
@@ -3463,6 +3217,8 @@ export class LiveKernelHost implements KernelHost {
     return off;
   }
 
+  /** What is left of the room for this computer's disk; `enough` for one that
+   *  is not saved. */
   getDiskStorage(): DiskStorage {
     return this.kernel?.getDiskStorage?.() ?? "enough";
   }
@@ -3471,6 +3227,8 @@ export class LiveKernelHost implements KernelHost {
     return this.diskStorageListeners.add(cb);
   }
 
+  /** Whether the kernel refused the programs this computer starts with, because
+   *  they were built for another version of Kandelo. Its files can be read. */
   getProgramsOfOtherVersion(): boolean { return this.programsOfOtherVersion; }
 
   subscribeProgramsOfOtherVersion(cb: (is: boolean) => void): () => void {
@@ -3495,6 +3253,7 @@ export class LiveKernelHost implements KernelHost {
     return is;
   }
 
+  /** Latched: has any guest in this machine opened the audio device? */
   getAudioActivity(): boolean {
     return this.kernel?.getAudioActivity?.() ?? false;
   }
@@ -3505,13 +3264,13 @@ export class LiveKernelHost implements KernelHost {
     return off;
   }
 
-  // ── KernelHost: framebuffer ──────────────────────────────────────────────
+  // ── ActiveComputer: framebuffer ──────────────────────────────────────────────
 
   attachFramebuffer(canvas: HTMLCanvasElement): FramebufferHandle {
     if (!this.kernel?.framebuffers) {
       throw new Error(
-        "LiveKernelHost.attachFramebuffer: kernel exposes no framebuffer " +
-        "registry. Wire BrowserKernel's `framebuffers` " +
+        "ActiveComputer.attachFramebuffer: kernel exposes no framebuffer " +
+        "registry. Wire BrowserComputer's `framebuffers` " +
         "through KernelLike before calling.",
       );
     }
@@ -3629,7 +3388,7 @@ export class LiveKernelHost implements KernelHost {
     };
   }
 
-  // ── KernelHost: KMS display ──────────────────────────────────────────────
+  // ── ActiveComputer: KMS display ──────────────────────────────────────────────
 
   setKmsDisplayScale(scale: number | null): void {
     if (scale !== null && (!Number.isFinite(scale) || scale < 0.5 || scale > 4)) throw new Error("KMS display scale must be between 0.5 and 4");
@@ -4099,6 +3858,7 @@ export class LiveKernelHost implements KernelHost {
     return this.demoGuide ? structuredClone(this.demoGuide) : null;
   }
 
+  /** Kandelo exchange presentation hints declared by the current VFS image. */
   getDemoExchange(): DemoExchangeConfig | null {
     return this.demoExchange ? structuredClone(this.demoExchange) : null;
   }
@@ -4107,6 +3867,7 @@ export class LiveKernelHost implements KernelHost {
     return this.demoExchangeListeners.add(cb);
   }
 
+  /** Dock buttons declared by the current VFS image; empty when none. */
   getDemoDockActions(): DemoDockActionConfig[] {
     return structuredClone(this.demoDockActions);
   }
@@ -4115,12 +3876,19 @@ export class LiveKernelHost implements KernelHost {
     return this.demoDockActionListeners.add(cb);
   }
 
+  /** Paste gestures that could not reach the guest (`clipboard` feature). */
   subscribeClipboardPasteFailures(
     cb: (failure: ClipboardPasteFailure) => void,
   ): () => void {
     return this.clipboardPasteFailureListeners.add(cb);
   }
 
+  /**
+   * The kgpu device's state as the kernel last decided it (Rust GPU slice
+   * 6 ruling H9), or null when the attached kernel has not reset its
+   * device. The embedder reports it (`setGpuDeviceState`); a KMS pane shows
+   * it (`gpuDeviceNotice`).
+   */
   getGpuDeviceState(): GpuDeviceState | null {
     return this.gpuDeviceState === null ? null : { ...this.gpuDeviceState };
   }
@@ -4135,6 +3903,8 @@ export class LiveKernelHost implements KernelHost {
     this.gpuDeviceStateListeners.emit(this.getGpuDeviceState());
   }
 
+  /** The embedder's restart of a device the kernel keeps down: the
+   * attached kernel's `restartGpu()`. Rejects with no kernel attached. */
   async restartGpu(): Promise<void> {
     const kernel = this.kernel;
     if (!kernel?.restartGpu) throw new Error("no attached kernel can restart its GPU");
@@ -4145,7 +3915,7 @@ export class LiveKernelHost implements KernelHost {
     return this.demoGuideListeners.add(cb);
   }
 
-  // ── KernelHost: sharing ──────────────────────────────────────────────────
+  // ── ActiveComputer: sharing ──────────────────────────────────────────────────
 
   async snapshot(opts: SnapshotOptions = {}): Promise<Snapshot> {
     // Lazy import so the snapshot module isn't loaded for the (rare) caller
@@ -4154,7 +3924,7 @@ export class LiveKernelHost implements KernelHost {
     return takeSnapshot(this.getBootDescriptor(), opts);
   }
 
-  // ── KernelHost: gallery ──────────────────────────────────────────────────
+  // ── ActiveComputer: gallery ──────────────────────────────────────────────────
 
   subscribeGallery(cb: () => void): () => void {
     return this.galleryListeners.add(cb);
@@ -4226,7 +3996,7 @@ function syscallNumberName(nr: number): string {
 }
 
 // Hardcoded shim of the most common syscalls. The authoritative table
-// lives in host/src/kernel-worker.ts:SYSCALL_NAMES. We duplicate the
+// lives in host/src/kernel/driver.ts:SYSCALL_NAMES. We duplicate the
 // common subset here to keep kandelo-session from importing the heavyweight
 // kernel-worker module (which transitively pulls in Node-only imports).
 const SYSCALL_NAMES_LOCAL: Record<number, string> = {

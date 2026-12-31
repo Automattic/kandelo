@@ -1,5 +1,5 @@
 /**
- * Mount the real Shell pane against a fake KernelHost so a browser test can
+ * Mount the real Shell pane against a fake ActiveComputer so a browser test can
  * push bytes into xterm.js and click the links it produces.
  *
  * Nothing about the link path is stubbed: this is the shipped `Shell`, the
@@ -10,10 +10,10 @@
 import * as React from "react";
 import * as ReactDOM from "react-dom/client";
 
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { Shell } from "../../pages/kandelo/panes/Shell";
 import type {
-  KernelHost,
+  ActiveComputer,
   PtyHandle,
   WebPreviewState,
 } from "../../../../web-libs/kandelo-session/src/kernel-host";
@@ -61,12 +61,12 @@ export function mountLinkShell(
     // Shell asks for this while rendering, too.
     subscribeProgramsOfOtherVersion: () => () => {},
     getProgramsOfOtherVersion: () => false,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
 
   const root = ReactDOM.createRoot(container);
   root.render(
     React.createElement(
-      KernelHostProvider,
+      ActiveComputerProvider,
       { host },
       React.createElement(Shell, { autoFocus: false }),
     ),

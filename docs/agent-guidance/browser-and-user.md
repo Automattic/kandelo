@@ -5,7 +5,7 @@ should expose the real state of a Kandelo machine, not synthesize success or
 implement alternate runtime behavior.
 
 `web-libs/kandelo-session` owns reusable browser-facing contracts:
-`KernelHost`, boot descriptors, snapshots, demo configuration parsing, gallery
+`ActiveComputer`, boot descriptors, snapshots, demo configuration parsing, gallery
 metadata, and sharing behavior. App-specific React wiring and page fixtures
 belong under `apps/browser-demos`.
 
@@ -35,7 +35,7 @@ Never report guest content, addresses, names or identifiers; report
 count, leave it out and list it under "Not counted today" in
 [the usage-stats README](../../apps/usage-stats/README.md).
 
-`KernelHost` is a compatibility surface. UI surfaces should consume machine
+`ActiveComputer` is a compatibility surface. UI surfaces should consume machine
 state through that contract: status, boot descriptor, dmesg, process events,
 PTY, VFS reads, proc/memory inspection, syscall trace, framebuffer, web
 preview, presentation preferences, demo guide, and snapshots. Avoid reaching

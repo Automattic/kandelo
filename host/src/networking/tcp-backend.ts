@@ -1,5 +1,5 @@
 import * as net from "net";
-import type { NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from "../types";
+import type { NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from "../shared/types";
 import { NodeUdpNat } from "./node-udp-nat";
 import { lookup } from "dns";
 import { ERRNO } from "../generated/abi";

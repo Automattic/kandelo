@@ -5,7 +5,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { WebGateway } from "../src/networking/web-gateway";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
 import { ServiceNetwork } from "../src/networking/service-network";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { SessionRoom } from "./support/session-room";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -188,7 +188,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     let stdout = "";
     let stderr = "";
     const decoder = new TextDecoder();
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxPages: 4096,
       enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
@@ -250,7 +250,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
 
   it("connects the embedder to a server in the machine", async () => {
     const server = compileSdkFixture(new URL("./fixtures/host-tcp-echo.c", import.meta.url));
-    const host = new NodeKernelHost({ maxPages: 4096 });
+    const host = new NodeComputer({ maxPages: 4096 });
     try {
       await host.start({ from: await image() });
       await expect(host.connectToGuest(7100)).rejects.toThrow("No program listens on port 7100");
@@ -282,7 +282,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     let stderr = "";
     const peers: HostTcpConnection["peer"][] = [];
     const echoes: Promise<void>[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });

@@ -2,7 +2,7 @@
 
 Applications that exercise Kandelo as a product surface live here.
 
-- `browser-demos/` is the Vite app for the Kandelo web UI and retained browser labs. It consumes the browser host runtime from `host/src/browser-kernel-host.ts`; host/runtime code should not live under the app tree.
+- `browser-demos/` is the Vite app for the Kandelo web UI and retained browser labs. It consumes the browser host runtime from `host/src/owner/browser/computer.ts`; host/runtime code should not live under the app tree.
 - `spacefast-cors-proxy/` implements Playground's CORS protocol for
   Spacefast Functions, as an experimental separate proxy with approved Referer origins or
   packaged with a combined Kandelo deployment. Production

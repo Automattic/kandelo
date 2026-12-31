@@ -1,7 +1,7 @@
 import { beginPreviewNavigation, previewDocumentLoaded, previewRendered } from "./preview-progress";
 import { buildPreviewUrl, normalizePreviewPath, relativePathFromHref } from "./preview-url";
 import * as React from "react";
-import { useKernelHost, useWebPreview } from "../kernel-host/react";
+import { useActiveComputer, useWebPreview } from "../kernel-host/react";
 import { Framebuffer, type FramebufferProps } from "./Framebuffer";
 import { Modeset } from "./Modeset";
 import type { PrimarySurface } from "../../../../../web-libs/kandelo-session/src/kernel-host";
@@ -53,7 +53,7 @@ const WebPreviewPane = React.forwardRef<DisplayHandle, FramebufferProps & {
   preview: NonNullable<ReturnType<typeof useWebPreview>>;
   onDockControlsChange?: (controls: React.ReactNode | null) => void;
 }>(({ preview, autoFocus = false, onDockControlsChange, onChangeWebTarget }, ref) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [loading, setLoading] = React.useState(true);
   const [path, setPath] = React.useState(preview.initialPath ?? "/");
   const [iframeSrc, setIframeSrc] = React.useState(() => buildPreviewUrl(preview.url, preview.initialPath ?? "/"));

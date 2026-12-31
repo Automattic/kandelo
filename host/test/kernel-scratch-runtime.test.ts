@@ -9,7 +9,7 @@ import {
 } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const programs = [
@@ -62,8 +62,8 @@ async function runPtyFixture(programPath: string): Promise<{
   let output = "";
   let stderr = "";
   let sentInput = false;
-  let host: NodeKernelHost;
-  host = new NodeKernelHost({
+  let host: NodeComputer;
+  host = new NodeComputer({
     maxWorkers: 4,
     onStderr: (_pid, data) => {
       stderr += decoder.decode(data);

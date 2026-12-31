@@ -12,7 +12,7 @@ import {
   WAIT_ASYNC_DELIVERY_MAX_MS,
   WaitAsyncDeliveryBound,
   engineStrandsWaitAsyncDelivery,
-} from "../src/wait-async-delivery-bound";
+} from "../src/program/wait-async-delivery-bound";
 
 const USER_AGENTS = {
   safariMac:

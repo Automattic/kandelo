@@ -1,8 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { Shell, createShellTerminal } from "../../pages/kandelo/panes/Shell";
-import type { KernelHost } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../../web-libs/kandelo-session/src/kernel-host";
 import { ExchangeSession } from "../../../../web-libs/kandelo-session/src/exchange-session";
 
 const encoder = new TextEncoder();
@@ -53,7 +53,7 @@ const host = {
       close() {},
     };
   },
-} as unknown as KernelHost;
+} as unknown as ActiveComputer;
 
 function Fixture() {
   const [active, setActive] = React.useState("tty-1");
@@ -61,14 +61,14 @@ function Fixture() {
   const [terminals, setTerminals] = React.useState([
     createShellTerminal(1), createShellTerminal(2),
   ]);
-  return <KernelHostProvider host={host}>
+  return <ActiveComputerProvider host={host}>
     <button onClick={() => setActive("tty-1")}>TTY1</button>
     <button onClick={() => setActive("tty-2")}>TTY2</button>
     <button onClick={() => setVisible((current) => !current)}>Toggle terminal view</button>
     <button onClick={() => setTerminals([createShellTerminal(2)])}>Remove TTY1</button>
     <Shell visible={visible} autoFocus terminals={terminals} activeTerminalId={active}
       onActiveTerminalId={setActive} />
-  </KernelHostProvider>;
+  </ActiveComputerProvider>;
 }
 
 const root = createRoot(document.getElementById("root")!);

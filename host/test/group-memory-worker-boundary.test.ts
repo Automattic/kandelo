@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import * as G from '../src/generated/program-extensions';
 import { ABI_SYSCALLS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, CH_STATUS, CH_SYSCALL, CH_RETURN, CH_REQUEST_FLAGS, CH_TOTAL_SIZE, ERRNO } from '../src/generated/abi';
-import { WasmPosixKernel, getWasmPosixKernelRuntimeAccess } from '../src/kernel';
-import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
-import { allocateKernelScratchRegion } from '../src/kernel-scratch';
-import { resolveBinary } from '../src/binary-resolver';
+import { KernelInstance, getKernelInstanceRuntimeAccess } from '../src/kernel/instance';
+import { createKernelDriverTestDouble } from '../src/kernel/driver';
+import { allocateKernelScratchRegion } from '../src/kernel/scratch';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { NodeTimeProvider } from '../src/vfs/time';
-import { retryKernelEntryResult } from '../src/kernel-entry-retry';
-import type { GroupPlace } from '../src/group-place';
+import { retryKernelEntryResult } from '../src/kernel/entry-retry';
+import type { GroupPlace } from '../src/kernel/group-place';
 import { fixtureGroupBudget, orderMemoryGroup } from './support/fixture-memory-group';
 import { groupedFixture } from './support/grouped-fixture';
 
@@ -22,16 +22,16 @@ async function harness() {
   const io = new NodeTimeProvider();
   const config = { memoryGroups: fixtureGroupBudget(512 * 65536) };
   // The kernel reads and answers a program's requests in its memory.
-  let worker!: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
-  const kernel = new WasmPosixKernel(config, io, {
+  let worker!: ReturnType<typeof createKernelDriverTestDouble>;
+  const kernel = new KernelInstance(config, io, {
     getProcessAddressSpace: (pid: number) => (worker as any).processes.get(pid)?.source,
   });
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
-  const access = getWasmPosixKernelRuntimeAccess(kernel), instance = access.instance()!;
+  const access = getKernelInstanceRuntimeAccess(kernel), instance = access.instance()!;
   const scratch = allocateKernelScratchRegion(access.memory()!, instance.exports.kernel_alloc_scratch as (size: number) => number,
     CH_TOTAL_SIZE, 4, 'real kernel group host boundary', instance);
   startKernel(scratch, config);
-  worker = createCentralizedKernelWorkerTestDouble({ config, io });
+  worker = createKernelDriverTestDouble({ config, io });
   worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
   worker.testAuthority.initializeKernelForTest({ instance, gate: access.gate, mainScratch: scratch });
   // The kernel creates the group, and the process joins it before its image.

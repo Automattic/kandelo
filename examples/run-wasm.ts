@@ -2,7 +2,7 @@
  * run-wasm.ts — Run a single self-contained .wasm on the kernel.
  *
  * Unlike run-example.ts, this deliberately performs NO builtin-program
- * discovery: it boots a NodeKernelHost, spawns exactly the given module,
+ * discovery: it boots a NodeComputer, spawns exactly the given module,
  * and exits with the guest's status. Use it for standalone programs that
  * need no /bin tools (e.g. the Rust guest fixtures under programs/rust/),
  * where run-example's package-closure resolution is unnecessary overhead.
@@ -15,7 +15,7 @@
  */
 import { readFileSync } from "fs";
 import { resolve } from "path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeComputer } from "../host/src/owner/node/computer";
 
 async function main(): Promise<void> {
     const wasmArg = process.argv[2];
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
         bytes.byteOffset + bytes.byteLength,
     ) as ArrayBuffer;
 
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
         maxWorkers: 4,
         onStdout: (_pid, data) => process.stdout.write(data),
         onStderr: (_pid, data) => process.stderr.write(data),

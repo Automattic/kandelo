@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ForkResumeTable,
-} from "../src/fork-replay-events";
+} from "../src/program/fork-replay-events";
 
 function wasmFunction(): CallableFunction {
   const module = new WebAssembly.Module(new Uint8Array([

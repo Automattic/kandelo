@@ -1,8 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { TerminalDockControls } from "../../pages/kandelo/app/TerminalDockControls";
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
-import type { KernelHost } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
+import type { ActiveComputer } from "../../../../web-libs/kandelo-session/src/kernel-host";
 
 const removals: string[] = [];
 const stateRemovals: string[] = [];
@@ -10,10 +10,10 @@ const host = {
   removePty(path: string) {
     removals.push(path);
   },
-} as unknown as KernelHost;
+} as unknown as ActiveComputer;
 const root = createRoot(document.getElementById("root")!);
 root.render(
-  <KernelHostProvider host={host}>
+  <ActiveComputerProvider host={host}>
     <TerminalDockControls
       terminals={[
         { id: "tty-1", label: "TTY1", path: "/dev/pts/0" },
@@ -24,7 +24,7 @@ root.render(
       onAddTerminal={() => {}}
       onRemoveTerminalId={(id) => stateRemovals.push(id)}
     />
-  </KernelHostProvider>,
+  </ActiveComputerProvider>,
 );
 
 Object.assign(window, {

@@ -57,10 +57,10 @@ test("guest Rust reports native dependency execution and compiler limits", async
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { exerciseRustNativeDependencies }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { exerciseRustNativeDependencies }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ maxWorkers: 8 });
+      const host = new BrowserComputer({ maxWorkers: 8 });
       const name = `rust-native-dependencies-${crypto.randomUUID()}`;
       try {
         await internals(host).start({
@@ -73,7 +73,7 @@ test("guest Rust reports native dependency execution and compiler limits", async
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv, expectCompilerStackLimit,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-native-dependencies.ts"),
     });
     await test.info().attach("native-dependency-results", {

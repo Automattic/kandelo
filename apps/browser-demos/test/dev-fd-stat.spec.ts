@@ -6,7 +6,7 @@ const devFdStatBinary = buildProgramsFixture("programs/wasm32/dev-fd-stat.wasm")
 
 test.beforeAll(() => requireBuiltFixtures([devFdStatBinary]));
 
-test("devfs descriptor aliases preserve stat identity in BrowserKernel", async ({
+test("devfs descriptor aliases preserve stat identity in BrowserComputer", async ({
   page,
   baseURL,
 }) => {

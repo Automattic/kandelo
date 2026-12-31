@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { readProcesses, readSyscallCounts, readSyscallTrace } from "../src/process-answers";
-import { machineRequests } from "../src/machine-requests";
+import { readProcesses, readSyscallCounts, readSyscallTrace } from "../src/owner/process-answers";
+import { machineRequests } from "../src/kernel/serve-requests";
 
 /** A kernel Worker without a kernel, which answers with what `kernel` has. */
 function worker(kernel: Record<string, unknown>, ready = true) {

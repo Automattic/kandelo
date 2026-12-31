@@ -17,7 +17,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 
 import { ViteStartupOutput } from "./vite-startup-output";
-import type { HostDiagnostic } from "../host/src/host-diagnostic";
+import type { HostDiagnostic } from "../host/src/shared/host-diagnostic";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
 const BROWSER_DIR = resolve(REPO_ROOT, "apps/browser-demos");

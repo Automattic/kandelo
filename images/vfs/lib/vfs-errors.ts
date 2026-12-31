@@ -9,7 +9,7 @@
  * values, not for any filesystem behaviour, so they live here on their own.
  *
  * The values come from `ERRNO` in `../generated/abi`, generated from
- * `shared::Errno`. They used to be hand-written, which is how `exec-target.ts`
+ * `shared::Errno`. They used to be hand-written, which is how `kernel/exec-target.ts`
  * came to declare its own `EAGAIN`/`EFBIG`/`EIO`/`ENOEXEC` as well.
  *
  * # The sign convention, stated once

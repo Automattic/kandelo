@@ -3,7 +3,7 @@
   "tsconfig": "tsconfig.docs.json",
   "entryPoints": ["src/index.ts", "src/browser.ts"],
   "out": "docs",
-  "name": "wasm-posix-host",
+  "name": "@kandelo/host",
   "readme": "none",
   "excludePrivate": true,
   "excludeInternal": true,

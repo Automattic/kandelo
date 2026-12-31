@@ -5,10 +5,10 @@ import { crashSource, engineCrashes } from "../../../host/test/support/engine-cr
 // Kandelo knows a crash only by the words of the engine, and engines change
 // them. So this crashes for real, in a Worker as programs do, and gives the
 // text to the classifier that browsers get. A new browser that fails here
-// needs its text in host/src/trap-signals.ts.
+// needs its text in host/src/program/trap-signals.ts.
 test("@trap-signal knows every crash of this engine", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/trap-signals.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/src/program/trap-signals.ts", import.meta.url));
   const seen = await page.evaluate(async ({ url, source, crashes }) => {
     const { classifyWasmCrashSignal } = await import(/* @vite-ignore */ url);
     const script = URL.createObjectURL(new Blob([

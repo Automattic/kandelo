@@ -15,9 +15,9 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { sharedMemoryProgramPath } from "../src/program/shared-memory-program";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -70,7 +70,7 @@ describe("old-stack GL after the Rust GPU switch", () => {
     const append = (streams: Map<number, string>) => (pid: number, bytes: Uint8Array) => {
       streams.set(pid, (streams.get(pid) ?? "") + decoder.decode(bytes));
     };
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxPages: 2048,
       onStdout: append(stdout),
       onStderr: append(stderr),

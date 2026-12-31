@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { compileSyscallSubmitModules } from "../src/syscall-submit";
+import { compileSyscallSubmitModules } from "../src/program/syscall-submit";
 
 // The kernel worker compiles the memory64 submit module only on an engine
-// with memory64 (host/src/syscall-submit.ts). Bun's JavaScriptCore has none,
+// with memory64 (host/src/program/syscall-submit.ts). Bun's JavaScriptCore has none,
 // and its kernel must still start for memory32 programs.
 const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const NOT_A_MODULE = new Uint8Array([0x01, 0x02, 0x03]);

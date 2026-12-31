@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { ProcessMemoryCreatorGate } from "../src/kernel/process-memory-creator-gate";
 import {
   awaitGracefulKernelRealmDestroyOutcome,
   closeKernelRealmStorage,
   kernelRealmDestroyResult,
   PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS,
   readKernelRealmDestroyResult,
-} from "../src/kernel-realm-destroy";
+} from "../src/shared/kernel-realm-destroy";
 
 describe("kernel realm destroy result", () => {
   it.each([false, true])("drains rejected initialization cleanup before destroy and preserves its lock on failure (%s)", async (closeFails) => {
@@ -101,7 +101,7 @@ describe("kernel realm destroy result", () => {
     vi.useFakeTimers();
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       const internal = internals(host) as unknown as {
         workerStarted: boolean;
         initialized: boolean;
@@ -160,7 +160,7 @@ describe("kernel realm destroy result", () => {
   });
 
   it("keeps a Node shutdown sync failure available after teardown", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     const internal = internals(host) as unknown as {
       workerStarted: boolean;
       initialized: boolean;

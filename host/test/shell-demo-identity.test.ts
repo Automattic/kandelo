@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 // Register through the same entry point both image builders call, so this
 // suite exercises the set the images actually ship rather than one helper
 // inside it. Presence in a BUILT image is guarded separately, by
@@ -18,7 +18,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 // resolve bash`) without also publishing it as an installed package throws
 // rather than returning null — a genuinely ambiguous multi-tier state should
 // fail loudly, not be silently treated as "missing" (see
-// tryResolveBinarySetFromTiers in binary-resolver.ts). This suite only wants
+// tryResolveBinarySetFromTiers in shared/binary-resolver.ts). This suite only wants
 // to know "is a usable bash.wasm available", so any failure means skip.
 let SHELL_WASM: string | null;
 try {

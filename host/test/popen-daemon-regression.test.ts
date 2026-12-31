@@ -9,7 +9,7 @@
  *    kernel now reserves PID 1 and allocates every user-process PID itself.
  */
 import { describe, it, expect } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const shellBinary = tryResolveBinary("programs/dash.wasm");

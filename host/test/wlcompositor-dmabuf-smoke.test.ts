@@ -3,7 +3,7 @@
  * zwp_linux_dmabuf_v1 (instead of wl_shm) and composites it to card0.
  *
  * Spawns the compositor (programs/wlcompositor/wlcompositor.c) and a dmabuf
- * client (programs/wlcompositor/wldmabuf-test.c) under one NodeKernelHost,
+ * client (programs/wlcompositor/wldmabuf-test.c) under one NodeComputer,
  * talking over the real AF_UNIX socket at /tmp/wayland-0. The client:
  *
  *   - binds zwp_linux_dmabuf_v1 and confirms it advertises the buffer's
@@ -25,8 +25,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRangeRecord } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
@@ -71,7 +71,7 @@ describe.skip("wlcompositor — composites a zwp_linux_dmabuf_v1 client buffer",
 
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

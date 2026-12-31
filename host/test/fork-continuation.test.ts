@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   readLinkedFrameFormat,
   type LinkedFrameFormatDescriptor,
-} from "../src/fork-continuation";
+} from "../src/program/fork-continuation";
 import {
   WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
   WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,

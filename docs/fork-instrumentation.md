@@ -1581,7 +1581,7 @@ exception catalogs, and only then applies the process table journal and
 activation replay.
 
 Mutable Dylink `GOT.func` imports are part of that saved module state.
-During fresh-child instantiation, the host (`host/src/fork-module-imports.ts`)
+During fresh-child instantiation, the host (`host/src/program/fork-module-imports.ts`)
 reads the saved values of those globals and initializes each loader-owned GOT
 cell with the exact parent table index. It does not search the
 not-yet-restored main table and append a duplicate function. Duplicate
@@ -2431,7 +2431,7 @@ address space is full. Each continuation restores the locals its function
 still reads and calls the next frame's continuation directly, so the resumed
 stack is a real chain of engine frames. The innermost calls a leaf that
 returns the fork result, in the child, in the parent and after a failed
-fork alike (`host/src/fork-on-demand-resume.ts`). Memory64 programs resume the
+fork alike (`host/src/program/fork-on-demand-resume.ts`). Memory64 programs resume the
 same way: the accessors, node links and cursors are 64-bit, and generated
 code addresses memory with the program's pointer type. A pthread that forks
 resumes the same way in its own Worker, with its start function as the
@@ -2464,7 +2464,7 @@ library. A stack that crosses both replay and on-demand activations fails
 its resume loudly, because neither kind can resume the other's frames.
 
 One generator serves the whole kernel, in its own Worker
-(`host/src/fork-resume-service.ts`), so generating never delays another
+(`host/src/program/fork-resume-service.ts`), so generating never delays another
 process's syscalls. A process or thread Worker connects at its first need:
 it hands one end of a new `MessageChannel` and a small shared response
 buffer to the kernel worker, which starts the generator Worker if none
@@ -2493,7 +2493,7 @@ each later launch of the same program with them, so a later fork child
 resuming a known stack never waits. JavaScriptCore charges declared
 maxima at construction, so the host's reservation budget counts the
 kernel's one generator (`forkResumeGeneratorMaxPages` in
-`host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
+`host/src/shared/runtime-memory-profile.ts`). The 64 MiB base is provisional and
 covers generating for function bodies up to about 300 KB; a larger body
 makes the generator trap, and the requesting Worker reports the trap with
 the generator's memory use. The generator works on one frame at a time and
@@ -2889,7 +2889,7 @@ the global or table of another module. Each is a record of its own, with the
 module and the number of the import. An import without a record, such as a GOT
 cell or the program's function table, is made by the child's host as in the
 parent. The host works this out at a thread's first fork
-(`host/src/fork-module-imports.ts`).
+(`host/src/program/fork-module-imports.ts`).
 
 ### How references are saved
 
@@ -3193,7 +3193,7 @@ every function export is a possible target of indirect calls through
 `__indirect_function_table`, even with no element segment naming it:
 `dlsym(RTLD_DEFAULT, name)` and a side module's `GOT.func` relocation
 append the export to that table at run time (`symbolAddress` in
-`host/src/dylink.ts`). Otherwise a call through such a pointer would have
+`host/src/program/dylink.ts`). Otherwise a call through such a pointer would have
 no targets, would be treated as never returning, and the frames above a
 later fork would not be instrumented. What the module may assume about
 side modules is

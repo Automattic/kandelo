@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWasmPosixKernelTestHarness } from "../src/kernel";
-import type { PlatformIO } from "../src/types";
+import { createKernelInstanceTestHarness } from "../src/kernel/instance";
+import type { PlatformIO } from "../src/shared/types";
 
 const KERNEL_CONFIG = {
 };
@@ -14,7 +14,7 @@ function createKernelBridge(entries: Array<{ name: string; type: number; ino: nu
     close: vi.fn(() => 0),
   };
   const memory = new WebAssembly.Memory({ initial: 1 });
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     config: KERNEL_CONFIG,
     io: io as unknown as PlatformIO,
     memory,

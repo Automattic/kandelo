@@ -1,5 +1,5 @@
 import { getPreviewProgress } from "../panes/preview-progress";
-import type { DmesgLine, GalleryItem, KernelHost, PtyHandle } from '../../../../../web-libs/kandelo-session/src/kernel-host';
+import type { DmesgLine, GalleryItem, ActiveComputer, PtyHandle } from '../../../../../web-libs/kandelo-session/src/kernel-host';
 import type { ShellTerminal } from '../panes/Shell';
 import { galleryItemUrl } from '../url-state';
 import { contracts, guestPath, ToolError, type Schema } from './contract';
@@ -11,7 +11,7 @@ import { builtInTool, objectSchema, registerTool } from './registry';
 import { announceGuestScript, getWebMcpRuntimeCapabilities, jobStreams, listGuestDirectory, startGuestJob, readGuestJob, readGuestFile, writeGuestFile } from './runtime';
 
 export interface AppBindings {
-  host: KernelHost;
+  host: ActiveComputer;
   terminals: ShellTerminal[];
   activeTerminalId: string;
   createTerminal(activate: boolean): ShellTerminal;
@@ -48,7 +48,7 @@ function canonical(value: unknown): unknown {
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, canonical(entry)]));
 }
-const documentRequests = new WeakMap<KernelHost, Map<string, RetryRecord>>();
+const documentRequests = new WeakMap<ActiveComputer, Map<string, RetryRecord>>();
 
 interface TerminalRecord { terminal: ShellTerminal; output: OutputBuffer; pty?: PtyHandle; pending?: Promise<void>; error?: string; off?: () => void; queue: Promise<void> }
 

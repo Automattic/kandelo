@@ -1,7 +1,7 @@
-import { type CentralizedKernelWorker } from '../../src/kernel-worker';
-import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/memory-group-launch';
-import { isJavaScriptCoreUserAgent } from '../../src/user-agent';
+import { type KernelDriver } from '../../src/kernel/driver';
+import { retryKernelEntryResult as retry } from '../../src/kernel/entry-retry';
+import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/shared/memory-group-launch';
+import { isJavaScriptCoreUserAgent } from '../../src/shared/user-agent';
 import { ERRNO } from '../../src/generated/abi';
 import { orderTestProcess } from './test-process';
 
@@ -22,7 +22,7 @@ export const GROUP_HOLDER_PATH = '/bin/group-holder';
 /** A new memory group in a kernel that no host runs programs for. Its
  * processes have it from the moment they are ordered. */
 export async function orderMemoryGroup(
-  kernel: CentralizedKernelWorker,
+  kernel: KernelDriver,
   attributes: MemoryGroupAttributes & { readonly name: string },
 ): Promise<{ readonly group: number; join(): Promise<number> }> {
   const group = await madeBy(kernel, () => retry(() => orderTestProcess(kernel, { memoryGroup: { create: attributes } })));
@@ -42,7 +42,7 @@ export async function orderMemoryGroup(
  * The holder is one of its images.
  */
 export async function fixtureMemoryGroup(
-  kernel: CentralizedKernelWorker,
+  kernel: KernelDriver,
   programs: { launch(program: { path: string; memoryGroup: MemoryGroupLaunch }): Promise<number> },
   attributes: MemoryGroupAttributes & { readonly name: string },
 ): Promise<{ readonly group: number }> {
@@ -50,7 +50,7 @@ export async function fixtureMemoryGroup(
 }
 
 /** How many frames of `group` a device may still touch. */
-export async function pinnedFrames(kernel: CentralizedKernelWorker, group: number): Promise<number> {
+export async function pinnedFrames(kernel: KernelDriver, group: number): Promise<number> {
   for (;;) {
     const ledger = await retry(() => kernel.memoryGroups.ledger(group));
     if (typeof ledger !== 'number') return ledger.backing?.devicePinnedFrames ?? 0;
@@ -60,7 +60,7 @@ export async function pinnedFrames(kernel: CentralizedKernelWorker, group: numbe
   }
 }
 
-async function madeBy(kernel: CentralizedKernelWorker, start: () => Promise<unknown>): Promise<number> {
+async function madeBy(kernel: KernelDriver, start: () => Promise<unknown>): Promise<number> {
   const known = kernel.memoryGroups.list();
   await start();
   const group = kernel.memoryGroups.list().find((id) => !known.includes(id));

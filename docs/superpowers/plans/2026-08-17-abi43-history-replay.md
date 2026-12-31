@@ -298,8 +298,8 @@ git cherry-pick "$design_head" "$plan_head"
   `docs/superpowers/specs/2026-08-17-posix-spawn-postcommit-liveness-design.md`
 - Create:
   `docs/superpowers/plans/2026-08-17-posix-spawn-postcommit-liveness.md`
-- Modify: `host/src/node-kernel-worker-entry.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
 - Modify: `host/test/spawn-host-parity.test.ts`
 
 **Interfaces:**

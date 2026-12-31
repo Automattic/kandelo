@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { WorkerAdapter, WorkerHandle } from "../src/worker-adapter";
-import { runWorkerSupervisor, type SupervisorPort } from "../src/worker-supervisor";
-import { SupervisedWorkerAdapter } from "../src/supervised-worker-adapter";
-import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../src/worker-supervisor-protocol";
+import type { WorkerAdapter, WorkerHandle } from "../src/shared/worker-adapter";
+import { runWorkerSupervisor, type SupervisorPort } from "../src/supervisor/supervisor";
+import { SupervisedWorkerAdapter } from "../src/kernel/supervised-worker-adapter";
+import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../src/supervisor/protocol";
 
 // The Worker supervisor's lifecycle, driven with fake Workers:
 // - [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] on

@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinaries } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
-import type { WasmModuleCacheStats } from "../src/wasm-module-cache";
+import type { WasmModuleCacheStats } from "../src/kernel/wasm-module-cache";
 
 // The kernel worker compiles each distinct program once and shares the
 // module across spawn, exec, fork and threads; these cases run the real Node
@@ -43,11 +43,11 @@ function closedAsset(url: string, path: string): ClosedLazyAsset {
 }
 
 async function withShellHost<T>(
-  run: (host: NodeKernelHost, output: () => string) => Promise<T>,
+  run: (host: NodeComputer, output: () => string) => Promise<T>,
 ): Promise<T> {
   let output = "";
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => { output += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { output += decoder.decode(bytes); },
   });
@@ -63,7 +63,7 @@ async function withShellHost<T>(
   }
 }
 
-async function bash(host: NodeKernelHost, script: string): Promise<number> {
+async function bash(host: NodeComputer, script: string): Promise<number> {
   const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script], {
     env: ["PATH=/usr/bin:/bin", "HOME=/root"],
     uid: 0,

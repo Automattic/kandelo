@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { expect, test, type Page } from "../playwright-test";
 import { zipSync } from "fflate";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
@@ -18,14 +18,14 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   return page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, path, executable, lazyUrlMap }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     let stdout = "";
     let stderr = "";
     const downloads: Array<{ id: string; url: string; status: string }> = [];
     const diagnostics: Array<{ source: string; message: string }> = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onHostDiagnostic: (diagnostic: { source: string; message: string }) => diagnostics.push(diagnostic),
       onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },

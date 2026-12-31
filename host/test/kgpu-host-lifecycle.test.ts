@@ -6,8 +6,8 @@
 // proven gone, since one that may still run could write frames a reset releases.
 import { describe, expect, it, vi } from "vitest";
 import { KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
-import { MockWorkerHandle } from "../src/worker-adapter";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
+import { MockWorkerHandle } from "../src/shared/worker-adapter";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
 import {
   DEVICE_NOTICE_WIRE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,

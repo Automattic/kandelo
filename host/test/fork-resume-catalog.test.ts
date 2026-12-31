@@ -10,7 +10,7 @@ import {
   FORK_RESUME_CATALOG_VERSION,
   forkResumeSourceFromInstance,
   readForkResumeCatalog,
-} from "../src/fork-resume-catalog";
+} from "../src/program/fork-resume-catalog";
 
 function uleb128(value: number): number[] {
   const bytes: number[] = [];

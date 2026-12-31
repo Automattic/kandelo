@@ -4,7 +4,7 @@ set -euo pipefail
 # Build and run libc-test tests in a headless browser.
 #
 # Builds the same wasm binaries as run-libc-tests.sh, then executes them
-# via Playwright + BrowserKernel instead of Node.js.
+# via Playwright + BrowserComputer instead of Node.js.
 #
 # Usage:
 #   scripts/run-browser-libc-tests.sh                    # run all categories

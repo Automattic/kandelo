@@ -1,9 +1,9 @@
 // Modeset pane — mirrors the Framebuffer pane: never spawns the renderer,
 // only attaches an OffscreenCanvas + stats SAB for the kernel-worker's
-// vblank pump. Stats slot layout is set by tickVblank in kernel-worker.ts.
+// vblank pump. Stats slot layout is set by tickVblank in kernel/driver.ts.
 
 import * as React from "react";
-import { useDemoExchange, useKernelHost, usePresentation, useStatus } from "../kernel-host/react";
+import { useDemoExchange, useActiveComputer, usePresentation, useStatus } from "../kernel-host/react";
 import {
   KMS_PRIMARY_CRTC,
   type KmsDisplayHandle,
@@ -82,7 +82,7 @@ const ZERO_STATS: KmsStats = {
 };
 
 export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PRIMARY_CRTC, onDockControlsChange, onOwnerChange, activityTerminalPath }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   // Dropping files on the display (KMS, or a Wayland desktop drawn on it)
   // offers them to the machine through Kandelo exchange.
@@ -140,7 +140,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   // Mount the host's display canvas for this CRTC rather than rendering one:
   // a program's WebGL context is bound to that canvas for good, so a
   // remounted pane must show the same element (see
-  // KernelHost.kmsDisplayCanvas). The slot is React-childless, so React
+  // ActiveComputer.kmsDisplayCanvas). The slot is React-childless, so React
   // never reconciles the canvas; on unmount the canvas leaves with the old
   // slot, and the next mount's appendChild moves it here.
   //

@@ -19,7 +19,7 @@ git grep -n "RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK"
 `Worker.terminate()` on a worker blocked in `Atomics.wait()` or
 `memory.atomic.wait32` can leave it blocked, so its OS thread and committed
 memory are not freed. In Kandelo every process and thread worker spends
-nearly all its life in such a wait (the JS side in `worker-main.ts`, or
+nearly all its life in such a wait (the JS side in `program/main.ts`, or
 `memory.atomic.wait32` in the musl channel glue), waiting for the kernel to
 service a syscall. Where the defect is present, tearing a machine down by
 terminating those workers leaks all of them, and repeatedly booting or
@@ -48,7 +48,7 @@ its own exit path so it returns to an idle JS event loop, which `terminate()`
 *can* reclaim on every runtime, including the affected ones:
 
 1. **`crates/kernel/src/wasm_api/channel_request.rs` → `kernel_channel_retire`**,
-   which `beginKernelTeardown()` in `host/src/kernel-worker.ts` calls for each
+   which `beginKernelTeardown()` in `host/src/kernel/driver.ts` calls for each
    thread (main threads and pthreads): a thread that waits for the answer to a
    system call gets `EINTR` and `SIGKILL` in the channel's signal slot, whatever
    it waits for. What it asks later is answered in the same way.
@@ -59,12 +59,12 @@ its own exit path so it returns to an idle JS event loop, which `terminate()`
    `SYS_exit_group` over the channel and then spins `for(;;) SYS_exit`, re-parking
    the worker in `Atomics.wait` — the exact un-reclaimable state we are escaping.
    The `_Noreturn` import is followed by an `unreachable` trap.
-3. **`host/src/worker-main.ts`** — catches the `unreachable` trap as a clean
+3. **`host/src/program/main.ts`** — catches the `unreachable` trap as a clean
    exit, posts `{exit}`, and the worker returns to its idle JS event loop.
 4. **The kernel** (`crates/runtime-core/src/program_control/`) asks for that wake
    when the machine shuts down, waits up to 1.5 s (`COOPERATIVE_EXIT_MS`) for
    the programs to leave, and has the host end the rest by force
-   (`host/src/program-driver.ts`, on both hosts).
+   (`host/src/kernel/program-driver.ts`, on both hosts).
 
 ## Single-process variant: `terminate_process` (machine switch)
 
@@ -129,13 +129,13 @@ All carry the registry tag:
 
 - `libc/glue/channel_syscall.c` — the `signum == 9` branch in
   `__deliver_pending_signal` calling `kernel_exit`.
-- `host/src/kernel-worker.ts` — `beginKernelTeardown()` and
+- `host/src/kernel/driver.ts` — `beginKernelTeardown()` and
   `killBlockedProcessForTeardown()` (per-pid).
 - `crates/kernel/src/wasm_api/channel_request.rs` — `kernel_channel_retire` and
   `leave_unasked`.
 - `crates/runtime-core/src/program_control/mod.rs` — `COOPERATIVE_EXIT_MS`, the
   wait for woken programs at shutdown.
-- `host/src/end-computer.ts` — `endPrograms`, which starts it.
+- `host/src/kernel/end-computer.ts` — `endPrograms`, which starts it.
 
 Note the musl glue change means every program binary must be **relinked** to pick
 up the new `kernel_exit`-on-SIGKILL behavior; CI rebuilds them from source.

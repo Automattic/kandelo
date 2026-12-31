@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import { resolveBinary } from '../src/binary-resolver';
-import { readWasmCustomSectionPayload } from '../src/constants';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import { resolveBinary } from '../src/shared/binary-resolver';
+import { readWasmCustomSectionPayload } from '../src/shared/constants';
 import * as G from '../src/generated/program-extensions';
 import { parseKandeloDemoConfig } from '../../web-libs/kandelo-session/src/demo-config';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 // This is a prepared-product check: absent canonical output must fail. It
@@ -15,7 +15,7 @@ import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 it('shared-desktop-node-startup: runs ordinary and grouped commands from the canonical shell and reclaims their families', async () => {
   let stdout = '', stderr = '';
   const diagnostics: unknown[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event),

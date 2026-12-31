@@ -1,9 +1,9 @@
-import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
-import { encodeOwnerProgram } from "../../src/owner-program";
-import type { ProcessMemories } from "../../src/process-memories";
-import { ProgramRuntime } from "../../src/program-runtime";
-import type { WorkerAdapter } from "../../src/worker-adapter";
+import type { KernelDriver } from "../../src/kernel/driver";
+import type { MemoryGroupLaunch } from "../../src/shared/memory-group-launch";
+import { encodeOwnerProgram } from "../../src/shared/owner-program";
+import type { ProcessMemories } from "../../src/kernel/process-memories";
+import { ProgramRuntime } from "../../src/kernel/program-runtime";
+import type { WorkerAdapter } from "../../src/shared/worker-adapter";
 
 /** A program for `launch`: a file of the machine. */
 export interface FixtureProgram {
@@ -18,7 +18,7 @@ export interface FixtureProgram {
  * entry does for a machine. The fixture passes `callbacks` to the kernel and
  * calls `open` once that is initialized.
  */
-export function fixturePrograms(kernel: () => CentralizedKernelWorker, options: {
+export function fixturePrograms(kernel: () => KernelDriver, options: {
   readonly adapter: Pick<WorkerAdapter, "createWorker">;
   /** A diagnostic of the host. */
   readonly report: (message: string) => void;

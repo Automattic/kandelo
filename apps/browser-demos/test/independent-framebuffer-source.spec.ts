@@ -7,7 +7,7 @@ const session = process.env.R458_SESSION_SOURCE ?? fileURLToPath(new URL("../../
 declare global {
   interface Window {
     __independentFrame: { canvas: HTMLCanvasElement; registry: import("../../../host/src/framebuffer/registry").FramebufferRegistry; stop(): void };
-    __restart: { host: import("../../../web-libs/kandelo-session/src/kernel-host").LiveKernelHost;
+    __restart: { host: import("../../../web-libs/kandelo-session/src/kernel-host").ActiveComputer;
       spawns: Array<{ path: string; argv: string[] }> };
   }
 }
@@ -47,7 +47,7 @@ test("a terminal restart retains the program selected before its asynchronous wa
   await page.goto("/terminate-atomics-test.html");
   await page.clock.install();
   await page.evaluate(async url => {
-    const { LiveKernelHost } = await import(/* @vite-ignore */ url);
+    const { ActiveComputer } = await import(/* @vite-ignore */ url);
     const spawns: Array<{ path: string; argv: string[] }> = [];
     const active = new Set<number>();
     const exits = new Map<number, (status: number) => void>();
@@ -61,7 +61,7 @@ test("a terminal restart retains the program selected before its asynchronous wa
       terminateProcess: async (pid: number) => { exits.get(pid)?.(0); },
       enumProcs: async () => [...active].map(pid => ({ pid, ppid: 0, uid: 0, gid: 0, vsizeBytes: 0, state: "R", comm: "login", cmdline: "login" })),
     };
-    const host = new LiveKernelHost({ kernel, status: "running" });
+    const host = new ActiveComputer({ kernel, status: "running" });
     const policy = { initial: { programPath: "/bin/first", argv: ["first"] },
       afterExit: { programPath: "/bin/chosen", argv: ["chosen"] }, shortRunThresholdMs: 0,
       initialRestartDelayMs: 31_337, maximumRestartDelayMs: 31_337 };
@@ -92,7 +92,7 @@ test("the reusable framebuffer consumer retains independent-storage validation",
   await page.goto("/terminate-atomics-test.html");
   await page.evaluate(async ({ rendererUrl, sessionUrl }) => {
     const { FramebufferRegistry } = await import(/* @vite-ignore */ rendererUrl);
-    const { LiveKernelHost } = await import(/* @vite-ignore */ sessionUrl);
+    const { ActiveComputer } = await import(/* @vite-ignore */ sessionUrl);
     const registry = new FramebufferRegistry();
     registry.bind({ pid: 7, addr: 0, len: 0, w: 1, h: 1, stride: 4, fmt: "BGRA32" });
     registry.fbWrite(7, 0, new Uint8Array([1, 2, 3, 0]));
@@ -100,7 +100,7 @@ test("the reusable framebuffer consumer retains independent-storage validation",
     const kernel = { framebuffers: registry, enumProcs: async () => [],
       spawn: async () => { throw new Error("not a process-launch fixture"); },
       onPtyOutput() {}, ptyWrite() {}, ptyResize() {} };
-    const host = new LiveKernelHost({ kernel, status: "running" });
+    const host = new ActiveComputer({ kernel, status: "running" });
     const handle = host.attachFramebuffer(canvas);
     window.__independentFrame = { canvas, registry, stop: () => { handle.close(); host.detachKernel(); } };
   }, { rendererUrl: `/@fs${renderer}`, sessionUrl: `/@fs${session}` });

@@ -4,7 +4,7 @@
 // one has exited and the kernel's exit path has released the binding. The
 // display panes' dock actions use this before typing their own command.
 
-import type { KernelHost } from "./kernel-host";
+import type { ActiveComputer } from "./kernel-host";
 
 /** POSIX SIGTERM. Default disposition terminates a process with no handler. */
 export const SIGTERM = 15;
@@ -17,7 +17,7 @@ export const SIGTERM = 15;
  * sees Ctrl+C as a signal.
  */
 export async function stopDeviceOwner(
-  host: KernelHost,
+  host: ActiveComputer,
   pid: number,
   options: {
     waitForRelease?: (pid: number, signal: AbortSignal) => Promise<void>;
@@ -56,7 +56,7 @@ export async function stopDeviceOwner(
  * caller.
  */
 export function waitForProcessExit(
-  host: KernelHost,
+  host: ActiveComputer,
   pid: number,
   options: { signal?: AbortSignal } = {},
 ): Promise<void> {

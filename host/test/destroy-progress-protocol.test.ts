@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import type {
   DestroyProgressEvent as BrowserEvent,
   DestroyProgressMessage as BrowserMessage,
-} from "../src/browser-kernel-protocol";
+} from "../src/owner/browser/messages";
 import type {
   DestroyProgressEvent as NodeEvent,
-} from "../src/node-kernel-protocol";
+} from "../src/owner/node/messages";
 
 describe("destroy_progress protocol", () => {
   it("describes cumulative teardown counts", () => {

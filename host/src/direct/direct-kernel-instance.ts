@@ -3,7 +3,7 @@
 // A process Worker instantiates the kernel module itself, on the kernel's
 // shared memory, installs the stack and TLS block the kernel Worker
 // allocated for it, and hands the syscall submit module
-// (host/src/syscall-submit.ts) the kernel's `kernel_direct_syscall` export as
+// (host/src/program/syscall-submit.ts) the kernel's `kernel_direct_syscall` export as
 // a plain Wasm import. Eligible syscalls then run in this thread with no
 // JavaScript and no cross-Worker wakeup.
 //
@@ -15,15 +15,15 @@
 // the syscall entry. The kernel reaches this process's memory only through
 // the bridge module below, which is bound to this one pid.
 
-import type { directoryImports, LentKernelMemory } from "../directory-imports";
+import type { directoryImports, LentKernelMemory } from "../program/directory-imports";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./direct-workers";
 import type { HostMountRoot } from "../vfs/host-lookups";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
-import { synchronizeReceivedSharedWasmMemory } from "../shared-wasm-memory-growth";
+import { synchronizeReceivedSharedWasmMemory } from "../program/shared-wasm-memory-growth";
 import { realtimeClockReader } from "../vfs/time";
-import { noteKernelMemoryInstance } from "../wasm-instance-retention";
-import { createHeapSafepointImport } from "../heap-safepoint";
-import { isJavaScriptCoreRuntime, isJavaScriptCoreUserAgent } from "../user-agent";
+import { noteKernelMemoryInstance } from "../program/wasm-instance-retention";
+import { createHeapSafepointImport } from "../program/heap-safepoint";
+import { isJavaScriptCoreRuntime, isJavaScriptCoreUserAgent } from "../shared/user-agent";
 import { hasMultiMemory, scriptGuestBridge, scriptProcSlots, type ProcSlots } from "./script-bridge";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
@@ -39,7 +39,7 @@ import { hasMultiMemory, scriptGuestBridge, scriptProcSlots, type ProcSlots } fr
 // counted would block every later grow. The browser host ends a Worker only
 // after its drain. Bun checks the memory's size around the instantiation and
 // creates the instance again after a grow, as for process memory
-// (instance-memory-size.ts, which explains why the check is complete). The
+// (program/instance-memory-size.ts, which explains why the check is complete). The
 // kernel module's start function only finds that its memory is initialized,
 // so it may run again; the bridge has none.
 const GROW_GATE_GROWING = 1 << 31;
@@ -223,7 +223,7 @@ const GETRANDOM_MAX_BYTES = 65_536;
  * current buffer, or return -1. A shared Memory only grows, so the proof
  * stays valid for the synchronous write that follows.
  *
- * WHY local: kernel-scratch.ts holds the kernel Worker's range checks, but it
+ * WHY local: kernel/scratch.ts holds the kernel Worker's range checks, but it
  * is not in the process-Worker bundle, and every byte of that bundle costs
  * memory in every process. This is the same arithmetic for a wasm32 kernel.
  */
@@ -441,7 +441,7 @@ export function attachDirectKernel(
 }
 
 /** A kernel instance not yet bound to a process: see `prepareDirectKernel`. */
-interface KernelInstance {
+interface ThreadKernelInstance {
   kernelId: number;
   /** The kernel module instantiated on the shared kernel memory. */
   instance: WebAssembly.Instance;
@@ -461,7 +461,7 @@ interface KernelInstance {
 /** What this Worker's prepared instance was made from. */
 let preparation: DirectKernelPreparation | null = null;
 /** An instance prepared ahead of this realm's next attach. */
-let prepared: KernelInstance | null = null;
+let prepared: ThreadKernelInstance | null = null;
 
 /** The kernel memory this realm prepared an instance on, if any. */
 export function preparedKernelMemory(): WebAssembly.Memory | undefined {
@@ -474,7 +474,7 @@ let attachedSlots: ProcSlots | null = null;
 /**
  * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Let go of
  * this Worker's in-thread kernel, so the Worker's drain can collect its
- * instances (wasm-instance-retention.ts): one prepared for an attach that
+ * instances (program/wasm-instance-retention.ts): one prepared for an attach that
  * will not come, and the bridge of the one that attached. Call it only once
  * the Worker runs no more guest code.
  *
@@ -517,7 +517,7 @@ export function prepareDirectKernel(next: DirectKernelPreparation): void {
   }
 }
 
-function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
+function instantiateKernel(source: DirectKernelPreparation): ThreadKernelInstance {
   const { kernelId, module, memory, imports, growGate } = source;
   const slotsExports = new WebAssembly.Instance(procSlots()).exports as Record<string, WebAssembly.ExportValue>;
   const script = hasMultiMemory() ? undefined : scriptProcSlots();
@@ -707,7 +707,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
 }
 
 /** The prepared instance if it belongs to this attachment's kernel. */
-function takePrepared(kernelId: number): KernelInstance | null {
+function takePrepared(kernelId: number): ThreadKernelInstance | null {
   const instance = prepared;
   prepared = null;
   return instance !== null && instance.kernelId === kernelId ? instance : null;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MemoryGroupImportGuard } from '../src/memory-group-import-guard';
-import { trapProcessWorker } from '../src/process-trap';
+import { MemoryGroupImportGuard } from '../src/program/memory-group-import-guard';
+import { trapProcessWorker } from '../src/program/process-trap';
 
 const guest = new WebAssembly.Module(new Uint8Array([
   0,97,115,109,1,0,0,0,1,9,2,96,1,127,0,96,0,1,127,2,13,1,4,104,

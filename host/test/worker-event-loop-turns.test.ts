@@ -6,7 +6,7 @@
  * launches. These cover which engines take turns, when, and that they end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FIRST_TURN_DELAY_MS, LAST_TURN_DELAY_MS, WorkerEventLoopTurns } from "../src/worker-event-loop-turns";
+import { FIRST_TURN_DELAY_MS, LAST_TURN_DELAY_MS, WorkerEventLoopTurns } from "../src/program/worker-event-loop-turns";
 
 const WEBKIT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
   + "(KHTML, like Gecko) Version/27.0.1 Safari/605.1.15";

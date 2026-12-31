@@ -1,7 +1,7 @@
 /**
  * Host clipboard paste, end to end on the Node host, minus the browser:
  *
- *   NodeKernelHost.offerClipboardText(text)
+ *   NodeComputer.offerClipboardText(text)
  *     → /dev/kandelo/clipboard → kclipd (programs/kclipd.c)
  *     → ext_data_control_v1 set_selection in wlcompositor
  *     → a Wayland client (wlclip-test paste) receives the offer and reads
@@ -10,14 +10,14 @@
  * The offer resolves only once kclipd has installed the selection, which is
  * what lets the browser deliver the user's paste chord afterwards. A later
  * in-desktop copy replaces kclipd's selection — and kclipd reports it back
- * (copy-out), which NodeKernelHost.waitForGuestClipboardText returns — and
+ * (copy-out), which NodeComputer.waitForGuestClipboardText returns — and
  * a later host offer replaces that. kclipd's own selections are never
  * reported back. Skips if the binaries aren't built.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const kclipdBin = tryResolveBinary("programs/wayland-demo/kclipd.wasm");
@@ -60,7 +60,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
       const byPid = new Map<number, string>();
       let all = "";
       let err = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (pid, data) => {
           const text = new TextDecoder().decode(data);
           all += text;

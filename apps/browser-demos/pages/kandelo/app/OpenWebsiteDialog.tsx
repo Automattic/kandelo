@@ -1,12 +1,12 @@
 import * as React from "react";
-import { useKernelHost } from "../kernel-host/react";
+import { useActiveComputer } from "../kernel-host/react";
 import { parseWebPreviewAddress, type WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
 import type { RemoteSessionSnapshot } from "../../../../../host/src/networking/session-links";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 import { countUsage } from "./usage-events";
 
 export const OpenWebsiteDialog: React.FC<{ session: RemoteSessionSnapshot | null; initialTarget?: WebPreviewTarget; onClose: () => void }> = ({ session, initialTarget, onClose }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const dialog = React.useRef<HTMLDialogElement>(null);
   const computerSelect = React.useRef<HTMLSelectElement>(null);
   const portInput = React.useRef<HTMLInputElement>(null);

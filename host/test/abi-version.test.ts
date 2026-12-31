@@ -1,17 +1,17 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { readImportedMemoryLimits } from "../src/constants";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { readImportedMemoryLimits } from "../src/shared/constants";
 import { detectPtrWidth } from "./support/pointer-width";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
-} from "../src/fork-anyref-transit";
-import { FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT } from "../src/fork-activation-registry";
+} from "../src/program/fork-anyref-transit";
+import { FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT } from "../src/program/fork-activation-registry";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
-} from "../src/fork-unwind-transport";
+} from "../src/program/fork-unwind-transport";
 import {
   WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
   WPK_FORK_RESUME_IMPORT_TABLE,
@@ -51,7 +51,7 @@ describe("ABI version marker", () => {
     bytes: Uint8Array,
   ): Promise<WebAssembly.Instance> {
     const ptrWidth = detectPtrWidth(toArrayBuffer(bytes));
-    // Match host/src/kernel.ts: start at the kernel Wasm's declared minimum.
+    // Match host/src/kernel/instance.ts: start at the kernel Wasm's declared minimum.
     const initial = memoryImportPages(bytes);
     const memory =
       ptrWidth === 8

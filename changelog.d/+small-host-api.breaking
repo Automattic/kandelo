@@ -1,6 +1,6 @@
-**The host package gives only what an application needs to run Kandelo.** `NodeKernelHost` and `BrowserKernel` had 53 methods in common and exported much of Kandelo's own interface. Now they have 18 in common, and [one list](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) names all that you can use.
+**The host package gives only what an application needs to run Kandelo.** `NodeComputer` and `BrowserComputer` had 53 methods in common and exported much of Kandelo's own interface. Now they have 18 in common, and [one list](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) names all that you can use.
 
-**A page can use the package now:** `wasm-posix-host/browser` exports `BrowserKernel`, with the kernel, an image and its Workers. It did not export it before. The browser's part is only a module; `require` does not load it.
+**A page can use the package now:** `@kandelo/host/browser` exports `BrowserComputer`, with the kernel, an image and its Workers. It did not export it before. The browser's part is only a module; `require` does not load it.
 
 | It was | Use |
 |---|---|
@@ -10,17 +10,17 @@
 | `prepareVfsDirectory(path)` | `spawn` a program that makes it, or put it into the image |
 | `exportRootfsImage()`, `exportRootfsImageToFile(file)` | `exportBootableImage(file)` |
 | `onListenTcp` | `whenListening(port)` |
-| `env` of `BrowserKernel` | `env` of `spawn` |
+| `env` of `BrowserComputer` | `env` of `spawn` |
 | `onProcessEvent` | `pid` and `exit`, which `spawn` gives |
 | `maxProcessMemoryBytes` | `maxWorkers` |
 | `memoryGroups`, and `memoryGroup` of `spawn` | `kandelo-memgroup` inside the computer |
 | `transferImage` | nothing; the image is copied |
 | `lock` of `savedComputer` | nothing; `name` is locked |
 | `lazyFiles.urlMap` | `lazyFiles.assetDirectory`, if the files are in one directory |
-| `resolveBinary`, `tryResolveBinary`, `tryResolveBinarySet`, `findRepoRoot`, `binariesDir`, `BinaryNotFoundError` | nothing; `start` finds the kernel and the image of the package. `import.meta.resolve("wasm-posix-host/kernel.wasm")` gives the kernel's address. |
+| `resolveBinary`, `tryResolveBinary`, `tryResolveBinarySet`, `findRepoRoot`, `binariesDir`, `BinaryNotFoundError` | nothing; `start` finds the kernel and the image of the package. `import.meta.resolve("@kandelo/host/kernel.wasm")` gives the kernel's address. |
 | `SYSCALL_NAMES`, `WASM_PAGE_SIZE` | nothing; a page has 65,536 bytes |
-| the paths `wasm-posix-host/wasm` and `/wasm/kernel.wasm` | `wasm-posix-host/kernel.wasm` |
-| the paths `/rootfs.vfs.zst`, `/wasm/rootfs.vfs.zst` and `/wasm/rootfs.kandelo-disk` | `wasm-posix-host/rootfs.kandelo-disk` |
+| the paths `@kandelo/host/wasm` and `/wasm/kernel.wasm` | `@kandelo/host/kernel.wasm` |
+| the paths `/rootfs.vfs.zst`, `/wasm/rootfs.vfs.zst` and `/wasm/rootfs.kandelo-disk` | `@kandelo/host/rootfs.kandelo-disk` |
 | the paths `/vfs`, `/networking`, `/framebuffer` and `/audio/pcm-audio-worklet.js` | nothing. `HttpRequest`, `HttpResponse`, `BrowserCorsProxyConfig` and `VfsDirEntrySnapshot` are in the package itself. |
 
 **These have no replacement**, because so far only Kandelo's own page, tools and tests used them. Say so in an issue if you need one.

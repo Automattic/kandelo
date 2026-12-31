@@ -40,7 +40,7 @@ where the defect was first seen.
 
 Every Kandelo process and thread runs in a worker, and that worker spends
 almost all its life blocked in `memory.atomic.wait32` (in the musl syscall
-glue) or `Atomics.wait` (in `host/src/worker-main.ts`), waiting for the
+glue) or `Atomics.wait` (in `host/src/program/main.ts`), waiting for the
 kernel to answer a syscall on its channel. Tearing a machine down by
 terminating those workers leaked all of them on Safari in July 2026:
 repeatedly booting or switching machines in one tab grew memory until

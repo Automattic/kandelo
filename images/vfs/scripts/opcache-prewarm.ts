@@ -2,7 +2,7 @@ import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 /**
  * Build-time opcache prewarmer for PHP VFS images.
  *
- * Boots a `NodeKernelHost` against the half-built VFS image and compiles
+ * Boots a `NodeComputer` against the half-built VFS image and compiles
  * `.php` files under the configured source roots. Images use the same
  * PHP-FPM executable that serves them, because Zend's file-cache identity
  * includes SAPI-specific functions. CLI consumers can use CLI compilation.
@@ -31,9 +31,9 @@ import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
  */
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../host/src/owner/node/computer";
 import { encodeOpcachePaths, opcacheCompileScript, startOpcacheCompiler } from "./opcache-fpm";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 
@@ -120,7 +120,7 @@ export async function prewarmOpcache(
     // SpawnOptions has no per-call onStdout, so a single host-level
     // callback delegates to whichever phase is currently running.
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => {
         activeStdoutSink?.(new Uint8Array(data));
       },

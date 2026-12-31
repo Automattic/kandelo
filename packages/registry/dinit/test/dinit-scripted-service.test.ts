@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../../../host/src/generated/abi";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import type { HostDiagnostic } from "../../../../host/src/host-diagnostic";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import type { HostDiagnostic } from "../../../../host/src/shared/host-diagnostic";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
@@ -79,7 +79,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
       }> = [];
       const stdoutDecoder = new TextDecoder();
       const stderrDecoder = new TextDecoder();
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout += stdoutDecoder.decode(data, { stream: true });
         },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { patchWasmForThread } from "../src/worker-main";
+import { patchWasmForThread } from "../src/program/main";
 
 function uleb(value: number): number[] {
   const encoded: number[] = [];

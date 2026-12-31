@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { ABI_SYSCALLS, CH_DATA_SIZE } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -17,10 +17,10 @@ test("PTY Bash runs external commands after repeated Ctrl-C at its prompt", asyn
   image.writeFile("/bin/sleep", readFileSync(resolveBinary("programs/coreutils/coreutils.wasm")), 0o755);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, imageBytes }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
     let output = "";
     const diagnostics: string[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
     });
     const waitUntil = async (condition: () => boolean) => {
@@ -61,7 +61,7 @@ test("PTY Bash runs external commands after repeated Ctrl-C at its prompt", asyn
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`, baseURL).href,
     imageBytes: Array.from(await image.saveImage()),
   });
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -81,12 +81,12 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
   image.writeFile("/bin/sleep", readFileSync(resolveBinary("programs/coreutils/coreutils.wasm")), 0o755);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, imageBytes, sleepCalls }) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
     let output = "";
     let sleepingPid: number | undefined;
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
     }, {
       onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
@@ -135,7 +135,7 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`, baseURL).href,
     imageBytes: Array.from(await image.saveImage()),
     sleepCalls: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep],
   });
@@ -162,7 +162,7 @@ for (const [pipeline, title] of [
 
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ moduleUrl, imageBytes, calls, channelDataSize, pipeline }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
       const SIGCONT = 18;
       const prompt = "SUSPEND_PROMPT> ";
       let output = "";
@@ -172,7 +172,7 @@ for (const [pipeline, title] of [
       let continued = false;
       const exits = new Map<number, number | undefined>();
       const diagnostics: string[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
       }, {
         onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
@@ -256,7 +256,7 @@ for (const [pipeline, title] of [
         await kernel.destroy();
       }
     }, {
-      moduleUrl: new URL("/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"), baseURL).href,
+      moduleUrl: new URL("/@fs/" + resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts"), baseURL).href,
       imageBytes: Array.from(await image.saveImage()),
       calls: { sleep: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep], kill: ABI_SYSCALLS.Kill, read: ABI_SYSCALLS.Read },
       channelDataSize: CH_DATA_SIZE,

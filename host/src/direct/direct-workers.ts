@@ -5,11 +5,11 @@
  * descriptor (stack, TLS, scratch) in kernel memory itself; the kernel keeps
  * the list of those.
  */
-import type { getWasmPosixKernelRuntimeAccess } from "../kernel";
-import type { KernelEntries, KernelWorkerEntryContext } from "../kernel-entries";
-import type { ProcessMemorySource } from "../process-memory-views";
+import type { getKernelInstanceRuntimeAccess } from "../kernel/instance";
+import type { KernelEntries, KernelWorkerEntryContext } from "../kernel/entries";
+import type { ProcessMemorySource } from "../program/process-memory-views";
 import type { RealtimeClockBinding } from "../vfs/time";
-import type { KernelConfig, PlatformIO } from "../types";
+import type { KernelConfig, PlatformIO } from "../shared/types";
 import type { HostMountRoot } from "../vfs/host-lookups";
 import type { ImportSignature } from "./wasm-import-signatures";
 
@@ -36,7 +36,7 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
   owner: number;
   /**
    * The Web Lock the Worker holds while it can run kernel code; the Worker
-   * supervisor watches it (host/src/worker-life-lock.ts).
+   * supervisor watches it (host/src/supervisor/life-lock.ts).
    */
   lifeLock: string;
   clock: {
@@ -56,7 +56,7 @@ export interface DirectWorkersHost {
   readonly entries: KernelEntries;
   readonly config: KernelConfig;
   readonly io: PlatformIO;
-  access(): ReturnType<typeof getWasmPosixKernelRuntimeAccess>;
+  access(): ReturnType<typeof getKernelInstanceRuntimeAccess>;
   realtimeClock(): RealtimeClockBinding | undefined;
   /** Do what calls in other Workers left behind. */
   settle(entry: KernelWorkerEntryContext): void;
@@ -103,7 +103,7 @@ export class DirectWorkers {
    * Whether process and pthread Workers may run eligible syscalls in their
    * own kernel instance: `KernelConfig.directSyscalls` (default true), and on
    * Node `KANDELO_DIRECT_SYSCALLS=0` turns it off. Off, each links the syscall
-   * submit module's channel export (host/src/syscall-submit.ts); a Worker's
+   * submit module's channel export (host/src/program/syscall-submit.ts); a Worker's
    * kernel instance then only helps its program to fork.
    */
   get syscallsEnabled(): boolean {
@@ -188,7 +188,7 @@ export class DirectWorkers {
    * changing is unknown: poison the lock, fail the kernel, and return true.
    *
    * The Worker supervisor has already poisoned the lock for such a Worker
-   * before it forwarded the event (host/src/worker-supervisor.ts), which
+   * before it forwarded the event (host/src/supervisor/supervisor.ts), which
    * also ended any wait for the lock here; this names the process when the
    * kernel Worker was not waiting. Call it before any kernel entry made on
    * that Worker's behalf, which would trap on the poisoned lock. Lock-free:

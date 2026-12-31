@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { NodeComputer } from "../../src/owner/node/computer";
 
 // Occupy only an OS-assigned port owned by this fixture. Neither the baseline
 // nor the fixed run can publish onto a user's or another agent's server.
@@ -11,7 +11,7 @@ await new Promise<void>((resolve, reject) => {
 });
 const port = (guard.address() as import("node:net").AddressInfo).port;
 const bytes = new Uint8Array(readFileSync(new URL("./offline-listener.wasm", import.meta.url))).buffer;
-const machines: NodeKernelHost[] = [];
+const machines: NodeComputer[] = [];
 const exits: Promise<number>[] = [];
 const pids: number[] = [];
 try {
@@ -28,7 +28,7 @@ try {
       // The guard owns the port, so the attempt to publish it fails.
       published: { publishTcpListeners: true },
     }[process.argv[2]!];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       ...network,
       onStdout: (_pid, data) => {
         output += new TextDecoder().decode(data);

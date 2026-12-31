@@ -8,8 +8,8 @@ import {
   observeForkReplayWorker,
   retireForkReplayWorker,
   waitForForkReplayRetirement,
-} from "../src/fork-replay-gate";
-import { MockWorkerAdapter } from "../src/worker-adapter";
+} from "../src/program/fork-replay-gate";
+import { MockWorkerAdapter } from "../src/shared/worker-adapter";
 
 describe("fork replay two-phase gate", () => {
   it("commits a pending child exactly once", () => {

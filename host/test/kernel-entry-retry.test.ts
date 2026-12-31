@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import { retryKernelEntryResult } from "../src/kernel-entry-retry";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
+import { retryKernelEntryResult } from "../src/kernel/entry-retry";
 
 describe("retryKernelEntryResult", () => {
   it("yields and retries a result-bearing entry rejected by temporary contention", async () => {

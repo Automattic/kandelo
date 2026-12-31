@@ -1,6 +1,6 @@
 //! The list of the shared libraries that a process has loaded, as the kernel
 //! and the process's Workers exchange it (`runtime_core::libraries`,
-//! `host/src/process-libraries.ts`).
+//! `host/src/program/process-libraries.ts`).
 //!
 //! A Worker sends `extension_requests::LIBRARIES` on its own channel:
 //! `(buffer, size, op, argument, after)`. All numbers are little-endian, and

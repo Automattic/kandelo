@@ -582,7 +582,7 @@ pub unsafe fn global_kmsg_ring() -> &'static mut KmsgRing {
 // else is on the path: no syscall is traced here. Every site below is a
 // boot-, device- or process-lifecycle event, or the failure branch of an
 // operation, never something that runs once per syscall. Per-syscall tracing
-// is the opt-in syscall trace ring in `host/src/kernel-worker.ts`, which has
+// is the opt-in syscall trace ring in `host/src/kernel/driver.ts`, which has
 // a different budget.
 
 /// Facility of every record the kernel writes itself.

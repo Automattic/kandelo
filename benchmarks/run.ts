@@ -46,7 +46,7 @@ import {
   type BenchmarkRuntimeArtifactSelections,
 } from "./artifact-selection.js";
 import { assertRequiredBenchmarkArtifacts } from "./artifact-evidence.js";
-import { nodeWorkerCompiled } from "../host/src/node-worker-files.js";
+import { nodeWorkerCompiled } from "../host/src/shared/node/worker-files.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");

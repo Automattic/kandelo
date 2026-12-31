@@ -225,7 +225,7 @@ test("WordPress activity opens its running service without restarting its databa
 test("a plain shell runs the kgpu modeset program and reports that it needs a memory group", async ({ page }) => {
   test.setTimeout(240_000);
   const kernels: string[] = [];
-  page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
+  page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   await page.goto(await machineUrl(page, "shell"));
   await ready(page);
   const original = await currentComputerMetadata(page);
@@ -272,7 +272,7 @@ test("a shell computer offers its KMS Activities and starts its framebuffer one 
   test.setTimeout(480_000);
   const kernels: string[] = [];
   const errors: string[] = [];
-  page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
+  page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(await machineUrl(page, "shell"));
   await ready(page);
@@ -322,7 +322,7 @@ test("a kgpu display computer switches between KMS and framebuffer Activities wi
   test.setTimeout(480_000);
   const kernels: string[] = [];
   const errors: string[] = [];
-  page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
+  page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(await machineUrl(page, "modeset"));
   const surface = page.locator(".kmodeset-surface").first();

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as baseTest } from "../playwright-test";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 import { startDeferredByteServer, type DeferredByteServer } from "../../../host/test/fixtures/deferred-byte-server";
 import { startDeferredArchiveServer } from "../../../host/test/fixtures/deferred-archive-server";
 import { wideDirectoryImage } from "../../../host/test/fixtures/wide-directory-image";
@@ -62,12 +62,12 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
   const image = await developmentInodeCapacityImage(readFileSync(bashPath), readFileSync(coreutilsPath));
   const kernelUrl = new URL("/development-inodes-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/development-inodes.vfs", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const observations = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, script }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     const root = await navigator.storage.getDirectory();
     const name = "development-inodes-" + crypto.randomUUID();
     const base = await root.getFileHandle(name, { create: true });
@@ -79,7 +79,7 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
     for (const phase of ["create", "recover"]) {
       let output = "";
       const decoder = new TextDecoder();
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
       }, {
@@ -134,12 +134,12 @@ for (const scenario of [
     const image = filesystem.exportImage();
     const kernelUrl = new URL("/mapping-memory-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/mapping-memory.vfs", baseURL).href;
-    const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, kernelMaxPages }) => {
-      const { BrowserKernel, internals } = await import(moduleUrl);
+      const { BrowserComputer, internals } = await import(moduleUrl);
       const root = await navigator.storage.getDirectory();
       const name = "mapping-memory-" + crypto.randomUUID();
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -154,7 +154,7 @@ for (const scenario of [
         for (const recovered of [false, true]) {
           let output = "";
           const decoder = new TextDecoder();
-          const kernel = new BrowserKernel({
+          const kernel = new BrowserComputer({
             onStdout: (_pid: number, bytes: Uint8Array) => { output = (output + decoder.decode(bytes)).slice(-16384); },
             onStderr: (_pid: number, bytes: Uint8Array) => { output = (output + decoder.decode(bytes)).slice(-16384); },
           }, {
@@ -202,12 +202,12 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
   const image = await hostTransportMetadataImage(true);
   const imageUrl = new URL("/many-addresses.vfs", baseURL).href;
   const kernelUrl = new URL("/many-addresses-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, last }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     const root = await navigator.storage.getDirectory();
     const name = "many-addresses-" + crypto.randomUUID();
     const directory = await root.getDirectoryHandle(name, { create: true });
@@ -218,7 +218,7 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
       const writer = await base.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const kernel = new BrowserKernel({}, { kernelMaxPages: 4096 });
+      const kernel = new BrowserComputer({}, { kernelMaxPages: 4096 });
       try {
         await kernel.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         return { size: (await internals(kernel).statVfsPath(last))?.size, pages: await internals(kernel).getKernelMemoryPages() };
@@ -331,13 +331,13 @@ for (const deflated of [false, true]) {
       const image = filesystem.exportImage();
       const imageUrl = new URL("/large-archive.vfs", baseURL).href;
       const kernelUrl = new URL("/large-archive-kernel.wasm", baseURL).href;
-      const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+      const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
       const name = "archive-" + crypto.randomUUID();
       await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
       await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, name, size, memberPaths }) => {
-        const { BrowserKernel, internals } = await import(moduleUrl);
+        const { BrowserComputer, internals } = await import(moduleUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
         const original = await directory.getFileHandle("base", { create: true });
         const checkpoint = await directory.getFileHandle("checkpoint", { create: true });
@@ -348,7 +348,7 @@ for (const deflated of [false, true]) {
         const memory: { phase: string; pages: number }[] = [];
         for (const phase of ["initial", "recover", "checkpoint"]) {
           let stderr = "";
-          const kernel = new BrowserKernel({
+          const kernel = new BrowserComputer({
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
           }, {
             kernelMaxPages: 1024,
@@ -403,13 +403,13 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
   const image = filesystem.exportImage();
   const imageUrl = new URL("/cancel-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/cancel-deferred-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
   const name = "cancel-read-" + crypto.randomUUID();
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, name }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserComputer } = await import(moduleUrl);
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
     const file = await directory.getFileHandle("base", { create: true });
     const writer = await file.createWritable();
@@ -417,7 +417,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
     await writer.close();
     const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
     const diagnostics: string[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
     }, {
       kernelMaxPages: 1024,
@@ -431,7 +431,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
       const failures = diagnostics.filter(message => message.startsWith("kernel worker destroy:"));
       if (failures.length > 0) return { diagnostics: failures };
       const failed = await pending;
-      const reopened = new BrowserKernel({}, { kernelMaxPages: 1024 });
+      const reopened = new BrowserComputer({}, { kernelMaxPages: 1024 });
       try {
         await reopened.start({ ...options, savedComputer: { name, mustExist: true } });
         const bytes = await reopened.readFileFromVfs("/pending");
@@ -458,7 +458,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
   const image = filesystem.exportImage();
   const imageUrl = new URL("/slow-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/slow-deferred-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/owner/browser/computer.ts"), baseURL).href;
   const name = "slow-read-" + crypto.randomUUID();
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -485,7 +485,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
   });
   expect(existing).toEqual([]);
   const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, name }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserComputer } = await import(moduleUrl);
     const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
     const file = await directory.getFileHandle("base", { create: true });
     const writer = await file.createWritable();
@@ -493,7 +493,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
     await writer.close();
     const events: { status: string; loadedBytes: number; elapsedMs: number }[] = [];
     let started = 0;
-    const kernel = new BrowserKernel({}, {
+    const kernel = new BrowserComputer({}, {
       kernelMaxPages: 1024,
       onLazyDownload: event => events.push({ status: event.status, loadedBytes: event.loadedBytes, elapsedMs: performance.now() - started }),
     });
@@ -606,7 +606,7 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
-    ["lifecycle", "host/src/process-lifecycle.ts"],
+    ["lifecycle", "host/src/kernel/process-lifecycle.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
     const script = new Blob([`

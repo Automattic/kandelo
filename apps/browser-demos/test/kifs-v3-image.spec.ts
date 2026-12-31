@@ -20,12 +20,12 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-image.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-v3-image-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/owner/browser/computer.ts"), baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, program, assets }) => {
-      const { BrowserKernel, internals } = await import(adapterUrl);
+      const { BrowserComputer, internals } = await import(adapterUrl);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       const image = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
@@ -34,7 +34,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
       const boot = async <Result>(init: Init, use: (kernel: any, output: () => string) => Promise<Result>) => {
         let output = "";
         const record = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-        const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => record(data), onStderr: (_pid: number, data: Uint8Array) => record(data) }, { memoryProfile: "constrained" });
+        const kernel = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => record(data), onStderr: (_pid: number, data: Uint8Array) => record(data) }, { memoryProfile: "constrained" });
         try {
           await init(kernel);
           return await use(kernel, () => output);
@@ -113,12 +113,12 @@ test("makes a new computer's disk of its image, and opens it without the image",
     for (const [path, body] of Object.entries(bodies)) {
       await page.route(new URL(path, baseURL).href, route => route.fulfill({ body }));
     }
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/owner/browser/computer.ts"), baseURL).href;
     const programAt = fixture.image.indexOf(readFileSync(kifsGuestProgram).subarray(0, 4096));
     expect(programAt).toBeGreaterThan(0);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ adapterUrl, program, programAt, assets, imageRecord }) => {
-      const { BrowserKernel, PreparedKernelWorkers, internals } = await import(adapterUrl);
+      const { BrowserComputer, PreparedKernelWorkers, internals } = await import(adapterUrl);
       const bytes = async (path: string) => new Uint8Array(await (await fetch(path)).arrayBuffer());
       const kernelWasm = (await bytes("/kifs-v3-disk-kernel.wasm")).buffer;
       const image = await bytes("/kifs-v3-disk.kifs");
@@ -136,7 +136,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
         return file;
       };
       const boot = async <Result>(init: (kernel: any) => Promise<void>, use: (kernel: any) => Promise<Result>) => {
-        const kernel = new BrowserKernel({}, { memoryProfile: "constrained", preparedWorkers: new PreparedKernelWorkers() });
+        const kernel = new BrowserComputer({}, { memoryProfile: "constrained", preparedWorkers: new PreparedKernelWorkers() });
         try {
           await init(kernel);
           return await use(kernel);

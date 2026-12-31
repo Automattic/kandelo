@@ -35,12 +35,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
-} from "../src/binary-resolver";
-import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
+} from "../src/shared/binary-resolver";
+import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import {
   SdkToolDelegationService,
   type SdkToolDecision,
-} from "../src/sdk-tool-delegation";
+} from "../src/owner/sdk-tool-delegation";
 import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -146,7 +146,7 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 interface Machine {
-  host: NodeKernelHost;
+  host: NodeComputer;
   run(command: string, options?: { cwd?: string }): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
@@ -155,7 +155,7 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeMac
   const [kernel, shell] = artifacts as Uint8Array[];
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost(...nodeOptions({
+  const host = new NodeComputer(...nodeOptions({
     // Files a native tool creates take the mount's owner; the build user
     // owns the workspace, as it owns what it creates in the guest.
     extraMounts: [{ mountPoint: "/work", hostPath: workspace, uid: 1000, gid: 1000 }],

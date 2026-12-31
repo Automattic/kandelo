@@ -1,7 +1,7 @@
 import { changeOpfs, writeOpfs } from "./opfs-handle";
 import { MAX_RESOLVED_STORE_IO_BYTES } from "./resolved-store";
 import type { TemporaryImageStorage } from "./staged-rootfs-image";
-import { browserComputerDirectory, browserComputerIdForStorageName, browserStorageStepFailure } from "../browser-computer-storage";
+import { browserComputerDirectory, browserComputerIdForStorageName, browserStorageStepFailure } from "../kernel/browser/computer-storage";
 
 const DIRECTORY = "kandelo-deferred-bytes";
 const CLEANUP_LOCK = "kandelo-deferred-bytes-cleanup";

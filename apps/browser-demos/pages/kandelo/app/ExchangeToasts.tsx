@@ -13,7 +13,7 @@ import type {
   ExchangeBatchView,
   ExchangeOutputView,
 } from "../../../../../web-libs/kandelo-session/src/exchange-session";
-import { useExchangeBatches, useExchangeOutputs, useKernelHost } from "../kernel-host/react";
+import { useExchangeBatches, useExchangeOutputs, useActiveComputer } from "../kernel-host/react";
 import { pickedItems } from "./exchange-drop";
 import { countUsage, offerFiles } from "./usage-events";
 
@@ -104,7 +104,7 @@ async function saveOutput(output: ExchangeOutputView, read: () => ReadableStream
 }
 
 const OutputRow: React.FC<{ output: ExchangeOutputView }> = ({ output }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const exchange = host.getExchange();
@@ -150,7 +150,7 @@ const OutputRow: React.FC<{ output: ExchangeOutputView }> = ({ output }) => {
 
 /** Batch toasts and the output tray. */
 export const ExchangeToasts: React.FC = () => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const batches = useExchangeBatches();
   const outputs = useExchangeOutputs();
   const dismiss = React.useCallback((key: string) => host.getExchange().dismissBatch(key), [host]);
@@ -168,7 +168,7 @@ export const ExchangeToasts: React.FC = () => {
  * covers touch devices with no drag and drop.
  */
 export function useExchangePicker(): { open: () => void; input: React.ReactNode } {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const ref = React.useRef<HTMLInputElement>(null);
   const open = React.useCallback(() => ref.current?.click(), []);
   const input = (
@@ -202,7 +202,7 @@ export const ExchangeDropOverlay: React.FC<{ active: boolean; refused: boolean; 
  * rules still decide what happens to what is picked.
  */
 export const ExchangePickControl: React.FC<{ label: string; accept?: readonly string[]; testIdPrefix: string }> = ({ label, accept, testIdPrefix }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const ref = React.useRef<HTMLInputElement>(null);
   return (
     <>

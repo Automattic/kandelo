@@ -1,4 +1,4 @@
-import type { KernelHost, KernelOwnedJobOptions, KernelOwnedJobScope } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, KernelOwnedJobOptions, KernelOwnedJobScope } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 interface RetainedCommand {
   id: string;
@@ -47,7 +47,7 @@ export async function retryImageActivityCleanup(): Promise<void> {
 }
 
 export async function runImageActivityCommand(
-  host: KernelHost,
+  host: ActiveComputer,
   command: string,
   account: Pick<KernelOwnedJobOptions, "uid" | "gid" | "env" | "cwd">,
   assertCurrent: () => void,

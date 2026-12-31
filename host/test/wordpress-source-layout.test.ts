@@ -18,7 +18,7 @@ import {
   resolveWordPressSqlitePluginSource,
 } from "../../images/vfs/scripts/wordpress-source-layout";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { prepareXtask } from "../src/binary-resolver";
+import { prepareXtask } from "../src/shared/binary-resolver";
 
 const O_RDONLY = 0;
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));

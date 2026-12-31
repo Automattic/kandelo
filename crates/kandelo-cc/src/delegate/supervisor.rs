@@ -7,7 +7,7 @@
 //! reports on file descriptor 4, one JSON object per line: `{"group":N}`
 //! once the tool runs (the service kills that process group if the machine
 //! goes away), and the decision for the request (`SdkToolDecision` in
-//! host/src/sdk-tool-delegation.ts).
+//! host/src/owner/sdk-tool-delegation.ts).
 //!
 //! Everything the guest sees is decided here: whether the program is one
 //! the operator listed, whether every path maps onto a host-backed mount,

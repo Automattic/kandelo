@@ -2,17 +2,17 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { formatErrorSummary, formatHostErrorDiagnostic } from "../src/host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "../src/shared/host-diagnostic";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const entries = [
-  ["Node", join(repoRoot, "host/src/node-kernel-worker-entry.ts")],
-  ["browser", join(repoRoot, "host/src/browser-kernel-worker-entry.ts")],
-  ["shared", join(repoRoot, "host/src/computer-worker.ts")],
+  ["Node", join(repoRoot, "host/src/kernel/node/kernel-worker.ts")],
+  ["browser", join(repoRoot, "host/src/kernel/browser/kernel-worker.ts")],
+  ["shared", join(repoRoot, "host/src/kernel/computer-worker.ts")],
 ] as const;
 const processWorkerSource = readFileSync(
-  join(repoRoot, "host/src/worker-main.ts"),
+  join(repoRoot, "host/src/program/main.ts"),
   "utf8",
 );
 
@@ -81,7 +81,7 @@ describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
 });
 
 it("reserves stderr protocol messages for the kernel's real onStderr bytes", () => {
-  const start = readFileSync(join(repoRoot, "host/src/start-computer.ts"), "utf8");
+  const start = readFileSync(join(repoRoot, "host/src/kernel/start-computer.ts"), "utf8");
   expect(start.match(/type:\s*"stderr"/g)).toHaveLength(1);
   expect(start).toMatch(/onStderr:[\s\S]{0,160}type:\s*"stderr"/);
   expect(start).toMatch(/\bonKernelFatal:\s*platform\.fatal\b/);

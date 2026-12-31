@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import type { Plugin } from "vite";
 import { ensureBindings } from "../../../../../host/scripts/ensure-bindings.mjs";
-import { resolveBinary } from "../../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../../host/src/shared/binary-resolver";
 
 ensureBindings();
 

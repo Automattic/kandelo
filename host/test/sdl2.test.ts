@@ -16,9 +16,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
-import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { sharedMemoryProgramPath } from "../src/program/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { evdevRangeRecord } from "../src/input/host-input";
@@ -40,7 +40,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
 
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   memoryGroupUsageInBytes, validateMemoryGroupLedgerUsage, validateMemoryGroupUsage, validateMemoryGroupUsageList,
-} from '../src/memory-group-usage';
+} from '../src/shared/memory-group-usage';
 
 const PAGE = 65536;
 

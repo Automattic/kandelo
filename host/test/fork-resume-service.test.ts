@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readProgramFacts } from "./support/wasm-reader";
-import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
+import { createNodeForkResumeServiceWorker } from "../src/kernel/node/fork-resume-service";
 import {
   FORK_RESUME_HEADER_BYTES,
   FORK_RESUME_RESPONSE_BYTES,
@@ -19,12 +19,12 @@ import {
   ForkResumeServiceHost,
   type ForkResumeClientProgram,
   type ForkResumeServiceWorker,
-} from "../src/fork-resume-service";
-import { ForkResumeGenerator } from "../src/fork-resume-generator";
+} from "../src/program/fork-resume-service";
+import { ForkResumeGenerator } from "../src/program/fork-resume-generator";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { kernelForkResumeModule, kernelRetirementChecksModule, kernelWasmReader } from "./support/syscall-submit-module";
 import { RETIREMENT_IMPORT_MODULE } from "../src/generated/abi";
-import { useRetirementChecks } from "../src/retirement-checks";
+import { useRetirementChecks } from "../src/program/retirement-checks";
 
 const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;

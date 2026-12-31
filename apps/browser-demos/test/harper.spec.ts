@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { registerDeclaredShellLazyArchive, SHELL_LAZY_ARCHIVE_SPECS } from "../../../images/vfs/scripts/shell-lazy-archives";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { resolveImageOwnedLazyAsset } from "../../../host/src/vfs/vfs-asset-group-reference";
@@ -42,13 +42,13 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
   const moduleUrl = (relative: string) => new URL(
     `/@fs/${fileURLToPath(new URL(relative, import.meta.url))}`, baseURL).href;
   const results = await page.evaluate(async ({ kernelModule, probeModule, kernelUrl, imageUrl, lazyAssetDirectory }) => {
-    const { BrowserKernel, internals } = await import(kernelModule);
+    const { BrowserComputer, internals } = await import(kernelModule);
     const { HarperLspProbe, exerciseHarperLsp } = await import(probeModule);
     let stdout = "";
     let stderr = "";
     let peer: any;
     const downloads: any[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -89,7 +89,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       await kernel.destroy();
     }
   }, {
-    kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
     probeModule: moduleUrl("../../../host/test/support/harper-lsp-probe.ts"),
     kernelUrl, imageUrl, lazyAssetDirectory,
   });

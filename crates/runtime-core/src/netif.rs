@@ -3,7 +3,7 @@
 //! layout.
 //!
 //! Workstream H4 (host-surface minimization). This used to be fully
-//! reimplemented, host-computed logic in `host/src/kernel-worker.ts`
+//! reimplemented, host-computed logic in `host/src/kernel/driver.ts`
 //! (`VIRTUAL_INTERFACES`, a per-boot `crypto.getRandomValues` MAC, and
 //! hand-written `ifreq`/`ifconf` marshalling). The kernel is now the
 //! authoritative source for the interface list, the MAC, and the exact wire
@@ -138,7 +138,7 @@ pub const IPV6_LOOPBACK: [u8; 16] = core::net::Ipv6Addr::LOCALHOST.octets();
 
 /// The machine's fixed virtual interface table: loopback plus the one
 /// configured (virtual) network interface. Matches the table the host used
-/// to own (`VIRTUAL_INTERFACES` in `kernel-worker.ts`) byte for byte.
+/// to own (`VIRTUAL_INTERFACES` in `kernel/driver.ts`) byte for byte.
 pub const INTERFACES: &[NetworkInterface] = &[
     LOOPBACK_INTERFACE,
     NetworkInterface {

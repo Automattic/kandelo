@@ -8,7 +8,7 @@ import {
 describe("kernel export-failure catch audit", () => {
   it("rejects an errno fallback before the gate's deferred fatal observer", () => {
     const source = `
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(): void {}
         #dispatch(): void {
           this.#invokeEntryScratchExport();
@@ -27,7 +27,7 @@ describe("kernel export-failure catch audit", () => {
       auditKernelExportFailureCatches(source).violations,
     ).toEqual([
       expect.objectContaining({
-        owner: "CentralizedKernelWorker.handle",
+        owner: "KernelDriver.handle",
       }),
     ]);
   });
@@ -37,7 +37,7 @@ describe("kernel export-failure catch audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         handle(entry: KernelWorkerEntryContext): number {
           const fn = entry.instance.exports.some_export as () => number;
           try {
@@ -52,7 +52,7 @@ describe("kernel export-failure catch audit", () => {
       auditKernelExportFailureCatches(source).violations,
     ).toEqual([
       expect.objectContaining({
-        owner: "CentralizedKernelWorker.handle",
+        owner: "KernelDriver.handle",
       }),
     ]);
   });
@@ -62,7 +62,7 @@ describe("kernel export-failure catch audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         handle(entry: KernelWorkerEntryContext): number {
           const kernelExports = entry.instance.exports;
           const begin = kernelExports.kernel_transfer_scratch_begin as
@@ -79,7 +79,7 @@ describe("kernel export-failure catch audit", () => {
       auditKernelExportFailureCatches(source).violations,
     ).toEqual([
       expect.objectContaining({
-        owner: "CentralizedKernelWorker.handle",
+        owner: "KernelDriver.handle",
       }),
     ]);
   });
@@ -89,7 +89,7 @@ describe("kernel export-failure catch audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         handle(entry: KernelWorkerEntryContext): number {
           const kernelExports = entry.instance.exports;
           const { kernel_transfer_scratch_begin: begin } = kernelExports;
@@ -108,7 +108,7 @@ describe("kernel export-failure catch audit", () => {
 
   it("accepts the exact branded value as the first catch action", () => {
     const source = `
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(): void {}
         #rethrowKernelEntryFatal(_error: unknown): void {}
         #capacityOwnedOrdinary(): void {
@@ -139,7 +139,7 @@ describe("kernel export-failure catch audit", () => {
       function isKernelExportFailure(_error: unknown): boolean {
         return false;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(): void {}
         #reserved(): void {
           try {
@@ -158,7 +158,7 @@ describe("kernel export-failure catch audit", () => {
     ).toHaveLength(1);
     expect(formatKernelExportFailureAudit(
       auditKernelExportFailureCatches(source, [{
-        owner: "CentralizedKernelWorker.#reserved",
+        owner: "KernelDriver.#reserved",
         why: "The fixture models settlement in finally.",
       }]),
     )).toEqual([]);
@@ -166,7 +166,7 @@ describe("kernel export-failure catch audit", () => {
 
   it("rejects duplicate and empty-WHY settlement allowances", () => {
     const source = `
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(): void {}
         #reserved(): void {
           try {
@@ -179,25 +179,25 @@ describe("kernel export-failure catch audit", () => {
     `;
     const result = auditKernelExportFailureCatches(source, [
       {
-        owner: "CentralizedKernelWorker.#reserved",
+        owner: "KernelDriver.#reserved",
         why: "",
       },
       {
-        owner: "CentralizedKernelWorker.#reserved",
+        owner: "KernelDriver.#reserved",
         why: "duplicate",
       },
     ]);
     expect(result.contractErrors).toEqual([
       "kernel-export catch allowance "
-        + "CentralizedKernelWorker.#reserved has an empty WHY",
+        + "KernelDriver.#reserved has an empty WHY",
       "duplicate kernel-export catch allowance: "
-        + "CentralizedKernelWorker.#reserved",
+        + "KernelDriver.#reserved",
     ]);
   });
 
   it("requires one owner allowance to match exactly one catch", () => {
     const source = `
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(): void {}
         #reserved(): void {
           try {
@@ -214,11 +214,11 @@ describe("kernel export-failure catch audit", () => {
       }
     `;
     const result = auditKernelExportFailureCatches(source, [{
-      owner: "CentralizedKernelWorker.#reserved",
+      owner: "KernelDriver.#reserved",
       why: "Each fixture catch models a distinct deferred settlement.",
     }]);
     expect(result.contractErrors).toEqual([
-      "kernel-export catch allowance CentralizedKernelWorker.#reserved "
+      "kernel-export catch allowance KernelDriver.#reserved "
         + "matched 2 catches; each allowance must identify exactly one "
         + "settlement catch",
     ]);
@@ -226,13 +226,13 @@ describe("kernel export-failure catch audit", () => {
 
   it("guards every live worker catch that can receive an export trap", () => {
     const source = readFileSync(
-      new URL("../src/kernel-worker.ts", import.meta.url),
+      new URL("../src/kernel/driver.ts", import.meta.url),
       "utf8",
     );
     const result = auditKernelExportFailureCatches(source);
     expect(formatKernelExportFailureAudit(result)).toEqual([]);
     expect(result.exportBearingOwners).toEqual(expect.arrayContaining([
-      "CentralizedKernelWorker.#afterRequestWithinKernelEntry",
+      "KernelDriver.#afterRequestWithinKernelEntry",
     ]));
   });
 });

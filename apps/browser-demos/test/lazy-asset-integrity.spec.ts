@@ -6,9 +6,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 import { expect, test, type Page } from "../playwright-test";
-import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
+import type { HostDiagnostic } from "../../../host/src/shared/host-diagnostic";
 import type { LazyDownloadEvent } from "../../../host/src/vfs/lazy-download-event";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // A real same-origin server is necessary: page.route does not intercept the
@@ -95,13 +95,13 @@ async function seedStaleBody(page: Page, originBody: Buffer) {
 /** Boot a kernel on the fixture image and read /font once. */
 async function readFont(page: Page) {
   await page.evaluate(async (moduleUrl) => {
-    const [{ BrowserKernel, internals }, { LiveKernelHost, mountLazyDownloadToasts }] = await Promise.all([
+    const [{ BrowserComputer, internals }, { ActiveComputer, mountLazyDownloadToasts }] = await Promise.all([
       import(moduleUrl),
       import("/test/lazy-download-summary-browser.ts"),
     ]);
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const diagnostics: unknown[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onHostDiagnostic: (diagnostic: HostDiagnostic) => diagnostics.push(diagnostic),
     }, {
       onLazyDownload: (event: LazyDownloadEvent) => host.emitLazyDownloadEvent(event),
@@ -116,7 +116,7 @@ async function readFont(page: Page) {
     try { fixture.read = Array.from(await kernel.readFileFromVfs("/font")); fixture.accepted = true; }
     catch (error) { fixture.failure = String(error); }
     fixture.after = await internals(kernel).statVfsPath("/font");
-  }, `/@fs/${join(repoRoot, "host/src/browser-kernel-host.ts")}`);
+  }, `/@fs/${join(repoRoot, "host/src/owner/browser/computer.ts")}`);
   return page.evaluate(() => {
     const f = (window as any).__nativeLazy;
     return { accepted: f.accepted ?? false, read: f.read as number[] | undefined, failure: f.failure,

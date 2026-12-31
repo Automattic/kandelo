@@ -9,7 +9,7 @@ import {
   type ForkActivationRegistration,
   FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
   FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
-} from "../src/fork-activation-registry";
+} from "../src/program/fork-activation-registry";
 
 const PAGE_SIZE = 65_536;
 

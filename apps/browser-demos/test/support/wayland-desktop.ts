@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { resolveBinaries } from "../../../../host/src/binary-resolver";
+import { resolveBinaries } from "../../../../host/src/shared/binary-resolver";
 import { createShellDerivedImageFilesystem } from "../../../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../../../images/vfs/scripts/vfs-image-helpers";
 import type { Page } from "../../playwright-test";

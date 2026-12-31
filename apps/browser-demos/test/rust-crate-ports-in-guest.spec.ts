@@ -57,10 +57,10 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { exerciseRustCratePorts }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { exerciseRustCratePorts }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ maxWorkers: 8 });
+      const host = new BrowserComputer({ maxWorkers: 8 });
       const name = `rust-crate-ports-${crypto.randomUUID()}`;
       try {
         await internals(host).start({
@@ -73,7 +73,7 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-crate-ports.ts"),
     });
     await test.info().attach("crate-port-results", {

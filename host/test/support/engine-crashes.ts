@@ -1,12 +1,12 @@
 /**
  * Every way a program can crash in WebAssembly, as small modules. Tests run
- * them in the engine at hand, so that `trap-signals.ts` is held against the
+ * them in the engine at hand, so that `program/trap-signals.ts` is held against the
  * words this engine uses today, not against words somebody copied here.
  *
  * WHY TypeScript: the tests need them in a Worker of each JavaScript engine,
  * and assemble them here because the browser smoke job has no assembler.
  */
-import { SIGFPE, SIGILL, SIGSEGV } from "../../src/trap-signals";
+import { SIGFPE, SIGILL, SIGSEGV } from "../../src/program/trap-signals";
 
 const DROP = 0x1a;
 const i32 = (...leb: number[]) => [0x41, ...leb];

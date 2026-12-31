@@ -1,4 +1,4 @@
-import type { OwnedJobRead } from "../../src/owned-jobs";
+import type { OwnedJobRead } from "../../src/kernel/owned-jobs";
 
 /** Drain the real owned process family before inspecting its result. */
 export async function readGuestJob(host: {

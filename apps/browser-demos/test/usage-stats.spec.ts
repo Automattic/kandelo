@@ -50,7 +50,7 @@ const loadApp = async (page: Page, path = "/") => {
 async function openHelp(page: Page) {
   const help = page.getByRole("button", { name: "Help", exact: true });
   const more = page.getByRole("button", { name: "More", exact: true });
-  const setupFailed = page.getByText("LiveKernelHost setup failed");
+  const setupFailed = page.getByText("ActiveComputer setup failed");
   await expect(more.or(setupFailed).first()).toBeVisible({ timeout: 60_000 });
   if (await more.isVisible()) await more.click();
   await help.click();

@@ -45,10 +45,10 @@ environment variables into remote manifest requests.
 
 **Files:**
 
-- Create: `host/src/kernel-entry-retry.ts`
+- Create: `host/src/kernel/entry-retry.ts`
 - Create: `host/test/kernel-entry-retry.test.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
-- Modify: `host/src/node-kernel-worker-entry.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
 - Modify: `apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`
 - Modify: `apps/browser-demos/test/kandelo-merge-gate.spec.ts`
 

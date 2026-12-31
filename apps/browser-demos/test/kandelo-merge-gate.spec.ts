@@ -467,8 +467,8 @@ test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves
   // and took the whole kernel worker (not just the one process) down, so dinit
   // lost notes-app and nginx together and every /api/* request returned
   // nginx's HTML error page instead of JSON. The Node host survives because
-  // NodeKernelHost gives its worker a 32 MB stack (nodeWorkerStackSizeMb() in
-  // host/src/worker-adapter.ts); the browser has no equivalent knob (confirmed:
+  // NodeComputer gives its worker a 32 MB stack (nodeWorkerStackSizeMb() in
+  // host/src/shared/worker-adapter.ts); the browser has no equivalent knob (confirmed:
   // even chromium --js-flags=--stack-size does not enlarge a Worker's stack).
   //
   // FIXED (build-time bytecode prewarm): the web-stack image builder

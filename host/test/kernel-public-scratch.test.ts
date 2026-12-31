@@ -1,15 +1,15 @@
 import * as G from "../src/generated/program-extensions";
-import { GroupProcessAddressSpace, LinearProcessAddressSpace } from "../src/process-address-space";
-import { recordComparisonMemoryShape } from "../src/process-snapshot-comparator";
+import { GroupProcessAddressSpace, LinearProcessAddressSpace } from "../src/program/process-address-space";
+import { recordComparisonMemoryShape } from "../src/program/process-snapshot-comparator";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
 } from "../src/generated/abi";
 import {
-  createWasmPosixKernelTestHarness,
-  WasmPosixKernel,
-} from "../src/kernel";
+  createKernelInstanceTestHarness,
+  KernelInstance,
+} from "../src/kernel/instance";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 function kernelHarness(
@@ -18,12 +18,12 @@ function kernelHarness(
   io: Record<string, unknown> = {},
   callbacks: Record<string, unknown> = {},
 ): {
-  kernel: WasmPosixKernel & Record<string, any>;
+  kernel: KernelInstance & Record<string, any>;
   memory: WebAssembly.Memory;
 } {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
   recordComparisonMemoryShape(memory, 4, false, 2);
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     io: io as any,
     callbacks: callbacks as any,
     memory,
@@ -40,7 +40,7 @@ function kernelHarness(
         return Reflect.apply(allocator, undefined, [capacity]) as number | bigint;
       },
     ),
-  }) as WasmPosixKernel & Record<string, any>;
+  }) as KernelInstance & Record<string, any>;
   return { kernel, memory };
 }
 
@@ -50,13 +50,13 @@ function fullKernelHarness(
   pointerWidth: 4 | 8 = 4,
   suppliedMemory?: WebAssembly.Memory,
 ): {
-  kernel: WasmPosixKernel & Record<string, any>;
+  kernel: KernelInstance & Record<string, any>;
   memory: WebAssembly.Memory;
 } {
   const memory = suppliedMemory
     ?? new WebAssembly.Memory({ initial: 2, maximum: 2 });
   if (!suppliedMemory) recordComparisonMemoryShape(memory, 4, false, 2);
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     io: io as any,
     callbacks: callbacks as any,
     memory,
@@ -67,7 +67,7 @@ function fullKernelHarness(
       () => pointerWidth === 8 ? 4096n : 4096,
     ),
     pointerWidth,
-  }) as WasmPosixKernel & Record<string, any>;
+  }) as KernelInstance & Record<string, any>;
   return { kernel, memory };
 }
 
@@ -180,7 +180,7 @@ describe("Rust-lent process snapshot comparisons", () => {
 
 });
 
-describe("WasmPosixKernel", () => {
+describe("KernelInstance", () => {
   it("converts public export pointers losslessly for each Wasm width", () => {
     const { kernel } = kernelHarness({});
 

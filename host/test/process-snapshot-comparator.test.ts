@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { SNAPSHOT_COMPARATOR_BYTES, SNAPSHOT_COMPARATOR_GENERATOR_SHA256, SNAPSHOT_COMPARATOR_TEMPLATE_SHA256 } from "../src/generated/process-snapshot-comparator-bytes";
-import { getSnapshotComparatorModule, lookupComparisonMemoryShape, recordComparisonMemoryShape } from "../src/process-snapshot-comparator";
+import { getSnapshotComparatorModule, lookupComparisonMemoryShape, recordComparisonMemoryShape } from "../src/program/process-snapshot-comparator";
 
 function memory(width: 4 | 8, shared: boolean) {
   const descriptor = width === 8
@@ -144,7 +144,7 @@ describe("fixed read-only process snapshot comparator", () => {
         return validations === 1 ? false : scalarAvailable && nativeValidate(bytes);
       });
       try {
-        const helper = await import("../src/process-snapshot-comparator");
+        const helper = await import("../src/program/process-snapshot-comparator");
         const left = new WebAssembly.Memory({ initial: 1, maximum: 2 });
         const right = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
         helper.recordComparisonMemoryShape(left, 4, false, 2);

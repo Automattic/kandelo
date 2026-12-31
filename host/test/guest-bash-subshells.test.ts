@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
-import { runGuestBuild } from "../src/node-guest-build";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { runGuestBuild } from "../src/owner/node/guest-build";
 import { guestBuildPlan } from "./support/guest-build-plan";
 
 // bash survives many forks. Built with wasm-opt run before fork
