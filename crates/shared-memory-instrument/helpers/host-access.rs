@@ -16,7 +16,7 @@ use core::{
 };
 use group_access::Memory;
 
-#[link(wasm_import_module = "kandelo.host-memory.v2")]
+#[link(wasm_import_module = "kandelo.host-memory.v3")]
 unsafe extern "C" {
     /// Returns zero for a completed bounded platform publication. It must
     /// catch native callback exceptions rather than unwind through Rust.

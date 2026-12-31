@@ -3486,6 +3486,8 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(" as const;\n");
     out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
         shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
+    out.push_str(&format!("/** The process's Worker must not write this page before the kernel Worker gave it one of its own. */\nexport const PROCESS_PAGE_SHARED = {} as const;\n",
+        shared::PROCESS_PAGE_SHARED));
     out.push_str(
         "/**\n \
          * What the kernel and a host tell each other about programs that end:\n \
@@ -4244,6 +4246,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str(&render_ts_kgpu());
     out.push_str(&render_ts_memgroup());
     out.push_str(&render_ts_libraries());
+    out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1 = {} as const;\n\n",
+        shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
@@ -6976,6 +6980,7 @@ fn render_ts_memgroup() -> String {
          }});\n\
          export const MEMGROUP_NAME_MAX = {MEMGROUP_NAME_MAX} as const;\n\
          export const MEMGROUP_GPU = {MEMGROUP_GPU} as const;\n\
+         export const MEMGROUP_COPY_ON_WRITE = {MEMGROUP_COPY_ON_WRITE} as const;\n\
          export const MEMGROUP_JOIN_EXISTING = {MEMGROUP_JOIN_EXISTING} as const;\n\
          /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the\n\
          * engine commits a backing's declared maximum when it is constructed. */\n\
@@ -8114,6 +8119,7 @@ fn extension_requests() -> Value {
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
     requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
+    requests.insert("MEMORY_GROUP_BREAK_COW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert("LIBRARIES".into(), json!(shared::extension_requests::LIBRARIES));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
@@ -8204,7 +8210,7 @@ fn memory_group_contract() -> Value {
         "completion": {
             "retirement_codes": { "exec": shared::group_completion::RETIRE_EXEC_CODE, "exit": shared::group_completion::RETIRE_EXIT_CODE },
         },
-        "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
+        "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED, "shared": shared::group_access::SHARED },
         "storage": {
             "snapshot_bytes": shared::group_storage::SNAPSHOT_BYTES,
             "snapshot_fields": shared::group_storage::SNAPSHOT_FIELDS,
@@ -8373,7 +8379,7 @@ fn host_adapter() -> Value {
     m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
     m.insert("host_process_failures".into(), host_process_failures());
     m.insert("program_control".into(), program_control());
-    m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
+    m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32, "page_shared": shared::PROCESS_PAGE_SHARED }));
     m.insert(
         "manifest".into(),
         Value::Object(manifest_json.into_iter().collect()),

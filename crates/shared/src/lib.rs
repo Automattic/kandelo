@@ -125,6 +125,15 @@ pub mod extension_requests {
     /// themselves; no program extension stands for it.
     pub const LIBRARIES: u32 = 608;
 
+    // 609 is kept for asynchronous signal safepoints.
+
+    /// `kandelo.memory-group-cow.v1`: give one page of the caller's own image
+    /// a frame that only this image names (`memory_group::storage::fork`).
+    /// Handled by the completion owner like `MEMORY_GROUP_GROW_V1`. One
+    /// virtual address. The result is the physical address, or -1 with
+    /// `ENOMEM` (no frame) or `EFAULT` (no rights) in the errno word.
+    pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 610;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -200,6 +209,14 @@ pub mod legacy_pshared {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum ProcessMemoryAccess { Read = 1, Write = 2 }
+
+/// What `host_proc_write_bytes` and `host_proc_validate_range` answer in a
+/// program's own Worker when a page that is to be written is still shared
+/// with a `fork` relative (`memgroup::COPY_ON_WRITE`). Nothing was written. The
+/// kernel Worker has to run the call, since only it can copy the page.
+///
+/// No errno: an ordinary refusal must never be taken for this.
+pub const PROCESS_PAGE_SHARED: i32 = -4096;
 
 
 pub mod platform_limits {
@@ -4041,7 +4058,12 @@ pub mod abi {
     /// 206: a request waits for the end of all sound (`KIND_SOUND_END`).
     /// 207: `kernel_program_take_memory` tells a reaped process (`REAPED`) from
     ///     one that never was.
-    pub const HOST_ADAPTER_VERSION: u32 = 208;
+    /// 209: a memory group can share the pages of a `fork` until they are
+    ///     written (`MEMGROUP_COPY_ON_WRITE`). A program asks for a page of its
+    ///     own (request 610), its Worker does so for the kernel there
+    ///     (`host_proc_make_private`), and a copy into a shared page answers
+    ///     `PROCESS_PAGE_SHARED`.
+    pub const HOST_ADAPTER_VERSION: u32 = 209;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

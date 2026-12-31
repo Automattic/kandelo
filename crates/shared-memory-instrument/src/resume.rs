@@ -3,13 +3,18 @@
 //! The map (`WPK_FORK_RESUME_MAP_SECTION`) says where generated resume code
 //! re-enters each activation: function indices and offsets inside each
 //! body, and which functions generated code may call. Translation shifts
-//! defined function indices past the growth import and rewrites every body,
+//! defined function indices past the kernel imports and rewrites every body,
 //! so the translator records where each source instruction lands and writes
 //! the map again for the output. Translated bodies also call the
 //! translator's own helpers, so the callable functions, and the functions
-//! table that holds them, are computed again from the output's bodies. The generated code's memory traffic needs no
-//! translation of its own: it goes through the program's memory accessors,
-//! which this translator rewrites like any other source function.
+//! table that holds them, are computed again from the output's bodies.
+//!
+//! The generated code's memory traffic needs no translation of its own. The
+//! program's traffic goes through its memory accessors, which this
+//! translator rewrites like any other source function. A copied loop also
+//! polls the replica's idle word (`Rewrite::loop_stop_poll`), which is a
+//! physical address already: the generated module imports the group's memory
+//! and the `__vm_replica` global for it.
 use anyhow::{Context, Result, ensure};
 use fork_resume::Program;
 use fork_resume::map::{self, ContinuationResume};

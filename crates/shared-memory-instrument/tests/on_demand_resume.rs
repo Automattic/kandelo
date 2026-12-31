@@ -1,14 +1,16 @@
 //! An on-demand fork program keeps resuming after shared-memory translation:
 //! the resume map follows the rewritten code, the functions table holds the
-//! functions translation adds, and generated code reaches memory only
-//! through the program's accessors, which translation rewrites. The same
-//! holds for an on-demand side module, which a grouped process translates
-//! when it loads the library.
+//! functions translation adds, and generated code reaches the program's
+//! memory only through the program's accessors, which translation rewrites.
+//! It addresses the group's memory directly for one thing: a copied loop
+//! still polls the replica's idle word. The same holds for an on-demand side
+//! module, which a grouped process translates when it loads the library.
 use fork_instrument::{Options, ResumeMode, pipeline};
 use shared_memory_instrument::{translate, translate_side_module};
 use std::{borrow::Cow, ffi::OsStr, fs, path::Path, process::Command};
 use wasm_encoder::{CustomSection, Encode};
 use wasm_posix_program_abi::abi;
+use wasm_posix_program_abi::program_extensions::memory_group_v3::REPLICA_CHECKPOINT_IDLE;
 use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
 const DIGEST: [u8; 32] = [0x42; 32];
@@ -248,8 +250,8 @@ fn still_resumes(output: &[u8]) {
     }
 
     // Every site still generates, against the translated program, a module
-    // that validates and that imports no memory: all of its memory traffic
-    // goes through the program.
+    // that validates and whose only direct memory traffic is the idle poll
+    // of a loop it copied. A module without such a loop imports no memory.
     let program = fork_resume::Program::parse(output, 1 << 16).unwrap();
     let sites: Vec<_> = program.sites().collect();
     assert!(!sites.is_empty());
@@ -258,19 +260,36 @@ fn still_resumes(output: &[u8]) {
         Validator::new_with_features(WasmFeatures::all())
             .validate_all(&generated.bytes)
             .unwrap();
-        for payload in Parser::new(0).parse_all(&generated.bytes) {
-            if let Payload::ImportSection(imports) = payload.unwrap() {
-                for import in imports.into_imports() {
-                    let import = import.unwrap();
-                    assert!(
-                        !matches!(import.ty, wasmparser::TypeRef::Memory(_)),
-                        "site {site:?} imports memory {}",
-                        import.name
-                    );
+        let (_, code) = bodies(&generated.bytes);
+        let mut polls = 0;
+        for body in &code {
+            for (at, op) in body.iter().enumerate() {
+                if !addresses_memory(op) {
+                    continue;
                 }
+                let polls_idle = matches!(op, Operator::I32AtomicLoad { memarg }
+                        if memarg.offset == u64::from(REPLICA_CHECKPOINT_IDLE))
+                    && matches!(body[at - 1], Operator::GlobalGet { .. });
+                assert!(polls_idle, "site {site:?} addresses memory with {op:?}");
+                polls += 1;
             }
         }
+        let imports_memory = Parser::new(0).parse_all(&generated.bytes).any(|payload| {
+            let Payload::ImportSection(imports) = payload.unwrap() else {
+                return false;
+            };
+            imports
+                .into_imports()
+                .any(|import| matches!(import.unwrap().ty, wasmparser::TypeRef::Memory(_)))
+        });
+        assert_eq!(imports_memory, polls > 0, "site {site:?}");
     }
+}
+
+/// Whether `op` reads, writes, waits on or resizes a memory.
+fn addresses_memory(op: &Operator<'_>) -> bool {
+    let op = format!("{op:?}");
+    op.contains("memarg") || op.starts_with("Memory")
 }
 
 /// The length of the exported `__wpk_fork_resume_functions` table.

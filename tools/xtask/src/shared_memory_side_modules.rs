@@ -431,7 +431,9 @@ pub(super) fn extend_dependency_inputs(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use wasm_posix_shared::program_extensions::{memory_group_growth_v1 as growth, memory_group_v3 as g};
+    use wasm_posix_shared::program_extensions::{
+        memory_group_cow_v1 as cow, memory_group_growth_v1 as growth, memory_group_v3 as g,
+    };
 
     fn library_manifest() -> DepsManifest {
         DepsManifest::parse(
@@ -461,8 +463,8 @@ libs = ["lib/libplugin.so"]
     pub(in crate::build_deps) fn variant_naming(source: &[u8]) -> Vec<u8> {
         let declaration = serde_json::json!({
             "version": g::VERSION, "layout": g::LAYOUT, "threadAttach": 2,
-            "cooperativeStop": 3, "executionBarrier": 1, "orderedWaitQueue": 2,
-            "kernelGrowth": growth::VERSION, "initialPages": 1, "maximumPages": 16,
+            "cooperativeStop": 3, "executionBarrier": 2, "orderedWaitQueue": 2,
+            "kernelGrowth": growth::VERSION, "kernelCopyOnWrite": cow::VERSION, "initialPages": 1, "maximumPages": 16,
             "accessProfile": "outlined", "sourceSha256": sha256_hex(source),
             "helpersSha256": "0".repeat(64),
         })
@@ -472,11 +474,14 @@ libs = ["lib/libplugin.so"]
             r#"(module
                 (import "{}" "{}" (memory 1 65536 shared))
                 (import "{}" "{}" (func))
+                (import "{}" "{}" (func (param i32) (result i32)))
                 (@custom "{}" "{declaration}"))"#,
             g::MODULE,
             g::IMPORT,
             growth::MODULE,
             growth::IMPORT,
+            cow::MODULE,
+            cow::IMPORT,
             g::SECTION
         ))
         .unwrap()

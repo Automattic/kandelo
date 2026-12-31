@@ -57,6 +57,7 @@ mod tests {
         assert_eq!((ProcessMemoryAccess::Read as u32, ProcessMemoryAccess::Write as u32), (1, 2));
         assert_eq!((Errno::EFAULT as u32, Errno::EINVAL as u32), (14, 22));
         assert_eq!(layout::PAGE_BYTES, 65536);
+        assert_eq!((wasm_posix_shared::group_access::SHARED, wasm_posix_shared::PROCESS_PAGE_SHARED), (-6, -4096));
     }
 
     /// groupsubmit.wat reads the syscall number and answers with literals.

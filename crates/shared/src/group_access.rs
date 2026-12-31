@@ -1,11 +1,15 @@
 //! SDK foreign-memory execution contract. No allocation or lifecycle authority.
-pub const MODULE: &str = "kandelo.host-memory.v2";
-pub const VERSION: u32 = 2;
+pub const MODULE: &str = "kandelo.host-memory.v3";
+pub const VERSION: u32 = 3;
 pub const BOUNDS: i32 = -1;
 pub const PROTECTION: i32 = -2;
 pub const METADATA: i32 = -3;
 pub const BUSY: i32 = -4;
 pub const PUBLICATION_FAILED: i32 = -5;
+/// The caller may write the page, but `fork()` left it shared copy-on-write
+/// (`PTE_COPY_ON_WRITE`), so the kernel must give this image a private frame
+/// first. Only the kernel can; nothing here may write the shared one.
+pub const SHARED: i32 = -6;
 
 use crate::program_extensions::memory_group_v3 as L;
 
@@ -77,9 +81,14 @@ fn entry(memory: &impl Memory, root: u32, address: u64, rights: u32) -> Result<u
     if u64::from(frame) + u64::from(L::PAGE_BYTES) > memory.bytes() {
         return Err(METADATA);
     }
+    if rights & 2 != 0 && pte & L::PTE_COPY_ON_WRITE != 0 {
+        return Err(SHARED);
+    }
     Ok(frame + (address % u64::from(L::PAGE_BYTES)) as u32)
 }
 
+/// Whether an access may go ahead: zero, or the first page's fault. `SHARED`
+/// is the answer for a page that only a copy-on-write break is missing for.
 pub fn check(
     memory: &impl Memory,
     root: u32,
@@ -391,6 +400,28 @@ mod tests {
             ),
             PROTECTION
         );
+    }
+
+    #[test]
+    fn a_copy_on_write_page_is_readable_and_refuses_every_write_as_shared() {
+        let mut memory = Bytes::new(5);
+        let root = L::PAGE_BYTES;
+        let (page, bytes) = (u64::from(L::PAGE_BYTES), 8);
+        memory.store(root, 2);
+        memory.store(root + L::ROOT_HEADER_BYTES, 2 * L::PAGE_BYTES | 3);
+        memory.store(root + L::ROOT_HEADER_BYTES + 4, 3 * L::PAGE_BYTES | 3 | L::PTE_COPY_ON_WRITE);
+        assert_eq!(check(&memory, root, 16, page, bytes, 1), 0);
+        assert_ne!(span(&memory, root, 16, page, bytes, 1), 0);
+        for rights in [2, 3] {
+            assert_eq!(check(&memory, root, 16, page, bytes, rights), SHARED);
+            assert_eq!(span(&memory, root, 16, page, bytes, rights), 0);
+        }
+        // A write that starts on a private page and ends on a shared one.
+        assert_eq!(check(&memory, root, 16, page - 4, bytes, 2), SHARED);
+        assert_eq!(span(&memory, root, 16, page - 4, bytes, 2), 0);
+        // A page the caller may not write is a fault, not a page to break.
+        memory.store(root + L::ROOT_HEADER_BYTES + 4, 3 * L::PAGE_BYTES | 1 | L::PTE_COPY_ON_WRITE);
+        assert_eq!(check(&memory, root, 16, page, bytes, 2), PROTECTION);
     }
 
     #[test]

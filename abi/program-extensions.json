@@ -659,6 +659,7 @@
       ],
       "wire": {
         "CLOEXEC": 1,
+        "COPY_ON_WRITE": 2,
         "DEFAULT_MEMORY_BYTES": 67108864,
         "GPU": 1,
         "JOIN_EXISTING": 1,
@@ -729,6 +730,19 @@
         "i32"
       ],
       "status": "required by the opt-in grouped SDK; old virtual pages or -1",
+      "version": 1
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.memory-group-cow.v1",
+      "name": "__kandelo_memory_group_break_cow_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "status": "required by the opt-in grouped SDK; physical address of a private frame or -1",
       "version": 1
     },
     {
@@ -1300,6 +1314,7 @@
         "REPLAY_PENDING": 0,
         "REPLICA_ACK": 8,
         "REPLICA_BYTES": 64,
+        "REPLICA_CHECKPOINT_IDLE": 48,
         "REPLICA_FORK_REPLAY": 44,
         "REPLICA_GENERATION": 24,
         "REPLICA_GROUP": 40,
