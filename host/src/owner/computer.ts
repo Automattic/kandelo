@@ -136,6 +136,12 @@ export abstract class Computer {
   ptyResize(pid: number, rows: number, cols: number): void { internals(this).ptyResize(pid, rows, cols); }
 
   /**
+   * Close the terminal of a process, as a person closes its window. The process
+   * gets SIGHUP, which ends it unless it handles or ignores the signal.
+   */
+  ptyClose(pid: number): void { internals(this).ptyClose(pid); }
+
+  /**
    * Hear what the program on the terminal of `pid` writes, also what it wrote
    * since it started. A program that nobody hears waits once 64 KiB are unread.
    * Who does not want the output gives a function that does nothing.

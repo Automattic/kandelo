@@ -609,7 +609,7 @@ describe("display_launches_are_grouped", () => {
     // A terminated terminal process exits, as the kernel's would.
     const terminateProcess = vi.fn(async (pid: number) => { exits[pid - 40]?.(143); });
     host.attachKernel({
-      spawn, ptyResize: () => {},
+      spawn, ptyResize: () => {}, ptyClose: () => {},
       // Each terminal process prints a shell prompt once it starts.
       onPtyOutput: (pid: number, emit: (data: Uint8Array) => void) => {
         emitters.set(pid, emit);
@@ -816,7 +816,7 @@ describe("display_launches_are_grouped", () => {
     const bytes = new ArrayBuffer(8);
     const spawn = vi.fn(async (_program: ArrayBuffer, _argv: string[]) => ({ pid: 7, exit: new Promise<number>(() => {}) }));
     host.attachKernel({
-      spawn, ptyResize: () => {},
+      spawn, ptyResize: () => {}, ptyClose: () => {},
       onPtyOutput: (_pid: number, emit: (data: Uint8Array) => void) => {
         setTimeout(() => emit(new TextEncoder().encode("# ")), 0);
       },

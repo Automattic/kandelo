@@ -957,6 +957,9 @@ pub mod machine_request_wire {
     pub const KIND_TYPE: u32 = 17;
     /// Give that terminal the rows and columns in values 1 and 2.
     pub const KIND_RESIZE_TERMINAL: u32 = 18;
+    /// Close that terminal, as a person closes its window: the leader of its
+    /// session gets SIGHUP. It cannot be typed on, sized or read any more.
+    pub const KIND_CLOSE_TERMINAL: u32 = 23;
     /// What happened at the owner's keyboard and pointer: records of
     /// [`crate::host_input_wire`], as many bytes as value 0 says, up to
     /// [`MAX_INPUT_REPORT`]. EINVAL from the first damaged one on.
@@ -4045,7 +4048,8 @@ pub mod abi {
     /// 208: `run_program` names a program's supplementary groups.
     /// 209: exec starts the new program with `START` only when the old one is
     ///     gone. `REPLACE` comes first, and `STOPPED` is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 209;
+    /// 210: the owner can close a program's terminal (`KIND_CLOSE_TERMINAL`).
+    pub const HOST_ADAPTER_VERSION: u32 = 210;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

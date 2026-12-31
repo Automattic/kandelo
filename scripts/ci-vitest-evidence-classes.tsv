@@ -63,6 +63,7 @@ host/test/clock-id-validation.test.ts	prepared-product
 host/test/cloexec-entry-points.test.ts	prepared-product
 host/test/clone-launch.test.ts	source-only
 host/test/clone-retirement.test.ts	prepared-product
+host/test/close-terminal.test.ts	prepared-product
 host/test/closed-lazy-assets.test.ts	source-only
 host/test/common-symbols.test.ts	prepared-product
 host/test/compiled-worker-entry.test.ts	prepared-product

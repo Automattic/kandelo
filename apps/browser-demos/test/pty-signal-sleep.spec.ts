@@ -70,6 +70,51 @@ test("PTY Bash runs external commands after repeated Ctrl-C at its prompt", asyn
   expect(result.diagnostics).toEqual([]);
 });
 
+// host/test/close-terminal.test.ts has more of it, on Node.
+test("closing a terminal ends its shell and the shell's jobs, but not a disowned one", async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const image = KandeloImageFs.create();
+  image.mkdir("/bin", 0o755);
+  image.mkdir("/tmp", 0o1777);
+  image.writeFile("/bin/bash", readFileSync(resolveBinary("programs/bash/bash.wasm")), 0o755);
+  image.writeFile("/bin/sleep", readFileSync(resolveBinary("programs/coreutils/coreutils.wasm")), 0o755);
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const result = await page.evaluate(async ({ moduleUrl, imageBytes }) => {
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
+    const diagnostics: string[] = [];
+    const kernel = new BrowserComputer({
+      onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+    });
+    const sleeps = async (wanted: string) => {
+      const deadline = performance.now() + 60_000;
+      for (;;) {
+        const processes: { cmdline: string }[] = await internals(kernel).enumProcs();
+        const now = processes.flatMap(({ cmdline }) => /^sleep (\d+)/.exec(cmdline)?.[1] ?? []).sort().join();
+        if (now === wanted) return now;
+        if (performance.now() >= deadline) throw new Error(`These sleep: ${now}, not ${wanted}`);
+        await new Promise((done) => setTimeout(done, 10));
+      }
+    };
+    try {
+      await kernel.start({ from: new Uint8Array(imageBytes) });
+      const shell = await kernel.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+        pty: true,
+        env: ["PATH=/bin", "HOME=/", "PS1=> ", "TERM=dumb"],
+      });
+      kernel.ptyWrite(shell.pid, new TextEncoder().encode("sleep 1001 &\nsleep 1002 & disown\nsleep 1003\n"));
+      await sleeps("1001,1002,1003");
+      kernel.ptyClose(shell.pid);
+      return { status: await shell.exit, left: await sleeps("1002"), diagnostics };
+    } finally {
+      await kernel.destroy();
+    }
+  }, {
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`, baseURL).href,
+    imageBytes: Array.from(await image.saveImage()),
+  });
+  expect(result).toEqual({ status: 129, left: "1002", diagnostics: [] });
+});
+
 test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({ page, baseURL }) => {
   // Booting bash can take tens of seconds on a loaded machine; only the
   // Ctrl-C response below is timed strictly.

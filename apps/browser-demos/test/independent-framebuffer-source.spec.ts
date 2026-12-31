@@ -60,7 +60,7 @@ test("a terminal restart retains the program selected before its asynchronous wa
         const exit = new Promise<number>(resolve => exits.set(pid, status => { active.delete(pid); resolve(status); }));
         return { pid, exit };
       },
-      onPtyOutput() {}, ptyWrite() {}, ptyResize() {},
+      onPtyOutput() {}, ptyWrite() {}, ptyResize() {}, ptyClose() {},
       terminateProcess: async (pid: number) => { exits.get(pid)?.(0); },
       enumProcs: async () => [...active].map(pid => ({ pid, ppid: 0, uid: 0, gid: 0, vsizeBytes: 0, state: "R", comm: "login", cmdline: "login" })),
     };
@@ -102,7 +102,7 @@ test("the reusable framebuffer consumer retains independent-storage validation",
     const canvas = document.createElement("canvas"); document.body.append(canvas);
     const kernel = { framebuffers: registry, enumProcs: async () => [],
       spawn: async () => { throw new Error("not a process-launch fixture"); },
-      onPtyOutput() {}, ptyWrite() {}, ptyResize() {} };
+      onPtyOutput() {}, ptyWrite() {}, ptyResize() {}, ptyClose() {} };
     const host = new ActiveComputer({ kernel, status: "running" });
     const handle = host.attachFramebuffer(canvas);
     window.__independentFrame = { canvas, registry, stop: () => { handle.close(); host.detachKernel(); } };

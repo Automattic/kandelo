@@ -5507,6 +5507,7 @@ fn machine_request_wire() -> Value {
         "giveInput": wire::KIND_GIVE_INPUT,
         "type": wire::KIND_TYPE,
         "resizeTerminal": wire::KIND_RESIZE_TERMINAL,
+        "closeTerminal": wire::KIND_CLOSE_TERMINAL,
         "reportInput": wire::KIND_REPORT_INPUT,
         "reportDisplay": wire::KIND_REPORT_DISPLAY,
         "offerText": wire::KIND_OFFER_TEXT,

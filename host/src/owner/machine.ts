@@ -989,6 +989,10 @@ export abstract class Machine<Own extends { type: string }> {
     this.#tellKernel("terminal size", MACHINE_REQUEST.resizeTerminal, [pid, rows, cols]);
   }
 
+  ptyClose(pid: number): void {
+    this.#tellKernel("end of a terminal", MACHINE_REQUEST.closeTerminal, [pid]);
+  }
+
   /** Hear what the program on the terminal of `pid` writes, also what it wrote
    * before this call: it runs already when `spawn` says its number. Until then
    * the terminal keeps it, and once that is full, who writes there waits. */
