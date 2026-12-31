@@ -9,7 +9,7 @@
 import type { DirectKernelPreparation } from "./direct-workers";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { WaitAsyncDeliveryBound } from "../wait-async-delivery-bound";
-import { instantiateOnKernelMemory } from "./direct-kernel-instance";
+import { BOOT_LOCK_OFFSET, instantiateOnKernelMemory } from "./direct-kernel-instance";
 
 /** `kernel_sync::OWNER_MASK`: the holder bits of the lock word. */
 const OWNER_MASK = 0x7fff_ffff;
@@ -29,6 +29,7 @@ export class DirectLockObserver {
   readonly #poisonIfHolder: (owner: number) => number;
   readonly #prepareWait: () => number;
   readonly #lockIndex: number;
+  readonly #bootIndex: number;
   // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] The supervisor
   // waits for a release with Atomics.waitAsync and may have nothing else to
   // do; on WebKit an idle Worker can miss that settlement.
@@ -73,6 +74,11 @@ export class DirectLockObserver {
       throw new Error(`kernel lock address ${address} is outside kernel memory`);
     }
     this.#lockIndex = address >>> 2;
+    const boot = Number((kernel.KANDELO_DIRECT_BOOT as WebAssembly.Global).value) + BOOT_LOCK_OFFSET;
+    if (boot % 4 !== 0 || boot + 4 > memory.buffer.byteLength) {
+      throw new Error(`kernel boot area ${boot} is outside kernel memory`);
+    }
+    this.#bootIndex = boot >>> 2;
   }
 
   /** Owner id of the lock's holder, 1 for the kernel Worker, or 0. */
@@ -90,14 +96,28 @@ export class DirectLockObserver {
   }
 
   /**
-   * Resolve once Worker `owner` does not hold the kernel lock, with no time
-   * limit: a Worker holds it only while its instance runs one syscall's
+   * Worker `owner` runs no code any more. If it ended while it attached, give
+   * the boot area back, for which later Workers wait. Only with proof: a
+   * Worker that still runs stands on the area's stack.
+   */
+  giveBootAreaBack(owner: number): void {
+    const words = new Int32Array(this.#memory.buffer);
+    if (Atomics.compareExchange(words, this.#bootIndex, owner, 0) === owner) Atomics.notify(words, this.#bootIndex);
+  }
+
+  /**
+   * Resolve once Worker `owner` neither attaches to the kernel nor holds the
+   * kernel lock, with no time limit. An attaching Worker has the boot area,
+   * and waits for the kernel lock with it; ending it there would leave the
+   * area taken for good, or the lock, if it just got it. A Worker holds the
+   * lock only while its instance runs one syscall's
    * kernel code, and one that dies holding it is poisoned by the
    * supervisor's death handling, which ends this wait. A poisoned lock
    * resolves at once: nothing in it can be protected any more.
    */
   async waitUntilNotHeldBy(owner: number): Promise<void> {
     for (;;) {
+      if (await this.#changes(this.#bootIndex, owner)) continue;
       if (this.holder() !== owner) return;
       // Marks the held word so the release wakes this wait.
       const expected = this.#prepareWait();
@@ -105,16 +125,21 @@ export class DirectLockObserver {
       const named = expected & OWNER_MASK;
       if (named === 0) return; // poisoned
       if (named !== owner) continue;
-      const word = new Int32Array(this.#memory.buffer);
-      const waited = Atomics.waitAsync(word, this.#lockIndex, expected);
-      if (!waited.async) continue;
-      this.#waiters++;
-      this.#deliveryBound.waiterArmed();
-      try {
-        await waited.value;
-      } finally {
-        if (--this.#waiters === 0) this.#deliveryBound.stop();
-      }
+      await this.#changes(this.#lockIndex, expected);
     }
+  }
+
+  /** Wait while the word at `index` is `value`. Whether it was. */
+  async #changes(index: number, value: number): Promise<boolean> {
+    const waited = Atomics.waitAsync(new Int32Array(this.#memory.buffer), index, value);
+    if (!waited.async) return waited.value !== "not-equal";
+    this.#waiters++;
+    this.#deliveryBound.waiterArmed();
+    try {
+      await waited.value;
+    } finally {
+      if (--this.#waiters === 0) this.#deliveryBound.stop();
+    }
+    return true;
   }
 }

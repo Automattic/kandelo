@@ -295,11 +295,12 @@ function procSlots(): WebAssembly.Module {
 
 /**
  * The boot area's layout (`DirectBoot` in crates/kernel/src/wasm_api/direct.rs,
- * repr(C, align(16))): the lock word, padding, a 256-byte TLS block, then a
+ * repr(C, align(16))): the lock word, which holds 0 or the owner id of the
+ * Worker that has the area, padding, a 256-byte TLS block, then a
  * 32 KiB stack. Host code reaches it before the instance has a stack, so it
  * cannot ask kernel code for these offsets.
  */
-const BOOT_LOCK_OFFSET = 0;
+export const BOOT_LOCK_OFFSET = 0;
 const BOOT_TLS_OFFSET = 16;
 const BOOT_STACK_TOP_OFFSET = 16 + 256 + 32 * 1024;
 /**
@@ -327,6 +328,23 @@ function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssemb
   // The waiters bit: the kernel Worker spun out and sleeps on the lock.
   while ((Atomics.load(word, 0) & 0x8000_0000) === 0) Atomics.wait(word, 0, Atomics.load(word, 0), 1);
   process.exit(70);
+}
+
+/**
+ * Test-only fault boundary (KANDELO_TEST_DIRECT_HOLD_BOOT_AREA): the first
+ * Worker of a machine to take the boot area says so, and keeps it until
+ * somebody waits for it. With "exit" (Node) it ends its Worker there instead.
+ * host/test/worker-supervisor-boot-area.test.ts checks that later programs
+ * still attach.
+ */
+const holdBootArea = env("KANDELO_TEST_DIRECT_HOLD_BOOT_AREA");
+function keepBootArea(words: Int32Array, lock: number): void {
+  const first = lock + 3; // Padding of the boot area.
+  if (Atomics.exchange(words, first, 1) !== 0) return;
+  if (holdBootArea === "exit") process.exit(70);
+  new BroadcastChannel("kandelo-test-boot-area").postMessage("held");
+  // `notify` says how many waited.
+  while (Atomics.notify(words, lock) === 0) Atomics.wait(words, first, 1, 1);
 }
 
 /**
@@ -787,10 +805,13 @@ function instantiateAndAttach(
   const lock = lockAddress >>> 2;
   // Until the instance has a stack of its own it must not run kernel code
   // on its linker-assigned stack, which belongs to the kernel Worker. Take
-  // the boot area, which only one booting instance uses at a time.
-  while (Atomics.compareExchange(words, lock, 0, 1) !== 0) Atomics.wait(words, lock, 1, 1);
+  // the boot area, which only one booting instance uses at a time. Its word
+  // names this Worker: the supervisor ends it only once it has given the area
+  // back, and gives it back for a Worker that is gone.
+  for (let holder; (holder = Atomics.compareExchange(words, lock, 0, owner)) !== 0;) Atomics.wait(words, lock, holder, 1);
   let desc = 0;
   let attached = false;
+  if (holdBootArea !== undefined) keepBootArea(words, lock);
   try {
     stackPointer.value = boot + BOOT_STACK_TOP_OFFSET;
     if (tlsSize !== 0) initTls(boot + BOOT_TLS_OFFSET);
@@ -807,7 +828,8 @@ function instantiateAndAttach(
     // owner; poison it rather than let every other entry wait forever.
     if (!attached) (kernel.kernel_direct_poison_if_held as (booting: number) => number)(1);
     Atomics.store(words, lock, 0);
-    Atomics.notify(words, lock, 1);
+    // Not only the next Worker can wait here, but the supervisor as well.
+    Atomics.notify(words, lock);
   }
   (kernel.kernel_direct_attach as (d: number) => number)(desc);
   return kernel;

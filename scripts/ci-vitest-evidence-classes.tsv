@@ -696,6 +696,7 @@ host/test/worker-kernel-import-contract.test.ts	source-only
 host/test/worker-quiescence.test.ts	source-only
 host/test/worker-realtime-clock.test.ts	source-only
 host/test/worker-stack-depth.test.ts	prepared-product
+host/test/worker-supervisor-boot-area.test.ts	prepared-product
 host/test/worker-supervisor-dead-holder.test.ts	prepared-product
 host/test/worker-supervisor-lifecycle.test.ts	source-only
 host/test/wpkdraw-smoke.test.ts	prepared-product

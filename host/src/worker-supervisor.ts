@@ -136,6 +136,7 @@ export function runWorkerSupervisor(
     void options.locks.request(direct.lifeLock, () => {
       record.outOfKernel = true;
       poisonIfHolder(direct);
+      observer?.giveBootAreaBack(direct.owner);
     }).catch((error: unknown) => {
       console.error(`[worker-supervisor] life lock for Worker ${direct.owner} failed`, error);
     });
@@ -185,6 +186,8 @@ export function runWorkerSupervisor(
     handle.on("exit", (code: number) => {
       gone(record);
       record.exited = true;
+      // With Web Locks its life lock says it, which in a browser is later.
+      if (direct !== undefined && options.locks === undefined) observer?.giveBootAreaBack(direct.owner);
       post({ type: "exit", id, code });
       if (!record.terminating) workers.delete(id);
     });
@@ -193,8 +196,8 @@ export function runWorkerSupervisor(
   const terminate = async (record: Supervised): Promise<number> => {
     record.terminating = true;
     if (!record.exited) {
-      // Never end a Worker inside kernel code: wait, with no time limit,
-      // until it does not hold the kernel lock.
+      // Never end a Worker inside kernel code, or while it attaches: wait,
+      // with no time limit, until it is out.
       if (record.direct !== undefined && observer !== null && !record.gone && !record.outOfKernel) {
         await observer.waitUntilNotHeldBy(record.direct.owner);
       }

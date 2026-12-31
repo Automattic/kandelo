@@ -1,0 +1,1 @@
+**A program that is killed while it starts no longer stops every later program.** Each program borrows a small area of the kernel for its first system call. If it was killed while it waited there, on a busy machine, the area stayed taken, and every program started after it waited forever.
