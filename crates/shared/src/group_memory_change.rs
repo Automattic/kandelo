@@ -2,7 +2,6 @@
 use crate::{Errno, memory_group::ReceiptRecord};
 
 pub const VERSION: u32 = 6;
-pub const CAPABILITY: u32 = 2;
 pub const REQUEST_BYTES: usize = 64;
 pub const DESCRIPTION_BYTES: usize = 136;
 pub const REQUEST_FIELDS: &[(&str, usize)] = &[("syscall", 0), ("reserved", 4), ("args", 8), ("observedPages", 56), ("tailReserved", 60)];

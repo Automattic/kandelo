@@ -138,8 +138,6 @@ function signatures(
     },
     kernel_group_memory_change_read: { parameters: [i32, i32, i32, i32, i32, i32, pointer, i32], result: i32 },
     kernel_group_memory_woken: { parameters: [i64, i64], result: i32 },
-    kernel_memory_group_protocol_version: { parameters: [], result: i32 },
-    kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_snapshot: {
       parameters: [i32,pointer,i32],
       result:i32,

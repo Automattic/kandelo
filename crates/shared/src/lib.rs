@@ -18,7 +18,6 @@ pub mod group_place;
 pub mod program_control;
 pub mod group_access;
 pub mod group_memory_change;
-pub mod group_exec;
 pub mod process_layout;
 
 // The program ABI is owned separately so host-only edits do not rebuild
@@ -4014,7 +4013,9 @@ pub mod abi {
     /// 198: a notice says when a terminal has output (`KIND_TERMINAL`).
     /// 199: the kernel keeps the timer with which a program interrupts itself
     ///     (`kernel_set_interrupt_timer`).
-    pub const HOST_ADAPTER_VERSION: u32 = 199;
+    /// 200: one call stops all memory groups (`kernel_memory_groups_stop`). What
+    ///     told their protocol and the resource of one's memory is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 200;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4249,12 +4250,11 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_link_frame"),
         HostAdapterKernelExport::required("kernel_link_writable"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
-        HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
-        HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
-        HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
-        HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
+        HostAdapterKernelExport::required("kernel_memory_group_next"),
+        HostAdapterKernelExport::required("kernel_memory_group_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
+        HostAdapterKernelExport::required("kernel_memory_groups_stop"),
         HostAdapterKernelExport::required("kernel_net_accept"),
         HostAdapterKernelExport::required("kernel_net_changed"),
         HostAdapterKernelExport::required("kernel_net_gateway_module32_len"),

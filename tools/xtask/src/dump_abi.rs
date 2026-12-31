@@ -8211,10 +8211,7 @@ fn memory_group_contract() -> Value {
             .collect::<BTreeMap<_, _>>()
     };
     json!({
-        "version":group::PROTOCOL_VERSION,
-        "capability_admission":group::CAPABILITY_ADMISSION,
         "place": {
-            "capability": shared::group_exec::CAPABILITY,
             "reserved_bytes": shared::group_place::RESERVED_BYTES,
             "layout_offset": shared::group_place::LAYOUT_OFFSET,
         },
@@ -8253,7 +8250,6 @@ fn memory_group_contract() -> Value {
             ((*name).to_string(),json!(*action as u32))).collect::<BTreeMap<_,_>>(),
         "mapping": {
             "version": shared::group_memory_change::VERSION,
-            "capability": shared::group_memory_change::CAPABILITY,
             "request_bytes": shared::group_memory_change::REQUEST_BYTES,
             "description_bytes": shared::group_memory_change::DESCRIPTION_BYTES,
             "request_fields": fields(shared::group_memory_change::REQUEST_FIELDS),

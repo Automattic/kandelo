@@ -36,6 +36,9 @@ export interface KernelWorkerEntryContext {
 export interface KernelEntries {
   /** Run `operation` now, or as soon as nobody else is in the kernel. */
   run(label: string, operation: (entry: KernelWorkerEntryContext) => undefined): void;
+  /** The answer to `ask`, now. An error in it stops the kernel. Throws
+   * `KernelReentrantEntryError` if somebody is in the kernel. */
+  ask<T>(label: string, ask: (entry: KernelWorkerEntryContext) => T): T;
   /** The kernel memory for the arguments and results of a call, and the kernel
    * whose memory it is. */
   memory(): { readonly scratch: KernelScratchRegion; readonly instance: WebAssembly.Instance };

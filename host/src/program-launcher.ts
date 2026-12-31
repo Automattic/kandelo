@@ -9,7 +9,6 @@
  */
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { GroupPlace, type OpenGroupPlace } from "./group-place";
-import type { GroupedSessionRuntime } from "./grouped-session-runtime";
 import { isWasmModuleBytes, WASM_PAGE_SIZE } from "./constants";
 import { DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
 import {
@@ -83,7 +82,6 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   /** The images that run now, by pid. */
   readonly images: ReadonlyMap<number, Image>;
   memories(): ProcessMemories;
-  grouped(): GroupedSessionRuntime | undefined;
   readonly programs: ProgramDriver<Image>;
   readonly threads: ThreadWorkers<Image>;
   readonly lifecycle: ReturnType<typeof createProcessLifecycle<Image>>;
@@ -267,7 +265,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** Get a place in memory group `group` for exec target `target` of `pid`, or
    * for the program that `pid` was given if that is 0. */
   async #makePlace(pid: number, target: number, group: number): Promise<FreshProcessMemory> {
-    const place = await this.#kernel.reserveGroupPlace(pid, target, group);
+    const place = await this.#kernel.memoryGroups.reserve(pid, target, group, this.#kernel.processLimits);
     return { memory: place.memory, memoryLease: place, layout: place.layout, place };
   }
 
@@ -289,7 +287,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       const state = place && kernel.programState(pid);
       if (typeof state === "number") return state;
       const opened = place?.open();
-      const taken = opened ? kernel.registerGroupProgram(opened.handle, channelOffset, options)
+      const taken = opened ? kernel.registerGroupProgram(place!, options)
         : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
       if ("ended" in taken) return taken.ended;
       const started = this.#describe(start, channelOffset, taken.secureExec, opened);
