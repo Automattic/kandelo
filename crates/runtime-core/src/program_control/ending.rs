@@ -11,10 +11,10 @@ use wasm_posix_shared::program_control::{
 /// after its threads were woken.
 const FENCE_MS: u32 = 100;
 /// The same for a Worker that was still loading, which has to finish that
-/// before it can see that it was canceled, and for one that exec replaced:
-/// a fence that comes late is worth more there than an early start. It is in a
-/// memory group, too: without it, nobody can ever use the program's pages
-/// again.
+/// before it can see that it was canceled, and for one that exec replaced,
+/// while its process goes on: a fence that comes late is worth more there than
+/// an early start. It is in a memory group, too: without it, nobody can ever use
+/// the program's pages again.
 const LONG_FENCE_MS: u32 = 5000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +124,9 @@ impl Program {
         if !first && !(self.replaced && why != reason::REPLACED) {
             return;
         }
-        if first {
+        // A process that ends in the middle of an exec gets no next program, for
+        // whose memory a late fence was worth the wait. It ends as any other.
+        if first || self.phase == Phase::AwaitingFences {
             self.phase = Phase::Ended;
         }
         self.replaced = why == reason::REPLACED;

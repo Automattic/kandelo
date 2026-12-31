@@ -54,8 +54,7 @@ async function onComputer(program: keyof typeof built, use: (host: NodeComputer)
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
     });
     seen.status = await use(host);
-    // An image can be saved once nothing of any program is left. Exec gives the
-    // threads of the old program 5 seconds to leave.
+    // An image can be saved once nothing of any program is left.
     await vi.waitFor(() => internals(host).exportRootfsImage(), { timeout: 20_000, interval: 50 });
   } finally {
     await host.destroy();
@@ -80,7 +79,10 @@ it("a program that the embedder ends while exec waits for a busy thread leaves n
       const program = (await internals(host).enumProcs()).find((process) => process.pid === pid);
       expect(program?.cmdline).toBe("probe child replaced");
     }, { timeout: 30_000, interval: 5 });
+    const start = performance.now();
     await internals(host).terminateProcess(pid, 137);
+    // Not after the 5 seconds that exec gives the old program's threads.
+    expect(performance.now() - start).toBeLessThan(4_000);
     return exit;
   });
   expect(seen).toEqual({ status: 137, stdout: "r", stderr: "", diagnostics: [] });

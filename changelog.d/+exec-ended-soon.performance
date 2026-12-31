@@ -1,0 +1,5 @@
+**A program killed in the middle of an `exec` is gone sooner.** If one of its
+threads was still computing, its memory and its Worker used to be kept for up to
+5 seconds on Node.js, Chromium and Firefox. They are now given back about as
+fast as after any other kill. Programs in a memory group still get those 5
+seconds, because the pages of a thread that does not leave are lost to the group.
