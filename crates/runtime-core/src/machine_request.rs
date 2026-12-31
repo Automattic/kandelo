@@ -29,7 +29,7 @@ use crate::exchange::offers::Offer;
 use crate::exchange::{activation, batches, device, outputs, streams, wire as exchange_wire};
 use crate::process::{HostIO, Process};
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
-use crate::{clipboard, fs_changes, host_input, input, machine_report, owner_program, rootfs, syscall_counts, syscall_trace, syscalls};
+use crate::{audio, clipboard, fs_changes, host_input, input, machine_report, owner_program, rootfs, syscall_counts, syscall_trace, syscalls};
 
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
@@ -75,6 +75,7 @@ enum Kind {
     WatchExchange,
     /// The host has the program behind this handle, or it is a file.
     RunProgram { image: Option<i64>, length: u64 },
+    SoundEnd { timeout_ms: u32 },
 }
 
 /// How an offered stream goes on after some bytes.
@@ -306,6 +307,7 @@ impl Request {
                 };
                 Kind::RunProgram { image, length: values[1] }
             }
+            wire::KIND_SOUND_END if unused(1) => Kind::SoundEnd { timeout_ms: number(values[0])? },
             wire::KIND_TRACE_SYSCALLS if unused(1) => Kind::TraceSyscalls { on: flag(values[0])? },
             _ => return Err(Errno::EINVAL),
         };
@@ -652,6 +654,9 @@ impl Request {
                     ready(bytes)
                 }
                 Kind::WatchExchange => return batches::take_events(id, out),
+                Kind::SoundEnd { timeout_ms } => {
+                    return audio::await_end(id, crate::wait_park::now_ns(host)?, timeout_ms).map(|()| 0);
+                }
                 Kind::WriteFile { .. }
                 | Kind::GiveInput { .. }
                 | Kind::Type { .. }
@@ -776,6 +781,7 @@ impl MachineRequests {
             Some(Request { kind: Kind::Watch, .. }) => fs_changes::end(id),
             Some(Request { kind: Kind::OfferText { .. } | Kind::NextSelection { .. }, .. }) => clipboard::forget(id),
             Some(Request { kind: Kind::WatchExchange, .. }) => batches::unwatch(id),
+            Some(Request { kind: Kind::SoundEnd { .. }, .. }) => audio::forget_end(id),
             Some(Request { progress: Progress::Program { .. }, .. }) => owner_program::with(|programs| programs.end(id)),
             Some(Request { kind: Kind::FeedStream { .. } | Kind::ReadOutput { .. }, .. }) => streams::give_up(id),
             Some(Request { progress: Progress::Giving { pipe, .. }, .. }) => {

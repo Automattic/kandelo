@@ -24,7 +24,7 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "./centralized-test-helper";
-import { recordDevicePcm } from "./pcm-test-helpers";
+import { recordDevicePcm, soundEnds } from "./pcm-test-helpers";
 import { ensureSdlDspFixtures } from "./sdl-dsp-fixtures";
 import {
   convertToDevice,
@@ -71,72 +71,68 @@ async function runAudioProgram(
   let initialConsumer = 0n;
   let initialDiscard = 0n;
   let startedAt: number | undefined;
-  try {
-    const result = await runCentralizedProgram({
-      programPath: resolveBinary(relativePath),
-      argv,
-      env: ["SDL_AUDIODRIVER=dsp"],
-      timeout: timeoutMs,
-      io: new NodePlatformIO(),
-      onStarted: () => { startedAt = performance.now(); },
-      onKernelReady: (readyKernel) => {
-        kernel = readyKernel;
-        // This opt-in trace is scoped to the fixture process and is drained
-        // after exit. It proves which unmodified upstream backend path ran
-        // without adding a production-only ioctl counter or weakening the ABI.
-        void readyKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]);
-        transport = readyKernel.pcmTransport();
-        const words = pcmControlWords(transport);
-        initialProducer = readProducerPosition(words);
-        initialConsumer = readConsumerPosition(words);
-        initialDiscard = readDiscardPosition(words);
-        recording = recordDevicePcm(transport);
-      },
-    });
-    if (startedAt === undefined) throw new Error("Audio program did not start");
-    const elapsedMs = performance.now() - startedAt;
-    const activeKernel = kernel as CentralizedKernelWorker | null;
-    if (!activeKernel) throw new Error("PCM kernel hook did not run");
-    const activeTransport = transport as PcmTransportDescriptor | null;
-    if (!activeTransport) throw new Error("PCM transport hook did not run");
-    const words = pcmControlWords(activeTransport);
-    const config = readPcmConfig(words);
-    // Snapshot before the teardown helper gets any opportunity to finish an
-    // orphan drain. The fixture's explicit SDL device close must itself have
-    // reached the audio clock and released the OFD before process exit.
-    const drainedAtExit =
-      readProducerPosition(words) === readConsumerPosition(words) &&
-      readDiscardPosition(words) === initialDiscard;
-    const cleanTail = await activeKernel.waitForPcmDrain(1000);
-    const producerBytes = Number(readProducerPosition(words) - initialProducer);
-    const consumerBytes = Number(readConsumerPosition(words) - initialConsumer);
-    const discardedBytes = Number(readDiscardPosition(words) - initialDiscard);
-    const ioctlRequests = readSyscallTrace(await activeKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]))
-      .filter((event) => event.nr === ABI_SYSCALLS.Ioctl)
-      .map((event) => Number(event.args[1]) >>> 0);
-    const consumed = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
-    return {
-      exitCode: result.exitCode,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      elapsedMs,
-      consumed,
-      sampleRate: config.sampleRate,
-      channels: config.channels,
-      frameBytes: config.frameBytes,
-      fragmentBytes: config.fragmentBytes,
-      fragments: config.fragments,
-      activeCapacityBytes: config.activeCapacityBytes,
-      drainedAtExit,
-      cleanTail,
-      producerBytes,
-      consumerBytes,
-      discardedBytes,
-      ioctlRequests,
-    };
-  } finally {
-    kernel?.shutdownPcmTransport();
-  }
+  const result = await runCentralizedProgram({
+    programPath: resolveBinary(relativePath),
+    argv,
+    env: ["SDL_AUDIODRIVER=dsp"],
+    timeout: timeoutMs,
+    io: new NodePlatformIO(),
+    onStarted: () => { startedAt = performance.now(); },
+    onKernelReady: (readyKernel) => {
+      kernel = readyKernel;
+      // This opt-in trace is scoped to the fixture process and is drained
+      // after exit. It proves which unmodified upstream backend path ran
+      // without adding a production-only ioctl counter or weakening the ABI.
+      void readyKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]);
+      transport = readyKernel.pcmTransport();
+      const words = pcmControlWords(transport);
+      initialProducer = readProducerPosition(words);
+      initialConsumer = readConsumerPosition(words);
+      initialDiscard = readDiscardPosition(words);
+      recording = recordDevicePcm(transport);
+    },
+  });
+  if (startedAt === undefined) throw new Error("Audio program did not start");
+  const elapsedMs = performance.now() - startedAt;
+  const activeKernel = kernel as CentralizedKernelWorker | null;
+  if (!activeKernel) throw new Error("PCM kernel hook did not run");
+  const activeTransport = transport as PcmTransportDescriptor | null;
+  if (!activeTransport) throw new Error("PCM transport hook did not run");
+  const words = pcmControlWords(activeTransport);
+  const config = readPcmConfig(words);
+  // Snapshot before the teardown helper gets any opportunity to finish an
+  // orphan drain. The fixture's explicit SDL device close must itself have
+  // reached the audio clock and released the OFD before process exit.
+  const drainedAtExit =
+    readProducerPosition(words) === readConsumerPosition(words) &&
+    readDiscardPosition(words) === initialDiscard;
+  const cleanTail = await soundEnds(activeKernel);
+  const producerBytes = Number(readProducerPosition(words) - initialProducer);
+  const consumerBytes = Number(readConsumerPosition(words) - initialConsumer);
+  const discardedBytes = Number(readDiscardPosition(words) - initialDiscard);
+  const ioctlRequests = readSyscallTrace(await activeKernel.requests.ask(MACHINE_REQUEST.traceSyscalls, "", [1]))
+    .filter((event) => event.nr === ABI_SYSCALLS.Ioctl)
+    .map((event) => Number(event.args[1]) >>> 0);
+  const consumed = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
+  return {
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    elapsedMs,
+    consumed,
+    sampleRate: config.sampleRate,
+    channels: config.channels,
+    frameBytes: config.frameBytes,
+    fragmentBytes: config.fragmentBytes,
+    fragments: config.fragments,
+    activeCapacityBytes: config.activeCapacityBytes,
+    drainedAtExit,
+    cleanTail,
+    producerBytes,
+    consumerBytes,
+    discardedBytes,
+    ioctlRequests,
+  };
 }
 
 interface WaveFixture {

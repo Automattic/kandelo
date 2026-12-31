@@ -21,7 +21,8 @@ use mixer::{
     DEVICE_CHANNELS, DEVICE_FRAME_BYTES, DEVICE_RATE, LEAD_FLOOR_FRAMES, Mixer, Voice, VoiceFormat,
     VoiceState,
 };
-use wasm_posix_shared::device_notice_wire::KIND_AUDIO_STATE;
+use alloc::vec::Vec;
+use wasm_posix_shared::device_notice_wire::{KIND_AUDIO_STATE, KIND_MACHINE_REQUEST};
 use wasm_posix_shared::{Errno, pcm};
 
 use crate::wait_queue::MonotonicNs;
@@ -312,13 +313,61 @@ fn note_underrun_episode() {
     }
 }
 
+/// Whether something that a program wrote has yet to be played.
+fn is_to_be_heard(mixer: &Mixer) -> bool {
+    queued_bytes() != 0 || mixer.voices().any(|(_, v)| v.state != VoiceState::Stopped && !v.fully_mixed())
+}
+
+/// A request that waits until all sound has been played, or for its time to
+/// be up: a page's audio clock can stand still.
+struct EndWaiter {
+    request: u32,
+    deadline: MonotonicNs,
+}
+
+impl EndWaiter {
+    fn tell(&self) {
+        crate::device_notice::push_once(KIND_MACHINE_REQUEST, self.request);
+    }
+}
+
+static END_WAITERS: spin::Mutex<Vec<EndWaiter>> = spin::Mutex::new(Vec::new());
+
+fn with_end_waiters<R>(f: impl FnOnce(&mut Vec<EndWaiter>) -> R) -> R {
+    f(&mut END_WAITERS.lock())
+}
+
+/// `Ok` once all sound has been played, and `ETIMEDOUT` if it has not after
+/// `timeout_ms` from the first call. `EAGAIN` says that `request` waits: a
+/// notice says when to ask again.
+pub fn await_end(request: u32, now: MonotonicNs, timeout_ms: u32) -> Result<(), Errno> {
+    if !with_mixer(|mixer| is_to_be_heard(mixer)) {
+        return Ok(());
+    }
+    with_end_waiters(|waiters| {
+        if let Some(waiter) = waiters.iter().find(|waiter| waiter.request == request) {
+            return Err(if waiter.deadline <= now { Errno::ETIMEDOUT } else { Errno::EAGAIN });
+        }
+        waiters.push(EndWaiter { request, deadline: now.saturating_add(i64::from(timeout_ms) * 1_000_000) });
+        crate::wakeup::push_timer_deadline_changed();
+        Err(Errno::EAGAIN)
+    })
+}
+
+/// `request` waits no more.
+pub fn forget_end(request: u32) {
+    with_end_waiters(|waiters| waiters.retain(|waiter| waiter.request != request));
+}
+
 /// The device state the hosts see. The device is running while any voice is
 /// running, so a device underrun means every running voice was late (or the
 /// mixer was). Tails of drained or orphaned voices play as `DRAINING`.
 fn publish_device_state(mixer: &Mixer) {
     let running = mixer.voices().any(|(_, v)| v.state == VoiceState::Running);
-    let pending = queued_bytes() != 0
-        || mixer.voices().any(|(_, v)| v.state != VoiceState::Stopped && !v.fully_mixed());
+    let pending = is_to_be_heard(mixer);
+    if !pending {
+        with_end_waiters(|waiters| waiters.iter().for_each(EndWaiter::tell));
+    }
     let state = if running {
         pcm::PCM_STATE_RUNNING
     } else if pending {
@@ -339,22 +388,6 @@ fn publish_device_state(mixer: &Mixer) {
             crate::wakeup::push_timer_deadline_changed();
         }
     }
-}
-
-/// Wake every host waiter on a word of the shared control block.
-fn notify(word: &AtomicU32) {
-    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-    use core::arch::wasm32::memory_atomic_notify;
-    #[cfg(all(target_arch = "wasm64", target_feature = "atomics"))]
-    use core::arch::wasm64::memory_atomic_notify;
-    // SAFETY: a live, aligned word of the kernel's shared memory; notify only
-    // wakes waiters.
-    #[cfg(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"))]
-    unsafe {
-        memory_atomic_notify(word.as_ptr().cast(), u32::MAX);
-    }
-    #[cfg(not(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics")))]
-    let _ = word;
 }
 
 /// Mix into the device ring up to the mixer's target, keeping at least
@@ -856,9 +889,19 @@ fn silent_clock() -> &'static mut SilentClock {
     unsafe { &mut *SILENT_CLOCK.0.get() }
 }
 
-/// When the silent sink takes its next period. It has a deadline only while
-/// the device plays, so an idle machine sleeps.
+/// When [`expire`] has something to do. An idle machine sleeps.
 pub fn next_deadline() -> Option<MonotonicNs> {
+    let end = with_end_waiters(|waiters| waiters.iter().map(|waiter| waiter.deadline).min());
+    next_silent_period().into_iter().chain(end).min()
+}
+
+pub fn expire(now: MonotonicNs) {
+    play_silently(now);
+    with_end_waiters(|waiters| waiters.iter().filter(|waiter| waiter.deadline <= now).for_each(EndWaiter::tell));
+}
+
+/// When the silent sink takes its next period, while the device plays.
+fn next_silent_period() -> Option<MonotonicNs> {
     let state = TRANSPORT.control.state.load(Ordering::Acquire);
     if !is_silent() || !matches!(state, pcm::PCM_STATE_RUNNING | pcm::PCM_STATE_DRAINING) {
         return None;
@@ -872,8 +915,8 @@ pub fn next_deadline() -> Option<MonotonicNs> {
 /// Play to nowhere what a sound card would have played by `now`, once a period
 /// is due. Counting from the start keeps the rate exact however late a host's
 /// timer is.
-pub fn play_silently(now: MonotonicNs) {
-    if next_deadline().is_none_or(|due| now < due) {
+fn play_silently(now: MonotonicNs) {
+    if next_silent_period().is_none_or(|due| now < due) {
         return;
     }
     let (since, played) = silent_clock().get_or_insert((now, 0));
@@ -905,8 +948,6 @@ fn clock_update(requested_frames: u32) -> u32 {
     if consumed_frames != 0 {
         publish_consumer(effective_consumer() + consumed_frames * frame);
     }
-    TRANSPORT.control.wake_seq.fetch_add(1, Ordering::AcqRel);
-    notify(&TRANSPORT.control.wake_seq);
     // The next update mixes ahead again.
     reconcile_and(false);
     consumed_frames as u32
@@ -934,7 +975,6 @@ pub fn drain_into(out: &mut [u8]) -> usize {
         }
     }
     publish_consumer(before + n as u64);
-    TRANSPORT.control.wake_seq.fetch_add(1, Ordering::AcqRel);
     reconcile();
     n
 }
@@ -1329,6 +1369,31 @@ mod tests {
         mark_fatal_error_for_test();
         reconcile();
         assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_CLOSED);
+    }
+
+    #[test]
+    fn whoever_waits_for_the_end_of_all_sound_hears_of_it_or_that_time_is_up() {
+        let (_guard, handle) = fresh();
+        claim_transport(pcm::PCM_TRANSPORT_SILENT).unwrap();
+        let told = || crate::device_notice::take(usize::MAX).into_iter()
+            .filter(|notice| notice.kind == KIND_MACHINE_REQUEST).map(|notice| notice.id).collect::<Vec<_>>();
+        assert_eq!(await_end(7, 0, 50), Ok(()), "nothing was written");
+        // The stream stays open, as those of a computer that is taken down do.
+        write(handle, &[1; 480 * 4], false).unwrap();
+        assert_eq!(await_end(7, 0, 50), Err(Errno::EAGAIN));
+        assert_eq!(await_end(8, 0, 5), Err(Errno::EAGAIN));
+        expire(MS);
+        assert_eq!(next_deadline(), Some(5 * MS));
+        expire(5 * MS);
+        assert_eq!(told(), [8]);
+        assert_eq!(await_end(8, 5 * MS, 5), Err(Errno::ETIMEDOUT));
+        assert_eq!(await_end(7, 5 * MS, 50), Err(Errno::EAGAIN));
+        forget_end(8);
+        expire(12 * MS);
+        assert_eq!(told(), [7]);
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_RUNNING);
+        assert_eq!(await_end(7, 12 * MS, 50), Ok(()));
+        forget_end(7);
     }
 
     /// Device frames the clock has consumed.
