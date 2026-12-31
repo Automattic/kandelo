@@ -141,7 +141,9 @@ export function stampNativeStatusChange(s: BigIntStats, chmod: (nativeMode: numb
 export function nativeStat(s: BigIntStats): StatResult {
   const mode = checkedNumber(s.mode, "st_mode");
   return {
-    dev: s.dev,
+    // macOS numbers devices with a signed 32-bit type, and /dev itself is
+    // below zero there.
+    dev: BigInt.asUintN(64, s.dev),
     ino: s.ino,
     // Hosts without POSIX permission bits get ones that let a guest that
     // dropped its privileges use the mount.
@@ -150,7 +152,7 @@ export function nativeStat(s: BigIntStats): StatResult {
     uid: Number(s.uid),
     gid: Number(s.gid),
     size: checkedNumber(s.size, "st_size"),
-    rdev: s.rdev,
+    rdev: BigInt.asUintN(64, s.rdev),
     blksize: s.blksize === undefined ? undefined : checkedNumber(s.blksize, "st_blksize"),
     blocks: s.blocks,
     atimeMs: checkedMilliseconds(s.atimeNs, "st_atime"),
