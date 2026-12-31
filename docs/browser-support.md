@@ -1906,7 +1906,7 @@ gamepad support that this frontend does not provide. There is no separate
 DOS gallery profile. The base shell's **Activities → Apps & Tools → DOS games**
 starts `dos-play keen1`: Commander Keen 1's complete Apogee shareware episode.
 The **Choose game** dock menu switches among Keen and the three freely licensed
-demos, and **Load game** imports local files. The original Keen `VENDOR.DOC`,
+demos, and **Load game** imports local files. The original Keen documentation,
 game files and ordering information stay intact; paid episodes are user-supplied.
 Keen's data is downloaded on demand and is absent from the shell image and
 package archives. See the [demo walkthrough and distribution notes](../packages/registry/dosbox-pure/README.md#commander-keen-distribution).

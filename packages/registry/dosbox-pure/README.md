@@ -91,7 +91,7 @@ packed and use DOSBox Pure's save overlays.
 
 | ID | Pinned download | License and input |
 |---|---|---|
-| `keen1` | Commander Keen 1 v1.31, 203,686-byte ZIP from DOS Games Archive | Apogee shareware, copyright id Software. Complete first episode; preserves every original file including `VENDOR.DOC` and `ORDER.FRM`. Arrows move, Ctrl jumps, Alt uses the pogo stick once collected. |
+| `keen1` | Commander Keen 1 v1.31, Apogee's 209,754-byte online edition, from DOS Games Archive | Apogee shareware, copyright id Software. Complete first episode; preserves every original file including `KEEN1.DOC` and `ORDER.FRM`. Arrows move, Ctrl jumps, Alt uses the pogo stick once collected. |
 | `dosdefender` | DOS Defender 1.0.1, 10,012-byte COM | Unlicense; mouse. Version 1.1 removed mouse input in favor of gamepads, which this frontend does not yet support. |
 | `vitetris` | DOS 0.55, 177,514-byte ZIP | BSD-2-Clause; keyboard. Runs the bundled 16-bit `TETRIS16.EXE`; DOSBox provides the ANSI console support it uses. Retains both executables and all documentation. |
 | `anarch` | DOS port commit `c447c17754c4b2472a6899f18ded3d3c888d7fd9`, 236,370-byte ZIP | CC0-1.0 for the game/port; DOS32/A has its own notice. Keyboard and mouse; upstream does not implement saving. |
@@ -127,23 +127,30 @@ This product uses DOS/32 Advanced DOS Extender technology.
 ### Commander Keen distribution
 
 The catalog offers **Commander Keen 1: Marooned on Mars (Apogee shareware)**.
-Its original `VENDOR.DOC` permits free online distribution of the complete,
-unmodified first episode and requires Apogee attribution. It excludes registered
-episodes and requires separate permission for software bundles and retail media.
+Apogee's terms for it are in `VENDOR.DOC` (version 07.15.94), which comes with a
+later copy of the episode, the
+[`keen1.zip` of Commander Genius](https://sourceforge.net/projects/clonekeenplus/files/Downloads/).
+They permit everyone to pass on the complete, unmodified first episode free of
+charge, also online, and require Apogee attribution. They exclude registered
+episodes and require separate permission for software bundles and retail media.
 Kandelo includes the URL and pinned hash; the game is downloaded on demand and
 its data is absent from Kandelo package archives and shell images. All program
 files, notices and ordering information are kept intact in the user's computer.
 
 The exact archive is DOS Games Archive's
-[keen-box.zip](https://www.dosgamesarchive.com/file/commander-keen-invasion-of-the-vorticons/keen-box/),
-203,686 bytes, SHA-256 `1fa30e6bf1f00834cf61a9a807c8f93b7699317931dcd11a172c148e5efa6ac3`.
-Every original game file and `VENDOR.DOC` is byte-identical to the previously
-selected Commander Genius `keen1.zip`. The complete archive, including its
-additional documentation, is retained; the launcher runs `KEEN/KEEN1.EXE`
-directly. When the pinned archive hash changes, the launcher saves the prior
-installation, including any DOS writes, under `keen1.previous.*/install`
-beside the new installation. You can copy saved games from that backup into
-the new `keen1/KEEN/` directory.
+[1keen.zip](https://www.dosgamesarchive.com/file/commander-keen-invasion-of-the-vorticons/1keen),
+209,754 bytes, SHA-256 `db2cca0b3623f9dbe9be8b84d3825541238b0f9ade65069e385387b9946c0be1`.
+It is Apogee's own "BBS and Online Edition", version 1.31, as made for a DOS
+installer: the game is in `KEEN.1`, a ZIP inside the ZIP. The launcher unpacks
+that to `KEEN/`, as the installer does, keeps all other files, and runs
+`KEEN/KEEN1.EXE` directly. The edition has no `VENDOR.DOC` of its own. All 31
+files that `VENDOR.DOC` requires for distribution are in it, byte-identical to
+those of the Commander Genius `keen1.zip`. The catalog named an archive
+`keen-box.zip` on the same site before, which was removed there; the server
+answers 403 for files that it does not have. When the pinned archive hash
+changes, the launcher saves the prior installation, including any DOS writes,
+under `keen1.previous.*/install` beside the new installation. You can copy
+saved games from that backup into the new `keen1/KEEN/` directory.
 
 SourceForge's download endpoint returned an HTML download page with HTTP 200
 through the public browser proxy. The proxy forwards the browser's `User-Agent`
