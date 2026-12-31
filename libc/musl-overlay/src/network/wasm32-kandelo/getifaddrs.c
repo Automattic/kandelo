@@ -64,8 +64,7 @@ static int append_ipv6(int fd, struct ifaddrs **tail)
 	char line[128];
 	int saved;
 
-	/* Older kernels have no IPv6 inventory. Keep enumerating IPv4 there. */
-	if (!source) return errno == ENOENT ? 0 : -1;
+	if (!source) return -1;
 
 	while (fgets(line, sizeof(line), source)) {
 		char address[33], name[IF_NAMESIZE], extra;

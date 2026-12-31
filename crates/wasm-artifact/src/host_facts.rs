@@ -69,8 +69,7 @@ pub fn error(error: &FactsError) -> String {
     out
 }
 
-/// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
-/// "grouped":false,"canFork":true,
+/// `{"ptrWidth":4,"abi":56,"failures":[…],"grouped":false,"canFork":true,
 /// "loadsLibraries":true,"savedFrames":[prefix,largest] or null,"boundaries":[place,…],"libraryRole":0,
 /// "refusesLibraries":false,"libraryContract":{"all":text or null,
 /// "names":[name,…],"because":text} or null,
@@ -96,8 +95,7 @@ fn program(
     out.push_str(",\"failures\":");
     list(&mut out, &report.failures, |out, failure| text(out, failure));
     let _ = write!(
-        out, ",\"abiMarkerMissing\":{},\"grouped\":{grouped},\"canFork\":{},\"loadsLibraries\":",
-        report.abi_marker_missing, has_fork_runtime(facts),
+        out, ",\"grouped\":{grouped},\"canFork\":{},\"loadsLibraries\":", has_fork_runtime(facts),
     );
     let _ = write!(
         out, "{},\"savedFrames\":", program_extensions::loads_libraries(facts),

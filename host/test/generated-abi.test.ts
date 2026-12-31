@@ -58,7 +58,6 @@ import {
   PROCESS_MEMORY_FALLBACK_BRK_BASE,
   PROCESS_MEMORY_FORK_SAVE_BUFFER_SIZE,
   PROCESS_MEMORY_FORK_SAVE_CONTROL_PREFIX_SIZE,
-  PROCESS_MEMORY_LEGACY_MMAP_BASE,
   PROCESS_MEMORY_MAIN_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_MAIN_CHANNEL_SPILL_PAGE,
   PROCESS_MEMORY_MAIN_FORK_SAVE_PAGE,
@@ -606,8 +605,7 @@ describe("generated host ABI bindings", () => {
     expect(PROCESS_MEMORY_DEFAULT_INITIAL_PAGES).toBe(layout.defaults.initial_pages);
     expect(PROCESS_MEMORY_DEFAULT_MAX_PAGES).toBe(layout.defaults.max_pages);
     expect(PROCESS_MEMORY_DEFAULT_THREAD_SLOTS).toBe(layout.defaults.thread_slots);
-    expect(PROCESS_MEMORY_LEGACY_MMAP_BASE).toBe(layout.legacy.mmap_base);
-    expect(PROCESS_MEMORY_FALLBACK_BRK_BASE).toBe(layout.legacy.fallback_brk_base);
+    expect(PROCESS_MEMORY_FALLBACK_BRK_BASE).toBe(layout.defaults.fallback_brk_base);
     expect(PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT)
       .toBe(layout.process_wasm_declarations.thread_slot_export);
     expect(PROCESS_MEMORY_THREAD_SLOTS_USE_HOST_DEFAULT)

@@ -9,14 +9,6 @@ use crate::index::ForkInstrumentation;
 
 const PROGRAM_EXPORTS: &[&str] = &["__abi_version", "_start"];
 
-const LEGACY_KERNEL_EXEC_EXPORTS: &[&str] = &[
-    "kernel_exec_prepare",
-    "kernel_exec_setup",
-    "kernel_exec_setup_for_thread",
-    "kernel_execve",
-    "kernel_execveat",
-];
-
 /// Whether the policy reads the file at all.
 ///
 /// It judges every `.wasm` file except a library's declared side modules. A
@@ -47,7 +39,7 @@ pub(crate) fn failures(bytes: &[u8], rel_path: &str, fork: Option<ForkInstrument
         } else {
             &[]
         },
-        forbidden_exports: if kernel { LEGACY_KERNEL_EXEC_EXPORTS } else { &[] },
+        forbidden_exports: &[],
         // Beside the kernel lie modules that hosts run themselves, each once in a
         // memory of its own. Programs and test programs lie in directories.
         allows_start_section: !name.contains('/'),

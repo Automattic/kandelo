@@ -62,8 +62,6 @@ struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     failures: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    abi_marker_missing: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     complete: Option<bool>,
 }
 
@@ -90,7 +88,7 @@ fn run_files(files: &[String]) -> Result<(), String> {
             expected_abi: Some(kandelo_shared::ABI_VERSION),
             ..Options::default()
         };
-        let (failures, _) = inspect(&bytes, &options)?;
+        let failures = inspect(&bytes, &options)?;
         if !failures.is_empty() {
             failed += 1;
             for failure in failures {
@@ -123,24 +121,15 @@ fn run_requests(source: &str) -> Result<(), String> {
     for request in &requests {
         let bytes = fs::read(&request.path).map_err(|e| format!("read {}: {e}", request.path))?;
         responses.push(match request.mode {
-            Mode::Inspect => {
-                let (failures, abi_marker_missing) = inspect(&bytes, &request.options)?;
-                Response {
-                    failures: Some(failures),
-                    abi_marker_missing: Some(abi_marker_missing),
-                    complete: None,
-                }
-            }
+            Mode::Inspect => Response { failures: Some(inspect(&bytes, &request.options)?), complete: None },
             Mode::Contract => Response {
                 failures: Some(fork_contract::describe_fork_artifact_contract_failures(
                     &bytes,
                 )),
-                abi_marker_missing: None,
                 complete: None,
             },
             Mode::Complete => Response {
                 failures: None,
-                abi_marker_missing: None,
                 complete: Some(fork_contract::has_complete_fork_instrumentation(&bytes)),
             },
         });
@@ -150,8 +139,8 @@ fn run_requests(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The policy failures and whether the ABI marker is missing.
-fn inspect(bytes: &[u8], options: &Options) -> Result<(Vec<String>, bool), String> {
+/// The policy failures.
+fn inspect(bytes: &[u8], options: &Options) -> Result<Vec<String>, String> {
     let digest = options
         .expected_abi_contract_digest
         .as_deref()
@@ -186,10 +175,10 @@ fn inspect(bytes: &[u8], options: &Options) -> Result<(Vec<String>, bool), Strin
     };
     let facts = match wasm_artifact::read_artifact_facts(bytes) {
         Ok(facts) => facts,
-        Err(error) => return Ok((vec![error.0], false)),
+        Err(error) => return Ok(vec![error.0]),
     };
     let report = describe_facts_policy_failures_with_extensions(bytes, &facts, &policy, &supported);
-    Ok((report.failures, report.abi_marker_missing))
+    Ok(report.failures)
 }
 
 fn decode_hex(text: &str) -> Result<Vec<u8>, String> {

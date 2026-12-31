@@ -367,17 +367,13 @@ fn only_modules_of_hosts_may_have_a_start_section_whatever_tree_they_are_asked_f
 }
 
 #[test]
-fn a_kernel_must_export_what_the_host_calls_and_nothing_retired() {
-    let mut retired = HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS.to_vec();
-    retired.push("kernel_execve");
-    let short = &HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS[1..];
-    for exports in [retired.as_slice(), short] {
-        let checkout = Checkout::new();
-        write(&checkout.local().join("kernel.wasm"), &wasm(ABI_VERSION, exports), 0o644);
-        failed(checkout.resolve("kernel.wasm"), "rejected by artifact policy");
-        let good = write(&checkout.downloaded().join("kernel.wasm"), &kernel(), 0o644);
-        assert_eq!(checkout.resolve("kernel.wasm").unwrap(), good);
-    }
+fn a_kernel_must_export_what_the_host_calls() {
+    let checkout = Checkout::new();
+    let short = wasm(ABI_VERSION, &HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS[1..]);
+    write(&checkout.local().join("kernel.wasm"), &short, 0o644);
+    failed(checkout.resolve("kernel.wasm"), "rejected by artifact policy");
+    let good = write(&checkout.downloaded().join("kernel.wasm"), &kernel(), 0o644);
+    assert_eq!(checkout.resolve("kernel.wasm").unwrap(), good);
 }
 
 #[test]

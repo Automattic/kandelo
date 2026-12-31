@@ -94,18 +94,12 @@ pub enum ForkContractCheck {
     Always,
 }
 
-/// The verdict, separating hard failures from rollout warnings.
-///
-/// Warnings are returned rather than printed because whether a missing marker
-/// is worth a console line is a host decision, and because a decision made
-/// inside a `no_std` library cannot be un-made by its caller.
+/// The verdict.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ArtifactPolicyReport {
     pub failures: Vec<String>,
-    pub warnings: Vec<String>,
-    /// The policy named an ABI epoch and the artifact declares none.
-    pub abi_marker_missing: bool,
-    /// The ABI epoch the artifact declares.
+    /// The ABI version the artifact declares. A WASI program declares none, and
+    /// the kernel refuses every other program without one.
     pub declared_abi: Option<i32>,
 }
 
@@ -164,18 +158,10 @@ pub fn describe_facts_policy_failures_with_extensions(
     }
 
     let declared_abi = crate::read_abi_version(bytes);
-    if let Some(expected) = policy.expected_abi {
-        match declared_abi {
-            None => report.warnings.push(String::from(
-                "artifact lacks an __abi_version export — legacy binary predates the ABI \
-                 marker rollout. Rebuild against the current glue (channel_syscall.c) to \
-                 pick up the check. See docs/abi-versioning.md.",
-            )),
-            Some(declared) if declared as i64 != i64::from(expected) => report
-                .failures
-                .push(format!("ABI {declared}, expected {expected}")),
-            Some(_) => {}
-        }
+    if let (Some(expected), Some(declared)) = (policy.expected_abi, declared_abi)
+        && i64::from(declared) != i64::from(expected)
+    {
+        report.failures.push(format!("ABI {declared}, expected {expected}"));
     }
 
     // A program for WASI names no ABI version, and has no contract either.
@@ -213,7 +199,6 @@ pub fn describe_facts_policy_failures_with_extensions(
         .extend(crate::program_extensions::describe_failures(facts, supported));
 
     let has_fork_surface = facts.has_fork_artifact_surface();
-    report.abi_marker_missing = policy.expected_abi.is_some() && declared_abi.is_none();
     report.declared_abi = declared_abi;
 
     // The fork capability bits name an ABI-epoch contract. Without the marker,
@@ -304,18 +289,6 @@ mod tests {
     fn an_uninstrumented_module_passes_an_empty_policy() {
         let report = describe_artifact_policy_failures(&empty_module(), &ArtifactPolicy::default());
         assert!(report.is_acceptable(), "{:?}", report.failures);
-    }
-
-    #[test]
-    fn a_missing_abi_marker_warns_rather_than_failing() {
-        let policy = ArtifactPolicy {
-            expected_abi: Some(44),
-            ..ArtifactPolicy::default()
-        };
-        let report = describe_artifact_policy_failures(&empty_module(), &policy);
-        assert!(report.is_acceptable(), "{:?}", report.failures);
-        assert_eq!(report.warnings.len(), 1);
-        assert!(report.warnings[0].contains("__abi_version"));
     }
 
     #[test]

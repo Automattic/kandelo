@@ -37,7 +37,6 @@ export interface ProgramFacts {
   readonly abi: number | null;
   /** Why the kernel refuses the program. */
   readonly failures: readonly string[];
-  readonly abiMarkerMissing: boolean;
   /** Built to run in a memory group, and only there. */
   readonly grouped: boolean;
   readonly canFork: boolean;

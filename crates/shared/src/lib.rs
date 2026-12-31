@@ -3278,10 +3278,6 @@ pub mod process_memory {
     pub const THREAD_SLOT_DECL_EXPORT: &str = kandelo_program_abi::abi::THREAD_SLOT_DECL_EXPORT;
     pub const THREAD_START_EXPORT: &str = kandelo_program_abi::abi::THREAD_START_EXPORT;
 
-    /// Legacy kernel MemoryManager::MMAP_BASE. Compact hosts override this
-    /// per process but still expose the legacy boundary for compatibility.
-    pub const LEGACY_MMAP_BASE: u32 = 0x0400_0000;
-
     /// Fallback initial brk when a binary does not export `__heap_base`.
     pub const FALLBACK_BRK_BASE: u32 = 0x0100_0000;
 

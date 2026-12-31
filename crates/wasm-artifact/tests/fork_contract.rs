@@ -253,7 +253,6 @@ fn accepts_the_complete_contract_for_both_pointer_widths() {
         };
         let report = describe_artifact_policy_failures(&fixture.bytes(), &policy);
         assert_eq!(report.failures, Vec::<String>::new());
-        assert!(!report.abi_marker_missing);
     }
 }
 
@@ -537,7 +536,7 @@ fn a_fork_artifact_without_its_abi_marker_cannot_claim_the_epoch() {
             ..ArtifactPolicy::default()
         },
     );
-    assert!(report.abi_marker_missing);
+    assert_eq!(report.declared_abi, None);
     assert_eq!(
         report.failures,
         vec![format!(

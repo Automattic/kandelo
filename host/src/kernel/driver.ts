@@ -1103,8 +1103,8 @@ export class KernelDriver {
     }
     // Read the kernel's own ABI-contract stamp before init compiles the bytes.
     // The same local-build engine that stamps every guest stamps the kernel,
-    // so this is what the kernel compares each guest's stamp with. Null when
-    // the kernel build predates the stamp: guests then go uncompared.
+    // so this is what the kernel compares each guest's stamp with. Null
+    // for a test's kernel without one: guests then go uncompared.
     const kernelWasmBuffer = ArrayBuffer.isView(kernelWasmBytes)
       ? kernelWasmBytes.buffer.slice(
           kernelWasmBytes.byteOffset,

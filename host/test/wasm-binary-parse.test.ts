@@ -74,7 +74,7 @@ import {
   FORK_RESUME_MODULE,
 } from "../src/generated/program-extensions";
 import { readWasmImportDescriptors } from "../src/shared/constants";
-import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
+import { artifactPolicyFailures, hasCompleteForkInstrumentation } from "./support/artifact-policy";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -747,19 +747,6 @@ function abiVersionBody(value: number): FuncBody {
 }
 
 describe("the ABI marker", () => {
-  it("is missing without an __abi_version export", () => {
-    const wasm = buildWasm({
-      funcTypes: [0],
-      funcBodies: [abiVersionBody(7)],
-      exports: [{ name: "_start", kind: 0, index: 0 }],
-    });
-    expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
-      failures: [],
-      abiMarkerMissing: true,
-    });
-    expect(inspectArtifact(wasm).abiMarkerMissing).toBe(false);
-  });
-
   it("reads the i32.const after the ctors-call prefix", () => {
     const wasm = buildWasm({
       funcTypes: [0],
@@ -767,14 +754,7 @@ describe("the ABI marker", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
     expect(artifactPolicyFailures(wasm, { expectedAbi: 7 })).toEqual([]);
-    expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
-      failures: [],
-      abiMarkerMissing: false,
-    });
-    expect(inspectArtifact(wasm, { expectedAbi: 8 })).toMatchObject({
-      failures: ["ABI 7, expected 8"],
-      abiMarkerMissing: false,
-    });
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 8 })).toEqual(["ABI 7, expected 8"]);
   });
 
   it("handles the export wrapper for older ABI values", () => {
