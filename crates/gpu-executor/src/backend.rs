@@ -864,6 +864,13 @@ pub trait Backend {
     /// samples.
     fn renderbuffer_depth_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], internalformat: u32,
         samples: i32, texels: (u32, u32)) -> Result<u32, i32>;
+    /// Append the tight rows of the pixels of `renderbuffer` of `context`,
+    /// whose storage holds floats with one sample, as texels of the format
+    /// and type `texels` (`tex::RED`, `tex::RG`, `tex::RGB` or `tex::RGBA`
+    /// of `tex::HALF_FLOAT` or `tex::FLOAT`), bottom row first, to the
+    /// snapshot bytes the shell keeps: where they begin there.
+    fn renderbuffer_float_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], texels: (u32, u32))
+        -> Result<u32, i32>;
     /// As `renderbuffer_depth_read`, for the depth and the stencil of
     /// surface `surface` of `context`, a pbuffer or a window, in the order
     /// they are stored.
@@ -880,6 +887,7 @@ pub trait Backend {
     /// started with, in place of the memory group's backing: an offset
     /// there that `bo_read`, `surface_read`, `store_read`, `source_read`,
     /// `texture_read`, `renderbuffer_read`, `renderbuffer_depth_read`,
+    /// `renderbuffer_float_read`,
     /// `surface_depth_read`, `surface_samples_read` or `snapshot_keep`
     /// answered, and
     /// at most the bytes that call appended. The executor then runs the
@@ -1471,6 +1479,13 @@ pub enum Call {
         height: u32,
         internalformat: u32,
         samples: i32,
+    },
+    RenderbufferFloatRead {
+        context: u32,
+        renderbuffer: u32,
+        width: u32,
+        height: u32,
+        texels: (u32, u32),
     },
     RenderbufferDepthRead {
         context: u32,
@@ -2288,6 +2303,13 @@ impl Backend for RecordingBackend {
         self.record(Call::RenderbufferDepthRead { context, renderbuffer, width, height, internalformat, samples, texels })?;
         let (format, type_) = texels;
         let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, format, type_).ok_or(-(Errno::EINVAL as i32))?;
+        self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
+    }
+    fn renderbuffer_float_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], texels: (u32, u32))
+        -> Result<u32, i32> {
+        let [width, height] = size;
+        self.record(Call::RenderbufferFloatRead { context, renderbuffer, width, height, texels })?;
+        let texel = kgpu_stream::tex::es3_pair_bytes(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
     fn surface_depth_read(&mut self, context: u32, surface: u32, size: [u32; 2], internalformat: u32, samples: i32,

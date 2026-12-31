@@ -3175,10 +3175,11 @@ impl<B: Backend> Executor<B> {
         for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
             let size = storage.size.map(|side| side as u32);
             let at = match storage.texels() {
-                Some(texels) => {
+                Some(texels) if fb::has_depth(storage.internalformat) => {
                     let (internalformat, samples) = (storage.internalformat, storage.samples);
                     self.backend.renderbuffer_depth_read(context, renderbuffer, size, internalformat, samples, texels)?
                 }
+                Some(texels) => self.backend.renderbuffer_float_read(context, renderbuffer, size, texels)?,
                 None => {
                     self.backend.renderbuffer_read(context, renderbuffer, size, storage.internalformat, storage.samples)?
                 }

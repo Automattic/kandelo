@@ -1903,6 +1903,37 @@ impl Backend for WebglBackend {
         self.depth_read(renderbuffer.object, size, internalformat, samples, texels)
     }
 
+    fn renderbuffer_float_read(&mut self, context: u32, name: u32, size: [u32; 2], texels: (u32, u32))
+        -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
+        let (format, type_) = texels;
+        let texel = kgpu_stream::tex::es3_pair_bytes(format, type_).ok_or(EINVAL)? as usize;
+        let object = self.contexts.get(context).and_then(|c| c.renderbuffers.get(name)).ok_or(ENOENT)?.object;
+        self.alive()?;
+        let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
+        if !self.held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
+            return Err(EIO);
+        }
+        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, object);
+        gl::readBuffer(COLOR_ATTACHMENT0);
+        gl::pixelStorei(PACK_ALIGNMENT, 4);
+        let mut read = alloc::vec![0.0; (width * height * 4) as usize];
+        gl::read_floats_here(0, 0, width, height, &mut read);
+        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, 0);
+        self.held.bind_sentinel();
+        let mut rows = alloc::vec![0; read.len() / 4 * texel];
+        for (rgba, out) in read.as_chunks::<4>().0.iter().zip(rows.chunks_exact_mut(texel)) {
+            if type_ == FLOAT {
+                rgba.iter().zip(out.as_chunks_mut().0).for_each(|(float, out)| *out = float.to_le_bytes());
+                continue;
+            }
+            for (&float, half) in rgba.iter().zip(out.as_chunks_mut().0) {
+                *half = kgpu_stream::tex::f32_to_half(float).to_le_bytes();
+            }
+        }
+        gl::snapshot_keep(&rows)
+    }
+
     fn surface_depth_read(&mut self, context: u32, name: u32, size: [u32; 2], internalformat: u32, samples: i32,
         texels: (u32, u32)) -> Result<u32, i32> {
         let surface = self.contexts.get(context).and_then(|c| c.surfaces.get(name)).ok_or(ENOENT)?;

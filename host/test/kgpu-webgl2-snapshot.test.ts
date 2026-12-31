@@ -163,6 +163,39 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(gl.getError()).toBe(0);
   });
 
+  it('gives a renderbuffer of RGBA half floats of a second renderer the floats of the first one', () => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.extension('EXT_color_buffer_float')).toBe(true);
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      expect(b.renderbufferStorage(1, 2, RGBA16F, 4, 2)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      expect(b.framebufferAttach(1, 3, COLOR_ATTACHMENT0, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+      b.bindFramebuffer(1, 3);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.clearColor(1, 0.5, 1.5, -2, 3);
+    expect(frozen.b.clear(1, COLOR_BIT)).toBe(0);
+    const texels = new Uint8Array(4 * 2 * 8), view = new DataView(texels.buffer);
+    for (let at = 0; at < 4 * 2 * 4; at++) view.setFloat16(at * 2, [0.5, 1.5, -2, 3][at % 4]!, true);
+    expect(frozen.b.renderbufferFloatRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(frozen.b.renderbufferFloatRead(1, 9, 4, 2, RGBA, HALF_FLOAT), 'no such renderbuffer').toBe(-ENOENT);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // upload the texels into a texture and blit it into the renderbuffer.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 5, TEXTURE_2D, 0, RGBA16F, 4, 2, RGBA, HALF_FLOAT, texels)).toBe(0);
+    expect(b.createFramebuffer(1, 6)).toBe(0);
+    expect(b.framebufferAttach(1, 6, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    expect(b.blitFramebuffer(1, 6, 3, 0, 0, 4, 2, 0, 0, 4, 2, COLOR_BIT, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
+    expect(b.renderbufferFloatRead(1, 2, 4, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([Array.from(texels)]);
+    expect(gl.getError()).toBe(0);
+  });
+
   it('gives a multisampled renderbuffer of a second renderer the resolve of the color of the first one', () => {
     const made = (b: ReturnType<typeof renderer>['b']) => {
       expect(b.createRenderbuffer(1, 2)).toBe(0);

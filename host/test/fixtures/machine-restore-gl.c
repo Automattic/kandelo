@@ -9,7 +9,8 @@
  * covers the target, links a program, sets its color uniform and uses it,
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
- * color, clears an RGBA4 renderbuffer of one pixel with it and a
+ * color, clears an RGBA4 renderbuffer of one pixel and an RGBA16F
+ * renderbuffer of one pixel with it and a
  * renderbuffer of 16 bits of depth to the depth 0.25, clears the depth of
  * its pbuffer to 0.25 and the stencil to 0xa5, gives a
  * texture, each face of a cube map texture, a texture of RGB bytes, a
@@ -34,7 +35,8 @@
  * "face r g b a", with the texture of RGB bytes and prints
  * "rgb r g b a", and with the texture of 5-6-5 shorts and prints
  * "packed r g b a", and with the renderbuffer and prints
- * "renderbuffer r g b a". With the depth renderbuffer as the depth of that
+ * "renderbuffer r g b a", and with the RGBA16F renderbuffer and prints
+ * "floats r g b a", the floats of the pixel. With the depth renderbuffer as the depth of that
  * framebuffer object it draws the triangle at the depth 0.3, which the
  * depth test refuses, and prints "farther r g b a": the color of the
  * renderbuffer. It draws at the depth 0.2 and prints "nearer r g b a":
@@ -245,10 +247,13 @@ int main(int argc, char **argv) {
   glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
   GLint bound;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
-  GLuint renderbuffer, depth, scratch;
+  GLuint renderbuffer, floats, depth, scratch;
   glGenRenderbuffers(1, &renderbuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
   glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 1, 1);
+  glGenRenderbuffers(1, &floats);
+  glBindRenderbuffer(GL_RENDERBUFFER, floats);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA16F, 1, 1);
   glGenRenderbuffers(1, &depth);
   glBindRenderbuffer(GL_RENDERBUFFER, depth);
   glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 1, 1);
@@ -258,6 +263,9 @@ int main(int argc, char **argv) {
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
   glClearDepthf(0.25f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, floats);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glClearStencil(0xa5);
   glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -338,6 +346,12 @@ int main(int argc, char **argv) {
     if (print_pixel("packed")) return 1;
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
     if (print_pixel("renderbuffer")) return 1;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, floats);
+    float float_pixel[4] = {0};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, float_pixel);
+    if (glGetError() != GL_NO_ERROR) return fail("glReadPixels", 0);
+    printf("floats %.3f %.3f %.3f %.3f\n", float_pixel[0], float_pixel[1], float_pixel[2], float_pixel[3]);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);

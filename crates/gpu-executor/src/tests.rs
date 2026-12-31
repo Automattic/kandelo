@@ -5893,6 +5893,52 @@ fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
     }
 }
 
+#[test]
+fn a_restored_context_gets_its_renderbuffers_of_floats() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_, texel) in [
+        (fb::R16F, tex::RED, tex::HALF_FLOAT, 2),
+        (fb::RG16F, tex::RG, tex::HALF_FLOAT, 4),
+        (fb::RGBA16F, tex::RGBA, tex::HALF_FLOAT, 8),
+        (tex::R32F, tex::RED, tex::FLOAT, 4),
+        (tex::RG32F, tex::RG, tex::FLOAT, 8),
+        (tex::RGBA32F, tex::RGBA, tex::FLOAT, 16),
+        (tex::R11F_G11F_B10F, tex::RGB, tex::HALF_FLOAT, 6),
+    ] {
+        let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
+        let mut exec = restored_from(&mut frozen);
+        let read = Call::RenderbufferFloatRead { context: 1, renderbuffer: 9, width: 4, height: 2, texels: (format, type_) };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // The texels come through texture 1, which the context does not
+        // have, in the format of the renderbuffer.
+        let calls = &exec.backend().calls;
+        let uploaded = calls.iter().any(|call| match call {
+            Call::TextureImage { image, src: Some(src), .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (1, internalformat, format, type_)
+                    && src.iter().map(|extent| extent.len).sum::<u32>() == 4 * 2 * texel
+            }
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        let blit = kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask: CLEAR_COLOR_BIT, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        };
+        assert!(calls.contains(&Call::BlitFramebuffer { context: 1, blit }), "{internalformat:#x}");
+        // The next checkpoint carries it again.
+        let mut again = restored_from(&mut exec);
+        assert_eq!(again.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+    }
+    // No record gives floats to the samples of a multisampled storage.
+    let multisampled = Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::RGBA16F, width: 4, height: 2,
+    });
+    let mut exec = restored_from(&mut frozen_with(&[rb_create(9), multisampled]));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+}
+
 /// `call` with its texels at the start of the snapshot bytes: where they
 /// lie is different in each checkpoint.
 fn anywhere(call: Call) -> Call {

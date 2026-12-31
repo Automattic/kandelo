@@ -1762,7 +1762,11 @@ float is the value of one half float. WebGL 2 attaches no luminance or alpha ima
 object, so the WebGL backend first draws such an image into an RGBA8
 texture. A texture with a storage gets a storage again. A renderbuffer is
 carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or
-RG8. The executor reads its pixels back as RGBA bytes. The streams give
+RG8. The executor reads its pixels back as RGBA bytes. A renderbuffer with
+one sample is also carried when its storage holds floats: R16F, RG16F,
+RGBA16F, R32F, RG32F, RGBA32F or R11F_G11F_B10F. The executor reads its
+pixels back as RGBA floats and keeps them as half floats, or as floats for
+a storage of 32-bit floats, and each holds the value of the pixel. The streams give
 the pixels of a storage with one sample to a texture and blit that into
 the renderbuffer, which converts each pixel to the format of the
 renderbuffer.
