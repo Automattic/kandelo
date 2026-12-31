@@ -5711,3 +5711,33 @@ in the program's memory. `DLOPEN_HEAD_OFFSET_*`, the word that pointed at them, 
 gone, and its place in the control record is free.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 181
+
+A host tells the kernel that a channel holds a request
+(`kernel_channel_request(room, length, pid, tid, channel, generation)`), and no
+longer reads or answers it. The kernel reads the request through
+`host_proc_read_bytes`, serves it, writes the results, a caught signal and the
+answer into the channel, and wakes the thread with
+`host_publish_wait_completion`. That call must wake everyone who waits for the
+channel's status: a host may listen to a thread that it tells to leave.
+
+The answer to `kernel_channel_request` says what is left for the host
+(`abi::channel_request`). `WAITS`: the kernel answers later, by itself; the
+status stays `Pending` until then. The host does not listen to the channel
+meanwhile. A record says that the answer is there.
+`CLONE`: the host starts the thread and calls `kernel_channel_answer`.
+`kernel_channel_retire(pid, tid, channel, generation, reason)` lets a thread
+leave its program.
+`kernel_drain_wait_completions` has given the answers of ordinary programs when
+it returns. After a record for a thread the host looks for its next request, or
+for one that came while the process was stopped. The calls of memory groups it
+still answers itself.
+
+Two new flags of the start record, `LOG_CALLS_32` and `LOG_CALLS_64`, turn on a log
+of calls, printed with `host_debug_log`.
+
+A host may still serve requests itself with `kernel_serve_call`, as the Wasmtime
+host does.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

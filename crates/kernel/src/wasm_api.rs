@@ -380,6 +380,8 @@ unsafe extern "C" {
     fn host_kms_set_master(pid: i32, file_id: u64, lease_id: u64);
     fn host_kms_drop_master(pid: i32, file_id: u64, lease_id: u64) -> i32;
     fn host_proc_write_bytes(pid: i32, addr: u64, src_ptr: *const u8, len: u32) -> i32;
+    /// Print a line for whoever develops this machine.
+    fn host_debug_log(text: *const u8, length: u32);
     /// Publish a parked request's decided result into the channel at
     /// `channel_addr` of process `pid`: write `ret` and `errno`, store
     /// COMPLETE, and wake the waiting task -- what a host does when it
@@ -13795,6 +13797,8 @@ fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
     }
     let Some(channel) = proc.task_channel_addr(tid) else { return 0 };
     if unsafe { host_publish_wait_completion(pid as i32, channel, value as i64, 0) } == 0 {
+        // The thread may make its next request at once.
+        let _ = crate::wait_park::take_request(pid, tid);
         wasm_posix_shared::wait_completion_wire::FLAG_PUBLISHED
     } else {
         0
@@ -14811,6 +14815,26 @@ pub extern "C" fn kernel_drain_wait_completions(
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
+    // SAFETY: the host lends the whole buffer.
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let mut kept = 0;
+    loop {
+        let (more, answered) = match drain_wait_completions(&mut out[kept * wire::RECORD_BYTES..], max_records - kept as u32) {
+            Ok(pass) => pass,
+            Err(error) => return -(error as i32),
+        };
+        kept += more;
+        // An answer can end a program, or let other waits end.
+        if !answered || kept == max_records as usize {
+            return kept as i32;
+        }
+    }
+}
+
+/// One pass of [`kernel_drain_wait_completions`]: how many records it wrote,
+/// and whether some thread got its answer.
+fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bool), Errno> {
+    use wasm_posix_shared::wait_completion_wire as wire;
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
@@ -14819,7 +14843,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     let now = if device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock()) {
         match crate::wait_park::now_ns(&mut WasmHostIO) {
             Ok(now) => Some(now),
-            Err(error) => return -(error as i32),
+            Err(error) => return Err(error),
         }
     } else {
         None
@@ -14848,7 +14872,6 @@ pub extern "C" fn kernel_drain_wait_completions(
         });
     }
     settle_parks();
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let drained = crate::wait_park::with(|parks| {
         // Nothing decided: no record to write and no pin to release.
         if parks.pending_completions() == 0 {
@@ -14873,17 +14896,25 @@ pub extern "C" fn kernel_drain_wait_completions(
     // until this returns: release the finished calls' pins first.
     release_completed_retry_bindings();
     release_finished_epoll_waits();
-    for record in out[..drained as usize * wire::RECORD_BYTES].chunks_exact(wire::RECORD_BYTES) {
-        let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
-        let pid = word(wire::PID_OFFSET);
-        if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0 {
+    let (mut kept, mut answered) = (0, false);
+    for index in 0..drained as usize {
+        let at = index * wire::RECORD_BYTES;
+        let word = |field: usize| u32::from_le_bytes(out[at + field..at + field + 4].try_into().unwrap());
+        let (pid, tid, flags) = (word(wire::PID_OFFSET), word(wire::TID_OFFSET), word(wire::FLAGS_OFFSET));
+        if flags & wire::FLAG_ENDED != 0 {
             publish_process_exit(pid);
-        } else if word(wire::FLAGS_OFFSET) & wire::FLAG_LAUNCH == 0 {
+        } else if flags & wire::FLAG_LAUNCH == 0 {
+            answered = true;
+            if !channel_request::deliver(pid, tid, word(wire::VALUE_OFFSET) as i32, flags) {
+                continue;
+            }
             // It goes on with the answer.
-            note_thread_at(pid, word(wire::TID_OFFSET), crate::cpu_time::At::Program);
+            note_thread_at(pid, tid, crate::cpu_time::At::Program);
         }
+        out.copy_within(at..at + wire::RECORD_BYTES, kept * wire::RECORD_BYTES);
+        kept += 1;
     }
-    drained
+    Ok((kept, answered))
 }
 
 /// Nanoseconds until the earliest kernel-owned park deadline, device
@@ -15115,6 +15146,7 @@ pub mod fork_core;
 mod group_calls;
 mod group_place;
 mod mapping_calls;
+mod channel_request;
 mod guest_call;
 mod machine_request;
 mod program_launch;

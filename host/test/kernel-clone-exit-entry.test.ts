@@ -27,6 +27,7 @@ import {
   PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { playGuestsOf } from "./support/mock-channels";
 import { registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { reportEnds } from "./support/ended-processes";
 
@@ -110,7 +111,6 @@ function makeHarness(
     kernel_commit_process_exit: (status: number) => status & 0xff,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
-    kernel_get_process_exit_status: () => 1,
     kernel_get_parent_pid: () => 0,
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
@@ -168,6 +168,7 @@ function makeHarness(
     relistenCount: 0,
     listenOnChannel: () => {},
   });
+  playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
     gate,
@@ -439,7 +440,7 @@ describe("clone and exit entry authority", () => {
     async (_name, pointerWidth) => {
       const order: string[] = [];
       const later = vi.fn(() => { order.push("queued ingress"); });
-      const exitStatus = vi.fn(() => 1);
+      const exitSignal = vi.fn((_pid: number) => -1);
       let callbackReentryError: unknown;
       let orderAtCallback: string[] = [];
       let harness!: LifecycleHarness;
@@ -453,7 +454,7 @@ describe("clone and exit entry authority", () => {
           CHANNEL_STATUS_COMPLETE,
         );
         try {
-          harness.worker.processExitStatus(1);
+          harness.worker.isProcessExecutionActive(1);
         } catch (error) {
           callbackReentryError = error;
         }
@@ -472,7 +473,7 @@ describe("clone and exit entry authority", () => {
             order.push("Rust wake drain");
             return 0;
           },
-          kernel_get_process_exit_status: exitStatus,
+          kernel_get_process_exit_signal: exitSignal,
           kernel_get_parent_pid: () => {
             order.push("Rust parent query");
             return 0;
@@ -490,15 +491,13 @@ describe("clone and exit entry authority", () => {
 
       expect(orderAtCallback).toEqual([
         "Rust exit commit",
-        "Rust state proof",
-        "Rust wake drain",
         "Rust wake drain",
         "host exit callback",
       ]);
       expect(callbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(exitStatus).not.toHaveBeenCalled();
+      expect(exitSignal).not.toHaveBeenCalledWith(1);
 
       await flushLifecycleContinuations();
 
@@ -509,37 +508,4 @@ describe("clone and exit entry authority", () => {
       );
     },
   );
-
-  it("keeps host exit state private when Rust cannot prove the committed status", async () => {
-    const onExit = vi.fn();
-    const onKernelFatal = vi.fn();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(
-      () => undefined,
-    );
-    const harness = makeHarness(
-      4,
-      { onExit, onKernelFatal },
-      {
-        kernel_commit_process_exit: () => 6,
-      },
-    );
-    writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [7n]);
-
-    expect(() => {
-      harness.worker.handleSyscall(harness.channel);
-    }).toThrow(
-      "kernel committed exit status 6 for process 41; expected 7",
-    );
-
-    expect(onExit).not.toHaveBeenCalled();
-    // The fatal latch is synchronous, but its host observer must not run until
-    // the failing export's exact entry scope has been fully revoked.
-    await flushLifecycleContinuations();
-    expect(onKernelFatal).toHaveBeenCalledOnce();
-    expect(harness.worker.processes.get(harness.channel.pid).ended).toBeUndefined();
-    expect(channelResult(harness.channel).status).toBe(
-      CHANNEL_STATUS_PENDING,
-    );
-    consoleError.mockRestore();
-  });
 });

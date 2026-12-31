@@ -25,18 +25,14 @@ import {
   CH_ARGS_COUNT,
   CH_ARG_SIZE,
   CH_ERRNO,
-  CH_REQUEST_FLAGS,
-  CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY,
   CH_RETURN,
-  CH_SIG_BASE,
-  CH_SIG_SIGNUM,
   CH_STATUS,
   CH_TOTAL_SIZE,
-  KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
 } from "../src/generated/abi";
 import {
   createKernelScratchTestInstance,
 } from "./support/kernel-scratch-instance";
+import { playGuestsOf } from "./support/mock-channels";
 import { reportEnds } from "./support/ended-processes";
 const SIGTERM = 15;
 const ESRCH = 3;
@@ -139,6 +135,7 @@ function createWorkerHarness(
   const worker = createCentralizedKernelWorkerTestDouble({
     callbacks: { onExit, onKernelFatal },
   });
+  playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
     gate,
@@ -207,117 +204,6 @@ function registerProcess(
 }
 
 describe("signal delivery to a process blocked in accept()", () => {
-
-  it("passes a pthread's exact TID when dequeuing its signal", () => {
-    const harness = createWorkerHarness();
-    const state = mutableState(harness);
-    const pid = 46;
-    const tid = 47;
-    const channel = createChannel(pid, 256);
-    registerProcess(harness, pid, [channel]);
-    state.channelTids.set(`${pid}:${channel.channelOffset}`, tid);
-    const setCurrentTid = vi.fn(() => 0);
-    const dequeueSignal = vi.fn(() => 0);
-    harness.implementations.kernel_set_current_tid = setCurrentTid;
-    harness.implementations.kernel_dequeue_signal = dequeueSignal;
-
-    harness.worker.testAuthority.dequeueSignalForDeliveryForTest(channel);
-
-    expect(setCurrentTid).not.toHaveBeenCalled();
-    expect(dequeueSignal).toHaveBeenCalledWith(
-      pid,
-      tid,
-      expect.any(Number),
-      KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
-    );
-  });
-
-  it("does not rebind an ordinary synchronous signal dequeue", () => {
-    const harness = createWorkerHarness();
-    const pid = 48;
-    const channel = createChannel(pid);
-    registerProcess(harness, pid, [channel]);
-    const setCurrentTid = vi.fn(() => 0);
-    const dequeueSignal = vi.fn(() => 0);
-    harness.implementations.kernel_set_current_tid = setCurrentTid;
-    harness.implementations.kernel_dequeue_signal = dequeueSignal;
-
-    harness.worker.testAuthority.dequeueSignalForDeliveryForTest(channel);
-
-    expect(setCurrentTid).not.toHaveBeenCalled();
-    expect(dequeueSignal).toHaveBeenCalledWith(
-      pid,
-      pid,
-      expect.any(Number),
-      KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
-    );
-  });
-
-  it("hands a deferred signal from a JavaScript completion to the next guest checkpoint", () => {
-    const harness = createWorkerHarness();
-    const pid = 48;
-    const channel = createChannel(pid);
-    registerProcess(harness, pid, [channel]);
-    const channelView = new DataView(
-      channel.memory.buffer,
-      channel.channelOffset,
-    );
-    channelView.setUint32(
-      CH_REQUEST_FLAGS,
-      CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY,
-      true,
-    );
-    channelView.setUint32(CH_SIG_SIGNUM, 0, true);
-    const dequeueSignal = vi.fn(
-      (_pid: number, _tid: number, outPtr: number | bigint) => {
-        new DataView(harness.kernelMemory.buffer).setUint32(
-          Number(outPtr) + CH_SIG_SIGNUM - CH_SIG_BASE,
-          10,
-          true,
-        );
-        return 10;
-      },
-    );
-    harness.implementations.kernel_dequeue_signal = dequeueSignal;
-
-    expect(
-      harness.worker.testAuthority.dequeueSignalForDeliveryForTest(channel),
-    ).toBe(0);
-    expect(dequeueSignal).not.toHaveBeenCalled();
-    expect(channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(0);
-
-    // Model libc's ordinary post-import checkpoint. Only that guest-owned
-    // completion may consume the signal into the trampoline's channel record.
-    channelView.setUint32(CH_REQUEST_FLAGS, 0, true);
-    expect(
-      harness.worker.testAuthority.dequeueSignalForDeliveryForTest(channel),
-    ).toBe(10);
-    expect(dequeueSignal).toHaveBeenCalledOnce();
-    expect(channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(10);
-  });
-
-  it("fails closed when Rust rejects an exact signal dequeue task", () => {
-    const harness = createWorkerHarness();
-    const state = mutableState(harness);
-    const pid = 48;
-    const tid = 49;
-    const channel = createChannel(pid, 256);
-    registerProcess(harness, pid, [channel]);
-    state.channelTids.set(`${pid}:${channel.channelOffset}`, tid);
-    harness.implementations.kernel_dequeue_signal = vi.fn(() => -3);
-
-    let caught: unknown;
-    try {
-      harness.worker.testAuthority.dequeueSignalForDeliveryForTest(channel);
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toMatch(/signal dequeue test/);
-    expect((caught as Error & { cause?: Error }).cause?.message).toMatch(
-      /Kernel rejected signal dequeue/,
-    );
-  });
 
   it("reports a process that a signal ended, although it is reaped already", () => {
     const harness = createWorkerHarness();

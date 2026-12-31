@@ -10,23 +10,15 @@ import {
   CH_SIG_SI_CODE,
   CH_STATUS,
   CH_SYSCALL,
-  CH_TOTAL_SIZE,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
-  CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
-  PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   WAKE_PROCESS_CONTINUED,
   WAKE_PROCESS_STOPPED,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
-  WAKEUP_EVENT_TYPES,
-  WAKEUP_SETTLED_STOPPED,
-  WAIT_COMPLETION_FIELDS,
-  WAIT_COMPLETION_FLAGS,
-  WAIT_COMPLETION_RECORD_BYTES,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
@@ -46,10 +38,7 @@ const endings = new WeakMap<object, (pid: number, status: number) => void>();
 const endedBy = (worker: object) => endings.get(worker)!;
 
 const SIGCHLD = 17;
-const SIGCONT = 18;
 const SIGTERM = 15;
-const SIGUSR1 = 10;
-
 describe("Rust-owned process wait lifecycle", () => {
   it("tells of an end between two programs once, and also if a parent reaped the process", () => {
     const pid = 42;
@@ -60,7 +49,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_get_process_exit_signal: () => -3,
     });
     // Its new program is not registered yet.
-    worker.processes = new Map([[pid, { channels: [], memory, source: memory }]]);
+    worker.processes = new Map([[pid, { execGeneration: 0n, channels: [], memory, source: memory }]]);
     worker.callbacks = { onExit };
     expect(worker.processExitStatus(pid)).toBeUndefined();
 
@@ -73,86 +62,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.processExitStatus(pid)).toBe(143);
     expect(worker.workerMayStart(pid, memory)).toBe(143);
   });
-
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
-    "%s clears and rejects unknown request identity bits",
-    (_name, pointerWidth) => {
-      const waitChildPoll = vi.fn(() => 0);
-      const memory = createSharedMemory();
-      const channel = createChannel(7, memory);
-      const worker = createWorkerHarness(
-        { kernel_wait_child_poll: waitChildPoll },
-        pointerWidth,
-      );
-      registerMainChannel(worker, channel);
-      markPending(channel);
-      const view = new DataView(memory.buffer, channel.channelOffset);
-      view.setUint32(CH_SYSCALL, ABI_SYSCALLS.Wait4, true);
-      // The first bit above the known mask. Bit 3 (8) used to be unknown;
-      // ABI 48 assigned it to REQUEST_FLAG_OPAQUE_RECORD.
-      view.setUint32(
-        CH_REQUEST_FLAGS,
-        CHANNEL_REQUEST_FLAGS_KNOWN_MASK | (CHANNEL_REQUEST_FLAGS_KNOWN_MASK + 1),
-        true,
-      );
-
-      worker.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-      expect(view.getUint32(CH_REQUEST_FLAGS, true)).toBe(0);
-      expect(waitChildPoll).not.toHaveBeenCalled();
-      expect(readCompletion(channel)).toEqual({
-        retVal: -1,
-        errVal: 22,
-        status: CHANNEL_STATUS_COMPLETE,
-      });
-    },
-  );
-
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
-    "%s rejects cancellation-wake authority without cancellation-point identity",
-    (_name, pointerWidth) => {
-      const waitChildPoll = vi.fn(() => 0);
-      const memory = createSharedMemory();
-      const channel = createChannel(7, memory);
-      const worker = createWorkerHarness(
-        { kernel_wait_child_poll: waitChildPoll },
-        pointerWidth,
-      );
-      registerMainChannel(worker, channel);
-      markPending(channel);
-      const view = new DataView(memory.buffer, channel.channelOffset);
-      view.setUint32(CH_SYSCALL, ABI_SYSCALLS.Wait4, true);
-      view.setUint32(
-        CH_REQUEST_FLAGS,
-        CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
-        true,
-      );
-
-      worker.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-      expect(view.getUint32(CH_REQUEST_FLAGS, true)).toBe(0);
-      expect(waitChildPoll).not.toHaveBeenCalled();
-      expect(readCompletion(channel)).toEqual({
-        retVal: -1,
-        errVal: 22,
-        status: CHANNEL_STATUS_COMPLETE,
-      });
-    },
-  );
-
-
-
-
-
-
-
-
 
   it("owns a drained wake batch before nested SIGCHLD work reuses scratch", () => {
     const kernelMemory = createSharedMemory();
@@ -216,7 +125,7 @@ describe("Rust-owned process wait lifecycle", () => {
     const memory = createSharedMemory();
     const channel = createChannel(7, memory, 256);
     const worker = createWorkerHarness({});
-    worker.processes = new Map([[7, { channels: [channel], memory, source: memory }]]);
+    worker.processes = new Map([[7, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
     worker.activeChannels = [channel];
     worker.pendingSelectRetries = new Map();
     worker.socketTimeoutTimers = new Map();
@@ -227,197 +136,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.processes.get(7).channels).toEqual([]);
     expect(worker.activeChannels).toEqual([]);
     expect(worker.channelTids.has("7:256")).toBe(false);
-  });
-
-  it.each(["channel", "process"] as const)(
-    "rejects stale native wait completion after %s retirement and mailbox reuse",
-    async retirement => {
-      const kernelMemory = createSharedMemory();
-      const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
-      const oldChannel = createChannel(7, memory);
-      const thread = createChannel(7, memory, CH_TOTAL_SIZE + 64);
-      const other = createChannel(8, createSharedMemory());
-      oldChannel.kernelWaitGeneration = 11;
-      thread.kernelWaitGeneration = 22;
-      other.kernelWaitGeneration = 33;
-      let wakeArmed = false;
-      let decisions: Array<{ generation: number; pid: number; tid: number; value: number }> = [];
-      const worker = createWorkerHarness({
-        kernel_drain_wakeup_events: (outPtr: number | bigint) => {
-          if (!wakeArmed) return 0;
-          wakeArmed = false;
-          const view = new DataView(kernelMemory.buffer, Number(outPtr), WAKEUP_EVENT_RECORD_BYTES);
-          new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0);
-          view.setUint32(WAKEUP_EVENT_FIELDS.idx.offset, 0, true);
-          view.setUint8(WAKEUP_EVENT_FIELDS.wakeType.offset, WAKEUP_EVENT_TYPES.waitComplete);
-          return 1;
-        },
-        kernel_drain_wait_completions: (outPtr: number | bigint, outLen: number, maxRecords: number) => {
-          const batch = decisions.splice(0, Math.min(maxRecords, Math.floor(outLen / WAIT_COMPLETION_RECORD_BYTES)));
-          for (const [index, decision] of batch.entries()) {
-            const view = new DataView(kernelMemory.buffer, Number(outPtr) + index * WAIT_COMPLETION_RECORD_BYTES, WAIT_COMPLETION_RECORD_BYTES);
-            view.setBigUint64(WAIT_COMPLETION_FIELDS.generation.offset, BigInt(decision.generation), true);
-            view.setUint32(WAIT_COMPLETION_FIELDS.pid.offset, decision.pid, true);
-            view.setUint32(WAIT_COMPLETION_FIELDS.tid.offset, decision.tid, true);
-            view.setInt32(WAIT_COMPLETION_FIELDS.value.offset, decision.value, true);
-            view.setUint32(WAIT_COMPLETION_FIELDS.flags.offset, 0, true);
-          }
-          return batch.length;
-        },
-        kernel_wait_next_timeout_ns: () => -1n,
-      }, 4, kernelMemory);
-      worker.processes = new Map([
-        [7, { pid: 7, memory, source: memory, channels: [oldChannel, thread] }],
-        [8, { pid: 8, memory: other.memory, source: other.source, channels: [other] }],
-      ]);
-      worker.activeChannels = [oldChannel, thread, other];
-      worker.channelTids.set(`7:${thread.channelOffset}`, 99);
-      if (retirement === "channel") worker.removeChannel(7, 0);
-      else expect(worker.deactivateProcess(7, memory)).toBe(true);
-      const sibling = retirement === "channel" ? thread : other;
-      expect(worker.activeChannels).toContain(sibling);
-      expect(worker.activeChannels).not.toContain(oldChannel);
-      expect(sibling.kernelWaitGeneration).toBe(retirement === "channel" ? 22 : 33);
-      const successor = createChannel(7, memory);
-      successor.kernelWaitGeneration = 44;
-      worker.processes.set(7, {
-        pid: 7, memory, source: memory, channels: retirement === "channel" ? [successor, thread] : [successor],
-      });
-      worker.activeChannels.push(successor);
-      markPending(successor);
-      markPending(sibling);
-      const view = new DataView(memory.buffer, successor.channelOffset);
-      view.setBigInt64(CH_RETURN, 12345n, true);
-      let releaseSibling!: () => void;
-      let releaseSuccessor!: () => void;
-      const siblingComplete = new Promise<void>(resolve => { releaseSibling = resolve; });
-      const successorComplete = new Promise<void>(resolve => { releaseSuccessor = resolve; });
-      const relisten = vi.fn(channel => {
-        if (channel === sibling) releaseSibling();
-        if (channel === successor) releaseSuccessor();
-      });
-      configureBoundaryHooks(worker, { relistenChannel: relisten });
-      decisions = [
-        { generation: 11, pid: 7, tid: 7, value: 777 },
-        { generation: sibling.kernelWaitGeneration, pid: sibling.pid, tid: retirement === "channel" ? 99 : 8, value: 21 },
-      ];
-      wakeArmed = true;
-      worker.testAuthority.drainWakeupEventsForTest();
-      await siblingComplete;
-      expect(readCompletion(successor)).toMatchObject({ retVal: 12345, status: CHANNEL_STATUS_PENDING });
-      expect(successor.kernelWaitGeneration).toBe(44);
-      expect(readCompletion(sibling)).toEqual({ retVal: 21, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-      expect(sibling.kernelWaitGeneration).toBeUndefined();
-      expect(relisten).not.toHaveBeenCalledWith(oldChannel);
-      expect(relisten).not.toHaveBeenCalledWith(successor);
-      decisions = [{ generation: 44, pid: 7, tid: 7, value: 31 }];
-      wakeArmed = true;
-      worker.testAuthority.drainWakeupEventsForTest();
-      await successorComplete;
-      expect(readCompletion(successor)).toEqual({ retVal: 31, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-      expect(successor.kernelWaitGeneration).toBeUndefined();
-      expect(decisions).toEqual([]);
-    },
-  );
-
-  /** Two threads of a process that the kernel says is stopped until `goOn`. */
-  function stoppedThreads(exports: Record<string, unknown> = {}, known = true) {
-    const kernelMemory = createSharedMemory();
-    const memory = createSharedMemory();
-    const [first, second] = [createChannel(42, memory, 0), createChannel(42, memory, 256)];
-    let stopped = true, asked = 0;
-    const released: [bigint, number][] = [];
-    const held: [bigint, number][] = [];
-    const worker = createWorkerHarness({
-      kernel_hold_if_stopped: (_pid: number, tid: number) => {
-        asked += 1;
-        if (!stopped) return 0n;
-        held.push([BigInt(held.length + 7), tid]);
-        return held.at(-1)![0];
-      },
-      kernel_drain_wait_completions: (outPtr: number) => {
-        released.forEach(([generation, tid], index) => {
-          const view = new DataView(kernelMemory.buffer, Number(outPtr) + index * WAIT_COMPLETION_RECORD_BYTES);
-          view.setBigUint64(WAIT_COMPLETION_FIELDS.generation.offset, generation, true);
-          view.setUint32(WAIT_COMPLETION_FIELDS.pid.offset, 42, true);
-          view.setUint32(WAIT_COMPLETION_FIELDS.tid.offset, tid, true);
-          view.setInt32(WAIT_COMPLETION_FIELDS.value.offset, 0, true);
-          view.setUint32(WAIT_COMPLETION_FIELDS.flags.offset, WAIT_COMPLETION_FLAGS.continued, true);
-        });
-        return released.splice(0).length;
-      },
-      kernel_drain_wakeup_events: (outPtr: number) => {
-        if (released.length === 0) return 0;
-        writeWakeEvent(kernelMemory, Number(outPtr), 0, 42, WAKE_PROCESS_CONTINUED);
-        return 1;
-      },
-      kernel_get_parent_pid: () => -3,
-      kernel_settle_wakeup_events: () => released.length + (known && stopped ? WAKEUP_SETTLED_STOPPED : 0),
-      ...exports,
-    }, 4, kernelMemory);
-    worker.processes = new Map([[42, { pid: 42, channels: [first, second], memory, source: memory }]]);
-    worker.channelTids = new Map([["42:256", 43]]);
-    worker.drainAndProcessWakeupEvents();
-    return {
-      worker, first, second, held, kernelMemory, get asked() { return asked; },
-      goOn: async () => {
-        stopped = false;
-        released.push(...held);
-        worker.drainAndProcessWakeupEvents();
-        await drainLifecycleGate();
-      },
-    };
-  }
-
-  it("does not ask who is stopped while the kernel says that nobody is", async () => {
-    const h = stoppedThreads({}, false);
-    markPending(h.first);
-    h.worker.completeChannelRaw(h.first, 5, 0);
-    await drainLifecycleGate();
-    expect(readCompletion(h.first)).toEqual({ retVal: 5, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-    expect(h.asked).toBe(0);
-  });
-
-  it.each([0, SIGUSR1])("delivers one caught signal with a held result (%i was there before)", async (before) => {
-    const dequeue = vi.fn((_pid: number, _tid: number, outPtr: number) => {
-      new DataView(h.kernelMemory.buffer).setUint32(outPtr, SIGCONT, true);
-      return SIGCONT;
-    });
-    const h = stoppedThreads({ kernel_dequeue_signal: dequeue, kernel_get_process_exit_signal: () => -1 });
-    markPending(h.first);
-    h.worker.completeChannelRaw(h.first, 5, 0);
-    const view = new DataView(h.first.memory.buffer);
-    view.setUint32(CH_SIG_SIGNUM, before, true);
-    dequeue.mockClear();
-    await h.goOn();
-    expect(view.getUint32(CH_SIG_SIGNUM, true)).toBe(before || SIGCONT);
-    expect(dequeue).toHaveBeenCalledTimes(before ? 0 : 1);
-    expect(readCompletion(h.first)).toEqual({ retVal: 5, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-  });
-
-  it("replaces a held result with terminal retirement on signal death", () => {
-    const memory = createSharedMemory();
-    const first = createChannel(42, memory, 0);
-    const second = createChannel(42, memory, 256);
-    markPending(first);
-    markPending(second);
-    const onExit = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_get_process_exit_signal: vi.fn(() => 9),
-    });
-    worker.processes = new Map([[42, { channels: [first, second], memory, source: memory }]]);
-    first.heldResult = { kind: "raw", outputWrites: [], retVal: 1, errVal: 0, materialized: true, relistenRequested: false };
-    worker.callbacks = { onExit };
-
-    endedBy(worker)(42, 137);
-    worker.drainAndProcessWakeupEvents();
-
-    expect(first.heldResult).toBeUndefined();
-    for (const retired of [first, second]) {
-      expect(readCompletion(retired)).toEqual({ retVal: -1, errVal: 4, status: CHANNEL_STATUS_COMPLETE });
-      expect(new DataView(retired.memory.buffer, retired.channelOffset).getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    }
-    expect(onExit).toHaveBeenCalledWith(42, 137);
   });
 
   // Child-wait retirement belongs to Rust; wait_park tests cover actual
@@ -432,7 +150,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_get_process_exit_signal: vi.fn(() => 9),
     });
     worker.processes = new Map([[42, {
-      channels: [channel],
+      execGeneration: 0n, channels: [channel],
       memory, source: memory,
       borrowedAddressSpace: true,
     }]]);
@@ -469,83 +187,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(onExit).toHaveBeenCalledExactlyOnceWith(42, 137);
   });
 
-  it("settles only the exit handshake after Rust has reaped a process", () => {
-    const memory = createSharedMemory();
-    const channel = createChannel(42, memory);
-    const setCurrentTid = vi.fn(() => -3);
-    const handleChannel = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_set_current_tid: setCurrentTid,
-      kernel_handle_channel: handleChannel,
-    });
-    worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.processes.get(42).ended = 0;
-    const relistenChannel = observeRelisten(worker);
-    const processView = new DataView(memory.buffer, channel.channelOffset);
-
-    markPending(channel);
-    processView.setUint32(CH_SYSCALL, ABI_SYSCALLS.ExitGroup, true);
-    worker.handleSyscall(channel);
-
-    expect(readCompletion(channel)).toEqual({
-      retVal: 0,
-      errVal: 0,
-      status: CHANNEL_STATUS_COMPLETE,
-    });
-    expect(relistenChannel).toHaveBeenCalledOnce();
-    expect(relistenChannel).toHaveBeenCalledWith(channel);
-
-    markPending(channel);
-    processView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Exit, true);
-    worker.handleSyscall(channel);
-
-    expect(readCompletion(channel)).toEqual({
-      retVal: 0,
-      errVal: 0,
-      status: CHANNEL_STATUS_COMPLETE,
-    });
-    expect(relistenChannel).toHaveBeenCalledOnce();
-    expect(setCurrentTid).not.toHaveBeenCalled();
-    expect(handleChannel).not.toHaveBeenCalled();
-  });
-
-  it("retires non-exit syscalls without re-entering a process Rust has reaped", () => {
-    const memory = createSharedMemory();
-    const channel = createChannel(42, memory);
-    markPending(channel);
-    const setCurrentTid = vi.fn(() => -3);
-    const handleChannel = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_set_current_tid: setCurrentTid,
-      kernel_handle_channel: handleChannel,
-    });
-    worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.processes.get(42).ended = 0;
-    const relistenChannel = observeRelisten(worker);
-    new DataView(memory.buffer, channel.channelOffset).setUint32(
-      CH_SYSCALL,
-      ABI_SYSCALLS.SchedYield,
-      true,
-    );
-
-    worker.handleSyscall(channel);
-
-    expect(readCompletion(channel)).toEqual({
-      retVal: -1,
-      errVal: 4,
-      status: CHANNEL_STATUS_COMPLETE,
-    });
-    const processView = new DataView(memory.buffer, channel.channelOffset);
-    expect(processView.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    expect(processView.getUint32(CH_SIG_SI_CODE, true))
-      .toBe(EXIT_RETIRE_SIGNAL_CODE);
-    // An exited worker may make a final deferred-signal request before
-    // observing the marker; keep only its retired transport listening.
-    expect(relistenChannel).toHaveBeenCalledExactlyOnceWith(channel);
-    expect(setCurrentTid).not.toHaveBeenCalled();
-    expect(handleChannel).not.toHaveBeenCalled();
-  });
-
   it("terminates a live process whose channel cannot bind to a kernel task", () => {
     const pid = 42;
     const tid = 101;
@@ -558,7 +199,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: markSignaled,
       kernel_set_current_tid: setCurrentTid,
     });
-    worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
+    worker.processes = new Map([[pid, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
     worker.channelTids = new Map([
       [`${pid}:${channel.channelOffset}`, tid],
     ]);
@@ -599,7 +240,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: markSignaled,
     });
     worker.processes = new Map([[pid, {
-      channels: [mainChannel, threadChannel],
+      execGeneration: 0n, channels: [mainChannel, threadChannel],
       memory, source: memory,
     }]]);
     worker.channelTids = new Map();
@@ -645,7 +286,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: markSignaled,
       kernel_set_current_tid: vi.fn(() => -3),
     });
-    worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
+    worker.processes = new Map([[pid, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
     worker.channelTids = new Map([
       [`${pid}:${channel.channelOffset}`, tid],
     ]);
@@ -690,7 +331,7 @@ describe("Rust-owned process wait lifecycle", () => {
       [`${otherPid}:0`, 2001],
     ]);
     worker.processes = new Map([
-      [pid, { channels: [channel], memory, source: memory }],
+      [pid, { execGeneration: 0n, channels: [channel], memory, source: memory }],
       [otherPid, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
     ]);
 
@@ -752,7 +393,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: markProcessSignaled,
     });
     const memory = createSharedMemory();
-    worker.processes = new Map([[42, { channels: [createChannel(42, memory)], memory, source: memory }]]);
+    worker.processes = new Map([[42, { execGeneration: 0n, channels: [createChannel(42, memory)], memory, source: memory }]]);
 
     let thrown: unknown;
     try {
@@ -779,7 +420,7 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     const memory = createSharedMemory();
     const channel = createChannel(42, memory);
-    worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
+    worker.processes = new Map([[42, { execGeneration: 0n, channels: [channel], memory, source: memory }]]);
     worker.callbacks = { onExit };
     markPending(channel);
     endedBy(worker)(42, 128 + SIGTERM);
@@ -796,41 +437,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(readCompletion(channel)).toEqual({ retVal: 0, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
   });
 
-  it("fails closed when Rust returns a different committed exit status", () => {
-    const pid = 42;
-    const memory = createSharedMemory();
-    const channel = createChannel(pid, memory);
-    const onExit = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_commit_process_exit: vi.fn(() => 6),
-      kernel_get_process_state: vi.fn(() => PROCESS_STATE_EXITED),
-    });
-    worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
-    worker.callbacks = { onExit };
-    markPending(channel);
-    let thrown: unknown;
-    try {
-      dispatchLifecycleSyscall(
-        worker,
-        channel,
-        ABI_SYSCALLS.ExitGroup,
-        [7],
-      );
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeInstanceOf(Error);
-    expect((thrown as Error & { cause?: unknown }).cause).toEqual(
-      expect.objectContaining({
-        message:
-          `kernel committed exit status 6 for process ${pid}; expected 7`,
-      }),
-    );
-
-    expect(onExit).not.toHaveBeenCalled();
-    expect(readStatus(channel)).toBe(CHANNEL_STATUS_PENDING);
-  });
-
   it("uses the explicit termination signal instead of classifying high exit codes", () => {
     const kernelMemory = createSharedMemory();
     const exitSignals = new Map([[42, 0], [43, 15]]);
@@ -845,7 +451,7 @@ describe("Rust-owned process wait lifecycle", () => {
     const normalChannel = createChannel(42, normalMemory);
     const signaledChannel = createChannel(43, signaledMemory);
     worker.processes = new Map([
-      [42, { channels: [normalChannel], memory: normalMemory, source: normalMemory }],
+      [42, { execGeneration: 0n, channels: [normalChannel], memory: normalMemory, source: normalMemory }],
       [43, { channels: [signaledChannel], memory: signaledMemory, source: signaledMemory }],
     ]);
     worker.callbacks = { onExit };
@@ -901,7 +507,7 @@ describe("Rust-owned process wait lifecycle", () => {
       [10, {
         pid: 10,
         memory, source: memory,
-        channels: [mainChannel, threadChannel],
+        execGeneration: 0n, channels: [mainChannel, threadChannel],
         ptrWidth: 4,
       }],
     ]);
@@ -986,26 +592,11 @@ function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset = 
   };
 }
 
-function registerMainChannel(worker: any, channel: any): any {
-  worker.processes.set(channel.pid, {
-    pid: channel.pid,
-    memory: channel.memory, source: channel.source,
-    channels: [channel],
-  });
-  return channel;
-}
-
 function configureBoundaryHooks(
   worker: any,
   hooks: Record<string, unknown>,
 ): void {
   worker.testAuthority.configureScratchBoundaryHooksForTest(hooks);
-}
-
-function observeRelisten(worker: any): ReturnType<typeof vi.fn> {
-  const relisten = vi.fn();
-  configureBoundaryHooks(worker, { relistenChannel: relisten });
-  return relisten;
 }
 
 function dispatchLifecycleSyscall(
@@ -1057,14 +648,6 @@ function readCompletion(channel: any): {
   };
 }
 
-async function drainLifecycleGate(): Promise<void> {
-  // Resume publication is a protocol transaction that starts only after the
-  // exact kernel-entry scope is revoked.
-  for (let turn = 0; turn < 24; turn++) {
-    await Promise.resolve();
-  }
-}
-
 function successfulKernelHandle(
   memory: WebAssembly.Memory,
   observeRequest?: (view: DataView) => void,
@@ -1077,7 +660,6 @@ function successfulKernelHandle(
     return 0;
   });
 }
-
 
 function writeWakeEvent(
   memory: WebAssembly.Memory,
@@ -1097,12 +679,5 @@ function markPending(channel: any): void {
     new Int32Array(channel.memory.buffer, channel.channelOffset),
     CH_STATUS / 4,
     CHANNEL_STATUS_PENDING,
-  );
-}
-
-function readStatus(channel: any): number {
-  return Atomics.load(
-    new Int32Array(channel.memory.buffer, channel.channelOffset),
-    CH_STATUS / 4,
   );
 }

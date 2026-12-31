@@ -1109,7 +1109,7 @@ export class WasmPosixKernel {
           const msg = new TextDecoder().decode(
             this.#readKernelBytes(ptr, len),
           );
-          console.log(`[KERNEL] ${msg}`);
+          console.error(msg);
         },
         host_openat: (
           dir: bigint,
@@ -2027,7 +2027,9 @@ export class WasmPosixKernel {
             view.setUint32(base + CH_ERRNO, errno, true);
             const status = new Int32Array(buffer, base + CH_STATUS, 1);
             Atomics.store(status, 0, CHANNEL_STATUS_COMPLETE);
-            return Atomics.notify(status, 0, 1) >= 0 ? 0 : -14;
+            // The thread waits here, and the host's listener may too.
+            Atomics.notify(status, 0);
+            return 0;
           } catch {
             return -14;
           }

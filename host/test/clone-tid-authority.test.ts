@@ -9,6 +9,7 @@ import {
 } from "../src/kernel-worker";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import {
+  CHANNEL_REQUEST,
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
@@ -237,6 +238,8 @@ function makeChannelOwnershipHarness() {
           return 8;
         },
         ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => nextKernelTid),
+        // One caller asks for many threads without waiting for the first.
+        kernel_channel_request: () => CHANNEL_REQUEST.left.clone,
         kernel_set_current_tid: vi.fn(() => 0),
         kernel_thread_exit: vi.fn(() => 0),
         kernel_validate_task: validateTask,
@@ -694,7 +697,13 @@ describe("clone teardown ownership", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       h.dispatch(cloneArgs());
-      wakeOriginal(h);
+      // What `#retireChannelWithinKernelEntry` and the kernel leave of a caller
+      // whose turn to retire came before that of the launch.
+      (h.worker as any).activeChannelRequests.delete(h.channel);
+      const mailbox = new DataView(h.channel.memory.buffer, h.channel.channelOffset);
+      mailbox.setBigInt64(CH_RETURN, -1n, true);
+      mailbox.setUint32(CH_ERRNO, 4, true);
+      mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
       expect(onClone).not.toHaveBeenCalled();
       expect(parentTid(h)).toBe(0);

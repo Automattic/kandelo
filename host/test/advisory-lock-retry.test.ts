@@ -53,7 +53,7 @@ describe("advisory-lock test ingress", () => {
     }, kernelMemory);
     const state = mutableState(worker);
     state.processes = new Map([[channel.pid, {
-      channels: [channel],
+      execGeneration: 0n, channels: [channel],
       memory: processMemory, source: processMemory,
       ptrWidth: 4,
     }]]);
