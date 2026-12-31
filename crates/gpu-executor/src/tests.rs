@@ -6054,9 +6054,14 @@ fn a_restored_context_gets_its_renderbuffers_with_their_color() {
     assert_eq!(made(&again), state);
     // A storage that no checkpoint writes loses its context while its
     // renderbuffer has it.
-    let stencil = [rb_create(9), rb_storage(9, fb::STENCIL_INDEX8, 4, 4)];
+    let floats = kgpu_stream::RenderbufferStorageMultisample {
+        renderbuffer: 9, samples: 4, internalformat: fb::RGBA16F, width: 4, height: 4,
+    };
+    let unwritten = [rb_create(9), Command::RenderbufferStorageMultisample(floats)];
+    let mut exec = restored_from(&mut frozen_with(&unwritten));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
     for after in [rb_storage(9, fb::RGBA4, 4, 4), Command::RenderbufferDestroy { renderbuffer: 9 }] {
-        let mut exec = restored_from(&mut frozen_with(&[stencil[0], stencil[1], after]));
+        let mut exec = restored_from(&mut frozen_with(&[unwritten[0], unwritten[1], after]));
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{after:?}");
     }
 }
