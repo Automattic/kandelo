@@ -15,7 +15,10 @@ export function createBrowserRetirementChecksWorker(): RetirementChecksWorker {
       worker.addEventListener("message", (event: MessageEvent<RetirementChecksReply>) => received(event.data));
     },
     onFailure: (failed) => {
-      worker.addEventListener("error", (event) => failed(event.message || "error"));
+      worker.addEventListener("error", (event) => {
+        event.preventDefault(); // It ends this helper, not the kernel's Worker.
+        failed(event.message || "error");
+      });
       worker.addEventListener("messageerror", () => failed("a message could not be read"));
     },
     terminate: () => worker.terminate(),

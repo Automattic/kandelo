@@ -300,6 +300,8 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     const wasmBytes = options.kernel ?? loadKernelWasm();
     const closedAssets = lazyFiles.closedAssets && copyClosedLazyAssets(lazyFiles.closedAssets);
 
+    // What is left of a computer that failed goes first.
+    await this.terminationOver();
     await this.seedMountsFromImage({ ...options, kernel: wasmBytes }, canceled);
     begin();
     this.saved = savedComputer !== undefined;
@@ -309,7 +311,14 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     }
     const observationRealm = ++this.processGenerationRealm;
     this.worker = spawnHostWorkerThread("node-kernel-worker-entry");
-    const supervisor = spawnHostWorkerThread("node-worker-supervisor-entry", SHARED_DESCRIPTORS);
+    let supervisor: NodeThreadWorker;
+    try {
+      supervisor = spawnHostWorkerThread("node-worker-supervisor-entry", SHARED_DESCRIPTORS);
+    } catch (error) {
+      this.workerTermination = this.worker.terminate();
+      await this.workerTermination;
+      throw error;
+    }
     this.supervisor = supervisor;
     const supervisorChannel = new NodeMessageChannel();
     supervisor.postMessage(
@@ -349,12 +358,9 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     supervisor.on("exit", (code) => supervisorFailed(`exited unexpectedly (code ${code})`));
     this.worker.on("exit", (code) => {
       jobLifetime.close();
-      // The supervisor's Workers belong to this machine: end them with it.
-      if (this.supervisor === supervisor) {
-        this.supervisor = null;
-        void supervisor.terminate();
-      }
       if (this.worker !== worker) return;
+      // The supervisor's Workers belong to this machine: end them with it.
+      void this.terminateWorker().catch(() => {});
       this.workerStarted = false;
       this.initialized = false;
       if (this.kernelWorkerExitExpected || this.kernelFatalError !== null) {
@@ -484,7 +490,12 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
   /** Destroy the kernel and release all resources */
   async destroy(): Promise<void> {
     this.stopObserving();
-    if (!this.workerStarted) return this.cancelStart();
+    if (!this.workerStarted) {
+      await this.cancelStart();
+      // The kernel's Worker may have ended by itself.
+      await this.terminationOver();
+      return;
+    }
     this.shuttingDown = true;
     await this.closeLinuxService();
     // Native tools still running for guests end with the machine.
@@ -527,15 +538,22 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     void this.terminateWorker().catch(() => {});
   }
 
+  /** Whether it went well was for who asked for it. */
+  private async terminationOver(): Promise<void> {
+    await this.workerTermination?.catch(() => {});
+  }
+
   private terminateWorker(): Promise<number> {
     if (this.workerTermination !== null) return this.workerTermination;
     const worker = this.worker;
     const supervisor = this.supervisor;
     this.supervisor = null;
-    this.workerTermination = Promise.all([
-      worker.terminate(),
-      supervisor?.terminate(),
-    ]).then(([code]) => code).finally(() => {
+    // Both are over before anything goes on, also if one goes wrong.
+    this.workerTermination = Promise.allSettled([worker.terminate(), supervisor?.terminate()]).then(([kernel, other]) => {
+      if (kernel.status === "rejected") throw kernel.reason;
+      if (other.status === "rejected") throw other.reason;
+      return kernel.value;
+    }).finally(() => {
       // Node closes what the kernel Worker opened, but not these.
       for (const fd of this.openHostFiles.ofPrograms()) closeSync(fd);
       if (this.worker === worker) {

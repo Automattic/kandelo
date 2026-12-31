@@ -61,6 +61,8 @@ interface Supervised {
   readonly direct: SupervisedWorkerDirect | undefined;
   /** The Worker is known to be gone: its exit or error event. */
   gone: boolean;
+  /** It reported an error that nothing in it caught. */
+  failed: boolean;
   /** Whether a request waits for its life lock. */
   watched: boolean;
   /**
@@ -164,7 +166,7 @@ export function runWorkerSupervisor(
       return;
     }
     const record: Supervised = {
-      id, handle, direct, gone: false, watched: false, outOfKernel: false, terminating: false, exited: false,
+      id, handle, direct, gone: false, failed: false, watched: false, outOfKernel: false, terminating: false, exited: false,
       fence: createWorkerQuiescence(), drained: createWorkerQuiescence(),
     };
     workers.set(id, record);
@@ -175,6 +177,7 @@ export function runWorkerSupervisor(
       }
       if (isInstancesDrainedMessage(message)) {
         record.drained.settle();
+        if (record.failed && options.terminateAfterFence) void end(record);
         return;
       }
       if (isTerminalFence(message)) record.fence.settle();
@@ -199,7 +202,10 @@ export function runWorkerSupervisor(
         return;
       }
       watchLifeLock(record);
+      record.failed = true;
       post({ type: "error", id, message: error.message, name: error.name, stack: error.stack });
+      // In a browser the Worker lives on after an error.
+      if (!options.terminateAfterFence) void end(record);
     });
     handle.on("exit", (code: number) => {
       gone(record);
