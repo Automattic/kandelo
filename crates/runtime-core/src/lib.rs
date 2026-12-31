@@ -7,6 +7,10 @@
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 #![feature(allocator_ext)]
+// Rust 1.102 stabilized `#[optimize]`, which older compilers gate. Naming the
+// feature lets both build the kernel, such as the Rust release in Homebrew.
+#![feature(optimize_attribute)]
+#![allow(stable_features)]
 #![cfg_attr(
     all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"),
     feature(stdarch_wasm_atomic_wait)
