@@ -90,7 +90,8 @@ describe("process memory creator destroy gate", () => {
     const started = initialization.indexOf("await startComputer(");
     expect(started).toBeGreaterThan(0);
     expect(initialization.indexOf("initReady = true")).toBeGreaterThan(started);
-    expect(source).toContain("processMemoryCreators.closeAndRunAfterDrain(");
+    const end = readFileSync(new URL("../src/end-computer.ts", import.meta.url), "utf8");
+    expect(end).toContain("runtime.creators.closeAndRunAfterDrain(");
   });
 
   it("drains an admitted creator before running one terminal destroy sweep", async () => {

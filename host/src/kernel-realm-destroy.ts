@@ -2,22 +2,7 @@ import { formatErrorSummary } from "./host-diagnostic";
 
 export const PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS = 30_000;
 
-export function closeKernelRealmStorage(resources: readonly (() => void)[]): void {
-  const failures: unknown[] = [];
-  for (const close of resources) {
-    try {
-      close();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length > 0) {
-    const details = failures.map(formatErrorSummary);
-    throw new AggregateError(failures, `kernel storage close failed: ${details.join("; ")}`);
-  }
-}
-
-export async function closeKernelRealmStorageAsync(
+export async function closeKernelRealmStorage(
   resources: readonly (() => void | PromiseLike<void>)[],
 ): Promise<void> {
   const failures: unknown[] = [];
@@ -115,11 +100,4 @@ export async function awaitGracefulKernelRealmDestroyOutcome(
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
-}
-
-export async function awaitGracefulKernelRealmDestroy(
-  request: () => Promise<unknown>,
-  timeoutMs: number,
-): Promise<string | undefined> {
-  return (await awaitGracefulKernelRealmDestroyOutcome(request, timeoutMs)).failure;
 }

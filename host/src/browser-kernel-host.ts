@@ -2,7 +2,6 @@ import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 export type { SpawnOptions } from "./machine-host";
-import { exchangeByteLimit } from "./exchange-controller";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
 import { MachineHost, type MachineHostOptions, type SpawnOptions } from "./machine-host";
 import type { SavedDiskSource } from "./vfs/saved-computer";
@@ -23,7 +22,6 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
-  ReadyMessage,
   ProcessLimits,
 } from "./browser-kernel-protocol";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
@@ -49,7 +47,6 @@ import {
   copyClosedLazyAssets,
   type ClosedLazyAsset,
 } from "./vfs/closed-lazy-assets";
-import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import {
   acquireBrowserPersistenceComputerLease,
   claimBrowserPersistenceComputerLease,
@@ -57,8 +54,7 @@ import {
 } from "./browser-persistence-computer-lease";
 import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLease } from "./browser-persistence-journal-lease";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError, OlderComputerError, UnfinishedDiskError } from "./vfs/saved-computer";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import { BrowserPcmDriver } from "./audio/browser-pcm-driver";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
@@ -338,7 +334,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
   private workerStarting = false;
-  private rejectedPersistentInitializationWorker: Worker | null = null;
   private persistentJournalQuiescenceUnproven = false;
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
@@ -373,7 +368,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    * happens when `boot()` is awaited (process is running) before
    * PtyTerminal calls onPtyOutput. Drained when a callback registers. */
   private earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
-  private rootfsExportProgress = new Map<number, (progress: StagedRootfsImageProgress) => void>();
   private pcmPort: MessagePort | null = null;
   private pcmDriver: BrowserPcmDriver | null = null;
   private audioActivity = false;
@@ -460,11 +454,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       source: "kernel host",
       message: `[BrowserKernel] ${notes.join("; ")}`,
     };
-    try {
-      this.options.onHostDiagnostic?.(diagnostic);
-    } catch (callbackError) {
-      console.error("[BrowserKernel] onHostDiagnostic callback failed:", callbackError);
-    }
+    this.report(diagnostic);
   }
 
   /**
@@ -726,9 +716,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     this.persistenceShutdownFailure = null;
     this.workerStarted = true;
     this.ownedJobLifetime = createOwnedJobLifetime();
-    const jobLifetime = this.ownedJobLifetime;
     this.persistentJournalQuiescenceUnproven = journalName !== undefined;
-    this.rejectedPersistentInitializationWorker = null;
     const worker = this.kernelWorkerHandle;
 
     worker.onmessage = (e: MessageEvent) => {
@@ -743,8 +731,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         if (!this.workerStarted || this.supervisorHandle !== supervisor) return;
         const err = new Error(`Worker supervisor error: ${e.message}`);
         this.failKernelHost(err);
-        this.terminateKernelRealms();
-        jobLifetime.close();
+        this.endFailedWorkers();
         console.error(`[BrowserKernel] ${err.message}`);
       };
     }
@@ -752,91 +739,26 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       if (!this.workerStarted || this.kernelWorkerHandle !== worker) return;
       const err = new Error(`Kernel worker error: ${e.message}`);
       this.failKernelHost(err);
-      this.terminateKernelRealms();
-      jobLifetime.close();
-      const diagnostic: HostDiagnostic = {
-        pid: 0,
-        source: "kernel worker",
-        message: `[BrowserKernel] kernel worker error: ${e.message}`,
-      };
-      // A worker-level error cannot send a typed message itself. Preserve the
-      // same callback contract and a visible default without treating the
-      // failure as guest stderr.
-      console.error(diagnostic.message);
-      try {
-        this.options.onHostDiagnostic?.(diagnostic);
-      } catch (callbackError) {
-        console.error("[BrowserKernel] onHostDiagnostic callback failed:", callbackError);
-      }
+      this.endFailedWorkers();
+      this.reportWorkerFailure(`kernel worker error: ${e.message}`);
+    };
+    worker.onmessageerror = () => {
+      if (this.kernelWorkerHandle === worker) this.failStart(new Error("The kernel Worker sent an unreadable message"));
     };
 
     try {
       this.reportMemoryProfile();
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const cleanup = () => {
-          worker.removeEventListener("message", readyHandler);
-          worker.removeEventListener("error", errorHandler);
-          worker.removeEventListener("messageerror", messageErrorHandler);
-        };
-        const settleResolve = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve();
-        };
-        const settleReject = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(err);
-        };
-        const readyHandler = (e: MessageEvent) => {
-          if (settled) return;
-          if (!this.workerStarted || this.kernelWorkerHandle !== worker) {
-            settleReject(new Error("Kernel initialization lost its worker"));
-            return;
-          }
-          if (e.data?.type === "ready") {
-            this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
-            this.rootfsJournalEnabled = (e.data as ReadyMessage).rootfsJournalEnabled === true;
-            settleResolve();
-          } else if (e.data?.type === "init_error") {
-            if (this.releasePersistentJournalLease !== null) {
-              this.rejectedPersistentInitializationWorker = worker;
-            }
-            settleReject(e.data.recovery === "no-valid-overlay-generation"
-              ? new NoValidOverlayGenerationError()
-              : e.data.recovery === "unfinished-disk" ? new UnfinishedDiskError()
-              : e.data.recovery === "older-computer" ? new OlderComputerError()
-              : new Error(`Kernel worker init failed: ${e.data.error}`));
-          } else if (e.data?.type === "kernel_fatal") {
-            settleReject(new Error(`Kernel worker failed: ${e.data.error}`));
-          }
-        };
-        const errorHandler = (e: ErrorEvent) => {
-          settleReject(new Error(`Kernel worker error during init: ${e.message}`));
-        };
-        const messageErrorHandler = () => {
-          settleReject(new Error("Kernel worker failed to deserialize an init message"));
-        };
-        worker.addEventListener("message", readyHandler);
-        worker.addEventListener("error", errorHandler);
-        worker.addEventListener("messageerror", messageErrorHandler);
-
+      await this.startKernel(() => {
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
         const transferBuf = opts.kernelWasmBytes.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
         const { options, memoryProfile } = this;
-        const { maxMemoryPages, maxProcessMemoryBytes } = this.processLimits();
         const savedComputer = opts.experimentalResizablePersistenceName;
         if (opts.requireExistingRootfsPersistence && savedComputer === undefined) {
           throw new Error("requireExistingRootfsPersistence requires a name");
         }
         const initMsg: MainToKernelMessage = {
-          type: "init",
-          observeProcessGenerations: typeof options.onProcessGenerationEvent === "function",
-          remoteNetwork: options.remoteNetwork,
+          ...this.startMessage(memoryProfile, this.processLimits()),
           kernelWasmBytes: transferBuf,
           supervisorPort: this.supervisorPort!,
           rootfsNosuid: opts.rootfsNosuid,
@@ -848,21 +770,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
           },
           savedComputer: savedComputer === undefined ? undefined
             : { name: savedComputer, mustExist: opts.requireExistingRootfsPersistence, disk: opts.savedDisk },
-          config: {
-            memoryGroups: {
-              totalBytes: options.memoryGroups?.totalBytes ?? memoryProfile.memoryGroupTotalBytes,
-              maximumGroups: options.memoryGroups?.maximumGroups ?? memoryProfile.memoryGroupMaximumGroups,
-            },
-            maxMemoryPages, maxProcessMemoryBytes,
-            kernelMaxPages: memoryProfile.kernelMaxPages,
-            rootfsMetadataBytes: options.rootfsMetadataBytes,
-            exchange: {
-              byteLimit: exchangeByteLimit(memoryProfile.kernelMaxPages), activation: options.exchange?.activation,
-            },
-            forkCopy: options.forkCopy,
-            directSyscalls: options.directSyscalls,
-            defaultThreadSlots: options.defaultThreadSlots,
-          },
           platform: {
             image: opts.savedDisk !== undefined ? null
               : opts.opfsImage !== undefined ? { file: opts.opfsImage, integrity: opts.opfsImageIntegrity }
@@ -896,7 +803,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         if (this.options.displayPort !== undefined) transfer.push(this.options.displayPort);
         worker.postMessage(initMsg, transfer);
       });
-      this.initialized = true;
       const linux = this.options.linux;
       if (linux && (typeof linux !== "object" || !linux.requireGuestPackage ||
         Boolean(await this.statVfsPath("/usr/bin/linux-run")))) {
@@ -1067,11 +973,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<ImageIntegrity> {
-    const result = await this.#exportRootfsFile(file, onProgress);
-    if (!isImageIntegrity(result)) {
-      throw new Error("kernel worker returned invalid rootfs image integrity");
-    }
-    return result;
+    return this.exportTo(await referenceOpfsFile(file), onProgress);
   }
 
   /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
@@ -1079,30 +981,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<{ length: number }> {
-    return await this.#exportRootfsFile(file, onProgress, true) as { length: number };
-  }
-
-  async #exportRootfsFile(
-    file: FileSystemFileHandle,
-    onProgress?: (progress: StagedRootfsImageProgress) => void,
-    portable?: true,
-  ): Promise<unknown> {
-    if (!this.initialized) {
-      throw new Error("rootfs export requires an initialized kernel");
-    }
-    const requestId = this.nextRequestId++;
-    if (onProgress) this.rootfsExportProgress.set(requestId, onProgress);
-    try {
-      return await this.request(requestId, {
-        type: "export_rootfs_image_to_file",
-        requestId,
-        file: await referenceOpfsFile(file),
-        reportProgress: onProgress !== undefined,
-        ...(portable ? { portable } : {}),
-      });
-    } finally {
-      this.rootfsExportProgress.delete(requestId);
-    }
+    return this.exportPortableTo(await referenceOpfsFile(file), onProgress);
   }
 
   /** Join a session over a connected peer's byte bridge to its host;
@@ -1118,21 +997,14 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     if (!this.workerStarted) return;
     this.shuttingDown = true;
     await this.closeLinuxService();
-    const rejectedPersistentInitialization =
-      this.rejectedPersistentInitializationWorker === this.kernelWorkerHandle;
-    this.rejectedPersistentInitializationWorker = null;
+    // One that could not open its disk may still have files of it.
+    const holdsDisk = this.startRefused && this.releasePersistentJournalLease !== null;
     let gracefulDetachFailure: string | undefined;
-    if ((this.initialized || rejectedPersistentInitialization) && this.kernelFatalError === null) {
-      const outcome = await awaitGracefulKernelRealmDestroyOutcome(
-        () => this.ask({ type: "destroy" }),
-        this.releasePersistentJournalLease !== null
-          ? PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS : DESTROY_REQUEST_TIMEOUT_MS,
-      );
-      gracefulDetachFailure = outcome.failure;
-      if (outcome.result !== null) {
-        this.persistentJournalQuiescenceUnproven = false;
-        this.persistenceShutdownFailure = outcome.result.persistenceSyncFailure ?? null;
-      }
+    if ((this.initialized || holdsDisk) && this.kernelFatalError === null) {
+      const { failure, answered } = await this.endGracefully(
+        this.releasePersistentJournalLease !== null, DESTROY_REQUEST_TIMEOUT_MS);
+      gracefulDetachFailure = failure;
+      if (answered) this.persistentJournalQuiescenceUnproven = false;
     }
     this.initialized = false;
     this.rootfsFormatVersion = undefined;
@@ -1173,7 +1045,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       }
     }
     this.ptyOutputCallbacks.clear();
-    this.rootfsExportProgress.clear();
     this.forgetListeners();
     // Release display storage even if callers retain the destroyed host.
     this.fbBindingGenerationByPid.clear();
@@ -1199,16 +1070,16 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    * End the kernel Worker and the Worker supervisor together; ending the
    * supervisor ends every process and pthread Worker it owns.
    */
+  protected endFailedWorkers(): void {
+    this.terminateKernelRealms();
+    this.ownedJobLifetime.close();
+  }
+
   private terminateKernelRealms(): void {
     this.kernelWorkerHandle.terminate();
     const supervisor = this.supervisorHandle;
     this.supervisorHandle = null;
     supervisor?.terminate();
-  }
-
-  protected override failKernelHost(error: Error): void {
-    super.failKernelHost(error);
-    this.rootfsExportProgress.clear();
   }
 
   private handleWorkerMessage(msg: KernelToMainMessage, observationRealm = this.processGenerationRealm): void {
@@ -1219,6 +1090,9 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
           this.audioClosing = false;
           this.pcmPort = msg.pcmPort;
         }
+        this.rootfsFormatVersion = msg.rootfsFormatVersion;
+        this.rootfsJournalEnabled = msg.rootfsJournalEnabled === true;
+        this.kernelStarted();
         break;
       }
       case "audio_activity":
@@ -1231,17 +1105,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
           });
         }
         break;
-      case "init_error":
-        // The temporary boot listener resolves or rejects initialization. The
-        // permanent listener also receives this message, so account for it.
-        break;
-      case "kernel_fatal": {
-        const error = new Error(`Kernel worker failed: ${msg.error}`);
-        this.failKernelHost(error);
-        this.terminateKernelRealms();
-        this.ownedJobLifetime.close();
-        break;
-      }
       case "exit": {
         // WHY: a crashing process may never run munmap/close and therefore
         // never emit fb_unbind. Drop its display storage
@@ -1326,9 +1189,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
           msg.pid,
           msg.generation,
         );
-        break;
-      case "rootfs_image_export_progress":
-        try { this.rootfsExportProgress.get(msg.requestId)?.(msg.progress); } catch {}
         break;
       default: {
         // Keep this dispatch coupled to KernelToMainMessage as the protocol

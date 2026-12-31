@@ -8,13 +8,14 @@ import {
   type ClipboardOfferResult, type GuestClipboardResult,
 } from "./clipboard";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
-import { ExchangeController } from "./exchange-controller";
+import { exchangeByteLimit, ExchangeController } from "./exchange-controller";
 import { ERRNO, FILE_MODES } from "./generated/abi";
 import type { HostDiagnostic } from "./host-diagnostic";
 import type { InputSource } from "./input/input-source";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
+import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import type {
-  DestroyProgressEvent, HttpRequest, HttpResponse, SharedToOwner, SharedToWorker,
+  DestroyProgressEvent, HttpRequest, HttpResponse, InitErrorMessage, SharedToOwner, SharedToWorker,
 } from "./kernel-protocol-shared";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { LinuxService } from "./linux/broker";
@@ -41,9 +42,14 @@ import type { OwnedJobRead } from "./owned-jobs";
 import { encodeOwnerProgram, withVariables } from "./owner-program";
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 import type { ForkAddressSpaceCopy } from "./process-memory";
+import type { RuntimeMemoryProfile } from "./runtime-memory-profile";
 import type { DiskStorage } from "./vfs/disk-files";
 import { assertVfsFileRange } from "./vfs/file-range";
+import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
+import type { OpfsFileReference } from "./vfs/opfs-file-reference";
+import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
+import { NoValidOverlayGenerationError, OlderComputerError, UnfinishedDiskError } from "./vfs/saved-computer";
 import type { VfsChangeEvent } from "./vfs/types";
 import {
   assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, type VfsDirEntrySnapshot, type VfsPathStat,
@@ -194,6 +200,15 @@ function tell<Value>(listeners: Iterable<(value: Value) => void>, value: Value):
   }
 }
 
+function startError({ error, recovery }: InitErrorMessage): Error {
+  switch (recovery) {
+    case "no-valid-overlay-generation": return new NoValidOverlayGenerationError();
+    case "unfinished-disk": return new UnfinishedDiskError();
+    case "older-computer": return new OlderComputerError();
+    default: return new Error(`Kernel worker init failed: ${error}`);
+  }
+}
+
 /** `Own` are the messages that only this host sends. */
 export abstract class MachineHost<Own extends { type: string }> {
   protected abstract options: MachineHostOptions;
@@ -207,6 +222,10 @@ export abstract class MachineHost<Own extends { type: string }> {
   /** How many bytes a read of a whole file may give. */
   protected maxVfsFileReadBytes = 0;
   protected linuxService?: Promise<LinuxService>;
+  /** Who waits for the kernel to start. */
+  #starting: PromiseWithResolvers<void> | null = null;
+  /** The kernel Worker is there, but said that it cannot start the kernel. */
+  protected startRefused = false;
   protected ownedJobLifetime = createOwnedJobLifetime(true);
   /** Counts the processes that ended before anybody waited for them. */
   #exitSequence = 0;
@@ -228,6 +247,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   #diskStorage: DiskStorage = "enough";
   readonly #diskStorageListeners = new Set<(left: DiskStorage) => void>();
   #inputSource: InputSource | null = null;
+  readonly #exportProgress = new Map<number, (progress: StagedRootfsImageProgress) => void>();
   /** The connections to servers in the machine. */
   readonly #guestConnections = new SharedPorts((message, transfer) => {
     if (this.kernelFatalError === null) this.sendToWorker(message, transfer);
@@ -242,6 +262,52 @@ export abstract class MachineHost<Own extends { type: string }> {
     follow: (kind, listener) => this.#follow("watching the exchange", kind, "", listener),
     sendRange: (message, transfer) => this.sendToWorker(message, transfer),
   });
+
+  // ── The start ──
+
+  /** What both hosts tell the kernel Worker alike. */
+  protected startMessage(
+    { kernelMaxPages, memoryGroupTotalBytes, memoryGroupMaximumGroups }: RuntimeMemoryProfile,
+    limits: { maxMemoryPages: number; maxProcessMemoryBytes: number },
+  ) {
+    const { options } = this;
+    return {
+      type: "init" as const,
+      observeProcessGenerations: typeof options.onProcessGenerationEvent === "function",
+      remoteNetwork: options.remoteNetwork,
+      config: {
+        ...limits,
+        memoryGroups: {
+          totalBytes: options.memoryGroups?.totalBytes ?? memoryGroupTotalBytes,
+          maximumGroups: options.memoryGroups?.maximumGroups ?? memoryGroupMaximumGroups,
+        },
+        kernelMaxPages,
+        rootfsMetadataBytes: options.rootfsMetadataBytes,
+        exchange: { byteLimit: exchangeByteLimit(kernelMaxPages), activation: options.exchange?.activation },
+        forkCopy: options.forkCopy,
+        directSyscalls: options.directSyscalls,
+        defaultThreadSlots: options.defaultThreadSlots,
+      },
+    };
+  }
+
+  /** `send` tells the kernel Worker to start the kernel. Resolves when it has. */
+  protected async startKernel(send: () => void): Promise<void> {
+    this.startRefused = false;
+    const starting = this.#starting = Promise.withResolvers<void>();
+    try {
+      send();
+      await starting.promise;
+    } finally {
+      this.#starting = null;
+    }
+    this.initialized = true;
+  }
+
+  protected kernelStarted(): void { this.#starting?.resolve(); }
+
+  /** It is not known how the kernel Worker is, if it is only starting. */
+  protected failStart(error: Error): void { this.#starting?.reject(error); }
 
   // ── To and from the kernel Worker ──
 
@@ -322,6 +388,20 @@ export abstract class MachineHost<Own extends { type: string }> {
         else pending?.reject(new MachineRequestError(`errno ${end}`, end!));
         return true;
       }
+      case "init_error":
+        this.startRefused = true;
+        this.failStart(startError(shared));
+        return true;
+      case "kernel_fatal":
+        // WHY: after a trapped kernel export, Rust may retain an active global
+        // transfer borrow. No later request or process completion is safe to
+        // observe, so the Workers end once every waiter was rejected.
+        this.failKernelHost(new Error(`Kernel worker failed: ${shared.error}`));
+        this.endFailedWorkers();
+        return true;
+      case "rootfs_image_export_progress":
+        tell([this.#exportProgress.get(shared.requestId) ?? (() => {})], shared.progress);
+        return true;
       case "process_generation_event":
         if (realm > 0) {
           deliverProcessGenerationEvent({ ...shared.event, realmId: realm }, options.onProcessGenerationEvent);
@@ -436,10 +516,41 @@ export abstract class MachineHost<Own extends { type: string }> {
     });
   }
 
+  /** End the Workers of a kernel that failed. Must not throw. */
+  protected abstract endFailedWorkers(): void;
+
+  /** Tell people of a kernel Worker that cannot say it itself. It is no output of
+   * a program. */
+  protected reportWorkerFailure(message: string): void {
+    const diagnostic: HostDiagnostic = { pid: 0, source: "kernel worker", message: `[${this.hostName}] ${message}` };
+    console.error(diagnostic.message);
+    this.report(diagnostic);
+  }
+
+  protected report(diagnostic: HostDiagnostic): void {
+    try {
+      this.options.onHostDiagnostic?.(diagnostic);
+    } catch (error) {
+      console.error(`[${this.hostName}] onHostDiagnostic callback failed:`, error);
+    }
+  }
+
+  /** Have the kernel Worker end what it has, if it can. Returns what went wrong,
+   * and whether it answered. */
+  protected async endGracefully(
+    persistent: boolean, timeoutMs: number,
+  ): Promise<{ failure?: string; answered: boolean }> {
+    const { failure, result } = await awaitGracefulKernelRealmDestroyOutcome(
+      () => this.ask({ type: "destroy" }), persistent ? PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS : timeoutMs);
+    if (result !== null) this.persistenceShutdownFailure = result.persistenceSyncFailure ?? null;
+    return { failure, answered: result !== null };
+  }
+
   /** The kernel can no longer be asked anything. */
   protected failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    this.failStart(error);
     this.stopObserving();
     void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.#exitResolvers.values()) reject(error);
@@ -463,6 +574,7 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   /** Reject what waits for the kernel Worker with `reason`. */
   protected forgetRequests(reason: Error): void {
+    this.failStart(reason);
     for (const { reject } of this.pendingRequests.values()) reject(reason);
     this.pendingRequests.clear();
     this.#pieces.clear();
@@ -488,11 +600,7 @@ export abstract class MachineHost<Own extends { type: string }> {
       message: `[${this.hostName}] ${reasons}${termination ? "" : `; ${fallback}`}`,
     };
     console.warn(diagnostic.message);
-    try {
-      this.options.onHostDiagnostic?.(diagnostic);
-    } catch (error) {
-      console.error(`[${this.hostName}] onHostDiagnostic callback failed:`, error);
-    }
+    this.report(diagnostic);
   }
 
   getPersistenceShutdownFailure(): string | null {
@@ -502,6 +610,39 @@ export abstract class MachineHost<Own extends { type: string }> {
   /** Subscribe to teardown progress while `destroy()` reaps processes. */
   subscribeDestroyProgress(cb: (event: DestroyProgressEvent) => void): () => void {
     return this.#destroyProgress.subscribe(cb);
+  }
+
+  // ── Images ──
+
+  /** Write `/` to a new file while no program runs. */
+  protected async exportTo(
+    file: string | OpfsFileReference, onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<ImageIntegrity> {
+    const result = await this.#export({ file }, onProgress);
+    if (!isImageIntegrity(result)) throw new Error("kernel worker returned invalid rootfs image integrity");
+    return result;
+  }
+
+  /** The same as an image that starts anywhere. Programs may go on meanwhile. */
+  protected async exportPortableTo(
+    file: string | OpfsFileReference, onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<{ length: number }> {
+    return await this.#export({ file, portable: true }, onProgress) as { length: number };
+  }
+
+  async #export(
+    what: { file: string | OpfsFileReference; portable?: true }, onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<unknown> {
+    if (!this.initialized) throw new Error("rootfs export requires an initialized kernel");
+    const requestId = this.nextRequestId++;
+    if (onProgress) this.#exportProgress.set(requestId, onProgress);
+    try {
+      return await this.request(requestId, {
+        type: "export_rootfs_image_to_file", requestId, ...what, reportProgress: onProgress !== undefined,
+      });
+    } finally {
+      this.#exportProgress.delete(requestId);
+    }
   }
 
   // ── Files ──

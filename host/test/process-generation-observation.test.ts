@@ -185,8 +185,8 @@ it("the main listener records the exact worker's terminal message", () => {
   expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "acknowledged" });
 });
 
-it.each(["node", "browser"])("the %s host subscribes only for an embedder that listens", (peer) => {
-  const host = readFileSync(new URL(`../src/${peer}-kernel-host.ts`, import.meta.url), "utf8");
+it("a host subscribes only for an embedder that listens", () => {
+  const host = readFileSync(new URL("../src/machine-host.ts", import.meta.url), "utf8");
   expect(host).toContain('observeProcessGenerations: typeof options.onProcessGenerationEvent === "function"');
 });
 

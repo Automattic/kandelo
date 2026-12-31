@@ -12,7 +12,7 @@ import type {
 /**
  * What the overlay shows before teardown has any count to report.
  *
- * Phase 1 of `performDestroy` is a single awaited call, so there is a real gap
+ * Ending the programs (host/src/end-computer.ts) is a single awaited call, so there is a real gap
  * with no measurement. Omitting `total` renders it indeterminate rather than
  * inventing a starting denominator.
  */

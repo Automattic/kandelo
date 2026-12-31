@@ -15,6 +15,8 @@
  * framebuffer generation comparison, and Node has no framebuffer. Merging
  * those would either invent a field for one host or drop one from the other.
  */
+import type { OpfsFileReference } from "./vfs/opfs-file-reference";
+import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
@@ -135,6 +137,23 @@ export interface DestroyMessage {
 export interface ExportRootfsImageMessage {
   type: "export_rootfs_image";
   requestId: number;
+}
+
+/** Write the root filesystem to a file that is new: an absolute path on Node.js,
+ * or one of the browser's own files. */
+export interface ExportRootfsImageToFileMessage {
+  type: "export_rootfs_image_to_file";
+  requestId: number;
+  file: string | OpfsFileReference;
+  /** One that starts anywhere. Programs may go on meanwhile. */
+  portable?: true;
+  reportProgress?: boolean;
+}
+
+export interface RootfsImageExportProgressMessage {
+  type: "rootfs_image_export_progress";
+  requestId: number;
+  progress: StagedRootfsImageProgress;
 }
 
 export interface TerminateProcessMessage {
@@ -315,6 +334,7 @@ export type SharedToWorker =
   | RunProgramMessage
   | TerminateProcessMessage
   | ExportRootfsImageMessage
+  | ExportRootfsImageToFileMessage
   | DestroyMessage
   | GetMemoryGroupUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
@@ -325,6 +345,9 @@ export type SharedToWorker =
 
 /** What both hosts do the same with: `MachineHost.handleSharedMessage`. */
 export type SharedToOwner =
+  | InitErrorMessage
+  | KernelFatalMessage
+  | RootfsImageExportProgressMessage
   | SharedPortMessage
   | ExchangeRangeRequestMessage
   | ResponseMessage

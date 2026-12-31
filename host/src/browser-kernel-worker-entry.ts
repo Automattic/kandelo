@@ -1,13 +1,15 @@
+import { endComputer } from "./end-computer";
+import type { ExportRootfsImageToFileMessage } from "./kernel-protocol-shared";
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { processMetadataText } from "./process-metadata-entry";
-import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
+import type { StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import type { ServiceNetwork } from "./networking/service-network";
 import { isAbsent, MACHINE_REQUEST, MachineRequestError } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
-import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
  * Kernel Worker Entry Point — Dedicated web worker that hosts the
  * CentralizedKernelWorker and manages all process lifecycle.
@@ -29,7 +31,6 @@ installBrowserSetImmediatePolyfill();
 workerEventLoopTurns();
 
 import type { CentralizedKernelWorker } from "./kernel-worker";
-import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
@@ -59,7 +60,7 @@ import type {
   InitMessage,
   ProcessLimits,
 } from "./browser-kernel-protocol";
-import { closeKernelRealmStorage, kernelRealmDestroyResult } from "./kernel-realm-destroy";
+import { closeKernelRealmStorage } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
 import type { LaunchedImage } from "./program-launcher";
 import { ProgramRuntime } from "./program-runtime";
@@ -138,7 +139,7 @@ const runtime = new ProgramRuntime<ProcessInfo>({
 });
 const {
   images: processes, programs, creators: processMemoryCreators,
-  snapshotGate: rootfsSnapshotGate, jobs: ownedJobs,
+  jobs: ownedJobs,
 } = runtime;
 const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
 
@@ -523,93 +524,35 @@ async function handleInit(msg: InitMessage) {
 
 // ── Terminate ──
 
-async function handleExportRootfsImageToFile(
-  msg: Extract<MainToKernelMessage, { type: "export_rootfs_image_to_file" }>,
-) {
-  if (!kernelWorker?.hasRootfs()) {
-    respondError(msg.requestId, "VFS is not initialized");
-    return;
-  }
-  if (!initReady) {
-    respondError(msg.requestId, "rootfs export requires an initialized kernel");
-    return;
-  }
-  const save = () => storageCloseLedger.run(async () => {
-    const file = await OpfsOverlayStorageFile.openHandle(await openOpfsFileReference(msg.file), storageCloseLedger);
-    let completed = false;
-    let started = false;
+async function writeNewFile<Result>(
+  { file: target }: ExportRootfsImageToFileMessage, write: (storage: StagedRootfsImageStorage) => Promise<Result>,
+): Promise<Result> {
+  if (typeof target === "string") throw new Error("a page has no paths of the computer that it runs on");
+  const file = await OpfsOverlayStorageFile.openHandle(await openOpfsFileReference(target), storageCloseLedger);
+  try {
+    if (file.len() !== 0) throw new Error("rootfs export requires an empty OPFS staging file");
     try {
-      if (file.len() !== 0) {
-        throw new Error("rootfs export requires an empty OPFS staging file");
-      }
-      started = true;
-      const storage: StagedRootfsImageStorage = {
+      return await write({
         writeAllAt: (offset, bytes) => file.writeAllAt(offset, bytes),
         readExactAt: (offset, bytes) => file.readExactAt(offset, bytes),
         setSize: (length) => file.truncate(length),
         flush: () => file.flush(),
         getSize: () => file.len(),
-      };
-      const progress = msg.reportProgress
-        ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
-        : undefined;
-      const result = msg.portable
-        ? { length: await rootfsSnapshotGate.runSnapshot(() =>
-            retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))) }
-        : kernelWorker.writeRootfsImageTo(storage, progress);
-      completed = true;
-      return result;
-    } finally {
-      if (started && !completed) {
-        try {
-          file.truncate(0);
-          file.flush();
-        } catch {}
-      }
-      file.close();
+      });
+    } catch (error) {
+      try {
+        file.truncate(0);
+        file.flush();
+      } catch {}
+      throw error;
     }
-  });
-  try {
-    const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
-      runtime.assertIdle();
-      return save();
-    });
-    respond(msg.requestId, result);
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
+  } finally {
+    file.close();
   }
 }
 
-async function performDestroy() {
-  // Stop admitting frames immediately, but drain process owners in parallel.
-  // Observe rejection now and report it only after all other cleanup runs.
-  // An early image failure can leave storage open before the kernel exists.
-  await kernelWorker?.stopSavedDisk();
-  await storageCloseLedger.beginRetirement();
-  // Destroy can run before init constructs the adapter. Spares hold no
-  // process state; wait until each has ended so none outlives destroy.
-  await workerAdapter?.dispose();
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] The kernel wakes
-  // every blocked Worker and lets it leave before it ends any by force:
-  // where the defect is present (Bun; older WebKit and Safari builds, see the
-  // registry entry), `Worker.terminate()` frees neither the thread nor the
-  // memory of one parked in Atomics.wait. See
-  // docs/jsc-terminate-atomics-wait-workaround.md.
-  // The enclosing creator gate is closed and drained, so no later launch can
-  // invalidate this.
-  let gracefulDetachComplete = await runtime.shutdown();
-  kernelWorker?.wasmModules.clear();
-  kernelWorker?.sharedLibraries.clear();
-  // Before anything that waits: the page can go away meanwhile.
-  let persistenceSyncFailure: string | undefined;
-  if (kernelWorker?.hasSavedDisk) {
-    try {
-      kernelWorker.syncRootfsPersistence();
-    } catch (error) {
-      persistenceSyncFailure = `rootfs persistence shutdown sync failed: ${formatError(error)}`;
-      console.error(persistenceSyncFailure);
-    }
-  }
+/** Close what only a browser has. Goes on after a failure, and says it then. */
+async function closePlatform(): Promise<void> {
   if (kernelWorker !== undefined && !(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
     post({
       type: "host_diagnostic",
@@ -624,79 +567,15 @@ async function performDestroy() {
   } catch (error) {
     console.error(`kgpu GPU worker shutdown failed: ${formatError(error)}`);
   }
-  let storageCleanupFailure: { error: unknown } | null = null;
-  try {
-    closeKernelRealmStorage([
-      () => framebufferMirrors.clear(),
-      closeNetwork,
-      () => { pcmMirror?.close(); pcmMirror = null; },
-      () => { pcmConnection?.close(); pcmConnection = null; },
-      () => kernelWorker?.disposeRootfsDeferredTransport(),
-      () => kernelWorker?.shutdownPcmTransport(),
-      () => { opfsImageReader?.close(); opfsImageReader = null; },
-      () => storageCloseLedger.closeAll(),
-    ]);
-  } catch (error) {
-    storageCleanupFailure = { error };
-  }
-  try {
-    await resolvedStore?.close();
-    resolvedStore = undefined;
-  } catch (error) {
-    storageCleanupFailure = { error: storageCleanupFailure === null ? error
-      : new AggregateError([storageCleanupFailure.error, error],
-        `kernel storage cleanup failed: ${formatErrorSummary(storageCleanupFailure.error)}; ${formatErrorSummary(error)}`) };
-  }
-  if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
-  initReady = false;
-  if (gracefulDetachComplete) {
-    try {
-      programs.closeMemories();
-    } catch (error) {
-      gracefulDetachComplete = false;
-      console.warn(
-        "[browser-kernel-worker] process memories retained an unsafe " +
-        `lease during destroy: ${formatError(error)}`,
-      );
-    }
-  }
-  if (!gracefulDetachComplete) {
-    console.warn(
-      "[browser-kernel-worker] destroy retained exact process-generation " +
-      "ownership; terminating this kernel Worker realm is the final release " +
-      "fallback",
-    );
-  }
-  return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
-}
-
-async function handleDestroy(
-  msg: Extract<MainToKernelMessage, { type: "destroy" }>,
-) {
-  try {
-    initReady = false;
-    closeNetwork();
-    // WHY: browser message and syscall callbacks overlap whenever an async
-    // handler yields. The shared gate closes admission synchronously, drains
-    // every creator already in flight, and runs this terminal sweep only once.
-    // Browser main still terminates this whole worker realm on timeout.
-    const groupedShutdown = runtime.closeMemoryGroups();
-    void groupedShutdown.catch(() => {});
-    const destroy = processMemoryCreators.closeAndRunAfterDrain(async () => {
-      await groupedShutdown;
-      return performDestroy();
-    });
-    // Carry the gate's terminal refusal through pending allocation rollback;
-    // genuine construction or worker-retirement failures keep their diagnostics.
-    processMemoryFactory?.dispose(
-      processMemoryCreators.closedAdmissionCancellation("process memory construction"),
-    );
-    kernelWorker?.disposeRootfsDeferredTransport();
-    const result = await destroy;
-    respond(msg.requestId, result);
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
+  await closeKernelRealmStorage([
+    () => framebufferMirrors.clear(),
+    () => { pcmMirror?.close(); pcmMirror = null; },
+    () => { pcmConnection?.close(); pcmConnection = null; },
+    () => kernelWorker?.shutdownPcmTransport(),
+    () => { opfsImageReader?.close(); opfsImageReader = null; },
+    () => storageCloseLedger.closeAll(),
+    async () => { await resolvedStore?.close(); resolvedStore = undefined; },
+  ]);
 }
 
 // ── PTY ──
@@ -715,6 +594,17 @@ const serve = machineRequests({
   runtime,
   post,
   openTemporary: () => openOpfsDeferredByteStorage(),
+  writeFile: (message, write) => storageCloseLedger.run(() => writeNewFile(message, write)),
+  end: () => endComputer(runtime, {
+    kernel: () => kernelWorker, workers: () => workerAdapter,
+    stop() { initReady = false; closeNetwork(); },
+    // A program that is starting may wait for its memory.
+    cancel: () => processMemoryFactory?.dispose(
+      processMemoryCreators.closedAdmissionCancellation("process memory construction")),
+    // An early failure can leave storage open before the kernel exists.
+    beforeWorkers: () => storageCloseLedger.beginRetirement(),
+    close: closePlatform,
+  }),
 });
 
 sw.onmessage = (e: MessageEvent) => {
@@ -746,11 +636,6 @@ sw.onmessage = (e: MessageEvent) => {
         respond(msg.requestId, true);
       } catch (error) { respondError(msg.requestId, formatError(error)); }
       break;
-    case "export_rootfs_image_to_file":
-      void storageCloseLedger.run(() => handleExportRootfsImageToFile(msg))
-        .catch(error => respondError(msg.requestId, formatError(error)));
-      break;
-    case "destroy": void handleDestroy(msg); break;
     case "audio_snapshot":
       try {
         respond(msg.requestId, snapshotPcmTransport(kernelWorker.pcmTransport()));
