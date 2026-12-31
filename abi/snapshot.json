@@ -1405,22 +1405,21 @@
     }
   },
   "computer_start_wire": {
-    "bytes": 160,
+    "bytes": 152,
     "fields": {
       "buildEpoch": 10,
       "buildSeed": 9,
-      "exchangeBytes": 12,
       "exchangeNonce": 11,
       "flags": 0,
-      "groupBytes": 13,
-      "groups": 14,
+      "groupBytes": 12,
+      "groups": 13,
       "imageDigest": 5,
       "imageLength": 4,
       "kernelPages": 2,
       "metadataBytes": 3,
       "processors": 1,
-      "programContract": 16,
-      "sound": 15
+      "programContract": 15,
+      "sound": 14
     },
     "flags": {
       "diskMustExist": 16384,
@@ -2669,7 +2668,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 200,
+      "required_host_adapter_version": 201,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2951,7 +2950,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 200,
+    "version": 201,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

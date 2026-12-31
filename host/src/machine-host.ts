@@ -8,7 +8,7 @@ import {
   type ClipboardOfferResult, type GuestClipboardResult,
 } from "./clipboard";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
-import { exchangeByteLimit, ExchangeController } from "./exchange-controller";
+import { ExchangeController } from "./exchange-controller";
 import { ERRNO, FILE_MODES } from "./generated/abi";
 import type { HostDiagnostic } from "./host-diagnostic";
 import type { InputSource } from "./input/input-source";
@@ -283,7 +283,7 @@ export abstract class MachineHost<Own extends { type: string }> {
         },
         kernelMaxPages,
         rootfsMetadataBytes: options.rootfsMetadataBytes,
-        exchange: { byteLimit: exchangeByteLimit(kernelMaxPages), activation: options.exchange?.activation },
+        exchange: { activation: options.exchange?.activation },
         forkCopy: options.forkCopy,
         directSyscalls: options.directSyscalls,
         defaultThreadSlots: options.defaultThreadSlots,

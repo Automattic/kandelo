@@ -92,6 +92,12 @@ pub struct Image {
     pub digest: Option<[u8; 32]>,
 }
 
+/// The most bytes that files in the exchange have together. They are in the
+/// kernel's memory, of which `pages` is the most.
+fn exchange_limit(pages: u64) -> u64 {
+    (pages * 65536 / 4).min(256 << 20)
+}
+
 /// Start the computer. `settle_waker` is what a memory group calls when
 /// something settles. Returns how to open its disk if it is a saved one.
 pub fn start(
@@ -151,10 +157,8 @@ pub fn start(
     }
 
     exchange::batches::init(record.value(wire::EXCHANGE_NONCE));
-    if record.value(wire::EXCHANGE_BYTES) != 0 {
-        tmpfs::set_byte_limit(exchange::MOUNT_PATH, Some(record.value(wire::EXCHANGE_BYTES)))
-            .named("the limit of the exchange")?;
-    }
+    tmpfs::set_byte_limit(exchange::MOUNT_PATH, Some(exchange_limit(record.value(wire::KERNEL_PAGES))))
+        .named("the limit of the exchange")?;
     exchange::activation::configure(if record.has(wire::EXCHANGE_ON_DEMAND) {
         exchange::activation::Mode::OnDemand
     } else {
@@ -370,6 +374,9 @@ mod tests {
     /// Start a computer on `host`, and `look` at it before it is gone.
     fn begin_on<T>(host: &mut MockHostIO, record: &[u8], look: impl FnOnce() -> T) -> Result<(Option<Options>, T), Refusal> {
         let before = [rootfs::set_enabled(false), tmpfs::set_enabled(false)];
+        // The other tests of this process have the same budgets.
+        let budgets = [rootfs::io_budget_usage().1, rootfs::metadata_budget_usage().1];
+        let pages = KERNEL_PAGES.load(Ordering::Relaxed);
         rootfs::reset();
         let mut table = ProcessTable::new();
         table.ensure_init().unwrap();
@@ -379,6 +386,9 @@ mod tests {
         rootfs::set_enabled(before[0]);
         tmpfs::set_enabled(before[1]);
         rootfs::reset();
+        KERNEL_PAGES.store(pages, Ordering::Relaxed);
+        rootfs::set_io_budget_bytes(budgets[0]).unwrap();
+        rootfs::set_metadata_budget_bytes(budgets[1]).unwrap();
         result
     }
 
@@ -440,11 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn the_exchange_takes_no_more_than_a_quarter_of_the_kernels_memory() {
+        let limit = |more: &[(usize, u64)]| {
+            begin_on(&mut MockHostIO::new(), &record(more), || tmpfs::byte_usage(exchange::MOUNT_PATH)).unwrap().1
+        };
+        assert_eq!(limit(&[]), Ok((0, Some(256 << 20))));
+        assert_eq!(limit(&[(wire::KERNEL_PAGES, 2048)]), Ok((0, Some(32 << 20))));
+    }
+
+    #[test]
     fn a_refusal_names_the_field_and_the_reason() {
         let good = record(&[]);
         for length in [0, 1, good.len() - 1] {
             let refusal = begin(&good[..length]).unwrap_err();
-            assert_eq!((refusal.errno, refusal.reason.contains("160")), (Errno::EINVAL, true), "{}", refusal.reason);
+            assert_eq!((refusal.errno, refusal.reason.contains("152")), (Errno::EINVAL, true), "{}", refusal.reason);
         }
         for (more, errno, reason) in [
             (&[(wire::FLAGS, 1 << 40)][..], Errno::EINVAL, "unknown flags 0x10000000000"),
