@@ -3469,8 +3469,8 @@ declare these blocks.
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
   `kms`, `evdev-input`, `clipboard`) and
-  `requests` (`memoryPages`, `maxWorkers`) which the host clamps to its own
-  policy.
+  `requests` (`maxProgramMemory`, a size such as `256M`, and `maxWorkers`),
+  which the host clamps to its own policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
   offer on it, and a copy chord over the machine into a copy-out from it;

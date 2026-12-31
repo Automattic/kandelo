@@ -1,0 +1,3 @@
+**An image says how much memory a program may use as a size, not as a number of pages.** In `/etc/kandelo/demo.json`, write `"maxProgramMemory": "256M"` in `runtime.requests` instead of `"memoryPages": 4096`. It is a number of bytes, or a number with K, M or G, from `1M` to `1G`.
+
+`memoryPages` is ignored now. A computer that was saved with it still starts, and its programs may then use as much as the browser allows. Links that start a computer no longer contain the number, which had no effect; old links work as before.

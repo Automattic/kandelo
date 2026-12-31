@@ -24,7 +24,7 @@
       "runtime": {
         "requests": {
           "maxWorkers": 24,
-          "memoryPages": 16384
+          "maxProgramMemory": "1G"
         }
       },
       "init": {
@@ -77,7 +77,7 @@
       "runtime": {
         "requests": {
           "maxWorkers": 24,
-          "memoryPages": 16384
+          "maxProgramMemory": "1G"
         }
       },
       "init": {

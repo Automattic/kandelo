@@ -12,7 +12,7 @@ const current: BootDescriptor = {
   id: "foo",
   title: "Foo",
   base: "kandelo:shell@abi8",
-  runtime: { arch: "wasm32", kernel: "kernel@local", memoryPages: 2048, features: [], time: "real" },
+  runtime: { arch: "wasm32", kernel: "kernel@local", features: [], time: "real" },
   packages: [],
   mounts: [{ path: "/", source: "image", ref: "foo.vfs@local" }],
   boot: {

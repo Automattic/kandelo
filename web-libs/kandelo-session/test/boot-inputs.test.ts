@@ -40,7 +40,6 @@ function descriptor(): BootDescriptor {
     runtime: {
       arch: "wasm32",
       kernel: "kernel@sha256:abc",
-      memoryPages: 1024,
       features: ["pty"],
       time: "real",
     },
