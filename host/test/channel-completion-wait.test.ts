@@ -43,7 +43,7 @@ it('unwinds the Worker when exec retires the request it waited on', () => {
   const channel = new WorkerChannelIPC(memory, 64), view = new DataView(memory.buffer);
   vi.spyOn(Atomics, 'wait').mockImplementation((array, index, expected) => {
     if (Atomics.load(array, index) !== expected) return 'not-equal';
-    // Rust answered with the exec retirement marker (kernel_image_request).
+    // Rust answered with the exec retirement marker (kernel_channel_retire).
     view.setUint32(64 + CH_SIG_SIGNUM, 9, true);
     view.setUint32(64 + CH_SIG_SI_CODE, MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec, true);
     Atomics.store(array, index, CHANNEL_STATUS_COMPLETE);

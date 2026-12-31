@@ -40,7 +40,7 @@ and [CLI PR documentation](https://cli.github.com/manual/gh_pr_create).
 ## Change what the kernel needs from its host
 
 `abi/host-boundary.toml` lists everything the kernel asks of its host: each
-kernel import, and each system call that the JavaScript host takes part in.
+kernel import, and each system call that leads to work for the host.
 Every entry says what it is for. Its group says what only the host has, and
 what a host without that answers.
 
@@ -53,10 +53,10 @@ entry of an import or call that is gone.
 python3 scripts/check-host-boundary.py
 ```
 
-The check compares the list with `abi/snapshot.json` and the JavaScript
-dispatcher, and names the line to add, change or remove. It runs on each pull
-request that changes one of these files, and names what the pull request adds
-in its summary. `scripts/check-abi-version.sh` runs it, too.
+The check compares the list with `abi/snapshot.json`, and names the line to
+add, change or remove. It runs on each pull request that changes one of these
+files, and names what the pull request adds in its summary.
+`scripts/check-abi-version.sh` runs it, too.
 
 The review of the pull request is the approval. The reviewer sees the reason
 in the diff and judges whether the host is really needed; the check only sees

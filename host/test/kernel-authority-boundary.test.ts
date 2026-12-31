@@ -193,13 +193,7 @@ describe("kernel authority boundary", () => {
     const expectedNames = [
       "armDirectDoorbellForTest",
       "configureScratchBoundaryHooksForTest",
-      "dispatchRegisteredMainChannelForAdvisoryLockTest",
       "dispatchScratchBoundarySyscallForTest",
-      "dispatchSpawnForTest",
-      "dispatchUntrackedExecForTaskAuthorityTest",
-      "dispatchUntrackedExecveatForTaskAuthorityTest",
-      "dispatchUntrackedForkForTaskAuthorityTest",
-      "dispatchUntrackedThreadExitForTaskAuthorityTest",
       "drainWakeupEventsForTest",
       "initializeKernelForTest",
       "inspectThreadTransportStateForLifecycleTest",
@@ -244,7 +238,7 @@ describe("kernel authority boundary", () => {
       expect(name in authority).toBe(false);
     }
     expect(
-      Reflect.set(authority, "dispatchSpawnForTest", vi.fn()),
+      Reflect.set(authority, "drainWakeupEventsForTest", vi.fn()),
     ).toBe(false);
     expect(Reflect.defineProperty(authority, "arbitraryDispatch", {
       value: vi.fn(),

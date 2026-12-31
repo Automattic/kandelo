@@ -132,7 +132,7 @@ CRATE_LISTS = re.compile(r"""
 """, re.VERBOSE)
 # What the host boundary check reads, the check itself, and how it runs.
 HOST_BOUNDARY_PATHS = {
-    "abi/host-boundary.toml", "abi/snapshot.json", "host/src/kernel-worker.ts",
+    "abi/host-boundary.toml", "abi/snapshot.json",
     "scripts/check-host-boundary.py", "scripts/test-check-host-boundary.py",
     "scripts/ci-pr-check.sh",
 }

@@ -253,6 +253,9 @@ impl ProcessTable {
     pub fn group_memory_woken(&mut self, resource: u64, token: u64) -> Result<(), Errno> {
         let group = self.memory_groups().group_of_resource(resource).ok_or(Errno::ENOENT)?;
         self.settle_group_memory_wait(group, token);
+        if self.group_request_woken(group, token) {
+            return Ok(());
+        }
         let waiting = self.group_operations().entries.iter().find_map(|(key, operation)| {
             (key.group == group && operation.look == Look::Word(token)).then_some(*key)
         });
@@ -262,16 +265,20 @@ impl ProcessTable {
         Ok(())
     }
 
-    /// When a waiting call has to be looked at next. The past means now.
+    /// When a waiting call, or an answer that waits for room, has to be looked
+    /// at next. The past means now.
     pub fn next_group_call(&mut self) -> Option<MonotonicNs> {
         // Asked at every turn of the host, and nearly always there is none.
-        self.group_operations().entries.first_key()?;
+        let answer = self.next_group_request();
+        if self.group_operations().entries.first_key().is_none() {
+            return answer;
+        }
         let looks = self.group_operations().entries.values().map(|operation| operation.look);
         looks.filter_map(|look| match look {
             Look::Now => Some(MonotonicNs::MIN),
             Look::At(at) => Some(at),
             _ => None,
-        }).min()
+        }).chain(answer).min()
     }
 
     /// The host learns now when a waiting call has to be looked at next, and

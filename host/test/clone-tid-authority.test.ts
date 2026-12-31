@@ -1,4 +1,4 @@
-import { groupMemoryLayout } from './support/group-memory-layout';
+import { } from './support/group-memory-layout';
 import { processDataView, type ProcessMemorySource } from "../src/process-memory-views";
 import { describe, expect, it, vi } from "vitest";
 import { Worker } from "node:worker_threads";
@@ -649,41 +649,6 @@ describe("thread channel ownership", () => {
   });
 });
 
-
-describe("clone transport with virtual images", () => {
-  function group(h: ReturnType<typeof makeCloneHarness>) {
-    const task = { group: 7, pid: PID, tid: PID, serial: 1n, generation: 0n };
-    const fixture = groupMemoryLayout({ receipt: task, initialPages: 8 });
-    const { launch, source, handle: owner } = fixture;
-    const ptes = new Uint32Array(launch.envelope.memory.buffer, launch.expectation.root + 64, 16);
-    [ptes[1], ptes[6]] = [ptes[6], ptes[1]];
-    [ptes[2], ptes[5]] = [ptes[5], ptes[2]];
-    Object.assign(h.channel, { memory: launch.envelope.memory, source });
-    Object.assign((h.worker as any).processes.get(PID), { memory: launch.envelope.memory, source });
-    return { fixture, owner, source, memory: launch.envelope.memory };
-  }
-  const parentTidPointer = 4 * WASM_PAGE_SIZE + 256;
-  const args = () => [CLONE_ARGS[0] | 0x00100000, CLONE_ARGS[1], parentTidPointer, CLONE_ARGS[3], CLONE_ARGS[4], 0];
-
-  it('refuses a raw virtual transport without an actual kernel group owner', () => {
-    const onClone = vi.fn(async () => {});
-    const h = makeCloneHarness(onClone), { fixture, source } = group(h);
-    processDataView(source).setInt32(parentTidPointer, 77, true);
-    try {
-      let failure: unknown;
-      try { h.dispatch(args()); } catch (error) { failure = error; }
-      expect(failure).toMatchObject({
-        message: 'void kernel ingress syscall channel pid=47 failed',
-        cause: { message: 'Grouped channel lost its exact platform binding' },
-      });
-      expect(h.threads.kernel_thread_create).not.toHaveBeenCalled();
-      expect(onClone).not.toHaveBeenCalled();
-      expect(processDataView(source).getInt32(parentTidPointer, true)).toBe(77);
-    } finally { fixture.close(); }
-  });
-
-});
-
 describe("clone teardown ownership", () => {
   const parentTidPointer = 0x6000;
   const cloneArgs = () => [
@@ -695,7 +660,7 @@ describe("clone teardown ownership", () => {
   const parentTid = (h: ReturnType<typeof makeCloneHarness>) =>
     new DataView(h.channel.memory.buffer).getInt32(parentTidPointer, true);
   const wakeOriginal = (h: ReturnType<typeof makeCloneHarness>) =>
-    (h.worker as any).completeChannelRaw(h.channel, -1, 4);
+    h.worker.killBlockedProcessForTeardown(PID);
 
   it.each(cases)("%s rolls back before treating closed admission as terminal refusal", async (_name, width) => {
     const creators = new ProcessMemoryCreatorGate();

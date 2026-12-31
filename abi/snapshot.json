@@ -14,7 +14,6 @@
       "host_channel_scalar_contract",
       "host_input_wire",
       "host_request_wire",
-      "image_request_wire",
       "kernel_exports",
       "kernel_imports",
       "kgpu_host_contract",
@@ -157,6 +156,7 @@
       "waits": 2
     },
     "retire": {
+      "channel_closed": 3,
       "host_stops": 2,
       "image_replaced": 1,
       "process_ended": 0
@@ -2664,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 188,
+      "required_host_adapter_version": 189,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2726,7 +2726,6 @@
     ],
     "optional_kernel_exports": [
       "kernel_exec_target_content_identity",
-      "kernel_group_completion",
       "kernel_group_memory_woken",
       "kernel_group_place_open",
       "kernel_group_place_release",
@@ -2853,6 +2852,7 @@
       "kernel_alloc_scratch",
       "kernel_background_step",
       "kernel_channel_answer",
+      "kernel_channel_attach",
       "kernel_channel_request",
       "kernel_channel_retire",
       "kernel_commit_process_exit",
@@ -2889,7 +2889,6 @@
       "kernel_host_request_read",
       "kernel_host_request_start",
       "kernel_host_request_write",
-      "kernel_image_request",
       "kernel_install_host_stdin_pipe",
       "kernel_kgpu_backing",
       "kernel_kgpu_complete",
@@ -2958,7 +2957,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 188,
+    "version": 189,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -3137,11 +3136,6 @@
     "fields": 8,
     "fieldsLength": 4,
     "status": 0
-  },
-  "image_request_wire": {
-    "current": 0,
-    "exec_retired": 1,
-    "missing_image": "negative errno (ESRCH)"
   },
   "io_multiplexing": {
     "epoll_events": [
@@ -4353,13 +4347,18 @@
     },
     {
       "kind": "func",
+      "name": "kernel_channel_attach",
+      "signature": "(i32,i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_channel_request",
       "signature": "(i32,i32,i32,i32,i64,i64) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_channel_retire",
-      "signature": "(i32,i32,i64,i64,i32) -> ()"
+      "signature": "(i32,i32,i64,i64,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4953,11 +4952,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_group_completion",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_group_memory_woken",
       "signature": "(i64,i64) -> (i32)"
     },
@@ -5025,11 +5019,6 @@
       "kind": "func",
       "name": "kernel_host_request_write",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_image_request",
-      "signature": "(i32,i64) -> (i32)"
     },
     {
       "kind": "func",
@@ -8492,72 +8481,6 @@
     },
     "capability_admission": 1,
     "completion": {
-      "commands": {
-        "ack": 7,
-        "bind": 1,
-        "capture": 2,
-        "captureExecute": 14,
-        "complete": 3,
-        "detach": 5,
-        "dispatch": 11,
-        "interrupted": 8,
-        "observed": 6,
-        "poll": 4,
-        "resume": 9,
-        "returned": 12,
-        "signal": 10,
-        "terminal": 13
-      },
-      "effects": {
-        "acknowledged": 9,
-        "cancelObservation": 5,
-        "captured": 1,
-        "discarded": 7,
-        "dispatch": 13,
-        "fatal": 8,
-        "interrupt": 2,
-        "observe": 4,
-        "published": 6,
-        "resumed": 10,
-        "retry": 12,
-        "signal": 11,
-        "stopped": 3
-      },
-      "flags": {
-        "automatic": 4,
-        "executed": 16,
-        "invalid": 8,
-        "relisten": 1,
-        "terminal": 2
-      },
-      "reply_bytes": 112,
-      "reply_fields": {
-        "address": 80,
-        "channel": 28,
-        "delay": 96,
-        "effect": 0,
-        "errno": 24,
-        "expected": 84,
-        "flags": 4,
-        "observation": 72,
-        "receipt": 32,
-        "requestFlags": 92,
-        "resource": 64,
-        "syscall": 88,
-        "token": 8,
-        "value": 16
-      },
-      "request_bytes": 80,
-      "request_fields": {
-        "argument": 68,
-        "channel": 36,
-        "command": 32,
-        "errno": 64,
-        "observation": 48,
-        "receipt": 0,
-        "token": 40,
-        "value": 56
-      },
       "retirement_codes": {
         "exec": 1262835794,
         "exit": 1262835796

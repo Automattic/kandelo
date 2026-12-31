@@ -10,10 +10,6 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const wasmApiSource = ["wasm_api.rs", "wasm_api/mapping_calls.rs"]
   .map((file) => readFileSync(join(repoRoot, "crates/kernel/src", file), "utf8"))
   .join("\n");
-const kernelWorkerSource = readFileSync(
-  join(repoRoot, "host/src/kernel-worker.ts"),
-  "utf8",
-);
 const sharedScalarSource = readFileSync(
   join(repoRoot, "crates/shared/src/channel_scalar.rs"),
   "utf8",
@@ -59,16 +55,6 @@ describe("channel scalar-slot contract", () => {
   });
 
   it("keeps exact results and pointers whole", () => {
-    expect(kernelWorkerSource).not.toMatch(
-      /syscallNr === SYS_LLSEEK && i ===/,
-    );
-    expect(kernelWorkerSource).toContain(
-      "BigInt.asUintN(64, rawRetVal)",
-    );
-    expect(kernelWorkerSource).toContain("publicationRetVal");
-    expect(kernelWorkerSource).not.toContain(
-      "channelReturnValueForPublication",
-    );
     expect(wasmApiSource).toContain("dispatch_channel_result");
     expect(wasmApiSource).toContain("(82, ChannelResultKind::I32)");
     expect(wasmApiSource).not.toMatch(

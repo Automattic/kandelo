@@ -3530,11 +3530,6 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(" as const;");
     out.push('\n');
     out.push_str(&format!(
-        "export const IMAGE_REQUEST_CURRENT = {} as const;\nexport const IMAGE_REQUEST_EXEC_RETIRED = {} as const;\n",
-        shared::abi::IMAGE_REQUEST_CURRENT,
-        shared::abi::IMAGE_REQUEST_EXEC_RETIRED
-    ));
-    out.push_str(&format!(
         "export const HOST_ADAPTER_MANIFEST_MAGIC = {} as const;\n",
         shared::abi::HOST_ADAPTER_MANIFEST_MAGIC
     ));
@@ -4763,11 +4758,6 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
-    s.add(KernelHost, "image_request_wire", json!({
-        "current": shared::abi::IMAGE_REQUEST_CURRENT,
-        "exec_retired": shared::abi::IMAGE_REQUEST_EXEC_RETIRED,
-        "missing_image": "negative errno (ESRCH)",
-    }));
     s.add(KernelHost, "dri_cleanup_status", dri_cleanup_status());
     s.add(Program, "io_multiplexing", io_multiplexing());
     s.add(KernelHost, "select_bitmap_channel", json!({
@@ -5474,7 +5464,7 @@ fn channel_request_wire() -> Value {
     use shared::abi::channel_request::*;
     json!({
         "left": FIELDS.iter().copied().collect::<BTreeMap<_, _>>(),
-        "retire": { "process_ended": PROCESS_ENDED, "image_replaced": IMAGE_REPLACED, "host_stops": HOST_STOPS },
+        "retire": { "process_ended": PROCESS_ENDED, "image_replaced": IMAGE_REPLACED, "host_stops": HOST_STOPS, "channel_closed": CHANNEL_CLOSED },
     })
 }
 
@@ -8358,11 +8348,6 @@ fn memory_group_contract() -> Value {
         "snapshot_fields":fields(group::SNAPSHOT_FIELDS),
         "completion": {
             "retirement_codes": { "exec": shared::group_completion::RETIRE_EXEC_CODE, "exit": shared::group_completion::RETIRE_EXIT_CODE },
-            "request_bytes": shared::group_completion::REQUEST_BYTES, "reply_bytes": shared::group_completion::REPLY_BYTES,
-            "request_fields": fields(shared::group_completion::REQUEST_FIELDS), "reply_fields": fields(shared::group_completion::REPLY_FIELDS),
-            "commands": shared::group_completion::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
-            "effects": shared::group_completion::EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
-            "flags": { "relisten":shared::group_completion::flags::RELISTEN,"terminal":shared::group_completion::flags::TERMINAL,"automatic":shared::group_completion::flags::AUTOMATIC,"invalid":shared::group_completion::flags::INVALID,"executed":shared::group_completion::flags::EXECUTED },
         },
         "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
         "storage": {

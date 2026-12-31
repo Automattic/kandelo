@@ -206,7 +206,7 @@ function issuePrepared(
     CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
     CHANNEL_STATUS_PENDING,
   );
-  worker.testAuthority.dispatchRegisteredMainChannelForAdvisoryLockTest(pid);
+  worker.testAuthority.dispatchScratchBoundarySyscallForTest((worker as any).processes.get(pid).channels[0]);
   const result = new DataView(
     entry.memory.buffer,
     entry.channelOffset,

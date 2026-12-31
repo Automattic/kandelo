@@ -39,7 +39,7 @@ export class WorkerChannelIPC {
       waitForChannelCompletion(words, statusAddress / 4);
     }
     // WHY: exec committed while this host import waited, and Rust answered
-    // the request with the exec retirement marker (`kernel_image_request`).
+    // the request with the exec retirement marker (`kernel_channel_retire`).
     // Unwind the Worker as kernel_exit and the guest's own syscall glue do.
     // Returning would run more guest code, whose next request reaches a
     // channel the host no longer serves, so exec would wait out its limit.

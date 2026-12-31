@@ -2640,7 +2640,15 @@ pub extern "C" fn kernel_thread_create(
         }
         // SAFETY: the host lends the whole record.
         let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::GROUP_LAUNCH_BYTES as usize) };
-        return made.and_then(|made| group_calls::write_thread(made, out)).unwrap_or_else(|error| -(error as i32));
+        use crate::group_operation::GroupThread;
+        let (waits, done) = (matches!(made, Ok(GroupThread::Waits(_))), matches!(made, Ok(GroupThread::Made(_))));
+        let written = made.and_then(|made| group_calls::write_thread(made, out)).unwrap_or_else(|error| -(error as i32));
+        if waits {
+            channel_request::clone_waits(pid, caller_tid);
+        } else if done {
+            channel_request::cloned(pid, caller_tid);
+        }
+        return written;
     }
     let launch = match crate::thread_create::create(table, &mut WasmHostIO, pid, caller_tid, channel) {
         Ok(launch) => launch,
@@ -2877,48 +2885,6 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
-    use wasm_posix_shared::group_completion as W;
-    if input_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if input_len as usize != W::REQUEST_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let request=match W::Request::decode(unsafe{core::slice::from_raw_parts(input_ptr,W::REQUEST_BYTES)}) { Ok(request)=>request,Err(error)=>return -(error as i32) };
-    let result = (|| {
-        let mut reply = {
-            let _gkl = GklGuard::acquire();
-            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            table.group_completion_control(request, &mut WasmHostIO)?
-        };
-        // Only this raw scalar call can reuse its existing handler without
-        // scratch arguments or result copy-out. The exact receipt was
-        // admitted and dispatched by group completion before this binding.
-        if request.command == W::command::CAPTURE_EXECUTE
-            && reply.effect == W::effect::DISPATCH
-            && reply.syscall == wasm_posix_shared::Syscall::Getpid as u32
-            && reply.request_flags == 0
-            && request.receipt.pid == request.receipt.tid
-        {
-            let receipt = request.receipt;
-            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            table.bind_current_tid(receipt.pid, receipt.tid)?;
-            let result = match activate_blocking_retry_for_current_task(reply.syscall, 0) {
-                Ok(()) => kernel_getpid(),
-                Err(error) => -(error as i32),
-            };
-            let _ = crate::wait_park::take_parked_result();
-            let _ = crate::wait_park::take_eagain_final();
-            finish_channel_dispatch(true);
-            let outcome = ChannelDispatchOutcome::narrow(result);
-            reply.value = outcome.channel_result;
-            reply.errno = outcome.channel_errno;
-            reply.flags |= W::flags::EXECUTED;
-        }
-        reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) })?;
-        Ok(W::REPLY_BYTES as i32)
-    })();
-    result.unwrap_or_else(|error: Errno| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
     use wasm_posix_shared::group_storage::SNAPSHOT_BYTES;
     if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
@@ -3073,22 +3039,6 @@ pub extern "C" fn kernel_get_process_exec_generation(
             output.copy_from_slice(&generation.to_le_bytes());
             8
         }
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Classify a request the host observed on a channel of image `generation`
-/// of `pid`: `IMAGE_REQUEST_CURRENT`, `IMAGE_REQUEST_EXEC_RETIRED`, or a
-/// negative errno (`ESRCH` when the process has no such image).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_image_request(pid: u32, generation: u64) -> i32 {
-    use crate::process_table::ImageRequest;
-    use wasm_posix_shared::abi::{IMAGE_REQUEST_CURRENT, IMAGE_REQUEST_EXEC_RETIRED};
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.image_request(pid, generation) {
-        Ok(ImageRequest::Current) => IMAGE_REQUEST_CURRENT,
-        Ok(ImageRequest::ExecRetired) => IMAGE_REQUEST_EXEC_RETIRED,
         Err(error) => -(error as i32),
     }
 }
@@ -13534,12 +13484,10 @@ fn note_thread_at(pid: u32, tid: u32, at: impl FnOnce(u64) -> crate::cpu_time::A
     }
 }
 
-/// Whether `pid` is stopped, so that none of its threads may go on. Threads of
-/// a memory group are held by their own completion protocol.
+/// Whether `pid` is stopped, so that none of its threads may go on.
 fn is_stopped(pid: u32) -> bool {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     table.get(pid).is_some_and(|proc| proc.state == crate::process::ProcessState::Stopped)
-        && matches!(table.process_memory_group(pid), Ok(None))
 }
 
 /// Thread `tid` of `pid` has a request in its channel, or a result that it does

@@ -102,7 +102,11 @@ for (const name of ["pthread", "exit-busy-thread", "native-wait-exit", "anonymou
       expect(run.left[0].admission).toEqual(before.admission);
       expect(run.left[0].backing).toMatchObject({ allocatedBytes: before.backing.allocatedBytes, quarantinedReplicas: 0 });
     }
-    expect(new Set(runs.slice(-6).map((run) => run.left[0].backing.physicalExtentBytes)).size).toBe(1);
+    // The group may grow once more when an old image is still there while a new
+    // one starts, or threads overlap, but not with each cycle.
+    const { physicalExtentBytes: empty } = before.backing;
+    const grown = runs.map((run) => run.left[0].backing.physicalExtentBytes - empty);
+    expect(Math.max(...grown), grown.join()).toBeLessThanOrEqual(2 * grown[0]!);
   });
 }
 

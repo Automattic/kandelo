@@ -11,7 +11,6 @@ import {
 } from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
-import { SERVE_CALL } from "./generated/abi";
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
@@ -19,9 +18,7 @@ import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } fr
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
-import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
-  checkProcessWriteRange, prepareProcessNativeObservationI32, type CapturedProcessRead,
-  type ProcessMemorySource } from "./process-memory-views";
+import { processDataView, readProcessBytes, checkProcessWriteRange, prepareProcessNativeObservationI32, type ProcessMemorySource } from "./process-memory-views";
 import {
   decodeMemoryGroupReceipt, decodeMemoryGroupSnapshot, memoryGroupU32,
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
@@ -34,7 +31,7 @@ import {
 } from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
-  type PreparedGroupReplica, type GroupCompletionEffect } from "./group-memory-transport";
+  type PreparedGroupReplica } from "./group-memory-transport";
 import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 /**
@@ -111,10 +108,7 @@ import {
   type KernelScratchLease,
   type KernelScratchRegion,
 } from "./kernel-scratch";
-import {
-  channelResultKind,
-  type ChannelScalarValue,
-} from "./channel-scalar-contract";
+import { type ChannelScalarValue } from "./channel-scalar-contract";
 import {
   reapHostOwnedExitedProcess as reapHostOwnedExitedProcessFromKernel,
   reapOwnedJobExitedProcesses as reapOwnedJobExitedProcessesFromKernel,
@@ -163,8 +157,6 @@ import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
-  IMAGE_REQUEST_EXEC_RETIRED,
-  AT_FLAGS,
   CHANNEL_STATUS_PENDING,
   CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_TEARDOWN,
@@ -172,25 +164,13 @@ import {
   CHANNEL_REQUEST,
   CH_ARGS,
   CH_ARGS_COUNT,
-  CH_DATA,
-  CH_ERRNO,
-  CH_REQUEST_FLAGS,
-  CH_RETURN,
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
   RETIREMENT_WORD_OFFSET,
   WORKER_LEFT,
-  CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
-  CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
-  CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
-  CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   HOST_INTERCEPTED_SYSCALLS,
-  HOST_RAW_SYSCALLS,
-  PROCESS_STATE_EXITED,
   POSIX_PATH_MAX_BYTES,
-  PROCESS_FORK_MODE_FORK,
-  PROCESS_FORK_MODE_VFORK,
   MAX_REPORTABLE_TRANSFER_BYTES,
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
@@ -211,15 +191,12 @@ import {
   DISK_DONE_UNFINISHED,
   DISK_STORAGE_FULL,
   DISK_STORAGE_LOW,
-  type ProcessForkMode,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
   WAKEUP_EVENT_RESERVED_INDICES,
   WAKEUP_EVENT_TYPES,
   WAKEUP_SETTLED_NOT_SHARED,
   WAKEUP_SETTLED_STOPPED,
-  KERNEL_FINAL_EAGAIN_ERRNO,
-  KERNEL_WAIT_PARKED_ERRNO,
   DEVICE_NOTICE_WIRE,
   MACHINE_REQUEST_WIRE,
   KGPU_EXTENT_SIZE,
@@ -228,10 +205,6 @@ import {
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
-  type SyscallArgDesc,
-  RECORD_HEADER_BYTES,
-  RECORD_INLINE_BUDGET,
-  RECORD_LEN_OFFSET,
 } from "./generated/abi";
 import {
   readKernelEmbeddedModuleBytes,
@@ -323,22 +296,6 @@ class KernelTaskBindingError extends Error {
   }
 }
 
-/**
- * Rust returned from the process-exit commit boundary without proving the
- * exact state the host is about to publish.
- *
- * The process table may already have closed descriptors and recorded a
- * zombie, so converting this to one process's EIO would re-enter a generation
- * whose host/kernel lifecycle views disagree. The complete generation must
- * stop.
- */
-class KernelExitCommitProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "KernelExitCommitProtocolError";
-  }
-}
-
 /** `host_kernel_wake` and `kernel_background_step` bits. */
 const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
@@ -348,9 +305,6 @@ const KERNEL_WAKE_QUIET = 4;
 /** Syscall numbers for fork/exec/clone */
 const SYS_EXECVE = HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE;
 const SYS_EXECVEAT = HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT;
-const SYS_FORK = HOST_INTERCEPTED_SYSCALLS.SYS_FORK;
-const SYS_VFORK = HOST_INTERCEPTED_SYSCALLS.SYS_VFORK;
-const SYS_SPAWN = HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
@@ -365,20 +319,9 @@ const SIGCHLD = 17;
  *  Part of the workaround; see docs/jsc-terminate-atomics-wait-workaround.md. */
 const SIGKILL = 9;
 
-const AT_FDCWD = AT_FLAGS.AT_FDCWD;
-
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
 
-
-/** What libc says of a request whose wait `pthread_cancel` may end. */
-const CANCEL_WAKES = CHANNEL_REQUEST_FLAG_CANCELLATION_POINT | CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
-
-/** Calls that this host takes part in: it runs programs and threads. It passes
- * all others on as the program made them. */
-const HOST_CALLS: ReadonlySet<number> = new Set([
-  SYS_FORK, SYS_VFORK, SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_CLONE, SYS_EXIT, SYS_EXIT_GROUP,
-]);
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
@@ -389,22 +332,6 @@ const SYSCALL_HISTORY_BYTES = 16 * 1024;
 
 /** Syscall number → name mapping for logging */
 export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
-
-/** Errno number → name mapping for logging */
-const ERRNO_NAMES: Record<number, string> = {
-  1: "EPERM", 2: "ENOENT", 3: "ESRCH", 4: "EINTR", 5: "EIO",
-  6: "ENXIO", 7: "E2BIG", 8: "ENOEXEC", 9: "EBADF", 10: "ECHILD",
-  11: "EAGAIN", 12: "ENOMEM", 13: "EACCES", 14: "EFAULT", 16: "EBUSY",
-  17: "EEXIST", 19: "ENODEV", 20: "ENOTDIR", 21: "EISDIR", 22: "EINVAL",
-  28: "ENOSPC", 29: "ESPIPE", 30: "EROFS", 36: "ENAMETOOLONG",
-  38: "ENOSYS", 39: "ENOTEMPTY", 61: "ENODATA", 75: "EOVERFLOW",
-  88: "ENOTSOCK", 90: "EMSGSIZE", 92: "ENOPROTOOPT", 93: "EPROTONOSUPPORT",
-  95: "EOPNOTSUPP", 97: "EAFNOSUPPORT", 98: "EADDRINUSE",
-  99: "EADDRNOTAVAIL", 100: "ENETDOWN", 103: "ECONNABORTED",
-  104: "ECONNRESET", 106: "EISCONN", 107: "ENOTCONN",
-  110: "ETIMEDOUT", 111: "ECONNREFUSED", 114: "EALREADY",
-  115: "EINPROGRESS",
-};
 
 /** Info about a registered thread channel. */
 interface ChannelInfo {
@@ -418,17 +345,13 @@ interface ChannelInfo {
   /** True while this channel is being handled by handleSyscall or an async
    *  fork, exec or clone path. */
   handling?: boolean;
-  /**
-   * Generation of the kernel-owned park holding this channel's request, or
-   * undefined. The kernel decides the result; the host publishes a completion
-   * record only into the channel that still carries its generation.
-   */
-  kernelWaitGeneration?: number;
+  /** Where the channel lies, and whose it is, if its program is in a memory group. */
+  readonly grouped?: { readonly store: GroupMemoryTransport; readonly receipt: MemoryGroupTaskReceipt };
   /**
    * Exec generation of the image this channel served, set when exec replaces
    * that image while the channel's thread is running guest code. The thread's
    * next request still comes from the replaced image, so the host keeps
-   * delivering it to the kernel (`kernel_image_request`) until it is answered
+   * delivering it to the kernel (`kernel_channel_retire`) until it is answered
    * or the thread's Worker is fenced.
    */
   replacedImageGeneration?: bigint;
@@ -436,7 +359,6 @@ interface ChannelInfo {
 
 /** One PENDING request, as it was captured. */
 interface FrozenChannelRequest {
-  readonly executed?: { value: bigint; errno: number };
   readonly requestFlags: number;
   readonly syscallNr: number;
 }
@@ -498,18 +420,6 @@ export type ProgramStart =
   /** The process ended first, with this status. */
   | { readonly ended: number };
 
-
-type ChannelOutputWrite = { ptr: number; bytes: Uint8Array };
-
-/** Exact disposable platform bindings and opaque Rust call/observation IDs.
- * No result, stop/retry phase, terminal permit or publication policy lives here. */
-interface GroupChannelPlatformBinding {
-  readonly store: GroupMemoryTransport;
-  readonly receipt: MemoryGroupTaskReceipt;
-  token?: bigint;
-  observation?: { readonly id: bigint; readonly call: bigint; native?: NativeI32Observation };
-  timer?: { native?: ReturnType<typeof setTimeout> };
-}
 
 interface OwnedKernelWakeEvent {
   wakeIdx: number;
@@ -666,11 +576,6 @@ export interface CentralizedKernelCallbacks {
    */
   onKgpuKick?: () => void;
 
-  /** Scalar observation after an actual kernel park or host wait registration.
-   * Neither a completion nor an execution-stop fence; delivered outside entry. */
-  onSyscallBlocked?: (pid: number, tid: number, syscallNr: number, firstArgument: ChannelScalarValue,
-    owner: 'kernel' | 'pipe-read' | 'pipe-write') => void;
-
   /**
    * Called when a process exits. Grouped images first join every exact
    * execution-stop receipt.
@@ -692,24 +597,9 @@ interface UdpBindingCleanupPlan {
  * avoids installing mutable method shadows on the authority-bearing worker.
  */
 interface ScratchBoundaryTestHooks {
-  readonly getPtrWidth?: (pid: number) => 4 | 8;
   readonly guestTidForChannel?: (channel: ChannelInfo) => number;
   readonly afterProcessMemorySnapshot?: (channel: ChannelInfo) => void;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
-  readonly completeChannel?: (
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    argDescs: SyscallArgDesc[] | undefined,
-    retVal: ChannelScalarValue,
-    errVal: number,
-    detachedOutput?: ChannelOutputWrite[],
-  ) => void;
-  readonly completeChannelRaw?: (
-    channel: ChannelInfo,
-    retVal: number,
-    errVal: number,
-  ) => void;
   readonly relistenChannel?: (channel: ChannelInfo) => void;
   readonly signalSent?: (targetPid: number, signum: number) => void;
 }
@@ -733,36 +623,11 @@ interface CentralizedKernelWorkerTestAuthority {
   processQuiescentEpochForTest(pid: number): bigint;
   drainWakeupEventsForTest(): void;
   armDirectDoorbellForTest(address: number): void;
-  dispatchRegisteredMainChannelForAdvisoryLockTest(pid: number): void;
+  /** Serve the request in `channel` now, in one kernel entry. */
+  dispatchScratchBoundarySyscallForTest(channel: ChannelInfo): void;
   inspectThreadTransportStateForLifecycleTest(
     pid: number,
   ): ThreadTransportStateTestResult;
-  dispatchUntrackedForkForTaskAuthorityTest(
-    pid: number,
-    registrationWitness: ChannelInfo,
-    channelOffset: number,
-    origArgs: number[],
-  ): void;
-  dispatchUntrackedExecForTaskAuthorityTest(
-    pid: number,
-    registrationWitness: ChannelInfo,
-    channelOffset: number,
-    origArgs: number[],
-  ): void;
-  dispatchUntrackedExecveatForTaskAuthorityTest(
-    pid: number,
-    registrationWitness: ChannelInfo,
-    channelOffset: number,
-    origArgs: number[],
-  ): void;
-  dispatchUntrackedThreadExitForTaskAuthorityTest(
-    pid: number,
-    registrationWitness: ChannelInfo,
-    channelOffset: number,
-    exitStatus: number,
-  ): void;
-  dispatchScratchBoundarySyscallForTest(channel: ChannelInfo): void;
-  dispatchSpawnForTest(channel: ChannelInfo, origArgs: number[]): void;
   replaceProcessRegistrationForLifecycleTest(options: {
     readonly pid: number;
     readonly memory: WebAssembly.Memory;
@@ -1133,59 +998,6 @@ export class CentralizedKernelWorker {
   private channelTids = new Map<string, number>();
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
-  /**
-   * Bind the kernel's view of "which thread is executing this syscall" to the
-   * already-selected channel. The channel offset is the transport identity; TID
-   * is the guest-visible pthread identity used by the kernel/libc ABI.
-   *
-   * This ambient current-TID value is correct while this host serializes calls
-   * into one kernel instance. If kernel dispatch ever becomes concurrent or
-   * reentrant for the same instance, this must move into the syscall header or
-   * become an explicit `kernel_handle_channel` argument.
-   *
-   * The exact first channel binds the process leader TID (`pid`). Every other
-   * channel must retain the kernel-allocated TID recorded when that channel
-   * was attached.
-   */
-  #bindKernelTidForChannel(
-    channel: ChannelInfo,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const tid = this.channelTids.get(
-      `${channel.pid}:${channel.channelOffset}`,
-    );
-    if (tid !== undefined) {
-      this.#bindKernelTid(channel.pid, tid, entry);
-      return;
-    }
-    if (this.isMainProcessChannel(channel)) {
-      this.#bindKernelTid(channel.pid, channel.pid, entry);
-      return;
-    }
-    throw this.missingChannelTidError(channel);
-  }
-
-  /**
-   * Bind host transport metadata to a task identity already owned by Rust.
-   * The kernel rejects unknown/mismatched TIDs; accepting a channel mapping
-   * never grants the host authority to create an observable thread identity.
-   */
-  #bindKernelTid(
-    pid: number,
-    tid: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const setTid = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
-      .kernel_set_current_tid as
-      ((pid: number, tid: number) => number) | undefined;
-    if (!setTid) {
-      throw new Error("Kernel missing kernel_set_current_tid export");
-    }
-    const result = setTid(pid, tid);
-    if (result < 0) {
-      throw new KernelTaskBindingError(pid, tid, -result);
-    }
-  }
 
   private validateKernelTid(
     pid: number,
@@ -1250,7 +1062,6 @@ export class CentralizedKernelWorker {
     ChannelInfo,
     FrozenChannelRequest
   >();
-  readonly #groupChannelBindings = new Map<ChannelInfo, GroupChannelPlatformBinding>();
   /** The one host timer that re-enters the kernel at its next park
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1514,8 +1325,6 @@ export class CentralizedKernelWorker {
         // observation seam without exposing a generic property-name mutation
         // primitive or replacing any method on the sealed worker.
         this.#scratchBoundaryTestHooks = Object.freeze({
-          getPtrWidth:
-            options.getPtrWidth ?? previous?.getPtrWidth,
           guestTidForChannel:
             options.guestTidForChannel ?? previous?.guestTidForChannel,
           afterProcessMemorySnapshot:
@@ -1523,10 +1332,6 @@ export class CentralizedKernelWorker {
               ?? previous?.afterProcessMemorySnapshot,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
-          completeChannel:
-            options.completeChannel ?? previous?.completeChannel,
-          completeChannelRaw:
-            options.completeChannelRaw ?? previous?.completeChannelRaw,
           relistenChannel:
             options.relistenChannel ?? previous?.relistenChannel,
           signalSent: options.signalSent ?? previous?.signalSent,
@@ -1543,54 +1348,6 @@ export class CentralizedKernelWorker {
           "kernel wake-event drain test",
           (entry) => {
             this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-            return undefined;
-          },
-        );
-      },
-      dispatchRegisteredMainChannelForAdvisoryLockTest: (pid): void => {
-        if (
-          !Number.isSafeInteger(pid)
-          || pid <= 0
-          || pid > MAX_KERNEL_TASK_ID
-        ) {
-          throw new TypeError(
-            "advisory-lock test process ID is invalid",
-          );
-        }
-        const registration = this.processes.get(pid);
-        const channel = registration?.channels[0];
-        if (
-          registration === undefined
-          || registration.channels.length !== 1
-          || channel === undefined
-          || channel.pid !== pid
-          || channel.i32View === undefined
-          || Atomics.load(channel.i32View, CH_STATUS / KERNEL_ENTRY_I32_BYTES) !== CH_PENDING
-        ) {
-          throw new Error(
-            "advisory-lock test requires one exact pending main channel",
-          );
-        }
-        // WHY: the test owns process Memory but receives no registered channel,
-        // kernel instance, export namespace, or scratch lease. Immediate-only
-        // entry means a busy generation rejects without retaining `pid` or
-        // dispatching the caller's mailbox later.
-        this.#runImmediateKernelEntry(
-          "advisory-lock registered main-channel test dispatch",
-          (entry) => {
-            const current = this.processes.get(pid);
-            if (
-              current !== registration
-              || current.channels.length !== 1
-              || current.channels[0] !== channel
-              || channel.i32View === undefined
-              || Atomics.load(channel.i32View, CH_STATUS / KERNEL_ENTRY_I32_BYTES) !== CH_PENDING
-            ) {
-              throw new Error(
-                "advisory-lock test main channel changed before dispatch",
-              );
-            }
-            this.#requestWithinKernelEntry(channel, entry);
             return undefined;
           },
         );
@@ -1650,166 +1407,11 @@ export class CentralizedKernelWorker {
         }
         return outcome.value;
       },
-      dispatchUntrackedForkForTaskAuthorityTest: (
-        pid,
-        registrationWitness,
-        channelOffset,
-        origArgs,
-      ): void => {
-        const outcome: { inputError?: TypeError } = {};
-        this.#runImmediateKernelEntry(
-          "untracked fork task-authority test",
-          (entry) => {
-            const channelSnapshot =
-              this.#snapshotUntrackedTaskAuthorityChannel(
-                pid,
-                registrationWitness,
-                channelOffset,
-              );
-            if (channelSnapshot.inputError !== undefined) {
-              outcome.inputError = channelSnapshot.inputError;
-              return undefined;
-            }
-            const argsSnapshot =
-              this.#snapshotTaskAuthorityTestArgs(origArgs, 1);
-            if (argsSnapshot.inputError !== undefined) {
-              outcome.inputError = argsSnapshot.inputError;
-              return undefined;
-            }
-            this.handleFork(
-              channelSnapshot.channel,
-              SYS_FORK,
-              argsSnapshot.args,
-              PROCESS_FORK_MODE_FORK,
-              entry,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-      },
-      dispatchUntrackedExecForTaskAuthorityTest: (
-        pid,
-        registrationWitness,
-        channelOffset,
-        origArgs,
-      ): void => {
-        const outcome: { inputError?: TypeError } = {};
-        this.#runImmediateKernelEntry(
-          "untracked exec task-authority test",
-          (entry) => {
-            const channelSnapshot =
-              this.#snapshotUntrackedTaskAuthorityChannel(
-                pid,
-                registrationWitness,
-                channelOffset,
-              );
-            if (channelSnapshot.inputError !== undefined) {
-              outcome.inputError = channelSnapshot.inputError;
-              return undefined;
-            }
-            const argsSnapshot =
-              this.#snapshotTaskAuthorityTestArgs(origArgs, 3);
-            if (argsSnapshot.inputError !== undefined) {
-              outcome.inputError = argsSnapshot.inputError;
-              return undefined;
-            }
-            this.#handleExec(
-              channelSnapshot.channel,
-              SYS_EXECVE,
-              argsSnapshot.args.map(BigInt),
-              entry,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-      },
-      dispatchUntrackedExecveatForTaskAuthorityTest: (
-        pid,
-        registrationWitness,
-        channelOffset,
-        origArgs,
-      ): void => {
-        const outcome: { inputError?: TypeError } = {};
-        this.#runImmediateKernelEntry(
-          "untracked execveat task-authority test",
-          (entry) => {
-            const channelSnapshot =
-              this.#snapshotUntrackedTaskAuthorityChannel(
-                pid,
-                registrationWitness,
-                channelOffset,
-              );
-            if (channelSnapshot.inputError !== undefined) {
-              outcome.inputError = channelSnapshot.inputError;
-              return undefined;
-            }
-            const argsSnapshot =
-              this.#snapshotTaskAuthorityTestArgs(origArgs, 5);
-            if (argsSnapshot.inputError !== undefined) {
-              outcome.inputError = argsSnapshot.inputError;
-              return undefined;
-            }
-            this.#handleExec(
-              channelSnapshot.channel,
-              SYS_EXECVEAT,
-              argsSnapshot.args.map(BigInt),
-              entry,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-      },
-      dispatchUntrackedThreadExitForTaskAuthorityTest: (
-        pid,
-        registrationWitness,
-        channelOffset,
-        exitStatus,
-      ): void => {
-        const outcome: { inputError?: TypeError } = {};
-        this.#runImmediateKernelEntry(
-          "untracked pthread exit task-authority test",
-          (entry) => {
-            const channelSnapshot =
-              this.#snapshotUntrackedTaskAuthorityChannel(
-                pid,
-                registrationWitness,
-                channelOffset,
-              );
-            if (channelSnapshot.inputError !== undefined) {
-              outcome.inputError = channelSnapshot.inputError;
-              return undefined;
-            }
-            if (!Number.isSafeInteger(exitStatus)) {
-              outcome.inputError = new TypeError(
-                "task-authority pthread exit status is invalid",
-              );
-              return undefined;
-            }
-            this.handleExit(
-              channelSnapshot.channel,
-              SYS_EXIT,
-              [exitStatus],
-              entry,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-      },
       dispatchScratchBoundarySyscallForTest: (channel): void => {
         // The request without the listener that finds it, so that a test sees
         // what fails. A real listener's task would report it as fatal.
         this.#runImmediateKernelEntry("system call test", (entry) => {
           this.#requestWithinKernelEntry(channel, entry);
-          return undefined;
-        });
-      },
-      dispatchSpawnForTest: (channel, origArgs): void => {
-        this.#runImmediateKernelEntry("spawn test", (entry) => {
-          this.#handleSpawn(channel, origArgs.map(BigInt), entry);
           return undefined;
         });
       },
@@ -1929,6 +1531,7 @@ export class CentralizedKernelWorker {
           );
         }
         this.#kernel = kernel;
+        kernel.setGroupMemoryWoken((resource, token) => this.#onGroupMemoryWoken(resource, token));
       },
       replaceTcpScratchForScratchBoundaryTest: (scratch): void => {
         if (this.#kernelInstance === null || this.#kernelMemory === null) {
@@ -2844,68 +2447,6 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  private normalizeKernelSyscallResult(
-    channel: ChannelInfo,
-    syscallNr: number,
-    rawRetVal: bigint,
-    errVal: number,
-  ): {
-    retVal: number;
-    publicationRetVal: ChannelScalarValue;
-    errVal: number;
-  } {
-    if (errVal !== 0) {
-      // A kernel-owned park carries its generation in the return slot; the
-      // post-dispatch path reads it from the raw value.
-      if (errVal === KERNEL_WAIT_PARKED_ERRNO) {
-        return { retVal: -1, publicationRetVal: -1, errVal };
-      }
-      if (rawRetVal !== -1n) {
-        return { retVal: -1, publicationRetVal: -1, errVal: EIO };
-      }
-      // The kernel's final EAGAIN (a non-blocking call that would have
-      // parked) is published as EAGAIN; the planned dispatch records that
-      // it must not be retried.
-      if (errVal === KERNEL_FINAL_EAGAIN_ERRNO) {
-        return { retVal: -1, publicationRetVal: -1, errVal: EAGAIN };
-      }
-      return { retVal: -1, publicationRetVal: -1, errVal };
-    }
-
-    switch (channelResultKind(syscallNr)) {
-      case "i64":
-        // The broad post-dispatch path needs only success/failure status for
-        // exact scalar results. Keep the value bigint from the first read;
-        // publication and logging never reconstruct it from a Number.
-        return { retVal: 0, publicationRetVal: rawRetVal, errVal: 0 };
-      case "process-address":
-        try {
-          // WHY: getBigInt64 exposes bit 63 as a negative bigint even though a
-          // wasm64 pointer is unsigned. Reinterpret all physical bits before
-          // validating the caller's pointer width and JavaScript index domain.
-          const pointer = checkedWasmPointer(
-            BigInt.asUintN(64, rawRetVal),
-            this.getPtrWidth(channel.pid),
-            `syscall ${syscallNr} returned address`,
-          );
-          return {
-            retVal: pointer,
-            publicationRetVal: pointer,
-            errVal: 0,
-          };
-        } catch {
-          return { retVal: -1, publicationRetVal: -1, errVal: EOVERFLOW };
-        }
-      case "i32": {
-        if (rawRetVal < -0x8000_0000n || rawRetVal > 0x7fff_ffffn) {
-          return { retVal: -1, publicationRetVal: -1, errVal: EIO };
-        }
-        const retVal = Number(rawRetVal);
-        return { retVal, publicationRetVal: retVal, errVal: 0 };
-      }
-    }
-  }
-
   /**
    * Ask the kernel for a process that has no program and that nobody launches,
    * for a test that is its program ({@link runProgram} is for all others).
@@ -3154,13 +2695,6 @@ export class CentralizedKernelWorker {
         });
       },
     }, this.#requireMainScratchRegion(), this.#kernelInstance!);
-  }
-
-  #observeSyscallBlocked(channel: ChannelInfo, syscallNr: number, first: ChannelScalarValue,
-    owner: 'kernel' | 'pipe-read' | 'pipe-write', entry: KernelWorkerEntryContext): void {
-    if (!this.callbacks.onSyscallBlocked) return;
-    const pid = channel.pid, tid = this.guestTidForChannel(channel);
-    entry.deferObserverEffect(() => { this.callbacks.onSyscallBlocked?.(pid, tid, syscallNr, first, owner); return undefined; });
   }
 
   /** Copy both ledgers under one kernel entry. Inspection grants no authority
@@ -3514,6 +3048,7 @@ export class CentralizedKernelWorker {
       source,
       channelOffset,
       i32View: grouped ? undefined : new Int32Array(memory.buffer, channelOffset),
+      grouped: grouped && { store: grouped.store, receipt: grouped.receipt },
     };
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const operation = `kernel process registration pid=${pid}`;
@@ -3561,10 +3096,8 @@ export class CentralizedKernelWorker {
       });
       this.#noteGuestMayRun(source);
       if (grouped) {
-        const { store, receipt, handle } = grouped;
-        store.completion(receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry, { channel: channelOffset });
-        this.#groupChannelBindings.set(channel, { store, receipt });
-        this.#registeredMemoryGroupReplicas.add(handle);
+        this.#attachGroupChannelWithinKernelEntry(channel, pid, entry);
+        this.#registeredMemoryGroupReplicas.add(grouped.handle);
       }
       entry.deferProtocolEffect(() => {
         // WHY: publish the replacement channel generation only after every
@@ -3739,27 +3272,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Pass one channel syscall to the kernel's syscall trace. */
-  #traceChannelSyscallWithinKernelEntry(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: readonly ChannelScalarValue[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const lo = (v: ChannelScalarValue | undefined): number =>
-      v === undefined ? 0 : typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : v >>> 0;
-    const hi = (v: ChannelScalarValue | undefined): number =>
-      v === undefined ? 0 : typeof v === "bigint"
-        ? Number(BigInt.asUintN(32, v >> 32n))
-        : Math.floor(v / 4294967296) >>> 0;
-    const trace = this.#kernelInstanceForEntry(entry).exports.kernel_trace_syscall as (...words: number[]) => void;
-    trace(
-      channel.pid, this.guestTidForChannel(channel), syscallNr,
-      lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]),
-      lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]),
-    );
-  }
-
   /** `pid`'s recent syscalls as the kernel recorded them, or "". */
   #syscallHistoryWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
     try {
@@ -3780,11 +3292,6 @@ export class CentralizedKernelWorker {
       this.#rethrowKernelEntryFatal(error);
       return "";
     }
-  }
-
-  /** The decoded form of `pid`'s latest syscall, for the syscall log. */
-  #lastSyscallLineWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
-    return this.#syscallHistoryWithinKernelEntry(pid, entry).split("\n").at(-1)?.trim() ?? "";
   }
 
   /**
@@ -4554,12 +4061,9 @@ export class CentralizedKernelWorker {
       channelOffset,
       i32View: source instanceof GroupProcessAddressSpace ? undefined
         : new Int32Array(source.buffer, channelOffset),
+      grouped: completionReceipt && { store: registration.grouped!.store, receipt: completionReceipt },
     };
-    if (completionReceipt) {
-      const store = registration.grouped!.store;
-      store.completion(completionReceipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry, { channel: channelOffset });
-      this.#groupChannelBindings.set(channel, { store, receipt: completionReceipt });
-    }
+    if (completionReceipt) this.#attachGroupChannelWithinKernelEntry(channel, tid, entry);
     entry.deferObserverEffect(() => {
       // WHY: weak target observation may enter arbitrary host code. The
       // channel becomes observable only after attachment completes and the
@@ -4636,20 +4140,17 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
-    const grouped = this.#groupChannelBindings.get(channel);
-    if (grouped) {
-      grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.detach, entry);
-      if (grouped.token === undefined) this.#groupChannelBindings.delete(channel);
-      else this.#driveGroupChannelEffect(channel, grouped,
-        grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.poll, entry,
-          { token: grouped.token }), entry);
-    }
+    if (channel.grouped) this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.channel_closed, entry);
     this.retireChannelListener(channel);
-    this.retireChannelHostWaits(channel, entry);
+    this.activeChannelRequests.delete(channel);
   }
 
-  private retireChannelHostWaits(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
-    this.activeChannelRequests?.delete(channel);
+  /** The kernel answers in the channels of a memory group by its own books. */
+  #attachGroupChannelWithinKernelEntry(channel: ChannelInfo, tid: number, entry: KernelWorkerEntryContext): void {
+    const attach = this.#kernelInstanceForEntry(entry).exports.kernel_channel_attach as
+      (pid: number, tid: number, channel: bigint) => number;
+    const status = attach(channel.pid, tid, BigInt(channel.channelOffset));
+    if (status !== 0) throw new KernelTaskBindingError(channel.pid, tid, -status);
   }
 
   /** Gather even partially detached channel objects before process teardown. */
@@ -5131,20 +4632,21 @@ export class CentralizedKernelWorker {
       const registration = this.processes.get(channel.pid), grouped = registration?.grouped;
       if (!grouped || registration.source !== source || !this.isRegisteredChannel(channel)) {
         entry.deferProtocolEffect(() => {
-          this.finishChannelListenerWait(channel);
-          this.acknowledgeIdleRetiredCompletionChannel(channel); return undefined;
+          if (this.finishChannelListenerWait(channel) && this.retiredChannelListeners?.has(channel)) {
+            this.acknowledgeRetiredChannelListener(channel);
+          }
         });
         return undefined;
       }
-      const binding = this.#groupChannelBinding(channel);
       let observation: NativeI32Observation;
       try {
-        observation = binding.store.prepareChannelObservation(grouped.handle, binding.receipt, channel.channelOffset + CH_STATUS, entry);
+        observation = grouped.store.prepareChannelObservation(grouped.handle, channel.grouped!.receipt, channel.channelOffset + CH_STATUS, entry);
       } catch (error) {
         if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== ESRCH) throw error;
         entry.deferProtocolEffect(() => {
-          this.finishChannelListenerWait(channel);
-          this.acknowledgeIdleRetiredCompletionChannel(channel); return undefined;
+          if (this.finishChannelListenerWait(channel) && this.retiredChannelListeners?.has(channel)) {
+            this.acknowledgeRetiredChannelListener(channel);
+          }
         });
         return undefined;
       }
@@ -5210,25 +4712,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Handle a pending syscall from a process channel.
-   *
-   * 1. Read syscall number + args from process Memory
-   * 2. For each pointer arg: copy data from process Memory to kernel scratch
-   * 3. Write adjusted args to kernel scratch channel header
-   * 4. Call kernel_handle_channel(scratchOffset, scratchCapacity, pid)
-   * 5. For each output pointer arg: copy data from kernel scratch to process Memory
-   * 6. Write return value + errno to process channel
-   * 7. Set status to COMPLETE and notify process
-   * 8. Re-listen for next syscall
-   */
-  /** Get pointer width for a process (4=wasm32, 8=wasm64). */
-  private getPtrWidth(pid: number): 4 | 8 {
-    const testHook = this.#scratchBoundaryTestHooks?.getPtrWidth;
-    if (testHook) return testHook(pid);
-    return this.processes.get(pid)?.ptrWidth ?? 4;
-  }
-
   toKernelPtr(value: number | bigint): KernelPointer {
     const exact = checkedWasmPointer(
       value,
@@ -5249,31 +4732,6 @@ export class CentralizedKernelWorker {
     return history;
   }
 
-  /** Format a syscall for logging, decoding path/string args from process memory */
-  /** Format a syscall return value for logging */
-  private formatSyscallReturn(
-    syscallNr: number,
-    retVal: ChannelScalarValue,
-    errVal: number,
-  ): string {
-    const negative = typeof retVal === "bigint"
-      ? retVal < 0n
-      : retVal < 0;
-    if (negative || errVal !== 0) {
-      const errName = ERRNO_NAMES[errVal] ?? `errno=${errVal}`;
-      return ` = ${retVal} (${errName})`;
-    }
-    // Format return value based on syscall type
-    switch (syscallNr) {
-      case ABI_SYSCALLS.Mmap: // mmap
-        return ` = 0x${retVal.toString(16)}`;
-      case ABI_SYSCALLS.Brk: // brk
-        return ` = 0x${retVal.toString(16)}`;
-      default:
-        return ` = ${retVal}`;
-    }
-  }
-
   private handleSyscall(channel: ChannelInfo): void {
     if (this.#kernelFatalError !== null) return;
     if (!this.isRegisteredChannel(channel)) return;
@@ -5281,8 +4739,7 @@ export class CentralizedKernelWorker {
       channel,
       "syscall channel",
       (entry) => {
-        if (channel.source instanceof GroupProcessAddressSpace) this.#handleSyscallWithinKernelEntry(channel, entry);
-        else this.#requestWithinKernelEntry(channel, entry);
+        this.#requestWithinKernelEntry(channel, entry);
         return undefined;
       },
     );
@@ -5344,37 +4801,42 @@ export class CentralizedKernelWorker {
     // answer. A record of the kernel says when to look again.
   }
 
-  /** Answer the request in the channel of an ordinary program (`clone`). */
+  /** Answer a request that this host took part in (`clone`). */
   #answerWithinKernelEntry(
     channel: ChannelInfo, value: ChannelScalarValue, errno: number, entry: KernelWorkerEntryContext,
   ): void {
+    this.activeChannelRequests.delete(channel);
     const answer = this.#kernelInstanceForEntry(entry).exports.kernel_channel_answer as
       (pid: number, tid: number, channel: bigint, value: bigint, errno: number) => number;
     this.#afterRequestWithinKernelEntry(channel, answer(
       channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset), BigInt(value), errno), entry);
   }
 
-  /** Let the thread of an ordinary program's channel leave the program. */
+  /** Let the thread of `channel` leave its program, image `generation` of the
+   * process. Returns whether it was told to. */
   #retireChannelWithinKernelEntry(
     channel: ChannelInfo, reason: number, entry: KernelWorkerEntryContext,
-    generation = this.processes.get(channel.pid)?.execGeneration ?? 0n,
-  ): void {
+    generation = channel.grouped?.receipt.generation ?? this.processes.get(channel.pid)?.execGeneration ?? 0n,
+  ): boolean {
     const retire = this.#kernelInstanceForEntry(entry).exports.kernel_channel_retire as
-      (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => void;
-    const nr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
+      (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
+    const { channel_closed, image_replaced } = CHANNEL_REQUEST.retire;
+    const nr = reason === channel_closed ? SYS_EXIT
+      : processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
     // A `clone` that this host still works on has no caller any more.
     this.activeChannelRequests.delete(channel);
     // A channel can outlive the number of its thread. 0 is no thread.
-    const tid = this.channelTids.get(`${channel.pid}:${channel.channelOffset}`)
+    const tid = channel.grouped?.receipt.tid ?? this.channelTids.get(`${channel.pid}:${channel.channelOffset}`)
       ?? (this.isMainProcessChannel(channel) ? channel.pid : 0);
-    retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason);
+    const told = retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason) !== 0;
     // It may ask once more: libc follows a returning exit_group with exit, and
     // an import can make a call before libc sees the signal. After exit no
     // listener may stay: it would take the first wake of a thread that gets the
     // channel next.
-    if (nr !== SYS_EXIT && reason !== CHANNEL_REQUEST.retire.image_replaced) {
+    if (told && nr !== SYS_EXIT && reason !== image_replaced) {
       entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
     }
+    return told;
   }
 
   /** `stat` found a file: publish its certificate, so that the next `stat` of it needs no call. */
@@ -5387,308 +4849,6 @@ export class CentralizedKernelWorker {
       ]);
       if (count === CERT_BYTES) publisher.publish(token, lease.copyOut(0, CERT_BYTES));
     });
-  }
-
-  /**
-   * Consume the guest-written request flags exactly once for this mailbox use.
-   *
-   * The normal field writes happen-before libc's atomic PENDING publication.
-   * Clear the field while the request is selected, then retain only detached
-   * host state. A stale flag can therefore never grant cancellation authority
-   * to a later request that reuses this channel.
-   */
-  #groupChannelBinding(channel: ChannelInfo): GroupChannelPlatformBinding {
-    const binding = this.#groupChannelBindings.get(channel);
-    if (!binding) throw new MemoryGroupProtocolFault('Grouped channel lost its exact platform binding');
-    return binding;
-  }
-
-  #driveGroupChannelEffect(channel: ChannelInfo, binding: GroupChannelPlatformBinding,
-    initial: GroupCompletionEffect, entry: KernelWorkerEntryContext): void {
-    const protocol = MEMORY_GROUP_PROTOCOL.completion;
-    let reply = initial;
-    for (;;) {
-      if (reply.effect === protocol.effects.interrupt) {
-        const selected = Array.from(this.#groupChannelBindings).find(([target, owner]) =>
-          target.channelOffset === reply.channel && owner.receipt.group === reply.receipt.group
-          && owner.receipt.serial === reply.receipt.serial && owner.receipt.generation === reply.receipt.generation
-          && owner.token === reply.token);
-        if (!selected) throw new MemoryGroupProtocolFault('Kernel-selected completion blocker has no native binding');
-        const [target, owner] = selected;
-        // The kernel holds every wait, so there is none here to end.
-        const next = owner.store.completion(owner.receipt, protocol.commands.interrupted, entry,
-          { token: reply.token, argument: 0 });
-        this.#driveGroupChannelEffect(target, owner, next, entry);
-        if (binding.token === undefined) return;
-        reply = binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: binding.token });
-        continue;
-      }
-      if (reply.effect === protocol.effects.captured || reply.effect === protocol.effects.stopped
-          || reply.effect === protocol.effects.resumed || reply.effect === protocol.effects.acknowledged) return;
-      if (reply.effect === protocol.effects.dispatch) {
-        entry.deferProtocolEffect(() => { this.handleSyscall(channel); return undefined; });
-        return;
-      }
-      if (reply.effect === protocol.effects.fatal) throw new MemoryGroupProtocolFault('Kernel quarantined grouped completion');
-      if (reply.effect === protocol.effects.published || reply.effect === protocol.effects.discarded) {
-        binding.store.completion(binding.receipt, protocol.commands.ack, entry, { token: reply.token });
-        binding.token = undefined;
-        if (binding.timer?.native !== undefined) this.#cancelRegisteredTimeout(binding.timer.native);
-        binding.timer = undefined;
-        this.#finishChannelRequest(channel);
-        const relisten = (reply.flags & protocol.flags.relisten) !== 0;
-        entry.deferProtocolEffect(() => {
-          channel.handling = false;
-          if (relisten) this.relistenChannel(channel);
-          this.acknowledgeIdleRetiredCompletionChannel(channel);
-          if (!this.isRegisteredChannel(channel)) this.#groupChannelBindings.delete(channel);
-          return undefined;
-        });
-        return;
-      }
-      if (reply.effect === protocol.effects.retry) {
-        if (binding.timer === undefined) {
-          const token = reply.token, delay = reply.delay;
-          const timer: NonNullable<GroupChannelPlatformBinding['timer']> = {};
-          // Reserve the exact native timer before deferred effects run. Another
-          // kernel-selected retry can arrive on this entry's deferred ingress.
-          binding.timer = timer;
-          entry.deferProtocolEffect(() => {
-            if (binding.timer !== timer) return undefined;
-            timer.native = this.#registerTimeout(() => {
-              if (binding.timer !== timer) return;
-              binding.timer = undefined;
-              this.#runOrDeferKernelEntry('grouped completion retry', next => {
-                if (binding.token !== token) return undefined;
-                this.#driveGroupChannelEffect(channel, binding,
-                  binding.store.completion(binding.receipt, protocol.commands.poll, next, { token }), next);
-                return undefined;
-              }, binding);
-            }, delay);
-            return undefined;
-          });
-        }
-        return;
-      }
-      if (reply.effect === protocol.effects.observe || reply.effect === protocol.effects.cancelObservation) {
-        if (binding.observation) {
-          if (binding.observation.id !== reply.observation || binding.observation.call !== reply.token) {
-            throw new MemoryGroupProtocolFault('Kernel completion observation identity changed before settlement');
-          }
-          if (reply.effect === protocol.effects.cancelObservation) {
-            entry.deferProtocolEffect(() => { binding.observation?.native?.wake(); return undefined; });
-          }
-          return;
-        }
-        if (reply.effect !== protocol.effects.observe) throw new MemoryGroupProtocolFault('Missing native completion observation');
-        const observation = { id: reply.observation, call: reply.token, native: undefined as NativeI32Observation | undefined };
-        binding.observation = observation;
-        const selected = reply;
-        this.beginChannelListenerWait(channel);
-        entry.deferProtocolEffect(() => {
-          const native = binding.store.completionObservation(selected, () => {
-            const observations = this.pendingChannelNativeObservations.get(channel);
-            observations?.delete(observation.native!);
-            if (!observations?.size) this.pendingChannelNativeObservations.delete(channel);
-            this.finishChannelListenerWait(channel);
-            this.#runOrDeferKernelEntry('grouped completion native settlement', next => {
-              if (binding.observation !== observation) throw new MemoryGroupProtocolFault('Lost completion native observation');
-              binding.observation = undefined;
-              const effect = binding.store.completion(binding.receipt, protocol.commands.observed, next,
-                { token: observation.call, observation: observation.id });
-              this.#driveGroupChannelEffect(channel, binding, effect, next);
-              next.deferProtocolEffect(() => { this.acknowledgeIdleRetiredCompletionChannel(channel); return undefined; });
-              return undefined;
-            }, observation);
-          });
-          observation.native = native;
-          const observations = this.pendingChannelNativeObservations.get(channel) ?? new Set<NativeI32Observation>();
-          this.pendingChannelNativeObservations.set(channel, observations); observations.add(native);
-          const waiting = native.arm(selected.expected, selected.delay);
-          if (waiting.async) this.#continueWaitAsyncListenerRoot(waiting.value,
-            'grouped completion engine observation', () => {});
-          return undefined;
-        });
-        return;
-      }
-      throw new MemoryGroupProtocolFault(`Unexpected grouped completion effect ${reply.effect}`);
-    }
-  }
-
-  #completeGroupChannel(channel: ChannelInfo, value: ChannelScalarValue, errno: number,
-    entry: KernelWorkerEntryContext, terminal = false): GroupCompletionEffect | undefined {
-    const binding = this.#groupChannelBinding(channel), protocol = MEMORY_GROUP_PROTOCOL.completion;
-    if (terminal) {
-      const reply = binding.store.completion(binding.receipt, protocol.commands.terminal, entry,
-        { token: binding.token ?? 0n });
-      if (reply.token !== 0n) binding.token = reply.token;
-      this.#driveGroupChannelEffect(channel, binding, reply, entry);
-      return reply;
-    }
-    if (binding.token === undefined) {
-      const captured = binding.store.completion(binding.receipt, protocol.commands.capture, entry);
-      // The request outlived its image; see #captureChannelRequest.
-      if (captured.effect === protocol.effects.acknowledged) return captured;
-      binding.token = captured.token;
-      if ((captured.flags & protocol.flags.automatic) !== 0) {
-        this.#driveGroupChannelEffect(channel, binding,
-          binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: captured.token }), entry);
-        return;
-      }
-      throw new MemoryGroupProtocolFault('Grouped completion has no captured dispatch');
-    }
-    this.#driveGroupChannelEffect(channel, binding,
-      binding.store.completion(binding.receipt, protocol.commands.complete, entry,
-        { token: binding.token, value: BigInt(value), errno }), entry);
-  }
-
-  #captureChannelRequest(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): FrozenChannelRequest | null {
-    let groupRequest: GroupCompletionEffect | undefined;
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      const binding = this.#groupChannelBinding(channel), protocol = MEMORY_GROUP_PROTOCOL.completion;
-      if (binding.token === undefined) {
-        const previousHandlePid = this.currentHandlePid;
-        this.currentHandlePid = channel.pid;
-        try {
-          groupRequest = binding.store.completion(binding.receipt, protocol.commands.captureExecute, entry);
-        } finally {
-          this.currentHandlePid = previousHandlePid;
-        }
-        // WHY: Rust acknowledges a capture without a call only when the
-        // request outlived its image (group_request_outlived_image): the
-        // process ended and its stopped image's retirement owns this Worker
-        // and channel. There is no call to dispatch, complete or relisten,
-        // and no handler is active on the channel.
-        if (groupRequest.effect === protocol.effects.acknowledged) {
-          channel.handling = false;
-          return null;
-        }
-        binding.token = groupRequest.token;
-        if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
-          this.#driveGroupChannelEffect(channel, binding,
-            groupRequest.effect === protocol.effects.fatal ? groupRequest
-              : binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: binding.token }), entry);
-          return null;
-        }
-      }
-      const selected = groupRequest && groupRequest.effect !== protocol.effects.captured
-        ? groupRequest
-        : binding.store.completion(binding.receipt, protocol.commands.dispatch, entry, { token: binding.token });
-      if (selected.effect !== protocol.effects.dispatch) {
-        this.#driveGroupChannelEffect(channel, binding, selected, entry);
-        this.#finishSignalTermination(channel, entry);
-        return null;
-      }
-      groupRequest ??= selected;
-    }
-    const active = this.activeChannelRequests.get(channel);
-    if (active) {
-      return active;
-    }
-
-    const processView = processDataView(channel.source, channel.channelOffset);
-    const syscallNr = groupRequest?.syscall ?? processView.getUint32(CH_SYSCALL, true);
-    const requestFlags = groupRequest?.requestFlags ?? processView.getUint32(CH_REQUEST_FLAGS, true);
-    if (!groupRequest) processView.setUint32(CH_REQUEST_FLAGS, 0, true);
-
-    const cancellationPoint = (requestFlags & CHANNEL_REQUEST_FLAG_CANCELLATION_POINT) !== 0;
-    const cancellationWakeAllowed = (requestFlags & CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED) !== 0;
-    // WHY EINVAL here, for one request: the header is written by the guest,
-    // so a bad combination is a malformed request from that one process, not
-    // a host/kernel invariant failure. A host-raw syscall carrying the
-    // opaque-record flag would skip the host work its raw path performs
-    // (interception, memory growth, blocking retry); answer it like any other
-    // contradictory flag set instead of stopping the shared kernel.
-    if (!groupRequest && (
-      (requestFlags & ~CHANNEL_REQUEST_FLAGS_KNOWN_MASK) !== 0
-      || (cancellationWakeAllowed && !cancellationPoint)
-      || (
-        (requestFlags & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0
-        && HOST_RAW_SYSCALLS.has(syscallNr)
-      )
-    )) {
-      this.completeChannelRaw(channel, -1, EINVAL, entry);
-      return null;
-    }
-    const request = Object.freeze({
-      syscallNr,
-      requestFlags,
-      executed: groupRequest && (groupRequest.flags & MEMORY_GROUP_PROTOCOL.completion.flags.executed) !== 0
-        ? { value: groupRequest.value, errno: groupRequest.errno }
-        : undefined,
-    });
-    this.activeChannelRequests.set(channel, request);
-    return request;
-  }
-
-  #finishChannelRequest(channel: ChannelInfo): void {
-    this.activeChannelRequests.delete(channel);
-  }
-
-  /**
-   * Execute an already-selected channel while its synchronous handler owns
-   * the reviewed kernel entry scope.
-   */
-  #handleSyscallWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!this.#captureChannelRequest(channel, entry)) return;
-    if (this.#completeTerminalTeardownChannel(channel, entry)) return;
-    if (this.handleExitedProcessChannel(channel, entry)) return;
-    try {
-      this.#handleSyscallInner(channel, entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      if (this.#kernelFatalError !== null) {
-        // The entry gate latches before propagating an export exception.
-        // Waking this process with a recoverable EIO would let it race the
-        // worker-wide fatal shutdown against an incoherent kernel generation.
-        return;
-      }
-      if (err instanceof KernelReentrantEntryError) {
-        // The outer Rust export trapped before it could prove a coherent
-        // return state. A process-local EIO would invite another call into a
-        // generation whose mutation boundary is now unknown.
-        console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
-        this.#failKernelInstance(err);
-        return;
-      }
-      if (err instanceof KernelExitCommitProtocolError) {
-        // Rust may already have committed irreversible exit cleanup. Keep the
-        // mismatched host lifecycle view inert instead of publishing EIO or
-        // relistening the exited process's mailbox.
-        console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
-        this.#failKernelInstance(err);
-        return;
-      }
-      if (err instanceof KernelTaskBindingError) {
-        // A live channel that cannot bind to a kernel-owned task is a broken
-        // host/kernel identity invariant. Continuing with an arbitrary EIO
-        // would hide the protocol failure and let the guest keep executing.
-        this.#terminateForKernelProtocolFailureWithinKernelEntry(
-          channel,
-          `task binding error: ${err.message}`,
-          entry,
-        );
-        return;
-      }
-      console.error(`[handleSyscall] UNCAUGHT ERROR pid=${channel.pid}:`, err);
-      // Raw completion makes one contained coherence retry while materializing
-      // the EIO result. Its materializer catches an ordinary retry failure;
-      // neither that retry nor publication replays the rejected syscall.
-      this.completeChannelRaw(channel, -EIO, EIO, entry);
-    } finally {
-      const binding = this.#groupChannelBindings.get(channel);
-      if (this.#kernelFatalError === null && binding?.token !== undefined) {
-        this.#driveGroupChannelEffect(channel, binding,
-          binding.store.completion(binding.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.returned,
-            entry, { token: binding.token }), entry);
-      }
-    }
   }
 
   /**
@@ -5804,128 +4964,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     return undefined;
-  }
-
-  /**
-   * Validate the deliberately unregistered pthread channel used by task-ID
-   * authority tests.
-   *
-   * Call only from an already-selected immediate entry. The exact registered
-   * channel is a generation witness; never trust its caller-visible fields.
-   * This keeps the test operation from accepting a raw Memory or silently
-   * rebinding a stale request to a replacement process generation.
-   */
-  #snapshotUntrackedTaskAuthorityChannel(
-    pid: number,
-    registrationWitness: ChannelInfo,
-    channelOffset: number,
-  ):
-    | {
-        readonly channel: ChannelInfo;
-        readonly inputError?: undefined;
-      }
-    | {
-        readonly channel?: undefined;
-        readonly inputError: TypeError;
-      } {
-    const invalidChannel = (): {
-      readonly channel?: undefined;
-      readonly inputError: TypeError;
-    } => ({
-      inputError: new TypeError(
-        "task-authority test requires an untracked channel in the current process Memory generation",
-      ),
-    });
-    try {
-      const registration = this.processes.get(pid);
-      if (
-        !Number.isSafeInteger(pid)
-        || pid <= 0
-        || pid > MAX_KERNEL_TASK_ID
-        || registration === undefined
-        || registration.pid !== pid
-        || registration.channels[0] !== registrationWitness
-        || registration.memory === this.#kernelMemory
-        || !Number.isSafeInteger(channelOffset)
-        || channelOffset < 0
-        || channelOffset % KERNEL_ENTRY_I32_BYTES !== 0
-        || this.channelTids.has(`${pid}:${channelOffset}`)
-      ) {
-        return invalidChannel();
-      }
-      const memory = registration.memory;
-      const memoryBuffer = memory.buffer;
-      if (
-        channelOffset > memoryBuffer.byteLength - CH_TOTAL_SIZE
-      ) {
-        return invalidChannel();
-      }
-      // WHY: the witness proves the generation but remains caller-visible.
-      // Pass private handlers a host-owned snapshot built only from the
-      // current registration so later Proxy mutation cannot replace bytes.
-      return {
-        channel: {
-          pid,
-          memory,
-          source: registration.source,
-          channelOffset,
-          i32View: new Int32Array(
-            memoryBuffer,
-            channelOffset,
-          ),
-        },
-      };
-    } catch {
-      return invalidChannel();
-    }
-  }
-
-  /**
-   * Snapshot caller-owned syscall arguments for an exact task-authority test
-   * operation.
-   *
-   * Call only after the immediate gate selects the entry. Busy rejection must
-   * not invoke a Proxy getter or retain a caller-owned array for later use.
-   */
-  #snapshotTaskAuthorityTestArgs(
-    origArgs: number[],
-    minimumLength: number,
-  ):
-    | {
-        readonly args: number[];
-        readonly inputError?: undefined;
-      }
-    | {
-        readonly args?: undefined;
-        readonly inputError: TypeError;
-      } {
-    const invalidArgs = (): {
-      readonly args?: undefined;
-      readonly inputError: TypeError;
-    } => ({
-      inputError: new TypeError(
-        "task-authority test arguments are invalid",
-      ),
-    });
-    try {
-      const length = origArgs.length;
-      if (
-        !Number.isSafeInteger(length)
-        || length < minimumLength
-        || length > CH_ARGS_COUNT
-      ) {
-        return invalidArgs();
-      }
-      const args: number[] = [];
-      for (let index = 0; index < length; index++) {
-        const value = origArgs[index];
-        if (!Number.isSafeInteger(value)) return invalidArgs();
-        args.push(value);
-      }
-      return { args };
-    } catch {
-      return invalidArgs();
-    }
   }
 
   /**
@@ -6067,19 +5105,9 @@ export class CentralizedKernelWorker {
   /** Answer a request of a program that has ended, so that its thread leaves. */
   private handleExitedProcessChannel(channel: ChannelInfo, entry: KernelWorkerEntryContext): boolean {
     if (!this.#hasEnded(channel.pid)) return false;
-    this.retireChannelHostWaits(channel, entry);
-    this.wakeExitedChannelForRetirement(channel, entry);
+    this.activeChannelRequests.delete(channel);
+    this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.process_ended, entry);
     return true;
-  }
-
-  private wakeExitedChannelForRetirement(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      const nr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-      if (nr === SYS_EXIT || nr === SYS_EXIT_GROUP) this.completeChannelRaw(channel, 0, 0, entry, true);
-      else this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry, true);
-    } else {
-      this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.process_ended, entry);
-    }
   }
 
   /** Answer what the threads of an ended process ask, so that they leave. */
@@ -6087,196 +5115,6 @@ export class CentralizedKernelWorker {
     for (const channel of registration.channels) {
       const status = this.loadChannelStatus(channel);
       if (status === CH_PENDING) this.handleExitedProcessChannel(channel, entry);
-    }
-  }
-
-  #handleSyscallInner(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (this.#completeTerminalTeardownChannel(channel, entry)) return;
-    // Bind every argument and generic payload read to the one Memory generation
-    // that carried this notification. A concurrent memory.grow may replace the
-    // Memory.buffer getter result, but must not splice a newer range proof onto
-    // bytes read from this older view.
-    const processMem = captureProcessRead(channel.source);
-    const processView = processMem.dataView(channel.channelOffset, CH_DATA);
-
-    // Production capture freezes the syscall number beside its request flags.
-    // WHY: a stopped or retried mailbox must not pair a later live syscall
-    // number with the earlier request's cancellation authority. Narrow
-    // test-only inner-dispatch seams that deliberately bypass channel capture
-    // retain their historical live-number behavior.
-    const syscallNr =
-      this.activeChannelRequests.get(channel)?.syscallNr
-      ?? processView.getUint32(CH_SYSCALL, true);
-    const rawArgs: bigint[] = [];
-    for (let i = 0; i < CH_ARGS_COUNT; i++) {
-      rawArgs.push(
-        processView.getBigInt64(CH_ARGS + i * CH_ARG_SIZE, true),
-      );
-    }
-    // What this host needs of the arguments itself: small numbers. The kernel
-    // gets the words as the program passed them, and checks them.
-    const origArgs = rawArgs.map((word) => Number(BigInt.asIntN(32, word)));
-    const passedOn = !HOST_CALLS.has(syscallNr);
-    // Syscall logging (enable globally via enableSyscallLog, or filter by
-    // process pointer width via syscallLogPtrWidth — useful when a single
-    // wasm64 process in a mixed-arch demo needs a focused trace).
-    const widthFilter = this.config.syscallLogPtrWidth;
-    const logging = !!this.config.enableSyscallLog
-      || widthFilter !== undefined && this.processes.get(channel.pid)?.ptrWidth === widthFilter;
-
-    // The guest put the arguments of some calls into a record. Its header flag,
-    // which it writes for every request, says so, and not the record's magic:
-    // that may be left over from an earlier request.
-    const isRecord = ((this.activeChannelRequests.get(channel)?.requestFlags
-      ?? processView.getUint32(CH_REQUEST_FLAGS, true)) & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0;
-    if (isRecord || passedOn) {
-      const record = isRecord ? this.#captureChannelRecord(channel, processMem) : undefined;
-      this.#serveCall(channel, syscallNr, rawArgs, origArgs, record, logging, entry);
-      return;
-    }
-
-    // The kernel notes a call that it serves itself in the syscall trace and
-    // the process's failure history. These it has to be told of.
-    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, rawArgs, entry);
-    const logEntry = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
-
-    // --- Intercept fork/exec/clone/exit before calling kernel ---
-    // These syscalls need special async handling that can't go through
-    // direct kernel dispatch.
-
-    if (syscallNr === SYS_FORK || syscallNr === SYS_VFORK) {
-      if (logging) console.error(logEntry);
-      this.handleFork(
-        channel,
-        syscallNr,
-        origArgs,
-        syscallNr === SYS_VFORK
-          ? PROCESS_FORK_MODE_VFORK
-          : PROCESS_FORK_MODE_FORK,
-        entry,
-      );
-      return;
-    }
-
-    if (syscallNr === SYS_SPAWN) {
-      if (logging) console.error(logEntry);
-      this.#handleSpawn(channel, rawArgs, entry);
-      return;
-    }
-
-    if (syscallNr === SYS_EXECVE || syscallNr === SYS_EXECVEAT) {
-      if (logging) console.error(logEntry);
-      this.#handleExec(channel, syscallNr, rawArgs, entry);
-      return;
-    }
-
-    if (syscallNr === SYS_CLONE) {
-      if (logging) console.error(logEntry);
-      this.handleClone(channel, origArgs, entry);
-      return;
-    }
-
-    if (syscallNr === SYS_EXIT || syscallNr === SYS_EXIT_GROUP) {
-      if (logging) console.error(logEntry);
-      this.handleExit(channel, syscallNr, origArgs, entry);
-      return;
-    }
-  }
-
-  #captureChannelRecord(channel: ChannelInfo, processMem: CapturedProcessRead): Uint8Array {
-    const recordStart = channel.channelOffset + CH_DATA;
-    // Read the header once and use its detached length to bound the copy.
-    // Preserve that header even if the guest changes the region during the
-    // copy; the kernel validates the captured record.
-    const recordHeader = processMem.readBytes(recordStart, RECORD_HEADER_BYTES);
-    const declaredLength = new DataView(
-      recordHeader.buffer,
-      recordHeader.byteOffset,
-      RECORD_HEADER_BYTES,
-    ).getUint32(RECORD_LEN_OFFSET, true);
-    const recordLength = Math.min(
-      Math.max(declaredLength, RECORD_HEADER_BYTES),
-      RECORD_INLINE_BUDGET,
-    );
-    const record = processMem.readBytes(recordStart, recordLength);
-    record.set(recordHeader, 0);
-    return record;
-  }
-
-  /** Take a caught signal along with the answer to a memory group's call. */
-  #dequeueSignalForDelivery(channel: ChannelInfo, entry: KernelWorkerEntryContext, suppressRestart = false): void {
-    const binding = this.#groupChannelBinding(channel), { commands, effects } = MEMORY_GROUP_PROTOCOL.completion;
-    if (binding.token === undefined) throw new MemoryGroupProtocolFault('Grouped signal preparation has no captured call');
-    const reply = binding.store.completion(binding.receipt, commands.signal, entry,
-      { token: binding.token, argument: suppressRestart ? 1 : 0 });
-    if (reply.effect === effects.fatal) throw new MemoryGroupProtocolFault('Kernel quarantined grouped signal preparation');
-  }
-
-  /** Give the thread that waits on `channel` the result of its call. */
-  private completeChannel(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    argDescs: SyscallArgDesc[] | undefined,
-    retVal: ChannelScalarValue,
-    errVal: number,
-    detachedOutput?: ChannelOutputWrite[],
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (!entry) {
-      this.#runOrDeferKernelEntry("syscall completion", (next) => {
-        this.completeChannel(channel, syscallNr, origArgs, argDescs, retVal, errVal, detachedOutput, next);
-        return undefined;
-      });
-      return;
-    }
-    this.#finishChannelRequest(channel);
-    const testHook = this.#scratchBoundaryTestHooks?.completeChannel;
-    if (testHook) {
-      testHook(channel, syscallNr, origArgs, argDescs, retVal, errVal);
-      return;
-    }
-    if (!(channel.source instanceof GroupProcessAddressSpace)) {
-      this.#answerWithinKernelEntry(channel, retVal, errVal, entry);
-      return;
-    }
-    this.#noteGuestMayRun(channel.source);
-    // Drain PTY output after a completed syscall: its write may have produced
-    // output through line discipline processing.
-    this.drainAllPtyOutputs(entry);
-    this.#completeGroupWithinKernelEntry(channel, retVal, errVal, entry, false);
-  }
-
-  /** Cancellation may discard the response before the real queue observation
-   * settles. Keep the token only while an observation or publication owns it. */
-  private acknowledgeIdleRetiredCompletionChannel(channel: ChannelInfo): void {
-    if (this.retiredChannelListeners.has(channel)
-        && (this.pendingChannelListenerCounts.get(channel) ?? 0) === 0) {
-      this.acknowledgeRetiredChannelListener(channel);
-    }
-  }
-
-  /** Let the threads of a grouped process go on that was continued. */
-  #resumeGroupedChannels(pid: number, entry: KernelWorkerEntryContext): void {
-    const registration = this.processes.get(pid);
-    if (!registration?.grouped || !registration.channels.length) return;
-    const channel = registration.channels[0]!, binding = this.#groupChannelBinding(channel);
-    const protocol = MEMORY_GROUP_PROTOCOL.completion;
-    let reply = binding.store.completion(binding.receipt, protocol.commands.resume, entry);
-    while (reply.effect === protocol.effects.interrupt) {
-      this.#driveGroupChannelEffect(channel, binding, reply, entry);
-      reply = binding.store.completion(binding.receipt, protocol.commands.resume, entry);
-    }
-    if (reply.effect === protocol.effects.fatal) throw new MemoryGroupProtocolFault('Kernel quarantined grouped resume');
-    if (reply.effect !== protocol.effects.resumed) return;
-    for (const [target, owner] of this.#groupChannelBindings) {
-      if (owner.receipt.pid === pid && owner.receipt.generation === binding.receipt.generation && owner.token !== undefined) {
-        this.#driveGroupChannelEffect(target, owner,
-          owner.store.completion(owner.receipt, protocol.commands.poll, entry, { token: owner.token }), entry);
-      }
     }
   }
 
@@ -6605,11 +5443,10 @@ export class CentralizedKernelWorker {
       );
     }
     if (registration.source instanceof GroupProcessAddressSpace) {
-      const effects = MEMORY_GROUP_PROTOCOL.completion.effects;
       for (const channel of registration.channels) {
-        const reply = this.#completeGroupChannel(channel, -1, EINTR_ERRNO, entry, true);
-        if (reply && (reply.effect === effects.published || reply.effect === effects.observe
-            || reply.effect === effects.cancelObservation)) wokenOffsets.add(channel.channelOffset);
+        if (this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry)) {
+          wokenOffsets.add(channel.channelOffset);
+        }
       }
       return wokenOffsets;
     }
@@ -6641,31 +5478,10 @@ export class CentralizedKernelWorker {
         this.#retireRunningChannel(channel);
         continue;
       }
-      if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
-        throw new Error(`Kernel did not retire the image exec replaced for pid ${pid}`);
-      }
+      this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, registration.execGeneration);
       wokenOffsets.add(channel.channelOffset);
     }
     return wokenOffsets;
-  }
-
-  /**
-   * Answer a request published on a channel of an image exec replaced, as
-   * Rust decides (`kernel_image_request`). Returns whether Rust retired it.
-   */
-  #answerReplacedImageRequestWithinKernelEntry(
-    channel: ChannelInfo,
-    generation: bigint,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const decide = this.#kernelInstanceForEntry(entry).exports.kernel_image_request as
-      ((pid: number, generation: bigint) => number) | undefined;
-    if (typeof decide !== "function") {
-      throw new Error("Kernel missing required kernel_image_request export");
-    }
-    if (decide(channel.pid, generation) !== IMAGE_REQUEST_EXEC_RETIRED) return false;
-    this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, generation);
-    return true;
   }
 
   /**
@@ -6692,7 +5508,7 @@ export class CentralizedKernelWorker {
       // A fence that ran first cleared the generation: its Worker is gone and
       // the backing may already be reused, so nothing is written.
       if (generation !== undefined && this.loadChannelStatus(channel) === CH_PENDING) {
-        this.#answerReplacedImageRequestWithinKernelEntry(channel, generation, entry);
+        this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, generation);
       }
       entry.deferProtocolEffect(() => {
         this.acknowledgeRetiredChannelListener(channel); return undefined;
@@ -6785,14 +5601,10 @@ export class CentralizedKernelWorker {
       const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
       if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      this.wakeExitedChannelForRetirement(channel, entry);
-      return true;
+      alreadyExited = true;
     }
-    if (alreadyExited || this.#hasEnded(channel.pid)) {
-      this.wakeExitedChannelForRetirement(channel, entry);
-      return true;
-    }
-    this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.host_stops, entry);
+    const { process_ended, host_stops } = CHANNEL_REQUEST.retire;
+    this.#retireChannelWithinKernelEntry(channel, alreadyExited || this.#hasEnded(channel.pid) ? process_ended : host_stops, entry);
     return true;
   }
 
@@ -6844,45 +5656,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** The same without a look at terminals. `ends`: it is the thread's last call. */
-  private completeChannelRaw(
-    channel: ChannelInfo,
-    retVal: number,
-    errVal: number,
-    entry?: KernelWorkerEntryContext,
-    ends = false,
-  ): void {
-    if (!entry) {
-      this.#runOrDeferKernelEntry("raw completion", (next) => {
-        this.completeChannelRaw(channel, retVal, errVal, next, ends);
-        return undefined;
-      });
-      return;
-    }
-    this.#finishChannelRequest(channel);
-    const testHook = this.#scratchBoundaryTestHooks?.completeChannelRaw;
-    if (testHook) {
-      testHook(channel, retVal, errVal);
-      return;
-    }
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      this.#noteGuestMayRun(channel.source);
-      this.#completeGroupWithinKernelEntry(channel, retVal, errVal, entry, ends);
-    } else {
-      this.#answerWithinKernelEntry(channel, retVal, errVal, entry);
-    }
-  }
-
-  #completeGroupWithinKernelEntry(
-    channel: ChannelInfo, retVal: ChannelScalarValue, errVal: number, entry: KernelWorkerEntryContext, ends: boolean,
-  ): void {
-    const ended = this.#hasEnded(channel.pid);
-    const shared = this.#drainAndProcessWakeupEventsWithinKernelEntry(entry, channel);
-    // A signal may have ended the program just now; that answered its channels.
-    if (!ended && this.#hasEnded(channel.pid)) return;
-    this.#completeGroupChannel(channel, shared ? retVal : -EIO, shared ? errVal : EIO, entry, ends);
-  }
-
   /**
    * Publish every result the kernel decided for a parked channel, then keep
    * the one host timer that re-enters the kernel at its next park deadline.
@@ -6926,7 +5699,6 @@ export class CentralizedKernelWorker {
     }
     const F = WAIT_COMPLETION_FIELDS;
     for (const record of records) {
-      const generation = Number(record.getBigUint64(F.generation.offset, true));
       const pid = record.getUint32(F.pid.offset, true);
       const tid = record.getUint32(F.tid.offset, true);
       const value = record.getInt32(F.value.offset, true);
@@ -6939,38 +5711,13 @@ export class CentralizedKernelWorker {
         this.#askAboutProgramsAfterKernelEntry(entry);
         continue;
       }
-      // Invariant 1 of wait_queue.rs: publish only into the exact park. A
-      // channel that exec'd, exited or completed otherwise no longer carries
-      // this generation, so a stale decision cannot reach a later request.
+      // The kernel answers by itself. This record says that a thread has its
+      // answer, or that this host has to ask again: for a request that nobody
+      // has served yet, or a `clone` that waited.
       const channel = this.processes.get(pid)?.channels.find((candidate) => this.guestTidForChannel(candidate) === tid);
-      if (!channel || !this.isRegisteredChannel(channel)) continue;
-      // The kernel answers ordinary programs itself. Look for the next request,
-      // or for one that came while the process was stopped.
-      if (!(channel.source instanceof GroupProcessAddressSpace)) {
+      if (channel && this.isRegisteredChannel(channel)) {
         entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
-        continue;
       }
-      if (channel.kernelWaitGeneration !== generation) continue;
-      channel.kernelWaitGeneration = undefined;
-      if ((flags & WAIT_COMPLETION_FLAGS.continued) !== 0) {
-        // A `clone` waited until the threads of the group stood still, and asks again.
-        entry.deferProtocolEffect(() => { this.handleSyscall(channel); });
-        continue;
-      }
-      this.#dequeueSignalForDelivery(
-        channel,
-        entry,
-        (flags & WAIT_COMPLETION_FLAGS.suppressRestart) !== 0,
-      );
-      if (this.#finishSignalTermination(channel, entry)) continue;
-      // Kernel-decided waits bypass ordinary marshalled completion.
-      this.completeChannelRaw(
-        channel,
-        value,
-        // Any other negative number is an address from 2 GiB on.
-        value < 0 && value > -4096 ? -value : 0,
-        entry,
-      );
     }
 
     if (fromKernelTimer) {
@@ -7004,14 +5751,6 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     }, delayMs);
-  }
-
-  /** Act on what the kernel did for others outside of a program's call. */
-  private drainAndProcessWakeupEvents(): void {
-    this.#runOrDeferKernelEntry("kernel wake-event drain", (entry) => {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    }, this);
   }
 
   /** `completion` is what the thread of `channel` gets next. Before the kernel
@@ -7109,7 +5848,6 @@ export class CentralizedKernelWorker {
       if (wakeType & WAKEUP_EVENT_TYPES.processContinued) {
         // The kernel lets its held threads go on with the completions below.
         needWaitCompletionDrain = true;
-        this.#resumeGroupedChannels(wakeIdx, entry);
         this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
     }
@@ -7119,119 +5857,6 @@ export class CentralizedKernelWorker {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
     return shared;
-  }
-
-  /**
-   * Have the kernel serve a request as the program made it. The kernel reads
-   * its arguments from the program itself, or from `record`, in which libc put
-   * them, and says all there is to know at once.
-   */
-  #serveCall(
-    channel: ChannelInfo,
-    syscallNr: number,
-    rawArgs: readonly bigint[],
-    origArgs: number[],
-    record: Uint8Array | undefined,
-    logging: boolean,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const request = this.activeChannelRequests.get(channel);
-    const requestFlags = request?.requestFlags
-      ?? processDataView(channel.source, channel.channelOffset).getUint32(CH_REQUEST_FLAGS, true);
-    const tid = this.guestTidForChannel(channel);
-    let value = -1n, errno = EIO, served = 0, nextTimeout = -2n;
-    let recordOut: Uint8Array | undefined;
-    if (request?.executed) {
-      ({ value, errno } = request.executed);
-      this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, rawArgs, entry);
-    } else try {
-      this.currentHandlePid = channel.pid;
-      this.#requireMainScratchRegion().withLease((lease) => {
-        const header = lease.dataView(0, CH_DATA);
-        header.setUint32(CH_SYSCALL, syscallNr, true);
-        header.setUint32(CH_STATUS, 0, true);
-        rawArgs.forEach((word, index) => header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
-        if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
-        const options = (record ? SERVE_CALL.record : 0)
-          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0);
-        served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
-          [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
-        if (served < 0 || served >= SERVE_CALL.ended) return;
-        // The kernel's memory may have grown.
-        const answer = lease.dataView(0, CH_DATA);
-        value = answer.getBigInt64(CH_RETURN, true);
-        errno = answer.getUint32(CH_ERRNO, true);
-        nextTimeout = answer.getBigInt64(CH_ARGS + SERVE_CALL.next_timeout_argument * CH_ARG_SIZE, true);
-        if (record) recordOut = lease.copyOut(CH_DATA, record.byteLength);
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (this.#kernelFatalError !== null
-        || error instanceof KernelTaskBindingError
-        || error instanceof KernelReentrantEntryError) throw error;
-      console.error(`[kernel-worker] system call ${syscallNr} failed for pid=${channel.pid}; its last calls:\n${
-        this.#syscallHistoryWithinKernelEntry(channel.pid, entry)}`, error);
-    } finally {
-      this.currentHandlePid = 0;
-    }
-    if (served < 0) throw new KernelTaskBindingError(channel.pid, tid, -served);
-    if (served >= SERVE_CALL.ended || this.#hasEnded(channel.pid)
-      || request?.executed && this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      // The kernel reports the end, which answers this channel.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-    const logged = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
-    if (errno === KERNEL_WAIT_PARKED_ERRNO) {
-      if (logged) console.error(logged + " = (waits in the kernel)");
-      this.#parkInKernel(channel, syscallNr, origArgs[0]!, Number(value), entry, nextTimeout);
-      return;
-    }
-    const { retVal, publicationRetVal, errVal } =
-      this.normalizeKernelSyscallResult(channel, syscallNr, value, errno);
-    this.#dequeueSignalForDelivery(channel, entry, !record && retVal > 0);
-    if (this.#finishSignalTermination(channel, entry)) return;
-    if (recordOut) writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
-    if (logged) console.error(logged + this.formatSyscallReturn(syscallNr, publicationRetVal, errVal));
-    this.completeChannel(channel, syscallNr, origArgs, undefined, publicationRetVal, errVal, [], entry);
-  }
-
-  /**
-   * The kernel keeps this request and decides its result. Record only the
-   * generation that a completion must match. The settle below publishes the
-   * end of a wait that is over already, because a signal or a pthread_cancel
-   * was pending for this thread.
-   */
-  #parkInKernel(
-    channel: ChannelInfo,
-    syscallNr: number,
-    target: number,
-    generation: number,
-    entry: KernelWorkerEntryContext,
-    nextTimeout = -2n,
-  ): void {
-    channel.kernelWaitGeneration = generation;
-    this.#observeSyscallBlocked(channel, syscallNr, target, 'kernel', entry);
-    // Collect only if a wait may be over already (-2). Otherwise just keep the
-    // deadline timer.
-    if (nextTimeout === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
-    else this.#armKernelWaitTimer(nextTimeout);
-  }
-
-  /**
-   * Handle SYS_FORK and SYS_VFORK. The kernel does it, and ends the caller's
-   * wait with the child's pid. What only a host can do comes as the effects of
-   * a program report.
-   */
-  private handleFork(
-    channel: ChannelInfo, syscallNr: number, origArgs: number[], mode: ProcessForkMode, entry: KernelWorkerEntryContext,
-  ): void {
-    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_fork as (
-      ...args: [number, number, number, bigint, bigint]
-    ) => bigint;
-    this.#launchBeganWithinKernelEntry(channel, syscallNr, origArgs, launch(
-      channel.pid, this.guestTidForChannel(channel), mode, BigInt(origArgs[0]), BigInt(origArgs[1]),
-    ), entry);
   }
 
   /** What the child of `FORK` launch `program` needs. */
@@ -7255,37 +5880,6 @@ export class CentralizedKernelWorker {
       ...(hasRoot ? { root: { function: fn, argument } } : {}),
       ...(address ? { slot: { address, prefixBytes, scratchBytes } } : {}),
     };
-  }
-
-  /**
-   * Handle SYS_SPAWN (path, path_len, blob, blob_len, pid_out). The kernel does
-   * it, and ends the caller's wait once the child's program is committed. What
-   * only a host can do comes as the effects of a program report.
-   */
-  #handleSpawn(channel: ChannelInfo, args: readonly bigint[], entry: KernelWorkerEntryContext): void {
-    const [path, pathLength, blob, blobLength, pidOut] = args as [bigint, bigint, bigint, bigint, bigint];
-    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_spawn as (
-      ...args: [number, number, bigint, bigint, bigint, bigint, bigint]
-    ) => bigint;
-    this.#launchBeganWithinKernelEntry(channel, SYS_SPAWN, [], launch(
-      channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut,
-    ), entry);
-  }
-
-  /** The kernel launches a program for the call in `channel`. `result` is the
-   * generation of the caller's wait, or a negated errno. */
-  #launchBeganWithinKernelEntry(
-    channel: ChannelInfo, syscallNr: number, origArgs: number[], result: bigint, entry: KernelWorkerEntryContext,
-  ): void {
-    if (result < 0n) {
-      this.completeChannel(channel, syscallNr, origArgs, undefined, -1, -Number(result), [], entry);
-      return;
-    }
-    channel.kernelWaitGeneration = Number(result);
-    this.#observeSyscallBlocked(channel, syscallNr, origArgs[0] ?? 0, "kernel", entry);
-    // The kernel may have found at once that there is nothing to run.
-    this.#settleKernelWaitsWithinKernelEntry(entry);
-    this.#askAboutProgramsAfterKernelEntry(entry);
   }
 
   /** The kernel has something for the host to do about its programs. */
@@ -7354,29 +5948,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle SYS_EXECVE (path, argv, envp) and SYS_EXECVEAT (dirfd, path, argv,
-   * envp, flags) as `#handleSpawn` does. The wait of a caller whose program is
-   * replaced ends with that program.
-   */
-  #handleExec(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: readonly bigint[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const [dirfd, path, argv, envp, flags] = (syscallNr === SYS_EXECVE
-      ? [BigInt(AT_FDCWD), ...args.slice(0, 3), 0n]
-      : args) as [bigint, bigint, bigint, bigint, bigint];
-    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_exec as (
-      ...args: [number, number, number, bigint, bigint, bigint, number]
-    ) => bigint;
-    this.#launchBeganWithinKernelEntry(channel, syscallNr, [], launch(
-      channel.pid, this.guestTidForChannel(channel), Number(BigInt.asIntN(32, dirfd)), path, argv, envp,
-      Number(BigInt.asIntN(32, flags)),
-    ), entry);
-  }
-
-  /**
    * Handle SYS_CLONE: thread creation. Call the onClone callback to spawn
    * a thread Worker sharing the parent's Memory.
    */
@@ -7387,16 +5958,7 @@ export class CentralizedKernelWorker {
   ): void {
     const cloneCallback = this.callbacks.onClone;
     if (!cloneCallback) {
-      this.completeChannel(
-        channel,
-        SYS_CLONE,
-        origArgs,
-        undefined,
-        -1,
-        38,
-        [],
-        entry,
-      );
+      this.#answerWithinKernelEntry(channel, -1, ENOSYS, entry);
       return;
     }
 
@@ -7404,8 +5966,11 @@ export class CentralizedKernelWorker {
     // thread with its slot and writes its id to the caller's word.
     const launch = this.#createThreadWithinKernelEntry(channel, entry);
     if (typeof launch === "bigint") {
-      // It asks again once the threads of its memory group stood still.
-      this.#parkInKernel(channel, SYS_CLONE, origArgs[0]!, Number(launch), entry);
+      // The kernel lets the request come again once the threads of its memory
+      // group stood still.
+      this.activeChannelRequests.delete(channel);
+      channel.handling = false;
+      this.#afterRequestWithinKernelEntry(channel, CHANNEL_REQUEST.left.waits | CHANNEL_REQUEST.left.events, entry);
       return;
     }
     if (typeof launch === "number") {
@@ -7418,7 +5983,7 @@ export class CentralizedKernelWorker {
           return undefined;
         });
       }
-      this.completeChannel(channel, SYS_CLONE, origArgs, undefined, -1, launch, [], entry);
+      this.#answerWithinKernelEntry(channel, -1, launch, entry);
       return;
     }
     this.#launchThreadWithinKernelEntry(channel, this.processes.get(channel.pid),
@@ -7521,16 +6086,7 @@ export class CentralizedKernelWorker {
               ) {
                 return undefined;
               }
-              this.completeChannel(
-                channel,
-                SYS_CLONE,
-                origArgs,
-                undefined,
-                tid,
-                0,
-                [],
-                completionEntry,
-              );
+              this.#answerWithinKernelEntry(channel, tid, 0, completionEntry);
               return undefined;
           },
           cloneState,
@@ -7653,7 +6209,7 @@ export class CentralizedKernelWorker {
       });
     }
     if (!this.#isCurrentCloneImageWithinKernelEntry(channel, state, entry)) return;
-    this.completeChannel(channel, SYS_CLONE, state.origArgs, undefined, -1, ENOMEM, [], entry);
+    this.#answerWithinKernelEntry(channel, -1, ENOMEM, entry);
   }
 
   /**
@@ -7709,105 +6265,6 @@ export class CentralizedKernelWorker {
       throw transportRollbackError;
     }
 
-  }
-
-  /**
-   * Handle SYS_EXIT/SYS_EXIT_GROUP: notify the kernel and clean up.
-   *
-   * For SYS_EXIT from a non-main channel (thread exit): notify kernel,
-   * remove the channel, complete its mailbox and report logical exit.
-   * For SYS_EXIT from main channel or SYS_EXIT_GROUP: current behavior.
-   */
-  private handleExit(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const exitStatus = origArgs[0];
-
-    // Check if this is a thread exit (non-main channel + SYS_EXIT)
-    const isMainChannel = this.isMainProcessChannel(channel);
-
-    if (syscallNr === SYS_EXIT && !isMainChannel) {
-      // Report logical exit after finalizing the thread and completing its
-      // channel. Worker stop is proven separately.
-      const tid = this.guestTidForChannel(channel);
-      this.#finalizeThreadExitWithinKernelEntry(
-        channel.pid,
-        tid,
-        channel.channelOffset,
-        entry,
-      );
-      // Complete — never merely abandon — the channel on thread exit. This
-      // flips the status word off CH_PENDING so the exiting guest's in-wasm
-      // memory.atomic.wait32() returns and its waiter is removed while the
-      // Worker is still alive. Only then may the browser host hard-terminate
-      // it. Completing after terminate is not sufficient: browser engines may
-      // leave the dead agent's waiter queued long enough to outlive the freed
-      // slot. The guest wake protocol notifies exactly one waiter
-      // (memory.atomic.notify(status, 1)); a stale parked waiter from the prior
-      // thread then steals the reused thread's first-syscall notify, the
-      // kernel's Atomics.waitAsync never fires, and the new thread wedges
-      // forever. Observed as: MariaDB's connection-handler thread (cloned when
-      // it accepts php-fpm's DB connection) never runs its first syscall, so
-      // the WordPress-over-MariaDB demo never gets a MySQL greeting and hangs.
-      this.completeChannelRaw(channel, 0, 0, entry, true);
-      return;
-    }
-
-    if (this.#finishSignalTermination(channel, entry)) return;
-
-    // The guest-facing kernel_exit export must trap to implement `_Noreturn`.
-    // The host adapter instead uses the ABI-43 returning boundary: treating an
-    // arbitrary trap as a successful exit would hide a potentially half-
-    // mutated kernel. Rust clears the exact task binding before this returns.
-    this.#bindKernelTidForChannel(channel, entry);
-    const exitExports = this.#kernelInstanceForEntry(entry).exports;
-    const commitProcessExit = exitExports.kernel_commit_process_exit as
-      ((status: number) => number) | undefined;
-    if (!commitProcessExit) {
-      throw new KernelExitCommitProtocolError(
-        "Kernel missing required kernel_commit_process_exit export",
-      );
-    }
-    let committedStatus: number;
-    this.currentHandlePid = channel.pid;
-    try {
-      committedStatus = commitProcessExit(exitStatus);
-    } finally {
-      this.currentHandlePid = 0;
-    }
-    const expectedStatus = exitStatus & 0xff;
-    if (committedStatus !== expectedStatus) {
-      throw new KernelExitCommitProtocolError(
-        `kernel committed exit status ${committedStatus} for process `
-          + `${channel.pid}; expected ${expectedStatus}`,
-      );
-    }
-
-    // A matching status alone does not prove that the process reached the
-    // parent-visible zombie state. Validate the independent state transition
-    // before publishing any host lifecycle effect.
-    const getProcessState = exitExports.kernel_get_process_state as
-      ((pid: number) => number) | undefined;
-    if (!getProcessState) {
-      throw new KernelExitCommitProtocolError(
-        "Kernel missing required kernel_get_process_state export",
-      );
-    }
-    const processState = getProcessState(channel.pid);
-    if (processState !== PROCESS_STATE_EXITED) {
-      throw new KernelExitCommitProtocolError(
-        `kernel exit left process ${channel.pid} in state ${processState}`,
-      );
-    }
-    // Rust's committed process-exit transition consumed every retry binding.
-    // Drop the now-dead image's detached plans without issuing a second
-    // numeric release against an Exited process.
-    // The kernel reports the end as it does any other, and that answers this
-    // channel too.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
   }
 
   /**
@@ -7936,18 +6393,6 @@ export class CentralizedKernelWorker {
       throw new Error("Kernel missing required kernel_get_process_exit_signal export");
     }
     return getExitSignal(pid);
-  }
-
-  /** Stop a channel boundary when signal delivery transitioned its process to Exited. */
-  #finishSignalTermination(
-    channel: ChannelInfo,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.#hasEnded(channel.pid) && this.#getProcessExitSignal(channel.pid, entry) <= 0) return false;
-    // The kernel reports the end, which answers this channel.
-    if (entry) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    else this.drainAndProcessWakeupEvents();
-    return true;
   }
 
   private getParentPid(
