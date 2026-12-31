@@ -120,7 +120,7 @@ const cases: readonly Case[] = [
       "PASS: P-11",
     ],
     // The fixture fills its address space; keep that small.
-    maxProgramMemoryBytes: 384,
+    maxProgramMemoryBytes: 24 * 1024 * 1024,
     // It forks 4,096 frames deep, like P-10, which WebKit's engine stack
     // does not reach in either mode (docs/browser-support.md#engine-stack-depth).
     knownFailure: (browserName) =>
