@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 
@@ -33,16 +34,22 @@ const inSupervisor = (take: string) => `if (typeof WorkerGlobalScope !== "undefi
 `;
 /** Its script is not there, as without a network. */
 const NO_SCRIPT = inSupervisor("super(on ? new URL(\"/there-is-no-such-worker.js\", self.location.href) : url, options);");
-/** Something in it throws once its program runs, and nothing catches that. */
-const STRAY_ERROR = inSupervisor("super(url, on ? { ...options, name: \"stray\" } : options);") + `
-if (typeof WorkerGlobalScope !== "undefined" && self.name === "stray") {
-  const post = self.postMessage.bind(self);
-  self.postMessage = (message, transfer) => {
-    post(message, transfer ?? []);
-    if (message?.type === "kandelo_life_lock_held") reportError(new Error("a stray error"));
-  };
-}
+/** Something in it throws once it has begun, and nothing catches that. It goes no further, so its program is not over first. */
+const STRAY = `
+const post = self.postMessage.bind(self);
+self.postMessage = (message, transfer) => {
+  post(message, transfer ?? []);
+  if (message?.type !== "kandelo_life_lock_held") return;
+  reportError(new Error("a stray error"));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+};
 `;
+// Chromium and Firefox do not let a test change the script of a Worker's Worker. So the supervisor makes one that runs both.
+const STRAY_ERROR = `
+const asModule = (code) => URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+const withStray = (url) => asModule([asModule(${JSON.stringify(STRAY)}), new URL(url, self.location.href).href]
+  .map((part) => "import " + JSON.stringify(part) + ";").join("\\n"));
+` + inSupervisor("super(on ? withStray(url) : url, options);");
 
 let image: number[];
 test.beforeAll(async () => {
@@ -56,7 +63,8 @@ test.beforeAll(async () => {
   image = Array.from(await fs.saveImage());
 });
 
-async function open(page: Page, baseURL: string, script?: RegExp, code?: string): Promise<string> {
+/** `changed` says whether the page has asked for `script`, which it does when it needs it. */
+async function open(page: Page, baseURL: string, script?: RegExp, code?: string): Promise<{ moduleUrl: string; changed(): number }> {
   let changed = 0;
   if (script !== undefined) {
     await page.context().route(script, async (route) => {
@@ -66,14 +74,13 @@ async function open(page: Page, baseURL: string, script?: RegExp, code?: string)
     });
   }
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  if (script !== undefined) await expect.poll(() => changed).toBeGreaterThan(0);
-  return new URL(`/@fs${inRepository("host/src/owner/browser/computer.ts")}`, baseURL).href;
+  return { moduleUrl: new URL(`/@fs${inRepository("host/src/owner/browser/computer.ts")}`, baseURL).href, changed: () => changed };
 }
 
 /** What the probe says for each way to start something, first with `code` at work and then without. */
 async function tryEach(page: Page, baseURL: string, code: string): Promise<{ on: Record<string, string>; off: Record<string, string> }> {
-  const moduleUrl = await open(page, baseURL, PROGRAM_WORKER, code);
-  return page.evaluate(async ({ moduleUrl, image, CHANNEL }) => {
+  const { moduleUrl, changed } = await open(page, baseURL, PROGRAM_WORKER, code);
+  const said = await page.evaluate(async ({ moduleUrl, image, CHANNEL }) => {
     const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
     const text = new TextDecoder();
     let output = "", heard = (): void => {};
@@ -107,6 +114,8 @@ async function tryEach(page: Page, baseURL: string, code: string): Promise<{ on:
       await computer.destroy();
     }
   }, { moduleUrl, image, CHANNEL });
+  expect(changed()).toBeGreaterThan(0);
+  return said;
 }
 
 const RIGHT = { fork: "0 exit 7", vfork: "0 exit 7", spawn: "0 exit 7", exec: "7", thread: "0 joined" };
@@ -122,13 +131,14 @@ test("a Worker whose script does not load was refused", async ({ page, baseURL }
 test("an uncaught error in a program's Worker ends that program and not the computer", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   expect(await tryEach(page, baseURL!, STRAY_ERROR)).toEqual({
-    on: { fork: "0 signal 11", vfork: "0 signal 11", spawn: "0 signal 11", exec: "139", thread: REFUSED }, off: RIGHT,
+    // Nobody knows whether the child of vfork still uses its parent's memory, so the parent ends, too.
+    on: { fork: "0 signal 11", vfork: "139", spawn: "0 signal 11", exec: "139", thread: REFUSED }, off: RIGHT,
   });
 });
 
-test("a computer that is destroyed while it starts leaves nothing, and starts later", async ({ page, baseURL }) => {
+persistentTest("a computer that is destroyed while it starts leaves nothing, and starts later", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
-  const moduleUrl = await open(page, baseURL!);
+  const { moduleUrl } = await open(page, baseURL!);
   // The kernel does not come before the test lets it.
   let asked!: () => void, release!: () => void;
   const waits = new Promise<void>((resolve) => { asked = resolve; });
@@ -165,6 +175,7 @@ test("a computer that is destroyed while it starts leaves nothing, and starts la
   expect(await state.evaluate(async ({ start }) => {
     const { computer, outcome } = start();
     const started = await outcome;
+    if (started !== "started") return { started };
     const status = await (await computer.spawn("/bin/probe", ["/bin/probe", "child"])).exit;
     await computer.destroy();
     return { started, status };
