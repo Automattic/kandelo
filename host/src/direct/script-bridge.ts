@@ -10,6 +10,8 @@
  * (Implementation Language Contract). Remove this file once no supported
  * browser lacks multi-memory (docs/browser-support.md).
  */
+import { PROCESS_PAGE_SHARED } from "../generated/abi";
+import { MEMORY_GROUP_HOST_ACCESS_SHARED } from "../generated/program-extensions";
 import type { DirectGroupMemory } from "./direct-kernel-instance";
 
 /** (pid, guest address, kernel address or length, length or access) -> 0 or a negated errno. */
@@ -64,13 +66,18 @@ export function scriptGuestBridge(
 ): Record<"host_proc_read_bytes" | "host_proc_write_bytes" | "host_proc_validate_range", Proc> {
   const flat = guest instanceof WebAssembly.Memory;
   const memory = flat ? guest : guest.memory;
-  /** Whether this process, still running this image, may use all of a range. */
-  const may = (asked: number, address: bigint, length: number, access: number): boolean => {
-    if (asked !== pid) return false;
-    if (flat) return address <= BigInt(memory.buffer.byteLength) && inside(memory, Number(address), length);
-    return address <= 0xffff_ffffn
-      && guest.access.live(guest.root, guest.replica, guest.serial, guest.generation) === 0
-      && guest.access.check(guest.root, guest.maximumPages, address, BigInt(length), access) === 0;
+  /** 0 if this process, still running this image, may use all of a range, or
+   * what the kernel hears instead. */
+  const refusal = (asked: number, address: bigint, length: number, access: number): number => {
+    if (asked !== pid) return -EFAULT;
+    if (flat) {
+      return address <= BigInt(memory.buffer.byteLength) && inside(memory, Number(address), length) ? 0 : -EFAULT;
+    }
+    if (address > 0xffff_ffffn
+        || guest.access.live(guest.root, guest.replica, guest.serial, guest.generation) !== 0) return -EFAULT;
+    const fault = guest.access.check(guest.root, guest.maximumPages, address, BigInt(length), access);
+    // Only the kernel Worker can give the process a page of its own there.
+    return fault === MEMORY_GROUP_HOST_ACCESS_SHARED ? PROCESS_PAGE_SHARED : fault === 0 ? 0 : -EFAULT;
   };
   /** Where a range starts in `memory`, and how much of it lies there in one piece. */
   const find = (address: bigint, length: number, access: number): { at: number; count: number } => {
@@ -81,7 +88,9 @@ export function scriptGuestBridge(
   };
   const copy = (access: number): Proc => (asked, signed, a, b) => {
     let address = BigInt.asUintN(64, signed), at = a >>> 0, length = b >>> 0;
-    if (!may(asked, address, length, access) || !inside(kernel, at, length)) return -EFAULT;
+    if (!inside(kernel, at, length)) return -EFAULT;
+    const refused = refusal(asked, address, length, access);
+    if (refused !== 0) return refused;
     while (length > 0) {
       const run = find(address, length, access);
       if (run.count === 0 || !inside(memory, run.at, run.count)) return -EFAULT;
@@ -100,7 +109,7 @@ export function scriptGuestBridge(
     host_proc_write_bytes: copy(WRITE),
     host_proc_validate_range: (asked, address, length, access) => {
       if (!flat && access !== READ && access !== WRITE) return -EINVAL;
-      return may(asked, BigInt.asUintN(64, address), length >>> 0, access) ? 0 : -EFAULT;
+      return refusal(asked, BigInt.asUintN(64, address), length >>> 0, access);
     },
   };
 }

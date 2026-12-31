@@ -9,7 +9,10 @@
 ;; same process. What is here is the copy loop between the two memories.
 ;;
 ;; Any fault, a page without the needed right included, is -EFAULT (14), and
-;; none traps: these run while the caller may hold the kernel lock.
+;; none traps: these run while the caller may hold the kernel lock. A page that
+;; the process may write but still shares with a fork relative is another
+;; answer, -4096 (PROCESS_PAGE_SHARED): only the kernel Worker can give it a
+;; page of its own, so it runs the call.
 ;; tools/xtask checks the base64 copy in direct-kernel-instance.ts and the
 ;; literal constants.
 (module
@@ -36,11 +39,15 @@
     (i64.le_u
       (i64.add (i64.extend_i32_u (local.get $at)) (i64.extend_i32_u (local.get $len)))
       (i64.shl (i64.extend_i32_u (local.get $pages)) (i64.const 16))))
+  ;; What the kernel hears for a nonzero answer of `check`: SHARED is -6.
+  (func $refusal (param $fault i32) (result i32)
+    (select (i32.const -4096) (i32.const -14) (i32.eq (local.get $fault) (i32.const -6))))
   ;; Copy $len bytes between guest $addr and kernel $at. $rights is 1 to read
   ;; the guest and 2 to write it, as in a page-table entry.
   (func $copy (param $pid i32) (param $addr i64) (param $at i32) (param $len i32)
               (param $rights i32) (result i32)
     (local $found i64) (local $count i32) (local $physical i32)
+    (local $fault i32)
     (if (i32.eqz (call $ready (local.get $pid) (local.get $addr))) (then (return (i32.const -14))))
     (if (i32.eqz (call $within (local.get $at) (local.get $len) (memory.size $k)))
       (then (return (i32.const -14))))
@@ -53,9 +60,10 @@
     (if (i32.or
           (i32.eqz (local.get $len))
           (i64.ne (i64.shr_u (local.get $found) (i64.const 32)) (i64.extend_i32_u (local.get $len))))
-      (then (if (call $check (global.get $root) (global.get $maximum)
-                  (local.get $addr) (i64.extend_i32_u (local.get $len)) (local.get $rights))
-              (then (return (i32.const -14))))))
+      (then
+        (local.set $fault (call $check (global.get $root) (global.get $maximum)
+          (local.get $addr) (i64.extend_i32_u (local.get $len)) (local.get $rights)))
+        (if (local.get $fault) (then (return (call $refusal (local.get $fault)))))))
     (block $done
       (loop $next
         (br_if $done (i32.eqz (local.get $len)))
@@ -83,10 +91,11 @@
   ;; (pid, address, length, access): access is 1 to read or 2 to write, the
   ;; values of the page rights; any other is -EINVAL (22).
   (func (export "host_proc_validate_range") (type $proc)
+    (local $fault i32)
     (if (i32.gt_u (i32.sub (local.get 3) (i32.const 1)) (i32.const 1))
       (then (return (i32.const -22))))
     (if (i32.eqz (call $ready (local.get 0) (local.get 1))) (then (return (i32.const -14))))
-    (if (call $check (global.get $root) (global.get $maximum)
-          (local.get 1) (i64.extend_i32_u (local.get 2)) (local.get 3))
-      (then (return (i32.const -14))))
+    (local.set $fault (call $check (global.get $root) (global.get $maximum)
+      (local.get 1) (i64.extend_i32_u (local.get 2)) (local.get 3)))
+    (if (local.get $fault) (then (return (call $refusal (local.get $fault)))))
     (i32.const 0)))

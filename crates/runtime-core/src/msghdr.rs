@@ -226,9 +226,7 @@ pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64
     shape: &crate::syscalls::RecvmsgOutputShape) -> Result<(), Errno> {
     let layout = msghdr_layout(width)?;
     let mut check = |address: u64, len: usize| {
-        if len != 0 && host.proc_validate_range(pid, address, len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
-            Err(Errno::EFAULT)
-        } else { Ok(()) }
+        guest_ptr::check_writable(host, pid, address, len)
     };
     for entry in entries { check(entry.base, entry.len)?; }
     for offset in [layout.control_len, layout.flags] {

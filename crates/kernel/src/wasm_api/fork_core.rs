@@ -12,7 +12,7 @@
 //! A call answers with a number from 0, a negative errno with which the
 //! program's `fork` fails, or [`abi::FAULT`]: then the program cannot go on, and
 //! [`Report`] says why.
-use super::direct::{Bkl, DirectThread, current_thread, on_shared_stack, on_stack, read_proc, reserve_stack, write_proc};
+use super::direct::{Bkl, DirectThread, current_thread, on_shared_stack, on_stack, read_proc, reserve_stack};
 use super::*;
 use wasm_posix_shared::fork_core as abi;
 use process_runtime::{
@@ -27,6 +27,10 @@ unsafe extern "C" {
     fn host_proc_map(bytes: u64) -> i64;
     /// Unmap such memory. Returns 0 or a negative errno.
     fn host_proc_unmap(addr: u64, bytes: u64) -> i32;
+    /// Give the calling program pages of its own at `addr` for `bytes`, where
+    /// it still shares some with a `fork` relative. Returns 0 or a negative
+    /// errno.
+    fn host_proc_make_private(addr: u64, bytes: u64) -> i32;
 }
 
 /// What a call says beside its number. The host reads it from kernel memory.
@@ -87,8 +91,19 @@ impl Program for Memory {
         read_proc(self.0, at, into.as_mut_ptr() as usize, into.len()).then_some(()).ok_or(OutOfBounds(at))
     }
 
-    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), OutOfBounds> {
-        write_proc(self.0, at, from.as_ptr() as usize, from.len()).then_some(()).ok_or(OutOfBounds(at))
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), Error> {
+        let write = || unsafe { host_proc_write_bytes(self.0 as i32, at, from.as_ptr(), from.len() as u32) };
+        let mut result = write();
+        if result == wasm_posix_shared::PROCESS_PAGE_SHARED {
+            // An earlier `fork` shared the page. No later one can before the
+            // write is done: this thread is the one that forks.
+            // SAFETY: a host import that takes only numbers.
+            match unsafe { host_proc_make_private(at, from.len() as u64) } {
+                0 => result = write(),
+                error => return Err(Error::Errno(errno(error.into()))),
+            }
+        }
+        if result == 0 { Ok(()) } else { Err(OutOfBounds(at).into()) }
     }
 
     fn map(&mut self, bytes: u64) -> Result<u64, Errno> {

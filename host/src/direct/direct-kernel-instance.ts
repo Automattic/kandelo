@@ -124,7 +124,7 @@ const bridge64 = (): WebAssembly.Module =>
  * copy): bridge32's counterpart for a process in a shared-memory group.
  */
 const GROUPBRIDGE32_BASE64 =
-  "AGFzbQEAAAABOQdgBH9+f38Bf2AEf39+fgF/YAV/f35+fwF/YAV/f35+fwF+YAJ/fgF/YAN/f38Bf2AFf35/f38BfwKEAQsBawZtZW1vcnkCAwGAgAEBZwZtZW1vcnkCAwCAgAQBYQRsaXZlAAEBYQVjaGVjawACAWEEc3BhbgADAWIDcGlkA38AAWIEcm9vdAN/AAFiB21heGltdW0DfwABYgdyZXBsaWNhA38AAWIGc2VyaWFsA34AAWIKZ2VuZXJhdGlvbgN+AAMHBgQFBgAAAAdLAxRob3N0X3Byb2NfcmVhZF9ieXRlcwAGFWhvc3RfcHJvY193cml0ZV9ieXRlcwAHGGhvc3RfcHJvY192YWxpZGF0ZV9yYW5nZQAICtcCBicAIAAjAEcEQEEADwsgAUL/////D1YEQEEADwsjASMDIwQjBRAARQsQACAArSABrXwgAq1CEIZYC8oBAgF+An8gACABEANFBEBBcg8LIAIgAz8AEARFBEBBcg8LIwEjAiABIAOtIAQQAiEFIANFIAVCIIggA61ScgRAIwEjAiABIAOtIAQQAQRAQXIPCwsCQANAIANFDQEgBUIgiKchBiAFpyEHIAZFIAcgBj8BEARFcgRAQXIPCyAEQQFGBEAgAiAHIAb8CgABBSAHIAIgBvwKAQALIAEgBq18IQEgAiAGaiECIAMgBmshAyADRQ0BIwEjAiABIAOtIAQQAiEFDAALC0EACw4AIAAgASACIANBARAFCw4AIAAgASACIANBAhAFCzIAIANBAWtBAUsEQEFqDwsgACABEANFBEBBcg8LIwEjAiABIAKtIAMQAQRAQXIPC0EACwDgAQRuYW1lASkGAARsaXZlAQVjaGVjawIEc3BhbgMFcmVhZHkEBndpdGhpbgUEY29weQJWAwMCAANwaWQBBGFkZHIEAwACYXQBA2xlbgIFcGFnZXMFCAADcGlkAQRhZGRyAgJhdAMDbGVuBAZyaWdodHMFBWZvdW5kBgVjb3VudAcIcGh5c2ljYWwDDwEFAgQEZG9uZQUEbmV4dAQHAQAEcHJvYwYHAgABawEBZwczBgAEc2VsZgEEcm9vdAIHbWF4aW11bQMHcmVwbGljYQQGc2VyaWFsBQpnZW5lcmF0aW9u";
+  "AGFzbQEAAAABPghgBH9+f38Bf2AEf39+fgF/YAV/f35+fwF/YAV/f35+fwF+YAJ/fgF/YAN/f38Bf2ABfwF/YAV/fn9/fwF/AoQBCwFrBm1lbW9yeQIDAYCAAQFnBm1lbW9yeQIDAICABAFhBGxpdmUAAQFhBWNoZWNrAAIBYQRzcGFuAAMBYgNwaWQDfwABYgRyb290A38AAWIHbWF4aW11bQN/AAFiB3JlcGxpY2EDfwABYgZzZXJpYWwDfgABYgpnZW5lcmF0aW9uA34AAwgHBAUGBwAAAAdLAxRob3N0X3Byb2NfcmVhZF9ieXRlcwAHFWhvc3RfcHJvY193cml0ZV9ieXRlcwAIGGhvc3RfcHJvY192YWxpZGF0ZV9yYW5nZQAJCvMCBycAIAAjAEcEQEEADwsgAUL/////D1YEQEEADwsjASMDIwQjBRAARQsQACAArSABrXwgAq1CEIZYCw0AQYBgQXIgAEF6RhsL0AECAX4DfyAAIAEQA0UEQEFyDwsgAiADPwAQBEUEQEFyDwsjASMCIAEgA60gBBACIQUgA0UgBUIgiCADrVJyBEAjASMCIAEgA60gBBABIQggCARAIAgQBQ8LCwJAA0AgA0UNASAFQiCIpyEGIAWnIQcgBkUgByAGPwEQBEVyBEBBcg8LIARBAUYEQCACIAcgBvwKAAEFIAcgAiAG/AoBAAsgASAGrXwhASACIAZqIQIgAyAGayEDIANFDQEjASMCIAEgA60gBBACIQUMAAsLQQALDgAgACABIAIgA0EBEAYLDgAgACABIAIgA0ECEAYLOgEBfyADQQFrQQFLBEBBag8LIAAgARADRQRAQXIPCyMBIwIgASACrSADEAEhBCAEBEAgBBAFDwtBAAsAggIEbmFtZQEyBwAEbGl2ZQEFY2hlY2sCBHNwYW4DBXJlYWR5BAZ3aXRoaW4FB3JlZnVzYWwGBGNvcHkCbwUDAgADcGlkAQRhZGRyBAMAAmF0AQNsZW4CBXBhZ2VzBQEABWZhdWx0BgkAA3BpZAEEYWRkcgICYXQDA2xlbgQGcmlnaHRzBQVmb3VuZAYFY291bnQHCHBoeXNpY2FsCAVmYXVsdAkBBAVmYXVsdAMPAQYCBARkb25lBQRuZXh0BAcBAARwcm9jBgcCAAFrAQFnBzMGAARzZWxmAQRyb290AgdtYXhpbXVtAwdyZXBsaWNhBAZzZXJpYWwFCmdlbmVyYXRpb24=";
 
 let groupBridgeModule: WebAssembly.Module | null = null;
 
@@ -194,6 +194,9 @@ export interface ThreadKernel {
 export interface GuestMappings {
   map(bytes: number): number;
   unmap(address: number, bytes: number): void;
+  /** Give the process pages of its own in this range where it still shares
+   * some with a `fork` relative. Only a memory group shares any. */
+  makePrivate(address: number, bytes: number): void;
 }
 
 export interface DirectKernel {
@@ -622,6 +625,16 @@ function instantiateKernel(source: DirectKernelPreparation): ThreadKernelInstanc
     host_proc_unmap: (address: bigint, bytes: bigint): number => {
       toUnmap.push([Number(address), Number(bytes)]);
       return 0;
+    },
+    // It does not throw either.
+    host_proc_make_private: (address: bigint, bytes: bigint): number => {
+      try {
+        if (mappings === null) return -ENOSYS;
+        mappings.makePrivate(Number(address), Number(bytes));
+        return 0;
+      } catch (error) {
+        return -((error as { errno?: number }).errno || ENOMEM);
+      }
     },
     host_openat: (...call: Parameters<HostLookupImports["host_openat"]>) =>
       lookUp(BigInt(-ENOSYS), (host) => host.host_openat(...call)),

@@ -11,7 +11,7 @@
 //! the program's other threads have to stand still for it. All else is the same.
 
 use wasm_posix_shared::channel::{ARG_SIZE, ARGS_OFFSET, DATA_OFFSET};
-use wasm_posix_shared::{Errno, ProcessMemoryAccess, thread_slot_contract as contract};
+use wasm_posix_shared::{Errno, thread_slot_contract as contract};
 
 use crate::guest_ptr::read_guest_bytes_into_at_any_address;
 use crate::process::{HostIO, Process};
@@ -97,12 +97,10 @@ impl Request {
 
 /// Whether a thread id can be stored at `address`.
 fn check_word(host: &mut dyn HostIO, pid: u32, address: usize) -> Result<(), Errno> {
-    if address == 0 || address % 4 != 0
-        || host.proc_validate_range(pid as i32, address as u64, 4, ProcessMemoryAccess::Write) != 0
-    {
+    if address == 0 || address % 4 != 0 {
         return Err(Errno::EFAULT);
     }
-    Ok(())
+    crate::guest_ptr::check_writable(host, pid as i32, address as u64, 4)
 }
 
 /// Make the thread that task `caller` of `pid` asks for in its `channel`.
@@ -158,9 +156,12 @@ pub(crate) fn make(
         thread.entry = Some((request.function, request.argument));
         thread.parent_tid_ptr = parent_tid;
     }
-    if parent_tid != 0 && host.proc_write_bytes(pid as i32, parent_tid as u64, &tid.to_le_bytes()) != 0 {
-        launch_failed(table, host, pid, tid)?;
-        return Err(Errno::EFAULT);
+    if parent_tid != 0 {
+        let written = host.proc_write_bytes(pid as i32, parent_tid as u64, &tid.to_le_bytes());
+        if let Err(error) = crate::guest_ptr::access(written) {
+            launch_failed(table, host, pid, tid)?;
+            return Err(error);
+        }
     }
     Ok(ThreadStart {
         tid,

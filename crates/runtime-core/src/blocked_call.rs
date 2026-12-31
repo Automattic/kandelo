@@ -107,6 +107,17 @@ impl Call {
         Ok(Self { nr, arguments })
     }
 
+    /// Before the call runs again after a wait: fail now if its results can
+    /// not be written any more. Buffers and structures that the kernel follows
+    /// itself are checked by each attempt.
+    pub fn check_results(&self, host: &mut dyn HostIO, pid: u32) -> Result<(), Errno> {
+        match &self.arguments {
+            Arguments::Buffer(_) | Arguments::Structures(_) => Ok(()),
+            Arguments::Copied(request) => request.check_results(host, pid),
+            Arguments::Readiness(request) => request.check_results(host, pid),
+        }
+    }
+
     pub fn opens(&self) -> bool {
         matches!(Syscall::from_u32(self.nr), Some(Syscall::Open | Syscall::Openat))
     }
