@@ -6058,3 +6058,25 @@ refuses 4294967295 as a user or group ID, because the calls that change
 credentials take that number as "leave it".
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 209
+
+A memory group can share the private pages of a `fork` until one side writes
+them ([copy-on-write fork](shared-memory-groups.md#copy-on-write-fork)).
+
+- `MEMGROUP_COPY_ON_WRITE` is a new attribute of `MEMGROUP_OP_CREATE`.
+- Request 610 (`MEMORY_GROUP_BREAK_COW_V1`) gives a page of the caller a frame
+  of its own. Number 609 stays free for signal safepoints.
+- `host_proc_make_private` is a new kernel import, for the kernel in a
+  program's own Worker. The kernel Worker's answers `-ENOSYS`.
+- `host_proc_write_bytes` and `host_proc_validate_range` answer
+  `PROCESS_PAGE_SHARED` (-4096) in a program's own Worker for a page that is
+  still shared.
+- Bit 2 of a group's page-table entry marks a shared page, bit 31 of a
+  thread's request word asks for an acknowledgement without a stop, and the
+  word at offset 48 of its control block tells loops that nothing is asked.
+
+Programs keep ABI 56, and ordinary programs need no rebuild. Grouped builds
+have to be made again: they need the import `kandelo.memory-group-cow.v1` and
+declare `executionBarrier: 2` and `kernelCopyOnWrite: 1`, and a program without
+them cannot start in a group. Rebuild the kernel and host together.

@@ -64,8 +64,10 @@ kandelo-memgroup --kill desktop
 **Attributes.** The creator chooses them and they are fixed for the group's
 life: a memory budget in bytes (`--memory`, with `K`, `M` or `G` for powers
 of 1024; the utility asks for 64 MiB when none is given), optional process
-and task quotas, an optional name, permission bits, and whether the machine's
-GPU serves the group. The kernel rounds the budget up to its 64 KiB granule
+and task quotas, an optional name, permission bits, whether the machine's
+GPU serves the group (`--gpu`), and whether `fork` shares pages until they are
+written (`--copy-on-write`, see [copy-on-write fork](#copy-on-write-fork)). The
+kernel rounds the budget up to its 64 KiB granule
 and reserves all of it against the machine's total, so a request that does
 not fit fails with `ENOMEM` at creation, and a count quota that is exceeded
 later refuses the new member with `EAGAIN`. A group reports the size it
@@ -208,7 +210,8 @@ binding. [Grouped transfer measurements](measurements/2026-11-26-grouped-transfe
 Image-mutating mappings, `fork` and the slots of new threads enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. A call that has to wait does so in the kernel, like any other call: for an earlier operation, for a time, or for a word in the group's memory (`host_group_memory_wait`; `crates/runtime-core/src/group_operation/calls.rs`). No signal ends such a wait, because the call is halfway through.
 
 Rust combines adjacent frames when clearing a pool selection. Fork copies a
-run only when both the parent and child physical pages are consecutive.
+run only when both the parent and child physical pages are consecutive. (In a
+group with the [copy-on-write](#copy-on-write-fork) attribute it copies few.)
 Private aliases refer to the same child copy, and shared mappings still
 refer to the original shared frames. Place reservation and fork use the
 same bounded writes for an unpublished page table and publish its extent
@@ -223,7 +226,7 @@ A program in a memory group starts, ends and is replaced by `exec` like any othe
 3. **Stop.** When the program ends, the kernel tells all its threads to leave, also those that wait or loop.
 4. **Release.** Once the threads have stopped, the pages go back to the group. The host first stops listening to the channel of each thread, because that keeps the channel's page in use. A thread has stopped when its Worker said so (its fence), or when the engine joined it. If that is not known after 5 seconds, the group never uses the pages again.
 
-`fork` gets the child's place in another way, because the child needs a copy of pages that its parent uses. The kernel makes the parent's threads stand still, makes the child, copies the pages and lets the threads go on (`crates/runtime-core/src/group_operation.rs`). From then on the child starts as any forked child does (`runtime_core::program_control`): its Worker rebuilds the parent's stack and waits there until the kernel commits the `fork`.
+`fork` gets the child's place in another way, because the child needs a copy of pages that its parent uses. The kernel makes the parent's threads stand still, makes the child, copies the pages (or [shares them](#copy-on-write-fork)) and lets the threads go on (`crates/runtime-core/src/group_operation.rs`). From then on the child starts as any forked child does (`runtime_core::program_control`): its Worker rebuilds the parent's stack and waits there until the kernel commits the `fork`.
 
 A new thread is similar. It is made as in any program (`runtime_core::thread_create`), but its slot, which has its TLS block and its syscall channel, is a mapping in the program's address space, so the other threads stand still while the kernel makes it. The thread also gets a control block of its own from the group. Then the host starts its Worker as for any other thread. When that Worker has stopped, the host gives the slot back (`runtime_core::thread_slots`), and the next thread of the program can have it. If the host cannot tell whether it stopped, the program ends: every change of its memory waits until all its threads stand still, and this one may never answer. In a program outside a group only the slot is lost.
 
@@ -295,15 +298,19 @@ capacity even when resident memory is low.
 The normal SDK currently emits the required memory namespace
 `kandelo.memory-group.v3`, custom section `kandelo.memory-group`, and executable
 metadata `version: 3`, `layout: 3`. Its additional metadata requires
-`threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 1` and
-`orderedWaitQueue: 2` and `kernelGrowth: 1`. The required function namespace
+`threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 2`,
+`orderedWaitQueue: 2`, `kernelGrowth: 1` and `kernelCopyOnWrite: 1`. The required function namespace
 `kandelo.memory-group-growth.v1` exports
 `__kandelo_memory_group_grow_v1(i32) -> i32`: an unsigned page delta returns
-the old virtual page count or -1 on allocation refusal. A grouped artifact
-without this exact import is rejected. These identities come from
+the old virtual page count or -1 on allocation refusal. The required function
+namespace `kandelo.memory-group-cow.v1` exports
+`__kandelo_memory_group_break_cow_v1(i32) -> i32`: an address on a page that
+`fork` shared returns the physical address of a page of its own, or -1. A
+grouped artifact without both exact imports is rejected, also in a group that
+never shares pages, and has to be rebuilt. These identities come from
 `crates/program-abi/src/program_extensions.rs` and the normal SDK translator;
 readers must validate them, rather than infer compatibility from a report title.
-Program ABI 56, host adapter 40, kernel group protocol 1 and mapping-description
+Program ABI 56, the host adapter version, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the
@@ -338,7 +345,8 @@ separate compatibility decision that requires explicit implementation and tests;
 the desktop preview does not promise it implicitly.
 
 Fork within a group preserves virtual pointer values. Private pages become
-independent child state; shared mappings keep their backing identity and live
+independent child state, at once or at the first write
+([copy-on-write fork](#copy-on-write-fork)); shared mappings keep their backing identity and live
 visibility. Each task has a 64-byte control record and its own translation
 scratch and initialization state. Threads share their process's virtual root.
 The v3 SDK layout calls these task control records `REPLICA_*`; the name refers
@@ -368,6 +376,142 @@ publication rules. Missing pages below a logical high-water mark still need
 mapping and initialization. Reused payload, scratch and control storage must
 not expose a predecessor's bytes. Sustained growth and release must not consume
 physical capacity monotonically when the released pages are reusable.
+
+## Copy-on-write fork
+
+In a group created with the copy-on-write attribute
+(`kandelo-memgroup --copy-on-write`, `copyOnWrite: true` from a host, or
+`MEMGROUP_COPY_ON_WRITE` through the extension) `fork` shares each private
+page of the parent with the child until one of them writes it. The writer then
+gets a copy. Without the attribute, which is the default, `fork` copies every
+private page at once, as outside a group.
+
+The attribute is off by default because of where a group that is too small
+shows it. A copying `fork` fails with `ENOMEM`, which programs handle. With
+sharing, the shortage comes later, at a write. A call into whose buffer the
+kernel writes, such as `read` or `waitpid`, then fails with `ENOMEM` and has
+done nothing. A store of the program itself has no error to return and ends
+the program. The C library stores the results of calls such as `pipe` and
+`clock_gettime`, so a shortage there ends the program too. The same grouped build runs in both kinds of group and reads the
+same memory. Neither the saving nor the cost of a copy has been measured.
+
+Only `fork` shares pages this way. `MAP_SHARED` memory stays shared for good,
+a file mapped with `MAP_PRIVATE` is read into pages of the caller, and
+ordinary `fork` outside a group copies all memory.
+
+### Which images name a page
+
+A page-table entry is `frame << 16 | flags`. Bits 0 and 1 are the read and
+write rights, and bit 2 (`PTE_COPY_ON_WRITE`) marks a shared page. All other
+flag bits must be 0. Reads use a marked entry like any other. `mprotect`
+changes the rights and keeps the mark.
+
+The kernel (`crates/runtime-core/src/memory_group/storage/`) counts the images
+that name each shared frame. An image counts once, however many of its pages
+name the frame. The frame belongs to no image, so either process may write or
+end first. A frame is either in the private payload of one image, with no
+marked entry, or it is counted here and every entry that names it is marked.
+Anything else is corruption (`EIO`), and so is the mark on a shared object's
+frame.
+
+### Making a page private
+
+Before a write the kernel gives the writer a frame of its own:
+
+- If others name the frame too, it takes a new one from the group's pool and
+  copies the page.
+- If only the writer still names it, the writer keeps it, and nothing is
+  copied or allocated.
+
+It then rewrites every entry of the writer that names the frame, so that two
+mappings of one page in one process stay the same page. It never touches the
+page table of another image. A refusal changes nothing: `ENOMEM` if no frame
+is free, `EFAULT` if the page is unmapped or its rights forbid the write.
+
+An atomic wait or notify needs a private page too, although it only reads:
+the thread must sleep on the frame that its process will write.
+
+### Readers of the old frame
+
+Other threads of the writer go on running meanwhile. One of them may have
+looked an address up just before the entry changed, and it may still read the
+old frame: a `memcpy` looks its source up once. If the writer gave up its
+share at once, the other process could take the frame and write to it in the
+middle of that read.
+
+So the writer keeps its share until each of its other threads has been where
+it holds no address of a frame (`storage/grace.rs`). The kernel posts a request
+with bit 31 set (`REPLICA_REQUEST_GRACE`) to each thread that runs. The thread
+acknowledges it at its next function entry or loop and goes on; it does not
+stop. The share goes back at the next operation on the group's memory after
+the last acknowledgement. A thread that waits in the kernel or stands still
+holds no address, so nobody waits for it, and a program with one thread gives
+its share back at once. Writers never need this, since no write goes through a
+marked entry.
+
+Each loop therefore polls. It loads one word of its control block, at offset
+48 (`REPLICA_CHECKPOINT_IDLE`), and calls the checkpoint only if that word is
+0. The kernel clears it whenever it asks for something, always after the
+request itself is there. A thread sets it again when it goes on, and then
+looks once more for a request that came in between. Programs that know this
+protocol declare `executionBarrier: 2`.
+
+### Who asks for a private page
+
+Whoever writes a program's memory makes sure of it first.
+
+- **The program.** A translated store that meets a marked entry calls the
+  [`kandelo.memory-group-cow.v1` import](program-extensions.md#shared-memory-copy-on-write-version-1).
+  That is request 610 on the thread's channel. When the group is full but an
+  ended program or a thread's acknowledgement is about to free a page, the
+  request waits for it. If it is refused, the program traps.
+- **The kernel's Worker.** The Rust kernel makes the pages private just before
+  it writes to them (`process_table::let_kernel_write`), below all its
+  handlers, so no handler has to know of it.
+- **The kernel in a program's own Worker** (the
+  [in-thread kernel](in-thread-kernel.md)). It cannot change the group's page
+  tables. It checks where a call will write before the call does anything, and
+  leaves the whole call to the kernel's Worker if such a page is shared.
+- **The host code in a program's Worker**, such as the loader and the code
+  that rebuilds a stack after `fork`. It sends request 610 like the program
+  (`WorkerChannelIPC.makePrivate`). The thread may be in the middle of
+  filling in a request of its own, so this puts back the header words and the
+  status that it found.
+
+A call that has a result to give checks where it will go before it takes
+anything: before a child is reaped, a signal is dequeued, or bytes leave a
+pipe. It checks again after it has waited, because another thread may have
+forked meanwhile. So a call that fails with `ENOMEM` for want of a page can be
+made again.
+
+### Pages that fork copies all the same
+
+`fork` copies some pages also with the attribute, because someone watches
+their frame or writes to it with nobody to tell about a failure:
+
+- the syscall channel of each thread of the parent;
+- the child's channel and the page below it, which the child's Worker writes
+  before it may ask for anything (it may once its launch cannot be canceled
+  any more, which is before the program exists);
+- pages in which a thread waits for a word;
+- the words that the kernel writes when a thread ends (`CLONE_CHILD_CLEARTID`)
+  or when an interrupt timer fires (`Process::words_the_kernel_writes`).
+
+### Limits
+
+- A call does not wait for a page. If the group is full it fails with
+  `ENOMEM`, even when an ended program is about to give pages back.
+- A thread that stays in a long host call acknowledges nothing, so an old
+  frame stays taken until it returns.
+- `set_tid_address`, called directly by a thread other than the first, does
+  not check the word it names. If its page cannot be copied when the thread
+  ends, the word is not cleared.
+- An address that has been looked up for writing may be used until the next
+  checkpoint, because only a `fork` marks an entry, and it waits until every
+  thread has stopped at one. An address of a marked page must never be used
+  for writing, and one looked up for reading must not outlive a checkpoint,
+  even one at which the thread does not stop. An optimization that keeps
+  addresses across a loop has to follow both rules.
 
 ## Ordinary shell image integration
 
@@ -816,14 +960,16 @@ address space. Grouped memory is the only backend with that measurement.
 `VmSize` is the published linear extent in KiB, including holes left inside
 that extent. `VmRSS` is the number of well-formed page-table entries below
 the extent whose frame is still in the image's private payload or an attached
-shared object, also in KiB. Kandelo pages are 65536 bytes, so both values are
+shared object, or shared with a `fork` relative, also in KiB. Kandelo pages are 65536 bytes, so both values are
 multiples of 64. The same snapshot supplies both lines. Re-open the file for
 a newer snapshot; procfs still freezes content at open.
 
 Each virtual page counts, including two aliases of one frame. Threads of one
 process share that process total, including a thread stack while that mapping
 exists. A private fork has its own table: private
-pages are copied and count in both address spaces, and a later private
+pages count in both address spaces, also those that the two still share
+([copy-on-write fork](#copy-on-write-fork)), as in the resident size of macOS,
+Linux and the BSDs. A later private
 allocation in one does not move the other. An exec generation counts only its
 own table. `PROT_NONE` still names a frame, so it stays resident. Discarding
 advice, including `MADV_DONTNEED`, does not remove the entry. Unmap removes

@@ -214,11 +214,27 @@ records it once, when it creates the descriptor.
 - Its guest addresses are virtual. Its in-thread kernel's `host_proc_*`
   imports translate them through the group's page tables, with the read and
   write checks the kernel Worker applies to the same process: both use the
-  translator in `crates/shared/src/group_access.rs`. The page tables cannot
-  change under a copy. The kernel changes a live entry only while every
+  translator in `crates/shared/src/group_access.rs`. An address that was
+  looked up stays good for the whole copy. The kernel changes a live entry only while every
   thread of the image is paused, and a thread acknowledges a pause only at a
-  checkpoint, never during a call. The request is answered before it is
-  published, so the kernel Worker never sees it.
+  checkpoint, never during a call. There is one exception: in a group that
+  shares pages at `fork`, another thread's write can move a shared page to a
+  new frame at any time. A write here never uses a shared page, and a read may
+  go on in the old frame, which keeps its bytes until this thread too has been
+  at a checkpoint
+  ([copy-on-write fork](shared-memory-groups.md#copy-on-write-fork)). The
+  request is answered before it is published, so the kernel Worker never sees
+  it.
+- It cannot write a page that is still shared with a `fork` relative, because
+  only the kernel Worker can copy one. The bridge answers
+  `PROCESS_PAGE_SHARED` for it, which is no errno. Before a grouped call does
+  anything, `kernel_direct_syscall` checks every range that the call may write
+  (`may_write` in `crates/kernel/src/wasm_api/direct.rs`), and the call takes
+  the channel if one is shared. No range can become shared later in the call,
+  since `fork` needs this thread at a checkpoint. Ranges that a call finds by
+  following pointers are checked by the handler, also before it does anything
+  (`guest_ptr::check_writable`). The kernel Worker makes the page private, so
+  the next such call runs here again.
 - `MAP_SHARED` mappings of its own group do not send its calls to the
   channel. Every member's page table names the same physical frames, so a
   store is visible to the others at once and there is nothing to make agree;

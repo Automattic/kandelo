@@ -41,6 +41,22 @@ kandelo-memgroup -n desktop --create --memory 512M -- foot
 Whichever command runs first creates the group, and the others join it. A
 group that already exists keeps the attributes it was created with.
 
+## Programs that fork a lot
+
+Normally `fork` copies all private memory of the parent, so each child takes
+as much of the group's budget as its parent. With `--copy-on-write` the two
+share each page until one of them writes to it, and only that page is copied:
+
+```sh
+kandelo-memgroup --new --memory 512M --copy-on-write -- ./my-server
+```
+
+This suits a server whose children change little of what they inherit. The
+drawback shows when the group's memory runs out. Normally `fork` then fails,
+and the program can deal with that. With `--copy-on-write` the memory can run
+out later, when a program writes to a shared page, and that program is ended.
+Give the group room to spare.
+
 ## Programs that use the GPU
 
 OpenGL programs and KMS dumb buffers work only in the one group that has the
