@@ -197,6 +197,11 @@ struct PendingExits(core::cell::UnsafeCell<Vec<u32>>);
 
 unsafe impl Sync for PendingExits {}
 
+/// Leaders of sessions whose terminal is gone. They wait here for the same
+/// reason: the last master side is closed while only one process is at hand.
+#[cfg(not(test))]
+static PENDING_HANGUPS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Vec::new()));
+
 #[cfg(not(test))]
 static PENDING_EXITS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Vec::new()));
 
@@ -204,6 +209,27 @@ static PENDING_EXITS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Ve
 std::thread_local! {
     static TEST_PENDING_EXITS: core::cell::RefCell<Vec<u32>> =
         const { core::cell::RefCell::new(Vec::new()) };
+    static TEST_PENDING_HANGUPS: core::cell::RefCell<Vec<u32>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Queue the end of the terminal of the session that `leader` leads.
+pub(crate) fn queue_terminal_hangup(leader: u32) {
+    #[cfg(test)]
+    TEST_PENDING_HANGUPS.with(|hangups| hangups.borrow_mut().push(leader));
+    #[cfg(not(test))]
+    unsafe {
+        (*PENDING_HANGUPS.0.get()).push(leader);
+    }
+}
+
+fn take_pending_hangups() -> Vec<u32> {
+    #[cfg(test)]
+    return TEST_PENDING_HANGUPS.with(|hangups| core::mem::take(&mut *hangups.borrow_mut()));
+    #[cfg(not(test))]
+    unsafe {
+        core::mem::take(&mut *PENDING_HANGUPS.0.get())
+    }
 }
 
 /// Queue one Exited transition. Called only by `Process`'s exit records.
@@ -216,13 +242,15 @@ pub(crate) fn queue_process_exit(pid: u32) {
     }
 }
 
-/// Whether any Exited transition still awaits `apply_pending_exits`.
+/// Whether any Exited transition or lost terminal still awaits
+/// `apply_pending_exits`.
 pub fn has_pending_exits() -> bool {
     #[cfg(test)]
-    return TEST_PENDING_EXITS.with(|exits| !exits.borrow().is_empty());
+    return TEST_PENDING_EXITS.with(|exits| !exits.borrow().is_empty())
+        || TEST_PENDING_HANGUPS.with(|hangups| !hangups.borrow().is_empty());
     #[cfg(not(test))]
     unsafe {
-        !(*PENDING_EXITS.0.get()).is_empty()
+        !(*PENDING_EXITS.0.get()).is_empty() || !(*PENDING_HANGUPS.0.get()).is_empty()
     }
 }
 
@@ -1238,15 +1266,7 @@ impl ProcessTable {
                 FileType::PtyMaster => {
                     let pty_idx = ofd.host_handle as usize;
                     if let Some(pty) = crate::pty::get_pty(pty_idx) {
-                        if pty.master_refs > 0 {
-                            pty.master_refs -= 1;
-                            if pty.master_refs == 0 {
-                                crate::epoll::notify(
-                                    crate::epoll::Source::Pty(pty.index, false),
-                                    0x10,
-                                );
-                            }
-                        }
+                        pty.close_master();
                         if !pty.is_alive() {
                             crate::pty::free_pty(pty_idx);
                         }
@@ -2788,7 +2808,8 @@ impl ProcessTable {
         Ok(left)
     }
 
-    /// Apply every queued exit to the rest of the process table.
+    /// Apply every queued exit, and every lost terminal, to the rest of the
+    /// process table.
     ///
     /// POSIX gives every child of a terminated process a new parent, the
     /// implementation-defined system process. Kandelo uses synthetic init
@@ -2804,6 +2825,11 @@ impl ProcessTable {
     /// is checked first, then the exiting process's own group. A member that
     /// the default SIGHUP action terminates queues its own exit, which this
     /// same call applies.
+    ///
+    /// When the leader of a session ends, the session loses its terminal, and
+    /// the terminal's foreground process group receives SIGHUP. When the
+    /// terminal goes first, the leader receives SIGHUP, and SIGCONT so that a
+    /// stopped one hears it.
     pub fn apply_pending_exits(
         &mut self,
         host: &mut dyn crate::process::HostIO,
@@ -2813,9 +2839,15 @@ impl ProcessTable {
             signaled: Vec::new(),
         };
         loop {
-            let exits = take_pending_exits();
-            if exits.is_empty() {
+            let (exits, hangups) = (take_pending_exits(), take_pending_hangups());
+            if exits.is_empty() && hangups.is_empty() {
                 return application;
+            }
+            for leader in hangups {
+                if self.get(leader).is_some_and(|process| process.sid == leader) {
+                    self.send_from_kernel(leader, wasm_posix_shared::signal::SIGHUP, host);
+                    self.send_from_kernel(leader, wasm_posix_shared::signal::SIGCONT, host);
+                }
             }
             for pid in exits {
                 self.apply_exit(pid, host, &mut application);
@@ -2864,6 +2896,19 @@ impl ProcessTable {
             && self.is_orphaned_group_with_stopped_member(pgid)
         {
             orphaned_groups.push(pgid);
+        }
+        if sid == pid {
+            let mut foreground = Vec::new();
+            crate::pty::session_ended(pid, |group| foreground.push(group));
+            for group in foreground {
+                let mut previous = 0;
+                while let Some(member) = self.next_pid_in_group(group, previous) {
+                    previous = member;
+                    if self.get(member).is_some_and(|process| process.sid == sid) {
+                        self.send_from_kernel(member, wasm_posix_shared::signal::SIGHUP, host);
+                    }
+                }
+            }
         }
         for &group in &orphaned_groups {
             application
@@ -3018,27 +3063,31 @@ impl ProcessTable {
             let mut previous = 0;
             while let Some(member) = self.next_pid_in_group(pgid, previous) {
                 previous = member;
-                if member == SYNTHETIC_INIT_PID {
-                    continue;
-                }
-                let Some((process, locks)) = self.process_and_advisory_locks(member) else {
-                    continue;
-                };
-                if !process.is_live_explicit_tid(process.pid) {
-                    continue;
-                }
-                if signum == SIGHUP {
+                if self.send_from_kernel(member, signum, host) && signum == SIGHUP {
                     signaled.push(member);
-                }
-                process.raise_signal(signum);
-                if let Some(tid) = process.pick_thread_for_shared_signal(signum) {
-                    let _ = crate::signal::deliver_pending_signals_for_tid_with_locks(
-                        process, locks, host, tid,
-                    );
                 }
             }
         }
         signaled
+    }
+
+    /// Send `signum` to process `pid` as the kernel itself. Returns whether the
+    /// process is one that can get signals.
+    fn send_from_kernel(&mut self, pid: u32, signum: u32, host: &mut dyn crate::process::HostIO) -> bool {
+        if pid == SYNTHETIC_INIT_PID {
+            return false;
+        }
+        let Some((process, locks)) = self.process_and_advisory_locks(pid) else {
+            return false;
+        };
+        if !process.is_live_explicit_tid(process.pid) {
+            return false;
+        }
+        process.raise_signal(signum);
+        if let Some(tid) = process.pick_thread_for_shared_signal(signum) {
+            let _ = crate::signal::deliver_pending_signals_for_tid_with_locks(process, locks, host, tid);
+        }
+        true
     }
 
     fn child_matches_wait_target(
@@ -7308,6 +7357,68 @@ mod orphan_tests {
             assert_eq!(proc.state, ProcessState::Running);
         }
         assert_eq!(table.get(leader).unwrap().ppid, SYNTHETIC_INIT_PID);
+    }
+
+    /// A shell that leads the session of a new terminal, with a job in the
+    /// foreground and one in the background. All of them catch SIGHUP.
+    fn session_with_jobs(table: &mut ProcessTable) -> (usize, [u32; 3]) {
+        let shell = process(table, 0, 0, 0);
+        let front = process(table, shell, 0, shell);
+        let back = process(table, shell, 0, shell);
+        table.get_mut(shell).unwrap().sid = shell;
+        for pid in [shell, front, back] {
+            let proc = table.get_mut(pid).unwrap();
+            proc.pgid = pid;
+            proc.signals.set_handler(SIGHUP, SignalHandler::Handler(42)).unwrap();
+        }
+        let terminal = crate::pty::alloc_pty(0, 0).unwrap();
+        let pty = crate::pty::get_pty(terminal).unwrap();
+        (pty.master_refs, pty.slave_refs) = (2, 1);
+        (pty.terminal.session_id, pty.terminal.foreground_pgid) = (shell as i32, front as i32);
+        (terminal, [shell, front, back])
+    }
+
+    fn hung_up(table: &ProcessTable, pid: u32) -> bool {
+        table.get(pid).unwrap().signals.is_pending(SIGHUP)
+    }
+
+    #[test]
+    fn the_end_of_a_session_leader_hangs_up_the_foreground_group() {
+        let mut table = ProcessTable::new();
+        let (terminal, [shell, front, back]) = session_with_jobs(&mut table);
+        exit(&mut table, front);
+        assert!(!hung_up(&table, back), "only the leader's end counts");
+        let next = process(&mut table, shell, front, shell);
+        table.get_mut(next).unwrap().signals.set_handler(SIGHUP, SignalHandler::Handler(42)).unwrap();
+
+        exit(&mut table, shell);
+
+        assert!(hung_up(&table, next) && !hung_up(&table, back));
+        let lost = &crate::pty::get_pty(terminal).unwrap().terminal;
+        assert_eq!((lost.session_id, lost.foreground_pgid), (0, 0));
+        crate::pty::free_pty(terminal);
+    }
+
+    #[test]
+    fn a_terminal_that_goes_hangs_up_its_session_leader() {
+        let mut table = ProcessTable::new();
+        let (terminal, [shell, front, back]) = session_with_jobs(&mut table);
+        assert!(table.get_mut(shell).unwrap().record_stop(SIGTSTP));
+        let pty = crate::pty::get_pty(terminal).unwrap();
+
+        pty.close_master();
+        table.apply_pending_exits(&mut NoopHost);
+        assert!(!hung_up(&table, shell), "another master side is open");
+
+        pty.close_master();
+        assert!(has_pending_exits());
+        table.apply_pending_exits(&mut NoopHost);
+        assert!(hung_up(&table, shell) && !hung_up(&table, front) && !hung_up(&table, back));
+        assert_eq!(table.get(shell).unwrap().state, ProcessState::Running);
+
+        exit(&mut table, shell);
+        assert!(hung_up(&table, front) && !hung_up(&table, back));
+        crate::pty::free_pty(terminal);
     }
 
     #[test]

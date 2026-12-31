@@ -4887,15 +4887,7 @@ fn release_ofd_reference_with_preclosed(
             FileType::PtyMaster => {
                 let pty_idx = host_handle as usize;
                 if let Some(pty) = crate::pty::get_pty(pty_idx) {
-                    if pty.master_refs > 0 {
-                        pty.master_refs -= 1;
-                        if pty.master_refs == 0 {
-                            crate::epoll::notify(crate::epoll::Source::Pty(pty.index, false), 0x10);
-                        }
-                        if pty.master_refs == 0 {
-                            crate::wakeup::push_pty_readiness();
-                        }
-                    }
+                    pty.close_master();
                     if !pty.is_alive() {
                         crate::pty::free_pty(pty_idx);
                     }
@@ -6427,8 +6419,7 @@ pub fn sys_write(
             let pty_idx = host_handle as usize;
             let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::EIO)?;
             if pty.master_refs == 0 {
-                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-                return Err(Errno::EIO);
+                return Err(Errno::EIO); // hangup
             }
             if !buf.is_empty() {
                 if !pty.takes_output() {

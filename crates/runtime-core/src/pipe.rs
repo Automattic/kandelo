@@ -556,13 +556,7 @@ pub fn release_deferred_in_flight_resource(
                 let pty_idx = release.host_handle as usize;
                 if let Some(pty) = crate::pty::get_pty(pty_idx) {
                     if release.file_type == FileType::PtyMaster {
-                        pty.master_refs = pty.master_refs.saturating_sub(1);
-                        if pty.master_refs == 0 {
-                            crate::epoll::notify(
-                                crate::epoll::Source::Pty(pty.index, false),
-                                wasm_posix_shared::epoll::EPOLLHUP,
-                            );
-                        }
+                        pty.close_master();
                     } else {
                         pty.close_slave();
                     }
