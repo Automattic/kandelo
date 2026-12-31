@@ -7,6 +7,7 @@ import { OPEN_FLAGS } from "../generated/abi";
 import type { HostFileOffset, StatResult } from "../types";
 import type { DiskDirectory } from "./disk-files";
 import type { StorageCloseLedger } from "../storage-close-ledger";
+import { changeOpfs, opfsStorageError, storageError, writeOpfs } from "./opfs-handle";
 
 export interface OverlayStorageBackend {
   open(name: string, flags: number, mode: number): number;
@@ -36,18 +37,6 @@ export class OverlayStorageUnexpectedEofError extends Error {
 }
 
 const MAX_IO_BYTES = 1024 * 1024;
-
-function storageError(code: "EBADF" | "EIO" | "ENOSPC" | "EOVERFLOW"): Error & { code: string } {
-  const error = new Error(`${code}: persistent overlay storage`) as Error & { code: string };
-  error.code = code;
-  return error;
-}
-
-function opfsStorageError(error: unknown): unknown {
-  // Firefox has an exception of its own, not a DOMException, for a device without space.
-  const name = (error as { name?: unknown } | null)?.name;
-  return name === "QuotaExceededError" || name === "NS_ERROR_FILE_NO_DEVICE_SPACE" ? storageError("ENOSPC") : error;
-}
 
 function checkedPosition(offset: HostFileOffset, length: number): number {
   const position = hostFilePositionToSafeNumber(offset);
@@ -273,35 +262,15 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
     const handle = this.liveHandle();
     let done = 0;
     while (done < source.byteLength) {
-      const chunk = source.subarray(done, done + MAX_IO_BYTES);
-      let written: number;
-      try {
-        written = handle.write(chunk, { at: start + done });
-      } catch (error) {
-        throw opfsStorageError(error);
-      }
-      if (!Number.isInteger(written) || written <= 0 || written > chunk.byteLength) {
-        // [RUNTIME-WORKAROUND: CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT] 2026-11-27:
-        // Chromium can return FILE_ERROR_NO_SPACE (-8) as an unsigned count.
-        throw storageError(written === 0xffff_fff8 ? "ENOSPC" : "EIO");
-      }
-      done += written;
+      done += writeOpfs(handle, source.subarray(done, done + MAX_IO_BYTES), start + done);
     }
   }
 
   flush(): void {
-    try {
-      this.liveHandle().flush();
-    } catch (error) {
-      throw opfsStorageError(error);
-    }
+    changeOpfs(() => this.liveHandle().flush());
   }
   truncate(length: HostFileOffset): void {
-    try {
-      this.liveHandle().truncate(checkedPosition(length, 0));
-    } catch (error) {
-      throw opfsStorageError(error);
-    }
+    changeOpfs(() => this.liveHandle().truncate(checkedPosition(length, 0)));
   }
   close(): void {
     this.liveHandle();

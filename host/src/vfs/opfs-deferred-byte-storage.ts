@@ -1,3 +1,4 @@
+import { changeOpfs, writeOpfs } from "./opfs-handle";
 import { MAX_RESOLVED_STORE_IO_BYTES } from "./resolved-store";
 import type { TemporaryImageStorage } from "./staged-rootfs-image";
 import { browserComputerDirectory, browserComputerIdForStorageName, browserStorageStepFailure } from "../browser-computer-storage";
@@ -68,8 +69,8 @@ export async function openOpfsDeferredByteStorage(computerName?: string): Promis
     };
     return {
       getSize: () => live().getSize(),
-      setSize: length => live().truncate(length),
-      flush: () => live().flush(),
+      setSize: length => changeOpfs(() => live().truncate(length)),
+      flush: () => changeOpfs(() => live().flush()),
       readAt: (offset, destination) => {
         const chunk = buffer.subarray(0, Math.min(buffer.byteLength, destination.byteLength));
         const count = live().read(chunk, { at: offset });
@@ -82,7 +83,7 @@ export async function openOpfsDeferredByteStorage(computerName?: string): Promis
       writeAt: (offset, source) => {
         const chunk = buffer.subarray(0, Math.min(buffer.byteLength, source.byteLength));
         chunk.set(source.subarray(0, chunk.byteLength));
-        return live().write(chunk, { at: offset });
+        return chunk.byteLength === 0 ? 0 : writeOpfs(live(), chunk, offset);
       },
       close: () => {
         if (closing === undefined) {
