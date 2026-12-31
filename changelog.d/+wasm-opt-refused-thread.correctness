@@ -1,0 +1,4 @@
+**Compiling C or C++ inside Kandelo no longer hangs when threads run out.** On a
+computer with little memory, `wasm-opt`, which `cc` runs after linking, could
+wait for ever if the system refused it a thread. It now goes on with one
+thread, more slowly.
