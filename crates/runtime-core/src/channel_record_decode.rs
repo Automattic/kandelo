@@ -135,7 +135,7 @@ pub enum DecodeError {
 ///
 /// `data` is the channel DATA region (bytes starting at the channel's
 /// `DATA_OFFSET`), already copied out of the shared buffer by the caller.
-/// `data_capacity` is the usable data-region length (`<= 65480` for an inline
+/// `data_capacity` is the usable data-region length (`<= 65488` for an inline
 /// channel, larger for a scratch-backed channel). All record offsets are
 /// relative to the start of `data`.
 ///

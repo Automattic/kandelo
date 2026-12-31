@@ -27,7 +27,6 @@ import {
   CH_SIG_HANDLER,
   CH_SIGINFO_WORD_1,
   CH_SIGINFO_WORD_2,
-  CH_SIG_OLD_MASK,
   CH_SIG_SI_CODE,
   CH_SIG_SI_VALUE,
   CH_SIG_SIGNUM,
@@ -465,7 +464,6 @@ describe("generated host ABI bindings", () => {
     expect(CH_SIG_HANDLER).toBe(signalOffset("SIG_HANDLER"));
     expect(CH_SIG_FLAGS).toBe(signalOffset("SIG_FLAGS"));
     expect(CH_SIG_SI_VALUE).toBe(signalOffset("SIG_SI_VALUE"));
-    expect(CH_SIG_OLD_MASK).toBe(signalOffset("SIG_OLD_MASK"));
     expect(CH_SIG_SI_CODE).toBe(signalOffset("SIG_SI_CODE"));
     expect(CH_SIGINFO_WORD_1).toBe(signalOffset("SIGINFO_WORD_1"));
     expect(CH_SIGINFO_WORD_2).toBe(signalOffset("SIGINFO_WORD_2"));

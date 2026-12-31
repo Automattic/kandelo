@@ -1208,38 +1208,32 @@
     ]
   },
   "channel_signal_area": {
-    "area_size": 56,
-    "base": 65552,
-    "delivery_size": 56,
+    "area_size": 48,
+    "base": 65560,
+    "delivery_size": 48,
     "reserved_tail_size": 0,
     "slots": [
       {
         "meaning": "u32, signal number (0=none)",
         "name": "SIG_SIGNUM",
-        "offset": 65552,
+        "offset": 65560,
         "size": 4
       },
       {
         "meaning": "u32, handler table index",
         "name": "SIG_HANDLER",
-        "offset": 65556,
+        "offset": 65564,
         "size": 4
       },
       {
         "meaning": "u32, sa_flags",
         "name": "SIG_FLAGS",
-        "offset": 65560,
+        "offset": 65568,
         "size": 4
       },
       {
         "meaning": "raw u64 sigval bits (wasm32 uses low 32 bits)",
         "name": "SIG_SI_VALUE",
-        "offset": 65564,
-        "size": 8
-      },
-      {
-        "meaning": "u64 (LE), saved blocked mask",
-        "name": "SIG_OLD_MASK",
         "offset": 65572,
         "size": 8
       },

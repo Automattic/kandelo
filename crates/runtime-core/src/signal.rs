@@ -403,11 +403,11 @@ fn prepare_caught_signal(
         let _ = proc.signals.set_action(signum, SignalAction::default());
     }
     let defer = action.flags & SA_NODEFER == 0;
-    record.old_mask = proc.install_handler_mask_with_defer(tid, action.mask, signum, defer);
+    let restore_mask = proc.install_handler_mask_with_defer(tid, action.mask, signum, defer);
     let depth = proc.caught_handler_depth_for(tid);
     proc.push_handler_frame_for(tid, HandlerFrame {
         depth,
-        restore_mask: record.old_mask,
+        restore_mask,
         restart: action.flags & kandelo_shared::signal::SA_RESTART != 0,
     });
     (record.alt_sp, record.alt_size) = proc
@@ -443,7 +443,7 @@ pub fn request_stack_fault(
                 si_code: 1, // SEGV_MAPERR
                 siginfo_word_1: addr as i32,
                 siginfo_word_2: (addr >> 32) as i32,
-                si_value_bits: 0, old_mask: 0, alt_sp: 0, alt_size: 0,
+                si_value_bits: 0, alt_sp: 0, alt_size: 0,
             });
             proc.thread_signals_mut(tid).expect("stack fault has a live task")
                 .stack_fault = Some(record);
@@ -490,7 +490,7 @@ pub fn dequeue_caught_signal_for_task(
                 crate::dri::forget_vblank_waits(proc, tid);
                 crate::dri::syncobj::forget_task(proc.pid, tid);
                 return Ok(Some(prepare_caught_signal(proc, tid, action, crate::process_wire::SignalDeliveryRecord {
-                    signum, handler, flags: action.flags, si_value_bits, old_mask: 0,
+                    signum, handler, flags: action.flags, si_value_bits,
                     si_code, siginfo_word_1, siginfo_word_2,
                     alt_sp: 0, alt_size: 0,
                 })));

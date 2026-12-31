@@ -141,8 +141,6 @@ _Static_assert(sizeof(uint32_t) == KANDELO_CHANNEL_SIG_WORD_BYTES,
                "signal delivery word width must match generated ABI");
 _Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_SI_VALUE_BYTES,
                "signal delivery sigval width must match generated ABI");
-_Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_OLD_MASK_BYTES,
-               "signal delivery mask width must match generated ABI");
 _Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_ALT_SP_BYTES,
                "signal delivery alt-stack pointer width must match generated ABI");
 _Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES,
