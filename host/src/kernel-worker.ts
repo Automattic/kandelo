@@ -1113,8 +1113,6 @@ export class CentralizedKernelWorker {
       try {
         this.callbacks.onKernelFatal?.(error);
       } catch (callbackError) {
-        // The latch already prevents further dispatch. Keep an entry-layer
-        // reporting failure visible without reopening the poisoned instance.
         console.error("[kernel-worker] onKernelFatal callback failed:", callbackError);
       }
     });
@@ -3057,13 +3055,9 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Run one reviewed kernel ingress with its exact scoped façade passed
-   * explicitly through every private helper reached on that synchronous stack.
-   *
-   * WHY: syscall dispatch fans out through many implementation-only helpers.
-   * Explicit threading keeps authority lexical: an observer/backend callback
-   * cannot recover the context from the worker object, and the detached phase
-   * runs only after the scope has been revoked.
+   * Enter the kernel now, or as soon as nobody else is there. Returns whether
+   * `operation` has not run yet. Whatever calls the kernel for it gets `entry`:
+   * with anything else the gate refuses the call.
    */
   #runOrDeferKernelEntry(
     label: string,
@@ -3071,46 +3065,27 @@ export class CentralizedKernelWorker {
     dedupeKey?: object,
   ): boolean {
     return this.#kernelEntryGate.runOrDeferVoidIngress(
-      label,
-      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
-      dedupeKey,
+      label, (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation), dedupeKey,
     );
   }
 
-  /**
-   * Run one kernel entry now, or return true without retaining it when the
-   * gate is owned or a direct syscall holds the kernel lock. For callers that
-   * treat true as "did not run" and retry on a later host turn: a queued
-   * entry would also run later, so the operation would run twice.
-   */
+  /** Enter now, or return true and forget `operation`: the caller tries again. */
   #runKernelEntryNowOrReject(
     label: string,
     operation: (entry: KernelWorkerEntryContext) => undefined,
   ): boolean {
     return this.#kernelEntryGate.runOrDeferVoidIngress(
-      label,
-      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
-      undefined,
-      "reject",
+      label, (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation), undefined, "reject",
     );
   }
 
-  /**
-   * Run one exact kernel entry now, or reject it without retaining its
-   * callback or caller-owned arguments.
-   *
-   * WHY: immediate-result and fault-injection test seams cannot report a
-   * truthful synchronous result if the gate is busy. Queueing and then
-   * throwing would be worse: the caller would observe rejection while its
-   * supposedly rejected buffers or channels were still used later.
-   */
+  /** Enter now, or throw: the caller needs what `operation` finds. */
   #runImmediateKernelEntry(
     label: string,
     operation: (entry: KernelWorkerEntryContext) => undefined,
   ): void {
     this.#kernelEntryGate.runImmediateVoidIngress(
-      label,
-      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
+      label, (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
     );
   }
 
@@ -3120,16 +3095,6 @@ export class CentralizedKernelWorker {
     let answer: T;
     this.#runImmediateKernelEntry(label, (entry) => { answer = ask(entry); return undefined; });
     return answer!;
-  }
-
-  /** Run one worker ingress. */
-  #runKernelEntryOperation(
-    scope: KernelVoidIngressScope,
-    effects: KernelEntryEffectRegistrar,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-  ): undefined {
-    operation(this.#kernelEntryContext(scope, effects));
-    return undefined;
   }
 
   /**
@@ -3188,24 +3153,17 @@ export class CentralizedKernelWorker {
     return instance;
   }
 
-  #kernelEntryContext(
+  #runKernelEntryOperation(
     scope: KernelVoidIngressScope,
     effects: KernelEntryEffectRegistrar,
-  ): KernelWorkerEntryContext {
-    if (!this.#kernelInstance) {
-      throw new Error("Kernel is not initialized for kernel entry");
-    }
-    return Object.freeze({
-      instance: createKernelEntryScopedInstance(
-        this.#kernelInstance,
-        scope,
-      ),
-      scope,
-      deferProtocolEffect: effects.deferProtocolEffect,
-      deferProtocolTransactionStart:
-        effects.deferProtocolTransactionStart,
-      deferObserverEffect: effects.deferObserverEffect,
-    });
+    operation: (entry: KernelWorkerEntryContext) => undefined,
+  ): undefined {
+    return operation(this.#kernelEntryContext(scope, effects));
+  }
+
+  #kernelEntryContext(scope: KernelVoidIngressScope, effects: KernelEntryEffectRegistrar): KernelWorkerEntryContext {
+    if (!this.#kernelInstance) throw new Error("Kernel is not initialized for kernel entry");
+    return { instance: createKernelEntryScopedInstance(this.#kernelInstance, scope), scope, ...effects };
   }
 
   #invokeEntryScratchExport(
