@@ -51,6 +51,7 @@ CHECK_NAMES = {
     "sdk-sandbox-macos": "Test the SDK delegation sandbox on macOS",
     "selector": "Test PR check selection",
     "shell-syntax": "Check package script syntax",
+    "source-tests": "Run the Vitest files that need no build",
     "test-classes": "Check that every Vitest file has an evidence class",
     "workflow": "Lint GitHub Actions workflows",
 }
@@ -81,6 +82,9 @@ TEST_CLASSES_PATHS = {
     "scripts/ci-pr-check.sh",
     "scripts/ci-vitest-evidence-classes.tsv",
 }
+# The Vitest files of class source-only need no kernel, package or image. They
+# read files all over the repository, so any change but these can break one.
+SOURCE_TESTS_IGNORED = ("docs/", "docs-site/", "changelog.d/", "benchmarks/", ".github/")
 # What decides which symbols libc.so needs: libc's sources, the scripts that
 # compile them, and the SDK's compiler driver and plugin with their toolchain.
 # Without this check, a libc change that libc.so cannot take shows first in a
@@ -238,6 +242,10 @@ def select(paths):
                 selected.add(("shell-syntax", path))
         if not selected and not path.endswith(".md") and not path.startswith("docs/"):
             unmatched.append(path)
+        # After that: these tests are for all paths, so they say nothing about
+        # whether somebody thought of this one.
+        if not path.startswith(SOURCE_TESTS_IGNORED) and not path.endswith(".md"):
+            selected.add(("source-tests", ""))
         for lane in {lane for lane, _ in selected}:
             matched_paths.setdefault(lane, []).append(path)
         tasks.update(selected)
