@@ -7,7 +7,7 @@ use walrus::Module;
 #[path = "support/streaming_exceptions.rs"]
 mod native;
 
-const RETIRED_STAGING_MEMORY_EXPORT: &str = "__wpk_fork_ref_exn_staging";
+const RETIRED_STAGING_MEMORY_EXPORT: &str = "__kandelo_fork_ref_exn_staging";
 
 fn codec_fixture() -> Vec<u8> {
     wat::parse_str(

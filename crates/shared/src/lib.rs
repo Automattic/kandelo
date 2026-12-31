@@ -3716,7 +3716,7 @@ pub mod abi {
     ///     it retires the thread.
     /// 73: the generator reads the resume map flag that says a side module's
     ///     continuations can suspend in the main program's storage
-    ///     (`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`).
+    ///     (`KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`).
     /// 74: the host ends a thread's sleep in an in-thread call when it ends the
     ///     process (`kernel_direct_teardown_task`), in place of the unused
     ///     `kernel_direct_wake_process`.
@@ -4948,43 +4948,43 @@ pub mod abi {
             HOST_ADAPTER_MANIFEST_VERSION, HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS,
             HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS, HOST_ADAPTER_REQUIRED_WORKER_FEATURES,
             HOST_ADAPTER_VERSION, HOST_ADAPTER_WORKER_FEATURES,
-            WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE,
-            WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE, WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
-            WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER, WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
-            WPK_FORK_EXCEPTION_CODEC_SECTION, WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
-            WPK_FORK_EXCEPTION_CODEC_VERSION, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-            WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE,
-            WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED, WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS,
-            WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-            WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-            WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-            WPK_FORK_IMPORTED_TABLES_MAGIC, WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-            WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,
-            WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS,
-            WPK_FORK_MODULE_STATE_ARENA_VERSION, WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS,
-            WPK_FORK_MODULE_STATE_CHUNK_MAGIC, WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE,
-            WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-            WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE, WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
-            WPK_FORK_MODULE_STATE_KNOWN_FLAGS, WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
-            WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
-            WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
-            WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, WPK_FORK_MODULE_STATE_POINTER_WIDTHS,
-            WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE, WPK_FORK_MODULE_STATE_RECORD_KINDS,
-            WPK_FORK_MODULE_STATE_RECORD_MAGIC, WPK_FORK_MODULE_STATE_RECORD_VERSION,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC, WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER,
-            WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION, WPK_FORK_MODULE_STATE_REQUIRED_FLAGS,
-            WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
-            WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
-            WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
-            WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT, WPK_FORK_REQUIRED_EXPORTS,
-            WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_IMPORTS,
-            extended_syscalls::SYSCALLS, wpk_fork_linked_chunk_header_size,
-            wpk_fork_linked_node_header_size, wpk_fork_module_state_chunk_header_size,
+            KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE,
+            KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE, KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
+            KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER, KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE,
+            KANDELO_FORK_EXCEPTION_CODEC_SECTION, KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
+            KANDELO_FORK_EXCEPTION_CODEC_VERSION, KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
+            KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE,
+            KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED, KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS,
+            KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE, KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+            KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+            KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+            KANDELO_FORK_IMPORTED_TABLES_MAGIC, KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+            KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC,
+            KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS, KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS,
+            KANDELO_FORK_MODULE_STATE_ARENA_VERSION, KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS,
+            KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC, KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE,
+            KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+            KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE, KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC,
+            KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS, KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
+            KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
+            KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
+            KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS,
+            KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE, KANDELO_FORK_MODULE_STATE_RECORD_KINDS,
+            KANDELO_FORK_MODULE_STATE_RECORD_MAGIC, KANDELO_FORK_MODULE_STATE_RECORD_VERSION,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC, KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER,
+            KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION, KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS,
+            KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+            KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
+            KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
+            KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT, KANDELO_FORK_REQUIRED_EXPORTS,
+            KANDELO_FORK_PROCESS_IMPORT, KANDELO_FORK_REQUIRED_IMPORTS,
+            extended_syscalls::SYSCALLS, kandelo_fork_linked_chunk_header_size,
+            kandelo_fork_linked_node_header_size, kandelo_fork_module_state_chunk_header_size,
         };
         use crate::Syscall;
 
@@ -5147,25 +5147,25 @@ pub mod abi {
                 Some(crate::fork_contract::Mode::Vfork),
             );
             assert_eq!(crate::fork_contract::Mode::from_u32(2), None);
-            assert_eq!(WPK_FORK_PROCESS_IMPORT.module, "kernel");
-            assert_eq!(WPK_FORK_PROCESS_IMPORT.name, "kernel_fork");
-            assert_eq!(WPK_FORK_PROCESS_IMPORT.params, &[super::ProgramArtifactValueType::I32]);
-            assert_eq!(WPK_FORK_PROCESS_IMPORT.results, &[super::ProgramArtifactValueType::I32]);
+            assert_eq!(KANDELO_FORK_PROCESS_IMPORT.module, "kernel");
+            assert_eq!(KANDELO_FORK_PROCESS_IMPORT.name, "kernel_fork");
+            assert_eq!(KANDELO_FORK_PROCESS_IMPORT.params, &[super::ProgramArtifactValueType::I32]);
+            assert_eq!(KANDELO_FORK_PROCESS_IMPORT.results, &[super::ProgramArtifactValueType::I32]);
 
-            assert_eq!(WPK_FORK_LINKED_FRAME_FORMAT_MAGIC, *b"KLCF");
-            assert_eq!(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, 24);
-            assert_eq!(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS, 1);
-            assert_eq!(WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, &[4, 8]);
-            assert_eq!(wpk_fork_linked_chunk_header_size(4), Some(32));
-            assert_eq!(wpk_fork_linked_node_header_size(4), Some(24));
-            assert_eq!(wpk_fork_linked_chunk_header_size(8), Some(56));
-            assert_eq!(wpk_fork_linked_node_header_size(8), Some(32));
-            assert_eq!(wpk_fork_linked_chunk_header_size(16), None);
-            assert_eq!(wpk_fork_linked_node_header_size(16), None);
+            assert_eq!(KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC, *b"KLCF");
+            assert_eq!(KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, 24);
+            assert_eq!(KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS, 1);
+            assert_eq!(KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS, &[4, 8]);
+            assert_eq!(kandelo_fork_linked_chunk_header_size(4), Some(32));
+            assert_eq!(kandelo_fork_linked_node_header_size(4), Some(24));
+            assert_eq!(kandelo_fork_linked_chunk_header_size(8), Some(56));
+            assert_eq!(kandelo_fork_linked_node_header_size(8), Some(32));
+            assert_eq!(kandelo_fork_linked_chunk_header_size(16), None);
+            assert_eq!(kandelo_fork_linked_node_header_size(16), None);
 
-            assert_eq!(WPK_FORK_REQUIRED_IMPORTS.len(), 30);
+            assert_eq!(KANDELO_FORK_REQUIRED_IMPORTS.len(), 30);
             let mut previous_import = ("", "");
-            for requirement in WPK_FORK_REQUIRED_IMPORTS {
+            for requirement in KANDELO_FORK_REQUIRED_IMPORTS {
                 let current = (requirement.module, requirement.name);
                 assert!(
                     previous_import < current,
@@ -5175,9 +5175,9 @@ pub mod abi {
                 previous_import = current;
             }
 
-            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 19);
+            assert_eq!(KANDELO_FORK_REQUIRED_EXPORTS.len(), 19);
             let mut previous_export = "";
-            for requirement in WPK_FORK_REQUIRED_EXPORTS {
+            for requirement in KANDELO_FORK_REQUIRED_EXPORTS {
                 assert!(
                     previous_export < requirement.name,
                     "fork exports must be sorted and unique: \
@@ -5190,27 +5190,27 @@ pub mod abi {
 
         #[test]
         fn module_state_recipe_contract_is_complete_and_sorted() {
-            assert_eq!(WPK_FORK_MODULE_STATE_FORMAT_MAGIC, *b"KFMD");
-            assert_eq!(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE, 24);
-            assert_eq!(WPK_FORK_MODULE_STATE_REQUIRED_FLAGS, 0b111);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC, *b"KFMD");
+            assert_eq!(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE, 24);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS, 0b111);
             assert_eq!(
-                WPK_FORK_MODULE_STATE_KNOWN_FLAGS,
-                WPK_FORK_MODULE_STATE_REQUIRED_FLAGS
+                KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS,
+                KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS
             );
-            assert_eq!(WPK_FORK_MODULE_STATE_ARENA_VERSION, 1);
-            assert_eq!(WPK_FORK_MODULE_STATE_RECORD_VERSION, 1);
-            assert_eq!(WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET, 1);
-            assert_eq!(WPK_FORK_MODULE_STATE_CHUNK_MAGIC, *b"KFMC");
-            assert_eq!(WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS, 0b11);
-            assert_eq!(WPK_FORK_MODULE_STATE_RECORD_MAGIC, *b"KFMR");
-            assert_eq!(WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE, 24);
-            assert_eq!(WPK_FORK_MODULE_STATE_POINTER_WIDTHS, &[4, 8]);
-            assert_eq!(wpk_fork_module_state_chunk_header_size(4), Some(40));
-            assert_eq!(wpk_fork_module_state_chunk_header_size(8), Some(56));
-            assert_eq!(wpk_fork_module_state_chunk_header_size(16), None);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_ARENA_VERSION, 1);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_RECORD_VERSION, 1);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET, 1);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC, *b"KFMC");
+            assert_eq!(KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS, 0b11);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_RECORD_MAGIC, *b"KFMR");
+            assert_eq!(KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE, 24);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS, &[4, 8]);
+            assert_eq!(kandelo_fork_module_state_chunk_header_size(4), Some(40));
+            assert_eq!(kandelo_fork_module_state_chunk_header_size(8), Some(56));
+            assert_eq!(kandelo_fork_module_state_chunk_header_size(16), None);
 
             let mut previous_number = 0;
-            for kind in WPK_FORK_MODULE_STATE_RECORD_KINDS {
+            for kind in KANDELO_FORK_MODULE_STATE_RECORD_KINDS {
                 assert!(
                     previous_number < kind.number,
                     "module-state record kinds must be sorted and unique"
@@ -5218,49 +5218,49 @@ pub mod abi {
                 assert!(!kind.name.is_empty());
                 previous_number = kind.number;
             }
-            assert_eq!(WPK_FORK_MODULE_STATE_RECORD_KINDS.len(), 13);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_RECORD_KINDS.len(), 13);
 
-            assert_eq!(WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, 32);
-            assert_eq!(WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE, 40);
-            assert_eq!(WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE, 32);
-            assert_eq!(WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE, 56);
-            assert_eq!(WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE, 8);
-            assert_eq!(WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE, 8);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER, 1);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC, *b"KFRE");
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION, 2);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE, 40);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE, 8);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION, 1);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE, 24);
-            assert_eq!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY, 4080);
-            assert_eq!(WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC, *b"KFAC");
-            assert_eq!(WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER, 3);
-            assert_eq!(WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE, 24);
-            assert_eq!(WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE, 16);
-            assert_eq!(WPK_FORK_IMPORTED_GLOBALS_MAGIC, *b"KFIG");
-            assert_eq!(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, 16);
-            assert_eq!(WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE, 24);
-            assert_eq!(WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, 0b11);
-            assert_eq!(WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, 0b01);
-            assert_eq!(WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED, 0b10);
-            assert_eq!(WPK_FORK_IMPORTED_TABLES_MAGIC, *b"KFIT");
-            assert_eq!(WPK_FORK_IMPORTED_TABLES_HEADER_SIZE, 16);
-            assert_eq!(WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE, 24);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, 32);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE, 40);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE, 32);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE, 56);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE, 8);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE, 8);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER, 1);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC, *b"KFRE");
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION, 2);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE, 40);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE, 8);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION, 1);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE, 24);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY, 4080);
+            assert_eq!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC, *b"KFAC");
+            assert_eq!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER, 3);
+            assert_eq!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE, 24);
+            assert_eq!(KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE, 16);
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBALS_MAGIC, *b"KFIG");
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE, 16);
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE, 24);
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, 0b11);
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, 0b01);
+            assert_eq!(KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED, 0b10);
+            assert_eq!(KANDELO_FORK_IMPORTED_TABLES_MAGIC, *b"KFIT");
+            assert_eq!(KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE, 16);
+            assert_eq!(KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE, 24);
             assert_eq!(
-                WPK_FORK_EXCEPTION_CODEC_SECTION,
-                "kandelo.wpk_fork.exception_codec"
+                KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+                "kandelo.fork.exception_codec"
             );
-            assert_eq!(WPK_FORK_EXCEPTION_CODEC_VERSION, 1);
-            assert_eq!(WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE, 8);
-            assert_eq!(WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE, 16);
+            assert_eq!(KANDELO_FORK_EXCEPTION_CODEC_VERSION, 1);
+            assert_eq!(KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE, 8);
+            assert_eq!(KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE, 16);
             assert_eq!(
-                WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-                "__wpk_fork_module_activation"
+                KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
+                "__kandelo_fork_module_activation"
             );
-            assert_eq!(WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT, 4);
-            assert_eq!(WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT, 20);
-            assert_eq!(WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT, 10);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT, 4);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT, 20);
+            assert_eq!(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT, 10);
         }
 
         fn assert_sorted_unique(items: &[&str]) {

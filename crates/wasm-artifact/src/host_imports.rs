@@ -31,14 +31,14 @@ pub fn provided() -> impl Iterator<Item = (&'static str, DescriptorKind)> {
             HostEnvImportKind::Table => DescriptorKind::Table,
             HostEnvImportKind::Tag => DescriptorKind::Tag,
         }))
-        .chain(abi::WPK_FORK_REQUIRED_IMPORTS.iter()
+        .chain(abi::KANDELO_FORK_REQUIRED_IMPORTS.iter()
             .filter(move |import| env(import.module))
             .map(|import| (import.name, DescriptorKind::Function)))
-        .chain(abi::WPK_FORK_GLOBAL_IMPORTS.iter()
+        .chain(abi::KANDELO_FORK_GLOBAL_IMPORTS.iter()
             .filter(move |import| env(import.module))
             .map(|import| (import.name, DescriptorKind::Global)))
-        .chain((abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE == "env")
-            .then_some((abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME, DescriptorKind::Tag)))
+        .chain((abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE == "env")
+            .then_some((abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME, DescriptorKind::Tag)))
 }
 
 pub fn is_wasi(facts: &ArtifactFacts) -> bool {

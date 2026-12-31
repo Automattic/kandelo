@@ -20,9 +20,9 @@ pub struct Module {
     /// The program itself is module 0.
     pub id: u32,
     /// How much room it needs to save its globals
-    /// (`WPK_FORK_LINKED_FRAME_FORMAT_SECTION`).
+    /// (`KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION`).
     pub prefix: u32,
-    /// The size of its largest frame (`WPK_FORK_RESUME_HEADER_SECTION`).
+    /// The size of its largest frame (`KANDELO_FORK_RESUME_HEADER_SECTION`).
     pub largest_frame: u32,
 }
 
@@ -431,4 +431,4 @@ impl Forks {
 }
 
 /// The record that names the saved stack of each module.
-pub(crate) const STACKS_OWNER: u32 = abi::WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER;
+pub(crate) const STACKS_OWNER: u32 = abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER;

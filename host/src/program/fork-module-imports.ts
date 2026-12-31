@@ -8,26 +8,26 @@
 import type { ForkCore } from "./fork-core";
 import type { ForkReferences } from "./fork-references";
 import {
-  WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
-  WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
-  WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-  WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_SECTION,
-  WPK_FORK_IMPORTED_GLOBALS_VERSION,
-  WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_MAGIC,
-  WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_SECTION,
-  WPK_FORK_IMPORTED_TABLES_VERSION,
-  WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-  WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
-  WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
-  WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
-  WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+  KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
+  KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
+  KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+  KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+  KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
+  KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+  KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_SECTION,
+  KANDELO_FORK_IMPORTED_TABLES_VERSION,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+  KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
+  KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
+  KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+  KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../generated/abi";
 
 /** A global or table that a module imports, with the number (`owner`) by which its fork state names it. */
@@ -36,7 +36,7 @@ interface ForkImport {
   readonly module: string;
   readonly name: string;
   readonly owner: number;
-  /** `WPK_FORK_MODULE_STATE_GLOBAL_TYPE_*`; of a table's elements. */
+  /** `KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_*`; of a table's elements. */
   readonly type: number;
   readonly mutable: boolean;
 }
@@ -44,15 +44,15 @@ interface ForkImport {
 const SECTIONS = [
   {
     table: false,
-    name: WPK_FORK_IMPORTED_GLOBALS_SECTION, magic: WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-    version: WPK_FORK_IMPORTED_GLOBALS_VERSION, header: WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-    record: WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+    name: KANDELO_FORK_IMPORTED_GLOBALS_SECTION, magic: KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+    version: KANDELO_FORK_IMPORTED_GLOBALS_VERSION, header: KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+    record: KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
   },
   {
     table: true,
-    name: WPK_FORK_IMPORTED_TABLES_SECTION, magic: WPK_FORK_IMPORTED_TABLES_MAGIC,
-    version: WPK_FORK_IMPORTED_TABLES_VERSION, header: WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-    record: WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+    name: KANDELO_FORK_IMPORTED_TABLES_SECTION, magic: KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+    version: KANDELO_FORK_IMPORTED_TABLES_VERSION, header: KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+    record: KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
   },
 ] as const;
 
@@ -79,7 +79,7 @@ export function readForkImports(module: WebAssembly.Module): readonly ForkImport
       if (owner === 0 || size !== record + moduleBytes + nameBytes || at + size > bytes.length) throw damaged();
       imports.push({
         table, owner, type: bytes[at + 8]!,
-        mutable: table || (bytes[at + 9]! & WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE) !== 0,
+        mutable: table || (bytes[at + 9]! & KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE) !== 0,
         module: text.decode(bytes.subarray(names, names + moduleBytes)),
         name: text.decode(bytes.subarray(names + moduleBytes, at + size)),
       });
@@ -118,7 +118,7 @@ const tableCatalogs = new WeakMap<WebAssembly.Instance, readonly CatalogedTable[
 export function tableCatalog(instance: WebAssembly.Instance, label: string): readonly CatalogedTable[] {
   let tables = tableCatalogs.get(instance);
   if (tables === undefined) {
-    tables = Array.from(catalog(instance, WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX), ([ownerId, table]) => {
+    tables = Array.from(catalog(instance, KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX), ([ownerId, table]) => {
       if (!(table instanceof WebAssembly.Table) || !(ownerId > 0)) {
         throw new Error(`${label}: a module exports something else than its table ${ownerId}`);
       }
@@ -184,8 +184,8 @@ const key = (table: boolean, activationId: number, owner: number): string => `${
 const nameKey = (module: string, name: string): string => `${module}\0${name}`;
 
 const REFERENCES: readonly number[] = [
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
 ];
 
 /** The modules of one thread, as far as their imported globals and tables go. */
@@ -202,11 +202,11 @@ export class ForkModuleImports {
     const sources = new Map<string, { from: From; value: bigint }>();
     const globals = new Map<string, DataView>();
     for (const { kind, activationId, ownerId, payload } of core.records(root)) {
-      const isTable = kind === WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS;
+      const isTable = kind === KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS;
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-      if (isTable || kind === WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS) {
+      if (isTable || kind === KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS) {
         sources.set(key(isTable, activationId, ownerId), { from: view.getUint32(0, true), value: view.getBigUint64(8, true) });
-      } else if (kind === WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL) {
+      } else if (kind === KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL) {
         globals.set(key(false, activationId, ownerId), view);
       }
     }
@@ -273,10 +273,10 @@ export class ForkModuleImports {
         return BigInt.asIntN(64, value);
       case From.Reference:
         return this.#saved!.references.materialize(
-          this.#savedGlobal(activationId, entry).getUint32(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, true), entry.type);
+          this.#savedGlobal(activationId, entry).getUint32(KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, true), entry.type);
       case From.Module: {
         const [source, owner] = [Number(value >> 32n), Number(value & 0xffff_ffffn)];
-        const prefix = entry.table ? WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX : WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX;
+        const prefix = entry.table ? KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX : KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX;
         const found = this.#loaded.get(source)?.instance.exports[`${prefix}${owner}`];
         if (!(found instanceof (entry.table ? WebAssembly.Table : WebAssembly.Global))) {
           throw new Error(`${this.label}: module ${activationId} imports ${entry.module}.${entry.name} from module ${source}, `
@@ -291,7 +291,7 @@ export class ForkModuleImports {
 
   #savedGlobal(activationId: number, { module, name, owner, type }: ForkImport): DataView {
     const view = this.#saved!.globals.get(key(false, activationId, owner));
-    if (view === undefined || view.byteLength < WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4 || view.getUint8(0) !== type) {
+    if (view === undefined || view.byteLength < KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4 || view.getUint8(0) !== type) {
       throw new Error(`${this.label}: a fork did not save global ${module}.${name} of module ${activationId}`);
     }
     return view;
@@ -311,7 +311,7 @@ export class ForkModuleImports {
       // A module exports those that it imports, too.
       const imported = new Set(list.map(({ table, owner }) => key(table, 0, owner)));
       for (const [table, prefix] of [
-        [false, WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX], [true, WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX],
+        [false, KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX], [true, KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX],
       ] as const) {
         for (const [owner, value] of catalog(loaded.instance, prefix)) {
           if (!imported.has(key(table, 0, owner))) this.#owners.set(value as object, [activationId, owner]);
@@ -327,8 +327,8 @@ export class ForkModuleImports {
         view.setBigUint64(8, value, true);
         core.appendRecord({
           kind: table
-            ? WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS
-            : WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
+            ? KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS
+            : KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
           activationId, ownerId: owner, payload,
         });
       }
@@ -337,7 +337,7 @@ export class ForkModuleImports {
 
   #sourceOf(activationId: number, { instance, numbers }: Loaded, entry: ForkImport): Source[] {
     const is = (from: From, bits: bigint): Source[] => [{ import: entry, from, value: BigInt.asUintN(64, bits) }];
-    const prefix = entry.table ? WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX : WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX;
+    const prefix = entry.table ? KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX : KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX;
     const value = instance.exports[`${prefix}${entry.owner}`];
     if (!(value instanceof (entry.table ? WebAssembly.Table : WebAssembly.Global))) {
       throw new Error(`${this.label}: module ${activationId} does not export its import ${entry.module}.${entry.name}`);

@@ -57,7 +57,7 @@ index 72c6b96e72f8ef13956d2d5fdda037cdfa9dd048..6ce6fd8b9646cafd2e6a6bc8f047d6bb
  	if r.Type() == objabi.R_WASMFCALL {
 @@ -887,16 +888,6 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  		threadSlotsFuncIdx = uint32(len(hostImports)) + uint32(len(fns))
- 		fns = append(fns, &wasmFunc{Name: "__wasm_posix_thread_slots", Type: slotsType, Code: body.Bytes()})
+ 		fns = append(fns, &wasmFunc{Name: "__kandelo_thread_slots", Type: slotsType, Code: body.Bytes()})
  	}
 -	var preallocateThreadSlotsFuncIdx uint32
 -	if buildcfg.GOOS == "kandelo" {
@@ -67,7 +67,7 @@ index 72c6b96e72f8ef13956d2d5fdda037cdfa9dd048..6ce6fd8b9646cafd2e6a6bc8f047d6bb
 -		writeI32Const(&body, 1)
 -		body.WriteByte(0x0b)
 -		preallocateThreadSlotsFuncIdx = uint32(len(hostImports)) + uint32(len(fns))
--		fns = append(fns, &wasmFunc{Name: "__wasm_posix_preallocate_thread_slots", Type: markerType, Code: body.Bytes()})
+-		fns = append(fns, &wasmFunc{Name: "__kandelo_preallocate_thread_slots", Type: markerType, Code: body.Bytes()})
 -	}
  	var initTLSFuncIdx, startTLSFuncIdx uint32
  	if buildcfg.GOOS == "kandelo" && len(ctxt.WasmTLSTemplate) != 0 {
@@ -153,8 +153,8 @@ index 72c6b96e72f8ef13956d2d5fdda037cdfa9dd048..6ce6fd8b9646cafd2e6a6bc8f047d6bb
  		// table as __indirect_function_table. Linear memory is NOT exported
  		// here; it is imported from env.memory (see writeImportSec).
  		// The export count is entry(1) + WasmExports + __abi_version(1) +
--		// __wasm_posix_thread_slots(1) + preallocation marker(1) +
-+		// __wasm_posix_thread_slots(1) +
+-		// __kandelo_thread_slots(1) + preallocation marker(1) +
++		// __kandelo_thread_slots(1) +
  		// __tls_base(1) + __heap_base(1) +
  		// __indirect_function_table(1).
 -		exportCount := 7 + len(ldr.WasmExports) + len(cExports)
@@ -163,10 +163,10 @@ index 72c6b96e72f8ef13956d2d5fdda037cdfa9dd048..6ce6fd8b9646cafd2e6a6bc8f047d6bb
  		if bootstrap != 0 && ldr.AttrReachable(bootstrap) {
  			exportCount++
 @@ -1407,9 +1432,6 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
- 		writeName(ctxt.Out, "__wasm_posix_thread_slots")   // pthread slot declaration
+ 		writeName(ctxt.Out, "__kandelo_thread_slots")   // pthread slot declaration
  		ctxt.Out.WriteByte(0x00)                           // func export
  		writeUleb128(ctxt.Out, uint64(threadSlotsFuncIdx)) // funcidx
--		writeName(ctxt.Out, "__wasm_posix_preallocate_thread_slots")
+-		writeName(ctxt.Out, "__kandelo_preallocate_thread_slots")
 -		ctxt.Out.WriteByte(0x00)
 -		writeUleb128(ctxt.Out, uint64(preallocateThreadSlotsFuncIdx))
  		if initTLSFuncIdx != 0 {

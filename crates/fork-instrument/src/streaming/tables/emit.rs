@@ -14,10 +14,10 @@ const INDEX: u32 = 6;
 const PAGE: u32 = 7;
 const PAGES: u32 = 8;
 const ORDINAL: u32 = 9;
-pub(super) const SHIFT: i64 = abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT as i64;
+pub(super) const SHIFT: i64 = abi::KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT as i64;
 const PAGE_SIZE: i64 = 1 << SHIFT;
-const RECIPES: u64 = (abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE
-    + abi::WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE) as u64;
+const RECIPES: u64 = (abi::KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE
+    + abi::KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE) as u64;
 pub(super) struct Body<'a> {
     pub(super) plan: &'a NativeTableState,
     pub(super) function: Function,

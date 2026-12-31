@@ -213,7 +213,7 @@ pub fn analyze<'a>(
 /// WHY: no main-program function can fork. A side module could only fork
 /// through its own `env.fork` import, which the hosts coordinate only for a
 /// main program with the dynamic-linker fork role
-/// (`WPK_FORK_CAP_DYLINK_MAIN`). That role requires the fork entry, so the
+/// (`KANDELO_FORK_CAP_DYLINK_MAIN`). That role requires the fork entry, so the
 /// hosts refuse such side modules at dlopen and no main-program frame is
 /// ever on a fork path.
 fn no_fork_entry(analysis: &mut Analysis<'_>) {

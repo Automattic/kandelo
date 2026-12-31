@@ -77,7 +77,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         failures.extend(object_type_failure(facts));
     }
 
-    for requirement in abi::WPK_FORK_REQUIRED_EXPORTS {
+    for requirement in abi::KANDELO_FORK_REQUIRED_EXPORTS {
         if facts
             .function_exports
             .get(requirement.name)
@@ -89,7 +89,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             ));
         }
     }
-    let missing_exports: Vec<&str> = abi::WPK_FORK_REQUIRED_EXPORTS
+    let missing_exports: Vec<&str> = abi::KANDELO_FORK_REQUIRED_EXPORTS
         .iter()
         .map(|export| export.name)
         .chain([abi::INIT_MEMORY_EXPORT])
@@ -103,7 +103,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     }
 
     if facts.imports_kernel_fork {
-        let fork = abi::WPK_FORK_PROCESS_IMPORT;
+        let fork = abi::KANDELO_FORK_PROCESS_IMPORT;
         let identity = format!("{}.{}", fork.module, fork.name);
         let signatures = function_import_types(facts, fork.module, fork.name);
         if signatures.len() != 1 {
@@ -126,7 +126,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     match facts.linked_frame_descriptors.as_slice() {
         [] => failures.push(format!(
             "missing required {} descriptor",
-            abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION
+            abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION
         )),
         [descriptor] => match linked_frame_pointer_width(descriptor) {
             Ok(width) => pointer_width = Some(width),
@@ -135,7 +135,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         descriptors => failures.push(format!(
             "has {} {} descriptors, expected exactly one",
             descriptors.len(),
-            abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION
+            abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION
         )),
     }
     failures.extend(module_state_failures(
@@ -147,7 +147,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     if let [header] = &facts.resume_headers[..]
         && largest_frame(header).is_none()
     {
-        failures.push(format!("{} is malformed or unsupported", abi::WPK_FORK_RESUME_HEADER_SECTION));
+        failures.push(format!("{} is malformed or unsupported", abi::KANDELO_FORK_RESUME_HEADER_SECTION));
     }
 
     let has_function_import = |module: &str, name: &str| {
@@ -155,13 +155,13 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             .function_imports
             .contains_key(&format!("{module}.{name}"))
     };
-    let any_runtime_import = abi::WPK_FORK_REQUIRED_IMPORTS
+    let any_runtime_import = abi::KANDELO_FORK_REQUIRED_IMPORTS
         .iter()
         .any(|import| has_function_import(import.module, import.name));
     let unwind_tag = format!(
         "{}.{}",
-        abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
+        abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+        abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
     );
     let saves_frames = declares_fork_resume(facts);
     // The imports serve optional state (table mutation, GC and exception
@@ -175,7 +175,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         failures.extend(unwind_transport_failures(facts, saves_frames));
     }
     if uses_runtime {
-        for requirement in abi::WPK_FORK_REQUIRED_IMPORTS {
+        for requirement in abi::KANDELO_FORK_REQUIRED_IMPORTS {
             let identity = format!("{}.{}", requirement.module, requirement.name);
             if facts
                 .function_imports
@@ -202,7 +202,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
                 memories.len()
             )),
         }
-        for requirement in abi::WPK_FORK_REQUIRED_EXPORTS {
+        for requirement in abi::KANDELO_FORK_REQUIRED_EXPORTS {
             if let Some([signature]) = facts
                 .function_export_types
                 .get(requirement.name)
@@ -227,7 +227,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             }
         }
         if uses_runtime {
-            for requirement in abi::WPK_FORK_REQUIRED_IMPORTS {
+            for requirement in abi::KANDELO_FORK_REQUIRED_IMPORTS {
                 if let [(params, results)] =
                     function_import_types(facts, requirement.module, requirement.name).as_slice()
                     && !types_match(
@@ -334,18 +334,18 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 
 /// Validate the linked-frame descriptor and return its pointer width.
 fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
-    let size = abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE;
+    let size = abi::KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE;
     if descriptor.len() != usize::from(size) {
         return Err(format!(
             "linked-frame descriptor has {} bytes, expected {size}",
             descriptor.len()
         ));
     }
-    if descriptor[..4] != abi::WPK_FORK_LINKED_FRAME_FORMAT_MAGIC {
+    if descriptor[..4] != abi::KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC {
         return Err(String::from("linked-frame descriptor has invalid magic"));
     }
     let version = u16_at(descriptor, 4);
-    if version != abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION {
+    if version != abi::KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION {
         return Err(format!(
             "linked-frame descriptor version {version} is unsupported"
         ));
@@ -357,26 +357,26 @@ fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
         ));
     }
     let pointer_width = descriptor[8];
-    if !abi::WPK_FORK_LINKED_FRAME_POINTER_WIDTHS.contains(&pointer_width) {
+    if !abi::KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS.contains(&pointer_width) {
         return Err(format!(
             "linked-frame descriptor pointer width {pointer_width} is unsupported"
         ));
     }
-    if descriptor[9] != abi::WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT {
+    if descriptor[9] != abi::KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT {
         return Err(format!(
             "linked-frame descriptor alignment {} is unsupported",
             descriptor[9]
         ));
     }
     let flags = u16_at(descriptor, 10);
-    if flags != abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS {
+    if flags != abi::KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS {
         return Err(format!(
             "linked-frame descriptor flags 0x{flags:x} do not equal required flags 0x{:x}",
-            abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS
+            abi::KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS
         ));
     }
-    if Some(u32_at(descriptor, 12)) != abi::wpk_fork_linked_chunk_header_size(pointer_width)
-        || Some(u32_at(descriptor, 16)) != abi::wpk_fork_linked_node_header_size(pointer_width)
+    if Some(u32_at(descriptor, 12)) != abi::kandelo_fork_linked_chunk_header_size(pointer_width)
+        || Some(u32_at(descriptor, 16)) != abi::kandelo_fork_linked_node_header_size(pointer_width)
     {
         return Err(format!(
             "linked-frame descriptor header sizes do not match its {pointer_width}-byte pointer width"
@@ -404,12 +404,12 @@ pub fn saved_frames(facts: &ArtifactFacts) -> Option<SavedFrames> {
     Some(SavedFrames { prefix: u32_at(format, 20), largest: largest_frame(header)? })
 }
 
-/// Read `abi::WPK_FORK_RESUME_HEADER_SECTION`.
+/// Read `abi::KANDELO_FORK_RESUME_HEADER_SECTION`.
 fn largest_frame(header: &[u8]) -> Option<u32> {
-    let known = header.len() == abi::WPK_FORK_RESUME_HEADER_SIZE
-        && header.starts_with(&abi::WPK_FORK_RESUME_HEADER_MAGIC)
-        && u16_at(header, 4) == abi::WPK_FORK_RESUME_HEADER_VERSION;
-    known.then(|| u32_at(header, abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET))
+    let known = header.len() == abi::KANDELO_FORK_RESUME_HEADER_SIZE
+        && header.starts_with(&abi::KANDELO_FORK_RESUME_HEADER_MAGIC)
+        && u16_at(header, 4) == abi::KANDELO_FORK_RESUME_HEADER_VERSION;
+    known.then(|| u32_at(header, abi::KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET))
 }
 
 /// Whether the module saves frames, which it does in storage of the host.
@@ -444,13 +444,13 @@ pub(crate) fn claimed_capabilities(facts: &ArtifactFacts) -> Result<Option<u8>, 
     let [version, flags] = capability[..] else {
         return Err(WrongClaim::Bytes(capability.len()));
     };
-    if version != abi::WPK_FORK_CAPABILITIES_VERSION {
+    if version != abi::KANDELO_FORK_CAPABILITIES_VERSION {
         return Err(WrongClaim::Version(version));
     }
-    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
+    if flags & !abi::KANDELO_FORK_CAP_KNOWN_MASK != 0 {
         return Err(WrongClaim::UnknownFlags(flags));
     }
-    match (flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0, declares_fork_resume(facts)) {
+    match (flags & abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME != 0, declares_fork_resume(facts)) {
         (true, false) => return Err(WrongClaim::NoFrameStorage),
         (false, true) => return Err(WrongClaim::NoOnDemandResume),
         _ => {}
@@ -459,8 +459,8 @@ pub(crate) fn claimed_capabilities(facts: &ArtifactFacts) -> Result<Option<u8>, 
 }
 
 fn capability_failure(facts: &ArtifactFacts) -> Option<String> {
-    let section = abi::WPK_FORK_CAPABILITIES_SECTION;
-    let required = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
+    let section = abi::KANDELO_FORK_CAPABILITIES_SECTION;
+    let required = abi::KANDELO_FORK_CAP_REQUIRED_FLAGS;
     Some(match claimed_capabilities(facts) {
         Ok(Some(flags)) if flags & required == required => return None,
         Ok(Some(flags)) => format!(
@@ -476,7 +476,7 @@ fn capability_failure(facts: &ArtifactFacts) -> Option<String> {
         ),
         Err(WrongClaim::NoOnDemandResume) => format!(
             "{} requires the on-demand resume capability bit 0x{:x}",
-            fork_resume::MODULE, abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+            fork_resume::MODULE, abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME
         ),
     })
 }
@@ -485,8 +485,8 @@ fn unwind_transport_failures(facts: &ArtifactFacts, has_frames: bool) -> Vec<Str
     let mut failures = Vec::new();
     let identity = format!(
         "{}.{}",
-        abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
+        abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+        abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
     );
     // Every instrumented frame catches the unwind tag, so a module with the
     // linked-frame imports must import it. Without frames, no code throws or
@@ -511,9 +511,9 @@ fn unwind_transport_failures(facts: &ArtifactFacts, has_frames: bool) -> Vec<Str
         )),
     }
 
-    let section = abi::WPK_FORK_UNWIND_TRANSPORT_SECTION;
-    let version = abi::WPK_FORK_UNWIND_TRANSPORT_VERSION;
-    let arity = abi::WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY;
+    let section = abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION;
+    let version = abi::KANDELO_FORK_UNWIND_TRANSPORT_VERSION;
+    let arity = abi::KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY;
     match facts.unwind_transport_descriptors.as_slice() {
         [] => failures.push(format!("missing required {section} descriptor")),
         [descriptor] => {
@@ -530,7 +530,7 @@ fn unwind_transport_failures(facts: &ArtifactFacts, has_frames: bool) -> Vec<Str
 }
 
 fn module_state_failures(descriptors: &[Vec<u8>], frame_pointer_width: Option<u8>) -> Vec<String> {
-    let section = abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION;
+    let section = abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION;
     let bytes = match descriptors {
         [] => return alloc::vec![format!("missing required {section} descriptor")],
         [bytes] => bytes,
@@ -541,14 +541,14 @@ fn module_state_failures(descriptors: &[Vec<u8>], frame_pointer_width: Option<u8
             )];
         }
     };
-    let size = abi::WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE;
+    let size = abi::KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE;
     if bytes.len() != usize::from(size) {
         return alloc::vec![format!(
             "{section} has {} bytes, expected {size}",
             bytes.len()
         )];
     }
-    if bytes[..4] != abi::WPK_FORK_MODULE_STATE_FORMAT_MAGIC {
+    if bytes[..4] != abi::KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC {
         return alloc::vec![format!("{section} has invalid magic")];
     }
     let version = u16_at(bytes, 4);
@@ -562,13 +562,13 @@ fn module_state_failures(descriptors: &[Vec<u8>], frame_pointer_width: Option<u8
     let reserved = u32_at(bytes, 20);
 
     let mut failures = Vec::new();
-    if version != abi::WPK_FORK_MODULE_STATE_FORMAT_VERSION {
+    if version != abi::KANDELO_FORK_MODULE_STATE_FORMAT_VERSION {
         failures.push(format!("{section} version {version} is unsupported"));
     }
     if declared_size != size {
         failures.push(format!("{section} declares size {declared_size}"));
     }
-    if !abi::WPK_FORK_MODULE_STATE_POINTER_WIDTHS.contains(&pointer_width) {
+    if !abi::KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS.contains(&pointer_width) {
         failures.push(format!(
             "{section} pointer width {pointer_width} is unsupported"
         ));
@@ -577,26 +577,26 @@ fn module_state_failures(descriptors: &[Vec<u8>], frame_pointer_width: Option<u8
             "{section} pointer width {pointer_width} does not match linked frames {expected}"
         ));
     }
-    if alignment != abi::WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT {
+    if alignment != abi::KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT {
         failures.push(format!("{section} alignment {alignment} is unsupported"));
     }
-    if flags != abi::WPK_FORK_MODULE_STATE_REQUIRED_FLAGS {
+    if flags != abi::KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS {
         failures.push(format!(
             "{section} flags 0x{flags:x} do not equal required flags 0x{:x}",
-            abi::WPK_FORK_MODULE_STATE_REQUIRED_FLAGS
+            abi::KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS
         ));
     }
-    if arena_version != abi::WPK_FORK_MODULE_STATE_ARENA_VERSION {
+    if arena_version != abi::KANDELO_FORK_MODULE_STATE_ARENA_VERSION {
         failures.push(format!(
             "{section} arena version {arena_version} is unsupported"
         ));
     }
-    if record_version != abi::WPK_FORK_MODULE_STATE_RECORD_VERSION {
+    if record_version != abi::KANDELO_FORK_MODULE_STATE_RECORD_VERSION {
         failures.push(format!(
             "{section} record version {record_version} is unsupported"
         ));
     }
-    if root_word != abi::WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET {
+    if root_word != abi::KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET {
         failures.push(format!("{section} root word {root_word} is unsupported"));
     }
     if reserved != 0 {
@@ -606,7 +606,7 @@ fn module_state_failures(descriptors: &[Vec<u8>], frame_pointer_width: Option<u8
 }
 
 fn exception_codec_failures(descriptors: &[Vec<u8>]) -> Vec<String> {
-    let section = abi::WPK_FORK_EXCEPTION_CODEC_SECTION;
+    let section = abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION;
     let bytes = match descriptors {
         [] => return alloc::vec![format!("missing required {section} descriptor")],
         [bytes] => bytes,
@@ -617,13 +617,13 @@ fn exception_codec_failures(descriptors: &[Vec<u8>]) -> Vec<String> {
             )];
         }
     };
-    let header = usize::from(abi::WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE);
-    let record = usize::from(abi::WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE);
+    let header = usize::from(abi::KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE);
+    let record = usize::from(abi::KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE);
     if bytes.len() < header {
         return alloc::vec![format!("{section} descriptor is truncated")];
     }
     let mut failures = Vec::new();
-    if bytes[0] != abi::WPK_FORK_EXCEPTION_CODEC_VERSION {
+    if bytes[0] != abi::KANDELO_FORK_EXCEPTION_CODEC_VERSION {
         failures.push(format!("{section} version {} is unsupported", bytes[0]));
     }
     if bytes[1] != 0 || u16_at(bytes, 2) != 0 {
@@ -844,35 +844,35 @@ fn malformed_catalog_exports(
 fn imported_global_needs_recipe(global: &GlobalImport) -> bool {
     let shared = global.module == continuation_library::MODULE
         && continuation_library::is_global(&global.name);
-    let codec = global.module == abi::WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE
-        && (global.name == abi::WPK_FORK_EXCEPTION_IMPORT_ACTIVATION
+    let codec = global.module == abi::KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE
+        && (global.name == abi::KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION
             || global.name == "__channel_base"
             // This immutable control address is reconstructed by each host
             // Worker from the ABI-defined process channel layout.
-            || global.name == "__wpk_fork_module_state_table_generation_addr");
+            || global.name == "__kandelo_fork_module_state_table_generation_addr");
     !shared && !codec
 }
 
 const IMPORTED_GLOBAL_TYPE_CODES: &[u8] = &[
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
 ];
 
 fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let section = abi::WPK_FORK_IMPORTED_GLOBALS_SECTION;
+    let section = abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION;
     let format = ImportRecipeFormat {
         section,
-        magic: abi::WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-        version: abi::WPK_FORK_IMPORTED_GLOBALS_VERSION,
-        header_size: abi::WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-        record_header_size: abi::WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-        known_flags: abi::WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS,
+        magic: abi::KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+        version: abi::KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
+        header_size: abi::KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+        record_header_size: abi::KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+        known_flags: abi::KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS,
         known_type_codes: IMPORTED_GLOBAL_TYPE_CODES,
         type_noun: "value",
     };
@@ -891,7 +891,7 @@ fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
     let mut matched = BTreeSet::new();
     for record in &records {
         let owner = record.owner;
-        let catalog_name = format!("{}{owner}", abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX);
+        let catalog_name = format!("{}{owner}", abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX);
         let catalog = match facts.exports.get(&catalog_name).map(Vec::as_slice) {
             Some([entry]) if entry.kind == ExternalKind::Global => entry,
             _ => {
@@ -914,8 +914,8 @@ fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
         if imported.module != record.module
             || imported.name != record.name
             || imported.value_type.module_state_global_type_code() != Some(record.type_code)
-            || imported.mutable != (record.flags & abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE != 0)
-            || imported.shared != (record.flags & abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED != 0)
+            || imported.mutable != (record.flags & abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE != 0)
+            || imported.shared != (record.flags & abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED != 0)
         {
             failures.push(format!(
                 "{section} owner {owner} does not match its imported global declaration"
@@ -939,7 +939,7 @@ fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
     }
     failures.extend(malformed_catalog_exports(
         facts,
-        abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
+        abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
         ExternalKind::Global,
     ));
     failures
@@ -950,9 +950,9 @@ fn imported_table_needs_recipe(table: &TableImport) -> bool {
 }
 
 const IMPORTED_TABLE_TYPE_CODES: &[u8] = &[
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+    abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
 ];
 
 /// Validate the pre-instantiation table-identity recipe one declaration at a
@@ -964,14 +964,14 @@ const IMPORTED_TABLE_TYPE_CODES: &[u8] = &[
 /// table index makes that identity deterministic before any child
 /// continuation executes.
 fn imported_tables_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let section = abi::WPK_FORK_IMPORTED_TABLES_SECTION;
+    let section = abi::KANDELO_FORK_IMPORTED_TABLES_SECTION;
     let format = ImportRecipeFormat {
         section,
-        magic: abi::WPK_FORK_IMPORTED_TABLES_MAGIC,
-        version: abi::WPK_FORK_IMPORTED_TABLES_VERSION,
-        header_size: abi::WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-        record_header_size: abi::WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-        known_flags: abi::WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS,
+        magic: abi::KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+        version: abi::KANDELO_FORK_IMPORTED_TABLES_VERSION,
+        header_size: abi::KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+        record_header_size: abi::KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+        known_flags: abi::KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS,
         known_type_codes: IMPORTED_TABLE_TYPE_CODES,
         type_noun: "element",
     };
@@ -988,7 +988,7 @@ fn imported_tables_failures(facts: &ArtifactFacts) -> Vec<String> {
     let mut matched = BTreeSet::new();
     for record in &records {
         let owner = record.owner;
-        let catalog_name = format!("{}{owner}", abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX);
+        let catalog_name = format!("{}{owner}", abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX);
         let catalog = match facts.exports.get(&catalog_name).map(Vec::as_slice) {
             Some([entry]) if entry.kind == ExternalKind::Table => entry,
             _ => {
@@ -1012,7 +1012,7 @@ fn imported_tables_failures(facts: &ArtifactFacts) -> Vec<String> {
             || imported.name != record.name
             || imported.table.element.module_state_global_type_code() != Some(record.type_code)
             || imported.table.table64
-                != (record.flags & abi::WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64 != 0)
+                != (record.flags & abi::KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64 != 0)
         {
             failures.push(format!(
                 "{section} owner {owner} does not match its imported table declaration"
@@ -1036,7 +1036,7 @@ fn imported_tables_failures(facts: &ArtifactFacts) -> Vec<String> {
     }
     failures.extend(malformed_catalog_exports(
         facts,
-        abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+        abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX,
         ExternalKind::Table,
     ));
     failures
@@ -1045,8 +1045,8 @@ fn imported_tables_failures(facts: &ArtifactFacts) -> Vec<String> {
 fn activation_import_failures(facts: &ArtifactFacts) -> Vec<String> {
     let identity = format!(
         "{}.{}",
-        abi::WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-        abi::WPK_FORK_EXCEPTION_IMPORT_ACTIVATION
+        abi::KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+        abi::KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION
     );
     // Optional when absent: only the exception codec reads it, and wasm-opt
     // removes it from modules whose codec code is unused.

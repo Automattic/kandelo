@@ -47,8 +47,8 @@ impl TableStateImports {
         let generation = immutable_global_import(
             scan,
             &mut inputs.imports,
-            abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+            abi::KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
             ValType::I64,
         )?;
         let i = ValType::I32;
@@ -56,42 +56,42 @@ impl TableStateImports {
         let mut functions = [0; 8];
         for (ordinal, (name, params, results)) in [
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
                 vec![i],
                 vec![i],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
                 vec![i, w, w],
                 vec![],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
                 vec![i, i],
                 vec![w],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
                 vec![i],
                 vec![i],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
                 vec![],
                 vec![w],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
                 vec![i, w, w],
                 vec![],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
                 vec![],
                 vec![],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE,
                 vec![],
                 vec![w],
             ),
@@ -121,7 +121,7 @@ impl TableStateImports {
                 .context("table import type overflow")?;
             functions[ordinal] = u32::try_from(inputs.imports.len())?;
             inputs.imports.push(PlannedImport {
-                module: abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE.into(),
+                module: abi::KANDELO_FORK_MODULE_STATE_IMPORT_MODULE.into(),
                 name: name.into(),
                 ty: EntityType::Function(index),
             });

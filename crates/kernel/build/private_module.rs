@@ -53,11 +53,11 @@ pub const FORK_RESUME: Module = Module {
     // well as for it to run. "s" resumes that fork as fast as 3 on Node,
     // Chromium, Firefox and WebKit and is 218 KB smaller; "z" is slower.
     optimize: "s",
-    import_module: abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
-    memory: abi::WPK_FORK_RESUME_MODULE_MEMORY_NAME,
-    pages: (abi::WPK_FORK_RESUME_MODULE_INITIAL_PAGES, abi::WPK_FORK_RESUME_MODULE_MAX_PAGES),
-    functions: &[(abi::WPK_FORK_RESUME_MODULE_IMPORT_READ, 4)],
-    exports: &abi::WPK_FORK_RESUME_MODULE_EXPORTS,
+    import_module: abi::KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE,
+    memory: abi::KANDELO_FORK_RESUME_MODULE_MEMORY_NAME,
+    pages: (abi::KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES, abi::KANDELO_FORK_RESUME_MODULE_MAX_PAGES),
+    functions: &[(abi::KANDELO_FORK_RESUME_MODULE_IMPORT_READ, 4)],
+    exports: &abi::KANDELO_FORK_RESUME_MODULE_EXPORTS,
 };
 
 /// [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] `FORK_RESUME` still

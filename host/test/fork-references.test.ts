@@ -11,9 +11,9 @@ import { type ForkReferenceExceptions, ForkReferences } from "../src/program/for
 import type { ForkCore } from "../src/program/fork-core";
 import {
   ForkCoreOperation,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
 } from "../src/generated/abi";
 import { ForkCoreComputer } from "./support/fork-core-fixture";
 
@@ -96,7 +96,7 @@ describe("the references of a fork", () => {
 
     const { references, functions } = reader(parent, records);
     expect(references.decodeFuncref(1)).toBe(functions[1]);
-    expect(references.materialize(2, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF)).toBe(functions[0]);
+    expect(references.materialize(2, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF)).toBe(functions[0]);
     expect(references.decodeFuncref(0)).toBeNull();
     expect(() => references.decodeFuncref(4)).toThrow("a fork did not save this reference");
   });
@@ -127,9 +127,9 @@ describe("the references of a fork", () => {
     expect(child.calls).toEqual(["7 makes 1", "0 makes 2"]);
     expect(child.references.exception(1)).toEqual({ module: 7, layout: 12 });
     expect(child.core.exceptionIndex(2)).toBe(2);
-    expect(() => child.references.materialize(1, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF))
+    expect(() => child.references.materialize(1, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF))
       .toThrow("fork reference 1 cannot be an import");
-    expect(child.references.materialize(0, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF)).toBeNull();
+    expect(child.references.materialize(0, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF)).toBeNull();
     child.references.end(false);
     expect(child.calls.slice(2)).toEqual(["0 clears", "7 clears"]);
   });

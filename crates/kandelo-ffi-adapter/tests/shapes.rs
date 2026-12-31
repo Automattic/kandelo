@@ -120,14 +120,14 @@ fn c_entry_always_runs_original_instrumentation_and_owns_the_final_artifact() {
         assert_eq!(symbol_index(&record), names.iter().zip(0..).map(|(name, slot)| (*name, slot)).collect::<Vec<_>>());
         let scan = fork_instrument::streaming::scan(bytes).unwrap();
         assert!(
-            scan.custom_data("kandelo.wpk_fork.capabilities")
+            scan.custom_data("kandelo.fork.capabilities")
                 .next()
                 .is_some()
         );
         assert!(
             scan.exports
                 .iter()
-                .any(|(name, _, _)| name == "wpk_fork_module_state_save")
+                .any(|(name, _, _)| name == "kandelo_fork_module_state_save")
         );
         assert!(unsafe { kandelo_fork_instrument_error(output.0) }.is_null());
     }

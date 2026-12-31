@@ -336,7 +336,7 @@ describe("fork_instrument_coverage / K-* callback fork roots", () => {
   // the existing direct + call_indirect closure. The originally planned
   // C3 "instrument every address-taken function" rule was dropped as
   // redundant after these fixtures stayed green. K-03 covers the
-  // pthread-worker fork path fixed by the wpk_fork port of PR #468.
+  // pthread-worker fork path fixed by the kandelo_fork port of PR #468.
   it("K-01 fork from sigaction(SIGUSR1) handler (C3) [signal-handler discovery]", async () => {
     await runFixture("programs/k_01_fork_in_sigusr1_handler.wasm", {
       contains: ["REGISTERED", "RAISING", "IN_HANDLER", "PRE_FORK", "CHILD: ok", "PASS: K-01"],
@@ -433,7 +433,7 @@ describe("fork_instrument_coverage / P-* process & threading", () => {
   });
 
   // P-06: fork from a non-main thread (pthread_create'd worker).
-  // The host must drive `wpk_fork_*` around the pthread entry function and
+  // The host must drive `kandelo_fork_*` around the pthread entry function and
   // pass the thread's fork buffer + fnPtr/argPtr through to the child worker.
   it("P-06 fork from non-main thread", async () => {
     await runFixture("programs/p_06_fork_from_thread.wasm", {

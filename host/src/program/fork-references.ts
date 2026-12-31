@@ -9,8 +9,8 @@
 import { type ForkCore, ForkReferenceSource } from "./fork-core";
 import type { ForkFunctionCatalog } from "./fork-function-catalog";
 import {
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
 } from "../generated/abi";
 
 /** A child cannot have a value of its parent's host, and no import gives a program one. Its `fork` fails. */
@@ -115,7 +115,7 @@ export class ForkReferences {
   /** The value of an import that a module had, for a child that is about to instantiate the module. */
   materialize(id: number, typeCode: number): unknown {
     if (id === 0) return null;
-    if (typeCode !== WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF && typeCode !== WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF) {
+    if (typeCode !== KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF && typeCode !== KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF) {
       throw new Error(`fork reference ${id} cannot be an import of type ${typeCode}`);
     }
     return this.decodeFuncref(id);

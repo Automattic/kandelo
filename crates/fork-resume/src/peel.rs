@@ -543,7 +543,7 @@ pub(crate) fn continuation<'p, 'a>(
         frame_io.address(
             &mut prologue,
             &[Instruction::GlobalGet(cursor)],
-            abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
+            abi::KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET,
         );
         // The link is a pointer: load it with the accessor of its width.
         prologue.extend([
@@ -1016,7 +1016,7 @@ fn pure(op: &Operator<'_>) -> bool {
 /// Frame restore code: moves saved scalars from the payload to their slots.
 ///
 /// It reaches program memory only through the program's memory accessors
-/// (`WPK_FORK_RESUME_MAP_SECTION`), never with its own loads, stores or
+/// (`KANDELO_FORK_RESUME_MAP_SECTION`), never with its own loads, stores or
 /// copies. A program whose memory accesses are rewritten after
 /// instrumentation (shared-memory translation) has its accessors rewritten
 /// too, so this code addresses memory as the program's own code does.

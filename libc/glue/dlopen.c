@@ -23,7 +23,7 @@
  * file version instead of its bytes. */
 __attribute__((import_module("kandelo.loader.v3"), import_name("__kandelo_map_module_v3")))
 extern int __kandelo_map_module_v3(uintptr_t *, uint32_t, int);
-extern void __wasm_posix_signal_checkpoint(void);
+extern void __kandelo_signal_checkpoint(void);
 extern void __cxa_finalize(void *);
 extern void __kandelo_forget_fork_handlers(void *);
 
@@ -538,8 +538,8 @@ long __syscall3(long, long, long, long);
 long __syscall4(long, long, long, long, long);
 long __syscall5(long, long, long, long, long, long);
 long __syscall6(long, long, long, long, long, long, long);
-unsigned long __wasm_posix_caught_handler_depth(void);
-void __wasm_posix_longjmp_cleanup(unsigned long);
+unsigned long __kandelo_caught_handler_depth(void);
+void __kandelo_longjmp_cleanup(unsigned long);
 int __kandelo_psync_enable(void);
 long __kandelo_psync_call(unsigned, const void *, unsigned, clockid_t, const void *, int);
 static uintptr_t __kandelo_thread_pointer(void) { return (uintptr_t)pthread_self(); }
@@ -548,8 +548,7 @@ static const struct { const char *name; void (*function)(void); } private_functi
 #define ROW(name) {#name, (void (*)(void))name}
     ROW(__syscall0), ROW(__syscall1), ROW(__syscall2), ROW(__syscall3), ROW(__syscall4),
     ROW(__syscall5), ROW(__syscall6),
-    {"__kandelo_caught_handler_depth", (void (*)(void))__wasm_posix_caught_handler_depth},
-    {"__kandelo_longjmp_cleanup", (void (*)(void))__wasm_posix_longjmp_cleanup},
+    ROW(__kandelo_caught_handler_depth), ROW(__kandelo_longjmp_cleanup),
     ROW(__kandelo_thread_pointer), ROW(__kandelo_psync_enable),
     ROW(__kandelo_psync_call),
 #undef ROW
@@ -979,7 +978,7 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     int refused = __kandelo_map_module_v3(packet, sizeof(packet),
         file.bytes ? KANDELO_LOADER_MAP : KANDELO_LOADER_MAP_VERSION);
     if (packet[3] > table_high_water) table_high_water = packet[3];
-    __wasm_posix_signal_checkpoint();
+    __kandelo_signal_checkpoint();
     if (refused) {
         set_refusal("side module mapping failed: ", path);
         goto fail;

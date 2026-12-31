@@ -313,13 +313,13 @@ fn memory(surface: &mut PolicySurface, first: &mut Option<u8>, memory64: bool) {
 
 fn fork_section(name: &str) -> bool {
     [
-        abi::WPK_FORK_CAPABILITIES_SECTION,
-        abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-        abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-        abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
-        abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
-        abi::WPK_FORK_IMPORTED_TABLES_SECTION,
-        abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
+        abi::KANDELO_FORK_CAPABILITIES_SECTION,
+        abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
+        abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+        abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+        abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+        abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
+        abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
     ]
     .contains(&name)
 }
@@ -413,10 +413,10 @@ pub fn read_policy_surface(
                                 imports = imports
                                     .checked_add(1)
                                     .ok_or(PolicyReadError::InvalidModule)?;
-                                surface.imports_kernel_fork |= import.module == abi::WPK_FORK_PROCESS_IMPORT.module
-                                    && import.name == abi::WPK_FORK_PROCESS_IMPORT.name;
+                                surface.imports_kernel_fork |= import.module == abi::KANDELO_FORK_PROCESS_IMPORT.module
+                                    && import.name == abi::KANDELO_FORK_PROCESS_IMPORT.name;
                                 surface.has_fork_surface |=
-                                    abi::WPK_FORK_REQUIRED_IMPORTS.iter().any(|required| {
+                                    abi::KANDELO_FORK_REQUIRED_IMPORTS.iter().any(|required| {
                                         qualified(
                                             import.module,
                                             import.name,
@@ -430,8 +430,8 @@ pub fn read_policy_surface(
                                 surface.has_fork_surface |= qualified(
                                     import.module,
                                     import.name,
-                                    abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-                                    abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+                                    abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+                                    abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
                                 );
                             }
                             TypeRef::Memory(ty) => {
@@ -478,7 +478,7 @@ pub fn read_policy_surface(
                         if export.name == "__abi_version" {
                             marker = Some(export.index);
                         }
-                        surface.has_fork_surface |= abi::WPK_FORK_REQUIRED_EXPORTS
+                        surface.has_fork_surface |= abi::KANDELO_FORK_REQUIRED_EXPORTS
                             .iter()
                             .any(|required| required.name == export.name);
                     }

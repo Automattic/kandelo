@@ -22,13 +22,13 @@ fn instrument_wat(wat: &str, sinks: bool) -> Vec<u8> {
     output
 }
 
-/// Function ordinals listed in `kandelo.wpk_fork.boundaries`.
+/// Function ordinals listed in `kandelo.fork.boundaries`.
 fn boundary_ordinals(bytes: &[u8]) -> Vec<u32> {
     let module = Module::from_buffer(bytes).expect("parse");
     let Some((_, section)) = module
         .customs
         .iter()
-        .find(|(_, section)| section.name() == "kandelo.wpk_fork.boundaries")
+        .find(|(_, section)| section.name() == "kandelo.fork.boundaries")
     else {
         return vec![];
     };
@@ -50,7 +50,7 @@ fn is_instrumented(bytes: &[u8], name: &str) -> bool {
         if let wasmparser::Payload::CustomSection(section) = payload.expect("parse") {
             match section.as_known() {
                 wasmparser::KnownCustom::Name(section) => names = Some(section),
-                _ if section.name() == abi::WPK_FORK_RESUME_MAP_SECTION => {
+                _ if section.name() == abi::KANDELO_FORK_RESUME_MAP_SECTION => {
                     let mut functions = Vec::new();
                     fork_resume::map::decode_each(section.data(), |activation, _, _| {
                         functions.push(activation.function);

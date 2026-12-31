@@ -322,7 +322,7 @@ function emptyArtifacts(): BenchmarkArtifacts {
       hasWpkForkSymbols: false,
       hasLegacyForkSymbols: false,
       matchedSymbols: [],
-      expected: "wpk_fork_without_legacy",
+      expected: "kandelo_fork_without_legacy",
       passed: null,
     },
   };

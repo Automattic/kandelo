@@ -85,8 +85,8 @@ fn emit(input: &[u8], staging_wide: bool) -> Vec<u8> {
         &[runtime.function_declarations(), exception.declarations(), &roots.declarations, &tables.declarations], 1 << 20).unwrap();
     let descriptors = [
         (module_exception_codec::FORMAT_SECTION, exception.descriptor().unwrap()),
-        (wasm_posix_program_abi::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION, roots.roots.imported_globals_descriptor().to_vec()),
-        (wasm_posix_program_abi::abi::WPK_FORK_IMPORTED_TABLES_SECTION, tables.tables.imported_tables_descriptor().to_vec()),
+        (wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION, roots.roots.imported_globals_descriptor().to_vec()),
+        (wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION, tables.tables.imported_tables_descriptor().to_vec()),
     ];
     let mut transform = Provider {
         runtime,

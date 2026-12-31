@@ -98,7 +98,7 @@ impl TargetArch {
 /// Executable Wasm outputs use `auto`: importing `kernel.kernel_fork` means the
 /// artifact must carry the complete `wasm-fork-instrument` export set. Non-Wasm
 /// package members such as VFS images and archives declare `disabled`, which
-/// rejects bytes that accidentally carry `wpk_fork_*` exports.
+/// rejects bytes that accidentally carry `kandelo_fork_*` exports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ForkInstrumentationPolicy {

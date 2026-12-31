@@ -9,7 +9,7 @@
  */
 import { FORK_FUNCTIONS_LOOKUP } from "../generated/program-extensions";
 
-export const FORK_FUNCTION_CATALOG_EXPORT = "__wpk_fork_function_catalog";
+export const FORK_FUNCTION_CATALOG_EXPORT = "__kandelo_fork_function_catalog";
 
 /** A module's function by number, or null when it has fewer. */
 export type FunctionLookup = (ordinal: number) => CallableFunction | null;

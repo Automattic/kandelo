@@ -348,7 +348,7 @@ assert_extracts_abi "$work/abi.wasm" "an implicit return"
 cat >"$work/folded-command-wrapper-abi.wat" <<'WAT'
 (module
   (func $__wasm_call_ctors)
-  (func $__wasm_posix_user_abi_version.command_export
+  (func $__kandelo_user_abi_version.command_export
       (export "__abi_version") (result i32)
     call $__wasm_call_ctors
     i32.const 18))
@@ -416,13 +416,13 @@ assert_classifies_unsafe_abi \
 cat >"$work/nested-folded-command-wrapper-abi.wat" <<'WAT'
 (module
   (func $__wasm_call_ctors)
-  (func $__wasm_posix_user_abi_version.folded (result i32)
+  (func $__kandelo_user_abi_version.folded (result i32)
     call $__wasm_call_ctors
     i32.const 18)
-  (func $__wasm_posix_user_abi_version.command_export
+  (func $__kandelo_user_abi_version.command_export
       (export "__abi_version") (result i32)
     call $__wasm_call_ctors
-    call $__wasm_posix_user_abi_version.folded))
+    call $__kandelo_user_abi_version.folded))
 WAT
 wat2wasm --debug-names "$work/nested-folded-command-wrapper-abi.wat" \
     -o "$work/nested-folded-command-wrapper-abi.wasm"
@@ -509,7 +509,7 @@ fi
 
 cat >"$work/unapproved-reserved-import.wat" <<'WAT'
 (module
-  (import "env" "__wasm_posix_after_fork_child" (func))
+  (import "env" "__kandelo_after_fork_child" (func))
   (func (export "_start")))
 WAT
 wat2wasm "$work/unapproved-reserved-import.wat" \
@@ -522,7 +522,7 @@ if WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
     exit 1
 fi
 grep -Fqx \
-    '       env.__wasm_posix_after_fork_child' \
+    '       env.__kandelo_after_fork_child' \
     "$reserved_import_error" || {
     echo "ERROR: rejected reserved env import was not identified exactly" >&2
     cat "$reserved_import_error" >&2
@@ -531,7 +531,7 @@ grep -Fqx \
 
 cat >"$work/approved-reserved-import.wat" <<'WAT'
 (module
-  (import "env" "__wasm_posix_example" (func))
+  (import "env" "gbm_example" (func))
   (func (export "_start")))
 WAT
 wat2wasm "$work/approved-reserved-import.wat" \
@@ -542,7 +542,7 @@ wat2wasm "$work/approved-reserved-import.wat" \
 # in the guard: a name counts as approved only when the allowance has it, on
 # both inspection paths.
 example_imports="$work/example-imports.txt"
-{ cat "$REPO_ROOT/libc/glue/kandelo-host-imports.txt"; echo __wasm_posix_example; } >"$example_imports"
+{ cat "$REPO_ROOT/libc/glue/kandelo-host-imports.txt"; echo gbm_example; } >"$example_imports"
 for tool in "$missing_structural_tool" ""; do
     if ! KANDELO_HOST_IMPORTS_FILE="$example_imports" \
         WASM_POSIX_FORK_INSTRUMENT="$tool" \
@@ -624,7 +624,7 @@ WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
 # limitation as either approval or rejection.
 if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
     KANDELO_HOST_IMPORTS_FILE="$example_imports" \
-    MOCK_RESERVED_IMPORTS=$'func\tenv.__wasm_posix_example' \
+    MOCK_RESERVED_IMPORTS=$'func\tenv.gbm_example' \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_require_approved_reserved_env_imports "$work/approved-reserved-import.wasm"; then
     echo "ERROR: structural reserved-import guard rejected its approved host API" >&2
@@ -632,14 +632,14 @@ if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
 fi
 structural_reserved_error="$work/structural-reserved-import.error"
 if WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
-    MOCK_RESERVED_IMPORTS=$'func\tenv.__wasm_posix_after_fork_child' \
+    MOCK_RESERVED_IMPORTS=$'func\tenv.__kandelo_after_fork_child' \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_require_approved_reserved_env_imports \
         "$work/unapproved-reserved-import.wasm" 2>"$structural_reserved_error"; then
     echo "ERROR: structural reserved-import guard accepted a private libc helper" >&2
     exit 1
 fi
-grep -Fqx '       env.__wasm_posix_after_fork_child' \
+grep -Fqx '       env.__kandelo_after_fork_child' \
     "$structural_reserved_error" || {
     echo "ERROR: structural reserved-import rejection lost its exact identity" >&2
     cat "$structural_reserved_error" >&2
@@ -779,7 +779,7 @@ WAT
 cat >"$work/fork-names.wat" <<'WAT'
 (module
   (memory 1)
-  (data (i32.const 0) "dylink.0 wpk_fork_unwind_begin wpk_fork_state")
+  (data (i32.const 0) "dylink.0 kandelo_fork_unwind_begin kandelo_fork_state")
   (func $initialize)
   (start $initialize)
   (func (export "_start")))
@@ -793,7 +793,7 @@ instrument "$work/fork.wasm" -o "$work/complete-fork.wasm"
 instrument "$work/fork64.wasm" -o "$work/complete-fork64.wasm"
 instrument "$work/structural-side.wasm" -o "$work/complete-side.wasm"
 # The same length, so that only the export's name is wrong.
-LC_ALL=C sed 's/wpk_fork_state/xpk_fork_state/' "$work/complete-fork.wasm" \
+LC_ALL=C sed 's/kandelo_fork_state/xandelo_fork_state/' "$work/complete-fork.wasm" \
     >"$work/incomplete-fork.wasm"
 printf '#!/bin/sh\n' >"$work/script"
 
@@ -824,7 +824,7 @@ assert_fork_answers incomplete-fork.wasm 1011
 
 wasm_require_fork_instrumentation_if_needed "$work/incomplete-fork.wasm" \
     2>"$work/incomplete-fork.error" || true
-grep -Fqx '       incomplete wasm-fork-instrument exports; missing wpk_fork_state' \
+grep -Fqx '       incomplete wasm-fork-instrument exports; missing kandelo_fork_state' \
     "$work/incomplete-fork.error" || {
     echo "ERROR: the refusal of incomplete fork instrumentation did not name the missing export" >&2
     cat "$work/incomplete-fork.error" >&2

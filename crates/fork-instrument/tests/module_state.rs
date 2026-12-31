@@ -11,20 +11,20 @@ use std::{
 use walrus::{ExportItem, FunctionId, ImportKind, Module, ValType};
 
 use wasm_posix_program_abi::abi::{
-    INIT_MEMORY_EXPORT, WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
-    WPK_FORK_EXPORT_MODULE_STATE_RESTORE, WPK_FORK_EXPORT_MODULE_STATE_SAVE,
-    WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-    WPK_FORK_IMPORTED_GLOBALS_SECTION, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-    WPK_FORK_IMPORTED_TABLES_MAGIC, WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-    WPK_FORK_IMPORTED_TABLES_SECTION, WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
-    WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND, WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT, WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
-    WPK_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE, WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
-    WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+    INIT_MEMORY_EXPORT, KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+    KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE, KANDELO_FORK_EXPORT_MODULE_STATE_SAVE,
+    KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP, KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+    KANDELO_FORK_IMPORTED_GLOBALS_SECTION, KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+    KANDELO_FORK_IMPORTED_TABLES_MAGIC, KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+    KANDELO_FORK_IMPORTED_TABLES_SECTION, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+    KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
+    KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+    KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 };
 
 fn instrument_wat(wat: &str) -> Vec<u8> {
@@ -211,9 +211,9 @@ fn module_state_imports_and_exports_use_exact_wasm32_signatures() {
     validate(&bytes);
     let module = Module::from_buffer(&bytes).expect("parse instrumented module");
 
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_SAVE);
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_RESTORE);
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_SAVE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE);
     assert_eq!(
         signature(
             &module,
@@ -224,14 +224,14 @@ fn module_state_imports_and_exports_use_exact_wasm32_signatures() {
     assert_eq!(
         signature(
             &module,
-            export_function(&module, WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP),
+            export_function(&module, KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP),
         ),
         (vec![], vec![]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE),
         ),
         (
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
@@ -241,35 +241,35 @@ fn module_state_imports_and_exports_use_exact_wasm32_signatures() {
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK),
         ),
         (vec![ValType::I32, ValType::I64, ValType::I64], vec![]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT),
         ),
         (vec![ValType::I32], vec![ValType::I32]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE),
         ),
         (vec![ValType::I32, ValType::I32], vec![ValType::I64]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT),
         ),
         (vec![ValType::I32], vec![]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND),
         ),
         (
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
@@ -279,28 +279,28 @@ fn module_state_imports_and_exports_use_exact_wasm32_signatures() {
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,),
         ),
         (vec![], vec![ValType::I64]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,),
         ),
         (vec![ValType::I32, ValType::I64, ValType::I64], vec![],),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,),
         ),
         (vec![], vec![]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE),
         ),
         (vec![], vec![ValType::I64]),
     );
@@ -322,7 +322,7 @@ fn module_state_record_pointers_follow_memory64() {
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE),
         ),
         (
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64],
@@ -332,14 +332,14 @@ fn module_state_record_pointers_follow_memory64() {
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT),
         ),
         (vec![ValType::I64], vec![]),
     );
     assert_eq!(
         signature(
             &module,
-            imported_function(&module, WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND),
+            imported_function(&module, KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND),
         ),
         (
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
@@ -361,8 +361,8 @@ fn imported_global_recipe_preserves_full_wasm_name_lengths() {
         "#,
     ));
     validate(&bytes);
-    let descriptor = custom_section(&bytes, WPK_FORK_IMPORTED_GLOBALS_SECTION);
-    let record = usize::from(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE);
+    let descriptor = custom_section(&bytes, KANDELO_FORK_IMPORTED_GLOBALS_SECTION);
+    let record = usize::from(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE);
     assert_eq!(
         u32::from_le_bytes(descriptor[record + 12..record + 16].try_into().unwrap()),
         3,
@@ -400,17 +400,17 @@ fn imported_table_identity_has_exact_preinstantiation_recipe_and_catalog() {
         })
         .expect("imported table");
     assert!(module.exports.iter().any(|export| {
-        export.name == format!("{WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX}1")
+        export.name == format!("{KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX}1")
             && matches!(export.item, ExportItem::Table(table) if table == imported)
     }));
 
-    let descriptor = custom_section(&bytes, WPK_FORK_IMPORTED_TABLES_SECTION);
-    assert_eq!(&descriptor[..4], &WPK_FORK_IMPORTED_TABLES_MAGIC);
+    let descriptor = custom_section(&bytes, KANDELO_FORK_IMPORTED_TABLES_SECTION);
+    assert_eq!(&descriptor[..4], &KANDELO_FORK_IMPORTED_TABLES_MAGIC);
     assert_eq!(u32::from_le_bytes(descriptor[8..12].try_into().unwrap()), 1);
-    let record = usize::from(WPK_FORK_IMPORTED_TABLES_HEADER_SIZE);
+    let record = usize::from(KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE);
     assert_eq!(
         u32::from_le_bytes(descriptor[record..record + 4].try_into().unwrap()) as usize,
-        usize::from(WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE) + "env".len() + "callbacks".len(),
+        usize::from(KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE) + "env".len() + "callbacks".len(),
     );
     assert_eq!(
         u32::from_le_bytes(descriptor[record + 20..record + 24].try_into().unwrap()),
@@ -432,9 +432,9 @@ fn modules_outside_the_active_fork_stack_still_expose_reconstructible_state() {
     );
     validate(&bytes);
     let module = Module::from_buffer(&bytes).expect("parse no-seed instrumented module");
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_SAVE);
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_RESTORE);
-    assert_helper_signature(&module, WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_SAVE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE);
+    assert_helper_signature(&module, KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE);
     assert!(
         module
             .exports
@@ -443,13 +443,13 @@ fn modules_outside_the_active_fork_stack_still_expose_reconstructible_state() {
         "every module activation needs a deterministic funcref catalog",
     );
     for reserved in [
-        WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
-        WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
-        WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+        KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+        KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+        KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+        KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
+        KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+        KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+        KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
         names::IMPORT_REF_ENCODE_FUNCREF,
         names::IMPORT_REF_DECODE_FUNCREF,
     ] {
@@ -628,9 +628,9 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         r#"
         (module
           (func (export "callback") (result i32) i32.const 31)
-          (func (export "__wpk_fork_ref_encode_exnref")
+          (func (export "__kandelo_fork_ref_encode_exnref")
             (param (ref null exn)) (result i32) i32.const 0)
-          (func (export "__wpk_fork_ref_decode_exnref")
+          (func (export "__kandelo_fork_ref_decode_exnref")
             (param i32) (result (ref null exn)) ref.null exn))
         "#,
     )
@@ -673,7 +673,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         return id;
       }
       function functionOrdinal(instance, value) {
-        const catalog = instance.exports.__wpk_fork_function_catalog;
+        const catalog = instance.exports.__kandelo_fork_function_catalog;
         for (let ordinal = 0; ordinal < catalog.length; ordinal++) {
           if (catalog.get(ordinal) === value) return ordinal;
         }
@@ -698,7 +698,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         if (id === 0) return null;
         const node = nodes[id];
         if (node?.kind !== "funcref") throw new Error(`recipe ${id} is not funcref`);
-        return child.exports.__wpk_fork_function_catalog.get(node.ordinal);
+        return child.exports.__kandelo_fork_function_catalog.get(node.ordinal);
       }
       function decodeExternref(id) {
         if (id === 0) return null;
@@ -807,57 +807,57 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           imported_callback: imports.importedCallback,
           immutable_callback: imports.importedCallback,
           immutable_token: imports.immutableToken,
-          __wpk_fork_module_activation: new WebAssembly.Global(
+          __kandelo_fork_module_activation: new WebAssembly.Global(
             { value: "i32", mutable: false },
             0,
           ),
-          __wpk_fork_unwind: new WebAssembly.Tag({ parameters: [] }),
+          __kandelo_fork_unwind: new WebAssembly.Tag({ parameters: [] }),
 
-          __wpk_fork_module_state_record_reserve:
+          __kandelo_fork_module_state_record_reserve:
             mode === "capture" ? reserve : unreachableFrame,
-          __wpk_fork_module_state_record_commit:
+          __kandelo_fork_module_state_record_commit:
             mode === "capture" ? commit : unreachableFrame,
-          __wpk_fork_module_state_record_find:
+          __kandelo_fork_module_state_record_find:
             mode === "restore" ? find : unreachableFrame,
-          __wpk_fork_module_state_table_dirty_mark: dirtyMark,
-          __wpk_fork_module_state_table_dirty_count:
+          __kandelo_fork_module_state_table_dirty_mark: dirtyMark,
+          __kandelo_fork_module_state_table_dirty_count:
             (owner) => sortedDirtyPages(owner).length,
-          __wpk_fork_module_state_table_dirty_page:
+          __kandelo_fork_module_state_table_dirty_page:
             (owner, ordinal) => BigInt.asIntN(64, sortedDirtyPages(owner)[ordinal]),
-          __wpk_fork_module_state_table_state_owned: () => 1,
-          __wpk_fork_module_state_table_generation_addr: new WebAssembly.Global(
+          __kandelo_fork_module_state_table_state_owned: () => 1,
+          __kandelo_fork_module_state_table_generation_addr: new WebAssembly.Global(
             { value: "i64", mutable: false },
             0n,
           ),
-          __wpk_fork_module_state_table_reconcile: () => 0n,
-          __wpk_fork_module_state_table_mutation_begin: () => 0n,
-          __wpk_fork_module_state_table_mutation_commit: () => {},
-          __wpk_fork_module_state_table_mutation_abort: () => {},
-          __wpk_fork_ref_encode_funcref: encodeFuncref,
-          __wpk_fork_ref_decode_funcref: decodeFuncref,
-          __wpk_fork_ref_encode_externref: encodeExternref,
-          __wpk_fork_ref_decode_externref: decodeExternref,
-          __wpk_fork_ref_encode_exnref: typed.__wpk_fork_ref_encode_exnref,
-          __wpk_fork_ref_decode_exnref: typed.__wpk_fork_ref_decode_exnref,
-          __wpk_fork_ref_vector_begin: beginReferenceVector,
-          __wpk_fork_ref_vector_append: appendReferenceVector,
-          __wpk_fork_ref_vector_finish: finishReferenceVector,
-          __wpk_fork_ref_vector_get: getReferenceVector,
-          __wpk_fork_ref_exn_lookup: () => 0,
-          __wpk_fork_ref_exn_claim: () => 0,
-          __wpk_fork_ref_exn_define: () => {},
-          __wpk_fork_ref_exn_load: () => 0,
-          __wpk_fork_ref_exn_route: () => 0,
-          __wpk_fork_ref_exn_cache_index: () => 1,
-          __wpk_fork_ref_exn_broker_encode: () => 0,
-          __wpk_fork_ref_exn_broker_throw_recipe: () => {
+          __kandelo_fork_module_state_table_reconcile: () => 0n,
+          __kandelo_fork_module_state_table_mutation_begin: () => 0n,
+          __kandelo_fork_module_state_table_mutation_commit: () => {},
+          __kandelo_fork_module_state_table_mutation_abort: () => {},
+          __kandelo_fork_ref_encode_funcref: encodeFuncref,
+          __kandelo_fork_ref_decode_funcref: decodeFuncref,
+          __kandelo_fork_ref_encode_externref: encodeExternref,
+          __kandelo_fork_ref_decode_externref: decodeExternref,
+          __kandelo_fork_ref_encode_exnref: typed.__kandelo_fork_ref_encode_exnref,
+          __kandelo_fork_ref_decode_exnref: typed.__kandelo_fork_ref_decode_exnref,
+          __kandelo_fork_ref_vector_begin: beginReferenceVector,
+          __kandelo_fork_ref_vector_append: appendReferenceVector,
+          __kandelo_fork_ref_vector_finish: finishReferenceVector,
+          __kandelo_fork_ref_vector_get: getReferenceVector,
+          __kandelo_fork_ref_exn_lookup: () => 0,
+          __kandelo_fork_ref_exn_claim: () => 0,
+          __kandelo_fork_ref_exn_define: () => {},
+          __kandelo_fork_ref_exn_load: () => 0,
+          __kandelo_fork_ref_exn_route: () => 0,
+          __kandelo_fork_ref_exn_cache_index: () => 1,
+          __kandelo_fork_ref_exn_broker_encode: () => 0,
+          __kandelo_fork_ref_exn_broker_throw_recipe: () => {
             throw new Error("unused exception recipe route");
           },
-          __wpk_fork_ref_exn_ingress_throw: () => {
+          __kandelo_fork_ref_exn_ingress_throw: () => {
             throw new Error("unused exception ingress route");
           },
-          __wpk_fork_ref_scratch_reserve: (size) => allocate(Number(size)),
-          __wpk_fork_ref_scratch_release: () => {},
+          __kandelo_fork_ref_scratch_reserve: (size) => allocate(Number(size)),
+          __kandelo_fork_ref_scratch_release: () => {},
         };
         const library = {};
         for (const entry of WebAssembly.Module.imports(module)) {
@@ -914,7 +914,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
       if (parent.exports.token() !== owned) {
         throw new Error("parent mutable externref global was not assigned");
       }
-      parent.exports.wpk_fork_module_state_save(7);
+      parent.exports.kandelo_fork_module_state_save(7);
       if (records.length === 0) throw new Error("module state emitted no records");
 
       thread = instantiate(
@@ -927,7 +927,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           immutableToken: parentImmutableToken,
         },
       );
-      thread.exports.wpk_fork_module_thread_bootstrap();
+      thread.exports.kandelo_fork_module_thread_bootstrap();
       if (thread.exports.start_count() !== 0) {
         throw new Error("pthread bootstrap filled the memory again");
       }
@@ -975,7 +975,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           immutableToken: childImmutableToken,
         },
       );
-      child.exports.wpk_fork_module_state_restore(7);
+      child.exports.kandelo_fork_module_state_restore(7);
       for (const name of [
         "try_late_elem",
         "try_late_data",
@@ -991,9 +991,9 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
       }
       // Reapply the exact table/memory-owned state after probes, then cross
       // the global segment-lifetime boundary. Both phases are idempotent.
-      child.exports.wpk_fork_module_state_restore(7);
-      child.exports.wpk_fork_module_state_finish_restore(7);
-      child.exports.wpk_fork_module_state_finish_restore(7);
+      child.exports.kandelo_fork_module_state_restore(7);
+      child.exports.kandelo_fork_module_state_finish_restore(7);
+      child.exports.kandelo_fork_module_state_finish_restore(7);
 
       if (child.exports.start_count() !== 1) throw new Error("child filled the memory again");
       if (child.exports.active_data_byte() !== 0x7a) {

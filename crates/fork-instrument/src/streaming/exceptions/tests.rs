@@ -42,7 +42,7 @@ fn exception_catalog_reuses_activation_identity_and_checks_its_type() {
     let plan = codec(
         r#"(module
       (import "h" "other" (global i64))
-      (import "env" "__wpk_fork_module_activation" (global i32))
+      (import "env" "__kandelo_fork_module_activation" (global i32))
       (memory 1) (tag (param i32)))"#,
         Default::default(),
     )
@@ -51,7 +51,7 @@ fn exception_catalog_reuses_activation_identity_and_checks_its_type() {
     assert!(
         codec(
             r#"(module
-      (import "env" "__wpk_fork_module_activation" (global (mut i32)))
+      (import "env" "__kandelo_fork_module_activation" (global (mut i32)))
       (memory 1))"#,
             Default::default()
         )

@@ -74,8 +74,8 @@ import {
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
   INIT_MEMORY_EXPORT,
-  WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
-  WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
+  KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE,
+  KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
   type ProcessForkMode,
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
@@ -551,7 +551,7 @@ function processForkSyscall(mode: ProcessForkMode): number {
 
 /** What the linker and the fork tool export from every library, as opposed to
  * its symbols (sdk/lld, crates/fork-instrument). */
-const TOOLCHAIN_EXPORT = /^(__wasm_|__wpk_|wpk_|__kandelo_|__abi_version$)/;
+const TOOLCHAIN_EXPORT = /^(__wasm_|__kandelo_|kandelo_|__abi_version$)/;
 
 function buildKernelImports(
   memory: ProcessMemorySource,
@@ -886,7 +886,7 @@ function createProcessDylinkActivationOwner(
           prepared = false;
           if (known && !restoreSnapshot) {
             const threadBootstrap =
-              instance.exports[WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP];
+              instance.exports[KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP];
             if (typeof threadBootstrap !== "function") {
               throw new Error(
                 `${request.name}: worker replica is missing its table bootstrap`,
@@ -1922,7 +1922,7 @@ export function buildDlopenImports(
           // --kandelo-table-bound-dynsym). Its slots come from its own
           // element segment: bootstrap installs them before any module is
           // mapped, and in a fork child the table-baseline export does
-          // (WPK_FORK_EXPORT_MODULE_TABLE_BASELINE), so the slot's
+          // (KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE), so the slot's
           // function is the provider in a fork replay too. A side
           // provider's slot is applied after its dependents reattach in a
           // fork replay, so use its fresh export there.
@@ -2120,7 +2120,7 @@ function buildImportObject(
   // activation-state helpers (module-state records, reference codecs).
   const forkRuntimeImports = moduleImports.filter((imported) =>
     imported.module === "env" &&
-    imported.name.startsWith("__wpk_fork_") &&
+    imported.name.startsWith("__kandelo_fork_") &&
     !(imported.name === FORK_UNWIND_TAG_IMPORT_NAME &&
       (imported.kind as string) === "tag")
   );
@@ -2924,7 +2924,7 @@ export async function centralizedWorkerMain(
           // table slots (sdk/lld --kandelo-table-bound-dynsym). The fork
           // restore applies that baseline only after they are mapped, so
           // apply it now; the restore's own call is then a no-op.
-          const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
+          const tableBaseline = instance.exports[KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE];
           if (typeof tableBaseline === "function") (tableBaseline as () => void)();
           dlopenSupport.catchUp(dlopenSupport.libraries.read(), {
             memoryOwnership: forkMemoryOwnership,
@@ -2959,7 +2959,7 @@ export async function centralizedWorkerMain(
       // Signal ready
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
-      // Run with wpk_fork_* instrumentation
+      // Run with kandelo_fork_* instrumentation
       const start = instance.exports._start as () => void;
       // The parent resumes after each of its forks, so the
       // compiled modules are kept for this program's life in the
@@ -3576,7 +3576,7 @@ export async function centralizedThreadWorkerMain(
       threadTemplateId
     ) {
       const threadBootstrap = instance.exports
-        .wpk_fork_module_thread_bootstrap as (() => void) | undefined;
+        .kandelo_fork_module_thread_bootstrap as (() => void) | undefined;
       if (!threadBootstrap) {
         throw new Error(
           `pid=${pid} tid=${tid}: fork module is missing thread bootstrap`,

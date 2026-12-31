@@ -1912,7 +1912,7 @@ pub extern "C" fn kernel_wasi_module32_len() -> u32 {
 /// The wasm32 fork resume generator (`crates/fork-resume`), built and checked
 /// by this crate's build script. A JavaScript host compiles it once and
 /// instantiates it in each process Worker that resumes an on-demand fork
-/// program (`wasm_posix_shared::abi::WPK_FORK_RESUME_MODULE_*`).
+/// program (`wasm_posix_shared::abi::KANDELO_FORK_RESUME_MODULE_*`).
 static FORK_RESUME_MODULE32: &[u8] = include_bytes!(env!("KANDELO_FORK_RESUME32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded fork resume generator.

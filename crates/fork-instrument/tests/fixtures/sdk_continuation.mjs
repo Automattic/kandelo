@@ -46,7 +46,7 @@ function resumeSites(getInstance, getMemory) {
       assert.equal(activation, 0);
       const instance = getInstance();
       const table = instance.exports.__kandelo_continuation_sites;
-      const functions = instance.exports.__wpk_fork_resume_functions;
+      const functions = instance.exports.__kandelo_fork_resume_functions;
       const word = index => new DataView(getMemory().buffer).getUint32(sites + index * 4, true);
       const first = table.length;
       for (let site = 0; site < count; site++) {
@@ -54,8 +54,8 @@ function resumeSites(getInstance, getMemory) {
         const base = table.grow(1);
         new WebAssembly.Instance(code, {
           'program.0': new Proxy({}, {
-            get: (_, name) => (name.startsWith('__wpk_fork_resume_function_')
-              ? functions.get(Number(name.slice('__wpk_fork_resume_function_'.length)))
+            get: (_, name) => (name.startsWith('__kandelo_fork_resume_function_')
+              ? functions.get(Number(name.slice('__kandelo_fork_resume_function_'.length)))
               : instance.exports[name]),
           }),
           resume: {
@@ -117,7 +117,7 @@ const parentState = process_({ owner: 'parent' });
 const parent = instantiate(parentState);
 const names = Object.keys(parent.exports);
 assert(!names.some(name => name.startsWith('__kandelo_local_continuation_')), names.join());
-assert.equal(names.some(name => name.startsWith('wpk_fork_')), forks);
+assert.equal(names.some(name => name.startsWith('kandelo_fork_')), forks);
 if (forks) parent.exports.__wasm_init_memory();
 
 if (scenario === 'interleaved') {
@@ -165,9 +165,9 @@ assert.equal(parent.exports.cleared.value, 0);
 
 if (fork) {
   const p = parent.exports;
-  p.wpk_fork_unwind_begin(FORK_BUFFER);
-  p.wpk_fork_unwind_end();
-  p.wpk_fork_module_state_save(ACTIVATION);
+  p.kandelo_fork_unwind_begin(FORK_BUFFER);
+  p.kandelo_fork_unwind_end();
+  p.kandelo_fork_module_state_save(ACTIVATION);
 
   const childState = process_({ owner: 'child' });
   const child = instantiate(childState);
@@ -175,10 +175,10 @@ if (fork) {
   const c = child.exports;
   // The child's host supplies its own object for each saved externref.
   for (const object of store.externals) store.replaced.set(object, childState.object);
-  c.wpk_fork_module_state_restore(ACTIVATION);
-  c.wpk_fork_module_state_finish_restore(ACTIVATION);
-  c.wpk_fork_rewind_begin(FORK_BUFFER);
-  c.wpk_fork_rewind_end();
+  c.kandelo_fork_module_state_restore(ACTIVATION);
+  c.kandelo_fork_module_state_finish_restore(ACTIVATION);
+  c.kandelo_fork_rewind_begin(FORK_BUFFER);
+  c.kandelo_fork_rewind_end();
   assert.equal(c.phase.value, 3);
   assert.equal(c.tracked.value, tracked);
   finish(c, childState, tracked);

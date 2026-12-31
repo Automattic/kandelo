@@ -7,7 +7,7 @@
  * every stdlib module from source the first time it is imported, and that
  * compile pass (tokenizer -> parser -> AST -> symtable -> code generator)
  * recurses deeply; amplified by the fork-instrument JS trampoline
- * (__wpk_fork_unwind_transport_indirect_*) that wraps each guest indirect
+ * (__kandelo_fork_unwind_transport_indirect_*) that wraps each guest indirect
  * call, importing notes-app's wsgiref/http.server/email chain overflows the
  * browser worker's stack and takes the whole kernel worker down. The Node
  * host survives only because NodeComputer gives its worker a 32 MB stack

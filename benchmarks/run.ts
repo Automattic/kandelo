@@ -295,7 +295,7 @@ function fingerprintDirectory(
 }
 
 function expectedForkBenchSymbols(_gitHead: string): ForkBenchSymbolReport["expected"] {
-  return "wpk_fork_without_legacy";
+  return "kandelo_fork_without_legacy";
 }
 
 function inspectForkBench(gitHead: string): ForkBenchSymbolReport {
@@ -312,12 +312,12 @@ function inspectForkBench(gitHead: string): ForkBenchSymbolReport {
 
   const text = readFileSync(forkBenchPath).toString("latin1");
   const matchedSymbols = Array.from(new Set(
-    text.match(/[A-Za-z0-9_$./:-]*(?:wpk_fork|asyncify)[A-Za-z0-9_$./:-]*/g) ?? [],
+    text.match(/[A-Za-z0-9_$./:-]*(?:kandelo_fork|asyncify)[A-Za-z0-9_$./:-]*/g) ?? [],
   )).sort();
-  const hasWpkForkSymbols = matchedSymbols.some((symbol) => symbol.includes("wpk_fork"));
+  const hasWpkForkSymbols = matchedSymbols.some((symbol) => symbol.includes("kandelo_fork"));
   const hasLegacyForkSymbols = matchedSymbols.some((symbol) => symbol.includes("asyncify"));
   const expected = expectedForkBenchSymbols(gitHead);
-  const passed = expected === "wpk_fork_without_legacy"
+  const passed = expected === "kandelo_fork_without_legacy"
     ? hasWpkForkSymbols && !hasLegacyForkSymbols
     : null;
 
@@ -608,7 +608,7 @@ function logArtifacts(artifacts: BenchmarkArtifacts) {
   }
   console.log(
     `  fork-bench symbols: expected=${artifacts.forkBench.expected} ` +
-    `wpk_fork=${artifacts.forkBench.hasWpkForkSymbols} ` +
+    `kandelo_fork=${artifacts.forkBench.hasWpkForkSymbols} ` +
     `legacy_fork=${artifacts.forkBench.hasLegacyForkSymbols} ` +
     `passed=${artifacts.forkBench.passed}`,
   );

@@ -39,10 +39,10 @@ pub struct Program {
 impl Program {
     /// `None` for a program that cannot fork.
     pub fn read(bytes: &[u8]) -> Result<Option<Arc<Self>>> {
-        let Some(format) = read_custom_section(bytes, abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION) else {
+        let Some(format) = read_custom_section(bytes, abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION) else {
             return Ok(None);
         };
-        let header = read_custom_section(bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)
+        let header = read_custom_section(bytes, abi::KANDELO_FORK_RESUME_HEADER_SECTION)
             .context("the program does not say how its forks resume")?;
         ensure!(format.len() == 24 && format[8] == 4, "unknown format of saved frames");
         Ok(Some(Arc::new(Self {
@@ -164,7 +164,7 @@ fn call(store: &mut impl AsContextMut<Data = GuestHost>, name: &str, argument: u
     let arguments = vec![Val::I32(argument as i32); function.ty(&*store).params().len()];
     function.call(&mut *store, &arguments, &mut [])?;
     let mut state = [Val::I32(0)];
-    self::function(store, abi::WPK_FORK_EXPORT_STATE)?.call(&mut *store, &[], &mut state)?;
+    self::function(store, abi::KANDELO_FORK_EXPORT_STATE)?.call(&mut *store, &[], &mut state)?;
     Ok(state[0].unwrap_i32() as u32)
 }
 
@@ -188,22 +188,22 @@ pub fn link(linker: &mut Linker<GuestHost>) -> Result<()> {
     })?;
     linker.func_wrap(module, fork_resume_v1::RESUME_IN_PLACE, |mut guest: Guest| trap(resume_in_place(&mut guest)))?;
 
-    let module = abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE;
+    let module = abi::KANDELO_FORK_MODULE_STATE_IMPORT_MODULE;
     linker.func_wrap(
         module,
-        abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+        abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
         |mut guest: Guest, number: u32, id: u32, owner: u32, size: u32| {
             trap(with(&mut guest, |state, memory| {
                 state.reserve_record(memory, kind(number)?, id, owner, size.into()).map(|at| at as u32)
             }))
         },
     )?;
-    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT, |mut guest: Guest, at: u32| {
+    linker.func_wrap(module, abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT, |mut guest: Guest, at: u32| {
         trap(with(&mut guest, |state, memory| state.commit_record(memory, at.into())))
     })?;
     linker.func_wrap(
         module,
-        abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+        abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
         |mut guest: Guest, number: u32, id: u32, owner: u32, ordinal: u32| {
             trap(with(&mut guest, |state, memory| {
                 state.find_record(memory, kind(number)?, id, owner, ordinal).map(|at| at as u32)
@@ -212,22 +212,22 @@ pub fn link(linker: &mut Linker<GuestHost>) -> Result<()> {
     )?;
     linker.func_wrap(
         module,
-        abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+        abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
         |mut guest: Guest, owner: u32, first: u64, count: u64| {
             trap(with(&mut guest, |state, _| state.mark_table(PROGRAM, owner, first, count)))
         },
     )?;
-    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT, |mut guest: Guest, owner: u32| {
+    linker.func_wrap(module, abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT, |mut guest: Guest, owner: u32| {
         trap(with(&mut guest, |state, _| Ok(state.changed_pages(PROGRAM, owner))))
     })?;
     linker.func_wrap(
         module,
-        abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+        abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
         |mut guest: Guest, owner: u32, ordinal: u32| {
             trap(with(&mut guest, |state, _| state.changed_page(PROGRAM, owner, ordinal)))
         },
     )?;
-    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED, |mut guest: Guest, owner: u32| {
+    linker.func_wrap(module, abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED, |mut guest: Guest, owner: u32| {
         trap(with(&mut guest, |state, _| Ok(u32::from(state.saves_table(PROGRAM, owner)))))
     })?;
     Ok(())
@@ -345,7 +345,7 @@ fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], val
     // Programs built before `fork_functions_v1` have a table.
     let lookup = match export(&mut store, fork_functions_v1::LOOKUP).ok().and_then(Extern::into_func) {
         Some(lookup) => Ok(lookup.typed::<u32, Option<Func>>(&store)?),
-        None => Err(export(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)?
+        None => Err(export(&mut store, abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT)?
             .into_table()
             .context("the program has no lookup of its functions")?),
     };
@@ -354,7 +354,7 @@ fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], val
     for import in module.imports() {
         let name = import.name();
         imports.push(if import.module() == own {
-            match name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX) {
+            match name.strip_prefix(abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX) {
                 Some(slot) => {
                     let function = match &lookup {
                         Ok(lookup) => lookup.call(&mut store, slot.parse()?)?,
@@ -366,12 +366,12 @@ fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], val
                 }
                 None => export(&mut store, name)?,
             }
-        } else if name == abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT {
+        } else if name == abi::KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT {
             leaf.into()
         } else {
             let initial = match name {
-                _ if name == cursor => (outermost - abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET) as i32,
-                abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT => 0,
+                _ if name == cursor => (outermost - abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET) as i32,
+                abi::KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT => 0,
                 _ => bail!("generated code imports {}.{name}", import.module()),
             };
             let kind = GlobalType::new(ValType::I32, Mutability::Var);
@@ -380,7 +380,7 @@ fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], val
     }
     let instance = Instance::new(&mut store, &module, &imports)?;
     instance
-        .get_func(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)
+        .get_func(&mut store, abi::KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT)
         .context("generated code has no entry")
 }
 

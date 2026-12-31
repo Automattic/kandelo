@@ -12,7 +12,7 @@
 //!
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
-//! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
+//! `wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_MODULE_*`. Interface
 //! version 9, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
@@ -75,7 +75,7 @@ mod module {
     use fork_resume::{Program, Sections, Site, Source, generate, generate_sites, split};
     use wasm_posix_program_abi::abi;
 
-    const VERSION: u32 = abi::WPK_FORK_RESUME_MODULE_VERSION;
+    const VERSION: u32 = abi::KANDELO_FORK_RESUME_MODULE_VERSION;
     /// Bytes indexing reads at a time.
     const WINDOW: usize = 1 << 20;
     /// A saved stack deeper than this is not a real fork.
@@ -85,7 +85,7 @@ mod module {
     /// Bytes per stack program: the loaded program.
     const STACK_PROGRAM: usize = 4;
 
-    // The name must equal `abi::WPK_FORK_RESUME_MODULE_IMPORT_READ`; the
+    // The name must equal `abi::KANDELO_FORK_RESUME_MODULE_IMPORT_READ`; the
     // kernel build checks it.
     #[link(wasm_import_module = "env")]
     unsafe extern "C" {

@@ -2,7 +2,7 @@
 use super::*;
 use anyhow::Context;
 
-/// `kandelo.wpk_fork.boundaries`: "KFSB", u16 version 2, u16 0, u32 count,
+/// `kandelo.fork.boundaries`: "KFSB", u16 version 2, u16 0, u32 count,
 /// then the activation ordinal of each sink as a u32. None without sinks.
 ///
 /// WHY a host needs it: the frames above a sink are never captured, so it must

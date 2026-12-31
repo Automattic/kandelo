@@ -38,7 +38,7 @@ export default function createForkHost(wide, options = {}) {
       const imports = tables.bind(getInstance, memory);
       state.tables = tables.bindings.at(-1);
       states.set(memory, state);
-      imports.env.__wpk_fork_unwind = tag;
+      imports.env.__kandelo_fork_unwind = tag;
       imports['kandelo.fork-resume.v1'] = {
         __kandelo_fork_frame_reserve_v1(size) {
           const node = NODES + state.reservations++ * 4096;
@@ -78,7 +78,7 @@ export default function createForkHost(wide, options = {}) {
           if (result !== CAPTURE) return result;
           state.reservations = 0;
           state.frames = [];
-          getInstance().exports.wpk_fork_unwind_begin(pointer(ROOT));
+          getInstance().exports.kandelo_fork_unwind_begin(pointer(ROOT));
           return -999;
         },
         same: (left, right) => Number(left === right),
@@ -92,23 +92,23 @@ export default function createForkHost(wide, options = {}) {
   function finishCapture(instance) {
     const { frames } = stateOf(instance);
     assert(frames.length > 0 && frames.every(frame => frame.committed));
-    instance.exports.wpk_fork_unwind_end();
-    assert.equal(instance.exports.wpk_fork_state(), 0);
+    instance.exports.kandelo_fork_unwind_end();
+    assert.equal(instance.exports.kandelo_fork_state(), 0);
     return frames.toReversed();
   }
   function restoreGlobals(instance) {
-    instance.exports.wpk_fork_rewind_begin(pointer(ROOT));
-    instance.exports.wpk_fork_rewind_end();
+    instance.exports.kandelo_fork_rewind_begin(pointer(ROOT));
+    instance.exports.kandelo_fork_rewind_end();
   }
   /** The function that resumes `frames`, whose fork returns `leaf`. */
   function resumeCode(instance, frames, leaf) {
     const shape = frames.map(({ ordinal, call }) => `${ordinal}.${call}`).join('-');
     const code = load(`./resume-${shape}.wasm`);
-    const functions = instance.exports.__wpk_fork_resume_functions;
+    const functions = instance.exports.__kandelo_fork_resume_functions;
     const imports = {
       'program.0': new Proxy({}, {
-        get: (_, name) => (name.startsWith('__wpk_fork_resume_function_')
-          ? functions.get(Number(name.slice('__wpk_fork_resume_function_'.length)))
+        get: (_, name) => (name.startsWith('__kandelo_fork_resume_function_')
+          ? functions.get(Number(name.slice('__kandelo_fork_resume_function_'.length)))
           : instance.exports[name]),
       }),
       resume: {
@@ -134,7 +134,7 @@ export default function createForkHost(wide, options = {}) {
       error instanceof WebAssembly.Exception && error.is(run.state.tag));
     assert(run.state.frames.length > 0);
     tables.records.clear();
-    run.instance.exports.wpk_fork_module_state_save(7);
+    run.instance.exports.kandelo_fork_module_state_save(7);
     const frames = finishCapture(run.instance);
     run.assertReleased();
     return frames;
@@ -148,8 +148,8 @@ export default function createForkHost(wide, options = {}) {
     const { exports } = child.instance;
     new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
     for (const value of store.externals) store.replaced.set(value, externref(value, child));
-    exports.wpk_fork_module_state_restore(7);
-    exports.wpk_fork_module_state_finish_restore(7);
+    exports.kandelo_fork_module_state_restore(7);
+    exports.kandelo_fork_module_state_finish_restore(7);
     restoreGlobals(child.instance);
     return child;
   }

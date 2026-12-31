@@ -270,13 +270,13 @@ fn reference_is_versioned_bounded_and_cannot_be_mistaken_for_an_original() {
 fn original_retention_uses_the_normal_raw_program_admission_policy() {
     let directory = tempfile::tempdir().unwrap();
     for module in [
-        wat::parse_str("(module (func (export \"wpk_fork_unwind_begin\")))").unwrap(),
+        wat::parse_str("(module (func (export \"kandelo_fork_unwind_begin\")))").unwrap(),
         {
             let mut module = original();
             let mut section = Vec::new();
             wasm_encoder::Encode::encode(
                 &wasm_encoder::CustomSection {
-                    name: "kandelo.wpk_fork.module_state".into(),
+                    name: "kandelo.fork.module_state".into(),
                     data: [].as_slice().into(),
                 },
                 &mut section,

@@ -222,7 +222,7 @@ pub(crate) mod tests {
             panic!("an uninstrumented fork caller was admitted");
         };
         assert!(failures.iter().any(|failure| failure.starts_with(
-            "missing required kandelo.wpk_fork.capabilities capability"
+            "missing required kandelo.fork.capabilities capability"
         )), "{failures:?}");
     }
 

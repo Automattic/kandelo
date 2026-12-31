@@ -8,14 +8,14 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::fmt;
-use wasm_posix_program_abi::abi::{ABI_KERNEL_EXPORT, WPK_FORK_REQUIRED_EXPORTS};
+use wasm_posix_program_abi::abi::{ABI_KERNEL_EXPORT, KANDELO_FORK_REQUIRED_EXPORTS};
 use wasmparser::{
     CompositeInnerType, Dylink0SectionReader, Dylink0Subsection, Encoding, ExternalKind, FuncType,
     FunctionBody, KnownCustom, Operator, Parser, Payload, TypeRef, ValType,
 };
 
 /// One import from a namespace Kandelo reserves for itself: the
-/// libc/host-reserved `env.__wasm_posix_*` helpers, or an entry point that
+/// private helpers of libc ([`LIBC_HELPERS`]), or an entry point that
 /// belongs to a sysroot platform library (`libdrm`, `libgbm`, `libEGL`,
 /// `libGLESv2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,12 +24,30 @@ pub struct ReservedEnvImport {
     pub identity: String,
 }
 
+/// What libc and its glue (`libc/`) define for themselves. A program that
+/// imports one was linked against an old sysroot.
+///
+/// WHY names and not the prefix `__kandelo_`: programs that fork, and shared
+/// libraries, import others with that prefix, which the host or the program has.
+/// The fallback in `scripts/wasm-artifact-guards.sh` has the same list.
+const LIBC_HELPERS: &[&str] = &[
+    "__kandelo_after_fork",
+    "__kandelo_after_fork_child",
+    "__kandelo_before_fork",
+    "__kandelo_finish_vfork",
+    "__kandelo_native_fork_epoch",
+    "__kandelo_signal_checkpoint",
+    "__kandelo_thread_slots",
+    "__kandelo_user_abi_version",
+    "__kandelo_vm_interrupt_after",
+];
+
 /// True for an `env` import name Kandelo owns and the host never provides.
 ///
 /// Two families, both of which can only reach the import section by escaping
 /// a static archive that should have defined them:
 ///
-/// * `__wasm_posix_*` — private libc/glue helpers.
+/// * [`LIBC_HELPERS`].
 /// * `drmFoo` / `gbm_foo` / `eglFoo` / `glFoo` — the sysroot platform
 ///   libraries: `scripts/build-dri-stubs.sh`'s libdrm and libgbm, and the
 ///   Rust GL driver `scripts/build-musl.sh` installs as libEGL and
@@ -44,7 +62,7 @@ pub struct ReservedEnvImport {
 /// ordinary lowercase symbols such as `glob` or `drmgetenv`-shaped names out
 /// of the set.
 fn is_reserved_env_import_name(name: &str) -> bool {
-    name.starts_with("__wasm_posix_")
+    LIBC_HELPERS.contains(&name)
         || name.starts_with("gbm_")
         || tail_starts_upper(name, "drm")
         || is_gl_driver_name(name)
@@ -145,7 +163,7 @@ pub fn artifact_identity(bytes: &[u8]) -> Result<ArtifactIdentity> {
         imports_kernel_fork: imported("kernel.kernel_fork"),
         imports_side_fork: imported("env.fork"),
         has_fork_exports: usize::from(
-            WPK_FORK_REQUIRED_EXPORTS.iter().any(|export| facts.function_exports.contains_key(export.name)),
+            KANDELO_FORK_REQUIRED_EXPORTS.iter().any(|export| facts.function_exports.contains_key(export.name)),
         ),
         dylink_section_count: loader.dylink_section_count,
         dylink_is_first_section: loader.dylink_is_first_section,

@@ -332,22 +332,22 @@ fn export_resume_entities(
     let module = &components.module;
     let counts = [
         (
-            abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX,
+            abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX,
             ExportKind::Global,
             imports.global_definition_base() + module.global_count(),
         ),
         (
-            abi::WPK_FORK_RESUME_TABLE_EXPORT_PREFIX,
+            abi::KANDELO_FORK_RESUME_TABLE_EXPORT_PREFIX,
             ExportKind::Table,
             imports.table_definition_base() + module.table_count(),
         ),
         (
-            abi::WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX,
+            abi::KANDELO_FORK_RESUME_MEMORY_EXPORT_PREFIX,
             ExportKind::Memory,
             imports.memory_definition_base() + module.memory_count(),
         ),
         (
-            abi::WPK_FORK_RESUME_TAG_EXPORT_PREFIX,
+            abi::KANDELO_FORK_RESUME_TAG_EXPORT_PREFIX,
             ExportKind::Tag,
             imports.tag_definition_base() + module.tag_count(),
         ),
@@ -380,17 +380,17 @@ impl ForkComponents {
                 self.exception.descriptor()?,
             ),
             (
-                wasm_posix_program_abi::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
+                wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
                 self.state.roots.imported_globals_descriptor().to_vec(),
             ),
             (
-                wasm_posix_program_abi::abi::WPK_FORK_IMPORTED_TABLES_SECTION,
+                wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
                 self.state.tables.imported_tables_descriptor().to_vec(),
             ),
         ];
         if let Some(data) = &self.sinks {
             descriptors.push((
-                wasm_posix_program_abi::abi::WPK_FORK_BOUNDARIES_SECTION,
+                wasm_posix_program_abi::abi::KANDELO_FORK_BOUNDARIES_SECTION,
                 data.clone(),
             ));
         }

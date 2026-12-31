@@ -11,12 +11,12 @@ use wasm_posix_shared::abi;
 use crate::records::{Kind, Records};
 use crate::{Error, Program, ensure, u16_at, u32_at, u64_at};
 
-const OWNER: u32 = abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER;
-const PART: u64 = abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY as u64;
-const PART_HEADER: u64 = abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE as u64;
-const ENTRY: u64 = abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE as u64;
+const OWNER: u32 = abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER;
+const PART: u64 = abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY as u64;
+const PART_HEADER: u64 = abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE as u64;
+const ENTRY: u64 = abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE as u64;
 const PART_BYTES: u64 = PART_HEADER + PART * ENTRY;
-const SUMMARY: usize = abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE as usize;
+const SUMMARY: usize = abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -81,7 +81,7 @@ impl Order {
         let part = core::mem::take(&mut self.part);
         let mut bytes = [0; PART_HEADER as usize];
         let sizes = [
-            abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
+            abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
             PART_HEADER as u16,
             ENTRY as u16,
         ];
@@ -103,9 +103,9 @@ impl Order {
             }
         }
         let mut bytes = [0; SUMMARY];
-        bytes[..4].copy_from_slice(&abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC);
+        bytes[..4].copy_from_slice(&abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC);
         let sizes = [
-            abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION,
+            abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION,
             SUMMARY as u16,
             ENTRY as u16,
             PART_HEADER as u16,
@@ -128,8 +128,8 @@ impl Order {
         ensure(record.bytes as usize == SUMMARY, "the order of a stack has an impossible size", record.at, record.bytes.into())?;
         program.read(record.at, &mut bytes)?;
         let (parts, total) = (u64_at(&bytes, 24), u64_at(&bytes, 32));
-        let known = bytes[..4] == abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC
-            && u16_at(&bytes, 4) == abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION
+        let known = bytes[..4] == abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC
+            && u16_at(&bytes, 4) == abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION
             && usize::from(u16_at(&bytes, 6)) == SUMMARY
             && u64::from(u16_at(&bytes, 8)) == ENTRY
             && u64::from(u16_at(&bytes, 10)) == PART_HEADER
@@ -175,7 +175,7 @@ impl Order {
         let sized = u64::from(record.bytes) == PART_HEADER + count * ENTRY;
         ensure(sized, "part of the order of a stack has an impossible size", record.at, record.bytes.into())?;
         program.read(record.at, &mut bytes)?;
-        let known = u16_at(&bytes, 0) == abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION
+        let known = u16_at(&bytes, 0) == abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION
             && u64::from(u16_at(&bytes, 2)) == PART_HEADER
             && u64::from(u16_at(&bytes, 4)) == ENTRY
             && u16_at(&bytes, 6) == 0

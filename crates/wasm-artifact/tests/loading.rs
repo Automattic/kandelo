@@ -17,7 +17,7 @@ fn with(name: &str, bytes: &[u8]) -> ArtifactFacts {
 }
 
 fn claims(flags: u8, more: &str) -> String {
-    format!(r#"(@custom "{}" "\{:02x}\{flags:02x}") {more}"#, abi::WPK_FORK_CAPABILITIES_SECTION, abi::WPK_FORK_CAPABILITIES_VERSION)
+    format!(r#"(@custom "{}" "\{:02x}\{flags:02x}") {more}"#, abi::KANDELO_FORK_CAPABILITIES_SECTION, abi::KANDELO_FORK_CAPABILITIES_VERSION)
 }
 
 const FORK: &str = r#"(import "kernel" "kernel_fork" (func))"#;
@@ -25,7 +25,7 @@ const CLONE: &str = r#"(import "kernel" "kernel_clone" (func))"#;
 
 #[test]
 fn a_program_has_one_role() {
-    assert_eq!(role(&facts(&claims(abi::WPK_FORK_CAP_DYLINK_MAIN, FORK)), true), Role::Forking);
+    assert_eq!(role(&facts(&claims(abi::KANDELO_FORK_CAP_DYLINK_MAIN, FORK)), true), Role::Forking);
     // It can fork, but was not built to load libraries that do.
     assert_eq!(role(&facts(FORK), true), Role::None);
     assert_eq!(role(&facts(""), true), Role::NonForking);
@@ -63,7 +63,7 @@ fn a_contract_names_what_no_library_may_import() {
 
 #[test]
 fn boundaries_are_a_list() {
-    let read = |bytes: &[u8]| boundaries(&with(abi::WPK_FORK_BOUNDARIES_SECTION, bytes));
+    let read = |bytes: &[u8]| boundaries(&with(abi::KANDELO_FORK_BOUNDARIES_SECTION, bytes));
     let header = |count: u8| [&b"KFSB\x02\0\0\0"[..], &[count, 0, 0, 0]].concat();
     assert_eq!(boundaries(&facts("")), Ok(vec![]));
     assert_eq!(read(&[header(2), vec![5, 0, 0, 0, 7, 1, 0, 0]].concat()), Ok(vec![5, 263]));
@@ -76,7 +76,7 @@ fn boundaries_are_a_list() {
 /// A program whose sections cannot be read is refused before it runs.
 #[test]
 fn malformed_sections_break_the_fork_contract() {
-    for (section, what) in [(abi::WPK_FORK_BOUNDARIES_SECTION, "malformed header"), (CONTRACT_SECTION, "unsupported version")] {
+    for (section, what) in [(abi::KANDELO_FORK_BOUNDARIES_SECTION, "malformed header"), (CONTRACT_SECTION, "unsupported version")] {
         let failures = describe_facts_fork_contract_failures(&with(section, b"x"));
         assert!(failures.iter().any(|failure| failure.contains(section) && failure.contains(what)), "{failures:?}");
     }
@@ -113,7 +113,7 @@ fn a_library_that_forks_needs_instrumentation_only_where_fork_works() {
 
 #[test]
 fn a_part_of_the_fork_runtime_is_refused() {
-    let [present, missing @ ..] = abi::WPK_FORK_REQUIRED_EXPORTS else { unreachable!() };
+    let [present, missing @ ..] = abi::KANDELO_FORK_REQUIRED_EXPORTS else { unreachable!() };
     let missing: Vec<&str> = missing.iter().map(|required| required.name).collect();
     assert_eq!(answers(&format!(r#"(func (export "{}"))"#, present.name), None),
         every(&format!("incomplete wasm-fork-instrument exports; missing {}", missing.join(", "))));
@@ -121,11 +121,11 @@ fn a_part_of_the_fork_runtime_is_refused() {
 
 #[test]
 fn a_wrong_claim_of_capabilities_is_refused() {
-    let section = abi::WPK_FORK_CAPABILITIES_SECTION;
-    let version = abi::WPK_FORK_CAPABILITIES_VERSION;
+    let section = abi::KANDELO_FORK_CAPABILITIES_SECTION;
+    let version = abi::KANDELO_FORK_CAPABILITIES_VERSION;
     let claim = |bytes: &str| format!(r#"(@custom "{section}" "{bytes}")"#);
     let declared = format!(r#"(import "{}" "{}" (func (param i32)))"#, fork_resume::MODULE, fork_resume::FRAME_COMMIT);
-    let on_demand = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+    let on_demand = abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME;
     for (body, why) in [
         (claims(0, &claims(0, "")), format!("duplicate {section} custom sections")),
         (claim("\\01"), format!("malformed {section} custom section")),
@@ -140,11 +140,11 @@ fn a_wrong_claim_of_capabilities_is_refused() {
 
 #[test]
 fn an_instrumented_library_must_be_whole_and_current() {
-    let stubs: String = abi::WPK_FORK_REQUIRED_EXPORTS.iter()
+    let stubs: String = abi::KANDELO_FORK_REQUIRED_EXPORTS.iter()
         .map(|required| format!(r#"(func (export "{}"))"#, required.name)).collect();
     let host = wasm_posix_program_abi::ABI_VERSION;
     let frames = format!(r#"(import "{}" "{}" (func (param i32))) {stubs}"#, fork_resume::MODULE, fork_resume::FRAME_COMMIT);
-    let safe = claims(abi::WPK_FORK_CAP_REQUIRED_FLAGS, &frames);
+    let safe = claims(abi::KANDELO_FORK_CAP_REQUIRED_FLAGS, &frames);
     for (body, declared, why) in [
         (&stubs, Some(host as i32), "wasm-fork-instrument artifact lacks a capability that every library needs; rebuild the side module".into()),
         (&safe, None, "ABI 43 fork-instrumented side module is missing __abi_version; the activation-state capability epoch cannot be verified".into()),

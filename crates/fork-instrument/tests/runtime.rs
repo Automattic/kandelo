@@ -18,10 +18,10 @@ use fork_instrument::runtime::names;
 use fork_instrument::{Options, UNWIND_TRANSPORT_SECTION, UNWIND_TRANSPORT_VERSION, instrument};
 use walrus::{ExportItem, ImportKind, Module, ValType};
 use wasm_posix_program_abi::abi::{
-    WPK_FORK_CAP_ACTIVATION_STATE_SAFE, WPK_FORK_CAP_DYLINK_MAIN, WPK_FORK_CAP_ON_DEMAND_RESUME,
-    WPK_FORK_CAP_SIDE_ENTRY, WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_CAPABILITIES_VERSION,
-    WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, WPK_FORK_IMPORTED_GLOBALS_SECTION,
-    WPK_FORK_MODULE_STATE_FORMAT_SECTION,
+    KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE, KANDELO_FORK_CAP_DYLINK_MAIN, KANDELO_FORK_CAP_ON_DEMAND_RESUME,
+    KANDELO_FORK_CAP_SIDE_ENTRY, KANDELO_FORK_CAPABILITIES_SECTION, KANDELO_FORK_CAPABILITIES_VERSION,
+    KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE, KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+    KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
 };
 use wasm_posix_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1};
 use wasmparser::{Parser, Payload};
@@ -49,7 +49,7 @@ fn fork_capabilities(bytes: &[u8]) -> Vec<Vec<u8>> {
     Parser::new(0)
         .parse_all(bytes)
         .filter_map(|payload| match payload.expect("parse payload") {
-            Payload::CustomSection(section) if section.name() == WPK_FORK_CAPABILITIES_SECTION => {
+            Payload::CustomSection(section) if section.name() == KANDELO_FORK_CAPABILITIES_SECTION => {
                 Some(section.data().to_vec())
             }
             _ => None,
@@ -139,7 +139,7 @@ fn source_module_cannot_spoof_private_global_catalog_exports() {
         r#"
         (module
           (global $value (mut i32) (i32.const 0))
-          (export "__wpk_fork_global_1" (global $value))
+          (export "__kandelo_fork_global_1" (global $value))
           (memory 1))
         "#,
     )
@@ -160,7 +160,7 @@ fn source_module_cannot_spoof_private_table_catalog_exports() {
         r#"
         (module
           (table $value 1 funcref)
-          (export "__wpk_fork_table_1" (table $value))
+          (export "__kandelo_fork_table_1" (table $value))
           (memory 1))
         "#,
     )
@@ -272,7 +272,7 @@ fn raw_module_cannot_preclaim_reserved_unwind_transport() {
         r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (import "env" "__wpk_fork_unwind" (tag $unwind))
+          (import "env" "__kandelo_fork_unwind" (tag $unwind))
           (memory 1)
           (func (export "run") (result i32)
             call $fork))
@@ -379,7 +379,7 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_fork_contract() {
     ];
     let storage: Vec<_> = fork_resume_v1::FUNCTIONS.iter().map(|&(name, _, _)| name).collect();
     for (owner, name) in [
-        functions(WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, &vectors),
+        functions(KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE, &vectors),
         functions(fork_resume_v1::MODULE, &storage),
     ]
     .concat()
@@ -413,10 +413,10 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_fork_contract() {
         );
     }
     for section_name in [
-        WPK_FORK_CAPABILITIES_SECTION,
+        KANDELO_FORK_CAPABILITIES_SECTION,
         LINKED_FRAME_FORMAT_SECTION,
-        WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-        WPK_FORK_IMPORTED_GLOBALS_SECTION,
+        KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+        KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
     ] {
         assert_eq!(
             module
@@ -438,7 +438,7 @@ fn reference_vector_finish_import_returns_a_canonical_ordinal() {
         .imports
         .iter()
         .find_map(|import| {
-            (import.module == WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE
+            (import.module == KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE
                 && import.name == names::IMPORT_REFERENCE_VECTOR_FINISH)
                 .then(|| match import.kind {
                     ImportKind::Function(function) => Some(function),
@@ -471,10 +471,10 @@ fn marks_dlopen_main_indirect_boundary_separately() {
     assert_eq!(
         fork_capabilities(&output),
         vec![vec![
-            WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_DYLINK_MAIN
-                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
-                | WPK_FORK_CAP_ON_DEMAND_RESUME,
+            KANDELO_FORK_CAPABILITIES_VERSION,
+            KANDELO_FORK_CAP_DYLINK_MAIN
+                | KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE
+                | KANDELO_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -501,10 +501,10 @@ fn marks_env_fork_side_entry_separately() {
     assert_eq!(
         fork_capabilities(&output),
         vec![vec![
-            WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_SIDE_ENTRY
-                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
-                | WPK_FORK_CAP_ON_DEMAND_RESUME,
+            KANDELO_FORK_CAPABILITIES_VERSION,
+            KANDELO_FORK_CAP_SIDE_ENTRY
+                | KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE
+                | KANDELO_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -526,10 +526,10 @@ fn dylink_module_without_env_fork_claims_complete_side_boundaries() {
     assert_eq!(
         fork_capabilities(&output),
         vec![vec![
-            WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_SIDE_ENTRY
-                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
-                | WPK_FORK_CAP_ON_DEMAND_RESUME,
+            KANDELO_FORK_CAPABILITIES_VERSION,
+            KANDELO_FORK_CAP_SIDE_ENTRY
+                | KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE
+                | KANDELO_FORK_CAP_ON_DEMAND_RESUME,
         ]],
         "SIDE_ENTRY means every cross-module activation boundary is covered, \
          even when fork itself is downstream in another module",
@@ -542,8 +542,8 @@ fn generic_runtime_exports_do_not_claim_side_or_dylink_coverage() {
     assert_eq!(
         fork_capabilities(&output),
         vec![vec![
-            WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_ACTIVATION_STATE_SAFE | WPK_FORK_CAP_ON_DEMAND_RESUME,
+            KANDELO_FORK_CAPABILITIES_VERSION,
+            KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE | KANDELO_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -643,12 +643,12 @@ fn nothing_but_the_five_controls_starts_or_ends_a_fork() {
     // A host resumes frames through code it generates, so no export of the
     // module restarts or re-enters its functions.
     for name in [
-        "wpk_fork_abort_begin",
-        "wpk_fork_abort_end",
-        "wpk_fork_resume_start",
-        "wpk_fork_resume_thread",
-        "wpk_fork_resume_sink",
-        "__wpk_fork_resume_catalog",
+        "kandelo_fork_abort_begin",
+        "kandelo_fork_abort_end",
+        "kandelo_fork_resume_start",
+        "kandelo_fork_resume_thread",
+        "kandelo_fork_resume_sink",
+        "__kandelo_fork_resume_catalog",
         "__kandelo_fork_resume_table_v1",
     ] {
         assert!(

@@ -112,7 +112,8 @@ wasm_drop_build_only_sections() {
 # Two reserved families, matching `is_reserved_env_import_name` in
 # crates/fork-instrument/src/contract_inventory.rs:
 #
-#   * `__wasm_posix_*` — private libc/glue helpers.
+#   * `__kandelo_*` helpers that only libc has, by name. Others with that
+#     prefix are imports that the host or the program supplies.
 #   * `drmFoo` / `gbm_foo` / `eglFoo` / `glFoo` — entry points of the sysroot
 #     platform libraries scripts/build-dri-stubs.sh and
 #     scripts/build-gl-driver.sh install. The host implements none of them by
@@ -185,7 +186,7 @@ wasm_require_approved_reserved_env_imports() {
                 while ((getline name < allowance) > 0)
                     if (name != "") approved["env." name] = 1
             }
-            / <- env\.(__wasm_posix_|gbm_|drm[A-Z]|egl[A-Z]|gl[A-Z])/ {
+            / <- env\.(__kandelo_(after_fork(_child)?|before_fork|finish_vfork|native_fork_epoch|signal_checkpoint|thread_slots|user_abi_version|vm_interrupt_after)$|gbm_|drm[A-Z]|egl[A-Z]|gl[A-Z])/ {
                 identity = $0
                 sub(/^.* <- /, "", identity)
                 if (identity in approved) next
@@ -591,7 +592,7 @@ wasm_extract_abi_version() {
     command -v wasm-objdump >/dev/null 2>&1 || return 2
     # The export name and the function's optional debug name are separate Wasm
     # concepts. SDK binaries export the internal function
-    # `__wasm_posix_user_abi_version` as `__abi_version`, and stripped binaries
+    # `__kandelo_user_abi_version` as `__abi_version`, and stripped binaries
     # have no function names at all. Resolve the export to its numeric function
     # index first; that index is stable in `wasm-objdump` output regardless of
     # the custom name section.
@@ -1168,7 +1169,7 @@ wasm_artifact_identity() {
     "$inventory_tool" --artifact-identity "$path" 2>/dev/null || return 2
 }
 
-wasm_has_wpk_fork_export() {
+wasm_has_fork_export() {
     local path="${1:-}"
     local name="${2:-}"
     [ -n "$name" ] || return 1
@@ -1188,7 +1189,7 @@ wasm_has_wpk_fork_export() {
 }
 
 wasm_has_export() {
-    wasm_has_wpk_fork_export "$@"
+    wasm_has_fork_export "$@"
 }
 
 wasm_has_missing_exports() {

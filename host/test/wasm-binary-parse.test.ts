@@ -12,59 +12,59 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   ABI_VERSION,
-  WPK_FORK_CAPABILITIES_SECTION,
-  WPK_FORK_CAPABILITIES_VERSION,
-  WPK_FORK_CAP_KNOWN_MASK,
-  WPK_FORK_CAP_REQUIRED_FLAGS,
-  WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
-  WPK_FORK_EXCEPTION_CODEC_SECTION,
-  WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
-  WPK_FORK_EXCEPTION_CODEC_VERSION,
-  WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-  WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-  WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
-  WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
-  WPK_FORK_IMPORTED_GLOBALS_FLAG_SHARED,
-  WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-  WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_SECTION,
-  WPK_FORK_IMPORTED_GLOBALS_VERSION,
-  WPK_FORK_IMPORTED_TABLES_FLAG_TABLE64,
-  WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_MAGIC,
-  WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_SECTION,
-  WPK_FORK_IMPORTED_TABLES_VERSION,
-  WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
-  WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,
-  WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-  WPK_FORK_LINKED_FRAME_FORMAT_VERSION,
-  WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
-  WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
-  WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS,
-  WPK_FORK_MODULE_STATE_ARENA_VERSION,
-  WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-  WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
-  WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-  WPK_FORK_MODULE_STATE_FORMAT_VERSION,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-  WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT,
-  WPK_FORK_MODULE_STATE_RECORD_VERSION,
-  WPK_FORK_MODULE_STATE_REQUIRED_FLAGS,
-  WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+  KANDELO_FORK_CAPABILITIES_SECTION,
+  KANDELO_FORK_CAPABILITIES_VERSION,
+  KANDELO_FORK_CAP_KNOWN_MASK,
+  KANDELO_FORK_CAP_REQUIRED_FLAGS,
+  KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE,
+  KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+  KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
+  KANDELO_FORK_EXCEPTION_CODEC_VERSION,
+  KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+  KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
+  KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
+  KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
+  KANDELO_FORK_IMPORTED_GLOBALS_FLAG_SHARED,
+  KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+  KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+  KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
+  KANDELO_FORK_IMPORTED_TABLES_FLAG_TABLE64,
+  KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+  KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_SECTION,
+  KANDELO_FORK_IMPORTED_TABLES_VERSION,
+  KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION,
+  KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
+  KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS,
+  KANDELO_FORK_MODULE_STATE_ARENA_VERSION,
+  KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+  KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC,
+  KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+  KANDELO_FORK_MODULE_STATE_FORMAT_VERSION,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+  KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT,
+  KANDELO_FORK_MODULE_STATE_RECORD_VERSION,
+  KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS,
+  KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
   INIT_MEMORY_EXPORT,
-  WPK_FORK_REQUIRED_EXPORTS,
-  WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_RESUME_FUNCTIONS_EXPORT,
-  WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
-  WPK_FORK_RESUME_HEADER_SECTION,
-  WPK_FORK_RESUME_HEADER_SIZE,
-  WPK_FORK_RESUME_HEADER_VERSION,
-  WPK_FORK_RESUME_MAP_SECTION,
-  WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+  KANDELO_FORK_REQUIRED_EXPORTS,
+  KANDELO_FORK_REQUIRED_IMPORTS,
+  KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
+  KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
+  KANDELO_FORK_RESUME_HEADER_SECTION,
+  KANDELO_FORK_RESUME_HEADER_SIZE,
+  KANDELO_FORK_RESUME_HEADER_VERSION,
+  KANDELO_FORK_RESUME_MAP_SECTION,
+  KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
 import {
   FORK_RESUME_FRAME_COMMIT,
@@ -315,27 +315,27 @@ const I32 = 0x7F;
 const I64 = 0x7E;
 
 function resumeHeader(): number[] {
-  const bytes = new Uint8Array(WPK_FORK_RESUME_HEADER_SIZE);
+  const bytes = new Uint8Array(KANDELO_FORK_RESUME_HEADER_SIZE);
   bytes.set(new TextEncoder().encode("KFRH"));
   const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_RESUME_HEADER_VERSION, true);
-  view.setUint32(WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET, 200, true);
+  view.setUint16(4, KANDELO_FORK_RESUME_HEADER_VERSION, true);
+  view.setUint32(KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET, 200, true);
   return [...bytes];
 }
 
 function linkedFrameDescriptor(pointerWidth: 4 | 8): number[] {
-  const pointerFormat = WPK_FORK_LINKED_FRAME_POINTER_WIDTHS.find(
+  const pointerFormat = KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS.find(
     ({ bytes }) => bytes === pointerWidth,
   );
   if (!pointerFormat) throw new Error(`unsupported pointer width ${pointerWidth}`);
-  const bytes = new Uint8Array(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE);
-  bytes.set(WPK_FORK_LINKED_FRAME_FORMAT_MAGIC, 0);
+  const bytes = new Uint8Array(KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE);
+  bytes.set(KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC, 0);
   const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_LINKED_FRAME_FORMAT_VERSION, true);
-  view.setUint16(6, WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, true);
+  view.setUint16(4, KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, true);
   view.setUint8(8, pointerWidth);
-  view.setUint8(9, WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT);
-  view.setUint16(10, WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS, true);
+  view.setUint8(9, KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT);
+  view.setUint16(10, KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS, true);
   view.setUint32(12, pointerFormat.chunkHeaderSize, true);
   view.setUint32(16, pointerFormat.nodeHeaderSize, true);
   view.setUint32(20, 16, true);
@@ -343,17 +343,17 @@ function linkedFrameDescriptor(pointerWidth: 4 | 8): number[] {
 }
 
 function moduleStateDescriptor(pointerWidth: 4 | 8): number[] {
-  const bytes = new Uint8Array(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE);
-  bytes.set(WPK_FORK_MODULE_STATE_FORMAT_MAGIC, 0);
+  const bytes = new Uint8Array(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE);
+  bytes.set(KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC, 0);
   const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_MODULE_STATE_FORMAT_VERSION, true);
-  view.setUint16(6, WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE, true);
+  view.setUint16(4, KANDELO_FORK_MODULE_STATE_FORMAT_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE, true);
   view.setUint8(8, pointerWidth);
-  view.setUint8(9, WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT);
-  view.setUint16(10, WPK_FORK_MODULE_STATE_REQUIRED_FLAGS, true);
-  view.setUint16(12, WPK_FORK_MODULE_STATE_ARENA_VERSION, true);
-  view.setUint16(14, WPK_FORK_MODULE_STATE_RECORD_VERSION, true);
-  view.setUint32(16, WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET, true);
+  view.setUint8(9, KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT);
+  view.setUint16(10, KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS, true);
+  view.setUint16(12, KANDELO_FORK_MODULE_STATE_ARENA_VERSION, true);
+  view.setUint16(14, KANDELO_FORK_MODULE_STATE_RECORD_VERSION, true);
+  view.setUint32(16, KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET, true);
   return [...bytes];
 }
 
@@ -366,16 +366,16 @@ function exceptionCodecDescriptor(
   }> = [],
 ): number[] {
   const bytes = new Uint8Array(
-    WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE
-      + tags.length * WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
+    KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE
+      + tags.length * KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
   );
   const view = new DataView(bytes.buffer);
-  view.setUint8(0, WPK_FORK_EXCEPTION_CODEC_VERSION);
+  view.setUint8(0, KANDELO_FORK_EXCEPTION_CODEC_VERSION);
   view.setUint32(4, tags.length, true);
   for (let index = 0; index < tags.length; index++) {
     const tag = tags[index]!;
-    const offset = WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE
-      + index * WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE;
+    const offset = KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE
+      + index * KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE;
     view.setUint32(offset, tag.ordinal, true);
     view.setUint32(offset + 4, tag.layoutId, true);
     view.setUint32(offset + 8, tag.scalarByteLength, true);
@@ -403,24 +403,24 @@ function importedGlobalsDescriptor(
     moduleBytes: new TextEncoder().encode(record.module),
     nameBytes: new TextEncoder().encode(record.name),
   }));
-  const byteLength = WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE
+  const byteLength = KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE
     + encoded.reduce(
       (total, record) =>
         total
-        + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+        + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
         + record.moduleBytes.length
         + record.nameBytes.length,
       0,
   );
   const bytes = new Uint8Array(byteLength);
-  bytes.set(WPK_FORK_IMPORTED_GLOBALS_MAGIC, 0);
+  bytes.set(KANDELO_FORK_IMPORTED_GLOBALS_MAGIC, 0);
   const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_IMPORTED_GLOBALS_VERSION, true);
-  view.setUint16(6, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, true);
+  view.setUint16(4, KANDELO_FORK_IMPORTED_GLOBALS_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE, true);
   view.setUint32(8, encoded.length, true);
-  let offset = WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE;
+  let offset = KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE;
   for (const record of encoded) {
-    const recordSize = WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+    const recordSize = KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
       + record.moduleBytes.length
       + record.nameBytes.length;
     view.setUint32(offset, recordSize, true);
@@ -432,12 +432,12 @@ function importedGlobalsDescriptor(
     view.setUint32(offset + 20, record.reservedWord ?? 0, true);
     bytes.set(
       record.moduleBytes,
-      offset + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+      offset + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
     );
     bytes.set(
       record.nameBytes,
       offset
-        + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+        + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
         + record.moduleBytes.length,
     );
     offset += recordSize;
@@ -460,24 +460,24 @@ function importedTablesDescriptor(
     moduleBytes: new TextEncoder().encode(record.module),
     nameBytes: new TextEncoder().encode(record.name),
   }));
-  const byteLength = WPK_FORK_IMPORTED_TABLES_HEADER_SIZE
+  const byteLength = KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE
     + encoded.reduce(
       (total, record) =>
         total
-        + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+        + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
         + record.moduleBytes.length
         + record.nameBytes.length,
       0,
     );
   const bytes = new Uint8Array(byteLength);
-  bytes.set(WPK_FORK_IMPORTED_TABLES_MAGIC, 0);
+  bytes.set(KANDELO_FORK_IMPORTED_TABLES_MAGIC, 0);
   const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_IMPORTED_TABLES_VERSION, true);
-  view.setUint16(6, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE, true);
+  view.setUint16(4, KANDELO_FORK_IMPORTED_TABLES_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE, true);
   view.setUint32(8, encoded.length, true);
-  let offset = WPK_FORK_IMPORTED_TABLES_HEADER_SIZE;
+  let offset = KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE;
   for (const record of encoded) {
-    const recordSize = WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+    const recordSize = KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
       + record.moduleBytes.length
       + record.nameBytes.length;
     view.setUint32(offset, recordSize, true);
@@ -489,12 +489,12 @@ function importedTablesDescriptor(
     view.setUint32(offset + 20, record.reservedWord ?? 0, true);
     bytes.set(
       record.moduleBytes,
-      offset + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+      offset + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
     );
     bytes.set(
       record.nameBytes,
       offset
-        + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+        + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
         + record.moduleBytes.length,
     );
     offset += recordSize;
@@ -585,7 +585,7 @@ function completeForkWasm(options: {
   const emptyType = internType([], [], pointerWidth);
   const funcImports: FuncImport[] = [
     { module: "kernel", name: "kernel_fork", typeIdx: kernelForkType },
-    ...WPK_FORK_REQUIRED_IMPORTS
+    ...KANDELO_FORK_REQUIRED_IMPORTS
       .filter(({ name }) => !options.omitRuntimeImports?.includes(name))
       .map((requirement) => ({
         module: requirement.module,
@@ -596,25 +596,25 @@ function completeForkWasm(options: {
     { module: FORK_RESUME_MODULE, name: FORK_RESUME_FRAME_COMMIT, typeIdx: internType(["ptr"], [], pointerWidth) },
     { module: FORK_RESUME_MODULE, name: FORK_RESUME_IN_PLACE, typeIdx: emptyType },
   ];
-  const forkTypeIndices = WPK_FORK_REQUIRED_EXPORTS.map((requirement) =>
+  const forkTypeIndices = KANDELO_FORK_REQUIRED_EXPORTS.map((requirement) =>
     internType(requirement.params, requirement.results, exportPointerWidth)
   );
   const abiType = internType([], ["i32"], pointerWidth);
   const firstDefinedFunction = funcImports.length;
   const capabilityFlags =
     options.capabilityFlags === undefined
-      ? WPK_FORK_CAP_REQUIRED_FLAGS
+      ? KANDELO_FORK_CAP_REQUIRED_FLAGS
       : options.capabilityFlags;
   const capabilityPayloads = options.capabilityPayloads ??
     (capabilityFlags === null
       ? []
-      : [[WPK_FORK_CAPABILITIES_VERSION, capabilityFlags]]);
+      : [[KANDELO_FORK_CAPABILITIES_VERSION, capabilityFlags]]);
   const sourceGlobalImports = options.sourceGlobalImports ?? [];
   const sourceTableImports = options.sourceTableImports ?? [];
   const activationGlobalImports: GlobalImport[] =
     options.includeActivationImport === false ? [] : [{
-      module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-      name: WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+      module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+      name: KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
       valType: I32,
       mut: 0,
     }];
@@ -622,34 +622,34 @@ function completeForkWasm(options: {
   return buildWasm({
     customSections: [
       // The generator reads these; admission counts them.
-      { name: WPK_FORK_RESUME_HEADER_SECTION, data: resumeHeader() },
-      { name: WPK_FORK_RESUME_MAP_SECTION, data: [0] },
+      { name: KANDELO_FORK_RESUME_HEADER_SECTION, data: resumeHeader() },
+      { name: KANDELO_FORK_RESUME_MAP_SECTION, data: [0] },
       ...capabilityPayloads.map((data) => ({
-        name: WPK_FORK_CAPABILITIES_SECTION,
+        name: KANDELO_FORK_CAPABILITIES_SECTION,
         data,
       })),
       {
-        name: WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
+        name: KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
         data: linkedFrameDescriptor(pointerWidth),
       },
       ...(options.exceptionCodecPayloads ??
         [exceptionCodecDescriptor()]).map((data) => ({
-          name: WPK_FORK_EXCEPTION_CODEC_SECTION,
+          name: KANDELO_FORK_EXCEPTION_CODEC_SECTION,
           data,
         })),
       ...(options.importedGlobalsPayloads ??
         [emptyImportedGlobalsDescriptor()]).map((data) => ({
-          name: WPK_FORK_IMPORTED_GLOBALS_SECTION,
+          name: KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
           data,
         })),
       ...(options.importedTablesPayloads ??
         [importedTablesDescriptor([])]).map((data) => ({
-          name: WPK_FORK_IMPORTED_TABLES_SECTION,
+          name: KANDELO_FORK_IMPORTED_TABLES_SECTION,
           data,
         })),
       ...(options.moduleStatePayloads ?? [moduleStateDescriptor(pointerWidth)]).map(
         (data) => ({
-          name: WPK_FORK_MODULE_STATE_FORMAT_SECTION,
+          name: KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
           data,
         }),
       ),
@@ -666,7 +666,7 @@ function completeForkWasm(options: {
     globalImports: [...sourceGlobalImports, ...activationGlobalImports],
     tableImports: sourceTableImports,
     tables: [
-      ...[WPK_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map(() => ({
+      ...[KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map(() => ({
         elementType: wasmValueType("funcref", pointerWidth),
         table64: false,
         minimum: 1,
@@ -680,7 +680,7 @@ function completeForkWasm(options: {
     funcTypes: [...forkTypeIndices, abiType, emptyType],
     memoryPointerWidths: [options.memoryPointerWidth ?? pointerWidth],
     exports: [
-      ...WPK_FORK_REQUIRED_EXPORTS.map((requirement, index) => ({
+      ...KANDELO_FORK_REQUIRED_EXPORTS.map((requirement, index) => ({
         name: requirement.name,
         kind: 0 as const,
         index: firstDefinedFunction + index,
@@ -694,18 +694,18 @@ function completeForkWasm(options: {
       ...(options.includeGlobalCatalog === false
         ? []
         : sourceGlobalImports.map((_global, index) => ({
-          name: `${WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX}${index + 1}`,
+          name: `${KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX}${index + 1}`,
           kind: 3 as const,
           index,
         }))),
       ...(options.includeTableCatalog === false
         ? []
         : sourceTableImports.map((_table, index) => ({
-          name: `${WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX}${index + 1}`,
+          name: `${KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX}${index + 1}`,
           kind: 1 as const,
           index,
         }))),
-      ...[WPK_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map((name, index) => ({
+      ...[KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map((name, index) => ({
         name,
         kind: 1 as const,
         index: sourceTableImports.length + index,
@@ -715,7 +715,7 @@ function completeForkWasm(options: {
       ? { startFunctionIndex: initMemoryFunction }
       : {}),
     funcBodies: [
-      ...WPK_FORK_REQUIRED_EXPORTS.map((requirement) => ({
+      ...KANDELO_FORK_REQUIRED_EXPORTS.map((requirement) => ({
         locals: [0],
         instructions: requirement.results.length === 0
           ? []
@@ -889,7 +889,7 @@ describe("wasm artifact policy helpers", () => {
       funcBodies: [abiVersionBody(12)],
       exports: [
         { name: "__abi_version", kind: 0, index: 2 },
-        { name: "wpk_fork_state", kind: 0, index: 2 },
+        { name: "kandelo_fork_state", kind: 0, index: 2 },
       ],
     });
 
@@ -906,7 +906,7 @@ describe("wasm artifact policy helpers", () => {
       funcBodies: [abiVersionBody(12)],
       exports: [
         { name: "__abi_version", kind: 0, index: 1 },
-        { name: "wpk_fork_state", kind: 0, index: 1 },
+        { name: "kandelo_fork_state", kind: 0, index: 1 },
       ],
     });
 
@@ -914,17 +914,17 @@ describe("wasm artifact policy helpers", () => {
     const failures = artifactPolicyFailures(wasm, { expectedAbi: 12 });
     expect(failures.some((failure) =>
       failure.startsWith("incomplete wasm-fork-instrument exports; missing ")
-      && failure.includes("__wpk_fork_ref_decode_exnref")
-      && failure.includes("wpk_fork_unwind_end")
+      && failure.includes("__kandelo_fork_ref_decode_exnref")
+      && failure.includes("kandelo_fork_unwind_end")
     )).toBe(true);
     expect(failures).toContain(
-      `missing required ${WPK_FORK_LINKED_FRAME_FORMAT_SECTION} descriptor`,
+      `missing required ${KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION} descriptor`,
     );
   });
 
   it("accepts a program without the optional fork-runtime imports", () => {
     const wasm = completeForkWasm({
-      omitRuntimeImports: WPK_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
+      omitRuntimeImports: KANDELO_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
     });
     expect(artifactPolicyFailures(wasm, { expectedAbi: ABI_VERSION })).toEqual([]);
   });
@@ -992,7 +992,7 @@ describe("wasm artifact policy helpers", () => {
   it("requires module-state ownership metadata in the same pointer-width epoch", () => {
     const missing = completeForkWasm({ moduleStatePayloads: [] });
     expect(artifactPolicyFailures(missing).join("\n"))
-      .toContain(`missing required ${WPK_FORK_MODULE_STATE_FORMAT_SECTION} descriptor`);
+      .toContain(`missing required ${KANDELO_FORK_MODULE_STATE_FORMAT_SECTION} descriptor`);
 
     const mismatched = completeForkWasm({
       pointerWidth: 8,
@@ -1054,7 +1054,7 @@ describe("wasm artifact policy helpers", () => {
       {
         label: "missing",
         payloads: [] as number[][],
-        diagnostic: `missing required ${WPK_FORK_EXCEPTION_CODEC_SECTION} descriptor`,
+        diagnostic: `missing required ${KANDELO_FORK_EXCEPTION_CODEC_SECTION} descriptor`,
       },
       {
         label: "duplicate",
@@ -1063,7 +1063,7 @@ describe("wasm artifact policy helpers", () => {
       },
       {
         label: "truncated",
-        payloads: [[WPK_FORK_EXCEPTION_CODEC_VERSION]],
+        payloads: [[KANDELO_FORK_EXCEPTION_CODEC_VERSION]],
         diagnostic: "descriptor is truncated",
       },
       {
@@ -1094,11 +1094,11 @@ describe("wasm artifact policy helpers", () => {
   it("requires pre-instantiation global recipes and private codec bindings", () => {
     const missingGlobals = completeForkWasm({ importedGlobalsPayloads: [] });
     expect(artifactPolicyFailures(missingGlobals).join("\n"))
-      .toContain(`missing required ${WPK_FORK_IMPORTED_GLOBALS_SECTION} descriptor`);
+      .toContain(`missing required ${KANDELO_FORK_IMPORTED_GLOBALS_SECTION} descriptor`);
 
     const missingTables = completeForkWasm({ importedTablesPayloads: [] });
     expect(artifactPolicyFailures(missingTables).join("\n"))
-      .toContain(`missing required ${WPK_FORK_IMPORTED_TABLES_SECTION} descriptor`);
+      .toContain(`missing required ${KANDELO_FORK_IMPORTED_TABLES_SECTION} descriptor`);
 
     // The activation global is optional when absent: a module cannot use an
     // import it does not declare. A present one is checked exactly.
@@ -1136,22 +1136,22 @@ describe("wasm artifact policy helpers", () => {
     const descriptor = importedTablesDescriptor([
       {
         owner: 1,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
         flags: 0,
         module: "env",
         name: "dispatch",
       },
       {
         owner: 2,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
         flags: 0,
         module: "env",
         name: "dispatch",
       },
       {
         owner: 3,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-        flags: WPK_FORK_IMPORTED_TABLES_FLAG_TABLE64,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+        flags: KANDELO_FORK_IMPORTED_TABLES_FLAG_TABLE64,
         module: "state",
         name: "objects",
       },
@@ -1178,7 +1178,7 @@ describe("wasm artifact policy helpers", () => {
     }];
     const correctRecord = {
       owner: 1,
-      typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+      typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
       flags: 0,
       module: "env",
       name: "dispatch",
@@ -1198,7 +1198,7 @@ describe("wasm artifact policy helpers", () => {
           sourceTableImports,
           importedTablesPayloads: [importedTablesDescriptor([{
             ...correctRecord,
-            typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+            typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
           }])],
         },
         diagnostic: "owner 1 does not match its imported table declaration",
@@ -1259,24 +1259,24 @@ describe("wasm artifact policy helpers", () => {
     const descriptor = importedGlobalsDescriptor([
       {
         owner: 1,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
         flags: 0,
         module: "env",
         name: "callback",
       },
       {
         owner: 2,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
         flags: 0,
         module: "env",
         name: "callback",
       },
       {
         owner: 3,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+        typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
         flags:
-          WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE
-          | WPK_FORK_IMPORTED_GLOBALS_FLAG_SHARED,
+          KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE
+          | KANDELO_FORK_IMPORTED_GLOBALS_FLAG_SHARED,
         module: "state",
         name: "epoch",
       },
@@ -1301,8 +1301,8 @@ describe("wasm artifact policy helpers", () => {
     }];
     const correctRecord = {
       owner: 1,
-      typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-      flags: WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
+      typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+      flags: KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
       module: "env",
       name: "callback",
     };
@@ -1321,7 +1321,7 @@ describe("wasm artifact policy helpers", () => {
           sourceGlobalImports,
           importedGlobalsPayloads: [importedGlobalsDescriptor([{
             ...correctRecord,
-            typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+            typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
           }])],
         },
         diagnostic: "owner 1 does not match its imported global declaration",
@@ -1358,7 +1358,7 @@ describe("wasm artifact policy helpers", () => {
       {
         label: "missing",
         options: { capabilityFlags: null },
-        diagnostic: `missing required ${WPK_FORK_CAPABILITIES_SECTION} capability`,
+        diagnostic: `missing required ${KANDELO_FORK_CAPABILITIES_SECTION} capability`,
       },
       {
         label: "unsafe flags",
@@ -1368,7 +1368,7 @@ describe("wasm artifact policy helpers", () => {
       {
         label: "short payload",
         options: {
-          capabilityPayloads: [[WPK_FORK_CAPABILITIES_VERSION]],
+          capabilityPayloads: [[KANDELO_FORK_CAPABILITIES_VERSION]],
         },
         diagnostic: "has 1 bytes, expected 2",
       },
@@ -1376,8 +1376,8 @@ describe("wasm artifact policy helpers", () => {
         label: "unsupported version",
         options: {
           capabilityPayloads: [[
-            WPK_FORK_CAPABILITIES_VERSION + 1,
-            WPK_FORK_CAP_REQUIRED_FLAGS,
+            KANDELO_FORK_CAPABILITIES_VERSION + 1,
+            KANDELO_FORK_CAP_REQUIRED_FLAGS,
           ]],
         },
         diagnostic: "version 2 is unsupported",
@@ -1386,8 +1386,8 @@ describe("wasm artifact policy helpers", () => {
         label: "unknown flags",
         options: {
           capabilityPayloads: [[
-            WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_KNOWN_MASK | 0x80,
+            KANDELO_FORK_CAPABILITIES_VERSION,
+            KANDELO_FORK_CAP_KNOWN_MASK | 0x80,
           ]],
         },
         diagnostic: "has unknown flags",
@@ -1396,8 +1396,8 @@ describe("wasm artifact policy helpers", () => {
         label: "duplicate",
         options: {
           capabilityPayloads: [
-            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_REQUIRED_FLAGS],
-            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_REQUIRED_FLAGS],
+            [KANDELO_FORK_CAPABILITIES_VERSION, KANDELO_FORK_CAP_REQUIRED_FLAGS],
+            [KANDELO_FORK_CAPABILITIES_VERSION, KANDELO_FORK_CAP_REQUIRED_FLAGS],
           ],
         },
         diagnostic: "sections, expected exactly one",
@@ -1452,7 +1452,7 @@ describe("wasm artifact policy helpers", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, exportPointerWidth: 4 });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 wasm-fork-instrument export wpk_fork_rewind_begin has the wrong signature; expected (i64) -> ()",
+      "ABI 43 wasm-fork-instrument export kandelo_fork_rewind_begin has the wrong signature; expected (i64) -> ()",
     );
   });
 
@@ -1527,11 +1527,11 @@ describe("wasm artifact policy helpers", () => {
       funcBodies: [abiVersionBody(12)],
       exports: [
         { name: "__abi_version", kind: 0, index: 1 },
-        { name: "wpk_fork_unwind_begin", kind: 0, index: 1 },
-        { name: "wpk_fork_unwind_end", kind: 0, index: 1 },
-        { name: "wpk_fork_rewind_begin", kind: 0, index: 1 },
-        { name: "wpk_fork_rewind_end", kind: 0, index: 1 },
-        { name: "wpk_fork_state", kind: 0, index: 1 },
+        { name: "kandelo_fork_unwind_begin", kind: 0, index: 1 },
+        { name: "kandelo_fork_unwind_end", kind: 0, index: 1 },
+        { name: "kandelo_fork_rewind_begin", kind: 0, index: 1 },
+        { name: "kandelo_fork_rewind_end", kind: 0, index: 1 },
+        { name: "kandelo_fork_state", kind: 0, index: 1 },
       ],
     });
 

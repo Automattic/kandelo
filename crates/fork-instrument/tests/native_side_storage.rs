@@ -92,7 +92,7 @@ fn injected_storage_preserves_original_side_transform_and_result_lifetime() {
     assert!(output.source_map.is_none());
     let scan = streaming::scan(output.bytes.bytes()).unwrap();
     assert!(
-        scan.custom_data(wasm_posix_program_abi::abi::WPK_FORK_CAPABILITIES_SECTION)
+        scan.custom_data(wasm_posix_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
             .next()
             .is_some()
     );

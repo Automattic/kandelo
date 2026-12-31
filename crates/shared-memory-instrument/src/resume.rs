@@ -1,6 +1,6 @@
 //! Carry an on-demand program's fork resume map through translation.
 //!
-//! The map (`WPK_FORK_RESUME_MAP_SECTION`) says where generated resume code
+//! The map (`KANDELO_FORK_RESUME_MAP_SECTION`) says where generated resume code
 //! re-enters each activation: function indices and offsets inside each
 //! body. Translation shifts
 //! defined function indices past the growth import and rewrites every body,
@@ -35,7 +35,7 @@ pub(crate) fn source_map<'a>(
     let mut found = None;
     for payload in Parser::new(0).parse_all(source) {
         if let Payload::CustomSection(section) = payload? {
-            if section.name() == abi::WPK_FORK_RESUME_MAP_SECTION {
+            if section.name() == abi::KANDELO_FORK_RESUME_MAP_SECTION {
                 ensure!(found.is_none(), "duplicate fork resume map");
                 found = Some(section.data());
             }
@@ -124,7 +124,7 @@ pub(crate) fn attach(
         let payload = payload?;
         if let Payload::CustomSection(section) = &payload {
             ensure!(
-                section.name() != abi::WPK_FORK_RESUME_MAP_SECTION,
+                section.name() != abi::KANDELO_FORK_RESUME_MAP_SECTION,
                 "translation kept the source's fork resume map"
             );
         }
@@ -136,7 +136,7 @@ pub(crate) fn attach(
         }
     }
     module.section(&enc::CustomSection {
-        name: Cow::Borrowed(abi::WPK_FORK_RESUME_MAP_SECTION),
+        name: Cow::Borrowed(abi::KANDELO_FORK_RESUME_MAP_SECTION),
         data: Cow::Owned(data),
     });
     Ok(module.finish())

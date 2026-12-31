@@ -69,7 +69,7 @@ function verifyBackend(backend) {
     const owner = instantiate(moduleUnderTest);
     new Uint8Array(owner.memory.buffer).fill(123);
     new Uint8Array(owner.exports.local_memory.buffer).fill(124);
-    if (mode === 'thread') owner.exports.wpk_fork_module_thread_bootstrap();
+    if (mode === 'thread') owner.exports.kandelo_fork_module_thread_bootstrap();
     else {
       // Module-state restore owns globals before it invokes this baseline phase.
       owner.exports.starts.value = 7;

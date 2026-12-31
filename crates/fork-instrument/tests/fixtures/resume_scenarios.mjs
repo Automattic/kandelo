@@ -82,7 +82,7 @@ for (const call of runs) {
   const check = (run, resumed, wanted, context) => {
     const { forks: _, ...rest } = wanted;
     assert.deepEqual(outcome(run.instance, resumed), rest, context);
-    assert.equal(run.instance.exports.wpk_fork_state(), 0, context);
+    assert.equal(run.instance.exports.kandelo_fork_state(), 0, context);
     assert.equal(run.state.forks, run.state.results.length, context);
     run.assertReleased();
   };

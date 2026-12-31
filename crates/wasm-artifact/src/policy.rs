@@ -237,7 +237,7 @@ pub fn describe_facts_policy_failures_with_extensions(
         // ALWAYS this build's epoch, never the caller's `expected_abi`.
         //
         // The surface being recognized here is defined by the requirement
-        // tables compiled into THIS binary (`WPK_FORK_REQUIRED_*`). A caller
+        // tables compiled into THIS binary (`KANDELO_FORK_REQUIRED_*`). A caller
         // asking "is this artifact ABI 12?" does not change which contract's
         // metadata was found, so naming 12 would assert something false: that
         // the reader recognized ABI 12 fork surface, which it has no tables to

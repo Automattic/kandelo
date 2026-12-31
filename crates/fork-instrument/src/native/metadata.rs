@@ -22,21 +22,21 @@ pub(super) fn write(
     } else {
         PointerWidth::Wasm32
     };
-    let mut capabilities = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
+    let mut capabilities = abi::KANDELO_FORK_CAP_REQUIRED_FLAGS;
     if decision.side_module {
-        capabilities |= abi::WPK_FORK_CAP_SIDE_ENTRY;
+        capabilities |= abi::KANDELO_FORK_CAP_SIDE_ENTRY;
     }
     if !decision.side_module
         && decision.dynamic_linker
         && !decision.entry_imports.is_empty()
         && options.entry_import == "kernel.kernel_fork"
     {
-        capabilities |= abi::WPK_FORK_CAP_DYLINK_MAIN;
+        capabilities |= abi::KANDELO_FORK_CAP_DYLINK_MAIN;
     }
     for (name, data) in [
         (
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-            vec![abi::WPK_FORK_CAPABILITIES_VERSION, capabilities],
+            abi::KANDELO_FORK_CAPABILITIES_SECTION,
+            vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, capabilities],
         ),
         (
             linked_frames::LINKED_FRAME_FORMAT_SECTION,
@@ -45,14 +45,14 @@ pub(super) fn write(
                 .to_vec(),
         ),
         (
-            abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
+            abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
             crate::module_state_descriptor(width),
         ),
         (
             crate::UNWIND_TRANSPORT_SECTION,
             vec![
                 crate::UNWIND_TRANSPORT_VERSION,
-                abi::WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
+                abi::KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
             ],
         ),
     ] {

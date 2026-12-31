@@ -25,7 +25,7 @@ const CARGO_WRAPPER = join(REPO_ROOT, "sdk/bin/wasm32posix-cargo");
 const TARGET = "wasm32-unknown-kandelo-std";
 const ALLOWED_ENV_IMPORTS = new Set(["memory", "__channel_base"]);
 // Fork instrumentation (proc-demo uses fork) adds the host's fork runtime.
-const FORK_RUNTIME_IMPORT = /^__wpk_fork_/;
+const FORK_RUNTIME_IMPORT = /^__kandelo_fork_/;
 
 const FIXTURES = [
   "std-hello",

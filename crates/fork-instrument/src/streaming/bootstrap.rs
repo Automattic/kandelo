@@ -232,13 +232,13 @@ impl<'a> ModuleBootstrapPlan<'a> {
                 first_function,
             ),
             (
-                wasm_posix_program_abi::abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
+                wasm_posix_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
                 first_function + 1,
             ),
             // A fork child needs a module's table slots before it maps the
             // side modules that bind its functions through them.
             (
-                wasm_posix_program_abi::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
+                wasm_posix_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE,
                 first_function + 2,
             ),
         ] {

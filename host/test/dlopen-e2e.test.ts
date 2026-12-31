@@ -258,7 +258,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
   // the module, not listed here). Without the exports the load fails with
   // "unresolved side module binding: calloc".
   const programExportsFor = (sideModule: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(sideModule)))
-    .filter(entry => entry.module === "env" && entry.kind === "function" && !entry.name.startsWith("__wpk_fork_"))
+    .filter(entry => entry.module === "env" && entry.kind === "function" && !entry.name.startsWith("__kandelo_fork_"))
     .map(entry => entry.name);
   it("libudev-zero's side module lists the kernel's input devices when opened by soname", { timeout: 300_000 }, async () => {
     const udev = join(resolvePackagePrefix("libudev-zero"), "lib/libudev.so");

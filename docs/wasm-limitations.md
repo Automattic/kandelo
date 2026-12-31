@@ -14,7 +14,7 @@ WebAssembly has no instruction that starts a thread. Every Kandelo thread exists
 
 Repository programs call `pthread_create` directly (`programs/fork-from-thread.c`, `programs/posix-timer-thread.c`, `examples/pthread-normal-exit.c`), musl's own `timer_create` overlay uses it internally, MariaDB runs 5 threads, and the sortix `basic/pthread/pthread_create` conformance test passes on Node.
 
-**What the limitation costs in practice:** thread creation is a host round trip that must start a worker and reserve a per-thread control slot, so it is far more expensive than a native `clone`, and the number of live threads per process is bounded by the slot budget the executable declares through `__wasm_posix_thread_slots` (see [sdk-guide.md](sdk-guide.md)) rather than by memory alone.
+**What the limitation costs in practice:** thread creation is a host round trip that must start a worker and reserve a per-thread control slot, so it is far more expensive than a native `clone`, and the number of live threads per process is bounded by the slot budget the executable declares through `__kandelo_thread_slots` (see [sdk-guide.md](sdk-guide.md)) rather than by memory alone.
 
 **Affected libc-tests:** none. `pthread_create-oom`, which checks that `pthread_create` fails with `EAGAIN` once memory is exhausted, passes.
 

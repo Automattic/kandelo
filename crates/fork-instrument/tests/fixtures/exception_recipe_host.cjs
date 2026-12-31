@@ -16,19 +16,19 @@ module.exports = function createExceptionStore() {
     let scratchTop = 0x10000;
     const thrown = (slot) => {
       try {
-        getProvider().exports.__wpk_fork_ref_exn_throw_slot(slot);
+        getProvider().exports.__kandelo_fork_ref_exn_throw_slot(slot);
       } catch (value) {
         return value;
       }
       throw new Error("exception scratch slot returned");
     };
     const imports = {
-      __wpk_fork_module_activation:
+      __kandelo_fork_module_activation:
         new WebAssembly.Global({ value: "i32", mutable: false }, 0),
-      __wpk_fork_ref_exn_lookup(slot) {
+      __kandelo_fork_ref_exn_lookup(slot) {
         return ids.get(thrown(slot)) ?? 0;
       },
-      __wpk_fork_ref_exn_claim(slot) {
+      __kandelo_fork_ref_exn_claim(slot) {
         const value = thrown(slot);
         let id = ids.get(value);
         if (id === undefined) {
@@ -37,7 +37,7 @@ module.exports = function createExceptionStore() {
         }
         return id;
       },
-      __wpk_fork_ref_exn_define(
+      __kandelo_fork_ref_exn_define(
         id, activation, tag, layout,
         scalarPointer, scalarLength, refsPointer, refCount,
       ) {
@@ -55,7 +55,7 @@ module.exports = function createExceptionStore() {
           ).slice(),
         });
       },
-      __wpk_fork_ref_exn_load(
+      __kandelo_fork_ref_exn_load(
         id, activation, tag, layout,
         scalarPointer, scalarLength, refsPointer, refCount,
       ) {
@@ -74,14 +74,14 @@ module.exports = function createExceptionStore() {
           .set(recipe.refs);
         return 1;
       },
-      __wpk_fork_ref_exn_route(id, activation) {
+      __kandelo_fork_ref_exn_route(id, activation) {
         const recipe = recipes.get(id);
         return recipe && !recipe.broker && recipe.activation === activation ? recipe.layout : -1;
       },
-      __wpk_fork_ref_exn_cache_index(id) {
+      __kandelo_fork_ref_exn_cache_index(id) {
         return id;
       },
-      __wpk_fork_ref_exn_broker_encode(slot) {
+      __kandelo_fork_ref_exn_broker_encode(slot) {
         const value = thrown(slot);
         if (brokerIds.has(value)) return brokerIds.get(value);
         const id = nextRecipe++;
@@ -89,16 +89,16 @@ module.exports = function createExceptionStore() {
         recipes.set(id, { broker: true, value });
         return id;
       },
-      __wpk_fork_ref_exn_broker_throw_recipe(id) {
+      __kandelo_fork_ref_exn_broker_throw_recipe(id) {
         const recipe = recipes.get(id);
         if (!recipe?.broker) throw new Error("invalid broker recipe");
         throw recipe.value;
       },
-      __wpk_fork_ref_exn_ingress_throw(token) {
+      __kandelo_fork_ref_exn_ingress_throw(token) {
         if (!ingress.has(token)) throw new Error("invalid ingress token");
         throw ingress.get(token);
       },
-      __wpk_fork_ref_scratch_reserve(size) {
+      __kandelo_fork_ref_scratch_reserve(size) {
         const wide = typeof size === 'bigint';
         size = Number(size);
         const aligned = (size + 15) & ~15;
@@ -108,7 +108,7 @@ module.exports = function createExceptionStore() {
         new Uint8Array(memory.buffer, address, aligned).fill(0);
         return wide ? BigInt(address) : address;
       },
-      __wpk_fork_ref_scratch_release(address, size) {
+      __kandelo_fork_ref_scratch_release(address, size) {
         address = Number(address);
         size = Number(size);
         const reservation = scratch.pop();
@@ -120,9 +120,9 @@ module.exports = function createExceptionStore() {
         new Uint8Array(memory.buffer, address, reservation.aligned).fill(0);
         scratchTop = address;
       },
-      __wpk_fork_ref_encode_funcref() { throw new Error("unused funcref"); },
-      __wpk_fork_ref_decode_funcref() { throw new Error("unused funcref"); },
-      __wpk_fork_ref_encode_externref(value) {
+      __kandelo_fork_ref_encode_funcref() { throw new Error("unused funcref"); },
+      __kandelo_fork_ref_decode_funcref() { throw new Error("unused funcref"); },
+      __kandelo_fork_ref_encode_externref(value) {
         if (value === null) return 0;
         if (!externIds.has(value)) {
           const id = nextRecipe++;
@@ -131,7 +131,7 @@ module.exports = function createExceptionStore() {
         }
         return externIds.get(value);
       },
-      __wpk_fork_ref_decode_externref(id) {
+      __kandelo_fork_ref_decode_externref(id) {
         if (id === 0) return null;
         if (!externals.has(id)) throw new Error('unknown externref recipe');
         return externals.get(id);

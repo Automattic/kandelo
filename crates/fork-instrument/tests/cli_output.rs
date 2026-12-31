@@ -66,7 +66,7 @@ fn pre_optimization_strips_facts_and_keeps_the_sink_analysis() {
     let result = instrument(&input, &output, &["--pre-optimize", "Oz"], None);
     assert!(result.status.success(), "{:?}", result);
     let output = fs::read(output).unwrap();
-    assert!(has_custom_section(&output, "kandelo.wpk_fork.capabilities"));
+    assert!(has_custom_section(&output, "kandelo.fork.capabilities"));
     assert!(!has_custom_section(&output, "kandelo.calltypes"));
 }
 
@@ -170,7 +170,7 @@ fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
         if name == "plain" {
             assert_eq!(library, bytes, "a program that cannot fork is unchanged");
         } else {
-            assert!(has_custom_section(&library, "kandelo.wpk_fork.capabilities"), "{name}");
+            assert!(has_custom_section(&library, "kandelo.fork.capabilities"), "{name}");
         }
     }
 }
@@ -340,7 +340,7 @@ fn output_runs_no_optimizer_and_carries_its_resume_map() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(has_custom_section(&fs::read(&output).unwrap(), "kandelo.wpk_fork.resume_map"));
+    assert!(has_custom_section(&fs::read(&output).unwrap(), "kandelo.fork.resume_map"));
 }
 
 /// A library a forking program loads keeps its state across fork even when it
@@ -372,7 +372,7 @@ fn a_library_that_never_reaches_fork_carries_an_empty_resume_map() {
         String::from_utf8_lossy(&result.stderr)
     );
     let output = fs::read(&output).unwrap();
-    for section in ["kandelo.wpk_fork.resume_header", "kandelo.wpk_fork.resume_map"] {
+    for section in ["kandelo.fork.resume_header", "kandelo.fork.resume_map"] {
         assert!(has_custom_section(&output, section), "{section}");
     }
 }

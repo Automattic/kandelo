@@ -71,12 +71,12 @@ pub(super) fn helper(plan: &NativeRootState, ordinal: u32, limit: usize) -> Resu
             segments::save(
                 &mut body,
                 &plan.elements,
-                abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
+                abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
             )?;
             segments::save(
                 &mut body,
                 &plan.data,
-                abi::WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
+                abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
             )?;
         }
         1 => {
@@ -98,13 +98,13 @@ pub(super) fn helper(plan: &NativeRootState, ordinal: u32, limit: usize) -> Resu
             segments::restore(
                 &mut body,
                 &plan.elements,
-                abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
+                abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
                 true,
             )?;
             segments::restore(
                 &mut body,
                 &plan.data,
-                abi::WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
+                abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
                 false,
             )?;
         }
@@ -113,10 +113,10 @@ pub(super) fn helper(plan: &NativeRootState, ordinal: u32, limit: usize) -> Resu
     Ok(body.function)
 }
 fn save(body: &mut Body<'_>, global: &Global) -> Result<()> {
-    let header = u32::from(abi::WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE);
+    let header = u32::from(abi::KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE);
     let size = global.value_size();
     body.reserve(
-        abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+        abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
         global.owner,
         header + size,
     )?;
@@ -150,10 +150,10 @@ fn save(body: &mut Body<'_>, global: &Global) -> Result<()> {
 }
 fn restore(body: &mut Body<'_>, global: &Global) -> Result<()> {
     body.find(
-        abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+        abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
         global.owner,
     )?;
-    let header = u64::from(abi::WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE);
+    let header = u64::from(abi::KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE);
     body.emit([
         Instruction::LocalGet(PAYLOAD),
         super::super::runtime::load(

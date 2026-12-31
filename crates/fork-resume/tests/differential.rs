@@ -445,9 +445,9 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
         RECURSION_FIXTURE,
     ] {
         let bytes = instrument(&wat::parse_str(fixture)?)?;
-        let (capabilities, code) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
-        let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
-        let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+        let (capabilities, code) = layout(&bytes, abi::KANDELO_FORK_CAPABILITIES_SECTION)?;
+        let (header, _) = layout(&bytes, abi::KANDELO_FORK_RESUME_HEADER_SECTION)?;
+        let (map, _) = layout(&bytes, abi::KANDELO_FORK_RESUME_MAP_SECTION)?;
         let mut expected: Option<Vec<Vec<u8>>> = None;
         for window in [1, 61, 1 << 20] {
             let source = Recording {
@@ -507,7 +507,7 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
 #[test]
 fn a_programs_own_sections_are_found_without_reading_the_rest() -> Result<()> {
     let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
-    let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+    let (map, _) = layout(&bytes, abi::KANDELO_FORK_RESUME_MAP_SECTION)?;
     let custom = |name: &str, contents: &[u8]| {
         let mut module = wasm_encoder::Module::new();
         module.section(&wasm_encoder::CustomSection {
@@ -535,7 +535,7 @@ fn a_programs_own_sections_are_found_without_reading_the_rest() -> Result<()> {
         Ok(_) => String::new(),
         Err(error) => format!("{error:#}"),
     };
-    let twice = [&bytes[..], &custom(abi::WPK_FORK_RESUME_MAP_SECTION, map)].concat();
+    let twice = [&bytes[..], &custom(abi::KANDELO_FORK_RESUME_MAP_SECTION, map)].concat();
     ensure!(refused(&twice).contains("duplicate"), "accepted two resume maps: {}", refused(&twice));
     ensure!(refused(&bytes[..8]).contains("has no"), "accepted a program without a resume map");
     ensure!(refused(&bytes[..bytes.len() - 1]).contains("past the end"), "accepted a cut program");
@@ -548,9 +548,9 @@ fn a_programs_own_sections_are_found_without_reading_the_rest() -> Result<()> {
 #[test]
 fn a_resume_map_that_does_not_match_the_code_is_refused() -> Result<()> {
     let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
-    let (capabilities, _) = layout(&bytes, abi::WPK_FORK_CAPABILITIES_SECTION)?;
-    let (header, _) = layout(&bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?;
-    let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+    let (capabilities, _) = layout(&bytes, abi::KANDELO_FORK_CAPABILITIES_SECTION)?;
+    let (header, _) = layout(&bytes, abi::KANDELO_FORK_RESUME_HEADER_SECTION)?;
+    let (map, _) = layout(&bytes, abi::KANDELO_FORK_RESUME_MAP_SECTION)?;
     let moved = LOOP_FIXTURE
         .replace("(local $fp i32)\n", "(local $fp i32)\n    nop\n")
         .replace("(local $acc i32)\n", "(local $acc i32)\n    nop\n");

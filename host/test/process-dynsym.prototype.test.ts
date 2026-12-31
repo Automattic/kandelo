@@ -23,7 +23,7 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1")(
     const module = new WebAssembly.Module(readFileSync(program));
     expect(WebAssembly.Module.imports(module).filter(({ name }) => /^__wasm_dl/.test(name)))
       .toEqual([]);
-    const [capability] = WebAssembly.Module.customSections(module, "kandelo.wpk_fork.capabilities");
+    const [capability] = WebAssembly.Module.customSections(module, "kandelo.fork.capabilities");
     // Version 1; activation-state-safe and on-demand resume.
     expect([...new Uint8Array(capability!)]).toEqual([0x01, 0x0c]);
 

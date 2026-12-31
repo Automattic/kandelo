@@ -46,7 +46,7 @@ Treat these as ABI surface:
   compatible.
 - ABI custom sections and process-expected globals used to verify or launch
   user programs.
-- `wasm-fork-instrument`'s `wpk_fork_*` exports, save-buffer layout, frame
+- `wasm-fork-instrument`'s `kandelo_fork_*` exports, save-buffer layout, frame
   format, and fork replay assumptions.
 - TypeScript ABI constants in `host/src/generated/abi.ts`, and the C headers
   that hold ABI constants, such as `libc/glue/abi_constants.h` and

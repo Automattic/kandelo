@@ -43,15 +43,15 @@ fn complete_native_artifacts_declare_the_same_abi_formats_and_capability_roles()
             let native = native::instrument(&input, &options, Default::default()).unwrap();
             let output = native.bytes.bytes();
             for name in [
-                abi::WPK_FORK_CAPABILITIES_SECTION,
-                abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-                abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
+                abi::KANDELO_FORK_CAPABILITIES_SECTION,
+                abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+                abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
             ] {
                 snapshot::check(&input, &format!("side-{side}-{name}"), custom(output, name));
             }
             let frame = fork_instrument::linked_frames::FrameFormatDescriptor::decode(&custom(
                 output,
-                abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
+                abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
             ))
             .unwrap();
             assert_eq!(frame.pointer_width.bytes(), if wide { 8 } else { 4 });

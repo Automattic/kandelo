@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  ABI_CUSTOM_SECTION,
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
@@ -105,62 +104,62 @@ import {
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
-  WPK_FORK_CAPABILITIES_SECTION,
-  WPK_FORK_CAPABILITIES_VERSION,
-  WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-  WPK_FORK_CAP_DYLINK_MAIN,
-  WPK_FORK_CAP_KNOWN_MASK,
-  WPK_FORK_CAP_ON_DEMAND_RESUME,
-  WPK_FORK_CAP_REQUIRED_FLAGS,
-  WPK_FORK_CAP_SIDE_ENTRY,
-  WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
-  WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,
-  WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-  WPK_FORK_LINKED_FRAME_FORMAT_VERSION,
-  WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
-  WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
-  WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS,
-  WPK_FORK_MODULE_STATE_ARENA_VERSION,
-  WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT,
-  WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED,
-  WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS,
-  WPK_FORK_MODULE_STATE_CHUNK_MAGIC,
-  WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-  WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE,
-  WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
-  WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
-  WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
-  WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
-  WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-  WPK_FORK_MODULE_STATE_FORMAT_VERSION,
-  WPK_FORK_MODULE_STATE_KNOWN_FLAGS,
-  WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
-  WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
-  WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
-  WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
-  WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
-  WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE,
-  WPK_FORK_MODULE_STATE_POINTER_WIDTHS,
-  WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT,
-  WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE,
-  WPK_FORK_MODULE_STATE_RECORD_KINDS,
-  WPK_FORK_MODULE_STATE_RECORD_MAGIC,
-  WPK_FORK_MODULE_STATE_RECORD_VERSION,
-  WPK_FORK_MODULE_STATE_REQUIRED_FLAGS,
-  WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
-  WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
-  WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
-  WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
-  WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
-  WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE,
-  WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
-  WPK_FORK_REQUIRED_EXPORTS,
-  WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-  WPK_FORK_UNWIND_TAG_IMPORT_NAME,
-  WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
-  WPK_FORK_UNWIND_TRANSPORT_SECTION,
-  WPK_FORK_UNWIND_TRANSPORT_VERSION,
+  KANDELO_FORK_CAPABILITIES_SECTION,
+  KANDELO_FORK_CAPABILITIES_VERSION,
+  KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE,
+  KANDELO_FORK_CAP_DYLINK_MAIN,
+  KANDELO_FORK_CAP_KNOWN_MASK,
+  KANDELO_FORK_CAP_ON_DEMAND_RESUME,
+  KANDELO_FORK_CAP_REQUIRED_FLAGS,
+  KANDELO_FORK_CAP_SIDE_ENTRY,
+  KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
+  KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION,
+  KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
+  KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS,
+  KANDELO_FORK_MODULE_STATE_ARENA_VERSION,
+  KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT,
+  KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED,
+  KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS,
+  KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC,
+  KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+  KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE,
+  KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
+  KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
+  KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
+  KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC,
+  KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+  KANDELO_FORK_MODULE_STATE_FORMAT_VERSION,
+  KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS,
+  KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
+  KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
+  KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
+  KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
+  KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
+  KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE,
+  KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS,
+  KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT,
+  KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE,
+  KANDELO_FORK_MODULE_STATE_RECORD_KINDS,
+  KANDELO_FORK_MODULE_STATE_RECORD_MAGIC,
+  KANDELO_FORK_MODULE_STATE_RECORD_VERSION,
+  KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS,
+  KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+  KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
+  KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
+  KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
+  KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
+  KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE,
+  KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
+  KANDELO_FORK_REQUIRED_EXPORTS,
+  KANDELO_FORK_REQUIRED_IMPORTS,
+  KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+  KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
+  KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
+  KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
+  KANDELO_FORK_UNWIND_TRANSPORT_VERSION,
 } from "../src/generated/abi";
 
 const snapshot = JSON.parse(
@@ -231,33 +230,33 @@ describe("generated host ABI bindings", () => {
     const capabilities = fork.capabilities;
     const descriptor = fork.linked_frame_descriptor;
     const unwind = fork.unwind_transport;
-    expect(WPK_FORK_CAPABILITIES_SECTION).toBe(capabilities.section);
-    expect(WPK_FORK_CAPABILITIES_VERSION).toBe(capabilities.version);
-    expect(WPK_FORK_CAP_KNOWN_MASK).toBe(capabilities.known_mask);
-    expect(WPK_FORK_CAP_REQUIRED_FLAGS).toBe(capabilities.required_flags);
+    expect(KANDELO_FORK_CAPABILITIES_SECTION).toBe(capabilities.section);
+    expect(KANDELO_FORK_CAPABILITIES_VERSION).toBe(capabilities.version);
+    expect(KANDELO_FORK_CAP_KNOWN_MASK).toBe(capabilities.known_mask);
+    expect(KANDELO_FORK_CAP_REQUIRED_FLAGS).toBe(capabilities.required_flags);
     expect([
-      { bit: WPK_FORK_CAP_SIDE_ENTRY, name: "side_entry" },
-      { bit: WPK_FORK_CAP_DYLINK_MAIN, name: "dylink_main" },
+      { bit: KANDELO_FORK_CAP_SIDE_ENTRY, name: "side_entry" },
+      { bit: KANDELO_FORK_CAP_DYLINK_MAIN, name: "dylink_main" },
       {
-        bit: WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+        bit: KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE,
         name: "activation_state_safe",
       },
-      { bit: WPK_FORK_CAP_ON_DEMAND_RESUME, name: "on_demand_resume" },
+      { bit: KANDELO_FORK_CAP_ON_DEMAND_RESUME, name: "on_demand_resume" },
     ]).toEqual(capabilities.flags);
-    expect(WPK_FORK_LINKED_FRAME_FORMAT_SECTION).toBe(descriptor.section);
-    expect(WPK_FORK_LINKED_FRAME_FORMAT_VERSION).toBe(descriptor.version);
-    expect(WPK_FORK_LINKED_FRAME_FORMAT_MAGIC).toEqual(descriptor.magic_bytes);
-    expect(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE).toBe(descriptor.descriptor_size);
-    expect(WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT).toBe(descriptor.alignment);
-    expect(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS).toBe(descriptor.required_flags);
-    expect(WPK_FORK_UNWIND_TAG_IMPORT_MODULE).toBe(unwind.import.module);
-    expect(WPK_FORK_UNWIND_TAG_IMPORT_NAME).toBe(unwind.import.name);
-    expect(WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY).toBe(
+    expect(KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION).toBe(descriptor.section);
+    expect(KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION).toBe(descriptor.version);
+    expect(KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC).toEqual(descriptor.magic_bytes);
+    expect(KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE).toBe(descriptor.descriptor_size);
+    expect(KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT).toBe(descriptor.alignment);
+    expect(KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS).toBe(descriptor.required_flags);
+    expect(KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE).toBe(unwind.import.module);
+    expect(KANDELO_FORK_UNWIND_TAG_IMPORT_NAME).toBe(unwind.import.name);
+    expect(KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY).toBe(
       unwind.payload_arity,
     );
-    expect(WPK_FORK_UNWIND_TRANSPORT_SECTION).toBe(unwind.section);
-    expect(WPK_FORK_UNWIND_TRANSPORT_VERSION).toBe(unwind.version);
-    expect(WPK_FORK_LINKED_FRAME_POINTER_WIDTHS).toEqual(
+    expect(KANDELO_FORK_UNWIND_TRANSPORT_SECTION).toBe(unwind.section);
+    expect(KANDELO_FORK_UNWIND_TRANSPORT_VERSION).toBe(unwind.version);
+    expect(KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS).toEqual(
       descriptor.pointer_widths.map(
         (format: {
           bytes: number;
@@ -273,50 +272,50 @@ describe("generated host ABI bindings", () => {
 
     const moduleState = fork.module_state;
     const moduleStateDescriptor = moduleState.descriptor;
-    expect(WPK_FORK_MODULE_STATE_FORMAT_SECTION).toBe(moduleStateDescriptor.section);
-    expect(WPK_FORK_MODULE_STATE_FORMAT_VERSION).toBe(moduleStateDescriptor.version);
-    expect(WPK_FORK_MODULE_STATE_FORMAT_MAGIC).toEqual(moduleStateDescriptor.magic_bytes);
-    expect(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_FORMAT_SECTION).toBe(moduleStateDescriptor.section);
+    expect(KANDELO_FORK_MODULE_STATE_FORMAT_VERSION).toBe(moduleStateDescriptor.version);
+    expect(KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC).toEqual(moduleStateDescriptor.magic_bytes);
+    expect(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE).toBe(
       moduleStateDescriptor.descriptor_size,
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT).toBe(
       moduleStateDescriptor.alignment,
     );
-    expect(WPK_FORK_MODULE_STATE_KNOWN_FLAGS).toBe(moduleStateDescriptor.known_flags);
-    expect(WPK_FORK_MODULE_STATE_REQUIRED_FLAGS).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS).toBe(moduleStateDescriptor.known_flags);
+    expect(KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS).toBe(
       moduleStateDescriptor.required_flags,
     );
-    expect(WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET).toBe(
       moduleStateDescriptor.root_pointer_word_offset,
     );
     expect([
       {
-        bit: WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
+        bit: KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
         name: "root_prefix_pointer",
       },
       {
-        bit: WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
+        bit: KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
         name: "explicit_owners",
       },
       {
-        bit: WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
+        bit: KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
         name: "sparse_tables",
       },
     ]).toEqual(moduleStateDescriptor.flags);
 
     const moduleStateArena = moduleState.arena;
-    expect(WPK_FORK_MODULE_STATE_ARENA_VERSION).toBe(moduleStateArena.version);
-    expect(WPK_FORK_MODULE_STATE_CHUNK_MAGIC).toEqual(
+    expect(KANDELO_FORK_MODULE_STATE_ARENA_VERSION).toBe(moduleStateArena.version);
+    expect(KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC).toEqual(
       moduleStateArena.chunk_magic_bytes,
     );
-    expect(WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS).toBe(
       moduleStateArena.known_chunk_flags,
     );
     expect([
-      { bit: WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, name: "root" },
-      { bit: WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED, name: "sealed" },
+      { bit: KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, name: "root" },
+      { bit: KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED, name: "sealed" },
     ]).toEqual(moduleStateArena.chunk_flags);
-    expect(WPK_FORK_MODULE_STATE_POINTER_WIDTHS).toEqual(
+    expect(KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS).toEqual(
       moduleStateArena.pointer_widths.map(
         (format: { bytes: number; chunk_header_size: number }) => ({
           bytes: format.bytes,
@@ -324,69 +323,69 @@ describe("generated host ABI bindings", () => {
         }),
       ),
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_VERSION).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_VERSION).toBe(
       moduleStateArena.record.version,
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_MAGIC).toEqual(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_MAGIC).toEqual(
       moduleStateArena.record.magic_bytes,
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE).toBe(
       moduleStateArena.record.header_size,
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT).toBe(
       moduleStateArena.record.alignment,
     );
-    expect(WPK_FORK_MODULE_STATE_RECORD_KINDS).toEqual(
+    expect(KANDELO_FORK_MODULE_STATE_RECORD_KINDS).toEqual(
       moduleStateArena.record.kinds,
     );
 
     const modulePayload = moduleState.record_payloads.module;
-    expect(WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE).toBe(
       modulePayload.template_id_size,
     );
-    expect(WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE).toBe(
       modulePayload.payload_size,
     );
-    expect(WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS).toBe(
       modulePayload.known_flags,
     );
     const tablePayload = moduleState.record_payloads.table;
-    expect(WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE).toBe(
       tablePayload.baseline_fingerprint_size,
     );
-    expect(WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE).toBe(
       tablePayload.descriptor_payload_size,
     );
-    expect(WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS).toBe(tablePayload.known_flags);
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS).toBe(tablePayload.known_flags);
     expect([
       {
-        bit: WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
+        bit: KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
         name: "sparse_overrides",
       },
     ]).toEqual(tablePayload.flags);
-    expect(WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE).toBe(
       tablePayload.page_header_size,
     );
-    expect(WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE).toBe(
       tablePayload.run_header_size,
     );
-    expect(WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT).toBe(
       tablePayload.min_page_shift,
     );
-    expect(WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT).toBe(
       tablePayload.max_page_shift,
     );
-    expect(WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT).toBe(
       tablePayload.page_shift,
     );
-    expect(WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE).toBe(
+    expect(KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE).toBe(
       moduleState.record_payloads.element_segments.header_size,
     );
 
-    expect(WPK_FORK_REQUIRED_IMPORTS).toEqual(
+    expect(KANDELO_FORK_REQUIRED_IMPORTS).toEqual(
       fork.required_imports.map(({ kind: _kind, ...requirement }: { kind: string }) => requirement),
     );
-    expect(WPK_FORK_REQUIRED_EXPORTS).toEqual(
+    expect(KANDELO_FORK_REQUIRED_EXPORTS).toEqual(
       fork.required_exports.map(({ kind: _kind, ...requirement }: { kind: string }) =>
         requirement
       ),
@@ -395,8 +394,7 @@ describe("generated host ABI bindings", () => {
 
   it("match the ABI version and channel layout snapshot", () => {
     expect(ABI_VERSION).toBe(snapshot.abi_version);
-    expect(snapshot.custom_sections).toContain(ABI_CUSTOM_SECTION);
-    expect(snapshot.custom_sections).toContain(WPK_FORK_MODULE_STATE_FORMAT_SECTION);
+    expect(snapshot.custom_sections).toContain(KANDELO_FORK_MODULE_STATE_FORMAT_SECTION);
     expect(snapshot.kernel_exports.some((e: { name: string }) => e.name === ABI_KERNEL_EXPORT)).toBe(true);
 
     expect(CH_STATUS).toBe(fieldOffset("status"));

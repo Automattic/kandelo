@@ -8,7 +8,7 @@
  */
 #include "syscall.h"
 
-void __wasm_posix_vm_interrupt_after(void *timed_out, void *vm_interrupt, long seconds)
+void __kandelo_vm_interrupt_after(void *timed_out, void *vm_interrupt, long seconds)
 {
 	__syscall(SYS_interrupt_after, timed_out, vm_interrupt, seconds);
 }

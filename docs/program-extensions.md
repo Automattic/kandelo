@@ -1127,23 +1127,23 @@ the unwind. The frame calls the stored entry, whose type is `() -> R` for its
 function's results `R`, and returns its results; the fork returns its result,
 `-ENOMEM` when storage ran out
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
-A module with sinks lists them in `kandelo.wpk_fork.boundaries`.
+A module with sinks lists them in `kandelo.fork.boundaries`.
 A module importing this interface must also:
 
 - export a 32-bit funcref table named `__kandelo_fork_resume_in_place`
   with at least one slot;
-- carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
-  `kandelo.wpk_fork.capabilities` section, which no other module may claim;
-- carry exactly one `kandelo.wpk_fork.resume_map` section, in
-  the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`.
+- carry the on-demand bit `KANDELO_FORK_CAP_ON_DEMAND_RESUME` in its
+  `kandelo.fork.capabilities` section, which no other module may claim;
+- carry exactly one `kandelo.fork.resume_map` section, in
+  the format `KANDELO_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`.
   It names
   the program's three memory accessors, through which the generated code
   reaches program memory;
-- carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
-  `WPK_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
+- carry exactly one `kandelo.fork.resume_header` section, in the format
+  `KANDELO_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
   any map entry. The host reads it to size frame storage, and the generator
   refuses a program whose header and map disagree;
-- export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
+- export one 32-bit funcref table, `__kandelo_fork_resume_functions`, holding
   every function the generated code may call, or declare
   [`kandelo.fork-functions.v1`](#fork-functions-version-1);
 - have one process memory, memory32 or memory64.
@@ -1175,11 +1175,11 @@ effect, because the host calls it while a fork is captured. The host uses it
 - to name a function reference by its index in a fork, and to find the same
   function in the child;
 - to import the functions that generated resume code calls. The module's
-  resume map sets `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, lists no
+  resume map sets `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, lists no
   callable functions, and generated code names each by its index.
 
-Such a module has neither `__wpk_fork_function_catalog` nor
-`__wpk_fork_resume_functions`, which the interfaces with a resume map
+Such a module has neither `__kandelo_fork_function_catalog` nor
+`__kandelo_fork_resume_functions`, which the interfaces with a resume map
 otherwise require. An engine fills a table in every instance, and each thread
 and forked child of a program is one. The two tables of LLVM's library held
 236,000 functions, although few threads ever fork. Hosts keep running modules
@@ -1203,13 +1203,13 @@ A program that can fork imports this beside `kandelo.fork-resume.v1`. One that
 cannot imports it alone, and then needs none of the fork exports, imports or
 sections. A module importing this interface must also:
 
-- carry exactly one `kandelo.wpk_fork.resume_header` and one
-  `kandelo.wpk_fork.resume_map` section, in the formats
+- carry exactly one `kandelo.fork.resume_header` and one
+  `kandelo.fork.resume_map` section, in the formats
   `kandelo.fork-resume.v1` uses. The map's flags are
-  `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and it names the provider
+  `KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and it names the provider
   functions, table and tag that the generated functions use, which
   `crates/program-abi` describes;
-- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
+- export the 32-bit funcref tables `__kandelo_fork_resume_functions` and
   `__kandelo_continuation_sites`, the second growable and with at least one
   slot;
 - have one process memory, memory32 or memory64. The provider supports
@@ -1254,7 +1254,7 @@ pass on.
 | `__kandelo_continuation_library_restored_v1` | `() -> ()` | A resumed function has read its frame |
 | `__kandelo_continuation_library_leave_v1` | `() -> i32` | A resumed function is done; returns its caller's slot, or 0 |
 
-The module's resume map sets `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
+The module's resume map sets `KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
 and names these imports where a program's map names its own functions. The
 constants are in `crates/program-abi/src/program_extensions.rs`.
 

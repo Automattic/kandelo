@@ -3867,12 +3867,12 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +	}
 +
 +	// threadSlotsFuncIdx is the WebAssembly function index of the synthesized
-+	// __wasm_posix_thread_slots declaration export (GOOS=kandelo only). Zero
++	// __kandelo_thread_slots declaration export (GOOS=kandelo only). Zero
 +	// when not emitted.
 +	var threadSlotsFuncIdx uint32
 +	if buildcfg.GOOS == "kandelo" {
 +		// Declare how many concurrent pthread control slots this process needs,
-+		// mirroring the C SDK's __wasm_posix_thread_slots export
++		// mirroring the C SDK's __kandelo_thread_slots export
 +		// (libc/glue/channel_syscall.c). The Kandelo host byte-parses this
 +		// constant-return export (extractThreadSlotDeclaration in
 +		// host/src/shared/constants.ts) to bound the per-process thread-slot pool. A Go
@@ -3890,7 +3890,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		writeI32Const(&body, int32(*kandeloThreadSlots))
 +		body.WriteByte(0x0b) // end
 +		threadSlotsFuncIdx = uint32(len(hostImports)) + uint32(len(fns))
-+		fns = append(fns, &wasmFunc{Name: "__wasm_posix_thread_slots", Type: slotsType, Code: body.Bytes()})
++		fns = append(fns, &wasmFunc{Name: "__kandelo_thread_slots", Type: slotsType, Code: body.Bytes()})
 +	}
 +	var preallocateThreadSlotsFuncIdx uint32
 +	if buildcfg.GOOS == "kandelo" {
@@ -3900,7 +3900,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		writeI32Const(&body, 1)
 +		body.WriteByte(0x0b)
 +		preallocateThreadSlotsFuncIdx = uint32(len(hostImports)) + uint32(len(fns))
-+		fns = append(fns, &wasmFunc{Name: "__wasm_posix_preallocate_thread_slots", Type: markerType, Code: body.Bytes()})
++		fns = append(fns, &wasmFunc{Name: "__kandelo_preallocate_thread_slots", Type: markerType, Code: body.Bytes()})
 +	}
 +	var initTLSFuncIdx, startTLSFuncIdx uint32
 +	if buildcfg.GOOS == "kandelo" && len(ctxt.WasmTLSTemplate) != 0 {
@@ -4198,7 +4198,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		// table as __indirect_function_table. Linear memory is NOT exported
 +		// here; it is imported from env.memory (see writeImportSec).
 +		// The export count is entry(1) + WasmExports + __abi_version(1) +
-+		// __wasm_posix_thread_slots(1) + preallocation marker(1) +
++		// __kandelo_thread_slots(1) + preallocation marker(1) +
 +		// __tls_base(1) + __heap_base(1) +
 +		// __indirect_function_table(1).
 +		exportCount := 7 + len(ldr.WasmExports) + len(cExports)
@@ -4266,10 +4266,10 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		writeName(ctxt.Out, "__abi_version")               // Kandelo ABI marker
 +		ctxt.Out.WriteByte(0x00)                           // func export
 +		writeUleb128(ctxt.Out, uint64(abiVersionFuncIdx))  // funcidx
-+		writeName(ctxt.Out, "__wasm_posix_thread_slots")   // pthread slot declaration
++		writeName(ctxt.Out, "__kandelo_thread_slots")   // pthread slot declaration
 +		ctxt.Out.WriteByte(0x00)                           // func export
 +		writeUleb128(ctxt.Out, uint64(threadSlotsFuncIdx)) // funcidx
-+		writeName(ctxt.Out, "__wasm_posix_preallocate_thread_slots")
++		writeName(ctxt.Out, "__kandelo_preallocate_thread_slots")
 +		ctxt.Out.WriteByte(0x00)
 +		writeUleb128(ctxt.Out, uint64(preallocateThreadSlotsFuncIdx))
 +		if initTLSFuncIdx != 0 {
@@ -7756,7 +7756,7 @@ index 0000000000000000000000000000000000000000..62e18b97394badbb3e1b46d6839c3195
 +	uint64_t notifications = 0;
 +	uint64_t *previous = signal_notifications;
 +	signal_notifications = &notifications;
-+	__wasm_posix_dispatch_pending_signal();
++	__kandelo_dispatch_pending_signal();
 +	signal_notifications = previous;
 +	*(uint64_t *)argument = notifications;
 +}
@@ -7769,7 +7769,7 @@ index 0000000000000000000000000000000000000000..62e18b97394badbb3e1b46d6839c3195
 +void x_cgo_kandelo_syscall(void *argument)
 +{
 +	struct kandelo_go_syscall *call = argument;
-+	__wasm_posix_syscall6((int32_t)call->arguments[0], call->arguments + 1, &call->result);
++	__kandelo_syscall6((int32_t)call->arguments[0], call->arguments + 1, &call->result);
 +}
 diff --git a/src/runtime/cgo/gcc_libinit_unix.c b/src/runtime/cgo/gcc_libinit_unix.c
 index 8024fa8dc2f730f991e397af93ad02e811b3d09c..da43b5e295e848fee42171fb89f810e863a6aa69 100644

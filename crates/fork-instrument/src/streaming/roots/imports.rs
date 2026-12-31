@@ -59,17 +59,17 @@ impl RootStateImports {
         let mut functions = [0; 3];
         for (ordinal, (name, params, results)) in [
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
                 vec![i, i, i, pointer],
                 vec![pointer],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
                 vec![pointer],
                 vec![],
             ),
             (
-                abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+                abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
                 vec![i, i, i, i],
                 vec![pointer],
             ),
@@ -97,7 +97,7 @@ impl RootStateImports {
             };
             functions[ordinal] = u32::try_from(inputs.imports.len())?;
             inputs.imports.push(PlannedImport {
-                module: abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE.into(),
+                module: abi::KANDELO_FORK_MODULE_STATE_IMPORT_MODULE.into(),
                 name: name.into(),
                 ty: EntityType::Function(index),
             });

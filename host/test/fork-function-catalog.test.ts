@@ -10,7 +10,7 @@ function catalogModule(): WebAssembly.Module {
   const wat = join(dir, "catalog.wat");
   const wasm = join(dir, "catalog.wasm");
   writeFileSync(wat, `(module
-    (table $catalog (export "__wpk_fork_function_catalog") 2 2 funcref)
+    (table $catalog (export "__kandelo_fork_function_catalog") 2 2 funcref)
     (func $first (result i32) i32.const 17)
     (func $second (result i32) i32.const 29)
     (elem (table $catalog) (i32.const 0) func $first $second)
@@ -24,7 +24,7 @@ const functions = (table: WebAssembly.Table) => tableFunctions(table, "catalog")
 describe("ForkFunctionCatalog", () => {
   it("publishes no recipes from a partially invalid catalog", () => {
     const source = new WebAssembly.Instance(catalogModule()).exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const incomplete = new WebAssembly.Table({ element: "anyfunc", initial: 2 });
     const value = source.get(0);
     incomplete.set(0, value);
@@ -59,8 +59,8 @@ describe("ForkFunctionCatalog", () => {
     const module = catalogModule();
     const parentInstance = new WebAssembly.Instance(module);
     const childInstance = new WebAssembly.Instance(module);
-    const parentTable = parentInstance.exports.__wpk_fork_function_catalog as WebAssembly.Table;
-    const childTable = childInstance.exports.__wpk_fork_function_catalog as WebAssembly.Table;
+    const parentTable = parentInstance.exports.__kandelo_fork_function_catalog as WebAssembly.Table;
+    const childTable = childInstance.exports.__kandelo_fork_function_catalog as WebAssembly.Table;
 
     const parent = new ForkFunctionCatalog();
     parent.register(0, functions(parentTable));
@@ -78,9 +78,9 @@ describe("ForkFunctionCatalog", () => {
   it("keeps side-module activation identities distinct", () => {
     const module = catalogModule();
     const mainTable = new WebAssembly.Instance(module).exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const sideTable = new WebAssembly.Instance(module).exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const catalog = new ForkFunctionCatalog();
     catalog.register(0, functions(mainTable));
     catalog.register(7, functions(sideTable));
@@ -100,7 +100,7 @@ describe("ForkFunctionCatalog", () => {
     const parentMain = new WebAssembly.Instance(module);
     const parentSide = new WebAssembly.Instance(module);
     const parentSideCatalog = parentSide.exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const processTable = new WebAssembly.Table({
       element: "anyfunc",
       initial: 1,
@@ -109,7 +109,7 @@ describe("ForkFunctionCatalog", () => {
     processTable.set(0, parentSideCatalog.get(1));
 
     const parent = new ForkFunctionCatalog();
-    parent.register(0, functions(parentMain.exports.__wpk_fork_function_catalog as WebAssembly.Table));
+    parent.register(0, functions(parentMain.exports.__kandelo_fork_function_catalog as WebAssembly.Table));
     parent.register(9, functions(parentSideCatalog));
     const recipe = parent.encode(processTable.get(0));
     expect(recipe).toEqual({ moduleActivation: 9, ordinal: 1 });
@@ -117,9 +117,9 @@ describe("ForkFunctionCatalog", () => {
     const childMain = new WebAssembly.Instance(module);
     const childSide = new WebAssembly.Instance(module);
     const childSideCatalog = childSide.exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const child = new ForkFunctionCatalog();
-    child.register(0, functions(childMain.exports.__wpk_fork_function_catalog as WebAssembly.Table));
+    child.register(0, functions(childMain.exports.__kandelo_fork_function_catalog as WebAssembly.Table));
     child.register(9, functions(childSideCatalog));
     const reconstructed = child.decode(recipe);
     expect(reconstructed).toBe(childSideCatalog.get(1));
@@ -132,9 +132,9 @@ describe("ForkFunctionCatalog", () => {
     const first = new WebAssembly.Instance(module);
     const second = new WebAssembly.Instance(module);
     const catalog = new ForkFunctionCatalog();
-    catalog.register(0, functions(first.exports.__wpk_fork_function_catalog as WebAssembly.Table));
+    catalog.register(0, functions(first.exports.__kandelo_fork_function_catalog as WebAssembly.Table));
     const foreign = (
-      second.exports.__wpk_fork_function_catalog as WebAssembly.Table
+      second.exports.__kandelo_fork_function_catalog as WebAssembly.Table
     ).get(0);
     expect(() => catalog.encode(foreign)).toThrow("absent from");
   });
@@ -142,7 +142,7 @@ describe("ForkFunctionCatalog", () => {
   it("rebinds shared function aliases when a module is unloaded", () => {
     const module = catalogModule();
     const source = new WebAssembly.Instance(module).exports
-      .__wpk_fork_function_catalog as WebAssembly.Table;
+      .__kandelo_fork_function_catalog as WebAssembly.Table;
     const value = source.get(0);
     const first = new WebAssembly.Table({
       element: "anyfunc",
@@ -178,7 +178,7 @@ describe("ForkFunctionCatalog", () => {
     const wat = join(mkdtempSync(join(tmpdir(), "kandelo-funcref-lookup-")), "lookup.wat");
     // It also has the older table, with another function.
     writeFileSync(wat, `(module
-      (table $catalog (export "__wpk_fork_function_catalog") 1 1 funcref)
+      (table $catalog (export "__kandelo_fork_function_catalog") 1 1 funcref)
       (func $first (result i32) i32.const 17)
       (func $second (result i32) i32.const 29)
       (elem (table $catalog) (i32.const 0) func $second)
@@ -191,7 +191,7 @@ describe("ForkFunctionCatalog", () => {
     execFileSync("wat2wasm", [wat, "-o", `${wat}.wasm`]);
     const module = new WebAssembly.Module(readFileSync(`${wat}.wasm`));
     const [parent, child] = [0, 1].map(() => {
-      const lookup = moduleFunctions(new WebAssembly.Instance(module), "__wpk_fork_function_catalog", "module");
+      const lookup = moduleFunctions(new WebAssembly.Instance(module), "__kandelo_fork_function_catalog", "module");
       const catalog = new ForkFunctionCatalog();
       catalog.register(3, lookup);
       return { lookup, catalog };

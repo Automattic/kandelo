@@ -41,7 +41,7 @@ import {
 } from "./constants";
 import {
   MAX_REPORTABLE_TRANSFER_BYTES,
-  WPK_FORK_RESUME_MODULE_MAX_PAGES,
+  KANDELO_FORK_RESUME_MODULE_MAX_PAGES,
 } from "../generated/abi";
 import { GPU_EXECUTOR_MAX_PAGES } from "../kgpu/protocol";
 import { isJavaScriptCoreUserAgent } from "./user-agent";
@@ -220,7 +220,7 @@ export function declaredComputerReservationBytes(
     throw new Error(`invalid memory-group reservation: ${memoryGroupBytes}`);
   }
   if (!Number.isSafeInteger(forkResumeGeneratorPages) || forkResumeGeneratorPages < 0
-      || forkResumeGeneratorPages > WPK_FORK_RESUME_MODULE_MAX_PAGES) {
+      || forkResumeGeneratorPages > KANDELO_FORK_RESUME_MODULE_MAX_PAGES) {
     throw new Error(`invalid fork-resume generator reservation: ${forkResumeGeneratorPages}`);
   }
   return (

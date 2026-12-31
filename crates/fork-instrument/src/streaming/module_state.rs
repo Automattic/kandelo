@@ -38,15 +38,15 @@ impl NativeModuleState {
             .checked_add(2)
             .ok_or_else(|| anyhow::anyhow!("module-state function index overflow"))?;
         for (name, index) in [
-            (abi::WPK_FORK_EXPORT_MODULE_STATE_SAVE, first_function),
+            (abi::KANDELO_FORK_EXPORT_MODULE_STATE_SAVE, first_function),
             (
-                abi::WPK_FORK_EXPORT_MODULE_STATE_RESTORE,
+                abi::KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE,
                 first_function + 1,
             ),
-            (abi::WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE, finish),
-            (abi::WPK_FORK_EXPORT_MODULE_TABLE_STATE_SAVE, tables.save),
+            (abi::KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE, finish),
+            (abi::KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_SAVE, tables.save),
             (
-                abi::WPK_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
+                abi::KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
                 tables.restore,
             ),
         ] {

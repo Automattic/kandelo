@@ -152,7 +152,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       WebAssembly.Module.exports(await WebAssembly.compile(loadWasm(nodeWasm!))).map((entry) => entry.name),
     );
 
-    expect(exportNames.has("wpk_fork_state")).toBe(true);
+    expect(exportNames.has("kandelo_fork_state")).toBe(true);
   });
 
   it("provides Buffer, path, util, assert, and node: builtins", async () => {

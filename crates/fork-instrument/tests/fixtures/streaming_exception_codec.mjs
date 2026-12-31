@@ -25,8 +25,8 @@ function instantiate(memory) {
   const imports = {
     env: {
       memory, ...host.imports,
-      __wpk_fork_ref_encode_anyref: anyrefs.encode,
-      __wpk_fork_ref_decode_anyref: anyrefs.decode,
+      __kandelo_fork_ref_encode_anyref: anyrefs.encode,
+      __kandelo_fork_ref_decode_anyref: anyrefs.decode,
     },
   };
   for (const entry of WebAssembly.Module.imports(providerModule)) {
@@ -47,8 +47,8 @@ function instantiate(memory) {
       inner_tag: provider.exports.inner_tag,
       vector_tag: provider.exports.vector_tag,
       outer_tag: provider.exports.outer_tag,
-      encode: provider.exports.__wpk_fork_ref_encode_exnref,
-      decode: provider.exports.__wpk_fork_ref_decode_exnref,
+      encode: provider.exports.__kandelo_fork_ref_encode_exnref,
+      decode: provider.exports.__kandelo_fork_ref_decode_exnref,
     },
   });
   return { provider, helper, host };
@@ -61,7 +61,7 @@ const nestedRecipe = parent.helper.exports.capture_nested(0x1234abcd);
 const vectorRecipe = parent.helper.exports.capture_vector();
 const rawValue = { message: 'unknown broker-owned exception' };
 ingress.set(7, rawValue);
-const brokerRecipe = parent.provider.exports.__wpk_fork_ref_exn_encode_ingress(7);
+const brokerRecipe = parent.provider.exports.__kandelo_fork_ref_exn_encode_ingress(7);
 
 // This is a genuinely fresh provider instance with a different local Tag.
 const child = instantiate(newMemory());
@@ -93,17 +93,17 @@ if (child.helper.exports.vector_high(vectorRecipe) !== 0x1122334455667788n) {
 }
 let brokerValue;
 try {
-  child.provider.exports.__wpk_fork_ref_exn_throw_recipe(brokerRecipe);
+  child.provider.exports.__kandelo_fork_ref_exn_throw_recipe(brokerRecipe);
 } catch (value) { brokerValue = value; }
 if (brokerValue !== rawValue) throw new Error("broker-owned value lost its identity");
-child.provider.exports.__wpk_fork_exception_materialize(0);
+child.provider.exports.__kandelo_fork_exception_materialize(0);
 for (const invalid of [-1, 0x7fffffff]) {
   let trapped = false;
-  try { child.provider.exports.__wpk_fork_exception_materialize(invalid); }
+  try { child.provider.exports.__kandelo_fork_exception_materialize(invalid); }
   catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
   if (!trapped) throw new Error("invalid recipe did not trap");
 }
-for (const cleanup of ['__wpk_fork_ref_exn_clear', '__wpk_fork_ref_exn_abort']) {
+for (const cleanup of ['__kandelo_fork_ref_exn_clear', '__kandelo_fork_ref_exn_abort']) {
   const before = catchDecoded();
   child.provider.exports[cleanup]();
   const after = catchDecoded();

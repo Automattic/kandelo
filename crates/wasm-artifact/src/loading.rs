@@ -18,7 +18,7 @@ use crate::fork_contract::{WrongClaim, claimed_capabilities, describe_facts_fork
 
 /// The section with the contract that a main program makes with the libraries
 /// it may load. `wasm-fork-instrument` writes it.
-pub const CONTRACT_SECTION: &str = "kandelo.wpk_fork.dlopen_contract";
+pub const CONTRACT_SECTION: &str = "kandelo.fork.dlopen_contract";
 const MODE_TRACED: &str = "traced-entries";
 const MODE_ALL: &str = "assume-all-entries-fork-returning";
 
@@ -54,7 +54,7 @@ fn has(facts: &ArtifactFacts, flag: u8) -> bool {
 
 /// The role of a program that has the fork runtime (`instrumented`) or not.
 pub fn role(facts: &ArtifactFacts, instrumented: bool) -> Role {
-    if has(facts, abi::WPK_FORK_CAP_DYLINK_MAIN) {
+    if has(facts, abi::KANDELO_FORK_CAP_DYLINK_MAIN) {
         Role::Forking
     } else if instrumented && !imports_function(facts, "kernel", "kernel_fork") {
         Role::NonForking
@@ -140,11 +140,11 @@ pub fn contract(facts: &ArtifactFacts) -> Result<Option<Contract<'_>>, String> {
 }
 
 /// The functions that a fork child never returns through ("sinks"), by the
-/// place that the instrumenter gave them (`abi::WPK_FORK_BOUNDARIES_SECTION`).
+/// place that the instrumenter gave them (`abi::KANDELO_FORK_BOUNDARIES_SECTION`).
 /// The frames above a sink are never saved, so a child whose outermost saved
 /// frame is one starts there.
 pub fn boundaries(facts: &ArtifactFacts) -> Result<Vec<u32>, String> {
-    let section = abi::WPK_FORK_BOUNDARIES_SECTION;
+    let section = abi::KANDELO_FORK_BOUNDARIES_SECTION;
     let bytes = match &facts.boundary_descriptors[..] {
         [] => return Ok(Vec::new()),
         [bytes] => bytes,
@@ -164,11 +164,11 @@ pub fn boundaries(facts: &ArtifactFacts) -> Result<Vec<u32>, String> {
 /// suspend guest-local continuations and then those that do: why it cannot be
 /// loaded, or `None`. `declared` is its ABI version.
 pub fn refusals(facts: &ArtifactFacts, declared: Option<i32>) -> [Option<String>; 2 * ROLES.len()] {
-    let missing: Vec<&str> = abi::WPK_FORK_REQUIRED_EXPORTS.iter().map(|required| required.name)
+    let missing: Vec<&str> = abi::KANDELO_FORK_REQUIRED_EXPORTS.iter().map(|required| required.name)
         .filter(|name| !facts.function_exports.contains_key(*name)).collect();
     let instrumented = missing.is_empty();
     let claim = match claimed_capabilities(facts).map_err(describe_claim) {
-        Ok(_) if !instrumented && missing.len() != abi::WPK_FORK_REQUIRED_EXPORTS.len() => {
+        Ok(_) if !instrumented && missing.len() != abi::KANDELO_FORK_REQUIRED_EXPORTS.len() => {
             Err(format!("incomplete wasm-fork-instrument exports; missing {}", missing.join(", ")))
         }
         claim => claim,
@@ -180,7 +180,7 @@ pub fn refusals(facts: &ArtifactFacts, declared: Option<i32>) -> [Option<String>
     let library = Library {
         instrumented,
         forks: imports_function(facts, "env", "fork"),
-        side_entry: flags & abi::WPK_FORK_CAP_SIDE_ENTRY != 0,
+        side_entry: flags & abi::KANDELO_FORK_CAP_SIDE_ENTRY != 0,
         broken: if instrumented { broken(facts, flags, declared) } else { None },
     };
     core::array::from_fn(|index| {
@@ -190,22 +190,22 @@ pub fn refusals(facts: &ArtifactFacts, declared: Option<i32>) -> [Option<String>
 
 /// What `dlerror` says of a library with a wrong claim.
 fn describe_claim(claim: WrongClaim) -> String {
-    let section = abi::WPK_FORK_CAPABILITIES_SECTION;
+    let section = abi::KANDELO_FORK_CAPABILITIES_SECTION;
     match claim {
         WrongClaim::Sections(_) => format!("duplicate {section} custom sections"),
         WrongClaim::Bytes(_) => format!("malformed {section} custom section"),
         WrongClaim::Version(version) => format!(
             "unsupported fork-instrument capability version {version}; expected {}",
-            abi::WPK_FORK_CAPABILITIES_VERSION
+            abi::KANDELO_FORK_CAPABILITIES_VERSION
         ),
         WrongClaim::UnknownFlags(flags) => format!("unknown fork-instrument capability flags 0x{flags:x}"),
         WrongClaim::NoFrameStorage => format!(
             "the on-demand resume capability bit 0x{:x} requires imports from {}",
-            abi::WPK_FORK_CAP_ON_DEMAND_RESUME, fork_resume_v1::MODULE
+            abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME, fork_resume_v1::MODULE
         ),
         WrongClaim::NoOnDemandResume => format!(
             "{} requires the on-demand resume capability bit 0x{:x}",
-            fork_resume_v1::MODULE, abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+            fork_resume_v1::MODULE, abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME
         ),
     }
 }
@@ -222,7 +222,7 @@ fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<Str
             "fork-instrumented side module declares ABI {version}, but the host requires ABI {host}"
         ));
     }
-    if flags & abi::WPK_FORK_CAP_REQUIRED_FLAGS != abi::WPK_FORK_CAP_REQUIRED_FLAGS {
+    if flags & abi::KANDELO_FORK_CAP_REQUIRED_FLAGS != abi::KANDELO_FORK_CAP_REQUIRED_FLAGS {
         return Some("wasm-fork-instrument artifact lacks a capability that every library needs; \
                      rebuild the side module".into());
     }

@@ -1,5 +1,5 @@
-//! Decoder for `kandelo.wpk_fork.resume_map` (format next to
-//! `WPK_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`).
+//! Decoder for `kandelo.fork.resume_map` (format next to
+//! `KANDELO_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`).
 use alloc::vec::Vec;
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::abi;
@@ -124,8 +124,8 @@ impl Reader<'_> {
         let slot = self.u32()?;
         let ty = value_type(self.byte()?)?;
         let slot = match self.byte()? {
-            abi::WPK_FORK_RESUME_SLOT_LOCAL => Slot::Local(slot),
-            abi::WPK_FORK_RESUME_SLOT_SCRATCH => {
+            abi::KANDELO_FORK_RESUME_SLOT_LOCAL => Slot::Local(slot),
+            abi::KANDELO_FORK_RESUME_SLOT_SCRATCH => {
                 ensure!(
                     scratch.is_some(),
                     "resume map scratch slot without scratch storage"
@@ -145,7 +145,7 @@ impl Reader<'_> {
     }
     /// Read `runs` field runs into `fields`.
     fn field_runs(&mut self, runs: usize, payload_size: u32, fields: &mut Vec<Field>) -> Result<()> {
-        let mut offset = abi::WPK_FORK_RESUME_FIELDS_OFFSET;
+        let mut offset = abi::KANDELO_FORK_RESUME_FIELDS_OFFSET;
         let mut next = (0, None);
         for _ in 0..runs {
             let head = self.u32()?;
@@ -213,7 +213,7 @@ struct FieldRun {
 /// The instrumenter lays every frame out this way.
 fn field_runs(fields: &[Field]) -> Option<Vec<FieldRun>> {
     let mut runs: Vec<FieldRun> = Vec::new();
-    let mut offset = abi::WPK_FORK_RESUME_FIELDS_OFFSET;
+    let mut offset = abi::KANDELO_FORK_RESUME_FIELDS_OFFSET;
     for field in fields {
         let Slot::Local(local) = field.slot else {
             return None;
@@ -256,15 +256,15 @@ fn value_type(byte: u8) -> Result<ValType> {
 /// program's code (shared-memory translation) decodes the map, moves its
 /// offsets and indices, and encodes it again.
 pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u8>> {
-    let mut out = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
-    out.extend_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes());
+    let mut out = abi::KANDELO_FORK_RESUME_MAP_MAGIC.to_vec();
+    out.extend_from_slice(&abi::KANDELO_FORK_RESUME_MAP_VERSION.to_le_bytes());
     let flags = match functions.continuations {
         None => 0,
-        Some(c) if c.dispatcher.is_none() => abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
-        Some(_) => abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
+        Some(c) if c.dispatcher.is_none() => abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
+        Some(_) => abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
     };
     let by_index = match functions.callable {
-        Callable::ByIndex => abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES,
+        Callable::ByIndex => abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES,
         Callable::Table(_) => 0,
     };
     out.extend_from_slice(&(flags | by_index).to_le_bytes());
@@ -306,10 +306,10 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         next_function = activation.function + 1;
         let flags = activation.flags;
         ensure!(
-            (flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0) == activation.scratch.is_some()
-                && (flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0)
+            (flags & abi::KANDELO_FORK_RESUME_FLAG_SCRATCH != 0) == activation.scratch.is_some()
+                && (flags & abi::KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR != 0)
                     == activation.selector.is_some()
-                && (flags & abi::WPK_FORK_RESUME_FLAG_REFERENCES != 0)
+                && (flags & abi::KANDELO_FORK_RESUME_FLAG_REFERENCES != 0)
                     == activation.references.is_some(),
             "resume map entry flags do not match its contents"
         );
@@ -318,7 +318,7 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         write.u32(function_gap);
         write.u32(activation.payload_size);
         write.u32(match runs {
-            Some(_) => flags | abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS,
+            Some(_) => flags | abi::KANDELO_FORK_RESUME_FLAG_FIELD_RUNS,
             None => flags,
         });
         if let Some(scratch) = activation.scratch {
@@ -421,8 +421,8 @@ impl Writer<'_> {
     }
     fn field(&mut self, field: &Field) -> Result<()> {
         let (slot, kind) = match field.slot {
-            Slot::Local(local) => (local, abi::WPK_FORK_RESUME_SLOT_LOCAL),
-            Slot::Scratch(offset) => (offset, abi::WPK_FORK_RESUME_SLOT_SCRATCH),
+            Slot::Local(local) => (local, abi::KANDELO_FORK_RESUME_SLOT_LOCAL),
+            Slot::Scratch(offset) => (offset, abi::KANDELO_FORK_RESUME_SLOT_SCRATCH),
         };
         self.u32(slot);
         self.0.push(match field.ty {
@@ -453,7 +453,7 @@ pub fn decode(data: &[u8]) -> Result<Vec<Activation>> {
 
 /// The function indices of the program's memory accessors, in the order
 /// of the map's header: load i32, load i64, copy.
-pub type Accessors = [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
+pub type Accessors = [u32; abi::KANDELO_FORK_RESUME_MAP_ACCESSORS];
 
 /// What the program's guest-local continuations resume through, by final
 /// index.
@@ -499,7 +499,7 @@ pub enum Callable {
     /// From the program's `fork_functions_v1::LOOKUP` export, by index.
     #[default]
     ByIndex,
-    /// From its `__wpk_fork_resume_functions` table, which holds these in
+    /// From its `__kandelo_fork_resume_functions` table, which holds these in
     /// increasing index order. Programs built before `fork_functions_v1`.
     Table(Vec<u32>),
 }
@@ -528,21 +528,21 @@ pub fn decode_each(
     let mut reader = Reader { data, at: 0 };
     version(&mut reader)?;
     let flags = reader.u16()?;
-    let by_index = flags & abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES != 0;
-    let flags = flags & !abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
-    let in_library = flags & abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
-    let by_frame = in_library || flags & abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
+    let by_index = flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES != 0;
+    let flags = flags & !abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
+    let in_library = flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
+    let by_frame = in_library || flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
     ensure!(
         [
             0,
-            abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
-            abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
+            abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
+            abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
         ]
         .contains(&flags),
         "resume map has unknown flags"
     );
-    debug_assert_eq!(reader.at, abi::WPK_FORK_RESUME_MAP_HEADER_SIZE);
-    let mut accessors = [0; abi::WPK_FORK_RESUME_MAP_ACCESSORS];
+    debug_assert_eq!(reader.at, abi::KANDELO_FORK_RESUME_MAP_HEADER_SIZE);
+    let mut accessors = [0; abi::KANDELO_FORK_RESUME_MAP_ACCESSORS];
     for accessor in &mut accessors {
         *accessor = reader.u32()?;
     }
@@ -597,26 +597,26 @@ pub fn decode_each(
     })
 }
 
-/// The largest payload a `WPK_FORK_RESUME_HEADER_SECTION` declares.
+/// The largest payload a `KANDELO_FORK_RESUME_HEADER_SECTION` declares.
 pub fn header_largest_payload(data: &[u8]) -> Result<u32> {
     ensure!(
-        data.len() == abi::WPK_FORK_RESUME_HEADER_SIZE,
+        data.len() == abi::KANDELO_FORK_RESUME_HEADER_SIZE,
         "resume header has {} bytes, not {}",
         data.len(),
-        abi::WPK_FORK_RESUME_HEADER_SIZE
+        abi::KANDELO_FORK_RESUME_HEADER_SIZE
     );
     ensure!(
-        data[..4] == abi::WPK_FORK_RESUME_HEADER_MAGIC,
+        data[..4] == abi::KANDELO_FORK_RESUME_HEADER_MAGIC,
         "resume header has the wrong magic"
     );
     let version = u16::from_le_bytes([data[4], data[5]]);
     ensure!(
-        version == abi::WPK_FORK_RESUME_HEADER_VERSION,
+        version == abi::KANDELO_FORK_RESUME_HEADER_VERSION,
         "resume header version {version} is not {}",
-        abi::WPK_FORK_RESUME_HEADER_VERSION
+        abi::KANDELO_FORK_RESUME_HEADER_VERSION
     );
     ensure!(data[6..8] == [0, 0], "resume header has unknown flags");
-    let at = abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET;
+    let at = abi::KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET;
     Ok(u32::from_le_bytes(data[at..at + 4].try_into().unwrap()))
 }
 
@@ -638,14 +638,14 @@ pub struct Base {
 /// Check a map's magic and version.
 fn version(reader: &mut Reader<'_>) -> Result<()> {
     ensure!(
-        reader.bytes(4)? == abi::WPK_FORK_RESUME_MAP_MAGIC,
+        reader.bytes(4)? == abi::KANDELO_FORK_RESUME_MAP_MAGIC,
         "resume map has the wrong magic"
     );
     let version = reader.u16()?;
     ensure!(
-        version == abi::WPK_FORK_RESUME_MAP_VERSION,
+        version == abi::KANDELO_FORK_RESUME_MAP_VERSION,
         "resume map version {version} is not {}",
-        abi::WPK_FORK_RESUME_MAP_VERSION
+        abi::KANDELO_FORK_RESUME_MAP_VERSION
     );
     Ok(())
 }
@@ -658,15 +658,15 @@ fn entry(reader: &mut Reader<'_>, base: Base) -> Result<Activation> {
     let function = after(base.function, reader.u32()?)?;
     let payload_size = reader.u32()?;
     let mut flags = reader.u32()?;
-    let in_runs = flags & abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS != 0;
+    let in_runs = flags & abi::KANDELO_FORK_RESUME_FLAG_FIELD_RUNS != 0;
     if in_runs {
-        flags &= !abi::WPK_FORK_RESUME_FLAG_FIELD_RUNS;
+        flags &= !abi::KANDELO_FORK_RESUME_FLAG_FIELD_RUNS;
     }
     ensure!(
-        flags & !abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK == 0,
+        flags & !abi::KANDELO_FORK_RESUME_FLAG_KNOWN_MASK == 0,
         "resume map entry has unknown flags"
     );
-    let scratch = if flags & abi::WPK_FORK_RESUME_FLAG_SCRATCH != 0 {
+    let scratch = if flags & abi::KANDELO_FORK_RESUME_FLAG_SCRATCH != 0 {
         Some(Scratch {
             base: reader.u32()?,
             offset: reader.u32()?,
@@ -679,7 +679,7 @@ fn entry(reader: &mut Reader<'_>, base: Base) -> Result<Activation> {
     let calls = reader.count(MIN_CALL)?;
     let arms = reader.count(MIN_ARM)?;
     ensure!(
-        arms == 0 || flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0,
+        arms == 0 || flags & abi::KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR != 0,
         "resume map catch arms without a catch selector"
     );
     let mut activation = Activation {
@@ -694,7 +694,7 @@ fn entry(reader: &mut Reader<'_>, base: Base) -> Result<Activation> {
         catch_arms: Vec::with_capacity(arms),
         references: None,
     };
-    if flags & abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR != 0 {
+    if flags & abi::KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR != 0 {
         let field = reader.field(payload_size, scratch)?;
         ensure!(
             field.ty == ValType::I32 && field.offset == 8,
@@ -702,7 +702,7 @@ fn entry(reader: &mut Reader<'_>, base: Base) -> Result<Activation> {
         );
         activation.selector = Some(field.slot);
     }
-    let vector_get = if flags & abi::WPK_FORK_RESUME_FLAG_REFERENCES != 0 {
+    let vector_get = if flags & abi::KANDELO_FORK_RESUME_FLAG_REFERENCES != 0 {
         Some(reader.u32()?)
     } else {
         None
@@ -768,11 +768,11 @@ mod tests {
     /// A map with accessors 1, 2 and 3, callable functions 1, 2, 3 and 7,
     /// and the entries in `rest`.
     fn header(rest: &[u8]) -> Vec<u8> {
-        header_of(abi::WPK_FORK_RESUME_MAP_VERSION, rest)
+        header_of(abi::KANDELO_FORK_RESUME_MAP_VERSION, rest)
     }
 
     fn header_of(version: u16, rest: &[u8]) -> Vec<u8> {
-        let mut data = abi::WPK_FORK_RESUME_MAP_MAGIC.to_vec();
+        let mut data = abi::KANDELO_FORK_RESUME_MAP_MAGIC.to_vec();
         data.extend_from_slice(&version.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
         data.extend_from_slice(&[1, 2, 3]); // accessors
@@ -854,7 +854,7 @@ mod tests {
             ordinal: 4,
             function: 9,
             payload_size: 64,
-            flags: abi::WPK_FORK_RESUME_FLAG_KNOWN_MASK,
+            flags: abi::KANDELO_FORK_RESUME_FLAG_KNOWN_MASK,
             scratch: Some(Scratch {
                 base: 2,
                 offset: 40,
@@ -976,14 +976,14 @@ mod tests {
         let with = |flags: u16, indices: &[u8]| {
             let mut data = header(&[]);
             data[6..8].copy_from_slice(&flags.to_le_bytes());
-            let callable = data.split_off(abi::WPK_FORK_RESUME_MAP_HEADER_SIZE + 3);
+            let callable = data.split_off(abi::KANDELO_FORK_RESUME_MAP_HEADER_SIZE + 3);
             data.extend_from_slice(indices);
             data.extend(callable);
             data.push(0); // entries
             data
         };
-        let frame = abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS;
-        let library = abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS;
+        let frame = abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS;
+        let library = abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS;
         for (data, expected) in [
             (
                 with(frame, &[7, 1, 4, 5, 2, 3, 6]),
@@ -1020,9 +1020,9 @@ mod tests {
     /// A program that hands out its functions by index lists none.
     #[test]
     fn functions_by_index_are_not_listed() {
-        let by_index = abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
+        let by_index = abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
         let mut data = header(&[]);
-        data.truncate(abi::WPK_FORK_RESUME_MAP_HEADER_SIZE + 3);
+        data.truncate(abi::KANDELO_FORK_RESUME_MAP_HEADER_SIZE + 3);
         data[6..8].copy_from_slice(&by_index.to_le_bytes());
         data.push(0); // entries
         let named = decode_each(&data, |_, _, _| Ok(())).unwrap();
@@ -1044,8 +1044,8 @@ mod tests {
 
     #[test]
     fn reads_the_resume_header() {
-        let mut data = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
-        data.extend_from_slice(&abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
+        let mut data = abi::KANDELO_FORK_RESUME_HEADER_MAGIC.to_vec();
+        data.extend_from_slice(&abi::KANDELO_FORK_RESUME_HEADER_VERSION.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
         data.extend_from_slice(&48u32.to_le_bytes());
         assert_eq!(header_largest_payload(&data).unwrap(), 48);

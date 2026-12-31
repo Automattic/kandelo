@@ -58,9 +58,9 @@ weak_alias(dummy_0, __tl_lock);
 weak_alias(dummy_0, __tl_unlock);
 
 /* Returns the next thread after this one, or null if the process never had
- * another and no lock was taken. __wasm_posix_after_fork() needs it, because
+ * another and no lock was taken. __kandelo_after_fork() needs it, because
  * _Fork() leaves only this thread in the child's list. */
-hidden pthread_t __wasm_posix_before_fork(sigset_t *set)
+hidden pthread_t __kandelo_before_fork(sigset_t *set)
 {
 	__fork_handler(-1);
 	__block_app_sigs(set);
@@ -76,7 +76,7 @@ hidden pthread_t __wasm_posix_before_fork(sigset_t *set)
 }
 
 /* In both processes, with what _Fork() returned. */
-hidden int __wasm_posix_after_fork(int ret, sigset_t *set, pthread_t next)
+hidden int __kandelo_after_fork(int ret, sigset_t *set, pthread_t next)
 {
 	int errno_save = errno;
 	if (next) {

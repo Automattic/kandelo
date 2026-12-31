@@ -8,7 +8,7 @@ import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
 } from "../src/program/fork-unwind-transport";
-import { WPK_FORK_EXCEPTION_IMPORT_ACTIVATION } from "../src/generated/abi";
+import { KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION } from "../src/generated/abi";
 
 /**
  * Coverage for the ABI version surface:
@@ -146,7 +146,7 @@ describe("ABI version marker", () => {
             : new WebAssembly.Global(
                 {
                   value: "i32",
-                  mutable: imp.name !== WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+                  mutable: imp.name !== KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
                 },
                 0,
               );

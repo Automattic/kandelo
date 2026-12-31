@@ -5,9 +5,8 @@
 
 /// Kernel ABI version.
 ///
-/// This number is baked into every compiled user program (wasm custom section
-/// `wasm-posix-abi`) and exported by the kernel as `__abi_version`. The host
-/// refuses to launch binaries whose ABI does not match the running kernel.
+/// Every program and the kernel export it as the function `__abi_version`. The
+/// kernel refuses a program whose number is not its own.
 ///
 /// **Bump this whenever the binary-level contract between user programs and
 /// the kernel changes in a way that breaks backward compatibility.**
@@ -152,14 +151,14 @@
 ///     record word that held the import's position is reserved (zero) and
 ///     hosts find the import by kind, module and name, because wasm-opt may
 ///     remove or reorder imports. Hosts require only the linked-frame
-///     imports (`__wpk_fork_frame_reserve/commit/next`) as a set; the other
+///     imports (`__kandelo_fork_frame_reserve/commit/next`) as a set; the other
 ///     fork-runtime imports may be absent when the module never calls them.
 ///     The instrumenter declares the Wasm features its code uses in
 ///     `target_features` and runs wasm-opt over its own output.
 ///     Fork sinks: the instrumenter may stop the fork unwind at a boundary
-///     function, which calls the new `env.__wpk_fork_boundary` import; the
-///     child then enters through the new `wpk_fork_resume_sink` export, and
-///     the `kandelo.wpk_fork.boundaries` section lists the boundaries.
+///     function, which calls the new `env.__kandelo_fork_boundary` import; the
+///     child then enters through the new `kandelo_fork_resume_sink` export, and
+///     the `kandelo.fork.boundaries` section lists the boundaries.
 ///     docs/abi-versioning.md ("ABI 46") lists each.
 /// 47: honest program links and kernel-owned host stdin. `HOST_ENV_IMPORTS`
 ///     declares every `env` import the host provides; executables link against
@@ -237,17 +236,12 @@ pub const ABI_VERSION: u32 = 57;
 pub mod program_extensions;
 
 pub mod abi {
-    pub const THREAD_SLOT_DECL_EXPORT: &str = "__wasm_posix_thread_slots";
+    pub const THREAD_SLOT_DECL_EXPORT: &str = "__kandelo_thread_slots";
     /// `(function: P, argument: P, stack: P, tls: P, thread_pointer: P) -> i32`,
     /// P being the program's pointer type. The host calls it in a new instance
     /// of the program to run a thread
     /// (`libc/musl-overlay/src/thread/wasm32posix/__kandelo_thread_start.S`).
     pub const THREAD_START_EXPORT: &str = "__kandelo_thread_start";
-    /// Name of the wasm custom section in which user programs embed their
-    /// ABI version (single little-endian u32). The kernel host rejects
-    /// binaries whose value does not match [`crate::ABI_VERSION`].
-    pub const ABI_CUSTOM_SECTION: &str = "wasm-posix-abi";
-
     /// Name of the wasm global exported by the kernel that carries its
     /// [`crate::ABI_VERSION`] at load time (i32, immutable).
     pub const ABI_KERNEL_EXPORT: &str = "__abi_version";
@@ -285,14 +279,14 @@ pub mod abi {
         pub kind: HostEnvImportKind,
         /// Allowed to stay undefined when an executable is linked. False only
         /// for imports a later build step adds (none today outside the fork
-        /// runtime, which is declared by `WPK_FORK_REQUIRED_*`).
+        /// runtime, which is declared by `KANDELO_FORK_REQUIRED_*`).
         pub link_time: bool,
         pub reason: &'static str,
     }
 
     /// The `env` imports the host really provides to user programs, besides
-    /// the fork runtime's imports (declared by `WPK_FORK_REQUIRED_IMPORTS`,
-    /// `WPK_FORK_GLOBAL_IMPORTS`, and the unwind tag, which fork
+    /// the fork runtime's imports (declared by `KANDELO_FORK_REQUIRED_IMPORTS`,
+    /// `KANDELO_FORK_GLOBAL_IMPORTS`, and the unwind tag, which fork
     /// instrumentation adds after linking).
     ///
     /// WHY one declaration: the SDK's link-time allowance
@@ -357,15 +351,15 @@ pub mod abi {
     /// Rust-owned ABI metadata makes `dump-abi` record drift instead of
     /// allowing a newly instrumented program to publish successfully and fail
     /// only when its first `fork()` reaches the host.
-    pub const WPK_FORK_LINKED_FRAME_FORMAT_SECTION: &str = "kandelo.wpk_fork.linked_frames";
-    pub const WPK_FORK_LINKED_FRAME_FORMAT_MAGIC: [u8; 4] = *b"KLCF";
-    pub const WPK_FORK_LINKED_FRAME_FORMAT_VERSION: u16 = 1;
-    pub const WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE: u16 = 24;
-    pub const WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT: u8 = 8;
-    pub const WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES: u16 = 1 << 0;
-    pub const WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS: u16 =
-        WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES;
-    pub const WPK_FORK_LINKED_FRAME_POINTER_WIDTHS: &[u8] = &[4, 8];
+    pub const KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION: &str = "kandelo.fork.linked_frames";
+    pub const KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC: [u8; 4] = *b"KLCF";
+    pub const KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION: u16 = 1;
+    pub const KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE: u16 = 24;
+    pub const KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT: u8 = 8;
+    pub const KANDELO_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES: u16 = 1 << 0;
+    pub const KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS: u16 =
+        KANDELO_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES;
+    pub const KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS: &[u8] = &[4, 8];
 
     /// ABI 43+ activation-owned module-state recipe format.
     ///
@@ -373,45 +367,45 @@ pub mod abi {
     /// instrumented activation writes the arena before the host copies linear
     /// memory, and a fresh child instance validates and consumes it. Every
     /// literal below therefore crosses the instrumenter/guest/host boundary.
-    pub const WPK_FORK_MODULE_STATE_FORMAT_SECTION: &str = "kandelo.wpk_fork.module_state";
-    pub const WPK_FORK_MODULE_STATE_FORMAT_MAGIC: [u8; 4] = *b"KFMD";
-    pub const WPK_FORK_MODULE_STATE_FORMAT_VERSION: u16 = 1;
-    pub const WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE: u16 = 24;
-    pub const WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT: u8 = 8;
-    pub const WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER: u16 = 1 << 0;
-    pub const WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS: u16 = 1 << 1;
-    pub const WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES: u16 = 1 << 2;
-    pub const WPK_FORK_MODULE_STATE_REQUIRED_FLAGS: u16 =
-        WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER
-            | WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS
-            | WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES;
-    pub const WPK_FORK_MODULE_STATE_KNOWN_FLAGS: u16 = WPK_FORK_MODULE_STATE_REQUIRED_FLAGS;
-    pub const WPK_FORK_MODULE_STATE_ARENA_VERSION: u16 = 1;
-    pub const WPK_FORK_MODULE_STATE_RECORD_VERSION: u16 = 1;
-    pub const WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET: u32 = 1;
-    pub const WPK_FORK_MODULE_STATE_POINTER_WIDTHS: &[u8] = &[4, 8];
+    pub const KANDELO_FORK_MODULE_STATE_FORMAT_SECTION: &str = "kandelo.fork.module_state";
+    pub const KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC: [u8; 4] = *b"KFMD";
+    pub const KANDELO_FORK_MODULE_STATE_FORMAT_VERSION: u16 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE: u16 = 24;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT: u8 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER: u16 = 1 << 0;
+    pub const KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS: u16 = 1 << 1;
+    pub const KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES: u16 = 1 << 2;
+    pub const KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS: u16 =
+        KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER
+            | KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS
+            | KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES;
+    pub const KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS: u16 = KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS;
+    pub const KANDELO_FORK_MODULE_STATE_ARENA_VERSION: u16 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_VERSION: u16 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET: u32 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS: &[u8] = &[4, 8];
 
-    pub const WPK_FORK_MODULE_STATE_CHUNK_MAGIC: [u8; 4] = *b"KFMC";
-    pub const WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT: u16 = 1 << 0;
-    pub const WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED: u16 = 1 << 1;
-    pub const WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS: u16 =
-        WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT | WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED;
+    pub const KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC: [u8; 4] = *b"KFMC";
+    pub const KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT: u16 = 1 << 0;
+    pub const KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED: u16 = 1 << 1;
+    pub const KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS: u16 =
+        KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT | KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED;
 
-    pub const WPK_FORK_MODULE_STATE_RECORD_MAGIC: [u8; 4] = *b"KFMR";
-    pub const WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_MODULE: u16 = 1;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE: u16 = 2;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL: u16 = 3;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE: u16 = 4;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE: u16 = 5;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS: u16 = 6;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS: u16 = 7;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS: u16 = 9;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS: u16 = 10;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS: u16 = 11;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT: u16 = 12;
-    pub const WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT: u16 = 13;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_MAGIC: [u8; 4] = *b"KFMR";
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE: u16 = 24;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_MODULE: u16 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE: u16 = 2;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL: u16 = 3;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE: u16 = 4;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE: u16 = 5;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS: u16 = 6;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS: u16 = 7;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS: u16 = 9;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS: u16 = 10;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS: u16 = 11;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT: u16 = 12;
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT: u16 = 13;
 
     /// One recognized module-state arena record kind.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,140 +414,140 @@ pub mod abi {
         pub name: &'static str,
     }
 
-    pub const WPK_FORK_MODULE_STATE_RECORD_KINDS: &[ForkModuleStateRecordKind] = &[
+    pub const KANDELO_FORK_MODULE_STATE_RECORD_KINDS: &[ForkModuleStateRecordKind] = &[
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_MODULE,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_MODULE,
             name: "module",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
             name: "reference_recipe",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
             name: "mutable_global",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE,
             name: "table",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
             name: "table_page",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
             name: "element_segments",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
             name: "data_segments",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
             name: "replay_events",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
             name: "imported_global_bindings",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
             name: "activation_continuations",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
             name: "imported_table_bindings",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
             name: "reference_recipe_segment",
         },
         ForkModuleStateRecordKind {
-            number: WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
+            number: KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
             name: "replay_event_segment",
         },
     ];
 
-    pub const WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE: u16 = 32;
-    pub const WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE: u16 =
-        WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE + 8;
-    pub const WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS: u32 = 0;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32: u8 = 1;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64: u8 = 2;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32: u8 = 3;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64: u8 = 4;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128: u8 = 5;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF: u8 = 6;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF: u8 = 7;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF: u8 = 8;
-    pub const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF: u8 = 9;
-    pub const WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE: u16 = 32;
-    pub const WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE: u16 =
-        WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE + 24;
-    pub const WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES: u32 = 1 << 0;
-    pub const WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS: u32 =
-        WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES;
-    pub const WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE: u16 = 16;
-    pub const WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER: u32 = 1;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC: [u8; 4] = *b"KFRE";
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION: u16 = 2;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE: u16 = 40;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE: u16 = 8;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS: u16 = 0;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION: u16 = 1;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY: u32 = 4080;
-    pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS: u16 = 0;
+    pub const KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE: u16 = 32;
+    pub const KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE: u16 =
+        KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE + 8;
+    pub const KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS: u32 = 0;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32: u8 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64: u8 = 2;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32: u8 = 3;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64: u8 = 4;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128: u8 = 5;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF: u8 = 6;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF: u8 = 7;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF: u8 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF: u8 = 9;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE: u16 = 32;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE: u16 =
+        KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE + 24;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES: u32 = 1 << 0;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS: u32 =
+        KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE: u16 = 16;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER: u32 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC: [u8; 4] = *b"KFRE";
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION: u16 = 2;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE: u16 = 40;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE: u16 = 8;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS: u16 = 0;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION: u16 = 1;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE: u16 = 24;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY: u32 = 4080;
+    pub const KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS: u16 = 0;
     // Only the kernel reads and writes the references of a fork, in a layout of
     // its own (`crates/process-runtime/src/references.rs`).
-    pub const WPK_FORK_REFERENCE_TRANSACTION_OWNER: u32 = 1;
-    pub const WPK_FORK_REFERENCE_TRANSACTION_MAGIC: [u8; 4] = *b"KFRV";
-    pub const WPK_FORK_REFERENCE_SEGMENT_MAGIC: [u8; 4] = *b"KFRS";
-    pub const WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX: &str = "__wpk_fork_global_";
-    pub const WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER: u32 = 3;
-    pub const WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC: [u8; 4] = *b"KFAC";
-    pub const WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION: u16 = 1;
-    pub const WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE: u16 = 16;
-    pub const WPK_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS: u16 = 0;
-    pub const WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS: u32 = 0;
-    pub const WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC: [u8; 4] = *b"KFBT";
-    pub const WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX: &str = "__wpk_fork_table_";
-    pub const WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT: u8 = 4;
-    pub const WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT: u8 = 20;
+    pub const KANDELO_FORK_REFERENCE_TRANSACTION_OWNER: u32 = 1;
+    pub const KANDELO_FORK_REFERENCE_TRANSACTION_MAGIC: [u8; 4] = *b"KFRV";
+    pub const KANDELO_FORK_REFERENCE_SEGMENT_MAGIC: [u8; 4] = *b"KFRS";
+    pub const KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX: &str = "__kandelo_fork_global_";
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER: u32 = 3;
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC: [u8; 4] = *b"KFAC";
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION: u16 = 1;
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE: u16 = 24;
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE: u16 = 16;
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS: u16 = 0;
+    pub const KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS: u32 = 0;
+    pub const KANDELO_FORK_IMPORTED_TABLE_BINDINGS_MAGIC: [u8; 4] = *b"KFBT";
+    pub const KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX: &str = "__kandelo_fork_table_";
+    pub const KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT: u8 = 4;
+    pub const KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT: u8 = 20;
     /// Exact sparse-page geometry emitted by the ABI 43 instrumenter.
-    pub const WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT: u8 = 10;
+    pub const KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT: u8 = 10;
 
     /// ABI 43 imported-global ownership metadata. A fresh child consumes this
     /// before module instantiation, which is earlier than KFMS restore and is
     /// therefore the only phase that can preserve immutable exports and
     /// constant initializers that observe imported globals.
-    pub const WPK_FORK_IMPORTED_GLOBALS_SECTION: &str = "kandelo.wpk_fork.imported_globals";
-    pub const WPK_FORK_IMPORTED_GLOBALS_MAGIC: [u8; 4] = *b"KFIG";
+    pub const KANDELO_FORK_IMPORTED_GLOBALS_SECTION: &str = "kandelo.fork.imported_globals";
+    pub const KANDELO_FORK_IMPORTED_GLOBALS_MAGIC: [u8; 4] = *b"KFIG";
     /// Format 2 (ABI 46): the record word at offset 20 is reserved and must
     /// be zero. Format 1 stored the import's position there, which wasm-opt
     /// invalidates by removing or reordering imports; hosts now resolve the
     /// import by kind, module and name.
-    pub const WPK_FORK_IMPORTED_GLOBALS_VERSION: u16 = 2;
-    pub const WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE: u16 = 16;
-    pub const WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE: u8 = 1 << 0;
-    pub const WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED: u8 = 1 << 1;
-    pub const WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS: u8 =
-        WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE | WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED;
-    pub const WPK_FORK_IMPORTED_TABLES_SECTION: &str = "kandelo.wpk_fork.imported_tables";
-    pub const WPK_FORK_IMPORTED_TABLES_MAGIC: [u8; 4] = *b"KFIT";
+    pub const KANDELO_FORK_IMPORTED_GLOBALS_VERSION: u16 = 2;
+    pub const KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE: u16 = 16;
+    pub const KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE: u16 = 24;
+    pub const KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE: u8 = 1 << 0;
+    pub const KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED: u8 = 1 << 1;
+    pub const KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS: u8 =
+        KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE | KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED;
+    pub const KANDELO_FORK_IMPORTED_TABLES_SECTION: &str = "kandelo.fork.imported_tables";
+    pub const KANDELO_FORK_IMPORTED_TABLES_MAGIC: [u8; 4] = *b"KFIT";
     /// Format 2 (ABI 46): as for imported globals, offset 20 is reserved.
-    pub const WPK_FORK_IMPORTED_TABLES_VERSION: u16 = 2;
-    pub const WPK_FORK_IMPORTED_TABLES_HEADER_SIZE: u16 = 16;
-    pub const WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE: u16 = 24;
-    pub const WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64: u8 = 1 << 0;
-    pub const WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS: u8 = WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64;
+    pub const KANDELO_FORK_IMPORTED_TABLES_VERSION: u16 = 2;
+    pub const KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE: u16 = 16;
+    pub const KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE: u16 = 24;
+    pub const KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64: u8 = 1 << 0;
+    pub const KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS: u8 = KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64;
 
 
     /// ABI 43 exact-tag exception reconstruction catalog.
@@ -562,18 +556,18 @@ pub mod abi {
     /// by importing a JavaScript-side reference. The instrumented activation
     /// publishes deterministic tag ordinals and payload layouts instead. The
     /// fresh child reconstructs each exception using its own corresponding tag.
-    pub const WPK_FORK_EXCEPTION_CODEC_SECTION: &str = "kandelo.wpk_fork.exception_codec";
-    pub const WPK_FORK_EXCEPTION_CODEC_VERSION: u8 = 1;
-    pub const WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE: u16 = 8;
-    pub const WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE: u16 = 16;
+    pub const KANDELO_FORK_EXCEPTION_CODEC_SECTION: &str = "kandelo.fork.exception_codec";
+    pub const KANDELO_FORK_EXCEPTION_CODEC_VERSION: u8 = 1;
+    pub const KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE: u16 = 8;
+    pub const KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE: u16 = 16;
 
     /// Private zero-payload tag used to unwind instrumented Wasm without
     /// manufacturing values for arbitrary function result types.
-    pub const WPK_FORK_UNWIND_TAG_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_UNWIND_TAG_IMPORT_NAME: &str = "__wpk_fork_unwind";
-    pub const WPK_FORK_UNWIND_TRANSPORT_SECTION: &str = "kandelo.wpk_fork.unwind_transport";
-    pub const WPK_FORK_UNWIND_TRANSPORT_VERSION: u8 = 1;
-    pub const WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY: u8 = 0;
+    pub const KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE: &str = "env";
+    pub const KANDELO_FORK_UNWIND_TAG_IMPORT_NAME: &str = "__kandelo_fork_unwind";
+    pub const KANDELO_FORK_UNWIND_TRANSPORT_SECTION: &str = "kandelo.fork.unwind_transport";
+    pub const KANDELO_FORK_UNWIND_TRANSPORT_VERSION: u8 = 1;
+    pub const KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY: u8 = 0;
 
 
     /// Versioned instrumentation claims required by ABI 43.
@@ -584,26 +578,26 @@ pub mod abi {
     /// resumable even if fork occurs in a different module. The
     /// activation-state bit proves all replay state has a fresh-instance
     /// reconstruction owner.
-    pub const WPK_FORK_CAPABILITIES_SECTION: &str = "kandelo.wpk_fork.capabilities";
-    pub const WPK_FORK_CAPABILITIES_VERSION: u8 = 1;
-    pub const WPK_FORK_CAP_SIDE_ENTRY: u8 = 1 << 0;
-    pub const WPK_FORK_CAP_DYLINK_MAIN: u8 = 1 << 1;
-    pub const WPK_FORK_CAP_ACTIVATION_STATE_SAFE: u8 = 1 << 2;
+    pub const KANDELO_FORK_CAPABILITIES_SECTION: &str = "kandelo.fork.capabilities";
+    pub const KANDELO_FORK_CAPABILITIES_VERSION: u8 = 1;
+    pub const KANDELO_FORK_CAP_SIDE_ENTRY: u8 = 1 << 0;
+    pub const KANDELO_FORK_CAP_DYLINK_MAIN: u8 = 1 << 1;
+    pub const KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE: u8 = 1 << 2;
     /// Activations carry capture code only. The host resumes saved frames
-    /// through generated modules described by `WPK_FORK_RESUME_MAP_SECTION`.
+    /// through generated modules described by `KANDELO_FORK_RESUME_MAP_SECTION`.
     /// Every module that can fork claims it, and imports
     /// `program_extensions::fork_resume_v1`.
-    pub const WPK_FORK_CAP_ON_DEMAND_RESUME: u8 = 1 << 3;
+    pub const KANDELO_FORK_CAP_ON_DEMAND_RESUME: u8 = 1 << 3;
     /// The flags a program loader accepts.
-    pub const WPK_FORK_CAP_KNOWN_MASK: u8 =
-        WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_REQUIRED_FLAGS;
-    pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 =
-        WPK_FORK_CAP_ACTIVATION_STATE_SAFE | WPK_FORK_CAP_ON_DEMAND_RESUME;
+    pub const KANDELO_FORK_CAP_KNOWN_MASK: u8 =
+        KANDELO_FORK_CAP_SIDE_ENTRY | KANDELO_FORK_CAP_DYLINK_MAIN | KANDELO_FORK_CAP_REQUIRED_FLAGS;
+    pub const KANDELO_FORK_CAP_REQUIRED_FLAGS: u8 =
+        KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE | KANDELO_FORK_CAP_ON_DEMAND_RESUME;
 
     /// What a host needs from an on-demand program's resume map without
     /// reading the map: magic `KFRH`, version u16 LE, flags u16 LE (zero),
     /// and the largest payload size of any map entry as a u32 LE at
-    /// `WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET`. The host keeps room for
+    /// `KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET`. The host keeps room for
     /// one frame that large in every fork capture (see
     /// `program_extensions::fork_resume_v1::FRAME_RESERVE`), and the
     /// generator checks the value against the map.
@@ -611,16 +605,16 @@ pub mod abi {
     /// WHY a section of its own: an engine copies a custom section whole to
     /// hand it out, and the map is hundreds of kilobytes. Every forking
     /// process needs these four bytes; only a generator needs the map.
-    pub const WPK_FORK_RESUME_HEADER_SECTION: &str = "kandelo.wpk_fork.resume_header";
-    pub const WPK_FORK_RESUME_HEADER_MAGIC: [u8; 4] = *b"KFRH";
-    pub const WPK_FORK_RESUME_HEADER_VERSION: u16 = 1;
-    pub const WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET: usize = 8;
-    pub const WPK_FORK_RESUME_HEADER_SIZE: usize = 12;
+    pub const KANDELO_FORK_RESUME_HEADER_SECTION: &str = "kandelo.fork.resume_header";
+    pub const KANDELO_FORK_RESUME_HEADER_MAGIC: [u8; 4] = *b"KFRH";
+    pub const KANDELO_FORK_RESUME_HEADER_VERSION: u16 = 1;
+    pub const KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET: usize = 8;
+    pub const KANDELO_FORK_RESUME_HEADER_SIZE: usize = 12;
 
     /// Where generated resume code re-enters each on-demand activation.
     ///
     /// Header: magic `KFRM`, version u16 LE and flags u16 LE
-    /// (one of the `WPK_FORK_RESUME_MAP_FLAG_*CONTINUATIONS` or zero). Every
+    /// (one of the `KANDELO_FORK_RESUME_MAP_FLAG_*CONTINUATIONS` or zero). Every
     /// integer after the header is an unsigned LEB128 u32. Then the function indices
     /// of the program's three memory accessors, in this order: load i32
     /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
@@ -628,30 +622,30 @@ pub mod abi {
     /// reaches program memory only through them and the bodies it copies, so
     /// a later rewrite of the program's memory accesses (shared-memory
     /// translation) applies to resume as well. With
-    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, the indices of what
+    /// `KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, the indices of what
     /// guest-local continuations resume through follow: the enter transport,
     /// the site runner, the site table, the cursor global, the functions that
     /// free a restored frame and find the next caller, and the tag that
     /// unwinds a capture. With
-    /// `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
+    /// `KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
     /// without the enter transport and the site runner.
-    /// Then, without `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, the count of functions
+    /// Then, without `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, the count of functions
     /// generated code may call and their indices in increasing order, each
     /// as its gap from the previous index plus one (from zero for the
-    /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
+    /// first); `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
     /// Then the entry count and the entries in increasing ordinal order.
     /// Each entry holds the gaps of its ordinal and of its function index
     /// from the previous entry's plus one (from zero for the first), the
     /// payload size and the entry flags. A reader finds the function's body in the Code
     /// section. Then come the scratch base local, scratch payload offset and scratch
-    /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field (or field
+    /// bytes when `KANDELO_FORK_RESUME_FLAG_SCRATCH` is set; the field (or field
     /// run), call and catch arm counts; the catch selector field when
-    /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
-    /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
-    /// set. Then the fields, or with `WPK_FORK_RESUME_FLAG_FIELD_RUNS` the
+    /// `KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
+    /// getter's function index when `KANDELO_FORK_RESUME_FLAG_REFERENCES` is
+    /// set. Then the fields, or with `KANDELO_FORK_RESUME_FLAG_FIELD_RUNS` the
     /// field runs; the calls indexed by call ordinal, in code order (where
     /// the call instruction ends, minus the previous call's end or zero for
-    /// the first); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
+    /// the first); when `KANDELO_FORK_RESUME_FLAG_REFERENCES` is set, one
     /// reference landing per call (slot count, null count, per vector
     /// position a local and its decoder's function index, then the null
     /// locals); and the catch arms (selector value, field count, fields). A
@@ -659,7 +653,7 @@ pub mod abi {
     /// base), a value type byte, a slot kind byte and a payload offset; the
     /// two bytes are raw. A field run stands for fields in consecutive locals
     /// of one type whose values follow each other in the payload; the first
-    /// run starts at `WPK_FORK_RESUME_FIELDS_OFFSET` and each later one where
+    /// run starts at `KANDELO_FORK_RESUME_FIELDS_OFFSET` and each later one where
     /// the run before it ended. It is eight times its first local, counted
     /// from the end of the run before it when that one has the same type,
     /// plus the type's code (0 i32, 1 i64, 2 f32, 3 f64, 4 v128); then how
@@ -671,178 +665,178 @@ pub mod abi {
     /// (`crates/fork-resume/src/landing.rs`), which is part of this format.
     ///
     /// See `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
-    pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
-    pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
-    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 7;
-    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
+    pub const KANDELO_FORK_RESUME_MAP_SECTION: &str = "kandelo.fork.resume_map";
+    pub const KANDELO_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
+    pub const KANDELO_FORK_RESUME_MAP_VERSION: u16 = 7;
+    pub const KANDELO_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
     /// The program links the SDK's guest-local continuations, which resume one
     /// frame at a time (`kandelo.continuation-resume.v3`).
-    pub const WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
+    pub const KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
     /// A side module whose functions can be saved in the program's
     /// continuations (`kandelo.continuation-library.v1`). The map names the
     /// module's imports of the program's entities, and no dispatcher.
-    pub const WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
+    pub const KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
     /// Generated code may call any function, which the host gets from the
     /// module by its index (`program_extensions::fork_functions_v1`).
-    pub const WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES: u16 = 1 << 3;
+    pub const KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES: u16 = 1 << 3;
     /// How many memory accessors follow the resume map's header.
-    pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
-    pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
-    pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
-    pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
-    pub const WPK_FORK_RESUME_FLAG_REFERENCES: u32 = 1 << 1;
-    pub const WPK_FORK_RESUME_FLAG_SCRATCH: u32 = 1 << 2;
+    pub const KANDELO_FORK_RESUME_MAP_ACCESSORS: usize = 3;
+    pub const KANDELO_FORK_RESUME_SLOT_LOCAL: u8 = 0;
+    pub const KANDELO_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
+    pub const KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
+    pub const KANDELO_FORK_RESUME_FLAG_REFERENCES: u32 = 1 << 1;
+    pub const KANDELO_FORK_RESUME_FLAG_SCRATCH: u32 = 1 << 2;
     /// The entry's fields are written as runs. Not a property of the frame, so
     /// not in the mask below.
-    pub const WPK_FORK_RESUME_FLAG_FIELD_RUNS: u32 = 1 << 3;
+    pub const KANDELO_FORK_RESUME_FLAG_FIELD_RUNS: u32 = 1 << 3;
     /// Where the fields of a saved frame's payload start.
-    pub const WPK_FORK_RESUME_FIELDS_OFFSET: u32 = 16;
-    pub const WPK_FORK_RESUME_FLAG_KNOWN_MASK: u32 = WPK_FORK_RESUME_FLAG_CATCH_SELECTOR
-        | WPK_FORK_RESUME_FLAG_REFERENCES
-        | WPK_FORK_RESUME_FLAG_SCRATCH;
+    pub const KANDELO_FORK_RESUME_FIELDS_OFFSET: u32 = 16;
+    pub const KANDELO_FORK_RESUME_FLAG_KNOWN_MASK: u32 = KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR
+        | KANDELO_FORK_RESUME_FLAG_REFERENCES
+        | KANDELO_FORK_RESUME_FLAG_SCRATCH;
     /// Export-name prefixes under which an on-demand program exposes its
     /// globals, tables, memories and tags by index, so generated resume code
     /// can import the same entities. It leaves out globals that generated code
     /// can't need.
-    pub const WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX: &str = "__wpk_fork_resume_global_";
-    pub const WPK_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__wpk_fork_resume_table_";
-    pub const WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__wpk_fork_resume_memory_";
-    pub const WPK_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__wpk_fork_resume_tag_";
+    pub const KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX: &str = "__kandelo_fork_resume_global_";
+    pub const KANDELO_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__kandelo_fork_resume_table_";
+    pub const KANDELO_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__kandelo_fork_resume_memory_";
+    pub const KANDELO_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__kandelo_fork_resume_tag_";
     /// A funcref table holding the functions of an on-demand program that
     /// generated resume code may call, in the order the resume map lists
     /// them: what the activation bodies call or reference, which includes
     /// instrumenter helpers and imports as well as source functions, and the
     /// functions the map names. A program that imports
     /// `program_extensions::fork_functions_v1` has a function instead.
-    pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
+    pub const KANDELO_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__kandelo_fork_resume_functions";
     /// Imports and exports of a generated resume module. A saved stack can
     /// cross program instances (the main program and side modules); the
     /// module numbers them 0, 1, ... by first appearance on the stack,
     /// outermost first. Instance k's entities come from module
-    /// `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
+    /// `KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
     /// program's export names above; functions use
-    /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
-    /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`, or by the function's index when the
-    /// map sets `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`. Module
-    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
-    /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
+    /// `KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
+    /// `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT`, or by the function's index when the
+    /// map sets `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`. Module
+    /// `KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
+    /// instance, `KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
     /// mutable global of the process memory's pointer type, i32 or i64,
     /// which the host sets to the outermost node of that instance's frame
     /// chain), the depth (a mutable i32 global the host sets to 0), and the
     /// leaf function that the innermost frame's in-flight call returns
     /// through. Each continuation reads its payload at `cursor +
-    /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET` (`..._OFFSET_64` in 64-bit
+    /// KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET` (`..._OFFSET_64` in 64-bit
     /// memory), then moves the cursor to the pointer at `cursor +
-    /// WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked frame chain's next
+    /// KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked frame chain's next
     /// node inward, 0 after the innermost) and adds one to the depth. The module exports the outermost frame's continuation,
-    /// which takes no arguments, as `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
+    /// which takes no arguments, as `KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
     ///
     /// WHY walk the chain: the committed frames are already a linked list in
     /// program memory, outermost first from the tail. Reading them in place
     /// means resuming never maps memory, so a parent resumes after a
     /// successful fork, and a failed capture resumes in place, even when the
     /// address space is full.
-    pub const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
-    pub const WPK_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
-    pub const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__wpk_fork_resume_function_";
-    pub const WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT: &str = "cursor";
-    pub const WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT: &str = "depth";
+    pub const KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
+    pub const KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
+    pub const KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__kandelo_fork_resume_function_";
+    pub const KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT: &str = "cursor";
+    pub const KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT: &str = "depth";
     /// A wasm32 linked frame node's payload follows its header: magic u32,
     /// version u16, state u16, then the previous node, payload size and node
     /// size as one pointer each, padded to
-    /// `WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT`.
-    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET: u32 = 24;
+    /// `KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT`.
+    pub const KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET: u32 = 24;
     /// The same in a wasm64 node, whose three header pointers are 8 bytes.
-    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64: u32 = 32;
+    pub const KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64: u32 = 32;
     /// The previous node's address, a pointer, in either width.
-    pub const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
-    pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
-    pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
+    pub const KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
+    pub const KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
+    pub const KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
     /// A module generated for guest-local continuation sites resumes no one
     /// stack: it holds one function per site, which continues with whatever
     /// frame the cursor names next. It imports only from program 0 (the
     /// cursor and the site table are the program's) and this immutable i32
-    /// global of `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: the site table
+    /// global of `KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE`: the site table
     /// slot its first function goes in. Its element segment fills the slots.
-    pub const WPK_FORK_RESUME_GENERATED_BASE_IMPORT: &str = "base";
+    pub const KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT: &str = "base";
     /// The tag of the host's own exceptions, `(externref) -> ()`, which
     /// generated code for a program with guest-local continuations imports
-    /// from `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: `WebAssembly.JSTag` in
+    /// from `KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE`: `WebAssembly.JSTag` in
     /// a JavaScript host. An exception with this tag does not bring back the
     /// saved callers of a continuation. A host without such a tag supplies one
     /// nothing throws.
-    pub const WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT: &str = "host_exception";
+    pub const KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT: &str = "host_exception";
     /// Where a saved continuation frame's node holds the site table slot of
     /// its function, an i32. The provider fills it in before a resume.
-    pub const WPK_FORK_RESUME_NODE_SLOT_OFFSET: u32 = 0;
+    pub const KANDELO_FORK_RESUME_NODE_SLOT_OFFSET: u32 = 0;
 
     /// The resume generator as a Wasm module (`crates/fork-resume`,
     /// `src/module_abi.rs`). The kernel embeds it and the JavaScript hosts
     /// instantiate it on a private memory imported as
-    /// `WPK_FORK_RESUME_MODULE_MEMORY_MODULE`.`WPK_FORK_RESUME_MODULE_MEMORY_NAME`,
+    /// `KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE`.`KANDELO_FORK_RESUME_MODULE_MEMORY_NAME`,
     /// whose maximum the host may set up to
-    /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`. From the same module it imports
-    /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(program, offset, length,
+    /// `KANDELO_FORK_RESUME_MODULE_MAX_PAGES`. From the same module it imports
+    /// `KANDELO_FORK_RESUME_MODULE_IMPORT_READ`, `(program, offset, length,
     /// destination) -> status`, through which it reads each program it has
     /// loaded. Version 2 loads several programs and takes three-word sites
     /// (program, activation, call). Version 3 takes each program's resume
     /// header beside its capabilities and map. Version 4 takes the stack's
-    /// programs as a list (`WPK_FORK_RESUME_MODULE_EXPORT_STACK`), which
+    /// programs as a list (`KANDELO_FORK_RESUME_MODULE_EXPORT_STACK`), which
     /// may name one loaded program twice, and sites name their program by
     /// its place in that list. Version 5 also generates continuation sites
-    /// (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). Version 6 reads
-    /// resume maps with `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`,
+    /// (`KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). Version 6 reads
+    /// resume maps with `KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`,
     /// whose generated modules import
-    /// `WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`. Version 7 loads a program
+    /// `KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`. Version 7 loads a program
     /// under a number the host chooses, and unloads it
-    /// (`WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD`). Version 8 finds the
+    /// (`KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD`). Version 8 finds the
     /// program's custom sections itself; the host asks only for the resume
-    /// map's length (`WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH`), to size
+    /// map's length (`KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH`), to size
     /// the memory. Version 9 also says where to cut a stack into parts that
-    /// are generated apart (`WPK_FORK_RESUME_MODULE_EXPORT_SPLIT`).
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 9;
-    pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
-    pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
-    pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
-    pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
-    pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
+    /// are generated apart (`KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT`).
+    pub const KANDELO_FORK_RESUME_MODULE_VERSION: u32 = 9;
+    pub const KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
+    pub const KANDELO_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
+    pub const KANDELO_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
+    pub const KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
+    pub const KANDELO_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
     /// What the generator's memory has room for besides the programs' resume
     /// maps, and what it needs for each byte of a map. `shared/fork-resume-budget.ts`
     /// says how these were measured.
-    pub const WPK_FORK_RESUME_MODULE_BASE_BYTES: u64 = 64 << 20;
-    pub const WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE: u64 = 4;
-    /// The largest `WPK_FORK_RESUME_MAP_SECTION` that the generator can hold.
+    pub const KANDELO_FORK_RESUME_MODULE_BASE_BYTES: u64 = 64 << 20;
+    pub const KANDELO_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE: u64 = 4;
+    /// The largest `KANDELO_FORK_RESUME_MAP_SECTION` that the generator can hold.
     /// `wasm-fork-instrument` refuses to make a larger one: the program could
     /// never resume a fork.
-    pub const WPK_FORK_RESUME_MAP_MAX_BYTES: u64 =
-        (WPK_FORK_RESUME_MODULE_MAX_PAGES * 65536 - WPK_FORK_RESUME_MODULE_BASE_BYTES)
-            / WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE;
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH: &str = "fr_map_length";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD: &str = "fr_unload";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_SPLIT: &str = "fr_split";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES: &str = "fr_generate_sites";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
+    pub const KANDELO_FORK_RESUME_MAP_MAX_BYTES: u64 =
+        (KANDELO_FORK_RESUME_MODULE_MAX_PAGES * 65536 - KANDELO_FORK_RESUME_MODULE_BASE_BYTES)
+            / KANDELO_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE;
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH: &str = "fr_map_length";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD: &str = "fr_unload";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT: &str = "fr_split";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES: &str = "fr_generate_sites";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
     /// Every export with its parameter and result counts; all are i32.
-    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 12] = [
-        (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH, 2, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 2, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD, 1, 0),
-        (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_SPLIT, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES, 1, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),
+    pub const KANDELO_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 12] = [
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH, 2, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD, 2, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD, 1, 0),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT, 1, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES, 1, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
+        (KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),
     ];
 
     /// The functions of a module that a fork never unwinds past (sinks;
@@ -851,69 +845,69 @@ pub mod abi {
     /// its own frame, instead of rethrowing the unwind tag, and the host forks
     /// before that returns. Magic `KFSB`, u16 version 2, u16 zero, the count as
     /// a u32, then the ordinal of each function as a u32, all little-endian.
-    pub const WPK_FORK_BOUNDARIES_SECTION: &str = "kandelo.wpk_fork.boundaries";
+    pub const KANDELO_FORK_BOUNDARIES_SECTION: &str = "kandelo.fork.boundaries";
 
-    pub const WPK_FORK_MODULE_STATE_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT: &str =
-        "__wpk_fork_module_state_record_commit";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND: &str =
-        "__wpk_fork_module_state_record_find";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE: &str =
-        "__wpk_fork_module_state_record_reserve";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT: &str =
-        "__wpk_fork_module_state_table_dirty_count";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK: &str =
-        "__wpk_fork_module_state_table_dirty_mark";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE: &str =
-        "__wpk_fork_module_state_table_dirty_page";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED: &str =
-        "__wpk_fork_module_state_table_state_owned";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN: &str =
-        "__wpk_fork_module_state_table_mutation_begin";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT: &str =
-        "__wpk_fork_module_state_table_mutation_commit";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT: &str =
-        "__wpk_fork_module_state_table_mutation_abort";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE: &str =
-        "__wpk_fork_module_state_table_reconcile";
-    pub const WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR: &str =
-        "__wpk_fork_module_state_table_generation_addr";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_MODULE: &str = "env";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT: &str =
+        "__kandelo_fork_module_state_record_commit";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND: &str =
+        "__kandelo_fork_module_state_record_find";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE: &str =
+        "__kandelo_fork_module_state_record_reserve";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT: &str =
+        "__kandelo_fork_module_state_table_dirty_count";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK: &str =
+        "__kandelo_fork_module_state_table_dirty_mark";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE: &str =
+        "__kandelo_fork_module_state_table_dirty_page";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED: &str =
+        "__kandelo_fork_module_state_table_state_owned";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN: &str =
+        "__kandelo_fork_module_state_table_mutation_begin";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT: &str =
+        "__kandelo_fork_module_state_table_mutation_commit";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT: &str =
+        "__kandelo_fork_module_state_table_mutation_abort";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE: &str =
+        "__kandelo_fork_module_state_table_reconcile";
+    pub const KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR: &str =
+        "__kandelo_fork_module_state_table_generation_addr";
 
-    pub const WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_EXCEPTION_IMPORT_ACTIVATION: &str = "__wpk_fork_module_activation";
-    pub const WPK_FORK_EXCEPTION_IMPORT_BROKER_ENCODE: &str = "__wpk_fork_ref_exn_broker_encode";
-    pub const WPK_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE: &str =
-        "__wpk_fork_ref_exn_broker_throw_recipe";
-    pub const WPK_FORK_EXCEPTION_IMPORT_CACHE_INDEX: &str = "__wpk_fork_ref_exn_cache_index";
-    pub const WPK_FORK_EXCEPTION_IMPORT_CLAIM: &str = "__wpk_fork_ref_exn_claim";
-    pub const WPK_FORK_EXCEPTION_IMPORT_DEFINE: &str = "__wpk_fork_ref_exn_define";
-    pub const WPK_FORK_EXCEPTION_IMPORT_INGRESS_THROW: &str = "__wpk_fork_ref_exn_ingress_throw";
-    pub const WPK_FORK_EXCEPTION_IMPORT_LOAD: &str = "__wpk_fork_ref_exn_load";
-    pub const WPK_FORK_EXCEPTION_IMPORT_LOOKUP: &str = "__wpk_fork_ref_exn_lookup";
-    pub const WPK_FORK_EXCEPTION_IMPORT_ROUTE: &str = "__wpk_fork_ref_exn_route";
+    pub const KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE: &str = "env";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION: &str = "__kandelo_fork_module_activation";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_BROKER_ENCODE: &str = "__kandelo_fork_ref_exn_broker_encode";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE: &str =
+        "__kandelo_fork_ref_exn_broker_throw_recipe";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_CACHE_INDEX: &str = "__kandelo_fork_ref_exn_cache_index";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_CLAIM: &str = "__kandelo_fork_ref_exn_claim";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_DEFINE: &str = "__kandelo_fork_ref_exn_define";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_INGRESS_THROW: &str = "__kandelo_fork_ref_exn_ingress_throw";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_LOAD: &str = "__kandelo_fork_ref_exn_load";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_LOOKUP: &str = "__kandelo_fork_ref_exn_lookup";
+    pub const KANDELO_FORK_EXCEPTION_IMPORT_ROUTE: &str = "__kandelo_fork_ref_exn_route";
 
-    pub const WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF: &str = "__wpk_fork_ref_decode_exnref";
-    pub const WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF: &str = "__wpk_fork_ref_decode_externref";
-    pub const WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF: &str = "__wpk_fork_ref_decode_funcref";
-    pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF: &str = "__wpk_fork_ref_encode_exnref";
-    pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF: &str = "__wpk_fork_ref_encode_externref";
-    pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF: &str = "__wpk_fork_ref_encode_funcref";
-    pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE: &str = "__wpk_fork_ref_scratch_release";
-    pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE: &str = "__wpk_fork_ref_scratch_reserve";
-    pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND: &str = "__wpk_fork_ref_vector_append";
-    pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN: &str = "__wpk_fork_ref_vector_begin";
-    pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH: &str = "__wpk_fork_ref_vector_finish";
-    pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_GET: &str = "__wpk_fork_ref_vector_get";
+    pub const KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE: &str = "env";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXNREF: &str = "__kandelo_fork_ref_decode_exnref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF: &str = "__kandelo_fork_ref_decode_externref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF: &str = "__kandelo_fork_ref_decode_funcref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXNREF: &str = "__kandelo_fork_ref_encode_exnref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF: &str = "__kandelo_fork_ref_encode_externref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF: &str = "__kandelo_fork_ref_encode_funcref";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE: &str = "__kandelo_fork_ref_scratch_release";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE: &str = "__kandelo_fork_ref_scratch_reserve";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND: &str = "__kandelo_fork_ref_vector_append";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN: &str = "__kandelo_fork_ref_vector_begin";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH: &str = "__kandelo_fork_ref_vector_finish";
+    pub const KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET: &str = "__kandelo_fork_ref_vector_get";
 
-    pub const WPK_FORK_EXCEPTION_EXPORT_DECODE: &str = "__wpk_fork_ref_decode_exnref";
-    pub const WPK_FORK_EXCEPTION_EXPORT_ENCODE: &str = "__wpk_fork_ref_encode_exnref";
-    pub const WPK_FORK_EXCEPTION_EXPORT_ABORT: &str = "__wpk_fork_ref_exn_abort";
-    pub const WPK_FORK_EXCEPTION_EXPORT_CLEAR: &str = "__wpk_fork_ref_exn_clear";
-    pub const WPK_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS: &str = "__wpk_fork_ref_exn_encode_ingress";
-    pub const WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE: &str = "__wpk_fork_exception_materialize";
-    pub const WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE: &str = "__wpk_fork_ref_exn_throw_recipe";
-    pub const WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT: &str = "__wpk_fork_ref_exn_throw_slot";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_DECODE: &str = "__kandelo_fork_ref_decode_exnref";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_ENCODE: &str = "__kandelo_fork_ref_encode_exnref";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_ABORT: &str = "__kandelo_fork_ref_exn_abort";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_CLEAR: &str = "__kandelo_fork_ref_exn_clear";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS: &str = "__kandelo_fork_ref_exn_encode_ingress";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_MATERIALIZE: &str = "__kandelo_fork_exception_materialize";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_THROW_RECIPE: &str = "__kandelo_fork_ref_exn_throw_recipe";
+    pub const KANDELO_FORK_EXCEPTION_EXPORT_THROW_SLOT: &str = "__kandelo_fork_ref_exn_throw_slot";
 
     /// Fills the memory of a program or library: its data, and what wasm-ld's
     /// start function did. The host calls it once, before anything else runs:
@@ -933,24 +927,24 @@ pub mod abi {
     /// it.
     pub const INIT_ADDRESSES_EXPORT: &str = "__wasm_init_addresses";
 
-    pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
+    pub const KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "kandelo_fork_module_thread_bootstrap";
     /// Applies only the module's table baseline (its converted element
     /// segments), once, as fork restore does. A fork child calls it before
     /// re-mapping side modules, which bind executable symbols through the
     /// executable's table slots. Optional: older artifacts lack it.
-    pub const WPK_FORK_EXPORT_MODULE_TABLE_BASELINE: &str = "wpk_fork_module_table_baseline";
-    pub const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE: &str =
-        "wpk_fork_module_state_finish_restore";
-    pub const WPK_FORK_EXPORT_MODULE_STATE_RESTORE: &str = "wpk_fork_module_state_restore";
-    pub const WPK_FORK_EXPORT_MODULE_STATE_SAVE: &str = "wpk_fork_module_state_save";
-    pub const WPK_FORK_EXPORT_MODULE_TABLE_STATE_SAVE: &str = "wpk_fork_module_table_state_save";
-    pub const WPK_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE: &str =
-        "wpk_fork_module_table_state_restore";
-    pub const WPK_FORK_EXPORT_REWIND_BEGIN: &str = "wpk_fork_rewind_begin";
-    pub const WPK_FORK_EXPORT_REWIND_END: &str = "wpk_fork_rewind_end";
-    pub const WPK_FORK_EXPORT_STATE: &str = "wpk_fork_state";
-    pub const WPK_FORK_EXPORT_UNWIND_BEGIN: &str = "wpk_fork_unwind_begin";
-    pub const WPK_FORK_EXPORT_UNWIND_END: &str = "wpk_fork_unwind_end";
+    pub const KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE: &str = "kandelo_fork_module_table_baseline";
+    pub const KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE: &str =
+        "kandelo_fork_module_state_finish_restore";
+    pub const KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE: &str = "kandelo_fork_module_state_restore";
+    pub const KANDELO_FORK_EXPORT_MODULE_STATE_SAVE: &str = "kandelo_fork_module_state_save";
+    pub const KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_SAVE: &str = "kandelo_fork_module_table_state_save";
+    pub const KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE: &str =
+        "kandelo_fork_module_table_state_restore";
+    pub const KANDELO_FORK_EXPORT_REWIND_BEGIN: &str = "kandelo_fork_rewind_begin";
+    pub const KANDELO_FORK_EXPORT_REWIND_END: &str = "kandelo_fork_rewind_end";
+    pub const KANDELO_FORK_EXPORT_STATE: &str = "kandelo_fork_state";
+    pub const KANDELO_FORK_EXPORT_UNWIND_BEGIN: &str = "kandelo_fork_unwind_begin";
+    pub const KANDELO_FORK_EXPORT_UNWIND_END: &str = "kandelo_fork_unwind_end";
 
     use ProgramArtifactValueType::{ExnRef, ExternRef, FuncRef, I32, I64, Pointer};
 
@@ -959,191 +953,191 @@ pub mod abi {
     /// Side modules continue to enter through `env.fork`; this requirement is
     /// therefore validated conditionally only when a program imports
     /// `kernel.kernel_fork`.
-    pub const WPK_FORK_PROCESS_IMPORT: ProgramArtifactImport = ProgramArtifactImport {
+    pub const KANDELO_FORK_PROCESS_IMPORT: ProgramArtifactImport = ProgramArtifactImport {
         module: "kernel",
         name: "kernel_fork",
         params: &[I32],
         results: &[I32],
     };
 
-    pub const WPK_FORK_REQUIRED_IMPORTS: &[ProgramArtifactImport] = &[
+    pub const KANDELO_FORK_REQUIRED_IMPORTS: &[ProgramArtifactImport] = &[
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
             params: &[Pointer],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
             params: &[I32, I32, I32, I32],
             results: &[Pointer],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
             params: &[I32, I32, I32, Pointer],
             results: &[Pointer],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
             params: &[I32, I64, I64],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
             params: &[I32, I32],
             results: &[I64],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_ABORT,
             params: &[],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_BEGIN,
             params: &[],
             results: &[I64],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_MUTATION_COMMIT,
             params: &[I32, I64, I64],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_RECONCILE,
             params: &[],
             results: &[I64],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
             params: &[I32],
             results: &[ExternRef],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
             params: &[I32],
             results: &[FuncRef],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
             params: &[ExternRef],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
             params: &[FuncRef],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_BROKER_ENCODE,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_BROKER_ENCODE,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_CACHE_INDEX,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_CACHE_INDEX,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_CLAIM,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_CLAIM,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_DEFINE,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_DEFINE,
             params: &[I32, I32, I32, I32, Pointer, I32, Pointer, I32],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_INGRESS_THROW,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_INGRESS_THROW,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_LOAD,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_LOAD,
             params: &[I32, I32, I32, I32, Pointer, I32, Pointer, I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_LOOKUP,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_LOOKUP,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_ROUTE,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_ROUTE,
             params: &[I32, I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE,
             params: &[Pointer, Pointer],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE,
             params: &[Pointer],
             results: &[Pointer],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
             params: &[I32, I32],
             results: &[],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
+            module: KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET,
             params: &[I32, I32],
             results: &[I32],
         },
@@ -1155,121 +1149,121 @@ pub mod abi {
     /// (always i64, whatever the pointer width). Like the lists above, these
     /// are `env` imports a program may carry although no link left them
     /// undefined, so import checks read them from here.
-    pub const WPK_FORK_GLOBAL_IMPORTS: &[ProgramArtifactGlobalImport] = &[
+    pub const KANDELO_FORK_GLOBAL_IMPORTS: &[ProgramArtifactGlobalImport] = &[
         ProgramArtifactGlobalImport {
-            module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+            module: KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            name: KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
             value: I32,
         },
         ProgramArtifactGlobalImport {
-            module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-            name: WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+            module: KANDELO_FORK_MODULE_STATE_IMPORT_MODULE,
+            name: KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
             value: I64,
         },
     ];
 
     /// The exports that only fork instrumentation makes, so any of them shows it.
     /// Such a module also has [`INIT_MEMORY_EXPORT`], which others have too.
-    pub const WPK_FORK_REQUIRED_EXPORTS: &[ProgramArtifactExport] = &[
+    pub const KANDELO_FORK_REQUIRED_EXPORTS: &[ProgramArtifactExport] = &[
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_MATERIALIZE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_DECODE,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_DECODE,
             params: &[I32],
             results: &[ExnRef],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_ENCODE,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_ENCODE,
             params: &[ExnRef],
             results: &[I32],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_ABORT,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_ABORT,
             params: &[],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_CLEAR,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_CLEAR,
             params: &[],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS,
             params: &[I32],
             results: &[I32],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_THROW_RECIPE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT,
+            name: KANDELO_FORK_EXCEPTION_EXPORT_THROW_SLOT,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+            name: KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_STATE_RESTORE,
+            name: KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_STATE_SAVE,
+            name: KANDELO_FORK_EXPORT_MODULE_STATE_SAVE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
+            name: KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_TABLE_STATE_SAVE,
+            name: KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_SAVE,
             params: &[I32],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
+            name: KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
             params: &[],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_REWIND_BEGIN,
+            name: KANDELO_FORK_EXPORT_REWIND_BEGIN,
             params: &[Pointer],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_REWIND_END,
+            name: KANDELO_FORK_EXPORT_REWIND_END,
             params: &[],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_STATE,
+            name: KANDELO_FORK_EXPORT_STATE,
             params: &[],
             results: &[I32],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_UNWIND_BEGIN,
+            name: KANDELO_FORK_EXPORT_UNWIND_BEGIN,
             params: &[Pointer],
             results: &[],
         },
         ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_UNWIND_END,
+            name: KANDELO_FORK_EXPORT_UNWIND_END,
             params: &[],
             results: &[],
         },
     ];
 
     /// Return the version-1 linked-chunk header size for one pointer width.
-    pub const fn wpk_fork_linked_chunk_header_size(pointer_width: u8) -> Option<u32> {
+    pub const fn kandelo_fork_linked_chunk_header_size(pointer_width: u8) -> Option<u32> {
         match pointer_width {
             4 => Some(32),
             8 => Some(56),
@@ -1279,7 +1273,7 @@ pub mod abi {
 
     /// Return the version-1 linked-frame-node header size for one pointer
     /// width, including the required eight-byte alignment.
-    pub const fn wpk_fork_linked_node_header_size(pointer_width: u8) -> Option<u32> {
+    pub const fn kandelo_fork_linked_node_header_size(pointer_width: u8) -> Option<u32> {
         match pointer_width {
             4 => Some(24),
             8 => Some(32),
@@ -1289,7 +1283,7 @@ pub mod abi {
 
     /// Return the version-1 module-state chunk header size for one pointer
     /// width, including the required eight-byte alignment.
-    pub const fn wpk_fork_module_state_chunk_header_size(pointer_width: u8) -> Option<u32> {
+    pub const fn kandelo_fork_module_state_chunk_header_size(pointer_width: u8) -> Option<u32> {
         match pointer_width {
             4 => Some(40),
             8 => Some(56),

@@ -32,7 +32,7 @@ package_test_copy_artifact_guards "$REPO_ROOT" "$fake_repo"
 printf '\000asm\001\000\000\000' > "$source_dir/python.wasm"
 cat >"$work/stale-sysroot.wat" <<'WAT'
 (module
-  (import "env" "__wasm_posix_after_fork_child" (func))
+  (import "env" "__kandelo_after_fork_child" (func))
   (func (export "_start")))
 WAT
 wat2wasm "$work/stale-sysroot.wat" -o "$source_dir/stale-sysroot.wasm"
@@ -249,7 +249,7 @@ if (
 fi
 
 # A package may use --allow-undefined for real host APIs, but a private
-# __wasm_posix_* helper left unresolved by a stale sysroot must never enter the
+# helper of libc left unresolved by a stale sysroot must never enter the
 # resolver cache or a bottle.
 stale_out="$work/stale-output"
 mkdir "$stale_out"
@@ -264,7 +264,7 @@ if (
     echo "test-install-local-binary-sealed.sh: cached a stale-sysroot import" >&2
     exit 1
 fi
-grep -F 'env.__wasm_posix_after_fork_child' "$stale_error" >/dev/null || {
+grep -F 'env.__kandelo_after_fork_child' "$stale_error" >/dev/null || {
     echo "test-install-local-binary-sealed.sh: stale import was not identified" >&2
     cat "$stale_error" >&2
     exit 1

@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn raw_fork_surface_without_an_original_reference_is_not_reinstrumented() {
-        let instrumented = append_section(ORIGINAL, wasm_posix_shared::abi::WPK_FORK_CAPABILITIES_SECTION, &[1, 2]);
+        let instrumented = append_section(ORIGINAL, wasm_posix_shared::abi::KANDELO_FORK_CAPABILITIES_SECTION, &[1, 2]);
         assert_eq!(PreparationPlan::from_source(&instrumented, profile(), limits()), Err(Errno::ENOEXEC));
     }
 

@@ -48,7 +48,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=False)
     ceiling = int(args.guard_gib * 1024**3)
     env = dict(os.environ, RAYON_NUM_THREADS="2")
-    env.pop("WPK_FORK_PROGRESS", None)
+    env.pop("KANDELO_FORK_PROGRESS", None)
     metadata = dict(platform=platform.platform(), started_utc=time.strftime(
         "%Y-%m-%d %H:%M:%S UTC", time.gmtime()), rounds=args.rounds,
         cache_mib=args.cache_mib, guard_bytes=ceiling, timeout_s=args.timeout,
@@ -68,7 +68,7 @@ def main():
         artifact = prefix.with_suffix(".wasm")
         command = [str(binary), "measure", "instrument", str(source),
                    str(artifact), str(size * 1024**2)]
-        child_env = dict(env, WPK_FORK_PROGRESS="1") if diagnostic else env
+        child_env = dict(env, KANDELO_FORK_PROGRESS="1") if diagnostic else env
         status = packages.run_guarded(guard, command, prefix, ceiling, args.timeout, child_env)
         row = json.loads(prefix.with_suffix(".stdout").read_text())
         digest = packages.sha256(artifact)

@@ -1037,7 +1037,7 @@ memory, does not change it. Only a successful `F_GETLK`, `F_GETLK64` or
 
 A signal reaches a program only when it makes a system call, so none ends a
 loop that makes no call. An interpreter that looks at a flag on every turn can
-still be stopped there. `__wasm_posix_vm_interrupt_after(timed_out,
+still be stopped there. `__kandelo_vm_interrupt_after(timed_out,
 vm_interrupt, seconds)` in libc asks the kernel (`SYS_INTERRUPT_AFTER`) to write
 1 to those two bytes when the time is up. PHP uses it for
 `max_execution_time`. A process has one such timer, beside its other timers in
@@ -1572,7 +1572,7 @@ apply the same policy.
 2. The host's `kernel_fork(mode)` override begins one process continuation
    transaction. It captures activation catalogs and module state, maps each
    participating activation's root continuation chunk, and calls
-   `wpk_fork_unwind_begin(root + chunk_header_size)`. The tool-injected export
+   `kandelo_fork_unwind_begin(root + chunk_header_size)`. The tool-injected export
    sets state to UNWINDING and snapshots every mutable scalar global (including
    `__tls_base` and `__stack_pointer`) into that activation's fixed prefix.
 3. The return-to-caller chain unwinds. After each fork-path call returns in the
@@ -1602,14 +1602,14 @@ apply the same policy.
    main/side activation, makes exceptions
    again ([how references are saved](fork-instrumentation.md#how-references-are-saved)), then restores reference globals,
    table contents/length, and segment lifetime. Only after those owners are
-   ready does it call `wpk_fork_rewind_begin(buf)` to restore scalar globals.
+   ready does it call `kandelo_fork_rewind_begin(buf)` to restore scalar globals.
 8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
    In the child, the leaf waits until the kernel lets it go on.
 9. The host reports that the child stands where its parent forked. The kernel
    answers the parent with the child's pid and lets the child go on (`START`).
    If the host could not make the child, the kernel removes it and answers with
    the errno. If the child ended on the way, the parent gets its pid and waits
-   for it as for any other. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
+   for it as for any other. `kandelo_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
 
 ABI 43 also lets libc call `kernel_fork(VFORK)`, which remains the same exact
 mode until it reaches `SYS_VFORK`, the kernel export, and the
@@ -2046,7 +2046,7 @@ and hanging in `__wasm_call_ctors`.
 POSIX `posix_spawn` is normally fork+exec done atomically. Our kernel
 ships a custom syscall (`SYS_SPAWN = 500`, host-intercepted in
 `host/src/kernel/driver.ts`) that builds the child directly — no fork,
-no `wpk_fork_*` rewind, no exec replay. This is the fast path popen,
+no `kandelo_fork_*` rewind, no exec replay. This is the fast path popen,
 `system`, shell pipelines, nginx-FastCGI, and any direct posix_spawn
 caller now take.
 
@@ -2665,7 +2665,7 @@ block at the same address in the child, with its live contents. In a memory
 group a thread's slot and block are one mapping, because the group changes a
 program's address space only while all its threads stand still.
 
-Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
+Processes may export `__kandelo_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
 `mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The kernel makes the process `WebAssembly.Memory` large enough before it commits a `brk`, `mmap` or `mremap`, so one that cannot be backed fails with `ENOMEM` and changes nothing. It clears only the pages that existed before, since new ones are zero, and moves the bytes of an `mremap` itself. It fills a private file mapping from its file and attaches a SysV segment in the same call. A pthread slot is grown and cleared the same way when the kernel hands it out.
 
@@ -3277,7 +3277,7 @@ The dynamic slot rules follow that POSIX shape:
 - the child worker uses the main thread's channel and fork-save page, and goes on in the saved pthread function;
 - the parent's pthread slots and all other TLS blocks become ordinary copied memory bytes in the child and may be reused later by child `brk`, `mmap`, or new pthread slots.
 
-Keeping the caller's block where it is keeps the child simple: `wpk_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is that block, usually one page, for fork-from-pthread children.
+Keeping the caller's block where it is keeps the child simple: `kandelo_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is that block, usually one page, for fork-from-pthread children.
 
 ### Process byte-transfer preflight
 

@@ -1,22 +1,22 @@
 import {
   INIT_MEMORY_EXPORT,
-  WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
-  WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
-  WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
-  WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
-  WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
-  WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
-  WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
-  WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
-  WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
-  WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
-  WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
-  WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
-  WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
-  WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
+  KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+  KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+  KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+  KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+  KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
+  KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+  KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+  KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+  KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
+  KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
+  KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
+  KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
+  KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
+  KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
+  KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
+  KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
+  KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET,
 } from "../generated/abi";
 import type { ForkCore, ForkCoreModule, ForkCoreReferences, ForkCoreSteps, ForkTableName } from "./fork-core";
 import { tableCatalog, type CatalogedTable } from "./fork-module-imports";
@@ -31,24 +31,24 @@ import type {
 } from "./process-libraries";
 import { ForkReferences } from "./fork-references";
 
-export const FORK_MODULE_STATE_SAVE_EXPORT = "wpk_fork_module_state_save";
-export const FORK_MODULE_STATE_RESTORE_EXPORT = "wpk_fork_module_state_restore";
+export const FORK_MODULE_STATE_SAVE_EXPORT = "kandelo_fork_module_state_save";
+export const FORK_MODULE_STATE_RESTORE_EXPORT = "kandelo_fork_module_state_restore";
 export const FORK_MODULE_STATE_FINISH_RESTORE_EXPORT =
-  WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE;
+  KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE;
 export const FORK_MODULE_TABLE_STATE_SAVE_EXPORT =
-  "wpk_fork_module_table_state_save";
+  "kandelo_fork_module_table_state_save";
 export const FORK_MODULE_TABLE_STATE_RESTORE_EXPORT =
-  "wpk_fork_module_table_state_restore";
+  "kandelo_fork_module_table_state_restore";
 export const FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT =
-  "__wpk_fork_module_state_table_generation_addr";
+  "__kandelo_fork_module_state_table_generation_addr";
 export const FORK_MODULE_TABLE_MUTATION_BEGIN_IMPORT =
-  "__wpk_fork_module_state_table_mutation_begin";
+  "__kandelo_fork_module_state_table_mutation_begin";
 export const FORK_MODULE_TABLE_MUTATION_COMMIT_IMPORT =
-  "__wpk_fork_module_state_table_mutation_commit";
+  "__kandelo_fork_module_state_table_mutation_commit";
 export const FORK_MODULE_TABLE_MUTATION_ABORT_IMPORT =
-  "__wpk_fork_module_state_table_mutation_abort";
+  "__kandelo_fork_module_state_table_mutation_abort";
 export const FORK_MODULE_TABLE_RECONCILE_IMPORT =
-  "__wpk_fork_module_state_table_reconcile";
+  "__kandelo_fork_module_state_table_reconcile";
 
 export interface ForkActivationTableReplication {
   /** Immutable pointer-width address of the shared generation fence. */
@@ -186,7 +186,7 @@ export function buildForkActivationStateImports(
   const { references } = registry;
   const core = () => registry.forkCore(activationId);
   return {
-    [WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
       kind: number,
       recordActivationId: number,
       ownerId: number,
@@ -205,10 +205,10 @@ export function buildForkActivationStateImports(
         payloadSize,
       );
     },
-    [WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT]: (
       payload: number | bigint,
     ): void => core().commitRecord(payload),
-    [WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND]: (
       kind: number,
       recordActivationId: number,
       ownerId: number,
@@ -227,19 +227,19 @@ export function buildForkActivationStateImports(
         ordinal,
       );
     },
-    [WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK]: (
       ownerId: number,
       firstPage: number | bigint,
       pageCount: number | bigint,
     ): void => core().markTable(activationId, ownerId, firstPage, pageCount),
-    [WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT]: (
       ownerId: number,
     ): number => core().changedPages(activationId, ownerId),
-    [WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE]: (
       ownerId: number,
       ordinal: number,
     ): bigint => core().changedPage(activationId, ownerId, ordinal),
-    [WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED]: (
+    [KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED]: (
       ownerId: number,
     ): number => Number(core().savesTable(activationId, ownerId)),
     [FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT]:
@@ -265,14 +265,14 @@ export function buildForkActivationStateImports(
       tableReplication?.abort();
     },
     // Numbers of references and lists are unsigned; Wasm passes them signed.
-    [WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF]: (value: unknown): number => references.encodeFuncref(value),
-    [WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF]: (id: number) => references.decodeFuncref(id >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF]: (value: unknown): number => references.encodeExternref(value),
-    [WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (id: number): unknown => references.decodeFuncref(id >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN]: (length: number): number => references.beginList(length),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND]: (list: number, id: number): void => references.appendToList(list, id),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH]: (list: number): number => references.finishList(list),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_GET]: (list: number, index: number): number => references.inList(list, index),
+    [KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF]: (value: unknown): number => references.encodeFuncref(value),
+    [KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF]: (id: number) => references.decodeFuncref(id >>> 0),
+    [KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF]: (value: unknown): number => references.encodeExternref(value),
+    [KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (id: number): unknown => references.decodeFuncref(id >>> 0),
+    [KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN]: (length: number): number => references.beginList(length),
+    [KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND]: (list: number, id: number): void => references.appendToList(list, id),
+    [KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH]: (list: number): number => references.finishList(list),
+    [KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET]: (list: number, index: number): number => references.inList(list, index),
   };
 }
 
@@ -441,7 +441,7 @@ export class ForkActivationRegistry {
     if (end > (1n << 64n)) {
       throw new RangeError("fork table mutation range exceeds table64");
     }
-    const shift = BigInt(WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT);
+    const shift = BigInt(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT);
     const firstPage = firstIndex >> shift;
     const finalPage = (end - 1n) >> shift;
     const pageCount = finalPage - firstPage + 1n;
@@ -636,7 +636,7 @@ export class ForkActivationRegistry {
         }
         // Those that begin something take an address, in the program's width.
         call(name.endsWith("_begin") && this.core.ptrWidth === 8 ? BigInt(argument) : argument);
-        return Number((exports.wpk_fork_state as () => number)());
+        return Number((exports.kandelo_fork_state as () => number)());
       },
       identity: (activationId) => this.getActivation(activationId).templateId,
       references: (step) => this.moveReferences(step, options.forOthers === true),

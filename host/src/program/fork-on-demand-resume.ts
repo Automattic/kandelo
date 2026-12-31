@@ -17,19 +17,19 @@
  */
 import { retirementImports } from "./retirement-checks";
 import {
-  WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
-  WPK_FORK_RESUME_FUNCTIONS_EXPORT,
-  WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
-  WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
-  WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
-  WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
-  WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
-  WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
-  WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
-  WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-  WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
-  WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
-  WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
+  KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
+  KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
+  KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT,
+  KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+  KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+  KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+  KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
+  KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT,
+  KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE,
+  KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
+  KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET,
+  KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
+  KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "../generated/abi";
 import { CONTINUATION_RESUME_SITES_TABLE } from "../generated/program-extensions";
 import { moduleFunctions } from "./fork-function-catalog";
@@ -439,13 +439,13 @@ function programImports(
   label: string,
 ): Record<string, WebAssembly.ImportValue> {
   const exports = program.instance.exports;
-  const functions = moduleFunctions(program.instance, WPK_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: program ${program.key}`);
+  const functions = moduleFunctions(program.instance, KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: program ${program.key}`);
   const imports: Record<string, WebAssembly.ImportValue> = {};
   for (const entry of wasmModuleImports(module)) {
     if (entry.module !== moduleName) continue;
-    if (entry.name.startsWith(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
+    if (entry.name.startsWith(KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
       // The name holds the function's number.
-      const value = functions(Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length)));
+      const value = functions(Number(entry.name.slice(KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length)));
       if (value === null) {
         throw new Error(`${label}: program ${program.key} has no function ${entry.name}`);
       }
@@ -471,7 +471,7 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
   if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
   const view = processDataView(options.memory);
   const wide = options.ptrWidth === 8;
-  const payloadOffset = wide ? WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 : WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
+  const payloadOffset = wide ? KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 : KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET;
   const readPointer = (address: number): number => {
     if (!wide) return view.getUint32(address, true);
     const value = view.getBigUint64(address, true);
@@ -487,7 +487,7 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     const own = frames.filter((frame) => frame.program === program);
     own.forEach((frame, position) => {
       const node = frame.payload - payloadOffset;
-      const previous = readPointer(node + WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET);
+      const previous = readPointer(node + KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET);
       const next = own[position + 1];
       const expected = next ? next.payload - payloadOffset : 0;
       if (previous !== expected) {
@@ -523,30 +523,30 @@ function instantiatePart(
   // also imports its channel.
   const retirement = retirementImports();
   for (const entry of wasmModuleImports(module)) {
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)
+    if (entry.module !== KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)
       && !Object.hasOwn(retirement, entry.module)) {
       throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
     }
   }
   const resume: Record<string, WebAssembly.ImportValue> = {
-    [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
-    [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: leaf as WebAssembly.ImportValue,
-    [WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
+    [KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT]: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
+    [KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT]: leaf as WebAssembly.ImportValue,
+    [KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
   };
   const imports: WebAssembly.Imports = {
     ...retirement,
-    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume,
+    [KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE]: resume,
   };
   programs.forEach((program, index) => {
     const name = programModuleName(index);
     imports[name] = programImports(program, module, name, label);
-    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = cursors.get(program)!;
+    resume[`${KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = cursors.get(program)!;
   });
   const instance = instantiateResumeCode(memory, ptrWidth, module,
     () => new WebAssembly.Instance(module, imports));
-  const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
+  const entry = instance.exports[KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT];
   if (typeof entry !== "function") {
-    throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
+    throw new Error(`${label}: generated resume code exports no ${KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
   }
   return entry as () => unknown;
 }
@@ -599,7 +599,7 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
   // also imports its channel.
   const retirement = retirementImports();
   for (const entry of wasmModuleImports(module)) {
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && entry.module !== name
+    if (entry.module !== KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE && entry.module !== name
       && !Object.hasOwn(retirement, entry.module)) {
       throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
     }
@@ -608,9 +608,9 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
   const imports: WebAssembly.Imports = {
     ...retirement,
     [name]: programImports(program, module, name, label),
-    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: {
-      [WPK_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
-      [WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
+    [KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE]: {
+      [KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT]: new WebAssembly.Global({ value: "i32" }, base),
+      [KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
     },
   };
   // The module's element segment fills the new slots; creating the instance
@@ -634,5 +634,5 @@ function hostExceptionTag(): WebAssembly.ImportValue {
 
 /** The module generated code imports program `index`'s entities from. */
 function programModuleName(index: number): string {
-  return `${WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE}.${index}`;
+  return `${KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE}.${index}`;
 }

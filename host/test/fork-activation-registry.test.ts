@@ -23,8 +23,8 @@ function funcrefTableActivation(): {
   const wat = join(dir, "table-patch.wat");
   const wasm = join(dir, "table-patch.wasm");
   writeFileSync(wat, `(module
-    (table $catalog (export "__wpk_fork_function_catalog") 2 2 funcref)
-    (table $mutable (export "__wpk_fork_table_3") 2 4 funcref)
+    (table $catalog (export "__kandelo_fork_function_catalog") 2 2 funcref)
+    (table $mutable (export "__kandelo_fork_table_3") 2 4 funcref)
     (func $first (result i32) i32.const 17)
     (func $second (result i32) i32.const 29)
     (elem (table $catalog) (i32.const 0) func $first $second)
@@ -36,8 +36,8 @@ function funcrefTableActivation(): {
   return {
     instance,
     functionCatalog:
-      instance.exports.__wpk_fork_function_catalog as WebAssembly.Table,
-    mutableTable: instance.exports.__wpk_fork_table_3 as WebAssembly.Table,
+      instance.exports.__kandelo_fork_function_catalog as WebAssembly.Table,
+    mutableTable: instance.exports.__kandelo_fork_table_3 as WebAssembly.Table,
   };
 }
 
@@ -53,7 +53,7 @@ function registration(
     activationId,
     instance: {
       exports: {
-        wpk_fork_state: () => 0,
+        kandelo_fork_state: () => 0,
         [FORK_MODULE_TABLE_STATE_SAVE_EXPORT]: (id: number) => { calls.push(`save-tables:${id}`); },
         [FORK_MODULE_TABLE_STATE_RESTORE_EXPORT]: (id: number) => { calls.push(`restore-tables:${id}`); },
       },
@@ -161,13 +161,13 @@ describe("ForkActivationRegistry", () => {
     owner.registerActivation({
       ...first,
       instance: {
-        exports: { __wpk_fork_table_3: table },
+        exports: { __kandelo_fork_table_3: table },
       } as unknown as WebAssembly.Instance,
     }, MODULE);
     owner.registerActivation({
       ...second,
       instance: {
-        exports: { __wpk_fork_table_9: table },
+        exports: { __kandelo_fork_table_9: table },
       } as unknown as WebAssembly.Instance,
     }, MODULE);
     // A thread that only loads libraries keeps nothing in the kernel.
@@ -216,7 +216,7 @@ describe("ForkActivationRegistry", () => {
     parent.registerActivation({
       ...registration(1, []),
       instance: {
-        exports: { __wpk_fork_table_9: parentModule.mutableTable },
+        exports: { __kandelo_fork_table_9: parentModule.mutableTable },
       } as unknown as WebAssembly.Instance,
     }, MODULE);
 
@@ -249,7 +249,7 @@ describe("ForkActivationRegistry", () => {
     child.registerActivation({
       ...registration(1, []),
       instance: {
-        exports: { __wpk_fork_table_9: childModule.mutableTable },
+        exports: { __kandelo_fork_table_9: childModule.mutableTable },
       } as unknown as WebAssembly.Instance,
     }, MODULE);
     child.applyFuncrefTablePatch({ ...first!, generation: 1 });
@@ -285,7 +285,7 @@ describe("ForkActivationRegistry", () => {
     owner.registerActivation({
       ...registration(0, []),
       instance: {
-        exports: { __wpk_fork_table_4: table },
+        exports: { __kandelo_fork_table_4: table },
       } as unknown as WebAssembly.Instance,
     }, MODULE);
     expect(owner.captureFuncrefTablePatch(0, 4, 0, 1)).toBeNull();

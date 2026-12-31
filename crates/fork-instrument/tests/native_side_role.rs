@@ -56,7 +56,7 @@ fn leading_dylink_selects_state_only_side_role_and_invalid_abi_is_rejected() {
                 .unwrap()
                 .exports
                 .iter()
-                .any(|(name, _, _)| name == "wpk_fork_module_state_save")
+                .any(|(name, _, _)| name == "kandelo_fork_module_state_save")
         );
     }
 }

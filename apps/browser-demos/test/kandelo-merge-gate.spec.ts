@@ -462,7 +462,7 @@ test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves
   // Inside the browser's dedicated kernel Worker — whose V8 stack is a fixed,
   // small default because the `new Worker()` API exposes no stack-size knob —
   // that recursion, amplified by the fork-instrument transport trampoline
-  // (__wpk_fork_unwind_transport_indirect_0_*) that wraps each fork-reaching
+  // (__kandelo_fork_unwind_transport_indirect_0_*) that wraps each fork-reaching
   // guest indirect call, threw "RangeError: Maximum call stack size exceeded"
   // and took the whole kernel worker (not just the one process) down, so dinit
   // lost notes-app and nginx together and every /api/* request returned

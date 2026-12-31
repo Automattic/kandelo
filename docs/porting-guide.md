@@ -103,7 +103,7 @@ doesn't: it can make a program larger. See
 
 Instrumentation is mandatory for fork-using programs. Do not treat it as an
 optional optimization, and do not use Binaryen Asyncify as a fallback. The host
-requires complete `wpk_fork_*` exports for fork continuation and rejects legacy
+requires complete `kandelo_fork_*` exports for fork continuation and rejects legacy
 `asyncify_*` artifacts. See [fork-instrumentation.md](fork-instrumentation.md)
 for the full transform and ABI.
 
@@ -1667,7 +1667,7 @@ the resulting program or VFS image instead.
 
 **Fork fails or the host rejects `asyncify_*` exports**: Rebuild the program
 through `scripts/run-wasm-fork-instrument.sh`. Fork-using programs must export
-the complete `wpk_fork_*` set. Legacy Asyncify artifacts are intentionally not
+the complete `kandelo_fork_*` set. Legacy Asyncify artifacts are intentionally not
 accepted. See [fork-instrumentation.md](fork-instrumentation.md).
 
 **"Maximum call stack size exceeded" in browser**: Identify the trapped

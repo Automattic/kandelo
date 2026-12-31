@@ -22,58 +22,58 @@ module.exports = function createTableJournal(wide, tableWide) {
     }
     state.advance = publish;
     function canonical(owner) {
-      const table = getInstance().exports[`__wpk_fork_table_${owner}`];
+      const table = getInstance().exports[`__kandelo_fork_table_${owner}`];
       assert(table instanceof WebAssembly.Table);
       const aliases = Object.entries(getInstance().exports)
-        .filter(([name, value]) => name.startsWith('__wpk_fork_table_') && value === table)
-        .map(([name]) => Number(name.slice('__wpk_fork_table_'.length)));
+        .filter(([name, value]) => name.startsWith('__kandelo_fork_table_') && value === table)
+        .map(([name]) => Number(name.slice('__kandelo_fork_table_'.length)));
       return Math.min(...aliases);
     }
     const host = {
-      __wpk_fork_module_state_table_generation_addr: new WebAssembly.Global({ value: 'i64' }, 1024n),
-      __wpk_fork_module_state_table_state_owned(owner) { return Number(owner === canonical(owner)); },
-      __wpk_fork_module_state_table_dirty_mark(owner, first, count) {
+      __kandelo_fork_module_state_table_generation_addr: new WebAssembly.Global({ value: 'i64' }, 1024n),
+      __kandelo_fork_module_state_table_state_owned(owner) { return Number(owner === canonical(owner)); },
+      __kandelo_fork_module_state_table_dirty_mark(owner, first, count) {
         owner = canonical(owner);
         const pages = dirty.get(owner) ?? new Set();
         for (let page = first; page < first + count; page++) pages.add(Number(page));
         dirty.set(owner, pages);
       },
-      __wpk_fork_module_state_table_dirty_count(owner) { return dirty.get(canonical(owner))?.size ?? 0; },
-      __wpk_fork_module_state_table_dirty_page(owner, ordinal) {
+      __kandelo_fork_module_state_table_dirty_count(owner) { return dirty.get(canonical(owner))?.size ?? 0; },
+      __kandelo_fork_module_state_table_dirty_page(owner, ordinal) {
         const pages = [...dirty.get(canonical(owner))].sort((a, b) => a - b);
         assert(ordinal < pages.length);
         return BigInt(pages[ordinal]);
       },
-      __wpk_fork_module_state_table_mutation_begin() {
+      __kandelo_fork_module_state_table_mutation_begin() {
         assert.equal(state.depth++, 0);
         state.begins++;
         return generation();
       },
-      __wpk_fork_module_state_table_mutation_commit(owner, start, count) {
+      __kandelo_fork_module_state_table_mutation_commit(owner, start, count) {
         assert.equal(state.depth--, 1);
         assert(count > 0n);
         assert(start >= 0n);
         state.commits++;
         publish();
       },
-      __wpk_fork_module_state_table_mutation_abort() {
+      __kandelo_fork_module_state_table_mutation_abort() {
         assert.equal(state.depth--, 1);
         state.aborts++;
       },
-      __wpk_fork_module_state_table_reconcile() {
+      __kandelo_fork_module_state_table_reconcile() {
         state.reconciles++;
         const applied = generation();
         if (state.race) { state.race = false; publish(); }
         return applied;
       },
-      __wpk_fork_module_state_record_reserve(kind, activation, owner, size) {
+      __kandelo_fork_module_state_record_reserve(kind, activation, owner, size) {
         const address = top;
         top += (Number(size) + 15) & ~15;
         assert(top < 0x10000, 'records must not overlap recursive codec scratch');
         pending.set(address, { kind, activation, owner, size: Number(size) });
         return wide ? BigInt(address) : address;
       },
-      __wpk_fork_module_state_record_commit(pointer) {
+      __kandelo_fork_module_state_record_commit(pointer) {
         const address = Number(pointer);
         const record = pending.get(address);
         assert(record);
@@ -83,7 +83,7 @@ module.exports = function createTableJournal(wide, tableWide) {
         records.set(recordsKey, group);
         pending.delete(address);
       },
-      __wpk_fork_module_state_record_find(kind, activation, owner, ordinal) {
+      __kandelo_fork_module_state_record_find(kind, activation, owner, ordinal) {
         const payload = records.get(key(kind, activation, owner))?.[ordinal];
         assert(payload, 'every restored sparse/root record must exist');
         new Uint8Array(memory.buffer, 4096, payload.length).set(payload);
@@ -95,7 +95,7 @@ module.exports = function createTableJournal(wide, tableWide) {
     state.invoke = operation => {
       try { return operation(); }
       catch (error) {
-        while (state.depth > 0) host.__wpk_fork_module_state_table_mutation_abort();
+        while (state.depth > 0) host.__kandelo_fork_module_state_table_mutation_abort();
         throw error;
       }
     };

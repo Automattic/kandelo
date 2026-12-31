@@ -202,11 +202,11 @@ fn pthread_computes_addresses_without_filling_the_shared_memory_again() {
           assert.equal(parent.callback.value, 67);
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
           const thread = create();
-          thread.wpk_fork_module_thread_bootstrap();
+          thread.kandelo_fork_module_thread_bootstrap();
           assert.equal(thread.address.value, address(264));
           assert.equal(thread.callback.value, 67);
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
-          thread.wpk_fork_module_thread_bootstrap();
+          thread.kandelo_fork_module_thread_bootstrap();
           thread.__wasm_init_memory();
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
           assert.equal(parent.address.value, address(264));

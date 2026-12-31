@@ -40,7 +40,7 @@ impl Site {
 }
 
 /// A generated module. Instantiate it with the imports its
-/// `WPK_FORK_RESUME_GENERATED_*` contract names and call its entry export.
+/// `KANDELO_FORK_RESUME_GENERATED_*` contract names and call its entry export.
 pub struct Generated {
     pub bytes: Vec<u8>,
 }
@@ -340,7 +340,7 @@ impl<'p> Imports<'p> {
             let ty = self.programs[program as usize].functions[index as usize];
             section.import(
                 &module(program),
-                &format!("{}{slot}", abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
+                &format!("{}{slot}", abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
                 EntityType::Function(self.type_index(ty).map_err(error)?),
             );
         }
@@ -351,7 +351,7 @@ impl<'p> Imports<'p> {
                 .map_err(error)?;
             section.import(
                 &module(program),
-                &format!("{}{index}", abi::WPK_FORK_RESUME_TABLE_EXPORT_PREFIX),
+                &format!("{}{index}", abi::KANDELO_FORK_RESUME_TABLE_EXPORT_PREFIX),
                 EntityType::Table(ty),
             );
         }
@@ -362,7 +362,7 @@ impl<'p> Imports<'p> {
                 .context("program has no memory")?;
             section.import(
                 &module(program),
-                &format!("{}{index}", abi::WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX),
+                &format!("{}{index}", abi::KANDELO_FORK_RESUME_MEMORY_EXPORT_PREFIX),
                 EntityType::Memory(RoundtripReencoder.memory_type(*ty).map_err(error)?),
             );
         }
@@ -370,7 +370,7 @@ impl<'p> Imports<'p> {
         // is a pointer into its program's memory.
         let resume_global = |section: &mut ImportSection, name: &str, val_type, mutable| {
             section.import(
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
                 name,
                 EntityType::Global(GlobalType {
                     val_type,
@@ -382,7 +382,7 @@ impl<'p> Imports<'p> {
         if self.linked {
             resume_global(
                 &mut section,
-                abi::WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
+                abi::KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT,
                 wasm_encoder::ValType::I32,
                 false,
             );
@@ -397,7 +397,7 @@ impl<'p> Imports<'p> {
             }
             resume_global(
                 &mut section,
-                abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+                abi::KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT,
                 wasm_encoder::ValType::I32,
                 true,
             );
@@ -409,14 +409,14 @@ impl<'p> Imports<'p> {
                 .map_err(error)?;
             section.import(
                 &module(program),
-                &format!("{}{index}", abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
+                &format!("{}{index}", abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
                 EntityType::Global(ty),
             );
         }
         if let Some(ty) = host_tag {
             section.import(
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
+                abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
+                abi::KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
                 EntityType::Tag(wasm_encoder::TagType {
                     kind: wasm_encoder::TagKind::Exception,
                     func_type_idx: ty,
@@ -428,7 +428,7 @@ impl<'p> Imports<'p> {
             let ty = self.programs[program as usize].tags[index as usize];
             section.import(
                 &module(program),
-                &format!("{}{index}", abi::WPK_FORK_RESUME_TAG_EXPORT_PREFIX),
+                &format!("{}{index}", abi::KANDELO_FORK_RESUME_TAG_EXPORT_PREFIX),
                 EntityType::Tag(wasm_encoder::TagType {
                     kind: wasm_encoder::TagKind::Exception,
                     func_type_idx: self.type_index(ty).map_err(error)?,
@@ -441,13 +441,13 @@ impl<'p> Imports<'p> {
 
 /// The module program `program`'s entities are imported from.
 pub fn program_module(program: u32) -> String {
-    format!("{}.{program}", abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE)
+    format!("{}.{program}", abi::KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE)
 }
 
 /// The import name of program `program`'s cursor in
-/// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`.
+/// `KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE`.
 pub fn cursor_import(program: u32) -> String {
-    format!("{}.{program}", abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT)
+    format!("{}.{program}", abi::KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT)
 }
 
 /// Collects the types that what it reencodes refers to.
@@ -555,7 +555,7 @@ pub fn generate<S: Source + ?Sized>(
 /// continuation resumes, each caller follows when control returns to it, and
 /// one function serves every saved stack its site appears on.
 ///
-/// See `WPK_FORK_RESUME_GENERATED_BASE_IMPORT` for the module's interface.
+/// See `KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT` for the module's interface.
 pub fn generate_sites<S: Source + ?Sized>(
     program: &Program,
     source: &S,
@@ -866,12 +866,12 @@ fn assemble<S: Source + ?Sized>(
     let mut export_section = ExportSection::new();
     if !linked {
         import_section.import(
-            abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-            abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+            abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
+            abi::KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT,
             EntityType::Function(leaf_type),
         );
         export_section.export(
-            abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+            abi::KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT,
             ExportKind::Func,
             first + chain[0] as u32,
         );

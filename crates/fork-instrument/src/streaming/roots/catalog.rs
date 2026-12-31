@@ -66,9 +66,9 @@ pub(super) fn globals(
     }
     let mut globals = Vec::new();
     let mut descriptor = Vec::new();
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_GLOBALS_MAGIC);
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_GLOBALS_VERSION.to_le_bytes());
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE.to_le_bytes());
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_GLOBALS_MAGIC);
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_GLOBALS_VERSION.to_le_bytes());
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE.to_le_bytes());
     descriptor.extend_from_slice(&0u32.to_le_bytes());
     descriptor.extend_from_slice(&0u32.to_le_bytes());
     let mut import_count = 0u32;
@@ -78,7 +78,7 @@ pub(super) fn globals(
             .context("global owner ordinal overflow")?;
         let output = map.global_index(index)?;
         module.export(
-            &format!("{}{owner}", abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX),
+            &format!("{}{owner}", abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX),
             ExportKind::Global,
             output,
         )?;
@@ -128,7 +128,7 @@ fn append_import(
     shared: bool,
     limit: usize,
 ) -> Result<()> {
-    let length = usize::from(abi::WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE)
+    let length = usize::from(abi::KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE)
         .checked_add(module.len())
         .and_then(|n| n.checked_add(name.len()))
         .context("global import descriptor size overflow")?;
@@ -141,11 +141,11 @@ fn append_import(
     bytes.push(global.code()?);
     bytes.push(
         if mutable {
-            abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE
+            abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE
         } else {
             0
         } | if shared {
-            abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED
+            abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED
         } else {
             0
         },
@@ -160,22 +160,22 @@ fn append_import(
 }
 fn code(ty: ValType, class: Option<NativeReferenceClass>) -> Result<u8> {
     Ok(match (ty, class) {
-        (ValType::I32, None) => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-        (ValType::I64, None) => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
-        (ValType::F32, None) => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
-        (ValType::F64, None) => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
-        (ValType::V128, None) => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
+        (ValType::I32, None) => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+        (ValType::I64, None) => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
+        (ValType::F32, None) => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
+        (ValType::F64, None) => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
+        (ValType::V128, None) => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
         (ValType::Ref(_), Some(NativeReferenceClass::Func)) => {
-            abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF
+            abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF
         }
         (ValType::Ref(_), Some(NativeReferenceClass::Extern)) => {
-            abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF
+            abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF
         }
         (ValType::Ref(_), Some(NativeReferenceClass::Exn)) => {
-            abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF
+            abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF
         }
         (ValType::Ref(_), Some(NativeReferenceClass::Any)) => {
-            abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF
+            abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF
         }
         _ => anyhow::bail!("global value type and reference class disagree"),
     })

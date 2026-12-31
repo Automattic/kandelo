@@ -25,7 +25,7 @@ describe("LLVM Wasm SjLj across a noexcept boundary", () => {
     const exportNames = (module: WebAssembly.Module) =>
       WebAssembly.Module.exports(module).map(({ name }) => name);
 
-    expect(exportNames(rawModule)).not.toContain("wpk_fork_state");
+    expect(exportNames(rawModule)).not.toContain("kandelo_fork_state");
   });
 
   it("admits the fork-bearing compiler output through ABI 43 instrumentation", () => {
@@ -35,7 +35,7 @@ describe("LLVM Wasm SjLj across a noexcept boundary", () => {
     const exportNames = WebAssembly.Module.exports(module)
       .map(({ name }) => name);
 
-    expect(exportNames).toContain("wpk_fork_state");
+    expect(exportNames).toContain("kandelo_fork_state");
   });
 
   it("forks through the instrumented compiler-EH artifact", async () => {

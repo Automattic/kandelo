@@ -118,7 +118,7 @@ export interface CentralizedWorkerInitMessage {
   memory: WebAssembly.Memory;
   /** Channel offset within the shared Memory for this thread's syscall channel */
   channelOffset: number;
-  /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
+  /** If true, this is a fork child — drive kandelo_fork_rewind_begin instead of normal _start */
   isForkChild?: boolean;
   /** Exact ordinary/vfork mode captured by the inherited fork import. */
   forkMode?: ProcessForkMode;

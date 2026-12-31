@@ -15,25 +15,25 @@ import { ForkModuleImports, readForkImports } from "../src/program/fork-module-i
 import {
   RETIREMENT_IMPORT_CHANNEL,
   RETIREMENT_IMPORT_MODULE,
-  WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
-  WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-  WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_GLOBALS_SECTION,
-  WPK_FORK_IMPORTED_GLOBALS_VERSION,
-  WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_MAGIC,
-  WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-  WPK_FORK_IMPORTED_TABLES_SECTION,
-  WPK_FORK_IMPORTED_TABLES_VERSION,
-  WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
-  WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+  KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
+  KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+  KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+  KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
+  KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+  KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+  KANDELO_FORK_IMPORTED_TABLES_SECTION,
+  KANDELO_FORK_IMPORTED_TABLES_VERSION,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+  KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
+  KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
 } from "../src/generated/abi";
 
 function uleb128(value: number): number[] {
@@ -63,40 +63,40 @@ function importedGlobalsSection(
     moduleBytes: encoder.encode(record.module),
     nameBytes: encoder.encode(record.name),
   }));
-  const size = WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE
+  const size = KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE
     + encoded.reduce(
       (sum, record) =>
-        sum + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+        sum + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
         + record.moduleBytes.byteLength + record.nameBytes.byteLength,
       0,
     );
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
-  bytes.set(WPK_FORK_IMPORTED_GLOBALS_MAGIC);
-  view.setUint16(4, WPK_FORK_IMPORTED_GLOBALS_VERSION, true);
-  view.setUint16(6, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, true);
+  bytes.set(KANDELO_FORK_IMPORTED_GLOBALS_MAGIC);
+  view.setUint16(4, KANDELO_FORK_IMPORTED_GLOBALS_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE, true);
   view.setUint32(8, encoded.length, true);
-  let offset = WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE;
+  let offset = KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE;
   for (const record of encoded) {
-    const recordSize = WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+    const recordSize = KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
       + record.moduleBytes.byteLength + record.nameBytes.byteLength;
     view.setUint32(offset, recordSize, true);
     view.setUint32(offset + 4, record.ownerId, true);
     view.setUint8(offset + 8, record.typeCode);
     view.setUint8(
       offset + 9,
-      record.mutable ? WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE : 0,
+      record.mutable ? KANDELO_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE : 0,
     );
     view.setUint32(offset + 12, record.moduleBytes.byteLength, true);
     view.setUint32(offset + 16, record.nameBytes.byteLength, true);
     view.setUint32(offset + 20, record.reservedWord ?? 0, true);
     bytes.set(
       record.moduleBytes,
-      offset + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+      offset + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
     );
     bytes.set(
       record.nameBytes,
-      offset + WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
+      offset + KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE
         + record.moduleBytes.byteLength,
     );
     offset += recordSize;
@@ -120,22 +120,22 @@ function importedTablesSection(
     moduleBytes: encoder.encode(record.module),
     nameBytes: encoder.encode(record.name),
   }));
-  const size = WPK_FORK_IMPORTED_TABLES_HEADER_SIZE
+  const size = KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE
     + encoded.reduce(
       (sum, record) =>
-        sum + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+        sum + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
         + record.moduleBytes.byteLength + record.nameBytes.byteLength,
       0,
     );
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
-  bytes.set(WPK_FORK_IMPORTED_TABLES_MAGIC);
-  view.setUint16(4, WPK_FORK_IMPORTED_TABLES_VERSION, true);
-  view.setUint16(6, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE, true);
+  bytes.set(KANDELO_FORK_IMPORTED_TABLES_MAGIC);
+  view.setUint16(4, KANDELO_FORK_IMPORTED_TABLES_VERSION, true);
+  view.setUint16(6, KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE, true);
   view.setUint32(8, encoded.length, true);
-  let offset = WPK_FORK_IMPORTED_TABLES_HEADER_SIZE;
+  let offset = KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE;
   for (const record of encoded) {
-    const recordSize = WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+    const recordSize = KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
       + record.moduleBytes.byteLength + record.nameBytes.byteLength;
     view.setUint32(offset, recordSize, true);
     view.setUint32(offset + 4, record.ownerId, true);
@@ -146,11 +146,11 @@ function importedTablesSection(
     view.setUint32(offset + 20, record.reservedWord ?? 0, true);
     bytes.set(
       record.moduleBytes,
-      offset + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+      offset + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
     );
     bytes.set(
       record.nameBytes,
-      offset + WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
+      offset + KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE
         + record.moduleBytes.byteLength,
     );
     offset += recordSize;
@@ -200,12 +200,12 @@ function compileModule(
     ]);
     const withGlobals = appendCustomSection(
       readFileSync(wasmPath),
-      WPK_FORK_IMPORTED_GLOBALS_SECTION,
+      KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
       descriptor,
     );
     const bytes = appendCustomSection(
       withGlobals,
-      WPK_FORK_IMPORTED_TABLES_SECTION,
+      KANDELO_FORK_IMPORTED_TABLES_SECTION,
       tableDescriptor,
     );
     // Node Buffers are typed as ArrayBufferLike, while the WebAssembly
@@ -219,29 +219,29 @@ function compileModule(
 }
 
 function referenceGlobal(typeCode: number, recipeId: number): Uint8Array {
-  const payload = new Uint8Array(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4);
+  const payload = new Uint8Array(KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4);
   const view = new DataView(payload.buffer);
   view.setUint8(0, typeCode);
   view.setUint8(1, 4);
-  view.setUint32(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, recipeId, true);
+  view.setUint32(KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, recipeId, true);
   return payload;
 }
 
 function integerGlobal(typeCode: number, value: number | bigint): Uint8Array {
-  const width = typeCode === WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64 ? 8 : 4;
-  const payload = new Uint8Array(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + width);
+  const width = typeCode === KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64 ? 8 : 4;
+  const payload = new Uint8Array(KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + width);
   const view = new DataView(payload.buffer);
   view.setUint8(0, typeCode);
   view.setUint8(1, width);
   if (width === 8) {
     view.setBigUint64(
-      WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
+      KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
       BigInt(value),
       true,
     );
   } else {
     view.setUint32(
-      WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
+      KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
       Number(value),
       true,
     );
@@ -271,18 +271,18 @@ function child(records: ForkRecordList, references: { materialize(id: number, ty
 }
 
 function saveGlobal(records: ForkRecordList, activationId: number, ownerId: number, payload: Uint8Array): void {
-  records.appendRecord({ kind: WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL, activationId, ownerId, payload });
+  records.appendRecord({ kind: KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL, activationId, ownerId, payload });
 }
 
-const I32 = WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32;
-const I64 = WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64;
+const I32 = KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32;
+const I64 = KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64;
 
 describe("the globals and tables that a module imports", () => {
   it("gives a child's module functions, references, exceptions and numbers before it initializes its own globals", () => {
     const provider = compileModule(
       `(module
         (func (export "callback") (result i32) i32.const 73)
-        (global (export "__wpk_fork_global_1") exnref (ref.null exn)))`,
+        (global (export "__kandelo_fork_global_1") exnref (ref.null exn)))`,
       importedGlobalsSection([]),
     );
     const consumer = compileModule(
@@ -297,17 +297,17 @@ describe("the globals and tables that a module imports", () => {
         (global (export "exception_alias") exnref (global.get $exception))
         (global (export "wide_alias") i64 (global.get $wide))
         (global (export "ratio_alias") f64 (global.get $ratio))
-        (export "__wpk_fork_global_1" (global $callback))
-        (export "__wpk_fork_global_2" (global $token))
-        (export "__wpk_fork_global_3" (global $exception))
-        (export "__wpk_fork_global_4" (global $wide))
-        (export "__wpk_fork_global_5" (global $ratio)))`,
+        (export "__kandelo_fork_global_1" (global $callback))
+        (export "__kandelo_fork_global_2" (global $token))
+        (export "__kandelo_fork_global_3" (global $exception))
+        (export "__kandelo_fork_global_4" (global $wide))
+        (export "__kandelo_fork_global_5" (global $ratio)))`,
       importedGlobalsSection([
-        { module: "provider", name: "callback", ownerId: 1, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
-        { module: "provider", name: "token", ownerId: 2, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF },
-        { module: "provider", name: "exception", ownerId: 3, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF },
+        { module: "provider", name: "callback", ownerId: 1, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
+        { module: "provider", name: "token", ownerId: 2, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF },
+        { module: "provider", name: "exception", ownerId: 3, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF },
         { module: "provider", name: "wide", ownerId: 4, typeCode: I64 },
-        { module: "provider", name: "ratio", ownerId: 5, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64 },
+        { module: "provider", name: "ratio", ownerId: 5, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64 },
       ]),
     );
     const parent = new ForkModuleImports("parent");
@@ -316,21 +316,21 @@ describe("the globals and tables that a module imports", () => {
       provider: {
         callback: parentProvider.exports.callback,
         token: Object.freeze({ of: "parent" }),
-        exception: parentProvider.exports.__wpk_fork_global_1,
+        exception: parentProvider.exports.__kandelo_fork_global_1,
         wide: -5n,
         ratio: 0.1,
       },
     });
     const records = new ForkRecordList();
-    saveGlobal(records, 2, 1, referenceGlobal(WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, 1));
-    saveGlobal(records, 2, 2, referenceGlobal(WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF, 2));
+    saveGlobal(records, 2, 1, referenceGlobal(KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, 1));
+    saveGlobal(records, 2, 2, referenceGlobal(KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF, 2));
     parent.save(records);
 
     const token = Object.freeze({ of: "child" });
     const instances: WebAssembly.Instance[] = [];
     const owner = child(records, {
       materialize: (id, type) => {
-        expect(type).toBe(id === 1 ? WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF : WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF);
+        expect(type).toBe(id === 1 ? KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF : KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF);
         return id === 1 ? instances[0]!.exports.callback : token;
       },
     });
@@ -342,7 +342,7 @@ describe("the globals and tables that a module imports", () => {
     expect(made.wide_alias!.value).toBe(-5n);
     expect(made.ratio_alias!.value).toBe(0.1);
     // JavaScript cannot read an exnref, so the Global itself is passed on.
-    expect(made.__wpk_fork_global_3).toBe(instances[0]!.exports.__wpk_fork_global_1);
+    expect(made.__kandelo_fork_global_3).toBe(instances[0]!.exports.__kandelo_fork_global_1);
 
     // The child can fork in its turn.
     owner.closeSaved();
@@ -355,7 +355,7 @@ describe("the globals and tables that a module imports", () => {
   it("gives a child's module the table of the module that has it, and leaves the host's own to the host", () => {
     const provider = compileModule(
       `(module
-        (table (export "__wpk_fork_table_1") (export "table") 1 funcref)
+        (table (export "__kandelo_fork_table_1") (export "table") 1 funcref)
         (elem (i32.const 0) $initial)
         (func $initial (result i32) i32.const 11))`,
       importedGlobalsSection([]),
@@ -366,15 +366,15 @@ describe("the globals and tables that a module imports", () => {
         (import "provider" "table" (table $table 1 funcref))
         (import "env" "own" (table $own 1 funcref))
         (import "env" "own" (table $alias 1 funcref))
-        (export "__wpk_fork_table_1" (table $table))
-        (export "__wpk_fork_table_2" (table $own))
-        (export "__wpk_fork_table_3" (table $alias))
+        (export "__kandelo_fork_table_1" (table $table))
+        (export "__kandelo_fork_table_2" (table $own))
+        (export "__kandelo_fork_table_3" (table $alias))
         (func (export "call") (result i32) (call_indirect $table (type $f) (i32.const 0))))`,
       importedGlobalsSection([]),
       importedTablesSection([
-        { module: "provider", name: "table", ownerId: 1, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
-        { module: "env", name: "own", ownerId: 2, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
-        { module: "env", name: "own", ownerId: 3, typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
+        { module: "provider", name: "table", ownerId: 1, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
+        { module: "env", name: "own", ownerId: 2, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
+        { module: "env", name: "own", ownerId: 3, typeCode: KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF },
       ]),
     );
     let made = 0;
@@ -395,9 +395,9 @@ describe("the globals and tables that a module imports", () => {
     const childProvider = load(owner, 1, provider);
     made = 0;
     const childConsumer = load(owner, 2, consumer, { provider: {}, env: env() });
-    expect(childConsumer.exports.__wpk_fork_table_1).toBe(childProvider.exports.table);
+    expect(childConsumer.exports.__kandelo_fork_table_1).toBe(childProvider.exports.table);
     expect((childConsumer.exports.call as () => number)()).toBe(11);
-    expect(childConsumer.exports.__wpk_fork_table_2).toBeInstanceOf(WebAssembly.Table);
+    expect(childConsumer.exports.__kandelo_fork_table_2).toBeInstanceOf(WebAssembly.Table);
     expect(made).toBe(2);
   });
 
@@ -408,7 +408,7 @@ describe("the globals and tables that a module imports", () => {
     const collect = runInNewContext("gc") as () => void;
     const module = compileModule(
       `(module (import "env" "cell" (global $cell (mut i32))) (import "env" "base" (global $base i32))
-        (export "__wpk_fork_global_1" (global $cell)) (export "__wpk_fork_global_2" (global $base)))`,
+        (export "__kandelo_fork_global_1" (global $cell)) (export "__kandelo_fork_global_2" (global $base)))`,
       importedGlobalsSection([
         { module: "env", name: "cell", ownerId: 1, typeCode: I32, mutable: true },
         { module: "env", name: "base", ownerId: 2, typeCode: I32 },
@@ -433,7 +433,7 @@ describe("the globals and tables that a module imports", () => {
     const module = compileModule(
       `(module (import "env" "base" (global $base i32))
         (import "${RETIREMENT_IMPORT_MODULE}" "${RETIREMENT_IMPORT_CHANNEL}" (global i32))
-        (export "__wpk_fork_global_1" (global $base)))`,
+        (export "__kandelo_fork_global_1" (global $base)))`,
       importedGlobalsSection([{ module: "env", name: "base", ownerId: 1, typeCode: I32 }]));
     const owner = new ForkModuleImports("test");
     load(owner, 1, module, { env: { base: 7 }, [RETIREMENT_IMPORT_MODULE]: { [RETIREMENT_IMPORT_CHANNEL]: 8 } });
@@ -468,9 +468,9 @@ describe("the globals and tables that a module imports", () => {
     refused((bytes) => { bytes[0] ^= 1; });
     refused((_, view) => view.setUint16(4, 9, true));
     refused((_, view) => view.setUint32(8, 2, true));
-    refused((_, view) => view.setUint32(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, 4, true));
-    refused((_, view) => view.setUint32(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE + 4, 0, true));
-    refused((_, view) => view.setUint32(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE + 12, 0xffff_fff0, true));
+    refused((_, view) => view.setUint32(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE, 4, true));
+    refused((_, view) => view.setUint32(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE + 4, 0, true));
+    refused((_, view) => view.setUint32(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE + 12, 0xffff_fff0, true));
     refused(() => {}, Uint8Array.of(...section, 0));
   });
 });

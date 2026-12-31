@@ -166,7 +166,7 @@ fn sdk_kernel_contract(sysroot: &Path) -> Result<KernelContract, String> {
     )?;
     // channel_syscall.c supplies this import outside libc.a. Its typed
     // declaration is already authoritative in the shared fork contract.
-    let fork = abi::WPK_FORK_PROCESS_IMPORT;
+    let fork = abi::KANDELO_FORK_PROCESS_IMPORT;
     let value = |value: &abi::ProgramArtifactValueType| match value {
         abi::ProgramArtifactValueType::I32 => wasmparser::ValType::I32,
         abi::ProgramArtifactValueType::I64 => wasmparser::ValType::I64,

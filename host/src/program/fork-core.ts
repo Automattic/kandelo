@@ -52,7 +52,7 @@ type GuestRange = readonly [at: GuestNumber, count: number];
 
 /** What only the engine can do during a fork. */
 export interface ForkCoreSteps {
-  /** Call an export that saves or restores something, and return the module's `wpk_fork_state`. */
+  /** Call an export that saves or restores something, and return the module's `kandelo_fork_state`. */
   call(module: number, name: string, argument: number): number;
   /** The 32 bytes that identify a module's code. */
   identity(module: number): Uint8Array;

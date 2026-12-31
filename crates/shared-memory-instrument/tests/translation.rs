@@ -549,7 +549,7 @@ fn helper_contract_and_fork_custom_sections_remain_exact() {
     let directory = tempfile::tempdir().unwrap();
     let helper = helpers(directory.path());
     let mut source = input("(func(export \"op\")(param i32)(result i32)local.get 0 i32.load)");
-    let name = "kandelo.wpk_fork.module_state";
+    let name = "kandelo.fork.module_state";
     let payload = [1, 2, 3, 4];
     source.push(0);
     CustomSection {
