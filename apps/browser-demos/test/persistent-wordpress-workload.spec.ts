@@ -10,7 +10,7 @@ import { runTerminalCommand } from "./support/terminal-command";
 import { persistentFailureInventory, planPersistentFailureCapture } from "./support/persistent-failure-inventory";
 import { capturePersistentServiceLogs } from "./support/persistent-service-diagnostics";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
-import { loginToWordPress } from "./support/wordpress-login";
+import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "../../../host/test/fixtures/filesystem-memory";
 
 const machineTitle = "WordPress MariaDB";
@@ -215,13 +215,7 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
       await loginToWordPress(frame, prefix);
       await gotoInPreview(frame, prefix, "wp-admin/post-new.php");
       await expect(frame.locator("body.wp-admin")).toBeVisible({ timeout: 180_000 });
-      const nonce = await frame.locator("body").evaluate(() => {
-        const settings = (window as Window & { wpApiSettings?: { nonce?: string } }).wpApiSettings;
-        const inline = document.querySelector("#wp-api-fetch-js-after")?.textContent ?? "";
-        const nonce = settings?.nonce ?? /"nonce":"([^"]+)"/.exec(inline)?.[1];
-        if (!nonce) throw new Error("WordPress REST nonce unavailable");
-        return nonce;
-      });
+      const nonce = await wordPressRestNonce(frame);
       const title = `Updated persistent workload ${crypto.randomUUID()}`;
       enterPhase("WordPress mutations");
       const post = await requestJson(page, prefix, "posts", "POST", { title: "Before update", content: "Before", status: "publish" }, nonce);

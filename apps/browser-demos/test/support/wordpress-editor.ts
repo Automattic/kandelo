@@ -17,14 +17,16 @@ export async function expectWordPressEditor(frame: FrameLocator): Promise<void> 
 export async function publishWordPressPost(frame: FrameLocator, title: string): Promise<number> {
   const page = frame.owner().page();
   const welcome = frame.getByRole("dialog", { name: "Welcome to the editor" });
-  await page.addLocatorHandler(welcome, async () => {
+  const dismiss = async () => {
     try {
       await welcome.press("Escape", { timeout: 5_000 });
     } catch (error) {
       // WordPress may replace the guide while editor preferences load.
       if (await welcome.isVisible()) throw error;
     }
-  }, { noWaitAfter: true });
+  };
+  let dismissing = Promise.resolve();
+  await page.addLocatorHandler(welcome, () => dismissing = dismiss(), { noWaitAfter: true });
   try {
     await expectWordPressEditor(frame);
     const titleField = frame.frameLocator('iframe[name="editor-canvas"]')
@@ -45,6 +47,9 @@ export async function publishWordPressPost(frame: FrameLocator, title: string): 
     await expect(panel).toContainText("is now live", { timeout: 120_000 });
   } finally {
     await page.removeLocatorHandler(welcome);
+    // Removing the handler does not wait for one that runs. A test that closes
+    // the page next would fail in it.
+    await dismissing;
   }
   const postId = await frame.locator("body").evaluate(() => {
     const editor = (window as Window & {

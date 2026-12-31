@@ -16,3 +16,16 @@ export async function loginToWordPress(frame: FrameLocator, appPrefix: string): 
   await frame.locator("#user_pass").press("Enter");
   await expect(dashboard).toBeVisible({ timeout: 180_000 });
 }
+
+/** What a request to WordPress' REST API must carry, from an admin page. WHY it
+ * waits: the script that has it is at the end of the page, whose body is
+ * visible before that arrives. */
+export async function wordPressRestNonce(frame: FrameLocator): Promise<string> {
+  let nonce: string | null = null;
+  await expect.poll(async () => nonce = await frame.locator("body").evaluate(() => {
+    const settings = (window as Window & { wpApiSettings?: { nonce?: string } }).wpApiSettings;
+    const inline = document.querySelector("#wp-api-fetch-js-after")?.textContent ?? "";
+    return settings?.nonce ?? /"nonce":"([^"]+)"/.exec(inline)?.[1] ?? null;
+  }), { timeout: 120_000, message: "the page has WordPress' REST nonce" }).not.toBeNull();
+  return nonce!;
+}

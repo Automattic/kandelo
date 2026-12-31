@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "../playwright-test";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
-import { loginToWordPress } from "./support/wordpress-login";
+import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login";
 import { expectWordPressEditor, publishWordPressPost } from "./support/wordpress-editor";
 import {
   gotoInPreview,
@@ -81,13 +81,7 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       await gotoInPreview(frame, appPrefix, "wp-admin/post-new.php");
       const title = `Kandelo persistent ${crypto.randomUUID()}`;
       const postId = await publishWordPressPost(frame, title);
-      const nonce = await frame.locator("body").evaluate(() => {
-        const settings = (window as Window & { wpApiSettings?: { nonce?: string } }).wpApiSettings;
-        const inline = document.querySelector("#wp-api-fetch-js-after")?.textContent ?? "";
-        const nonce = settings?.nonce ?? /"nonce":"([^"]+)"/.exec(inline)?.[1];
-        if (!nonce) throw new Error(`WordPress REST nonce unavailable: ${inline.slice(0, 500)}`);
-        return nonce;
-      });
+      const nonce = await wordPressRestNonce(frame);
       const uploaded = await page.evaluate(async ({ appPrefix, nonce }) => {
         const canvas = document.createElement("canvas");
         canvas.width = 2;
