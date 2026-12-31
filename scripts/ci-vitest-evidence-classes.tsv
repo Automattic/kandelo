@@ -481,6 +481,7 @@ host/test/quake-constrained-heap.test.ts	prepared-product
 host/test/quickshell-shell-smoke.test.ts	prepared-product
 host/test/quickshell-smoke.test.ts	prepared-product
 host/test/random-read.test.ts	prepared-product
+host/test/read-only-mount.test.ts	prepared-product
 host/test/readdir-atomicity.test.ts	source-only
 host/test/realpath.test.ts	prepared-product
 host/test/remote-segment-guest.test.ts	prepared-product

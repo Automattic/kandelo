@@ -215,7 +215,7 @@ export interface HostFiles {
    * Directory handles naming each mount's root, published to the kernel at
    * boot as the anchors for its per-component walks.
    */
-  foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[];
+  foreignMountRoots(): { prefix: string; handle: number; readOnly: boolean; attributes?: MountRootAttributes }[];
   /**
    * The same roots as directories of the native file system, if every Worker
    * of this host can look names up in them. A program's in-thread kernel then

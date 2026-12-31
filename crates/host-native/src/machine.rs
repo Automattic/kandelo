@@ -157,6 +157,8 @@ impl Machine {
         for (path, directory) in &startup.mounts {
             let handle = store.data_mut().directories.mount(directory)?;
             roots.extend(handle.to_le_bytes());
+            // Programs can write to every directory that the user names.
+            roots.extend(0u32.to_le_bytes());
             roots.extend(path.as_bytes());
             roots.push(0);
         }

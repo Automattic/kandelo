@@ -3862,6 +3862,10 @@ pub(crate) fn render_ts_module() -> String {
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
+    out.push_str(&format!(
+        "/** For a mount that programs cannot change. */\nexport const ST_RDONLY = {} as const;\n",
+        shared::statfs_flags::ST_RDONLY,
+    ));
     for (name, value) in shared::disk_contract::NAMES {
         out.push_str(&format!("export const DISK_{name} = {value} as const;\n"));
     }

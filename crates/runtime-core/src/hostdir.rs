@@ -74,6 +74,7 @@ use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
+use crate::rootfs::HostMount;
 
 /// `O_DIRECTORY | O_NOFOLLOW`, the flags every intermediate step of a walk uses.
 ///
@@ -114,16 +115,33 @@ impl DirRef {
     }
 }
 
-/// The root handle of the mount that owns `path`, and the length of the
-/// mount's prefix. Two paths are on one mount when their root handles agree.
-fn mount_of(path: &[u8]) -> Result<(i64, usize), Errno> {
+/// The mount that owns `path`, and the length of the mount's prefix. Two paths
+/// are on one mount when their root handles agree.
+fn mount_of(path: &[u8]) -> Result<(HostMount, usize), Errno> {
     // A foreign mount beneath an overlay-owned `/` wins on longest prefix.
     // Failing that, a host that serves `/` itself anchors every path at its
     // root handle — the whole path is then components below that root.
     match crate::rootfs::foreign_mount_root(path) {
         Some(found) => Ok(found),
-        None => Ok((crate::rootfs::host_root_handle().ok_or(Errno::ENOSYS)?, 0)),
+        None => Ok((crate::rootfs::host_root().ok_or(Errno::ENOSYS)?, 0)),
     }
+}
+
+/// Fail with `EROFS` when `path` is on a read-only mount.
+///
+/// WHY here: the host's own directory can be writable, so nothing else stops
+/// the change. Every change by path in this module asks first. A change through
+/// a descriptor asks with the path of its description: a file can be renamed,
+/// but not to another mount.
+pub fn check_writable(path: &[u8]) -> Result<(), Errno> {
+    if mount_of(path)?.0.read_only { Err(Errno::EROFS) } else { Ok(()) }
+}
+
+/// [`check_writable`] for a path that the kernel itself may serve.
+pub fn is_read_only(path: &[u8]) -> bool {
+    !crate::tmpfs::claims_path(path)
+        && !crate::rootfs::claims_path(path)
+        && check_writable(path) == Err(Errno::EROFS)
 }
 
 /// Split a canonical absolute path into the foreign mount that owns it and the
@@ -135,12 +153,12 @@ fn mount_of(path: &[u8]) -> Result<(i64, usize), Errno> {
 /// filesystem owns, or the host declared a mount but exposed no directory
 /// capability for it. Neither is a reason to fall back to name resolution.
 fn locate(path: &[u8]) -> Result<(i64, Vec<&[u8]>), Errno> {
-    let (root, prefix_len) = mount_of(path)?;
+    let (mount, prefix_len) = mount_of(path)?;
     let components = path[prefix_len..]
         .split(|&b| b == b'/')
         .filter(|c| !c.is_empty())
         .collect();
-    Ok((root, components))
+    Ok((mount.handle, components))
 }
 
 /// Run `f` against the directory holding `path`'s final component.
@@ -187,8 +205,8 @@ fn with_parent<T>(
 
 /// Run `f` against the directories holding two paths' final components.
 ///
-/// `rename` and `link` are the only operations that name two entries, and both
-/// must present them to the host in one call: performing them as two steps
+/// `rename` and `link` are the only operations that name two entries. Both
+/// change the mount, and both must present them to the host in one call: performing them as two steps
 /// would lose the atomicity the host filesystem provides. Both walks are
 /// unwound whatever the outcome.
 fn with_parent2<T>(
@@ -199,9 +217,10 @@ fn with_parent2<T>(
 ) -> Result<T, Errno> {
     // Two mounts are two file systems, even where the native system keeps both
     // directories on one disk and could link across them.
-    if mount_of(old_path)?.0 != mount_of(new_path)?.0 {
+    if mount_of(old_path)?.0.handle != mount_of(new_path)?.0.handle {
         return Err(Errno::EXDEV);
     }
+    check_writable(new_path)?;
     with_parent(host, old_path, |host, old_dir, old_name| {
         // `old_name` borrows the caller's path buffer, which outlives the inner
         // walk, so the two walks nest without copying either component.
@@ -244,6 +263,18 @@ pub fn open_or_create(
     mode: u32,
     missing: bool,
 ) -> Result<(i64, bool), Errno> {
+    let mut flags = flags;
+    if check_writable(path).is_err_and(|error| error == Errno::EROFS) {
+        let creates = flags & O_CREAT != 0;
+        if creates && !missing && flags & O_EXCL != 0 {
+            return Err(Errno::EEXIST);
+        }
+        if creates && missing || flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0 {
+            return Err(Errno::EROFS);
+        }
+        // It was there when the caller looked. If it has gone, it is not made.
+        flags &= !O_CREAT;
+    }
     with_parent(host, path, |host, dir, name| open_in(host, dir, name, flags, mode, missing))
 }
 
@@ -785,6 +816,7 @@ pub fn lstat_from(
 
 /// `mkdir(2)`, for a guest with this user and group.
 pub fn mkdir(host: &mut dyn HostIO, path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         host.host_mkdirat(dir, name, mode)?;
         let native = host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
@@ -810,6 +842,7 @@ fn remove(host: &mut dyn HostIO, dir: i64, name: &[u8], flags: u32) -> Result<()
 /// `rmdir(2)`, which is `unlinkat` with `AT_REMOVEDIR` — the same host
 /// operation `unlink` uses, distinguished by the flag POSIX defines for it.
 pub fn rmdir(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         remove(host, dir, name, wasm_posix_shared::flags::AT_REMOVEDIR)
     })
@@ -817,6 +850,7 @@ pub fn rmdir(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
 
 /// `unlink(2)`.
 pub fn unlink(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         remove(host, dir, name, 0)
     })
@@ -853,6 +887,7 @@ pub fn link(host: &mut dyn HostIO, old_path: &[u8], new_path: &[u8]) -> Result<(
 /// `symlink(2)`. The target is opaque data the host stores verbatim — it is
 /// never resolved by the host — while the link path names an entry to create.
 pub fn symlink(host: &mut dyn HostIO, target: &[u8], link_path: &[u8]) -> Result<(), Errno> {
+    check_writable(link_path)?;
     with_parent(host, link_path, |host, dir, name| {
         host.host_symlinkat(target, dir, name)
     })
@@ -898,6 +933,7 @@ fn change_time(host: &mut dyn HostIO, recorded: bool) -> Result<(i64, u32), Errn
 /// real POSIX behaviours that no shipped package need exercise for them to be
 /// required.
 pub fn chmod(host: &mut dyn HostIO, path: &[u8], mode: u32) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         let recorded = host.host_fchmodat(dir, name, mode)?;
         let native = host.host_fstatat(dir, name, 0)?;
@@ -927,6 +963,7 @@ pub fn lchown(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32) -> Result<
 }
 
 fn change_owner(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32, flags: u32) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         let native = host.host_fstatat(dir, name, flags)?;
         // The host has nothing to change but the change time. A mode change
@@ -963,6 +1000,7 @@ pub fn set_times(
     modified: (i64, u32),
     flags: u32,
 ) -> Result<(), Errno> {
+    check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         host.host_utimensat(
             dir, name, accessed.0, accessed.1.into(), modified.0, modified.1.into(), flags,

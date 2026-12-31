@@ -41,7 +41,7 @@ export interface HostMount {
   hostPath: string;
   /** Ignore set-user-ID and set-group-ID mode bits on this mount. */
   nosuid?: boolean;
-  /** Advisory: nothing enforces it on writes. */
+  /** Programs cannot change the directory or anything in it (`EROFS`). The kernel refuses. */
   readonly?: boolean;
   /** The owner guests see on every entry they have not changed. Root if unset. */
   uid?: number;

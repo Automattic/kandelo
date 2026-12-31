@@ -10,14 +10,13 @@
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
-import { DIRENT_TYPES, OPEN_FLAGS } from "../generated/abi";
+import { DIRENT_TYPES, OPEN_FLAGS, ST_RDONLY, STATFS_FLAGS } from "../generated/abi";
 import { backendPathconf } from "../pathconf";
 import { nativeEntryInode } from "../platform/native-metadata";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 import type {
   HostFileOffset,
   HostFiles,
-  MountRootAttributes,
   NetworkIO,
   PathconfValue,
   PlatformIO,
@@ -29,7 +28,7 @@ import { HostChanges } from "./host-changes";
 import type { HostFileTable } from "./host-file-table";
 import { hostError, sameFile, type HostDirectory, type HostMount, type HostMountRoot } from "./host-lookups";
 import { NodeTimeProvider } from "./time";
-import { ST_NOSUID, type TimeProvider } from "./types";
+import type { TimeProvider } from "./types";
 
 export { translateOpenFlags, type HostMount } from "./host-lookups";
 
@@ -116,7 +115,7 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
     return this.time.clockGettime(clockId);
   }
 
-  foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[] {
+  foreignMountRoots(): ReturnType<HostFiles["foreignMountRoots"]> {
     this.roots = this.mounts.map((mount) => ({
       handle: this.issue({ kind: "directory", mount, path: mount.hostPath, identity: null }),
       mount,
@@ -124,6 +123,7 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
     return this.roots.map(({ handle, mount }) => ({
       prefix: mount.mountPoint,
       handle,
+      readOnly: mount.readonly === true,
       attributes: mount.rootAttributes,
     }));
   }
@@ -255,7 +255,8 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
 
   fstatfs(handle: number): StatfsResult {
     const entry = this.entry(handle);
-    const flags = entry.mount.nosuid ? ST_NOSUID : 0;
+    const flags = (entry.mount.nosuid ? STATFS_FLAGS.ST_NOSUID : 0)
+      | (entry.mount.readonly ? ST_RDONLY : 0);
     // Node has no `fstatfs`. The directory a file was opened in is on the
     // file's own file system, and if it is gone, the mount still answers.
     const path = entry.kind === "directory" ? entry.path : entry.directory;

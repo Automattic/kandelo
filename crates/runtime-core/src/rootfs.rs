@@ -696,9 +696,7 @@ pub fn mount_host_directories(buf: &[u8]) -> Result<usize, Errno> {
     let mut mount_points: Vec<&[u8]> = Vec::new();
     let mut rest = buf;
     while !rest.is_empty() {
-        let (_, path) = rest.split_at_checked(8).ok_or(Errno::EINVAL)?;
-        let end = path.iter().position(|&byte| byte == 0).ok_or(Errno::EINVAL)?;
-        let (path, next) = (&path[..end], &path[end + 1..]);
+        let (_, path, next) = mount_record(rest)?;
         rest = next;
         let canonical = path == b"/"
             || path.strip_prefix(b"/").is_some_and(|names| {
@@ -728,7 +726,15 @@ pub fn mount_host_directories(buf: &[u8]) -> Result<usize, Errno> {
 /// [`mount_host_directories`] sets both.
 struct MountRoots {
     locked: AtomicBool,
-    roots: UnsafeCell<Vec<(Vec<u8>, i64)>>,
+    roots: UnsafeCell<Vec<(Vec<u8>, HostMount)>>,
+}
+
+/// A mounted host directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct HostMount {
+    pub handle: i64,
+    /// Programs cannot change anything on it (`EROFS`).
+    pub read_only: bool,
 }
 
 impl MountRoots {
@@ -739,7 +745,7 @@ impl MountRoots {
         }
     }
 
-    fn with<R>(&'static self, f: impl FnOnce(&mut Vec<(Vec<u8>, i64)>) -> R) -> R {
+    fn with<R>(&'static self, f: impl FnOnce(&mut Vec<(Vec<u8>, HostMount)>) -> R) -> R {
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -767,6 +773,26 @@ const NO_HOST_ROOT: i64 = i64::MIN;
 
 /// Root handle for a host that serves `/` itself. See `set_foreign_mount_roots`.
 static HOST_ROOT_HANDLE: AtomicI64 = AtomicI64::new(NO_HOST_ROOT);
+static HOST_ROOT_READ_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// A record of a list of mounts.
+#[cfg(test)]
+pub(crate) fn mount_record_bytes(handle: i64, flags: u32, path: &str) -> Vec<u8> {
+    [&handle.to_le_bytes()[..], &flags.to_le_bytes(), path.as_bytes(), b"\0"].concat()
+}
+
+/// The first record of a list of mounts, its path, and the records after it.
+fn mount_record(records: &[u8]) -> Result<(HostMount, &[u8], &[u8]), Errno> {
+    let (&handle, rest) = records.split_first_chunk().ok_or(Errno::EINVAL)?;
+    let (&flags, rest) = rest.split_first_chunk().ok_or(Errno::EINVAL)?;
+    let flags = u32::from_le_bytes(flags);
+    if flags & !wasm_posix_shared::statfs_flags::ST_RDONLY != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let end = rest.iter().position(|&byte| byte == 0).ok_or(Errno::EINVAL)?;
+    let mount = HostMount { handle: i64::from_le_bytes(handle), read_only: flags != 0 };
+    Ok((mount, &rest[..end], &rest[end + 1..]))
+}
 
 /// Register the host directory handles that anchor host filesystem access.
 ///
@@ -776,8 +802,9 @@ static HOST_ROOT_HANDLE: AtomicI64 = AtomicI64::new(NO_HOST_ROOT);
 /// prefix, a `..`, or a symlink chain.
 ///
 /// `buf` is a sequence of self-describing records, each an 8-byte little-endian
-/// `i64` root handle followed by the directory's canonical guest path and a NUL
-/// terminator. Records carry their prefix rather than relying on position,
+/// `i64` root handle and a 4-byte `u32` of `statfs` flags, of which only
+/// `ST_RDONLY` can be set, followed by the directory's canonical guest path and
+/// a NUL terminator. Records carry their prefix rather than relying on position,
 /// so that no ordering is part of the contract.
 ///
 /// A record for `/` names a host that serves the root itself rather than
@@ -789,32 +816,26 @@ static HOST_ROOT_HANDLE: AtomicI64 = AtomicI64::new(NO_HOST_ROOT);
 pub fn set_foreign_mount_roots(buf: &[u8]) -> usize {
     revoke_stat_routes();
     HOST_ROOT_HANDLE.store(NO_HOST_ROOT, Ordering::SeqCst);
-    let mut roots: Vec<(Vec<u8>, i64)> = Vec::new();
+    let mut roots: Vec<(Vec<u8>, HostMount)> = Vec::new();
     let mut host_root = false;
     let mut rest = buf;
-    while rest.len() > 8 {
-        let mut handle_bytes = [0u8; 8];
-        handle_bytes.copy_from_slice(&rest[..8]);
-        let handle = i64::from_le_bytes(handle_bytes);
-        let body = &rest[8..];
-        let Some(nul) = body.iter().position(|&b| b == 0) else {
-            // An unterminated final record is a malformed payload, not a
-            // shorter list. Stop rather than guess at its extent.
-            break;
-        };
-        let mut prefix = body[..nul].to_vec();
+    // A malformed record is not a shorter list. Stop rather than guess at its
+    // extent.
+    while let Ok((mount, path, next)) = mount_record(rest) {
+        rest = next;
+        let mut prefix = path.to_vec();
         while prefix.len() > 1 && prefix.last() == Some(&b'/') {
             prefix.pop();
         }
-        rest = &body[nul + 1..];
         if prefix.first() != Some(&b'/') {
             continue;
         }
         if prefix == b"/" {
-            HOST_ROOT_HANDLE.store(handle, Ordering::SeqCst);
+            HOST_ROOT_HANDLE.store(mount.handle, Ordering::SeqCst);
+            HOST_ROOT_READ_ONLY.store(mount.read_only, Ordering::SeqCst);
             host_root = true;
         } else if !roots.iter().any(|(p, _)| p == &prefix) {
-            roots.push((prefix, handle));
+            roots.push((prefix, mount));
         }
     }
     let count = roots.len() + usize::from(host_root);
@@ -822,28 +843,28 @@ pub fn set_foreign_mount_roots(buf: &[u8]) -> usize {
     count
 }
 
-/// The directory handle anchoring host paths that no mount root claims, for a
+/// The directory anchoring host paths that no mount root claims, for a
 /// host that serves `/` directly rather than delegating it to the in-kernel
 /// overlay.
-pub(crate) fn host_root_handle() -> Option<i64> {
+pub(crate) fn host_root() -> Option<HostMount> {
     match HOST_ROOT_HANDLE.load(Ordering::SeqCst) {
         NO_HOST_ROOT => None,
-        handle => Some(handle),
+        handle => Some(HostMount { handle, read_only: HOST_ROOT_READ_ONLY.load(Ordering::SeqCst) }),
     }
 }
 
-/// The host directory handle anchoring `path`, together with the byte length of
+/// The host directory anchoring `path`, together with the byte length of
 /// that anchor's prefix, so a caller can split `path` into (anchor,
 /// components-below-the-anchor) without re-deriving the match.
 ///
 /// Longest prefix wins, so a mount nested inside another resolves to the inner
 /// mount's root. `None` means no published anchor claims this path; the caller
-/// then falls back to [`host_root_handle`], and failing that answers `ENOSYS` —
+/// then falls back to [`host_root`], and failing that answers `ENOSYS` —
 /// the truthful boundary rather than a fallback to name resolution.
-pub(crate) fn foreign_mount_root(path: &[u8]) -> Option<(i64, usize)> {
+pub(crate) fn foreign_mount_root(path: &[u8]) -> Option<(HostMount, usize)> {
     MOUNT_ROOTS.with(|roots| {
-        let mut best: Option<(i64, usize)> = None;
-        for (p, handle) in roots.iter() {
+        let mut best: Option<(HostMount, usize)> = None;
+        for (p, mount) in roots.iter() {
             let p = p.as_slice();
             let matches = path == p
                 || (path.len() > p.len() && path.starts_with(p) && path[p.len()] == b'/');
@@ -851,7 +872,7 @@ pub(crate) fn foreign_mount_root(path: &[u8]) -> Option<(i64, usize)> {
                 continue;
             }
             if best.is_none_or(|(_, len)| p.len() > len) {
-                best = Some((*handle, p.len()));
+                best = Some((*mount, p.len()));
             }
         }
         best
@@ -4613,9 +4634,7 @@ pub(crate) mod tests {
         let list = |paths: &[&str]| {
             let mut list = Vec::new();
             for (handle, path) in paths.iter().enumerate() {
-                list.extend_from_slice(&(handle as i64).to_le_bytes());
-                list.extend_from_slice(path.as_bytes());
-                list.push(0);
+                list.extend(mount_record_bytes(handle as i64, 0, path));
             }
             list
         };
@@ -4629,6 +4648,8 @@ pub(crate) mod tests {
         let mut cut = list(&["/a"]);
         cut.pop();
         assert_eq!(mount_host_directories(&cut), Err(Errno::EINVAL));
+        let unknown = mount_record_bytes(1, wasm_posix_shared::statfs_flags::ST_NOSUID, "/a");
+        assert_eq!(mount_host_directories(&unknown), Err(Errno::EINVAL));
         assert!(owns_path(b"/a"));
         // A host may serve /tmp, and then what is mounted below it is reached.
         assert_eq!(mount_host_directories(&list(&["/", "/tmp", "/tmp/below", "/a"])), Ok(4));

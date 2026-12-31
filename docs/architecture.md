@@ -4751,7 +4751,9 @@ with a symlink or a special file is refused, and guest changes are never
 written back. Before it loads the image, the host gives the kernel each mount
 point and a handle for its directory (`kernel_rootfs_set_foreign_mount_roots`).
 The kernel refuses a mount point that is not a canonical absolute path, is
-given twice, or that a scratch mount would hide. Programs of the host may use
+given twice, or that a scratch mount would hide. With `readonly`, the kernel
+refuses every change with `EROFS` (`hostdir::check_writable`), and `statfs`
+reports `ST_RDONLY`. Programs of the host may use
 a directory of `extraMounts` at the same time, with
 [one limit for mapped files](#host-files-that-outside-programs-use-too).
 When a foreign mount supplies a child of a rootfs directory, guest
