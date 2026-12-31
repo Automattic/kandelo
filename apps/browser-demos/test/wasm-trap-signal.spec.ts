@@ -16,13 +16,13 @@ test("@trap-signal knows every crash of this engine", async ({ page, baseURL }) 
     ], { type: "text/javascript" }));
     const worker = new Worker(script);
     try {
-      const messages = await new Promise<string[]>((resolve, reject) => {
+      const errors = await new Promise<Error[]>((resolve, reject) => {
         worker.onmessage = ({ data }) => resolve(data);
         worker.onerror = (event) => reject(new Error(event.message));
         worker.postMessage(crashes.map(({ module }) => module));
       });
-      return messages.map((message, at) => ({
-        name: crashes[at]!.name, message, signal: classifyWasmCrashSignal(message)?.signum ?? null,
+      return errors.map((error, at) => ({
+        name: crashes[at]!.name, message: error.message, signal: classifyWasmCrashSignal(error)?.signum ?? null,
       }));
     } finally {
       worker.terminate();

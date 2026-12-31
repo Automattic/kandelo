@@ -1,0 +1,1 @@
+The signal of a program that crashes no longer depends on the names of its functions. For example, a stack overflow in a function called `unreachable` gave SIGILL instead of SIGSEGV.
