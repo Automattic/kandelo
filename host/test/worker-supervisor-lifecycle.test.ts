@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkerAdapter, WorkerHandle } from "../src/shared/worker-adapter";
 import { runWorkerSupervisor, type SupervisorPort } from "../src/supervisor/supervisor";
 import { SupervisedWorkerAdapter } from "../src/kernel/supervised-worker-adapter";
+import { createWorkerBeginning, giveUpWorkerThatNeverBegan } from "../src/supervisor/life-lock";
 import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../src/supervisor/protocol";
 
 // The Worker supervisor's lifecycle, driven with fake Workers:
@@ -22,7 +23,7 @@ class FakeWorker implements WorkerHandle {
     this.#handlers.set(event, [...(this.#handlers.get(event) ?? []), handler]);
   }
   off(): void {}
-  emit(event: "message" | "exit", value: unknown): void {
+  emit(event: "message" | "error" | "exit", value: unknown): void {
     for (const handler of this.#handlers.get(event) ?? []) handler(value as never);
   }
   async terminate(): Promise<number> {
@@ -33,6 +34,7 @@ class FakeWorker implements WorkerHandle {
 }
 
 function supervise(terminateAfterFence: boolean, locks?: LockManager) {
+  const beginning = createWorkerBeginning();
   const worker = new FakeWorker();
   const adapter: WorkerAdapter = { createWorker: () => worker };
   const fromSupervisor: SupervisorToKernelMessage[] = [];
@@ -42,9 +44,9 @@ function supervise(terminateAfterFence: boolean, locks?: LockManager) {
     onMessage: (handler) => { toSupervisor = handler; },
   };
   runWorkerSupervisor(port, adapter, { terminateAfterFence, locks });
-  toSupervisor({ type: "create", id: 7, port: new MessageChannel().port2, direct: { owner: 7, lifeLock: "life-7" } });
+  toSupervisor({ type: "create", id: 7, port: new MessageChannel().port2, direct: { owner: 7, lifeLock: "life-7", beginning } });
   const terminated = () => fromSupervisor.some((m) => m.type === "terminated" && m.id === 7);
-  return { worker, toSupervisor, terminated, fromSupervisor };
+  return { worker, toSupervisor, terminated, fromSupervisor, beginning };
 }
 
 // Lets the supervisor's pending promise reactions run.
@@ -114,6 +116,69 @@ describe("Worker supervisor terminateAfterFence", () => {
     await settle();
     expect(worker.terminated).toBe(1);
     expect(terminated()).toBe(true);
+  });
+});
+
+describe("a Worker that fails", () => {
+  const kinds = (messages: SupervisorToKernelMessage[]) => messages.map((message) => message.type);
+
+  it.each([
+    ["failed", "error", new Error("Worker initialization failure: EMFILE"), "Worker initialization failure: EMFILE"],
+    ["ended", "exit", 1, "The Worker ended before it began (exit code 1)"],
+  ] as const)("was refused if it %s before it began, and can never begin", (_how, event, value, message) => {
+    const { worker, fromSupervisor, beginning } = supervise(false);
+    worker.emit(event, value);
+    worker.emit("exit", 1);
+    expect(fromSupervisor).toEqual([expect.objectContaining({ type: "refused", id: 7, message })]);
+    expect(Atomics.compareExchange(beginning, 0, 0, 1)).not.toBe(0);
+    expect(worker.terminated).toBe(event === "error" ? 1 : 0);
+  });
+
+  it("that was given up tells its owner once, whatever it still sends", async () => {
+    const worker = new FakeWorker();
+    let toKernel!: (message: SupervisorToKernelMessage) => void, toSupervisor!: (message: KernelToSupervisorMessage) => void;
+    runWorkerSupervisor({
+      postMessage: (message) => queueMicrotask(() => toKernel(message)), onMessage: (handler) => { toSupervisor = handler; },
+    }, { createWorker: () => worker });
+    const kernelAdapter = new SupervisedWorkerAdapter({
+      postMessage: (message) => queueMicrotask(() => toSupervisor(message)), onMessage: (handler) => { toKernel = handler; },
+    });
+    const handle = kernelAdapter.createWorker({
+      type: "centralized_init", pid: 3, direct: { owner: 7, lifeLock: "life-7", beginning: createWorkerBeginning() },
+    });
+    const heard: unknown[] = [];
+    handle.on("error", (error) => heard.push(error.message));
+    handle.on("exit", (code) => heard.push(code));
+    handle.on("message", (message) => heard.push(message));
+    await settle();
+    worker.emit("error", new Error("the script did not load"));
+    worker.emit("message", { type: "memory_quiescent", pid: 3 });
+    worker.emit("exit", 1);
+    await settle();
+    expect(heard).toEqual(["the script did not load"]);
+  });
+
+  // An engine may deliver a Worker's error before a message that it sent earlier.
+  it("crashed if it had begun, although nobody heard of it yet", () => {
+    const asked: string[] = [];
+    const locks = { request: (name: string) => { asked.push(name); return new Promise(() => {}); } } as unknown as LockManager;
+    const { worker, fromSupervisor, beginning } = supervise(false, locks);
+    Atomics.store(beginning, 0, 1);
+    worker.emit("error", new Error("crash"));
+    expect(kinds(fromSupervisor)).toEqual(["error"]);
+    // Its life lock tells when it can no longer have the boot area.
+    expect(asked).toEqual(["life-7"]);
+    worker.emit("message", { type: "kandelo_life_lock_held" });
+    expect(asked).toHaveLength(1);
+    expect(giveUpWorkerThatNeverBegan(beginning)).toBe(false);
+  });
+
+  it("is no refusal if the kernel had asked for its end", async () => {
+    const { worker, toSupervisor, fromSupervisor } = supervise(false);
+    toSupervisor({ type: "terminate", id: 7 });
+    await settle();
+    expect(worker.terminated).toBe(1);
+    expect(kinds(fromSupervisor)).toEqual(["exit", "terminated"]);
   });
 });
 

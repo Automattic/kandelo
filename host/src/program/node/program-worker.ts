@@ -7,6 +7,7 @@ import { isNodeWorkerInitByMessage } from "../../shared/node/worker-initializati
 import { storeNodeWorkerCode } from "../../shared/node/worker-code-cache";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "../worker-protocol";
 import { prepareDirectKernel, serveHostLookups } from "../../direct/direct-kernel-instance";
+import type { DirectKernelAttachment } from "../../direct/direct-workers";
 import { hostLookupImports } from "../../direct/host-lookup-imports";
 import { holdWorkerLifeLock } from "../../supervisor/life-lock";
 import { isKernelPortMessage, type LifeLockHeldMessage } from "../../supervisor/protocol";
@@ -52,7 +53,7 @@ if (parentPort) {
   const port = parentPort;
   // Held before the activation can attach an in-thread kernel instance and
   // until it returns; the Worker supervisor watches it (supervisor/life-lock.ts).
-  const holdLifeLock = (lifeLock: string | undefined) => holdWorkerLifeLock(lifeLock,
+  const holdLifeLock = (direct: DirectKernelAttachment | undefined) => holdWorkerLifeLock(direct,
     () => port.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
   const run = async (): Promise<void> => {
     // WHY: default process init carries Shared WebAssembly.Memory through one
@@ -82,7 +83,8 @@ if (parentPort) {
         port,
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => {
-          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          const releaseLifeLock = await holdLifeLock(init.direct);
+          if (releaseLifeLock === undefined) return undefined;
           try { return await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); storeNodeWorkerCode(init.isForkChild ? "fork-child" : "program"); }
         },
         (error) =>
@@ -94,7 +96,8 @@ if (parentPort) {
         port,
         { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => {
-          const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
+          const releaseLifeLock = await holdLifeLock(init.direct);
+          if (releaseLifeLock === undefined) return undefined;
           try { return await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
         },
         (error) =>

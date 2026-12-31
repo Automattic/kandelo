@@ -5,6 +5,7 @@
  * descriptor (stack, TLS, scratch) in kernel memory itself; the kernel keeps
  * the list of those.
  */
+import { createWorkerBeginning } from "../supervisor/life-lock";
 import type { getKernelInstanceRuntimeAccess } from "../kernel/instance";
 import type { KernelEntries, KernelWorkerEntryContext } from "../kernel/entries";
 import type { ProcessMemorySource } from "../program/process-memory-views";
@@ -39,6 +40,8 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
    * supervisor watches it (host/src/supervisor/life-lock.ts).
    */
   lifeLock: string;
+  /** Settles whether the Worker runs anything (`createWorkerBeginning`). */
+  beginning: Int32Array;
   clock: {
     timeOrigin: number;
     /** The shared realtime clock; absent when the host supplies its own time. */
@@ -158,6 +161,7 @@ export class DirectWorkers {
       // the channel and the log stays complete.
       syscalls: this.syscallsEnabled && !config.enableSyscallLog && config.syscallLogPtrWidth !== 4,
       lifeLock: `kandelo-worker-life:${this.#lifeLockScope}:${owner}`,
+      beginning: createWorkerBeginning(),
       clock: {
         timeOrigin: performance.timeOrigin,
         realtime: this.#host.realtimeClock(),

@@ -30,9 +30,10 @@ type Handler = (...args: never[]) => void;
 
 /** The in-thread kernel identity in a process or thread init (`direct`). */
 function supervisedDirect(workerData: unknown): SupervisedWorkerDirect | undefined {
-  const direct = (workerData as { direct?: { owner?: unknown; lifeLock?: unknown } } | null)?.direct;
-  if (typeof direct?.owner !== "number" || typeof direct.lifeLock !== "string") return undefined;
-  return { owner: direct.owner, lifeLock: direct.lifeLock };
+  const direct = (workerData as { direct?: { owner?: unknown; lifeLock?: unknown; beginning?: unknown } } | null)?.direct;
+  if (typeof direct?.owner !== "number" || typeof direct.lifeLock !== "string"
+      || !(direct.beginning instanceof Int32Array)) return undefined;
+  return { owner: direct.owner, lifeLock: direct.lifeLock, beginning: direct.beginning };
 }
 
 export class SupervisedWorkerAdapter implements WorkerAdapter {

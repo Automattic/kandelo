@@ -118,7 +118,9 @@ class BrowserWorkerHandle implements WorkerHandle {
       for (const h of this.handlers.get("message") ?? []) h(e.data);
     };
     worker.onerror = (e: ErrorEvent) => {
-      for (const h of this.handlers.get("error") ?? []) h(new Error(e.message));
+      // A script that does not load gives an event without a text.
+      const message = e.message || "The Worker's script did not load";
+      for (const h of this.handlers.get("error") ?? []) h(new Error(message));
       // Worker errors are unrecoverable — synthesize an exit event
       if (!this.terminated) {
         this.terminated = true;
