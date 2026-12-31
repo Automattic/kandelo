@@ -43,7 +43,9 @@
 //! writes a multisampled image (ES 3.0.6 §4.3.3), so a `FramebufferTexels`
 //! record gives that value to every sample of the pixel. The resolve of
 //! the storage is the same in the new host; a later draw that covers part
-//! of a pixel blends with equal samples.
+//! of a pixel blends with equal samples. The same record writes a storage
+//! of stencil alone: no texture has that format, so no blit brings its
+//! pixels.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -87,6 +89,11 @@ pub(crate) const STREAM_BYTES: usize =
 /// snapshot bytes for the device, and a context past this budget is not
 /// carried.
 const CONTENT_BYTES: u64 = 256 << 20;
+
+/// The row that names the texels of a storage of stencil alone, as a row of
+/// `tex::SIZED_PAIRS` names those of another storage. ES 3.0.6 Table 3.2
+/// has none: no upload makes an image of `STENCIL_INDEX8`.
+const STENCIL: (u32, u32, u32, u32) = (fb::STENCIL_INDEX8, tex::STENCIL_INDEX, tex::UNSIGNED_BYTE, 1);
 
 /// The six faces of a cube map texture.
 const CUBE_FACES: core::ops::RangeInclusive<u32> = tex::CUBE_MAP_POSITIVE_X..=tex::CUBE_MAP_NEGATIVE_Z;
@@ -291,16 +298,15 @@ pub(crate) struct Storage {
 impl Storage {
     /// The storage of `internalformat` that a record made: unsigned
     /// normalized color, floats, integers, `RGB10_A2` or `SRGB8_ALPHA8`
-    /// with one sample, depth, or depth and stencil. `None` for a storage
-    /// that `streams` does not write. No texture has stencil alone, so no
-    /// record writes a storage of `STENCIL_INDEX8`, and a
-    /// `FramebufferTexels` takes bytes and depth only.
+    /// with one sample, depth, stencil, or depth and stencil. `None` for a
+    /// storage that `streams` does not write.
     fn of(internalformat: u32, size: [i32; 2], samples: i32) -> Option<Storage> {
         let color =
             matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
         let floats = tex::sized(internalformat).is_some_and(|sized| sized.kind == tex::Kind::Float);
         let texels = samples == 0 && (floats || Storage::exact(internalformat));
-        (color || texels || fb::has_depth(internalformat)).then_some(Storage { internalformat, size, samples })
+        let held = color || texels || fb::has_depth(internalformat) || fb::has_stencil(internalformat);
+        held.then_some(Storage { internalformat, size, samples })
     }
 
     /// Whether a color storage of `internalformat` holds what the RGBA8
@@ -313,9 +319,12 @@ impl Storage {
     /// The row of ES 3.0.6 Table 3.2 that names the texels of a storage of
     /// depth, of integers, of `RGB10_A2` or of `SRGB8_ALPHA8`, its first,
     /// or of floats, its first of half floats or of floats, which hold each
-    /// value of the storage. `None` for any other unsigned normalized
-    /// color.
+    /// value of the storage, or `STENCIL` for a storage of stencil alone.
+    /// `None` for any other unsigned normalized color.
     fn pair(&self) -> Option<&'static (u32, u32, u32, u32)> {
+        if self.internalformat == fb::STENCIL_INDEX8 {
+            return Some(&STENCIL);
+        }
         let named = |pair: &&(u32, u32, u32, u32)| {
             fb::has_depth(pair.0) || Storage::exact(pair.0) || matches!(pair.2, tex::HALF_FLOAT | tex::FLOAT)
         };
@@ -347,18 +356,25 @@ impl Storage {
         Some(Storage { internalformat, size: size.map(|side| side as i32), samples })
     }
 
+    /// Whether the pixels come through a texture and a blit: a storage with
+    /// one sample that is not of stencil alone.
+    fn blitted(&self) -> bool {
+        self.samples == 0 && self.internalformat != fb::STENCIL_INDEX8
+    }
+
     /// The commands that give the pixels at entry `buffer` to the image of
     /// this storage that framebuffer `draw` holds. The pixels of a storage
-    /// with one sample come from `texture` through a blit from
+    /// that is `blitted` come from `texture` through a blit from
     /// `framebuffer`, two names that no object of the context has. A blit
     /// converts a color to the format of the image, and takes depth and
     /// stencil only from a texture of the same format, so the pixels are
-    /// exact. No blit writes a multisampled image (ES 3.0.6 §4.3.3): each
-    /// sample of a pixel of one gets the texel of the pixel.
+    /// exact. No blit writes a multisampled image (ES 3.0.6 §4.3.3), and no
+    /// texture has stencil alone: each sample of a pixel of such a storage
+    /// gets the texel of the pixel.
     fn written(self, buffer: u32, texture: u32, framebuffer: u32, draw: u32) -> Vec<Command> {
-        let Storage { internalformat, size: [width, height], samples } = self;
+        let Storage { internalformat, size: [width, height], .. } = self;
         let (level, buffer_offset) = (0, 0);
-        if samples != 0 {
+        if !self.blitted() {
             let (format, type_) = self.texels().unwrap_or((tex::RGBA, tex::UNSIGNED_BYTE));
             let texels = FramebufferTexels { framebuffer: draw, format, type_, width, height, buffer, buffer_offset };
             return alloc::vec![Command::FramebufferTexels(texels)];
@@ -403,7 +419,11 @@ impl Storage {
     /// its bit of a blit mask.
     fn points(self) -> impl Iterator<Item = (u32, u32)> {
         [
-            (fb::COLOR_ATTACHMENT0, CLEAR_COLOR_BIT, !fb::has_depth(self.internalformat)),
+            (
+                fb::COLOR_ATTACHMENT0,
+                CLEAR_COLOR_BIT,
+                !fb::has_depth(self.internalformat) && !fb::has_stencil(self.internalformat),
+            ),
             (fb::DEPTH_ATTACHMENT, CLEAR_DEPTH_BIT, fb::has_depth(self.internalformat)),
             (fb::STENCIL_ATTACHMENT, CLEAR_STENCIL_BIT, fb::has_stencil(self.internalformat)),
         ]
@@ -908,10 +928,10 @@ impl Carried {
         let depths = self.depths(live);
         let own = || self.storages().chain(depths.iter().copied());
         let pixels = own().chain(self.colors(live)).map(|(_, storage)| storage.bytes());
-        // The pixels of a storage with one sample come back through a
+        // The pixels of a storage that is `blitted` come back through a
         // texture and a framebuffer object, and a renderbuffer is attached
         // to one more to get its pixels.
-        let blitted = self.pbuffer_count != 0 || own().any(|(_, storage)| storage.samples == 0);
+        let blitted = self.pbuffer_count != 0 || own().any(|(_, storage)| storage.blitted());
         let scratch = usize::from(blitted) + usize::from(self.storages().next().is_some());
         !self.unknown
             && self.unwritten.is_empty()

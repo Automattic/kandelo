@@ -3199,7 +3199,7 @@ impl<B: Backend> Executor<B> {
         for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
             let size = storage.size.map(|side| side as u32);
             let at = match storage.texels() {
-                Some(texels) if fb::has_depth(storage.internalformat) => {
+                Some(texels) if fb::has_depth(storage.internalformat) || fb::has_stencil(storage.internalformat) => {
                     let (internalformat, samples) = (storage.internalformat, storage.samples);
                     self.backend.renderbuffer_depth_read(context, renderbuffer, size, internalformat, samples, texels)?
                 }
@@ -5714,7 +5714,7 @@ fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(
             if !t.valid() {
                 return Err(EINVAL);
             }
-            let need = tex::es3_tight_bytes(t.width, t.height, 1, t.format, t.type_).ok_or(EINVAL)?;
+            let need = u64::from(t.texel_bytes().ok_or(EINVAL)?) * t.width as u64 * t.height as u64;
             source_holds(view, t.buffer, t.buffer_offset, need)?;
         }
         Command::SetState(block) => {

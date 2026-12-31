@@ -1065,6 +1065,10 @@ pub mod tex {
     pub const RGBA_INTEGER: u32 = 0x8D99;
     pub const DEPTH_COMPONENT: u32 = 0x1902;
     pub const DEPTH_STENCIL: u32 = 0x84F9;
+    /// The format of stencil indices alone. No OpenGL ES 3.0 upload takes
+    /// it (ES 3.1 §8.4.2 pairs it with `UNSIGNED_BYTE`); a
+    /// `FramebufferTexels` record does.
+    pub const STENCIL_INDEX: u32 = 0x1901;
 
     /// ES 3.0.6 Table 3.4: every pixel type an OpenGL ES 3.0 upload names.
     pub const ES3_TYPES: [u32; 16] = [
@@ -3887,7 +3891,8 @@ impl RenderbufferStorageMultisample {
 /// pixels of the framebuffer from its origin. `RGBA` texels go to every
 /// sample of the color that its draw buffer 0 names, `DEPTH_COMPONENT`
 /// texels to every sample of its depth, and `DEPTH_STENCIL` texels to every
-/// sample of its depth and of its stencil. No fragment operation applies.
+/// sample of its depth and of its stencil, and `STENCIL_INDEX` texels to
+/// every sample of its stencil. No fragment operation applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FramebufferTexels {
     pub framebuffer: u32,
@@ -3900,12 +3905,14 @@ pub struct FramebufferTexels {
 }
 
 impl FramebufferTexels {
-    /// The bytes of one texel: 4 of `RGBA` bytes, or those of the pair of a
-    /// depth or a depth-stencil format (ES 3.0.6 Table 3.2). `None` for a
-    /// pair that the record does not take.
+    /// The bytes of one texel: 4 of `RGBA` bytes, 1 of a `STENCIL_INDEX`
+    /// byte, or those of the pair of a depth or a depth-stencil format (ES
+    /// 3.0.6 Table 3.2). `None` for a pair that the record does not take.
     pub fn texel_bytes(&self) -> Option<u32> {
-        if (self.format, self.type_) == (tex::RGBA, tex::UNSIGNED_BYTE) {
-            return Some(4);
+        match (self.format, self.type_) {
+            (tex::RGBA, tex::UNSIGNED_BYTE) => return Some(4),
+            (tex::STENCIL_INDEX, tex::UNSIGNED_BYTE) => return Some(1),
+            _ => {}
         }
         let depth = |&&(internalformat, format, type_, _): &&(u32, u32, u32, u32)| {
             fb::has_depth(internalformat) && (format, type_) == (self.format, self.type_)
@@ -6876,12 +6883,14 @@ mod tests {
     }
 
     #[test]
-    fn a_framebuffer_texels_record_takes_rgba_bytes_and_the_pairs_of_depth() {
+    fn a_framebuffer_texels_record_takes_rgba_bytes_stencil_bytes_and_the_pairs_of_depth() {
         let texels = FramebufferTexels {
             framebuffer: 0, format: tex::RGBA, type_: tex::UNSIGNED_BYTE, width: 1, height: 1, buffer: 0, buffer_offset: 0,
         };
         let bytes = |format, type_| FramebufferTexels { format, type_, ..texels }.texel_bytes();
         assert_eq!(bytes(tex::RGBA, tex::UNSIGNED_BYTE), Some(4));
+        assert_eq!(bytes(tex::STENCIL_INDEX, tex::UNSIGNED_BYTE), Some(1));
+        assert_eq!(bytes(tex::STENCIL_INDEX, tex::UNSIGNED_INT_24_8), None);
         assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT), Some(2));
         assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::UNSIGNED_INT), Some(4));
         assert_eq!(bytes(tex::DEPTH_COMPONENT, tex::FLOAT), Some(4));

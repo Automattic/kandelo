@@ -108,22 +108,22 @@ for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a
   });
 }
 
-// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a renderbuffer of stencil alone,
+// GL_CONTEXT_LOST_KHR (0x507) for a context that holds an EGLImage of a renderbuffer,
 // which a checkpoint does not carry: the program makes a new context. Its
 // ES3 context, with a multisampled framebuffer object, is not lost.
 for (const painted of [
   {
     name: "keep the GL context of a copy, and the pixels that it drew in a GPU buffer object",
     args: ["probe"],
-    runs: 38,
-    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfloats 0.400 0.600 0.800 1.000\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nsampled 77 77 77 99\nhalf-float 51 102 153 255\n"
+    runs: 39,
+    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\npacked 132 130 255 255\nrenderbuffer 102 153 204 255\nfloats 0.400 0.600 0.800 1.000\nfarther 102 153 204 255\nnearer 204 153 102 255\nsurface-farther 102 153 204 255\nsurface-nearer 204 153 102 255\nother 102 153 204 255\nsame 204 153 102 255\nstencil-other 102 153 204 255\nstencil-same 204 153 102 255\nsampled 77 77 77 99\nhalf-float 51 102 153 255\n"
       + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\n"
       + "kept 204 153 102 255\n",
     stderr: "",
   },
   {
     name: "lose a GL context that holds what the checkpoint does not carry, and keep the GPU buffer object",
-    args: ["probe", "stencil"],
+    args: ["probe", "image"],
     runs: 16,
     second: "status 0x507\n"
       + "multisample-status 0x0\nmultisample 102 153 204 255\nmultisample-farther 102 153 204 255\nmultisample-nearer 204 153 102 255\nmultisample-other 102 153 204 255\nmultisample-same 204 153 102 255\ndepth-texture-farther 102 153 204 255\ndepth-texture-nearer 204 153 102 255\nintegers 1 20 200 255\nlayer 21 22 23 24\n"
@@ -203,7 +203,7 @@ for (const painted of [
     // stream, and the record that names it. The ES3 context of the program
     // is carried in both cases, with fourteen runs.
     expect(result.device).toHaveLength(painted.runs);
-    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 38 ? 24 : 12), 64 * 64 * 4]);
+    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 39 ? 24 : 12), 64 * 64 * 4]);
     expect(result.second).toBe(painted.second);
     expect(result.status).toBe(0);
   } finally {

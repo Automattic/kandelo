@@ -1801,8 +1801,12 @@ packs each depth and stencil index into a texel of the type that OpenGL ES
 3.0 uploads into the format (`depth_stencil::join_texel`), and rounds an
 unsigned normalized depth to the nearest of its 16 or 24 bits. The streams
 upload the texels into a texture of the format of the renderbuffer and
-blit depth and stencil into the renderbuffer. No texture has stencil
-alone, so a renderbuffer with a storage of `STENCIL_INDEX8` is not carried.
+blit depth and stencil into the renderbuffer. A renderbuffer with a
+storage of `STENCIL_INDEX8` is carried too. The backend reads its stencil
+with the same 8 draws, and the executor keeps one byte for each pixel. No
+texture has stencil alone, so no blit brings those bytes back: the streams
+hold a `FramebufferTexels` record of `STENCIL_INDEX` bytes, and the backend
+draws them into the stencil, as it does for a multisampled storage.
 The depth and stencil of a pbuffer and of a window are read the same way,
 as `DEPTH_COMPONENT24` or `DEPTH24_STENCIL8`, and the streams blit them
 into the surface while it is bound. A window has no color buffer only
@@ -8077,8 +8081,10 @@ stencil and one of color, each times the sample count.
 Version 25 adds `FramebufferTexels` (op 96): texels from an entry of the
 buffer table for every sample of each pixel of a framebuffer object, or of
 the bound surface for 0. `RGBA` bytes go to the color that draw buffer 0
-names, `DEPTH_COMPONENT` texels to the depth, and `DEPTH_STENCIL` texels
-to the depth and the stencil; the pair is `RGBA` with `UNSIGNED_BYTE` or
+names, `DEPTH_COMPONENT` texels to the depth, `DEPTH_STENCIL` texels
+to the depth and the stencil, and `STENCIL_INDEX` texels to the stencil
+alone; the pair is `RGBA` with `UNSIGNED_BYTE`, `STENCIL_INDEX` with
+`UNSIGNED_BYTE`, or
 the pair of a depth or depth-stencil format (ES 3.0.6 Table 3.2). No
 fragment operation applies. OpenGL ES 3.0 writes a multisampled image only
 with a draw or a clear, so the backend draws the texels, with the draws of

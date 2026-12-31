@@ -320,7 +320,7 @@ exports! {
         |b| b.framebuffer_color(context, framebuffer, [width, height], &guest(ptr, len));
     be_framebufferDepthStencil(context: u32, framebuffer: u32, x: i32, y: i32, width: i32, height: i32,
         depth: *const f32, depth_bytes: usize, stencil: *const u8, stencils: usize) => |b| {
-        let depth = unsafe { slice(depth, depth_bytes / 4) };
+        let depth = (!depth.is_null()).then(|| unsafe { slice(depth, depth_bytes / 4) });
         let stencil = (!stencil.is_null()).then(|| unsafe { slice(stencil, stencils) });
         b.framebuffer_depth_stencil(context, framebuffer, [x, y, width, height], depth, stencil)
     };

@@ -20,6 +20,7 @@ const TEXTURE = 0x1702, DEPTH_BIT = 0x100, STENCIL_BIT = 0x400, DEPTH_ATTACHMENT
 const DEPTH_COMPONENT = 0x1902, DEPTH_COMPONENT16 = 0x81a5, DEPTH_COMPONENT24 = 0x81a6, UNSIGNED_SHORT = 0x1403;
 const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, UNSIGNED_INT_24_8 = 0x84fa;
 const RGBA16F = 0x881a, HALF_FLOAT = 0x140b, HALF_FLOAT_OES = 0x8d61;
+const STENCIL_INDEX = 0x1901, STENCIL_INDEX8 = 0x8d48;
 const RGBA8UI = 0x8d7c, RGBA_INTEGER = 0x8d99, COLOR = 0x1800, CLEAR_UINT = 2;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
@@ -340,6 +341,62 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
     expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 1, Float32Array.of(0), null), 'a depth for each pixel').toBe(-EINVAL);
     expect(b.framebufferDepthStencil(1, 9, 0, 0, 1, 1, Float32Array.of(0), null), 'no such framebuffer').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['one sample', 0],
+    ['4 samples', 4],
+  ])('gives a renderbuffer of stencil alone with %s of a second renderer the stencil of the first one', (_name, samples) => {
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      const stored = samples
+        ? b.renderbufferStorageMultisample(1, 2, samples, STENCIL_INDEX8, 4, 2)
+        : b.renderbufferStorage(1, 2, STENCIL_INDEX8, 4, 2);
+      expect(stored).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      expect(b.framebufferAttach(1, 3, STENCIL_ATTACHMENT, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.bindFramebuffer(1, 3);
+    for (const [rect, index] of [[[0, 0, 4, 2], 0xa5], [[3, 0, 1, 1], 0x0f]] as const) {
+      frozen.b.setEnabled(1, SCISSOR_TEST, true);
+      frozen.b.scissor(1, ...rect);
+      frozen.b.clearStencil(1, index);
+      expect(frozen.b.clear(1, STENCIL_BIT)).toBe(0);
+    }
+    const texels = [0xa5, 0xa5, 0xa5, 0x0f, 0xa5, 0xa5, 0xa5, 0xa5];
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, STENCIL_INDEX8, STENCIL_INDEX, UNSIGNED_BYTE, samples)).toBe(0);
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, STENCIL_INDEX8, STENCIL_INDEX, UNSIGNED_BYTE, samples), 'a read leaves the renderbuffer as it was')
+      .toBe(texels.length);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([texels, texels]);
+    expect(frozen.gl.getError()).toBe(0);
+    // No texture has stencil alone, so no blit brings the texels of the
+    // checkpoint: the renderer draws them into every sample.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 2, null, Uint8Array.from(texels))).toBe(0);
+    expect(b.renderbufferDepthRead(1, 2, 4, 2, STENCIL_INDEX8, STENCIL_INDEX, UNSIGNED_BYTE, samples)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 1, null, Uint8Array.of(0)), 'a stencil index for each pixel').toBe(-EINVAL);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('writes stencil alone into a renderbuffer of depth and stencil, and leaves its depth', () => {
+    const { b, gl } = renderer(3, false);
+    expect(b.createRenderbuffer(1, 2)).toBe(0);
+    expect(b.renderbufferStorage(1, 2, DEPTH24_STENCIL8, 4, 2)).toBe(0);
+    expect(b.createFramebuffer(1, 3)).toBe(0);
+    for (const point of [DEPTH_ATTACHMENT, STENCIL_ATTACHMENT]) {
+      expect(b.framebufferAttach(1, 3, point, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    }
+    b.bindFramebuffer(1, 3);
+    b.clearDepth(1, 0.25);
+    expect(b.clear(1, DEPTH_BIT | STENCIL_BIT)).toBe(0);
+    expect(b.framebufferDepthStencil(1, 3, 0, 0, 4, 2, null, new Uint8Array(8).fill(0xa5))).toBe(0);
+    expect(b.renderbufferDepthRead(1, 2, 4, 2, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, 0)).toBe(0);
+    expect(Array.from(b.kept()[0]!)).toEqual(Array.from({ length: 8 }, () => [0xa5, 0x00, 0x00, 0x40]).flat());
     expect(gl.getError()).toBe(0);
   });
 

@@ -174,7 +174,7 @@ impl WebglBackend {
     fn depth_read(&mut self, from: u32, size: [u32; 2], internalformat: u32, samples: i32, texels: (u32, u32))
         -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
-        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, texels.0, texels.1).ok_or(EINVAL)? as usize;
+        let texel = crate::depth_stencil::texel_bytes(texels.1);
         self.alive()?;
         let Self { held, copies, .. } = self;
         let resolved = if samples == 0 { None } else { Some(copies.resolved(held, from, internalformat, width, height)?) };
@@ -702,19 +702,20 @@ impl Backend for WebglBackend {
         copies.color_by_draw(held, target, width, height, Source::guest(Some(src)))
     }
 
-    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: Option<&[f32]>,
         stencil: Option<&[u8]>) -> Result<(), i32> {
         let lost = self.is_lost();
         let Self { contexts, held, copies, .. } = self;
         let target = contexts.get(context).ok_or(ENOENT)?.framebuffer(framebuffer)?;
         let texels = i64::from(rect[2]) * i64::from(rect[3]);
-        if depth.len() as i64 != texels || stencil.is_some_and(|stencil| stencil.len() as i64 != texels) {
+        let lengths = [depth.map(<[f32]>::len), stencil.map(<[u8]>::len)];
+        if lengths.into_iter().flatten().any(|len| len as i64 != texels) {
             return Err(EINVAL);
         }
         if lost {
             return Err(EIO);
         }
-        copies.framebuffer_depth_stencil_by_draw(held, target, rect, bytes_of(depth), stencil)
+        copies.framebuffer_depth_stencil_by_draw(held, target, rect, depth.map(bytes_of), stencil)
     }
 
     fn invalidate_framebuffer(&mut self, context: u32, i: &InvalidateFramebuffer) -> Result<(), i32> {

@@ -11,7 +11,8 @@
  * prints "drawn r g b a", the pixel it reads back, sets another clear
  * color, clears an RGBA4 renderbuffer of one pixel and an RGBA16F
  * renderbuffer of one pixel with it and a
- * renderbuffer of 16 bits of depth to the depth 0.25, clears the depth of
+ * renderbuffer of 16 bits of depth to the depth 0.25, clears a renderbuffer
+ * of stencil alone to 0xa5, clears the depth of
  * its pbuffer to 0.25 and the stencil to 0xa5, gives a
  * texture, each face of a cube map texture, a texture of RGB bytes, a
  * texture of RGB 5-6-5 shorts, a texture of luminance-alpha bytes and a
@@ -23,8 +24,8 @@
  * first context current again.
  * It prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
- * argument "stencil" the first context also holds a renderbuffer of
- * stencil alone, which a machine checkpoint does not carry.
+ * argument "image" the first context also holds an EGLImage of its RGBA4
+ * renderbuffer, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -48,7 +49,10 @@
  * "surface-nearer r g b a". It clears the color again, draws with a stencil
  * test that passes where the stencil is 0xa4 and prints "other r g b a":
  * the clear color. It draws where the stencil is 0xa5 and prints
- * "same r g b a": the color of the uniform. No framebuffer object takes a luminance-alpha
+ * "same r g b a": the color of the uniform. With the renderbuffer of
+ * stencil alone as the stencil of the framebuffer object it clears the
+ * color, draws with the same two stencil tests and prints
+ * "stencil-other r g b a" and "stencil-same r g b a". No framebuffer object takes a luminance-alpha
  * texture, so it draws the triangle into the first texture with a program
  * that samples the luminance-alpha texture, and prints "sampled r g b a".
  * It draws again with the texture of half floats and prints
@@ -83,6 +87,7 @@
 #include <GLES3/gl3.h>
 #include <fcntl.h>
 #include <gbm.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -283,7 +288,7 @@ int main(int argc, char **argv) {
   glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
   GLint bound;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
-  GLuint renderbuffer, floats, depth, scratch;
+  GLuint renderbuffer, floats, depth, stencil, scratch;
   glGenRenderbuffers(1, &renderbuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
   glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 1, 1);
@@ -293,6 +298,9 @@ int main(int argc, char **argv) {
   glGenRenderbuffers(1, &depth);
   glBindRenderbuffer(GL_RENDERBUFFER, depth);
   glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 1, 1);
+  glGenRenderbuffers(1, &stencil);
+  glBindRenderbuffer(GL_RENDERBUFFER, stencil);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, 1, 1);
   glGenFramebuffers(1, &scratch);
   glBindFramebuffer(GL_FRAMEBUFFER, scratch);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
@@ -301,9 +309,10 @@ int main(int argc, char **argv) {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, floats);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencil);
   glClearStencil(0xa5);
+  glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
   glBindFramebuffer(GL_FRAMEBUFFER, bound);
   glDeleteFramebuffers(1, &scratch);
@@ -342,11 +351,10 @@ int main(int argc, char **argv) {
   glBindTexture(GL_TEXTURE_2D, half_float);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, half_float_texel);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  if (argc > 1 && strcmp(argv[1], "stencil") == 0) {
-    GLuint stencil;
-    glGenRenderbuffers(1, &stencil);
-    glBindRenderbuffer(GL_RENDERBUFFER, stencil);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, 1, 1);
+  if (argc > 1 && strcmp(argv[1], "image") == 0) {
+    EGLClientBuffer source = (EGLClientBuffer)(uintptr_t)renderbuffer;
+    if (eglCreateImageKHR(dpy, eglGetCurrentContext(), EGL_GL_RENDERBUFFER_KHR, source, NULL) == EGL_NO_IMAGE_KHR)
+      return fail("eglCreateImageKHR", eglGetError());
   }
   glFinish();
   EGLSurface first_surface = eglGetCurrentSurface(EGL_DRAW), sampled_surface;
@@ -416,8 +424,17 @@ int main(int argc, char **argv) {
     glStencilFunc(GL_EQUAL, 0xa5, 0xff);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("same")) return 1;
-    glDisable(GL_STENCIL_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencil);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glStencilFunc(GL_EQUAL, 0xa4, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("stencil-other")) return 1;
+    glStencilFunc(GL_EQUAL, 0xa5, 0xff);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("stencil-same")) return 1;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+    glDisable(GL_STENCIL_TEST);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     glUseProgram(program_of("precision mediump float; uniform sampler2D gray; void main() { gl_FragColor = texture2D(gray, vec2(0.5)); }"));
     glBindTexture(GL_TEXTURE_2D, gray);

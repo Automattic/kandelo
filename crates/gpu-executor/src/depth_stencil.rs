@@ -18,8 +18,8 @@
 //! names for the format of the pixel.
 //!
 //! A `FramebufferTexels` record carries texels for every sample of the
-//! pixels of a framebuffer. The executor splits those of depth in the same
-//! way, whatever their type, and the backend writes them
+//! pixels of a framebuffer. The executor splits those of depth and of
+//! stencil in the same way, whatever their type, and the backend writes them
 //! (`Backend::framebuffer_depth_stencil`); texels of color go to the
 //! backend as they are (`Backend::framebuffer_color`).
 
@@ -35,8 +35,9 @@ use crate::{COPY_CHUNK_BYTES, EINVAL, ENOMEM, Executor, covering_at, errno};
 const TEXEL: usize = 8;
 
 /// The bytes of one texel of `type_`, a type that `join_texel` writes.
-fn texel_bytes(type_: u32) -> usize {
+pub(crate) fn texel_bytes(type_: u32) -> usize {
     match type_ {
+        tex::UNSIGNED_BYTE => 1,
         tex::UNSIGNED_SHORT => 2,
         tex::UNSIGNED_INT | tex::UNSIGNED_INT_24_8 | tex::FLOAT => 4,
         _ => TEXEL,
@@ -45,7 +46,7 @@ fn texel_bytes(type_: u32) -> usize {
 
 /// Split tight texels of `type_`, a type that `join_texel` writes, into
 /// their depth in [0, 1] and their stencil index, one of each per texel:
-/// 0 for a type that has no stencil. A float depth is clamped, and a NaN
+/// 0 for a type that has no stencil or no depth. A float depth is clamped, and a NaN
 /// depth, which ES 3.0 gives no value (§2.1.1), is written as 0. An
 /// unsigned normalized depth is the float nearest to its 16 bits or to its
 /// top 24 bits.
@@ -59,6 +60,7 @@ pub(crate) fn split_texels(texels: &[u8], type_: u32, depth: &mut [f32], stencil
             if !(value >= 0.0) { 0.0 } else { value.min(1.0) }
         };
         (*d, *s) = match type_ {
+            tex::UNSIGNED_BYTE => (0.0, texel[0]),
             tex::UNSIGNED_SHORT => (unorm(u32::from(u16::from_le_bytes([texel[0], texel[1]])), 16), 0),
             tex::UNSIGNED_INT => (unorm(word() >> 8, 24), 0),
             tex::UNSIGNED_INT_24_8 => (unorm(word() >> 8, 24), texel[0]),
@@ -71,13 +73,15 @@ pub(crate) fn split_texels(texels: &[u8], type_: u32, depth: &mut [f32], stencil
 
 /// Write the texel of `type_` that holds `depth`, clamped to [0, 1], and
 /// `stencil` into `out`: the type of a row of ES 3.0.6 Table 3.2 for a
-/// depth or a depth-stencil format. An unsigned normalized depth is rounded
+/// depth or a depth-stencil format, or `UNSIGNED_BYTE`, which holds the
+/// stencil alone. An unsigned normalized depth is rounded
 /// to the nearest of its 16 or 24 bits. `UNSIGNED_INT` holds 24 bits of
 /// depth and their top 8 bits again below them, so a renderer that takes
 /// the top 24 bits and one that scales all 32 store the same depth.
 pub(crate) fn join_texel(depth: f32, stencil: u8, type_: u32, out: &mut [u8]) {
     let unorm = |bits: u32| (f64::from(depth.clamp(0.0, 1.0)) * f64::from((1u32 << bits) - 1) + 0.5) as u32;
     match type_ {
+        tex::UNSIGNED_BYTE => out[0] = stencil,
         tex::UNSIGNED_SHORT => out[..2].copy_from_slice(&(unorm(16) as u16).to_le_bytes()),
         tex::UNSIGNED_INT => out[..4].copy_from_slice(&(unorm(24) << 8 | unorm(24) >> 16).to_le_bytes()),
         tex::UNSIGNED_INT_24_8 => out[..4].copy_from_slice(&(unorm(24) << 8 | u32::from(stencil)).to_le_bytes()),
@@ -125,11 +129,12 @@ impl<B: Backend> Executor<B> {
             covering_at(view, t.buffer, t.buffer_offset, need, &mut src)?;
             return self.backend.framebuffer_color(context, t.framebuffer, [t.width, t.height], &src).map_err(errno);
         }
-        let both = t.format == tex::DEPTH_STENCIL;
+        let (depths, stencils) = (t.format != tex::STENCIL_INDEX, t.format != tex::DEPTH_COMPONENT);
         let source = (t.buffer, t.buffer_offset, t.type_);
         self.depth_stencil_rows(view, source, [t.width, t.height, 1], |backend, _, y, rows, depth, stencil| {
             let rect = [0, y, t.width, rows];
-            backend.framebuffer_depth_stencil(context, t.framebuffer, rect, depth, both.then_some(stencil))
+            let (depth, stencil) = (depths.then_some(depth), stencils.then_some(stencil));
+            backend.framebuffer_depth_stencil(context, t.framebuffer, rect, depth, stencil)
         })
     }
 
@@ -207,6 +212,13 @@ mod tests {
     }
 
     #[test]
+    fn texels_of_stencil_alone_split_into_their_bytes_and_no_depth() {
+        let (mut depth, mut stencil) = ([9.0f32; 3], [9u8; 3]);
+        split_texels(&[0, 0x5A, 0xFF], tex::UNSIGNED_BYTE, &mut depth, &mut stencil);
+        assert_eq!((depth, stencil), ([0.0; 3], [0, 0x5A, 0xFF]));
+    }
+
+    #[test]
     fn texels_of_each_type_split_into_the_depth_and_the_stencil_that_made_them() {
         for type_ in [tex::UNSIGNED_SHORT, tex::UNSIGNED_INT, tex::UNSIGNED_INT_24_8, tex::FLOAT] {
             let stencil = if type_ == tex::UNSIGNED_INT_24_8 { 0x5A } else { 0 };
@@ -231,6 +243,7 @@ mod tests {
             join_texel(depth, 0x5A, type_, &mut out);
             out
         };
+        assert_eq!(texel(1.0, tex::UNSIGNED_BYTE), [0x5A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA]);
         assert_eq!(texel(1.0, tex::UNSIGNED_SHORT), [0xFF, 0xFF, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA]);
         assert_eq!(texel(0.5, tex::UNSIGNED_SHORT)[..2], 0x8000u16.to_le_bytes());
         assert_eq!(texel(1.0, tex::UNSIGNED_INT)[..4], u32::MAX.to_le_bytes());

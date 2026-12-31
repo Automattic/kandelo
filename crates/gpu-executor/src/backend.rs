@@ -319,8 +319,9 @@ pub trait Backend {
     /// As `framebuffer_color`, for the depth and the stencil of the
     /// framebuffer in rectangle `rect` (x, y, width, height): `depth` is
     /// the depth of each pixel, in rows, bottom row first, and `stencil`
-    /// its stencil index. With no `stencil` only the depth is written.
-    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+    /// its stencil index. With no `depth` only the stencil is written, and
+    /// with no `stencil` only the depth.
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: Option<&[f32]>,
         stencil: Option<&[u8]>) -> Result<(), i32>;
     /// Make the attachments `invalidate.attachments` names (bit `i` for
     /// `fb::ATTACHMENTS[i]`) of framebuffer object `invalidate.framebuffer`
@@ -865,7 +866,9 @@ pub trait Backend {
     /// Append the tight rows of the depth and the stencil of the pixels of
     /// `renderbuffer` of `context`, whose storage is `internalformat` with
     /// `samples` samples, as texels of the format and type `texels` (a
-    /// pair that `tex::SIZED_PAIRS` gives `internalformat`), bottom row
+    /// pair that `tex::SIZED_PAIRS` gives `internalformat`, or
+    /// `tex::STENCIL_INDEX` of `tex::UNSIGNED_BYTE` for a storage of
+    /// `fb::STENCIL_INDEX8`), bottom row
     /// first, to the snapshot bytes the shell keeps: where they begin
     /// there. A pixel of a multisampled storage is the resolve of its
     /// samples.
@@ -1450,7 +1453,7 @@ pub enum Call {
         context: u32,
         framebuffer: u32,
         rect: [i32; 4],
-        depth: Vec<f32>,
+        depth: Option<Vec<f32>>,
         stencil: Option<Vec<u8>>,
     },
     BindFramebuffer {
@@ -2250,9 +2253,9 @@ impl Backend for RecordingBackend {
         self.record(Call::FramebufferColor { context, framebuffer, size, src: src.to_vec() })?;
         Ok(())
     }
-    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: &[f32],
+    fn framebuffer_depth_stencil(&mut self, context: u32, framebuffer: u32, rect: [i32; 4], depth: Option<&[f32]>,
         stencil: Option<&[u8]>) -> Result<(), i32> {
-        let (depth, stencil) = (depth.to_vec(), stencil.map(<[u8]>::to_vec));
+        let (depth, stencil) = (depth.map(<[f32]>::to_vec), stencil.map(<[u8]>::to_vec));
         self.record(Call::FramebufferDepthStencil { context, framebuffer, rect, depth, stencil })?;
         Ok(())
     }
@@ -2330,9 +2333,8 @@ impl Backend for RecordingBackend {
         samples: i32, texels: (u32, u32)) -> Result<u32, i32> {
         let [width, height] = size;
         self.record(Call::RenderbufferDepthRead { context, renderbuffer, width, height, internalformat, samples, texels })?;
-        let (format, type_) = texels;
-        let texel = kgpu_stream::tex::es3_pixel_bytes(internalformat, format, type_).ok_or(-(Errno::EINVAL as i32))?;
-        self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
+        let texel = crate::depth_stencil::texel_bytes(texels.1);
+        self.snapshot_keep(&alloc::vec![0; (width * height) as usize * texel])
     }
     fn renderbuffer_texel_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2], texels: (u32, u32))
         -> Result<u32, i32> {
