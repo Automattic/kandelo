@@ -34,11 +34,7 @@ fn copy(
     image: ImageGeometry,
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
-    let source = HostImageSource {
-        byte_source: core::cell::RefCell::new(byte_source),
-        len: image.image_len,
-        pages: None,
-    };
+    let source = HostImageSource::new(image.image_len, byte_source);
     let mut buffer = IoBuffer::try_filled(16 * BLOCK_BYTES, 0)?;
     let mut offset = 0;
     while offset < image.image_len {

@@ -181,10 +181,9 @@ pub trait HostIO {
         Err(Errno::EOPNOTSUPP)
     }
     /// Read up to `buf.len()` bytes at `offset` from the raw bytes of the VFS
-    /// image this kernel booted from. This is the seam that lets the kernel
-    /// parse its own image (`rootfs::load_image`) rather than consume a tree the
-    /// host walked and re-encoded for it: the host stops resolving names and
-    /// becomes a positioned byte window over one container it already holds.
+    /// image this kernel booted from. The kernel reads the names and the files
+    /// of a computer that is not saved from it (`rootfs::mount_image_in_memory`),
+    /// and the host is only a positioned byte window over it.
     /// There is exactly one image per kernel, so no id is carried.
     ///
     /// Returns the number of bytes read (0 at end of image). Defaults to

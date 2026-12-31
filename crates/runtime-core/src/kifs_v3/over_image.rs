@@ -4,6 +4,7 @@
 //! where its tree is. So the image can stay where it is, unchanged and not
 //! copied: a second file has the superblocks and what the volume adds.
 use super::{Errno, PositionedStorage, STORAGE_START};
+use crate::positioned_storage::LookAtPage;
 use alloc::boxed::Box;
 
 pub(crate) struct OverImage {
@@ -74,6 +75,13 @@ impl PositionedStorage for OverImage {
             }
             // A volume never changes what it wrote.
             _ => Err(Errno::EIO),
+        }
+    }
+
+    fn look_at_page(&mut self, offset: u64, check: u32, look: &mut LookAtPage<'_>) -> bool {
+        match self.place(offset).0 {
+            Place::Image(at) => self.image.look_at_page(at, check, look),
+            Place::Added(at) => self.added.look_at_page(at, check, look),
         }
     }
 

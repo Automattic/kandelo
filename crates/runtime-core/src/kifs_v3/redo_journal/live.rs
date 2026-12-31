@@ -4,18 +4,30 @@
 //! committed volume ends. Sync writes only the journal. When either is full,
 //! [`KifsNamespace::checkpoint`] writes the tail into the volume and starts the
 //! journal over.
-use super::{RedoJournal, root_identity};
+use super::{RedoJournal, kept::Kept, root_identity};
 use crate::IoBuffer;
 use crate::filesystem_tree::{CHILD_BYTES, PAGE_BYTES, Page, PageRef};
 use crate::kifs_v3::{
+    DEFAULT_VOLUME_BLOCKS,
     AppendWindow, BLOCK_BYTES, BLOCK_UNITS, CHECKPOINT_APPEND_WINDOW_BYTES, KifsNamespace, KifsVolume,
-    LIVE_BLOCK_DIGEST, append, checksum, offset, page_cache::PageCache,
+    LIVE_DIGEST, append, checksum, offset, page_cache::PageCache,
 };
-use crate::positioned_storage::PositionedStorage;
+use crate::positioned_storage::{LookAtPage, PositionedStorage};
 use alloc::boxed::Box;
 use wasm_posix_shared::Errno;
 
 const LIVE_TAIL_LIMIT: usize = 8 * 1024 * 1024;
+/// The largest single edit fits into this: a write of
+/// [`MAX_BATCH_WRITE_BYTES`](super::MAX_BATCH_WRITE_BYTES), and its index.
+const SMALLEST_TAIL_LIMIT: usize = 3584 * 1024;
+const _: () = assert!(super::MAX_BATCH_WRITE_BYTES + 256 * 1024 <= SMALLEST_TAIL_LIMIT);
+
+/// How long the buffer may get. It is charged twice its size, and only an edit
+/// writes it out when memory runs short. So on a small kernel, half of what may
+/// be used stays free for everything else.
+fn tail_limit() -> usize {
+    (crate::io_buffer::IO_MEMORY.usage().1 / 4).clamp(SMALLEST_TAIL_LIMIT, LIVE_TAIL_LIMIT)
+}
 /// The tail grows by pieces, so that it never needs room for a copy of itself.
 const PIECE_BYTES: usize = 64 * 1024;
 
@@ -28,45 +40,83 @@ pub(crate) struct MountStorage {
 
 struct Tail {
     start: u64,
-    length: usize,
-    pieces: IoBuffer<IoBuffer<u8>>,
+    length: u64,
+    bytes: TailBytes,
+}
+
+enum TailBytes {
+    /// Until a checkpoint: a buffer, and at most [`tail_limit`].
+    Buffer(IoBuffer<IoBuffer<u8>>),
+    /// As long as the computer runs: the contents of its files.
+    Kept(Kept),
 }
 
 impl Tail {
     fn at(end: u64) -> Self {
         // The end was checked when the volume reached it.
         let start = offset(end).expect("a valid volume end");
-        Self { start, length: 0, pieces: IoBuffer::new() }
+        Self { start, length: 0, bytes: TailBytes::Buffer(IoBuffer::new()) }
     }
 
-    fn read(&self, at: usize, dst: &mut [u8]) -> Result<(), Errno> {
-        at.checked_add(dst.len()).filter(|&end| end <= self.length).ok_or(Errno::EIO)?;
+    fn kept(end: u64) -> Self {
+        Self { bytes: TailBytes::Kept(Kept::default()), ..Self::at(end) }
+    }
+
+    fn read(&self, at: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        at.checked_add(dst.len() as u64).filter(|&end| end <= self.length).ok_or(Errno::EIO)?;
+        let pieces = match &self.bytes {
+            TailBytes::Kept(kept) => return kept.read(at, dst),
+            TailBytes::Buffer(pieces) => pieces,
+        };
+        let at = at as usize;
         let mut read = 0;
         while read < dst.len() {
             let (piece, within) = ((at + read) / PIECE_BYTES, (at + read) % PIECE_BYTES);
             let count = (PIECE_BYTES - within).min(dst.len() - read);
-            dst[read..read + count].copy_from_slice(&self.pieces[piece][within..within + count]);
+            dst[read..read + count].copy_from_slice(&pieces[piece][within..within + count]);
             read += count;
         }
         Ok(())
     }
 
+    /// The bytes of the index page at `at`, in one or two parts.
+    fn page_parts(&self, at: u64) -> Option<(&[u8], &[u8])> {
+        match &self.bytes {
+            TailBytes::Kept(kept) => kept.page_parts(at),
+            TailBytes::Buffer(pieces) => {
+                let at = at as usize;
+                let page = pieces.get(at / PIECE_BYTES)?.get(at % PIECE_BYTES..)?.get(..PAGE_BYTES)?;
+                Some((page, &[]))
+            }
+        }
+    }
+
     /// EAGAIN when the tail is full: a checkpoint empties it. A write that
     /// memory has no room for changes nothing.
-    fn write(&mut self, at: usize, src: &[u8]) -> Result<(), Errno> {
+    fn write(&mut self, at: u64, src: &[u8]) -> Result<(), Errno> {
         if at > self.length {
             return Err(Errno::EIO);
         }
-        let end = at.checked_add(src.len()).filter(|&end| end <= LIVE_TAIL_LIMIT).ok_or(Errno::EAGAIN)?;
-        while self.pieces.len() * PIECE_BYTES < end {
-            self.pieces.try_push(IoBuffer::try_filled(PIECE_BYTES, 0)?)?;
-        }
-        let mut written = 0;
-        while written < src.len() {
-            let (piece, within) = ((at + written) / PIECE_BYTES, (at + written) % PIECE_BYTES);
-            let count = (PIECE_BYTES - within).min(src.len() - written);
-            self.pieces[piece][within..within + count].copy_from_slice(&src[written..written + count]);
-            written += count;
+        let end = at.checked_add(src.len() as u64).ok_or(Errno::EAGAIN)?;
+        match &mut self.bytes {
+            TailBytes::Kept(kept) if at == self.length => kept.append(at, src)?,
+            TailBytes::Kept(kept) => kept.overwrite(at, src)?,
+            TailBytes::Buffer(pieces) => {
+                if end > SMALLEST_TAIL_LIMIT as u64 && end > tail_limit() as u64 {
+                    return Err(Errno::EAGAIN);
+                }
+                let at = at as usize;
+                while pieces.len() * PIECE_BYTES < end as usize {
+                    pieces.try_push(IoBuffer::try_filled(PIECE_BYTES, 0)?)?;
+                }
+                let mut written = 0;
+                while written < src.len() {
+                    let (piece, within) = ((at + written) / PIECE_BYTES, (at + written) % PIECE_BYTES);
+                    let count = (PIECE_BYTES - within).min(src.len() - written);
+                    pieces[piece][within..within + count].copy_from_slice(&src[written..written + count]);
+                    written += count;
+                }
+            }
         }
         self.length = self.length.max(end);
         Ok(())
@@ -104,13 +154,60 @@ pub(crate) fn open_checkpoint(
     // 2026-11-30: Only the wrapper created here owns every byte after
     // the verified checkpoint. Scope the in-memory references to it.
     volume.journal_tail_start = Some(committed.end);
+    volume.first_made = committed.next_inode;
     let mut namespace = KifsNamespace::open(volume)?;
-    namespace.enable_lookup_cache();
     namespace.enable_group_commit();
     Ok((namespace, binding))
 }
 
+/// Keep every change to `image` in memory. As on a new disk, there is room for
+/// more than the image says.
+pub(crate) fn open_in_memory(
+    image: Box<dyn PositionedStorage + Send>,
+    identity: [u8; 32],
+) -> Result<KifsNamespace<MountStorage>, Errno> {
+    let (mut namespace, _) = open_checkpoint(KifsVolume::open(image, identity)?)?;
+    let live = &mut namespace.volume.live;
+    live.usage.capacity_blocks = live.usage.capacity_blocks.max(DEFAULT_VOLUME_BLOCKS);
+    namespace.volume.storage.tail = Some(Tail::kept(live.end));
+    namespace.volume.epoch.in_memory = true;
+    namespace.volume.use_caches_for_image();
+    Ok(namespace)
+}
+
 impl KifsNamespace<MountStorage> {
+    /// Memory that the changes since the image take.
+    #[cfg(test)]
+    pub(crate) fn bytes_in_memory(&self) -> usize {
+        match &self.volume.storage.tail {
+            Some(Tail { bytes: TailBytes::Kept(kept), .. }) => kept.bytes_in_memory(),
+            _ => 0,
+        }
+    }
+
+    /// Turn the memory of deleted files into one large piece, as far as that is
+    /// possible, when it was much.
+    pub(crate) fn gather_free_memory(&mut self) {
+        let is_scattered = |namespace: &Self| {
+            matches!(&namespace.volume.storage.tail, Some(Tail { bytes: TailBytes::Kept(kept), .. }) if kept.is_scattered())
+        };
+        // The last edits still hold what they replaced.
+        if is_scattered(self) && self.volume.publish_pending().is_ok()
+            && let Some(Tail { bytes: TailBytes::Kept(kept), .. }) = &mut self.volume.storage.tail
+        {
+            kept.gather();
+        }
+    }
+
+    /// [`Self::gather_free_memory`], also when little was deleted.
+    #[cfg(test)]
+    pub(crate) fn gather_now(&mut self) {
+        self.volume.publish_pending().unwrap();
+        if let Some(Tail { bytes: TailBytes::Kept(kept), .. }) = &mut self.volume.storage.tail {
+            kept.gather();
+        }
+    }
+
     /// Whether a checkpoint would free memory.
     pub(crate) fn has_tail(&self) -> bool {
         self.volume.storage.tail.as_ref().is_some_and(|tail| tail.length != 0)
@@ -176,9 +273,7 @@ impl KifsVolume<MountStorage> {
             return Ok(());
         }
         // Its pages are about to move, and memory can be what ran out.
-        let mut cache = PageCache::new();
-        cache.inherit_budget(&self.cache);
-        self.cache = cache;
+        self.cache = PageCache::new();
         let mut copy = TailCopy {
             file: &mut self.storage.file,
             tail,
@@ -206,7 +301,7 @@ impl KifsVolume<MountStorage> {
             let from = u64::from_le_bytes(block[..8].try_into().unwrap());
             if from >= start {
                 let mut bytes = [0; BLOCK_BYTES];
-                tail.read(((from - start) as usize) * PAGE_BYTES, &mut bytes).expect("copied above");
+                tail.read((from - start) * PAGE_BYTES as u64, &mut bytes).expect("copied above");
                 block.copy_from_slice(&PageRef { number, digest: checksum::digest(&bytes) }.encode());
                 number += BLOCK_UNITS;
             }
@@ -221,6 +316,7 @@ impl KifsVolume<MountStorage> {
         self.recent_block.reference = None;
         self.replaced_block = None;
         self.stream_cursor = Default::default();
+        self.last_block = None;
         Ok(())
     }
 }
@@ -235,7 +331,7 @@ struct TailCopy<'a> {
 
 impl TailCopy<'_> {
     fn read(&self, reference: PageRef, bytes: &mut [u8]) -> Result<(), Errno> {
-        self.tail.read((offset(reference.number)? - self.tail.start) as usize, bytes)
+        self.tail.read(offset(reference.number)? - self.tail.start, bytes)
     }
 
     fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
@@ -249,7 +345,7 @@ impl TailCopy<'_> {
         }
         let mut copy = IoBuffer::try_filled(PAGE_BYTES, 0)?;
         self.read(reference, &mut copy)?;
-        if checksum::digest(&copy) != reference.digest {
+        if reference.digest != LIVE_DIGEST {
             return Err(Errno::EIO);
         }
         let page = Page::open(&copy, level)?;
@@ -271,7 +367,7 @@ impl TailCopy<'_> {
     }
 
     fn block(&mut self, reference: PageRef) -> Result<PageRef, Errno> {
-        if reference.digest != LIVE_BLOCK_DIGEST {
+        if reference.digest != LIVE_DIGEST {
             return Err(Errno::EIO);
         }
         let mut bytes = [0; BLOCK_BYTES];
@@ -283,7 +379,7 @@ impl TailCopy<'_> {
 impl PositionedStorage for MountStorage {
     fn len(&mut self) -> Result<u64, Errno> {
         match &self.tail {
-            Some(tail) => Ok(tail.start + tail.length as u64),
+            Some(tail) => Ok(tail.start + tail.length),
             None => self.file.len(),
         }
     }
@@ -295,7 +391,7 @@ impl PositionedStorage for MountStorage {
         let in_file = tail.start.saturating_sub(offset).min(dst.len() as u64) as usize;
         let (from_file, from_tail) = dst.split_at_mut(in_file);
         if !from_tail.is_empty() {
-            tail.read((offset + in_file as u64 - tail.start) as usize, from_tail)?;
+            tail.read(offset + in_file as u64 - tail.start, from_tail)?;
         }
         if !from_file.is_empty() {
             self.file.read_exact_at(offset, from_file)?;
@@ -308,7 +404,20 @@ impl PositionedStorage for MountStorage {
             return self.file.write_all_at(offset, src);
         };
         let at = offset.checked_sub(tail.start).ok_or(Errno::EIO)?;
-        tail.write(usize::try_from(at).map_err(|_| Errno::EAGAIN)?, src)
+        tail.write(at, src)
+    }
+
+    fn look_at_page(&mut self, offset: u64, check: u32, look: &mut LookAtPage<'_>) -> bool {
+        match &self.tail {
+            Some(tail) if offset >= tail.start => match tail.page_parts(offset - tail.start) {
+                Some((records, slots)) => {
+                    look(records, slots, true);
+                    true
+                }
+                None => false,
+            },
+            _ => self.file.look_at_page(offset, check, look),
+        }
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
@@ -318,8 +427,33 @@ impl PositionedStorage for MountStorage {
         }
     }
 
+    fn discard(&mut self, offset: u64, length: usize) {
+        if let Some(Tail { start, bytes: TailBytes::Kept(kept), .. }) = &mut self.tail
+            && let Some(at) = offset.checked_sub(*start)
+        {
+            kept.discard(at, length);
+        }
+    }
+
+    fn reserve(&mut self, offset: u64, length: usize) -> Result<(), Errno> {
+        match &mut self.tail {
+            Some(Tail { start, bytes: TailBytes::Kept(kept), .. }) => {
+                kept.reserve(offset.checked_sub(*start).ok_or(Errno::EIO)?, length)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        match self.tail {
+        match &mut self.tail {
+            Some(Tail { start, length: end, bytes: TailBytes::Kept(kept) }) => {
+                let length = length.checked_sub(*start).ok_or(Errno::EINVAL)?;
+                if length < *end {
+                    kept.discard(length, (*end - length) as usize);
+                    *end = length;
+                }
+                Ok(())
+            }
             Some(_) => Err(Errno::EOPNOTSUPP),
             None => self.file.truncate(length),
         }

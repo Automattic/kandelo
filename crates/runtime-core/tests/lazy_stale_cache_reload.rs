@@ -14,6 +14,9 @@ use runtime_core::rootfs::{self, ByteReq};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
+#[path = "support/built_image.rs"]
+mod built_image;
+
 /// A host whose cache answers a resolution that does not ask to reload.
 struct Host {
     /// uri → (what the cache holds, what the source serves)
@@ -167,33 +170,18 @@ fn zip(member: &[u8]) -> Vec<u8> {
 /// A fresh `/` holding `/file`: the member of the archive at `uri`, or (with
 /// no archive) a standalone deferred file at `uri`. Digests are declared.
 fn image(uri: &[u8], archive: Option<&[u8]>, member: &[u8]) {
-    rootfs::reset();
-    rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
     let digest = Sha256::digest(member).to_vec();
-    match archive {
+    let size = member.len() as u64;
+    built_image::start(|| match archive {
         Some(archive) => {
             rootfs::declare_archive(1, archive.len() as u64).unwrap();
             rootfs::set_archive_source(1, uri, &Sha256::digest(archive)).unwrap();
-            rootfs::insert_lazy_file(
-                b"/file",
-                1,
-                MEMBER,
-                member.len() as u64,
-                0o755,
-                0,
-                0,
-                2,
-                b"",
-                &digest,
-                b"",
-            )
-            .unwrap();
+            rootfs::insert_lazy_file(b"/file", 1, MEMBER, size, 0o755, 0, 0, b"", &digest, b"").unwrap();
         }
         None => {
-            rootfs::insert_base_file(b"/file", 7, member.len() as u64, 0o755, 0, 0, 2).unwrap();
-            rootfs::set_deferred_source(b"/file", uri, &digest).unwrap();
+            rootfs::insert_lazy_file(b"/file", 0, b"", size, 0o755, 0, 0, uri, &digest, b"").unwrap();
         }
-    }
+    });
 }
 
 /// Read `/file` whole, delivering resolutions while the read waits.

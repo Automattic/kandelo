@@ -1,0 +1,5 @@
+**Listing a folder no longer fails on a saved computer that is short of memory.**
+Where the kernel has little memory, as on phones, changes that wait to be written
+to the disk could use nearly all of it. Then a call that writes nothing, such as
+listing a folder, failed with "out of memory". These changes now leave a share of
+the memory free.

@@ -3,7 +3,7 @@
 use super::*;
 use crate::kifs_v3::{Copy, InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
-    MAX_BATCH_WRITE_BYTES, MountStorage, Mutation, RedoJournal, apply_live_mutation, open_checkpoint,
+    MAX_BATCH_WRITE_BYTES, MountStorage, Mutation, RedoJournal, apply_live_mutation, open_checkpoint, open_in_memory,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -14,6 +14,8 @@ pub(super) struct MountedKifs {
     pub(super) namespace: KifsNamespace<MountStorage>,
     exec_content_ids: BTreeMap<u64, core::num::NonZeroU64>,
     journal: Option<RedoJournal<Box<dyn PositionedStorage + Send>>>,
+    /// Changes stay in memory and are lost with the computer.
+    in_memory: bool,
     orphan_error: Option<Errno>,
     /// It is open which root or generation a restart finds, so this mount
     /// must not acknowledge another edit.
@@ -32,13 +34,29 @@ impl MountedKifs {
     ) -> Result<Self, Errno> {
         let mut namespace = KifsNamespace::open(KifsVolume::open(MountStorage::direct(storage), identity)?)?;
         namespace.recover_orphans()?;
-        namespace.enable_lookup_cache();
         namespace.enable_group_commit();
         Ok(Self {
             namespace,
             exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: None,
+            in_memory: false,
+            orphan_error: None,
+            fenced: None,
+        })
+    }
+
+    /// A volume that nobody writes to. Changes to it stay in memory.
+    pub(super) fn open_in_memory(
+        image: Box<dyn PositionedStorage + Send>,
+        identity: [u8; 32],
+    ) -> Result<Self, Errno> {
+        Ok(Self {
+            namespace: open_in_memory(image, identity)?,
+            exec_content_ids: BTreeMap::new(),
+            directory_paths: crate::IoBuffer::new(),
+            journal: None,
+            in_memory: true,
             orphan_error: None,
             fenced: None,
         })
@@ -71,6 +89,7 @@ impl MountedKifs {
             exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: Some(journal),
+            in_memory: false,
             orphan_error: None,
             fenced: None,
         };
@@ -132,6 +151,10 @@ impl MountedKifs {
         self.fenced.map_or(Ok(()), Err)
     }
 
+    pub(super) fn is_in_memory(&self) -> bool {
+        self.in_memory
+    }
+
     pub(super) fn is_journaled(&self) -> bool {
         self.journal.is_some()
     }
@@ -181,6 +204,9 @@ impl MountedKifs {
         mutation: Mutation<'_>,
         mut apply: impl FnMut(&mut KifsNamespace<MountStorage>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
+        if self.in_memory {
+            return apply(&mut self.namespace);
+        }
         if self.journal.is_none() {
             return apply(&mut self.namespace);
         }
@@ -201,6 +227,7 @@ impl MountedKifs {
                 journal.sync()?;
                 self.orphan_error.map_or(Ok(()), Err)
             }
+            None if self.in_memory => Ok(()),
             None => self.namespace.sync(),
         }
     }
@@ -217,7 +244,19 @@ impl MountedKifs {
         })
     }
 
+    pub(super) fn demote_setid(&mut self, inode: u64) -> Result<(), Errno> {
+        self.namespace.update_inode(inode, |record| {
+            record.mode &= !super::image_check::SETID;
+            Ok(())
+        })
+    }
+
     fn release_orphan(&mut self, inode: u64) -> Result<(), Errno> {
+        if self.in_memory {
+            // Without memory to make the edit, the deleted file stays until the
+            // computer ends. Nothing else is wrong with the volume.
+            return self.namespace.reclaim_unlinked(inode);
+        }
         if !self.is_journaled() {
             return self.namespace.release_orphan(inode);
         }
@@ -236,7 +275,7 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::VolumeRegular) && !inode.has_verified_deferred_bytes() {
+        if !matches!(inode.kind, InodeKind::Regular) && !inode.has_verified_deferred_bytes() {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;
@@ -290,7 +329,7 @@ impl MountedKifs {
     }
 
     pub(super) fn size(&mut self, number: u64) -> Result<i64, Errno> {
-        let record = self.inode(number)?;
+        let record = self.namespace.record(number)?.ok_or(Errno::EIO)?;
         if record.mode & S_IFMT != S_IFREG {
             return Err(Errno::EISDIR);
         }
@@ -324,11 +363,11 @@ impl MountedKifs {
     ) -> Result<usize, Errno> {
         let inode = pins.get_mut(index as usize).and_then(Option::as_mut).ok_or(Errno::EBADF)?;
         self.admit_journal_mutation()?;
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let time = now_timestamp();
         let number = inode.ino;
-        if buf.is_empty() {
-            return self.namespace.write_file(number, offset, buf, time).map(|()| 0);
-        }
         let buf = if buf.len() > MAX_BATCH_WRITE_BYTES && self.journal.is_some() {
             offset
                 .checked_add(buf.len() as u64)
@@ -343,7 +382,9 @@ impl MountedKifs {
         // 2026-12-03: Retire the compiled-image key on both write paths.
         // Buffered bytes are visible to exec before the journal is synced.
         self.retire_exec_content_id(number);
-        if self.is_journaled() {
+        if self.in_memory {
+            self.namespace.write_file(number, offset, buf, time)?;
+        } else if self.is_journaled() {
             self.journaled(|journal, namespace| {
                 journal.stage_live_write(namespace, number, offset, buf, time)
             })?;
@@ -352,6 +393,43 @@ impl MountedKifs {
         }
         inode.content_gen = inode.content_gen.wrapping_add(1);
         Ok(buf.len())
+    }
+
+    /// Every regular file under the directory at `path`, or the file there.
+    /// False when nothing of the kind is there.
+    pub(super) fn visit_files_below(
+        &mut self,
+        path: &[&[u8]],
+        mut visit: impl FnMut(u64, &InodeRecord),
+    ) -> Result<bool, Errno> {
+        let (start, record) = match self.lookup(path) {
+            Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(false),
+            found => found?,
+        };
+        if record.mode & S_IFMT == S_IFREG {
+            visit(start, &record);
+        }
+        let mut directories = crate::IoBuffer::new();
+        if record.mode & S_IFMT == S_IFDIR {
+            directories.try_push(start)?;
+        }
+        let found = !directories.is_empty();
+        while let Some(directory) = directories.pop() {
+            let mut files = crate::IoBuffer::new();
+            self.namespace.visit_dirents(directory, None, |_, inode, mode| {
+                match mode & S_IFMT {
+                    S_IFDIR => directories.try_push(inode)?,
+                    S_IFREG => files.try_push(inode)?,
+                    _ => {}
+                }
+                Ok(true)
+            })?;
+            for &inode in files.iter() {
+                let record = self.namespace.inode(inode)?.ok_or(Errno::EIO)?;
+                visit(inode, &record);
+            }
+        }
+        Ok(found)
     }
 
     pub(super) fn parent<'a>(&mut self, components: &[&'a [u8]]) -> Result<(u64, &'a [u8]), Errno> {
@@ -409,14 +487,16 @@ impl MountedKifs {
     pub(super) fn statfs(&self) -> WasmStatfs {
         let usage = self.namespace.usage();
         let free = usage.capacity_blocks.saturating_sub(usage.allocated_blocks());
+        let room = usage.room_for_files();
         WasmStatfs {
             f_type: crate::kifs_v3::SUPER_MAGIC,
             f_bsize: crate::kifs_v3::BLOCK_BYTES as u32,
             f_blocks: usage.capacity_blocks,
             f_bfree: free,
             f_bavail: free,
-            f_files: 0,
-            f_ffree: 0,
+            // POSIX counts file serial numbers. A deleted file's stays used.
+            f_files: self.namespace.inodes_given() + room,
+            f_ffree: room,
             f_fsid: 0,
             f_namelen: 255,
             f_frsize: crate::kifs_v3::BLOCK_BYTES as u32,
@@ -537,13 +617,8 @@ impl MountedKifs {
         if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
             return Err(Errno::EEXIST);
         }
-        match record.mode & S_IFMT {
-            S_IFDIR => Err(Errno::EISDIR),
-            S_IFLNK => Err(Errno::ELOOP),
-            S_IFREG if flags & O_DIRECTORY != 0 => Err(Errno::ENOTDIR),
-            S_IFREG => Ok(OpenTarget::Existing(inode, record)),
-            _ => Err(Errno::ENXIO),
-        }
+        check_open_type(&record, flags)?;
+        Ok(OpenTarget::Existing(inode, record))
     }
 
     pub(super) fn getdents(
@@ -608,34 +683,36 @@ impl MountedKifs {
             prior_length = Some(length);
             position = cookie;
         }
-        let mut name = [0; 255];
         let mut exhausted = true;
-        while let Some((length, child, record)) =
-            self.namespace
-                .next_dirent(inode, prior_length.map(|n| &prior[..n]), &mut name)?
-        {
-            let name = &name[..length];
+        let start = prior;
+        // Where the last name is that `buf` got.
+        let mut last = None;
+        self.namespace.visit_dirents(inode, prior_length.map(|n| &start[..n]), |name, child, mode| {
             if position < offset {
                 position += 1;
+                prior[..name.len()].copy_from_slice(name);
+                prior_length = Some(name.len());
             } else {
                 let next = resume.after(&place, name);
-                let count = crate::procfs::write_dirent64(buf, written, child, next, dirent_type(record.mode), name);
+                let count = crate::procfs::write_dirent64(buf, written, child, next, dirent_type(mode), name);
                 if count == 0 {
                     if written == 0 {
                         return Err(Errno::EINVAL);
                     }
                     exhausted = false;
-                    break;
+                    return Ok(false);
                 }
+                last = Some((written + crate::procfs::DIRENT64_NAME, name.len()));
                 written += count;
                 resume.pass(&mut place, next, name);
             }
-            prior[..length].copy_from_slice(name);
-            prior_length = Some(length);
-        }
+            Ok(true)
+        })?;
         // Only on success: a call that meets a page missing from the cache is
         // repeated.
-        if let Some(length) = prior_length {
+        if let Some((at, length)) = last {
+            resume.stop(place, &buf[at..at + length]);
+        } else if let Some(length) = prior_length {
             resume.stop(place, &prior[..length]);
         }
         Ok((written, place.cookie, exhausted))
@@ -684,7 +761,7 @@ impl InodeMetadata {
     }
 }
 
-pub(super) fn stat(inode: u64, record: InodeRecord) -> WasmStat {
+pub(super) fn stat(inode: u64, record: &InodeRecord) -> WasmStat {
     use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, filesystem_blocks};
     WasmStat {
         st_dev: ROOTFS_DEV,
@@ -713,6 +790,22 @@ pub(super) fn dirent_type(mode: u32) -> u8 {
 }
 
 
+fn check_open_type(record: &InodeRecord, flags: u32) -> Result<(), Errno> {
+    match record.mode & S_IFMT {
+        S_IFDIR => Err(Errno::EISDIR),
+        S_IFLNK => Err(Errno::ELOOP),
+        S_IFREG if flags & O_DIRECTORY != 0 => Err(Errno::ENOTDIR),
+        S_IFREG => Ok(()),
+        _ => Err(Errno::ENXIO),
+    }
+}
+
+pub(super) fn open_inode(state: &mut RootfsState, number: u64, flags: u32) -> Result<i64, Errno> {
+    let record = state.mounted().mount.inode(number)?;
+    check_open_type(&record, flags)?;
+    Ok(inode_to_file_handle(state.pin_kifs_inode(number, record, InodeKind::Regular)?))
+}
+
 // Creating a name can require a slot for a new open description. Reserve that
 // slot through the shared inode arena before committing the filesystem change.
 pub(super) fn open_file(
@@ -723,10 +816,36 @@ pub(super) fn open_file(
     uid: u32,
     gid: u32,
 ) -> Result<i64, Errno> {
-    let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
-    let index = match kifs.open_target(components, flags)? {
+    let kifs = state.mounted().mount;
+    let target = kifs.open_target(components, flags)?;
+    open_found(state, target, flags, mode, uid, gid)
+}
+
+/// Make the file `name` in the directory `parent` and open it. There is no such
+/// name yet.
+pub(super) fn create_file(
+    state: &mut RootfsState,
+    parent: u64,
+    name: &[u8],
+    flags: u32,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<i64, Errno> {
+    open_found(state, OpenTarget::Create { parent, name }, flags, mode, uid, gid)
+}
+
+fn open_found(
+    state: &mut RootfsState,
+    target: OpenTarget<'_>,
+    flags: u32,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<i64, Errno> {
+    let index = match target {
         OpenTarget::Existing(number, record) => {
-            let index = state.pin_kifs_inode(number, record, InodeKind::VolumeRegular)?;
+            let index = state.pin_kifs_inode(number, record, InodeKind::Regular)?;
             if flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY {
                 if let Err(error) = state.truncate_kifs(index, 0) {
                     state.get_mut(index).unwrap().open_count -= 1;
@@ -743,7 +862,7 @@ pub(super) fn open_file(
             let record = crate::kifs_v3::InodeRecord::new(S_IFREG | (mode & 0o1777), uid, gid, time);
             let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
             let number = kifs.create(parent, name, record, None)?;
-            let mut inode = Inode::new(InodeKind::VolumeRegular, mode & 0o1777, uid, gid, 1, number);
+            let mut inode = Inode::new(InodeKind::Regular, 1, number);
             inode.open_count = 1;
             state.insert_prepared_inode(inode)
         }
@@ -751,13 +870,17 @@ pub(super) fn open_file(
     Ok(inode_to_file_handle(index))
 }
 
-pub(super) fn open_directory_handle(state: &mut RootfsState, path: &OfdPath) -> Result<i64, Errno> {
-    let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
-    let (number, record) = kifs.lookup(&split_components(path))?;
+/// `found` is the inode at `path`, if the caller knows it.
+pub(super) fn open_directory_handle(state: &mut RootfsState, path: &OfdPath, found: Option<u64>) -> Result<i64, Errno> {
+    let kifs = state.mounted().mount;
+    let (number, record) = match found {
+        Some(number) => (number, kifs.inode(number)?),
+        None => kifs.lookup(&split_components(path))?,
+    };
     if record.mode & S_IFMT != S_IFDIR { return Err(Errno::ENOTDIR); }
     let add_path = !kifs.directory_paths.iter().any(|(id, _)| *id == number);
     if add_path { kifs.directory_paths.try_reserve(1)?; }
-    let index = state.pin_kifs_inode(number, record, InodeKind::Dir(DirectoryEntries::new()))?;
+    let index = state.pin_kifs_inode(number, record, InodeKind::Dir)?;
     if add_path {
         state.kifs.as_mut().unwrap().directory_paths.push((number, path.clone()));
     }
@@ -765,12 +888,12 @@ pub(super) fn open_directory_handle(state: &mut RootfsState, path: &OfdPath) -> 
 }
 
 pub(super) fn pin_directory(state: &mut RootfsState, comps: &[&[u8]]) -> Result<u32, Errno> {
-    let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
+    let kifs = state.mounted().mount;
     let (number, record) = kifs.lookup(comps)?;
     if record.mode & S_IFMT != S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
-    state.pin_kifs_inode(number, record, InodeKind::Dir(DirectoryEntries::new()))
+    state.pin_kifs_inode(number, record, InodeKind::Dir)
 }
 
 impl MountedKifs {
@@ -808,6 +931,15 @@ pub(super) fn release_unreferenced_inode(state: &mut RootfsState, index: u32) ->
     Ok(())
 }
 
+impl Inode {
+    /// Nothing of the file is elsewhere any more, for open descriptors too.
+    fn keep_contents_here(&mut self) {
+        self.kind = InodeKind::Regular;
+        self.deferred_digest = crate::sdef::DIGEST_NONE;
+        self.deferred_uri = OwnedMetadata::empty(&ROOTFS_METADATA);
+    }
+}
+
 impl RootfsState {
     pub(super) fn pin_kifs_inode(
         &mut self,
@@ -821,15 +953,17 @@ impl RootfsState {
             inode.open_count = inode.open_count.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             return Ok(index as u32);
         }
-        let mut inode = Inode::new(kind, record.mode & 0o7777, record.uid, record.gid, record.links, number);
-        if matches!(inode.kind, InodeKind::VolumeRegular) {
+        let mut inode = Inode::new(kind, record.links, number);
+        // One of its names could be under `/var/log`.
+        inode.in_var_log = record.links > 1 && !inode.is_dir();
+        if matches!(inode.kind, InodeKind::Regular) {
             let namespace = &mut self.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
-            if let Some(file) = namespace.deferred_file(number)? {
+            // A deferred file has no blocks.
+            if record.data_blocks == 0 && let Some(file) = namespace.deferred_file(number)? {
                 inode.deferred_digest = file.digest;
-                inode.deferred_base = true;
                 inode.kind = if file.reference == 0 {
                     inode.deferred_uri = own_metadata(&file.address)?;
-                    InodeKind::BaseRegular { source: BaseSource::Host, blob_id: number, size: record.size }
+                    InodeKind::Deferred { size: record.size }
                 } else {
                     InodeKind::LazyMember {
                         archive_id: u32::try_from(file.reference).map_err(|_| Errno::EIO)?,
@@ -841,6 +975,14 @@ impl RootfsState {
         }
         inode.open_count = 1;
         self.insert_inode(inode)
+    }
+
+    /// The bytes of a deferred file have arrived: `contents` is all of them.
+    pub(super) fn own_contents(&mut self, index: u32, contents: &[u8]) -> Result<(), Errno> {
+        let inode = self.inodes.get_mut(index as usize).and_then(Option::as_mut).ok_or(Errno::EBADF)?;
+        self.kifs.as_mut().ok_or(Errno::EIO)?.namespace.own_contents(inode.ino, contents)?;
+        inode.keep_contents_here();
+        Ok(())
     }
 
     pub(super) fn truncate_kifs(&mut self, index: u32, length: i64) -> Result<(), Errno> {
@@ -857,11 +999,7 @@ impl RootfsState {
             namespace.truncate_file(number, size, time)
         })?;
         if size == 0 {
-            // Nothing of it is elsewhere any more, for open descriptors too.
-            inode.kind = InodeKind::VolumeRegular;
-            inode.deferred_base = false;
-            inode.deferred_digest = crate::sdef::DIGEST_NONE;
-            inode.deferred_uri = OwnedMetadata::empty(&ROOTFS_METADATA);
+            inode.keep_contents_here();
         }
         inode.content_gen = inode.content_gen.wrapping_add(1);
         Ok(())

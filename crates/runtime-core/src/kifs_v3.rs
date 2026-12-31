@@ -24,6 +24,7 @@ use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
 use wasm_posix_shared::Errno;
+use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
 
 pub use crate::filesystem_tree::NamespaceKey as Key;
 
@@ -51,14 +52,18 @@ pub(crate) const VERSION: u32 = 3;
 /// `host/src/statfs.ts` reports the same value, so a program sees one
 /// filesystem type whichever side answers `statfs`.
 pub const SUPER_MAGIC: u32 = 0x5346_494B;
-const LIVE_BLOCK_DIGEST: [u8; 32] = [0; 32];
+const LIVE_DIGEST: [u8; 32] = [0; 32];
 
 fn metadata_cache_budget() -> usize {
-    (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(128 * 1024)
+    (crate::io_buffer::IO_MEMORY.usage().1 / 128).min(512 * 1024)
 }
 
+/// Names and inodes get half of this each. A small kernel, as on iOS, needs its
+/// memory for other things.
 fn record_cache_budget() -> usize {
-    (metadata_cache_budget() / 4).min(8 * 1024)
+    let limit = crate::io_buffer::IO_MEMORY.usage().1;
+    let share = if limit >= crate::page_cache::FULL_IO_LIMIT { 16 } else { 64 };
+    (limit / share).min(8 * 1024 * 1024)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -101,6 +106,14 @@ impl Usage {
         STORAGE_START / BLOCK_BYTES as u64
             + self.data_blocks
             + self.metadata_bytes.div_ceil(BLOCK_BYTES as u64)
+    }
+
+    /// How many more empty files fit, if their names have one byte.
+    pub(crate) fn room_for_files(self) -> u64 {
+        let used = STORAGE_START / BLOCK_BYTES as u64 + self.data_blocks;
+        let free = (self.capacity_blocks.saturating_sub(used) * BLOCK_BYTES as u64).saturating_sub(self.metadata_bytes);
+        // The keys of an inode and of a name.
+        free / (record_bytes(&[0; 9], INODE_BYTES) + record_bytes(&[0; 10], size_of::<u64>()))
     }
 }
 
@@ -206,6 +219,9 @@ pub struct KifsVolume<S> {
     recent_block: RecentBlock,
     replaced_block: Option<ReplacedBlock>,
     stream_cursor: StreamCursor,
+    /// The block that a small read was in, for the next one: the revision, the
+    /// file, the block, where it is and where the page that says so is.
+    last_block: Option<(u64, u64, u64, PageRef, u64)>,
     // Reads use the latest complete transaction, including unsynced changes.
     live: Superblock,
     epoch: Epoch,
@@ -221,6 +237,10 @@ pub struct KifsVolume<S> {
     first_write_slot: u64,
     publication_error: Option<Errno>,
     handoff_pending: bool,
+    /// The first inode that programs of this running computer made. From here on
+    /// no file has to be fetched, and one without blocks was never written.
+    /// `u64::MAX` where that is not certain.
+    first_made: u64,
 }
 
 impl<S: PositionedStorage> KifsVolume<S> {
@@ -259,6 +279,20 @@ impl<S: PositionedStorage> KifsVolume<S> {
         Ok(volume)
     }
 
+    /// Use little memory for what is only kept for speed, for reading each page
+    /// about once.
+    pub(crate) fn use_small_caches(&mut self) {
+        self.cache = PageCache::small();
+        self.records = RecordCache::small();
+    }
+
+    /// The same for a computer whose changes are in memory. How many names it
+    /// remembers depends on the size of its image.
+    pub(crate) fn use_caches_for_image(&mut self) {
+        self.cache = PageCache::small();
+        self.records = RecordCache::for_image(self.live.next_inode);
+    }
+
     pub(crate) fn root(&self) -> KifsVolumeRoot {
         KifsVolumeRoot(self.live)
     }
@@ -282,6 +316,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             recent_block: RecentBlock::default(),
             replaced_block: None,
             stream_cursor: StreamCursor::default(),
+            last_block: None,
             live: committed,
             epoch: Epoch::default(),
             published_end: committed.end,
@@ -294,6 +329,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             first_write_slot,
             publication_error: None,
             handoff_pending: false,
+            first_made: u64::MAX,
         }
     }
 
@@ -346,6 +382,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             scan: None,
             appends: None,
             try_append_window: false,
+            retired: self.epoch.in_memory.then(IoBuffer::new),
         }
     }
 
@@ -366,6 +403,149 @@ impl<S: PositionedStorage> KifsVolume<S> {
     ) -> Result<bool, Errno> {
         let root = self.live;
         self.tree().read_block(root, inode, block, output)
+    }
+
+    /// Give back the memory of remembered names and inodes.
+    pub(crate) fn forget_records(&mut self) {
+        self.records.clear();
+    }
+
+    /// What the cache knows about a name: the inode, or 0 for no such name.
+    fn cached_name(&mut self, parent: u64, name: &[u8]) -> Option<u64> {
+        self.records.name(parent, name)
+    }
+
+    fn cached_inode(&mut self, inode: u64) -> Option<&InodeRecord> {
+        self.records.inode(inode)
+    }
+
+    /// An inode that is not in the cache yet.
+    #[optimize(speed)]
+    fn uncached_inode(&mut self, inode: u64) -> Result<Option<InodeRecord>, Errno> {
+        if inode == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let key = key_prefix(1, inode);
+        let decode = |bytes: &[u8]| InodeRecord::decode(bytes.try_into().map_err(|_| Errno::EIO)?);
+        let root = self.live;
+        let mut tree = self.tree();
+        let record = match tree.pending_record(&key) {
+            Some(change) => change.map(decode).transpose()?,
+            None => tree.find_base(root, &key, decode)?.map(|(record, _)| record),
+        };
+        if let (Some(record), Some(cache)) = (record, &mut tree.records) {
+            cache.remember_inode(inode, record);
+        }
+        Ok(record)
+    }
+
+    /// The inode of a name that is not in the cache, or 0 when there is no such
+    /// name.
+    #[optimize(speed)]
+    fn uncached_name(&mut self, parent: u64, name: &[u8]) -> Result<u64, Errno> {
+        let decode = |bytes: &[u8]| {
+            let inode = u64::from_le_bytes(bytes.try_into().map_err(|_| Errno::EIO)?);
+            if inode == 0 { Err(Errno::EIO) } else { Ok(inode) }
+        };
+        let root = self.live;
+        let mut tree = self.tree();
+        let inode = EncodedKey::with_name(parent, name, |key| match tree.pending_record(key) {
+            Some(change) => change.map(decode).transpose(),
+            None => Ok(tree.find_base(root, key, decode)?.map(|(inode, _)| inode)),
+        })?;
+        if inode.is_none() {
+            // The tree has only names that can be one.
+            crate::path::validate_dirent_name(parent, name)?;
+        }
+        let inode = inode.unwrap_or(0);
+        if let Some(cache) = &mut tree.records {
+            cache.remember_name(parent, name, inode);
+        }
+        Ok(inode)
+    }
+
+    /// What kind of file `inode` is: its mode. `listing` keeps the page that the
+    /// last one was in, because the files of a directory mostly follow each
+    /// other. For names that are in the tree, so their inodes are, too, and
+    /// pending edits do not change what kind they are.
+    #[optimize(speed)]
+    fn listed_mode(&mut self, inode: u64, listing: &mut Listing) -> Result<u32, Errno> {
+        let key = key_prefix(1, inode);
+        let mode = |page: &Page<'_>, slot: usize| {
+            let value = page.record(slot)?.1;
+            let word = |at: usize| value.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+            match (word(0), word(12)) {
+                (Some(mode), Some(links)) if links != 0 => Ok(mode),
+                _ => Err(Errno::EIO),
+            }
+        };
+        if let Some(last) = listing.last {
+            let page = Page::open(&listing.inodes, 0)?;
+            let (slot, exact) = page.search_from(last + 1, &key)?;
+            if exact {
+                listing.last = Some(slot);
+                return mode(&page, slot);
+            }
+        } else {
+            listing.inodes = IoBuffer::try_filled(PAGE_BYTES, 0)?;
+        }
+        listing.last = None;
+        let root = self.live;
+        let mut tree = self.tree();
+        let leaf = tree.find_leaf(root, &key)?.ok_or(Errno::EIO)?;
+        let page = tree.read(leaf, 0, &mut listing.inodes, true)?;
+        let (slot, exact) = page.search(&key)?;
+        if !exact {
+            return Err(Errno::EIO);
+        }
+        let mode = mode(&page, slot)?;
+        listing.last = Some(slot);
+        Ok(mode)
+    }
+
+    /// Copy the index page that has the first name of `parent` at or after `from`
+    /// to `bytes`, unless names in it changed since the tree was written. Returns
+    /// the first key of the page after it.
+    fn names_page(
+        &mut self, parent: u64, from: &EncodedKey, bytes: &mut [u8],
+    ) -> Result<Option<Option<EncodedKey>>, Errno> {
+        if self.epoch.points.has_names_of(parent) {
+            return Ok(None);
+        }
+        let root = self.live;
+        self.tree().copy_leaf(root.root, root.level, from, true, bytes).map(|(_, next)| Some(next))
+    }
+
+    /// Read `output` from `within` a block; zeros when the file has a hole there.
+    fn read_in_block(
+        &mut self,
+        inode: u64,
+        block: u64,
+        within: usize,
+        output: &mut [u8],
+    ) -> Result<(), Errno> {
+        let root = self.live;
+        let known = self.last_block.filter(|known| (known.0, known.1, known.2) == (self.revision, inode, block));
+        let (location, leaf) = match known {
+            Some((_, _, _, location, leaf)) => (location, leaf),
+            None => {
+                let Some((location, leaf)) = self.tree().block_location(root, inode, block)? else {
+                    output.fill(0);
+                    return Ok(());
+                };
+                self.last_block = Some((self.revision, inode, block, location, leaf));
+                (location, leaf)
+            }
+        };
+        if let Some(at) = block_in_memory(self.journal_tail_start, location)? {
+            return self.storage.read_exact_at(at + within as u64, output);
+        }
+        let tree = self.tree();
+        let mut bytes = [0; BLOCK_BYTES];
+        read_block_at(tree.storage, None, tree.recent_block.as_deref(), location, leaf,
+            tree.journal_tail_start, &mut bytes)?;
+        output.copy_from_slice(&bytes[within..within + output.len()]);
+        Ok(())
     }
 
     // Read aligned blocks in verified physical runs. Old volumes can have
@@ -410,7 +590,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 Ok(())
             })?;
             if locations[i + verified..end].iter().any(|location| {
-                location.is_none_or(|location| location.digest != LIVE_BLOCK_DIGEST)
+                location.is_none_or(|location| location.digest != LIVE_DIGEST)
             }) {
                 return Err(Errno::EIO);
             }
@@ -429,6 +609,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             visit(name, value)?;
             Ok(true)
         })
+        .map(|_| ())
     }
 
     /// The records between two keys, until `visit` returns false.
@@ -467,46 +648,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
         })
     }
 
-    /// Allocated blocks of a file in `range`, in order, until `output` is full.
-    pub(crate) fn file_blocks(
-        &mut self,
-        inode: u64,
-        range: core::ops::Range<u64>,
-        output: &mut [u64],
-    ) -> Result<usize, Errno> {
-        if range.is_empty() || output.is_empty() {
-            return Ok(0);
-        }
-        let mut found = 0;
-        let (previous, prefix);
-        let after = if range.start == 0 {
-            prefix = key_prefix(3, inode);
-            &prefix[..]
-        } else {
-            previous = EncodedKey::new(Key::Block { inode, block: range.start - 1 })?;
-            previous.bytes()
-        };
-        let root = self.live;
-        self.tree().visit(
-            root.root,
-            root.level,
-            None,
-            Bounds { after: Some(after), end: Some(&prefix_end(3, inode)) },
-            &mut |_, _, key, _| match decode_key(key)? {
-                Key::Block { inode: actual, block } if actual == inode => {
-                    if block >= range.end {
-                        return Ok(false);
-                    }
-                    output[found] = block;
-                    found += 1;
-                    Ok(found < output.len())
-                }
-                _ => Err(Errno::EIO),
-            },
-        )?;
-        Ok(found)
-    }
-
     pub fn next_in_directory(
         &mut self,
         parent: u64,
@@ -534,11 +675,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
         parent: u64,
         after: Option<&[u8]>,
         visit: impl FnMut(&[u8], &[u8]) -> Result<bool, Errno>,
-    ) -> Result<(), Errno> {
+    ) -> Result<bool, Errno> {
         let root = self.live;
-        self.tree()
-            .visit_directory(root, parent, after, visit)
-            .map(|_| ())
+        self.tree().visit_directory(root, parent, after, visit)
     }
 
     /// Verify referenced metadata and persistent content, and recompute the
@@ -825,12 +964,24 @@ impl<S: PositionedStorage> KifsVolume<S> {
         apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
         let result = self.apply_transaction(buffered_blocks, apply);
+        self.records.settle(result.is_ok());
         if result.is_err() {
-            self.records.clear();
             self.recent_block.reference = None;
             self.replaced_block = None;
+            self.cache.forget_leaves();
+            self.drop_after_end();
         }
         result
+    }
+
+    /// Give back the memory of what a refused edit wrote. The next edit needs
+    /// its place.
+    fn drop_after_end(&mut self) {
+        if self.epoch.in_memory
+            && let Ok(end) = offset(self.live.end)
+        {
+            self.storage.truncate(end).expect("the end is in memory");
+        }
     }
 
     fn apply_transaction<R>(
@@ -846,7 +997,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         }
         // Bound unpublished operations and appended file data independently.
         // The change map also limits the resident set of unpublished index edits.
-        if self.pending_operations >= 64
+        if self.pending_operations >= self.epoch.operations_limit()
             || (self.live.end - self.published_end) >= self.epoch.publication_limit()
         {
             self.publish_pending()?;
@@ -856,7 +1007,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let first = self.epoch.enabled && self.pending_operations == 0;
         let mut tree = self.make_tree(grouped);
         if first { tree.base_edits = None; }
-        tree.try_append_window = grouped;
+        tree.try_append_window = grouped && tree.retired.is_none();
         let mut pending = Transaction {
             next: previous,
             tree,
@@ -870,6 +1021,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let stat_changes = pending.stat_changes;
         let materialized = pending.tree.base_edits.is_none();
         let edits = core::mem::take(&mut pending.tree.edits);
+        let retired = pending.tree.retired.take();
         let mut next = pending.next;
         next.end = pending.tree.end;
         if next == previous && edits.is_empty() {
@@ -893,6 +1045,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             self.publish(next)?;
             self.epoch.points.clear();
             self.epoch.base_usage = None;
+            // It has not heard of what followed the fold.
             self.records.clear();
         } else if self.group_commit {
             // Reserve a representable publication sequence before acknowledging.
@@ -905,6 +1058,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
             self.live = next;
         } else {
             self.publish(next)?;
+        }
+        for &(number, length) in retired.iter().flat_map(|retired| retired.iter()) {
+            self.storage.discard(offset(number)?, length);
         }
         self.stat_generations.commit(stat_changes, revision);
         self.revision = revision;
@@ -958,6 +1114,14 @@ impl<S: PositionedStorage> KifsVolume<S> {
         self.first_write_slot = (next.sequence % 2) ^ 1;
         Ok(())
     }
+}
+
+/// The index page that the inodes of a listed directory were in last, and the
+/// place in it.
+#[derive(Default)]
+struct Listing {
+    inodes: IoBuffer<u8>,
+    last: Option<usize>,
 }
 
 /// What a pass over the records does with the blocks of files.
@@ -1022,7 +1186,7 @@ impl CheckpointReadBatch {
             let location = self.locations[slot].expect("admitted checkpoint block");
             verify_block_payload(location, journal_tail_start, payload)?;
             // A block that is still in memory has no digest yet.
-            let digest = (location.digest != LIVE_BLOCK_DIGEST).then_some(location.digest);
+            let digest = (location.digest != LIVE_DIGEST).then_some(location.digest);
             emit(slot, payload.try_into().unwrap(), digest)?;
         }
         self.len = 0;
@@ -1060,13 +1224,31 @@ fn read_block_at(
     verify_block_payload(location, journal_tail_start, output)
 }
 
+/// Where a block in memory begins. Such a block has no digest, so a part of
+/// it can be read, and written in place.
+fn block_in_memory(tail_start: Option<u64>, location: PageRef) -> Result<Option<u64>, Errno> {
+    if tail_start.is_none_or(|start| location.number < start) {
+        return Ok(None);
+    }
+    if location.digest != LIVE_DIGEST {
+        return Err(Errno::EIO);
+    }
+    offset(location.number).map(Some)
+}
+
+fn verify_page(reference: PageRef, tail_start: Option<u64>, bytes: &[u8]) -> Result<(), Errno> {
+    let live = tail_start.is_some_and(|start| reference.number >= start);
+    let digest = if live { LIVE_DIGEST } else { checksum::digest(bytes) };
+    if digest == reference.digest { Ok(()) } else { Err(Errno::EIO) }
+}
+
 fn verify_block_payload(
     location: PageRef,
     journal_tail_start: Option<u64>,
     output: &[u8],
 ) -> Result<(), Errno> {
     let digest = if journal_tail_start.is_some_and(|start| location.number >= start) {
-        LIVE_BLOCK_DIGEST
+        LIVE_DIGEST
     } else {
         checksum::digest(output)
     };
@@ -1106,6 +1288,8 @@ struct Tree<'a, S> {
     scan: Option<[ScanWindow; 2]>,
     appends: Option<AppendWindow>,
     try_append_window: bool,
+    /// What this edit replaced in a tail that is only in memory.
+    retired: Option<IoBuffer<(u64, usize)>>,
 }
 
 // Each transaction appends whole tree pages or data blocks. A spill never
@@ -1128,6 +1312,11 @@ impl AppendWindow {
             Err(Errno::ENOMEM) => Ok(None), // Direct writes need no window.
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether `unit` is in here, or can be.
+    fn holds(&self, unit: u64) -> bool {
+        !self.bytes.is_empty() && unit >= self.first_unit
     }
 
     fn read(&self, unit: u64, dst: &mut [u8]) -> bool {
@@ -1231,8 +1420,12 @@ impl<S: PositionedStorage> Tree<'_, S> {
 
     fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
         self.admit_append_window()?;
-        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), None)?;
-        if self.appends.is_some() && bytes.len() == PAGE_BYTES {
+        let digest = self.journal_tail_start.map(|_| LIVE_DIGEST);
+        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), digest)?;
+        // An edit that failed can have left another page with this number, and
+        // in memory no digest tells them apart.
+        // A computer that is not saved reads such a page where it is.
+        if (self.appends.is_some() || digest.is_some()) && self.retired.is_none() && bytes.len() == PAGE_BYTES {
             self.cache.remember(reference, bytes)?;
         }
         Ok(reference)
@@ -1253,7 +1446,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
             // 2026-11-30: The tail is Rust-owned RAM. The redo frames
             // check persisted edits and the checkpoint builder checksums
             // whole blocks before installing a new durable root.
-            return Some(LIVE_BLOCK_DIGEST);
+            return Some(LIVE_DIGEST);
         }
         self.recent_block.as_ref().and_then(|recent| recent.digest(bytes))
     }
@@ -1299,10 +1492,78 @@ impl<S: PositionedStorage> Tree<'_, S> {
             Some(reference) => reference,
             None => self.append_block(bytes)?,
         };
-        if let Some(entry) = &mut self.replaced_block {
+        // In memory, the block that this one replaces is given back.
+        if self.retired.is_none() && let Some(entry) = &mut self.replaced_block {
             **entry = Some(ReplacedBlock { current: reference, spare: previous.number, changed });
         }
         Ok(reference)
+    }
+
+    /// Whether `reference` is to something in memory, which has no digest.
+    #[inline(always)]
+    fn is_live(&self, reference: PageRef) -> bool {
+        self.journal_tail_start.is_some_and(|start| reference.number >= start)
+    }
+
+    /// Show a page to `look` where it is in memory. False when it is not.
+    #[inline(always)]
+    fn look_at_page(
+        &mut self,
+        reference: PageRef,
+        level: u8,
+        look: &mut dyn FnMut(&Page<'_>),
+    ) -> Result<bool, Errno> {
+        // What this edit wrote can still be on its way to the storage.
+        if self.scan.is_some() || self.appends.as_ref().is_some_and(|window| window.holds(reference.number)) {
+            return Ok(false);
+        }
+        let live = self.is_live(reference);
+        if live && reference.digest != LIVE_DIGEST {
+            return Err(Errno::EIO);
+        }
+        let check = u32::from_le_bytes(reference.digest[..4].try_into().unwrap());
+        let mut result = Ok(());
+        let found = self.storage.look_at_page(offset(reference.number)?, check, &mut |records, slots, known| {
+            result = (|| {
+                let page = Page::open_parts(records, slots, level)?;
+                if !known && !live {
+                    if checksum::digest(records) != reference.digest {
+                        return Err(Errno::EIO);
+                    }
+                    page.verify_records(reference, level)?;
+                }
+                look(&page);
+                Ok(())
+            })();
+            result.is_ok()
+        });
+        result.map(|()| found)
+    }
+
+    /// Use a page where it is in memory, or else through the cache.
+    #[inline(always)]
+    fn on_page<R>(
+        &mut self,
+        reference: PageRef,
+        level: u8,
+        admit: bool,
+        read: impl FnOnce(&Page<'_>) -> Result<R, Errno>,
+    ) -> Result<R, Errno> {
+        if reference.number >= self.end {
+            return Err(Errno::EIO);
+        }
+        let mut read = Some(read);
+        let mut result = None;
+        self.look_at_page(reference, level, &mut |page| {
+            if let Some(read) = read.take() {
+                result = Some(read(page));
+            }
+        })?;
+        let Some(read) = read else { return result.unwrap_or(Err(Errno::EIO)) };
+        if self.scan.is_none() && let Some(slot) = self.cache.locate(reference) {
+            return read(&Page::open(self.cache.page(slot), level)?);
+        }
+        read(&self.read_uncached(reference, level, &mut [0; PAGE_BYTES], admit)?)
     }
 
     fn read<'a>(
@@ -1315,7 +1576,9 @@ impl<S: PositionedStorage> Tree<'_, S> {
         if reference.number >= self.end {
             return Err(Errno::EIO);
         }
-        if self.scan.is_none() && self.cache.copy(reference, bytes) {
+        if self.look_at_page(reference, level, &mut |page| page.copy_to(bytes))?
+            || self.scan.is_none() && self.cache.copy(reference, bytes)
+        {
             return Page::open(bytes, level);
         }
         self.read_uncached(reference, level, bytes, admit)
@@ -1328,35 +1591,36 @@ impl<S: PositionedStorage> Tree<'_, S> {
         bytes: &'a mut [u8],
         admit: bool,
     ) -> Result<Page<'a>, Errno> {
+        // What follows is in memory, where the pages around one that is used
+        // can be gone.
+        let file_end = self.journal_tail_start.unwrap_or(u64::MAX);
         if self
             .appends
             .as_ref()
             .is_some_and(|window| window.read(reference.number, bytes))
         {
-            if checksum::digest(bytes) != reference.digest {
-                return Err(Errno::EIO);
-            }
-        } else if let Some(scan) = &mut self.scan {
+            verify_page(reference, self.journal_tail_start, bytes)?;
+        } else if let Some(scan) = &mut self.scan
+            && reference.number < file_end
+        {
             let scan = &mut scan[usize::from(level != 0)];
             let start = reference.number / BLOCK_UNITS * BLOCK_UNITS;
             if scan.start != Some(start) {
-                let length = (self.end - start).min(BLOCK_UNITS) as usize * PAGE_BYTES;
+                let length = (self.end.min(file_end) - start).min(BLOCK_UNITS) as usize * PAGE_BYTES;
                 self.storage
                     .read_exact_at(offset(start)?, &mut scan.bytes[..length])?;
                 scan.start = Some(start);
             }
             let in_window = (reference.number - start) as usize * PAGE_BYTES;
             bytes.copy_from_slice(&scan.bytes[in_window..in_window + PAGE_BYTES]);
-            if checksum::digest(bytes) != reference.digest {
-                return Err(Errno::EIO);
-            }
+            verify_page(reference, self.journal_tail_start, bytes)?;
         } else {
             self.storage
                 .read_exact_at(offset(reference.number)?, bytes)?;
-            if checksum::digest(bytes) != reference.digest {
-                return Err(Errno::EIO);
-            }
+            verify_page(reference, self.journal_tail_start, bytes)?;
             if admit {
+                // Whoever finds the page in the cache need not check it again.
+                Page::open(bytes, level)?.verify_records(reference, level)?;
                 self.cache.remember(reference, bytes)?;
             }
         }
@@ -1369,15 +1633,15 @@ impl<S: PositionedStorage> Tree<'_, S> {
         key: &[u8],
         output: &mut [u8],
     ) -> Result<Option<usize>, Errno> {
-        if let Some(change) = self.pending_record(key) {
-            return Self::copy_value(change, output);
-        }
-        if let Some(cache) = &self.records {
+        if let Some(cache) = &mut self.records {
             if let Some(hit) = cache.lookup(key, output)? {
                 return Ok(hit);
             }
         }
-        let count = self.lookup_base(root, key, output)?.map(|(length, _)| length);
+        let count = match self.pending_record(key) {
+            Some(change) => Self::copy_value(change, output)?,
+            None => self.lookup_base(root, key, output)?.map(|(length, _)| length),
+        };
         if let Some(cache) = &mut self.records {
             cache.remember(key, count.map(|n| &output[..n]));
         }
@@ -1419,48 +1683,82 @@ impl<S: PositionedStorage> Tree<'_, S> {
         key: &[u8],
         output: &mut [u8],
     ) -> Result<Option<(usize, u64)>, Errno> {
-        let mut reference = root.root;
-        let mut scratch = None;
-        for level in (0..=root.level).rev() {
-            if reference.number >= self.end {
-                return Err(Errno::EIO);
+        self.find_base(root, key, |value| {
+            output.get_mut(..value.len()).ok_or(Errno::ERANGE)?.copy_from_slice(value);
+            Ok(value.len())
+        })
+    }
+
+    /// What `read` makes of the value of `key` in the tree, where pending edits
+    /// are not, and the page that has it.
+    #[inline]
+    fn find_base<R>(
+        &mut self,
+        root: Superblock,
+        key: &[u8],
+        mut read: impl FnMut(&[u8]) -> Result<R, Errno>,
+    ) -> Result<Option<(R, u64)>, Errno> {
+        if self.scan.is_none()
+            && let Some((leaf, last)) = self.cache.last_leaf(root.root.number, key)
+        {
+            let found = self.on_page(leaf, 0, true, |page| {
+                let (slot, exact) = page.search_from(last + 1, key)?;
+                if exact {
+                    return Ok(Some((Some(read(page.record(slot)?.1)?), slot)));
+                }
+                // A key between two of a leaf is in that leaf or nowhere.
+                Ok((slot != 0 && slot != page.count).then_some((None, last)))
+            })?;
+            if let Some((value, slot)) = found {
+                self.cache.remember_leaf(root.root.number, key, leaf, slot);
+                return Ok(value.map(|value| (value, leaf.number)));
             }
-            // A point descent uses the page only until it has copied the
-            // result or decoded the child. Range walks keep private pages so
-            // recursion can fill or evict cache entries.
-            let cached = if self.scan.is_none() { self.cache.locate(reference) } else { None };
-            let page = match cached {
-                Some(hit) => Page::open(self.cache.page(hit), level)?,
-                None => self.read_uncached(
-                    reference,
-                    level,
-                    scratch.get_or_insert_with(|| [0; PAGE_BYTES]),
-                    true,
-                )?,
-            };
-            let slot = page.lower_bound(key)?;
-            let exact = slot < page.count && page.record(slot)?.0 == key;
-            if level == 0 {
-                if !exact {
+        }
+        let Some(reference) = self.find_leaf(root, key)? else { return Ok(None) };
+        let (value, slot) = self.on_page(reference, 0, true, |page| {
+            let (slot, exact) = page.search(key)?;
+            Ok((if exact { Some(read(page.record(slot)?.1)?) } else { None }, slot))
+        })?;
+        if self.scan.is_none() {
+            self.cache.remember_leaf(root.root.number, key, reference, slot);
+        }
+        Ok(value.map(|value| (value, reference.number)))
+    }
+
+    /// The leaf that has `key`, if any has it.
+    #[optimize(speed)]
+    fn find_leaf(&mut self, root: Superblock, key: &[u8]) -> Result<Option<PageRef>, Errno> {
+        // What follows a leaf is mostly below the same page.
+        if self.scan.is_none()
+            && root.level > 1
+            && let Some(above) = self.cache.page_above(root.root.number, key)
+        {
+            let child = self.on_page(above, 1, true, |page| {
+                let (slot, exact) = page.search(key)?;
+                // Where the last child ends, only the page above this one says.
+                if !exact && (slot == 0 || slot == page.count) {
                     return Ok(None);
                 }
-                let value = page.record(slot)?.1;
-                output
-                    .get_mut(..value.len())
-                    .ok_or(Errno::ERANGE)?
-                    .copy_from_slice(value);
-                return Ok(Some((value.len(), reference.number)));
+                PageRef::decode(page.record(if exact { slot } else { slot - 1 })?.1, above.number).map(Some)
+            })?;
+            if child.is_some() {
+                return Ok(child);
             }
-            let child = if exact {
-                slot
-            } else if slot == 0 {
-                return Ok(None);
-            } else {
-                slot - 1
-            };
-            reference = PageRef::decode(page.record(child)?.1, reference.number)?;
         }
-        Err(Errno::EIO)
+        let mut reference = root.root;
+        for level in (1..=root.level).rev() {
+            let child = self.on_page(reference, level, true, |page| {
+                let (slot, exact) = page.search(key)?;
+                let Some(slot) = (if exact { Some(slot) } else { slot.checked_sub(1) }) else { return Ok(None) };
+                PageRef::decode(page.record(slot)?.1, reference.number).map(Some)
+            })?;
+            let Some(child) = child else { return Ok(None) };
+            if level == 1 && self.scan.is_none() {
+                self.cache.remember_above(root.root.number, key, reference);
+            }
+            reference = child;
+        }
+        Ok(Some(reference))
     }
 
     fn read_block(
@@ -1481,22 +1779,10 @@ impl<S: PositionedStorage> Tree<'_, S> {
         block: u64,
         output: &mut [u8; BLOCK_BYTES],
     ) -> Result<Option<PageRef>, Errno> {
-        let key = EncodedKey::new(Key::Block { inode, block })?;
-        let mut value = [0; CHILD_BYTES];
-        let Some((length, leaf)) = self
-            .lookup(root, key.bytes(), &mut value)
-            .map_err(|error| {
-                if error == Errno::ERANGE {
-                    Errno::EIO
-                } else {
-                    error
-                }
-            })?
-        else {
+        let Some((location, leaf)) = self.block_location(root, inode, block)? else {
             output.fill(0);
             return Ok(None);
         };
-        let location = PageRef::decode(&value[..length], leaf)?;
         read_block_at(
             self.storage,
             self.appends.as_ref(),
@@ -1507,6 +1793,45 @@ impl<S: PositionedStorage> Tree<'_, S> {
             output,
         )?;
         Ok(Some(location))
+    }
+
+    /// Where a block of a file is, and where the page that says so is.
+    fn block_location(
+        &mut self,
+        root: Superblock,
+        inode: u64,
+        block: u64,
+    ) -> Result<Option<(PageRef, u64)>, Errno> {
+        if inode == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let mut key = [0; 17];
+        key[..9].copy_from_slice(&key_prefix(3, inode));
+        key[9..].copy_from_slice(&block.to_be_bytes());
+        // Which page the value is in is known only afterwards, but a reference
+        // is to something before it, so before the end.
+        let end = self.end;
+        let decode = |value: &[u8]| PageRef::decode(value, end);
+        let found = match self.pending_record(&key) {
+            Some(change) => change.map(decode).transpose()?.map(|location| (location, end)),
+            None => self.find_base(root, &key, decode)?,
+        };
+        let Some((location, leaf)) = found else { return Ok(None) };
+        if location.number >= leaf {
+            return Err(Errno::EIO);
+        }
+        check_block_extent(location, leaf)?;
+        Ok(Some((location, leaf)))
+    }
+
+    /// Nothing refers to these bytes any more once this edit is done.
+    fn retire(&mut self, reference: PageRef, length: usize) {
+        if let Some(retired) = &mut self.retired
+            && self.journal_tail_start.is_some_and(|start| reference.number >= start)
+        {
+            // Bytes that are not on the list stay until the tail is copied.
+            let _ = retired.try_push((reference.number, length));
+        }
     }
 
     fn visit_directory(
@@ -1534,12 +1859,10 @@ impl<S: PositionedStorage> Tree<'_, S> {
                 after: Some(first.bytes()),
                 end: Some(&last),
             },
-            &mut |_, _, key, value| match decode_key(key)? {
-                Key::Dirent {
-                    parent: actual,
-                    name,
-                } if parent == actual => visit(name, value),
-                _ => Err(Errno::EIO),
+            // The names were checked with their page.
+            &mut |_, _, key, value| match key.strip_prefix(&key_prefix(2, parent)) {
+                Some(name) => visit(name, value),
+                None => Err(Errno::EIO),
             },
         )
     }
@@ -1558,13 +1881,69 @@ impl<S: PositionedStorage> Tree<'_, S> {
         self.visit_base(reference, level, first, bounds, visit)
     }
 
+    /// Copy the leaf where a walk from `from` on begins to `bytes`. Returns where
+    /// it is, and the first key of the leaf after it.
+    fn copy_leaf(
+        &mut self, root: PageRef, level: u8, from: &EncodedKey, admit: bool, bytes: &mut [u8],
+    ) -> Result<(PageRef, Option<EncodedKey>), Errno> {
+        let mut reference = root;
+        let mut next = None;
+        for level in (1..=level).rev() {
+            reference = self.on_page(reference, level, admit, |page| {
+                let (slot, exact) = page.search(from.bytes())?;
+                let slot = if exact { slot } else { slot.saturating_sub(1) };
+                if slot + 1 < page.count {
+                    next = Some(EncodedKey::from_bytes(page.record(slot + 1)?.0));
+                }
+                PageRef::decode(page.record(slot)?.1, reference.number)
+            })?;
+        }
+        self.read(reference, 0, bytes, admit)?;
+        Ok((reference, next))
+    }
+
+    /// The records in `bounds`, one leaf after the other. Each one is found from
+    /// the root, so that only leaves are copied.
+    fn visit_in_order(
+        &mut self, root: PageRef, level: u8, bounds: Bounds<'_>,
+        visit: &mut impl FnMut(&mut S, u64, &[u8], &[u8]) -> Result<bool, Errno>,
+    ) -> Result<bool, Errno> {
+        let admit = bounds.after.is_some_and(|key| key[0] == 2);
+        let mut bytes = IoBuffer::try_filled(PAGE_BYTES, 0)?;
+        let mut from = EncodedKey::from_bytes(bounds.after.unwrap_or(&[]));
+        loop {
+            let (reference, next) = self.copy_leaf(root, level, &from, admit, &mut bytes)?;
+            let page = Page::open(&bytes, 0)?;
+            for slot in page.lower_bound(from.bytes())?..page.count {
+                let (key, value) = page.record(slot)?;
+                if bounds.end.is_some_and(|end| key >= end) {
+                    return Ok(true);
+                }
+                if bounds.after != Some(key) && !visit(self.storage, reference.number, key, value)? {
+                    return Ok(false);
+                }
+            }
+            match next {
+                Some(next) if bounds.end.is_none_or(|end| next.bytes() < end) => from = next,
+                _ => return Ok(true),
+            }
+        }
+    }
+
     fn visit_base(
         &mut self, reference: PageRef, level: u8, first: Option<&[u8]>, bounds: Bounds<'_>,
         visit: &mut impl FnMut(&mut S, u64, &[u8], &[u8]) -> Result<bool, Errno>,
     ) -> Result<bool, Errno> {
+        if self.scan.is_none() {
+            return self.visit_in_order(reference, level, bounds, visit);
+        }
         let mut bytes = IoBuffer::try_filled(PAGE_BYTES, 0)?;
-        let page = self.read(reference, level, &mut bytes, false)?;
-        page.verify_records(reference, level)?;
+        // Directories are read again and again, the index of a file's blocks is not.
+        let admit = self.scan.is_none() && bounds.after.is_some_and(|key| key[0] == 2);
+        let page = self.read(reference, level, &mut bytes, admit)?;
+        if !admit {
+            page.verify_records(reference, level)?;
+        }
         if let Some(first) = first {
             if page.record(0)?.0 != first {
                 return Err(Errno::EIO);
@@ -1993,19 +2372,24 @@ impl<S: PositionedStorage> Transaction<'_, S> {
 
     /// Retire all data and metadata after the caller releases the last
     /// namespace link, descriptor and shared mapping.
-    pub fn reclaim_inode(&mut self, inode: u64) -> Result<(), Errno> {
+    pub fn reclaim_inode(&mut self, inode: u64, record: &InodeRecord) -> Result<(), Errno> {
         if let Some(error) = self.error {
             return Err(error);
         }
         let key = EncodedKey::new(Key::Inode(inode))?;
-        let result = self.retire_records(inode, &[Edit::point(key.bytes(), None)]);
+        let result = self.retire_records(inode, record, &[Edit::point(key.bytes(), None)]);
         if let Err(error) = result {
             self.error = Some(error);
         }
         result
     }
 
-    fn retire_records(&mut self, inode: u64, metadata: &[Edit<'_>]) -> Result<(), Errno> {
+    fn retire_records(
+        &mut self,
+        inode: u64,
+        record: &InodeRecord,
+        metadata: &[Edit<'_>],
+    ) -> Result<(), Errno> {
         let blocks = key_prefix(3, inode);
         let blocks_end = prefix_end(3, inode);
         let attrs = key_prefix(4, inode);
@@ -2014,9 +2398,17 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         debug_assert!(!metadata.is_empty() && metadata.len() <= 3);
         let mut edits = [metadata[0]; 5];
         edits[..metadata.len()].copy_from_slice(metadata);
-        edits[metadata.len()] = Edit::range(&blocks, &blocks_end);
-        edits[metadata.len() + 1] = Edit::range(&attrs, &attrs_end);
-        self.apply_edits(&edits[..metadata.len() + 2])
+        let mut count = metadata.len();
+        // A range costs a search, and most files have no attributes.
+        if record.data_blocks != 0 {
+            edits[count] = Edit::range(&blocks, &blocks_end);
+            count += 1;
+        }
+        if record.data_blocks == 0 || record.mode & S_IFMT != S_IFREG {
+            edits[count] = Edit::range(&attrs, &attrs_end);
+            count += 1;
+        }
+        self.apply_edits(&edits[..count])
     }
 
     fn remove_blocks_from(&mut self, inode: u64, first: u64) -> Result<u64, Errno> {
@@ -2075,11 +2467,10 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         if let Some(cache) = &mut self.tree.records {
             for edit in edits {
                 // Range erasure only removes blocks, attributes and archives.
-                // Cached attribute misses remain valid when such keys
-                // disappear, and nothing about the others is cached.
+                // Nothing about these is cached.
                 debug_assert!(edit.end.is_none() || matches!(edit.key[0], 3 | 4 | 5));
                 if edit.end.is_none() {
-                    cache.remember(edit.key, edit.value);
+                    cache.edit(edit.key, edit.value);
                 }
             }
         }
@@ -2094,11 +2485,30 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         first: u64,
         bytes: &[u8],
         inode_value: Option<&[u8]>,
+        // The file has no blocks yet.
+        is_first: bool,
+    ) -> Result<(), Errno> {
+        // Most files have one block. Room for a whole batch takes time to clear.
+        if bytes.len() == BLOCK_BYTES {
+            self.append_blocks::<1, 2>(inode, first, bytes, inode_value, is_first)
+        } else {
+            self.append_blocks::<BLOCK_BATCH, { BLOCK_BATCH + 1 }>(inode, first, bytes, inode_value, is_first)
+        }
+    }
+
+    /// Up to `BLOCKS` blocks, with an edit for each and one for the inode.
+    fn append_blocks<const BLOCKS: usize, const EDITS: usize>(
+        &mut self,
+        inode: u64,
+        first: u64,
+        bytes: &[u8],
+        inode_value: Option<&[u8]>,
+        is_first: bool,
     ) -> Result<(), Errno> {
         let count = bytes.len() / BLOCK_BYTES;
-        debug_assert!(count > 0 && count <= BLOCK_BATCH && bytes.len() % BLOCK_BYTES == 0);
-        let mut keys = [[0u8; 17]; BLOCK_BATCH];
-        let mut references = [[0u8; CHILD_BYTES]; BLOCK_BATCH];
+        debug_assert!(count > 0 && count <= BLOCKS && bytes.len() % BLOCK_BYTES == 0);
+        let mut keys = [[0u8; 17]; BLOCKS];
+        let mut references = [[0u8; CHILD_BYTES]; BLOCKS];
         let start = self.tree.end;
         let direct = bytes.len() >= APPEND_WINDOW_BYTES;
         let stage_run =
@@ -2124,23 +2534,23 @@ impl<S: PositionedStorage> Transaction<'_, S> {
             };
             if self.tree.journal_tail_start.is_some() {
                 for index in 0..count {
-                    remember(index, LIVE_BLOCK_DIGEST)?;
+                    remember(index, LIVE_DIGEST)?;
                 }
             } else {
                 checksum::for_each_block(bytes, remember)?;
             }
         }
         for (i, block) in bytes.chunks_exact(BLOCK_BYTES).enumerate() {
-            let key = EncodedKey::new(Key::Block { inode, block: first + i as u64 })?;
-            keys[i].copy_from_slice(key.bytes());
+            keys[i][..9].copy_from_slice(&key_prefix(3, inode));
+            keys[i][9..].copy_from_slice(&(first + i as u64).to_be_bytes());
             if !direct {
                 references[i] = self.tree.append_block(block.try_into().unwrap())?.encode();
             }
         }
-        let inode_key = EncodedKey::new(Key::Inode(inode))?;
-        let mut edits = [Edit::point(inode_key.bytes(), inode_value); BLOCK_BATCH + 1];
+        let inode_key = key_prefix(1, inode);
+        let mut edits = [Edit::point(&inode_key, inode_value); EDITS];
         for i in 0..count {
-            edits[i + 1] = Edit::point(&keys[i], Some(&references[i]));
+            edits[i + 1] = Edit { is_new: is_first, ..Edit::point(&keys[i], Some(&references[i])) };
         }
         let old = self.next.usage.data_blocks;
         if stage_run {
@@ -2170,6 +2580,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
             if page.count != 1 {
                 break;
             }
+            self.tree.retire(root, PAGE_BYTES);
             root = PageRef::decode(page.record(0)?.1, root.number)?;
             level -= 1;
         }
@@ -2190,14 +2601,21 @@ struct Edit<'a> {
     key: &'a [u8],
     value: Option<&'a [u8]>,
     end: Option<&'a [u8]>,
+    /// The caller knows that there is no such record.
+    is_new: bool,
 }
 
 impl<'a> Edit<'a> {
+    fn new_point(key: &'a [u8], value: &'a [u8]) -> Self {
+        Self { is_new: true, ..Self::point(key, Some(value)) }
+    }
+
     fn point(key: &'a [u8], value: Option<&'a [u8]>) -> Self {
         Self {
             key,
             value,
             end: None,
+            is_new: false,
         }
     }
 
@@ -2206,6 +2624,7 @@ impl<'a> Edit<'a> {
             key: start,
             value: None,
             end: Some(end),
+            is_new: false,
         }
     }
 }
@@ -2398,6 +2817,9 @@ impl<S: PositionedStorage> Tree<'_, S> {
                             break;
                         }
                         let block = matches!(decode_key(key)?, Key::Block { .. });
+                        if block {
+                            self.retire(PageRef::decode(value, reference.number)?, BLOCK_BYTES);
+                        }
                         usage.remove_record(key, value.len(), block)?;
                         changed = true;
                         slot += 1;
@@ -2415,6 +2837,9 @@ impl<S: PositionedStorage> Tree<'_, S> {
                     changed = true;
                     let block = u64::from(edit.key[0] == 3);
                     if let Some(value) = old {
+                        if block != 0 {
+                            self.retire(PageRef::decode(value, reference.number)?, BLOCK_BYTES);
+                        }
                         usage.remove_record(edit.key, value.len(), block != 0)?;
                     }
                     if let Some(value) = edit.value {
@@ -2455,7 +2880,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
                     if let Some(replacements) = self.rewrite(child, level - 1, subset, usage)? {
                         if !repacking {
                             if !changed {
-                                patched.copy_from_slice(page.bytes());
+                                page.copy_to(&mut patched);
                             }
                             if let [new] = replacements.children() {
                                 if new.first.bytes() == key {
@@ -2486,6 +2911,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
             }
             if changed && !repacking {
                 self.cache.discard(reference);
+                self.retire(reference, PAGE_BYTES);
                 return Ok(Some(Replacements::One(Child {
                     first: EncodedKey::from_bytes(page.record(0)?.0),
                     reference: self.append(&patched)?,
@@ -2494,6 +2920,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
         }
         if changed {
             self.cache.discard(reference);
+            self.retire(reference, PAGE_BYTES);
             Ok(Some(writer.finish(self)?))
         } else {
             Ok(None)

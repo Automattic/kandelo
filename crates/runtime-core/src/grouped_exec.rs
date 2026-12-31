@@ -83,8 +83,7 @@ pub(crate) mod tests {
             );
             crate::rootfs::reset();
             let _ = crate::tmpfs::unlink(b"/tmp/grouped-exec-admission");
-            crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-            crate::rootfs::insert_base_dir(b"/tmp", 0o1777, 0, 0, 2).unwrap();
+            crate::rootfs::mkdir(b"/tmp", 0o1777, 0, 0).unwrap();
             let mut table = ProcessTable::new();
             let pid = table.create_process().unwrap();
             Self {

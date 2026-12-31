@@ -179,8 +179,8 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
  *
  * Installs the deferred-resource provider the kernel uses for files the image
  * names but does not carry (URL-backed lazy files and lazy archives), and the
- * image byte window the kernel reads image-backed file content through. The
- * kernel parses the image itself; the host supplies bytes, not a tree.
+ * image byte window the kernel reads names and files through. The host supplies
+ * bytes, not a tree.
  *
  * `lazyUrlMap` maps an address the image records to the URL this deployment
  * serves it at, `lazyAssetDirectory` resolves any address in the image-owned

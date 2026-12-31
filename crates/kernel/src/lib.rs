@@ -21,6 +21,9 @@ mod lifecycle;
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 pub mod wasm_api;
 
+#[cfg(any(test, target_arch = "wasm32", target_arch = "wasm64"))]
+mod heap_growth;
+
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 pub mod memory_grow;
 
@@ -29,7 +32,7 @@ mod wasm {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
     use core::hint::spin_loop;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use dlmalloc::Dlmalloc;
 
     /// Reclaiming allocator for the dedicated kernel Wasm instance.
@@ -60,6 +63,8 @@ mod wasm {
     }
 
     static LINKER_HEAP_DONATED: AtomicBool = AtomicBool::new(false);
+    /// What [`KernelPages`] adds at once. See [`KernelAllocator::allocate`].
+    static MOST_PAGES: AtomicUsize = AtomicUsize::new(usize::MAX);
 
     // SAFETY: as dlmalloc's own Wasm backend: regions are fresh pages (or the
     // linker's unused heap, handed out once) and are never released.
@@ -75,7 +80,7 @@ mod wasm {
                 return (base as *mut u8, end - base, 0);
             }
             let page_size = self.page_size();
-            let pages = size.div_ceil(page_size);
+            let pages = size.div_ceil(page_size).min(MOST_PAGES.load(Ordering::Relaxed));
             let previous = crate::memory_grow::grow(pages);
             if previous == usize::MAX {
                 return (core::ptr::null_mut(), 0, 0);
@@ -139,6 +144,23 @@ mod wasm {
             }
             KernelAllocatorGuard { allocator: self }
         }
+
+        /// See [`crate::heap_growth`].
+        fn allocate(&self, bytes: usize, mut allocate: impl FnMut(&mut Dlmalloc<KernelPages>) -> *mut u8) -> *mut u8 {
+            let _guard = self.lock();
+            // SAFETY: the guard serializes every access.
+            let allocator = unsafe { &mut *self.allocator.get() };
+            let most = runtime_core::computer_start::kernel_pages();
+            if let Some((times, pages)) = crate::heap_growth::pieces(bytes, crate::memory_grow::pages, most) {
+                MOST_PAGES.store(pages, Ordering::Relaxed);
+                let result = (0..times).map(|_| allocate(allocator)).find(|result| !result.is_null());
+                MOST_PAGES.store(usize::MAX, Ordering::Relaxed);
+                if let Some(result) = result {
+                    return result;
+                }
+            }
+            allocate(allocator)
+        }
     }
 
     // SAFETY: every access to the UnsafeCell is serialized by `locked`.
@@ -156,8 +178,7 @@ mod wasm {
 
     unsafe impl GlobalAlloc for KernelAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let _guard = self.lock();
-            unsafe { (&mut *self.allocator.get()).malloc(layout.size(), layout.align()) }
+            self.allocate(layout.size(), |allocator| unsafe { allocator.malloc(layout.size(), layout.align()) })
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -168,8 +189,7 @@ mod wasm {
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            let _guard = self.lock();
-            unsafe { (&mut *self.allocator.get()).calloc(layout.size(), layout.align()) }
+            self.allocate(layout.size(), |allocator| unsafe { allocator.calloc(layout.size(), layout.align()) })
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {

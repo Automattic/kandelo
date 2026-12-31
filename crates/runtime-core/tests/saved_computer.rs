@@ -1,13 +1,15 @@
 //! Every way to interrupt installing, opening and compacting a saved
 //! computer. Each scenario runs once for every call it makes to its host:
 //! that call fails, or the power goes there.
-use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs;
 use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer, Storage};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[path = "support/built_image.rs"]
+mod built_image;
+use built_image::Memory;
 #[path = "support/disk_store.rs"]
 mod disk_store;
 use disk_store::{Bytes, Fault, Kept, Store, Told};
@@ -22,41 +24,13 @@ fn alone() -> MutexGuard<'static, ()> {
 
 const MOUNTED: Result<Mounted, Refusal> = Ok(Mounted { journaled: true });
 
-#[derive(Clone, Default)]
-struct Memory(Arc<Mutex<Vec<u8>>>);
-
-impl PositionedStorage for Memory {
-    fn len(&mut self) -> Result<u64, Errno> {
-        Ok(self.0.lock().unwrap().len() as u64)
-    }
-    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        bytes.copy_from_slice(&self.0.lock().unwrap()[offset as usize..][..bytes.len()]);
-        Ok(())
-    }
-    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        let mut file = self.0.lock().unwrap();
-        let end = offset as usize + bytes.len();
-        let length = file.len().max(end);
-        file.resize(length, 0);
-        file[offset as usize..end].copy_from_slice(bytes);
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.lock().unwrap().resize(length as usize, 0);
-        Ok(())
-    }
-}
-
 /// An image with `/file`.
 fn image() -> Vec<u8> {
     rootfs::reset();
     let mut source = |_, _: &mut [u8]| Err(Errno::EIO);
     rootfs::write_file_at(b"/file", 0, b"original", 0o644, true, &mut source).unwrap();
     let volume = Memory::default();
-    rootfs::export_volume(volume.clone(), None, source).unwrap();
+    rootfs::export_volume(volume.clone(), None).unwrap();
     rootfs::reset();
     let image = volume.0.lock().unwrap().clone();
     image
@@ -387,7 +361,7 @@ fn an_interrupted_checkpoint_keeps_everything_that_was_saved() {
 
 /// A copy checks each block and what the volume counts.
 fn check_volume(context: &str) {
-    rootfs::export_volume(Memory::default(), None, |_, _| Err(Errno::EIO))
+    rootfs::export_volume(Memory::default(), None)
         .unwrap_or_else(|error| panic!("{context}: {error:?}"));
 }
 

@@ -1064,15 +1064,16 @@ export class CentralizedKernelWorker {
    * A positioned reader over the `/` image, in container coordinates. The
    * worker entry backs it with memory or a positioned storage handle.
    *
-   * KERNEL_IMAGE_WINDOW. The kernel reads base-file CONTENT out of the image
-   * for the life of the session, so `host_image_read` stays installed after
-   * boot. Two properties make that correct:
+   * KERNEL_IMAGE_WINDOW. On a computer that is not saved, the kernel reads names
+   * and files out of the image for the life of the session, so
+   * `host_image_read` stays installed after boot. Two properties make that
+   * correct:
    *
    *  - *One authority.* The host never decodes the image into a filesystem of
-   *    its own; the kernel's in-memory tree holds metadata and copy-on-written
-   *    data, and unmodified file content stays in the image source.
+   *    its own; the kernel keeps what changed, and everything else stays in the
+   *    image source.
    *  - *Immutable bytes.* Nothing on the host writes to the image after boot.
-   *    Guest writes land in the kernel's copy-on-write overlay, and a
+   *    Guest writes land in the kernel's memory, and a
    *    URL-backed lazy file's bytes are resolved by the host
    *    (`host_resolve_resource`) because the image does not carry them.
    */
@@ -2096,7 +2097,7 @@ export class CentralizedKernelWorker {
    * `#startComputer` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
    * entry simply never calls this).
    *
-   * The kernel parses the image itself. The host supplies bytes, not a tree.
+   * The kernel reads the image itself. The host supplies bytes, not a tree.
    */
   configureRootfsOverlay(
     resolution: RootfsResolution,

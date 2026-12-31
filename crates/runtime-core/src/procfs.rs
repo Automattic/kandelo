@@ -1333,6 +1333,9 @@ pub fn procfs_readlink(
 
 // ── Directory iteration ─────────────────────────────────────────────────────
 
+/// Where the name begins in a `linux_dirent64`.
+pub(crate) const DIRENT64_NAME: usize = 19;
+
 /// Write a single linux_dirent64 entry to buf at position pos.
 /// Returns the number of bytes written, or 0 if it doesn't fit.
 pub fn write_dirent64(
@@ -1344,7 +1347,7 @@ pub fn write_dirent64(
     name: &[u8],
 ) -> usize {
     let name_len = name.len();
-    let Some(reclen_raw) = 19usize
+    let Some(reclen_raw) = DIRENT64_NAME
         .checked_add(name_len)
         .and_then(|length| length.checked_add(1))
     else {
@@ -1363,7 +1366,7 @@ pub fn write_dirent64(
     buf[pos + 8..pos + 16].copy_from_slice(&d_off.to_le_bytes());
     buf[pos + 16..pos + 18].copy_from_slice(&(reclen as u16).to_le_bytes());
     buf[pos + 18] = d_type;
-    buf[pos + 19..pos + 19 + name_len].copy_from_slice(name);
+    buf[pos + DIRENT64_NAME..pos + DIRENT64_NAME + name_len].copy_from_slice(name);
     buf[pos + 19 + name_len] = 0;
     // Zero-pad to alignment
     for i in pos + 19 + name_len + 1..pos + reclen {

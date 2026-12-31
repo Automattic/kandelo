@@ -1,0 +1,5 @@
+**`df` and `statfs` say how much room an unsaved computer has.** They reported an
+empty disk whatever was on it. Now they report the files and the room left, as
+on a saved computer. The type of the file system is the one of a saved
+computer's disk (`KIFS`) instead of a RAM disk's. On both, `df -i` says how many
+more files fit, where a saved computer reported 0.

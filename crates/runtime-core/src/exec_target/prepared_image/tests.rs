@@ -134,8 +134,7 @@ impl NamespaceGuard {
         crate::rootfs::reset();
         let _ = crate::tmpfs::unlink(b"/tmp/source");
         let _ = crate::tmpfs::unlink(b"/tmp/image");
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/tmp", 0o1777, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/tmp", 0o1777, 0, 0).unwrap();
         guard
     }
 }

@@ -698,7 +698,7 @@ for src in "$REPO_ROOT/programs/"*.c; do
     # DRI programs link against the libdrm / libgbm shims
     # (sysroot/lib/libdrm.a, libgbm.a); GL programs name GL_ARCHIVES.
     case "$(basename "$src")" in
-        login.c|sudo-lite.c|kifs-v3-guest.c|kifs-capacity.c|persistence-overwrite.c|persistence-boot-counter.c|persistence-mapping-memory.c|persistence-aggregate-pressure.c|http-retirement-server.c|exec-memory-refusal.c|exec-memory-refusal-small.c|exec-memory-refusal-large.c)
+        login.c|sudo-lite.c|deleted-files-memory.c|kifs-v3-guest.c|kifs-capacity.c|persistence-overwrite.c|persistence-boot-counter.c|persistence-mapping-memory.c|persistence-aggregate-pressure.c|http-retirement-server.c|exec-memory-refusal.c|exec-memory-refusal-small.c|exec-memory-refusal-large.c)
             # Keep runtime-only test programs outside the ordinary resolver mirror.
             build_program "$src" "$TEST_FIXTURE_DIR/wasm32"
             ;;

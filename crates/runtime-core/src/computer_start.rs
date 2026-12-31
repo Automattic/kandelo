@@ -8,13 +8,16 @@
 //!
 //! The disk of a saved computer is opened after this, and brings its files.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::computer_start_wire::{self as wire, MAX_KERNEL_PAGES};
 use wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
 
+use crate::positioned_storage::PositionedStorage;
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
 use crate::{audio, exchange, exec_target, image_build_determinism, memory_group, rootfs, syscall_trace, syscalls, tmpfs};
@@ -75,12 +78,17 @@ impl Record<'_> {
     }
 }
 
+/// The image of so many bytes that the host gives, as something to read files
+/// from while the computer runs.
+pub type OpenImage<'a> = &'a dyn Fn(u64) -> Box<dyn PositionedStorage + Send>;
+
 /// Start the computer. `settle_waker` is what a memory group calls when
 /// something settles.
 pub fn start(
     record: &[u8],
     table: &mut ProcessTable,
     host: &mut dyn HostIO,
+    open_image: OpenImage<'_>,
     settle_waker: fn(),
 ) -> Result<(), Refusal> {
     if record.len() != wire::RECORD_BYTES {
@@ -127,7 +135,7 @@ pub fn start(
         if record.has(wire::SAVED_COMPUTER) {
             return refuse(Errno::EINVAL, String::from("a saved computer brings its own image"));
         }
-        load_image(&record, host, metadata)?;
+        mount_image(&record, host, open_image, metadata)?;
     }
 
     exchange::batches::init(record.value(wire::EXCHANGE_NONCE));
@@ -163,10 +171,18 @@ pub fn start(
     Ok(())
 }
 
+static KERNEL_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+/// How many pages of 64 KiB the kernel's memory can have. 0 before the start.
+pub fn kernel_pages() -> usize {
+    KERNEL_PAGES.load(Ordering::Relaxed)
+}
+
 /// Bound what the kernel keeps. Returns how much of it is for the names and
 /// attributes of files.
 fn set_budgets(record: &Record) -> Result<u64, Refusal> {
     let [io, metadata] = budgets(record.value(wire::KERNEL_PAGES), record.value(wire::METADATA_BYTES))?;
+    KERNEL_PAGES.store(record.value(wire::KERNEL_PAGES) as usize, Ordering::Relaxed);
     rootfs::set_io_budget_bytes(io as usize).named(&format!("a budget of {io} bytes for reading and writing"))?;
     rootfs::set_metadata_budget_bytes(metadata as usize)
         .named(&format!("a budget of {metadata} bytes for the names of files"))?;
@@ -189,7 +205,14 @@ fn budgets(pages: u64, metadata: u64) -> Result<[u64; 2], Refusal> {
     Ok([share(MAX_KERNEL_IO_BUDGET_BYTES as u64), if metadata == 0 { most } else { metadata }])
 }
 
-fn load_image(record: &Record, host: &mut dyn HostIO, metadata: u64) -> Result<(), Refusal> {
+/// Check the image and mount it where it is. The kernel reads it as programs
+/// need it, and keeps their changes in memory.
+fn mount_image(
+    record: &Record,
+    host: &mut dyn HostIO,
+    open_image: OpenImage<'_>,
+    metadata: u64,
+) -> Result<(), Refusal> {
     let length = record.value(wire::IMAGE_LENGTH);
     if record.has(wire::HAS_IMAGE_DIGEST) {
         let digest = crate::storage_digest::digest(length, |offset, bytes| host.image_read(bytes, offset))
@@ -198,7 +221,10 @@ fn load_image(record: &Record, host: &mut dyn HostIO, metadata: u64) -> Result<(
             return refuse(Errno::EIO, String::from("rootfs image is damaged; refusing to boot"));
         }
     }
-    let count = read_image(length, host, |length, source| rootfs::load_image(length, source)).or_else(|errno| {
+    let checked = read_image(length, host, |length, source| rootfs::check_image(length, source));
+    let mounted = checked.and_then(|count| rootfs::mount_image_in_memory(open_image(length)).map(|()| count));
+    let count = mounted.or_else(|errno| {
+        rootfs::reset();
         let hint = match errno {
             Errno::ENOMEM => format!("; rootfs metadata budget is {metadata} bytes"),
             Errno::EOPNOTSUPP => String::from("; it is in a format from before KIFS v3 and must be rebuilt"),
@@ -213,7 +239,7 @@ fn load_image(record: &Record, host: &mut dyn HostIO, metadata: u64) -> Result<(
     rootfs::record_root_image_loaded(host, count);
     // The guest must be able to walk to every host directory.
     rootfs::ensure_foreign_mount_parents();
-    // Loading the image forgets this, and a program could get its owner's rights.
+    // Mounting the image forgets this, and a program could get its owner's rights.
     rootfs::set_nosuid(record.has(wire::NOSUID));
     rootfs::set_enabled(true);
     Ok(())
@@ -245,6 +271,30 @@ mod tests {
     use crate::test_fixtures::tiny_image;
     use alloc::vec::Vec;
 
+    /// An image as the host gives it.
+    struct ReadOnly(Vec<u8>);
+
+    impl PositionedStorage for ReadOnly {
+        fn len(&mut self) -> Result<u64, Errno> {
+            Ok(self.0.len() as u64)
+        }
+        fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+            let from = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+            let source = from.checked_add(bytes.len()).and_then(|end| self.0.get(from..end));
+            bytes.copy_from_slice(source.ok_or(Errno::EIO)?);
+            Ok(())
+        }
+        fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> {
+            Err(Errno::EROFS)
+        }
+        fn flush(&mut self) -> Result<(), Errno> {
+            Ok(())
+        }
+        fn truncate(&mut self, _: u64) -> Result<(), Errno> {
+            Err(Errno::EROFS)
+        }
+    }
+
     /// Has the fields that every computer needs, and `more`.
     fn record(more: &[(usize, u64)]) -> Vec<u8> {
         let mut fields = [0; wire::FIELDS];
@@ -265,7 +315,9 @@ mod tests {
         rootfs::reset();
         let mut table = ProcessTable::new();
         table.ensure_init().unwrap();
-        let result = start(record, &mut table, host, || {}).map(|started| (started, look()));
+        let image = host.image.clone();
+        let open_image = |_| Box::new(ReadOnly(image.clone())) as Box<dyn PositionedStorage + Send>;
+        let result = start(record, &mut table, host, &open_image, || {}).map(|started| (started, look()));
         rootfs::set_enabled(before[0]);
         tmpfs::set_enabled(before[1]);
         rootfs::reset();

@@ -12,7 +12,7 @@ use crate::IoBuffer;
 use crate::image_reader::IMAGE_IDENTITY;
 use crate::kifs_v3::over_image::OverImage;
 use crate::kifs_v3::{
-    BLOCK_BYTES, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, ROOT_INODE, Usage,
+    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, ROOT_INODE, Usage,
     deferred::AssembledDescriptor,
 };
 use crate::positioned_storage::PositionedStorage;
@@ -38,9 +38,56 @@ pub fn build_image(
     mount(disk, IDENTITY)
 }
 
+/// `/` of a computer without an image: an empty directory whose contents stay in
+/// memory.
+pub(super) fn empty() -> Result<kifs_mount::MountedKifs, Errno> {
+    let mut volume = Bytes(IoBuffer::new());
+    let mut root = InodeRecord::new(S_IFDIR | 0o755, 0, 0, kifs_mount::now_timestamp());
+    (root.links, root.parent) = (2, ROOT_INODE);
+    let mut builder = KifsVolumeBuilder::new(&mut volume, DEFAULT_VOLUME_BLOCKS, IDENTITY)?;
+    builder.push_metadata(Key::Inode(ROOT_INODE), &root.encode()?)?;
+    builder.finish(ROOT_INODE + 1)?;
+    kifs_mount::MountedKifs::open_in_memory(Box::new(volume), IDENTITY)
+}
+
+/// The volume of an empty directory.
+struct Bytes(IoBuffer<u8>);
+
+impl PositionedStorage for Bytes {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0.len() as u64)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+        bytes.copy_from_slice(self.0.get(start..end).ok_or(Errno::EIO)?);
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
+        while self.0.len() < end {
+            self.0.try_push(0)?;
+        }
+        self.0[start..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        self.0.truncate(usize::try_from(length).map_err(|_| Errno::EFBIG)?);
+        Ok(())
+    }
+}
+
 /// Begin an image with the files of another, `base`, which is only read. The
 /// changes go to `disk`, an empty file. Returns the number of names, like
-/// [`load_image`].
+/// [`check_image`].
 pub fn build_from_image(
     disk: Box<dyn PositionedStorage + Send>,
     mut base: Box<dyn PositionedStorage + Send>,
@@ -54,7 +101,7 @@ pub fn build_from_image(
 }
 
 /// Mount a finished image to look into it. Nothing can be written to it.
-/// Returns the number of names, like [`load_image`].
+/// Returns the number of names, like [`check_image`].
 pub fn open_image(mut image: Box<dyn PositionedStorage + Send>) -> Result<usize, Errno> {
     let known = Known::check(&mut *image)?;
     mount(image, IMAGE_IDENTITY)?;
@@ -90,7 +137,6 @@ impl Known {
                     let (size, digest) = (archive.reference, archive.digest);
                     archives.insert(id, ArchiveEntry::new(size, archive.uri, digest, archive.payload)?);
                 }
-                _ => {}
             }
             Ok(())
         })?;
@@ -131,6 +177,7 @@ impl crate::block_source::BlockSource for Source<'_> {
 impl RootfsState {
     /// Put what the builder said about the image on its disk.
     pub(super) fn describe_image(&mut self) -> Result<(), Errno> {
+        self.mounted();
         let mount = self.kifs.as_mut().ok_or(Errno::EIO)?;
         let metadata = self.image_metadata.as_ref().map(|bytes| bytes.as_slice());
         let archives = self.archives.iter().map(|(id, archive)| {
@@ -147,7 +194,7 @@ impl RootfsState {
 
     pub(super) fn built_usage(&mut self) -> Result<Usage, Errno> {
         self.describe_image()?;
-        self.kifs.as_mut().ok_or(Errno::EIO)?.namespace.image_usage()
+        self.mounted().mount.namespace.image_usage()
     }
 }
 
@@ -159,7 +206,7 @@ pub(super) fn export<S: PositionedStorage>(
     time: Option<crate::kifs_v3::Timestamp>,
 ) -> Result<(), Errno> {
     ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
+        let mount = state.mounted().mount;
         let copy = crate::kifs_v3::Copy { capacity_blocks: Some(capacity_blocks), time, portable: None };
         mount.copy_as_image(target, copy)?.verify()
     })
@@ -222,7 +269,7 @@ fn deferred_file(
 /// its bytes are if they are elsewhere.
 pub(super) fn look(path: &[u8]) -> Result<(u64, u64, Option<DeferredFile>), Errno> {
     ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
+        let mount = state.mounted().mount;
         let (inode, record) = mount.lookup(&split_components(path))?;
         let size = if record.mode & S_IFMT == S_IFREG { record.size } else { 0 };
         Ok((inode, size, deferred_file(mount, inode, &record)?))
@@ -246,7 +293,7 @@ pub(super) fn describe(
         described.payload = payload;
     }
     ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
+        let mount = state.mounted().mount;
         mount.namespace.describe_deferred(inode, &described)
     })
 }
@@ -263,7 +310,7 @@ pub(super) fn insert_deferred(
     let time = kifs_mount::now_timestamp();
     let record = InodeRecord::new(S_IFREG | (mode & 0o7777), uid, gid, time);
     ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
+        let mount = state.mounted().mount;
         let (parent, name) = mount.parent(&split_components(path))?;
         mount.namespace.create_deferred(parent, name, record, size, file).map(|_| ())
     })

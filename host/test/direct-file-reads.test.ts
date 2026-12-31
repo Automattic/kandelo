@@ -128,6 +128,25 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
     for (const name of readCalls) check(name, roots[root].reads);
     for (const name of pathCalls) check(name, roots[root].paths);
   }, 120_000);
+
+  it("are copied in the process Worker, unless the computer is saved", async () => {
+    const result = await run(root, "copy");
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    expectStorage(root, result.files);
+    // The probe makes 200 copies, each of at least one call, and as many directories.
+    for (const name of ["CopyFileRange", "Mkdir", "Rmdir", "Unlink", "Write"] as const) {
+      const count = counted(result.counts, ABI_SYSCALLS[name]);
+      const context = `${name}: ${JSON.stringify(count)}`;
+      if (root === "journaled KIFS computer") {
+        expect(count.fallback, context).toBeGreaterThanOrEqual(200);
+        // Only a mkdir that finds the name taken is answered without the disk.
+        expect(count.direct, context).toBe(name === "Mkdir" ? 200 : 0);
+      } else {
+        expect(count.direct, context).toBeGreaterThanOrEqual(188);
+        expect(count.fallback, context).toBeLessThanOrEqual(12);
+      }
+    }
+  }, 120_000);
 });
 
 it("files on a saved computer read back exactly while its journal goes into the volume", async () => {

@@ -1,4 +1,5 @@
 //! Canonical inode encoding and on-demand namespace operations.
+use crate::IoBuffer;
 use super::{BLOCK_BYTES, Key, KifsVolume, KifsVolumeBuilder, Transaction};
 use crate::filesystem_tree::{MAX_VALUE_BYTES, ORPHAN_KIND};
 use crate::positioned_storage::PositionedStorage;
@@ -8,9 +9,7 @@ use wasm_posix_shared::mode::{
 };
 
 pub(crate) mod deferred;
-mod lookup_cache;
 mod write_buffer;
-use lookup_cache::LookupCache;
 pub(super) use write_buffer::WriteBuffer;
 pub(super) use write_buffer::RANGE_BYTES;
 
@@ -65,18 +64,22 @@ impl InodeRecord {
         }
     }
 
-    pub fn encode(self) -> Result<[u8; INODE_BYTES], Errno> {
+    fn is_valid(&self) -> bool {
         let file_type = self.mode & S_IFMT;
-        if self.mode & !(S_IFMT | 0o7777) != 0
-            || !matches!(
+        self.mode & !(S_IFMT | 0o7777) == 0
+            && matches!(
                 file_type,
                 S_IFREG | S_IFDIR | S_IFLNK | S_IFIFO | S_IFSOCK | S_IFBLK | S_IFCHR
             )
-            || (file_type == S_IFDIR) != (self.parent != 0)
-            || (!matches!(file_type, S_IFBLK | S_IFCHR) && self.device != 0)
-            || (file_type != S_IFREG && self.data_blocks != 0)
-            || self.data_blocks > self.size.div_ceil(BLOCK_BYTES as u64)
-        {
+            && (file_type == S_IFDIR) == (self.parent != 0)
+            && (matches!(file_type, S_IFBLK | S_IFCHR) || self.device == 0)
+            && (file_type == S_IFREG || self.data_blocks == 0)
+            && self.data_blocks <= self.size.div_ceil(BLOCK_BYTES as u64)
+            && [self.accessed, self.modified, self.changed].iter().all(|time| time.nanoseconds < 1_000_000_000)
+    }
+
+    pub fn encode(self) -> Result<[u8; INODE_BYTES], Errno> {
+        if !self.is_valid() {
             return Err(Errno::EINVAL);
         }
         let mut bytes = [0; INODE_BYTES];
@@ -93,9 +96,6 @@ impl InodeRecord {
                 .chunks_exact_mut(16)
                 .zip([self.accessed, self.modified, self.changed])
         {
-            if time.nanoseconds >= 1_000_000_000 {
-                return Err(Errno::EINVAL);
-            }
             slot[..8].copy_from_slice(&time.seconds.to_le_bytes());
             slot[8..12].copy_from_slice(&time.nanoseconds.to_le_bytes());
         }
@@ -122,7 +122,8 @@ impl InodeRecord {
             modified: time(64),
             changed: time(80),
         };
-        if inode.encode().map_err(|_| Errno::EIO)? != *bytes {
+        // The times leave four bytes of each slot unused.
+        if !inode.is_valid() || [60, 76, 92].iter().any(|&unused| word(unused) != 0) {
             return Err(Errno::EIO);
         }
         Ok(inode)
@@ -138,8 +139,9 @@ pub(crate) static NEXT_DIRENT_CALLS: core::sync::atomic::AtomicUsize = core::syn
 pub struct KifsNamespace<S> {
     pub(super) volume: KifsVolume<S>,
     prepared: Option<KifsVolume<S>>,
-    lookup_cache: LookupCache,
     pub(super) write_buffer: WriteBuffer,
+    /// The inode that [`Self::record`] found, when the cache does not have it.
+    found: Option<InodeRecord>,
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
@@ -171,14 +173,9 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Self {
             volume,
             prepared: None,
-            lookup_cache: LookupCache::new(),
             write_buffer: WriteBuffer::default(),
+            found: None,
         }
-    }
-
-    /// Read from a tree already checked. See [`KifsVolume::at_root`].
-    pub(crate) fn at_root(storage: S, root: super::KifsVolumeRoot) -> Self {
-        Self::new(KifsVolume::at_root(storage, root))
     }
 
     pub fn open(volume: KifsVolume<S>) -> Result<Self, Errno> {
@@ -245,16 +242,19 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         // Directory descriptions, open inodes, mappings and orphan pins stay
         // mounted. No read, allocation or orphan recovery occurs at cutover.
         next.storage = active_storage;
-        self.lookup_cache.clear();
         next.group_commit = self.volume.group_commit;
         next.epoch.enabled = self.volume.epoch.enabled;
-        next.cache.inherit_budget(&self.volume.cache);
         self.volume = next;
         Ok(())
     }
 
     pub(crate) fn usage(&self) -> super::Usage {
         self.write_buffer.usage(self.volume.usage())
+    }
+
+    /// How many inode numbers were given to files so far. None is given twice.
+    pub(crate) fn inodes_given(&self) -> u64 {
+        self.volume.next_inode() - ROOT_INODE
     }
 
     fn transaction<R>(
@@ -273,24 +273,21 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.volume.epoch.enabled = true;
     }
 
-    pub(crate) fn enable_lookup_cache(&mut self) {
-        let released = self.lookup_cache.enable();
-        self.volume.cache.use_released_lookup_budget(released);
+    pub fn inode(&mut self, inode: u64) -> Result<Option<InodeRecord>, Errno> {
+        Ok(self.record(inode)?.copied())
     }
 
-    pub fn inode(&mut self, inode: u64) -> Result<Option<InodeRecord>, Errno> {
-        if let Some(record) = self.write_buffer.inode(inode) {
-            return Ok(Some(record));
+    /// An inode, where it is in memory: most are only looked at.
+    #[inline]
+    pub(crate) fn record(&mut self, inode: u64) -> Result<Option<&InodeRecord>, Errno> {
+        self.found = self.write_buffer.inode(inode);
+        if self.found.is_none() {
+            if self.volume.cached_inode(inode).is_some() {
+                return Ok(self.volume.cached_inode(inode));
+            }
+            self.found = self.volume.uncached_inode(inode)?;
         }
-        let sequence = self.volume.revision;
-        if inode == ROOT_INODE {
-            if let Some(record) = self.lookup_cache.root(sequence) { return Ok(Some(record)); }
-        }
-        let record = read_inode(|bytes| self.volume.lookup(Key::Inode(inode), bytes))?;
-        if inode == ROOT_INODE {
-            if let Some(record) = record { self.lookup_cache.save_root(sequence, record); }
-        }
-        Ok(record)
+        Ok(self.found.as_ref())
     }
 
     pub(crate) fn update_inode(
@@ -310,8 +307,35 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         parent: u64,
         name: &[u8],
     ) -> Result<Option<(u64, InodeRecord)>, Errno> {
-        let directory = self.inode(parent)?.ok_or(Errno::ENOENT)?;
-        self.lookup_child(parent, directory, name)
+        Ok(self.find(parent, name)?.map(|(inode, record)| (inode, *record)))
+    }
+
+    /// [`Self::lookup`], without a copy of the inode.
+    #[optimize(speed)]
+    pub(crate) fn find(&mut self, parent: u64, name: &[u8]) -> Result<Option<(u64, &InodeRecord)>, Errno> {
+        let child = match name {
+            b"." | b".." => None,
+            _ => match self.volume.cached_name(parent, name) {
+                Some(inode) => Some(inode),
+                None => Some(self.volume.uncached_name(parent, name)?),
+            }
+            .filter(|&inode| inode != 0),
+        };
+        let child = match child {
+            // Only a directory has names in it.
+            Some(child) => child,
+            None => {
+                let directory = self.record(parent)?.ok_or(Errno::ENOENT)?;
+                match (directory.mode & S_IFMT, name) {
+                    (S_IFDIR, b".") => parent,
+                    (S_IFDIR, b"..") => directory.parent,
+                    (S_IFDIR, _) => return Ok(None),
+                    _ => return Err(Errno::ENOTDIR),
+                }
+            }
+        };
+        let record = self.record(child)?.filter(|record| record.links != 0).ok_or(Errno::EIO)?;
+        Ok(Some((child, record)))
     }
 
     /// Walk components that the VFS has resolved for this mount. The VFS
@@ -322,72 +346,14 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         components: impl IntoIterator<Item = &'a [u8]>,
     ) -> Result<(u64, InodeRecord), Errno> {
         let mut inode = start;
-        let mut record = self.inode(start)?.ok_or(Errno::ENOENT)?;
         for name in components {
-            (inode, record) = self
-                .lookup_child(inode, record, name)?
-                .ok_or(Errno::ENOENT)?;
+            (inode, _) = self.find(inode, name)?.ok_or(Errno::ENOENT)?;
         }
-        Ok((inode, record))
+        Ok((inode, self.inode(inode)?.ok_or(Errno::ENOENT)?))
     }
 
-    /// Reuse directory prefixes between VFS probes. Other names are cached
-    /// by parent inode and component, so each leaf uses one cache entry.
     pub(crate) fn lookup_path(&mut self, path: &[u8]) -> Result<(u64, InodeRecord), Errno> {
-        let revision = self.volume.revision;
-        let slot = self.lookup_cache.slot(0, path);
-        if let Some(found) = slot.and_then(|slot| self.lookup_cache.get(slot, revision, 0, path)) {
-            return Ok(found);
-        }
-        let parent = path.iter().rposition(|&byte| byte == b'/').and_then(|separator| {
-            let name = &path[separator + 1..];
-            if name.is_empty() { return None; }
-            let prefix = &path[..separator.max(1)];
-            let slot = self.lookup_cache.slot(0, prefix)?;
-            self.lookup_cache.get(slot, revision, 0, prefix).map(|(ino, dir)| (ino, dir, name))
-        });
-        let (ino, record) = match parent {
-            Some((parent, directory, name)) => self.lookup_child(parent, directory, name)?.ok_or(Errno::ENOENT)?,
-            None => self.walk(ROOT_INODE, path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()))?,
-        };
-        if let Some(slot) = slot.filter(|_| record.mode & S_IFMT == S_IFDIR) {
-            self.lookup_cache.remember(slot, revision, 0, path, ino, record);
-        }
-        Ok((ino, record))
-    }
-
-    fn lookup_child(
-        &mut self,
-        parent: u64,
-        directory: InodeRecord,
-        name: &[u8],
-    ) -> Result<Option<(u64, InodeRecord)>, Errno> {
-        if directory.mode & S_IFMT != S_IFDIR {
-            return Err(Errno::ENOTDIR);
-        }
-        let sequence = self.volume.revision;
-        let slot = self.lookup_cache.slot(parent, name);
-        if let Some(slot) = slot {
-            if let Some(found) = self.lookup_cache.get(slot, sequence, parent, name) { return Ok(Some(found)); }
-        }
-        let child = match name {
-            b"." => parent,
-            b".." => directory.parent,
-            _ => {
-                let Some(child) =
-                    read_dirent(|bytes| self.volume.lookup(Key::Dirent { parent, name }, bytes))?
-                else {
-                    return Ok(None);
-                };
-                child
-            }
-        };
-        let record = self.inode(child)?.ok_or(Errno::EIO)?;
-        if record.links == 0 {
-            return Err(Errno::EIO);
-        }
-        if let Some(slot) = slot { self.lookup_cache.remember(slot, sequence, parent, name, child, record); }
-        Ok(Some((child, record)))
+        self.walk(ROOT_INODE, path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()))
     }
 
     pub fn for_directory(
@@ -414,8 +380,104 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.volume.revision
     }
 
+    pub(crate) fn forget_records(&mut self) {
+        self.volume.forget_records();
+    }
+
+    /// How many names the cache has room for.
+    #[cfg(test)]
+    pub(crate) fn remembered(&self) -> usize {
+        self.volume.records.names()
+    }
+
     /// Read one directory entry after the given name into caller-owned space.
     /// The caller has already checked the parent inode's type.
+    /// The names in `parent` after `after`, with their inodes and modes, until
+    /// `visit` returns false.
+    pub(crate) fn visit_dirents(
+        &mut self,
+        parent: u64,
+        after: Option<&[u8]>,
+        mut visit: impl FnMut(&[u8], u64, u32) -> Result<bool, Errno>,
+    ) -> Result<(), Errno> {
+        let prefix = super::key_prefix(2, parent);
+        let mut from = match after {
+            Some(name) => super::EncodedKey::new(Key::Dirent { parent, name })?,
+            None => super::EncodedKey::from_bytes(&prefix),
+        };
+        let mut after = after;
+        let mut bytes = IoBuffer::try_filled(super::PAGE_BYTES, 0)?;
+        let mut listing = super::Listing::default();
+        while let Some(next) = self.volume.names_page(parent, &from, &mut bytes)? {
+            let page = super::Page::open(&bytes, 0)?;
+            for slot in page.lower_bound(from.bytes())?..page.count {
+                let (key, inode) = page.record(slot)?;
+                let Some(name) = key.strip_prefix(&prefix) else { return Ok(()) };
+                if after.take() == Some(name) {
+                    continue;
+                }
+                let inode = u64::from_le_bytes(inode.try_into().map_err(|_| Errno::EIO)?);
+                let mode = self.volume.listed_mode(inode, &mut listing)?;
+                #[cfg(test)]
+                NEXT_DIRENT_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if !visit(name, inode, mode)? {
+                    return Ok(());
+                }
+            }
+            match next {
+                Some(next) if next.bytes().starts_with(&prefix) => from = next,
+                _ => return Ok(()),
+            }
+        }
+        // Nothing is edited during a walk, so this is before the first page.
+        self.visit_edited_dirents(parent, after, visit)
+    }
+
+    /// [`Self::visit_dirents`] while edits of these names are pending. Reads a few names at a
+    /// time, because each read starts with a search.
+    fn visit_edited_dirents(
+        &mut self,
+        parent: u64,
+        after: Option<&[u8]>,
+        mut visit: impl FnMut(&[u8], u64, u32) -> Result<bool, Errno>,
+    ) -> Result<(), Errno> {
+        const NAMES_BYTES: usize = 2048;
+        let mut last = IoBuffer::copy_from(after.unwrap_or(b""))?;
+        let mut names = IoBuffer::try_with_capacity(NAMES_BYTES)?;
+        loop {
+            names.clear();
+            let after = Some(&last[..]).filter(|name| !name.is_empty());
+            let all = self.volume.visit_directory(parent, after, |name, inode| {
+                if names.len() + 9 + name.len() > NAMES_BYTES {
+                    return Ok(false);
+                }
+                names.push(name.len() as u8);
+                names.extend_from_slice(inode);
+                names.extend_from_slice(name);
+                Ok(true)
+            })?;
+            let mut rest = &names[..];
+            let mut name = &[][..];
+            while let Some((&length, entry)) = rest.split_first() {
+                let (inode, entry) = entry.split_first_chunk().ok_or(Errno::EIO)?;
+                (name, rest) = entry.split_at_checked(usize::from(length)).ok_or(Errno::EIO)?;
+                let inode = u64::from_le_bytes(*inode);
+                let record = self.record(inode)?.filter(|record| record.links != 0).ok_or(Errno::EIO)?;
+                #[cfg(test)]
+                NEXT_DIRENT_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if !visit(name, inode, record.mode)? {
+                    return Ok(());
+                }
+            }
+            if all {
+                return Ok(());
+            }
+            last.clear();
+            last.try_reserve(name.len())?;
+            last.extend_from_slice(name);
+        }
+    }
+
     pub(crate) fn next_dirent(
         &mut self,
         parent: u64,
@@ -434,45 +496,34 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Ok(Some((length, inode, record)))
     }
 
-    /// A trial mount must distinguish a sparse hole from an allocated zero block.
-    pub(crate) fn read_allocated_block(
-        &mut self, inode: u64, block: u64, bytes: &mut [u8; BLOCK_BYTES],
-    ) -> Result<bool, Errno> {
-        let present = if self.write_buffer.has_reserved_block(inode, block) {
-            bytes.fill(0);
-            true
-        } else {
-            self.volume.read_block(inode, block, bytes)?
-        };
-        self.write_buffer.read(inode, block * BLOCK_BYTES as u64, bytes);
-        Ok(present)
-    }
-
     pub fn read_file(
         &mut self,
         inode: u64,
         offset: u64,
         output: &mut [u8],
     ) -> Result<usize, Errno> {
-        let record = self.inode(inode)?.ok_or(Errno::ENOENT)?;
+        let record = self.record(inode)?.ok_or(Errno::ENOENT)?;
+        let (size, data_blocks) = (record.size, record.data_blocks);
         match record.mode & S_IFMT {
             S_IFREG => {}
             S_IFDIR => return Err(Errno::EISDIR),
             _ => return Err(Errno::EINVAL),
         }
-        reject_deferred(Errno::ENOTSUP, self.volume.lookup(
-            Key::Attribute {
-                inode,
-                kind: DEFERRED_FILE,
-                chunk: 0,
-            },
-            &mut [],
-        ))?;
+        // A deferred file has no blocks.
+        if data_blocks == 0 && inode < self.volume.first_made {
+            reject_deferred(Errno::ENOTSUP, self.volume.lookup(
+                Key::Attribute {
+                    inode,
+                    kind: DEFERRED_FILE,
+                    chunk: 0,
+                },
+                &mut [],
+            ))?;
+        }
         let length = output
             .len()
-            .min(usize::try_from(record.size.saturating_sub(offset)).unwrap_or(usize::MAX));
+            .min(usize::try_from(size.saturating_sub(offset)).unwrap_or(usize::MAX));
         let mut read = 0;
-        let mut block = [0; BLOCK_BYTES];
         while read < length {
             let position = offset + read as u64;
             let within = (position % BLOCK_BYTES as u64) as usize;
@@ -484,9 +535,9 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 continue;
             }
             let amount = (length - read).min(BLOCK_BYTES - within);
-            self.volume
-                .read_block(inode, position / BLOCK_BYTES as u64, &mut block)?;
-            output[read..read + amount].copy_from_slice(&block[within..within + amount]);
+            self.volume.read_in_block(
+                inode, position / BLOCK_BYTES as u64, within, &mut output[read..read + amount],
+            )?;
             read += amount;
         }
         self.write_buffer.read(inode, offset, &mut output[..length]);
@@ -515,6 +566,9 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             .checked_add(input.len() as u64)
             .filter(|end| *end <= i64::MAX as u64)
             .ok_or(Errno::EFBIG)?;
+        // Most writes change one block.
+        let mut in_place: (Option<BlockChange>, IoBuffer<BlockChange>) = (None, IoBuffer::new());
+        let first_made = self.volume.first_made;
         self.transaction(|transaction| {
             let mut record = transaction_inode(transaction, inode)?.ok_or(Errno::ENOENT)?;
             match record.mode & S_IFMT {
@@ -522,14 +576,16 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 S_IFDIR => return Err(Errno::EISDIR),
                 _ => return Err(Errno::EINVAL),
             }
-            reject_deferred(Errno::EROFS, transaction.lookup(
-                Key::Attribute {
-                    inode,
-                    kind: DEFERRED_FILE,
-                    chunk: 0,
-                },
-                &mut [],
-            ))?;
+            if record.data_blocks == 0 && inode < first_made {
+                reject_deferred(Errno::EROFS, transaction.lookup(
+                    Key::Attribute {
+                        inode,
+                        kind: DEFERRED_FILE,
+                        chunk: 0,
+                    },
+                    &mut [],
+                ))?;
+            }
             if input.is_empty() {
                 return Ok(());
             }
@@ -544,6 +600,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             }
             let mut written = 0;
             let mut bytes = [0; BLOCK_BYTES];
+            let mut is_clear = true;
             let mut last_block = None;
             while written < input.len() {
                 let position = offset + written as u64;
@@ -553,18 +610,35 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 if within == 0 && position >= old_size && full != 0 {
                     let bytes = full * BLOCK_BYTES;
                     // An allocated block beyond EOF would contradict the inode.
+                    let is_first = record.data_blocks == 0 && inode >= first_made;
                     record.data_blocks += full as u64;
                     let final_batch = written + bytes == input.len();
                     let encoded = final_batch.then(|| record.encode()).transpose()?;
-                    transaction.append_file_blocks(inode, block, &input[written..written + bytes], encoded.as_ref().map(|record| record.as_slice()))?;
+                    transaction.append_file_blocks(inode, block, &input[written..written + bytes], encoded.as_ref().map(|record| record.as_slice()), is_first)?;
                     written += bytes;
                     if final_batch { return Ok(()); }
                     continue;
                 }
                 let count = (input.len() - written).min(BLOCK_BYTES - within);
                 let beyond_eof = position - within as u64 >= old_size;
+                if !beyond_eof
+                    && let Some((location, _)) = transaction.tree.block_location(transaction.next, inode, block)?
+                    && let Some(at) = super::block_in_memory(transaction.tree.journal_tail_start, location)?
+                {
+                    let end = (old_size - (position - within as u64)).min(width) as usize;
+                    transaction.tree.storage.reserve(at + within as u64, count)?;
+                    let change = BlockChange { at, end, within, input: written..written + count };
+                    match &mut in_place.0 {
+                        Some(_) => in_place.1.try_push(change)?,
+                        first => *first = Some(change),
+                    }
+                    written += count;
+                    continue;
+                }
                 let previous = if beyond_eof {
-                    bytes.fill(0);
+                    if !is_clear {
+                        bytes.fill(0);
+                    }
                     None
                 } else {
                     let previous =
@@ -574,6 +648,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                     bytes[end..].fill(0);
                     previous
                 };
+                is_clear = false;
+                let is_first = record.data_blocks == 0 && inode >= first_made;
                 record.data_blocks += u64::from(previous.is_none());
                 bytes[within..within + count].copy_from_slice(&input[written..written + count]);
                 written += count;
@@ -587,6 +663,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                         block,
                         &bytes,
                         encoded.as_ref().map(|value| value.as_slice()),
+                        is_first,
                     )?;
                     if final_block {
                         return Ok(());
@@ -610,7 +687,18 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             } else {
                 transaction.put_metadata(Key::Inode(inode), &encoded)
             }
-        })
+        })?;
+        // Last, because a write that is refused must change nothing. The memory
+        // for it is reserved, so this cannot fail.
+        let (first, more) = in_place;
+        for BlockChange { at, end, within, input: part } in first.iter().chain(more.iter()) {
+            let storage = &mut self.volume.storage;
+            if within > end {
+                storage.write_all_at(at + *end as u64, &[0; BLOCK_BYTES][*end..*within])?;
+            }
+            storage.write_all_at(at + *within as u64, &input[part.clone()])?;
+        }
+        Ok(())
     }
 
     pub(crate) fn truncate_file(
@@ -720,8 +808,38 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         size: u64,
         file: &deferred::AssembledDescriptor<'_>,
     ) -> Result<u64, Errno> {
+        // From now on, a new file can be one that has to be fetched.
+        self.volume.first_made = u64::MAX;
         self.create_with(parent, name, record, size, |inode, mut put| {
             file.encode(false, |chunk| Key::Attribute { inode, kind: DEFERRED_FILE, chunk }, &mut put)
+        })
+    }
+
+    /// Put all bytes of a deferred file into the volume. Nothing about the file
+    /// changes that a program can see.
+    pub(crate) fn own_contents(&mut self, inode: u64, contents: &[u8]) -> Result<(), Errno> {
+        self.transaction(|transaction| {
+            let mut record = transaction_inode(transaction, inode)?.ok_or(Errno::ENOENT)?;
+            if record.data_blocks != 0 || record.size != contents.len() as u64 {
+                return Err(Errno::EIO);
+            }
+            transaction.remove_attribute(inode, DEFERRED_FILE)?;
+            const BATCH: usize = super::BLOCK_BATCH * BLOCK_BYTES;
+            for (batch, bytes) in contents.chunks(BATCH).enumerate() {
+                let first = (batch * super::BLOCK_BATCH) as u64;
+                let (whole, rest) = bytes.split_at(bytes.len() / BLOCK_BYTES * BLOCK_BYTES);
+                if !whole.is_empty() {
+                    transaction.append_file_blocks(inode, first, whole, None, false)?;
+                }
+                if !rest.is_empty() {
+                    let mut last = [0; BLOCK_BYTES];
+                    last[..rest.len()].copy_from_slice(rest);
+                    let block = first + (whole.len() / BLOCK_BYTES) as u64;
+                    transaction.append_file_blocks(inode, block, &last, None, false)?;
+                }
+            }
+            record.data_blocks = contents.len().div_ceil(BLOCK_BYTES) as u64;
+            transaction.put_metadata(Key::Inode(inode), &record.encode()?)
         })
     }
 
@@ -731,6 +849,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         inode: u64,
         file: &deferred::AssembledDescriptor<'_>,
     ) -> Result<(), Errno> {
+        self.volume.first_made = u64::MAX;
         self.transaction(|transaction| {
             transaction.remove_attribute(inode, DEFERRED_FILE)?;
             let mut put = |key: Key<'_>, value: &[u8]| transaction.put_metadata(key, value);
@@ -775,8 +894,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             let dirent_key = super::EncodedKey::new(key)?;
             transaction.apply_edits(&[
                 super::Edit::point(parent_key.bytes(), Some(&directory.encode()?)),
-                super::Edit::point(inode_key.bytes(), Some(&record.encode()?)),
-                super::Edit::point(dirent_key.bytes(), Some(&inode.to_le_bytes())),
+                super::Edit::new_point(inode_key.bytes(), &record.encode()?),
+                super::Edit::new_point(dirent_key.bytes(), &inode.to_le_bytes()),
             ])?;
             describe(inode, &mut |key, value| transaction.put_metadata(key, value))?;
             Ok(inode)
@@ -999,7 +1118,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             ];
             changes.sort_unstable_by(|a, b| a.key.cmp(b.key));
             if final_link {
-                transaction.retire_records(inode, &changes)?;
+                transaction.retire_records(inode, &record, &changes)?;
             } else {
                 transaction.apply_edits(&changes)?;
                 if record.links == 0 { transaction.put_metadata(Key::Orphan(inode), &[1])?; }
@@ -1020,7 +1139,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             if tx.lookup(Key::Orphan(inode), &mut marker)? != Some(1) || marker != [1] {
                 return Err(Errno::EIO);
             }
-            tx.reclaim_inode(inode)?;
+            tx.reclaim_inode(inode, &record)?;
             tx.remove(Key::Orphan(inode))
         });
         if result.is_err() {
@@ -1089,6 +1208,16 @@ impl<S: PositionedStorage> KifsNamespace<S> {
     }
 }
 
+/// New bytes for a part of a block that is in memory.
+struct BlockChange {
+    /// Where the block is.
+    at: u64,
+    /// Where the file ends in it. What follows, up to `within`, becomes zeros.
+    end: usize,
+    within: usize,
+    input: core::ops::Range<usize>,
+}
+
 /// Prepare a file that ends inside a block to grow without writing to that
 /// block. Everything written here has zeros after the end, but an image can
 /// come from anyone, and nothing reads all its files when a computer starts.
@@ -1118,7 +1247,7 @@ fn retire_link(
 ) -> Result<(), Errno> {
     if record.links == 0 {
         if !pinned {
-            return tx.reclaim_inode(inode);
+            return tx.reclaim_inode(inode, &record);
         }
         tx.put_metadata(Key::Orphan(inode), &[1])?;
     }
@@ -1150,6 +1279,11 @@ fn transaction_inode(
     transaction: &mut Transaction<'_, impl PositionedStorage>,
     inode: u64,
 ) -> Result<Option<InodeRecord>, Errno> {
+    if let Some(cache) = &mut transaction.tree.records
+        && let Some(record) = cache.inode(inode)
+    {
+        return Ok(Some(*record));
+    }
     read_inode(|bytes| transaction.lookup(Key::Inode(inode), bytes))
 }
 
@@ -1217,4 +1351,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         if self.stat_stamp(expected.route, inode) != Some(expected) { return None; }
         self.volume.stat_generations.write_buckets(inode, out)
     }
+}
+
+#[cfg(test)]
+impl<S: PositionedStorage> KifsNamespace<S> {
 }

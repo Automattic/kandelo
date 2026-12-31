@@ -1,72 +1,45 @@
-//! Format-independent operations on the namespace mounted at the root.
+//! The volume mounted at `/`, and the files that are open on it.
 
-use alloc::vec::Vec;
 use super::{
-    ByteReq, Inode, InodeKind, MetadataTarget, InodeMetadata, ROOTFS, ROOTFS_DIR_SENTINEL,
-    RootfsState, StatStamp, kifs_mount, ram_mount, split_components,
+    Inode, InodeMetadata, MetadataTarget, ROOTFS, RootfsState, StatStamp, image_build, kifs_mount,
+    split_components,
 };
 use crate::ofd::{DirectoryResume, OfdPath};
+use alloc::vec::Vec;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK};
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
 
-pub(super) enum MountedFilesystem<'a> {
-    Memory(&'a mut RootfsState),
-    Standalone(&'a mut kifs_mount::MountedKifs, &'a mut [Option<Inode>]),
+pub(super) struct Mounted<'a> {
+    pub(super) mount: &'a mut kifs_mount::MountedKifs,
+    pub(super) pins: &'a mut [Option<Inode>],
 }
 
 impl RootfsState {
-    pub(super) fn mounted_filesystem(&mut self) -> MountedFilesystem<'_> {
-        if self.kifs.is_some() {
-            MountedFilesystem::Standalone(self.kifs.as_mut().unwrap(), &mut self.inodes)
-        } else {
-            MountedFilesystem::Memory(self)
-        }
+    /// Without an image or a disk, `/` is an empty directory whose contents stay
+    /// in memory.
+    pub(super) fn mounted(&mut self) -> Mounted<'_> {
+        let mount = self.kifs.get_or_insert_with(|| {
+            image_build::empty().expect("memory for an empty file system")
+        });
+        Mounted { mount, pins: &mut self.inodes }
     }
 }
 
-impl MountedFilesystem<'_> {
+impl Mounted<'_> {
     pub(super) fn watched_aliases(
         &mut self,
         index: u32,
         dir_id: crate::lock::FileId,
-        directory: crate::vfs_events::WatchedDirectory,
         names: &mut crate::vfs_events::DirectoryIndex,
         emit: &mut dyn FnMut(&[u8]),
     ) {
-        use crate::vfs_events::{WatchedDirectory, identity};
-        match (self, directory) {
-            (Self::Memory(state), WatchedDirectory::Resident(dir_index)) => {
-                let Some(dir) = state.get(dir_index) else { return; };
-                if identity(dir.stat()) != dir_id { return; }
-                if let InodeKind::Dir(entries) = &dir.kind {
-                    entries.visit_watched_names(index, names, emit);
-                }
-            }
-            (Self::Standalone(mount, pins), WatchedDirectory::Positioned) => {
-                let (Ok(pin), crate::lock::FileId::Host { dev: super::ROOTFS_DEV, ino }) = (pin(pins, index), dir_id)
-                else { return; };
-                names.matching_positioned(pin.ino, |visit| mount.namespace.for_directory(ino, None, visit), emit);
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn format_version(&self) -> Option<u32> {
-        match self {
-            Self::Memory(state) => state.image.map(|_| crate::kifs_v3::VERSION),
-            Self::Standalone(..) => Some(crate::kifs_v3::VERSION),
-        }
-    }
-
-    pub(super) fn supports_stat_certification(&self) -> bool {
-        matches!(self, Self::Standalone(..))
+        let (Ok(pin), crate::lock::FileId::Host { dev: super::ROOTFS_DEV, ino }) = (pin(self.pins, index), dir_id)
+        else { return };
+        names.matching_positioned(pin.ino, |visit| self.mount.namespace.for_directory(ino, None, visit), emit);
     }
 
     pub(super) fn stat_stamp(&self, route: u64, inode: u64) -> Option<StatStamp> {
-        match self {
-            Self::Memory(_) => None,
-            Self::Standalone(mount, _) => mount.namespace.stat_stamp(route, inode),
-        }
+        self.mount.namespace.stat_stamp(route, inode)
     }
 
     pub(super) fn write_stat_lease_buckets(
@@ -75,24 +48,12 @@ impl MountedFilesystem<'_> {
         expected: StatStamp,
         out: &mut [u8],
     ) -> Option<usize> {
-        match self {
-            Self::Memory(_) => None,
-            Self::Standalone(mount, _) => mount.namespace.write_stat_lease_buckets(inode, expected, out),
-        }
+        self.mount.namespace.write_stat_lease_buckets(inode, expected, out)
     }
 
     pub(super) fn lstat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
-        match self {
-            Self::Memory(state) => {
-                let root = state.mount_root()?;
-                let index = state.walk(root, &split_components(path))?;
-                Ok(state.get(index).ok_or(Errno::ENOENT)?.stat())
-            }
-            Self::Standalone(mount, _) => {
-                let (number, record) = mount.namespace.lookup_path(path)?;
-                Ok(kifs_mount::stat(number, record))
-            }
-        }
+        let (number, record) = self.mount.namespace.lookup_path(path)?;
+        Ok(kifs_mount::stat(number, &record))
     }
 
     /// lstat `path`, and return where the walk stands. A `parent` cursor for
@@ -102,112 +63,52 @@ impl MountedFilesystem<'_> {
         path: &[u8],
         parent: Option<super::RootfsCursor>,
     ) -> Result<(WasmStat, super::RootfsCursor), Errno> {
-        use super::RootfsCursor;
         let name = path.rsplit(|&b| b == b'/').next().filter(|name| !name.is_empty());
-        match self {
-            Self::Memory(state) => {
-                let index = match (parent, name) {
-                    (Some(RootfsCursor::Memory(parent)), Some(name)) => state.walk(parent, &[name])?,
-                    _ => {
-                        let root = state.mount_root()?;
-                        state.walk(root, &split_components(path))?
-                    }
-                };
-                Ok((state.get(index).ok_or(Errno::ENOENT)?.stat(), RootfsCursor::Memory(index)))
-            }
-            Self::Standalone(mount, _) => {
-                let (number, record) = match (parent, name) {
-                    (Some(RootfsCursor::Kifs(parent)), Some(name)) => {
-                        mount.namespace.lookup(parent, name)?.ok_or(Errno::ENOENT)?
-                    }
-                    _ => mount.namespace.lookup_path(path)?,
-                };
-                Ok((kifs_mount::stat(number, record), RootfsCursor::Kifs(number)))
-            }
+        // Each walk begins at the root, and then takes one name after the other.
+        let step = match (parent, name) {
+            (Some(super::RootfsCursor(parent)), Some(name)) => Some((parent, name)),
+            _ if path == b"/" => Some((crate::kifs_v3::ROOT_INODE, &b"."[..])),
+            _ => None,
+        };
+        if let Some((parent, name)) = step {
+            let (number, record) = self.mount.namespace.find(parent, name)?.ok_or(Errno::ENOENT)?;
+            return Ok((kifs_mount::stat(number, record), super::RootfsCursor(number)));
         }
+        let (number, record) = self.mount.namespace.lookup_path(path)?;
+        Ok((kifs_mount::stat(number, &record), super::RootfsCursor(number)))
     }
 
     pub(super) fn readlink(&mut self, components: &[&[u8]], buf: &mut [u8]) -> Result<usize, Errno> {
-        match self {
-            Self::Memory(state) => {
-                let root = state.mount_root()?;
-                let index = state.walk(root, components)?;
-                let super::InodeKind::Symlink(target) = &state.get(index).ok_or(Errno::ENOENT)?.kind
-                else {
-                    return Err(Errno::EINVAL);
-                };
-                let n = target.len().min(buf.len());
-                buf[..n].copy_from_slice(&target[..n]);
-                Ok(n)
-            }
-            Self::Standalone(mount, _) => {
-                let (number, _) = mount.lookup(components)?;
-                mount.namespace.read_link(number, buf)
-            }
-        }
+        let (number, _) = self.mount.lookup(components)?;
+        self.mount.namespace.read_link(number, buf)
     }
 
     pub(super) fn symlink_target(
         &mut self,
         path: &[&[u8]],
     ) -> Result<Option<crate::IoBuffer<u8>>, Errno> {
-        match self {
-            Self::Memory(state) => {
-                let root = state.mount_root()?;
-                let index = state.walk(root, path)?;
-                match &state.get(index).ok_or(Errno::ENOENT)?.kind {
-                    InodeKind::Symlink(target) => Ok(Some(crate::IoBuffer::copy_from(target)?)),
-                    _ => Ok(None),
-                }
-            }
-            Self::Standalone(mount, _) => mount.symlink_target(path),
-        }
+        self.mount.symlink_target(path)
     }
 
     pub(super) fn fstat(&mut self, index: u32) -> Result<WasmStat, Errno> {
-        match self {
-            Self::Memory(state) => Ok(state.get(index).ok_or(Errno::EBADF)?.stat()),
-            Self::Standalone(mount, pins) => {
-                let inode = pin(pins, index)?;
-                Ok(kifs_mount::stat(inode.ino, mount.inode(inode.ino)?))
-            }
-        }
+        let number = pin(self.pins, index)?.ino;
+        Ok(kifs_mount::stat(number, self.mount.namespace.record(number)?.ok_or(Errno::EIO)?))
     }
 
     pub(super) fn size(&mut self, index: u32) -> Result<i64, Errno> {
-        match self {
-            Self::Memory(state) => ram_mount::size(state.get(index).ok_or(Errno::EBADF)?),
-            Self::Standalone(mount, pins) => mount.size(pin(pins, index)?.ino),
-        }
+        self.mount.size(pin(self.pins, index)?.ino)
     }
 
-    pub(super) fn read_positioned_file(
-        &mut self,
-        inode: u64,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, Errno> {
-        match self {
-            Self::Memory(_) => Err(Errno::EIO),
-            Self::Standalone(mount, _) => mount.namespace.read_file(inode, offset, buf),
-        }
+    pub(super) fn read_file(&mut self, inode: u64, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.mount.namespace.read_file(inode, offset, buf)
     }
 
     pub(super) fn archive(&mut self, id: u32) -> Result<(u64, [u8; 32], Vec<u8>), Errno> {
-        match self {
-            Self::Memory(state) => {
-                let archive = state.archives.get(&id).ok_or(Errno::ENOENT)?;
-                Ok((archive.size, archive.digest, archive.uri.to_vec()))
-            }
-            Self::Standalone(mount, _) => mount.archive(id),
-        }
+        self.mount.archive(id)
     }
 
     pub(super) fn directory_handle_path(&self, index: u32) -> Result<OfdPath, Errno> {
-        match self {
-            Self::Memory(_) => Err(Errno::EBADF),
-            Self::Standalone(mount, pins) => mount.directory_handle_path(pin(pins, index)?),
-        }
+        self.mount.directory_handle_path(pin(self.pins, index)?)
     }
 
     pub(super) fn getdents_for_handle(
@@ -218,119 +119,33 @@ impl MountedFilesystem<'_> {
         mount_entries: &[(&[u8], u8, u64)],
         resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
-        match self {
-            Self::Memory(_) => Err(Errno::EBADF),
-            Self::Standalone(mount, pins) => {
-                mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, mount_entries, resume)
-            }
-        }
+        self.mount.getdents_for_inode(pin(self.pins, index)?.ino, buf, offset, mount_entries, resume)
     }
 
-    pub(super) fn getdents(
-        &mut self,
-        components: &[&[u8]],
-        buf: &mut [u8],
-        offset: i64,
-        extra: &[(&[u8], u8, u64)],
-    ) -> Result<(usize, i64, bool), Errno> {
-        match self {
-            Self::Memory(state) => memory_getdents(state, components, buf, offset, extra),
-            Self::Standalone(mount, _) => {
-                let (number, record) = mount.lookup(components)?;
-                mount.getdents(number, record, buf, offset, extra, &mut DirectoryResume::new())
-            }
-        }
-    }
 }
 
 fn pin(pins: &[Option<Inode>], index: u32) -> Result<&Inode, Errno> {
     pins.get(index as usize).and_then(Option::as_ref).ok_or(Errno::EBADF)
 }
 
-// An operation in memory takes the state lock itself. Give it back its inputs
-// after releasing the initial mount borrow.
-fn dispatch_state<C, T>(
-    context: C,
-    standalone: impl FnOnce(&mut RootfsState, C) -> Result<T, Errno>,
-    memory: impl FnOnce(C) -> Result<T, Errno>,
-) -> Result<T, Errno> {
-    match ROOTFS.with(|state| match state.mounted_filesystem() {
-        MountedFilesystem::Memory(_) => Err(context),
-        MountedFilesystem::Standalone(..) => Ok(standalone(state, context)),
-    }) {
-        Ok(result) => result,
-        Err(context) => memory(context),
-    }
-}
-
-fn dispatch<C, T>(
-    context: C,
-    standalone: impl FnOnce(&mut kifs_mount::MountedKifs, &mut [Option<Inode>], C) -> Result<T, Errno>,
-    memory: impl FnOnce(C) -> Result<T, Errno>,
-) -> Result<T, Errno> {
-    dispatch_state(
-        context,
-        |state, context| standalone(state.kifs.as_mut().unwrap(), &mut state.inodes, context),
-        memory,
-    )
+fn with<R>(run: impl FnOnce(Mounted<'_>) -> Result<R, Errno>) -> Result<R, Errno> {
+    ROOTFS.with(|state| run(state.mounted()))
 }
 
 pub(super) fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
-    dispatch_state(
-        (),
-        |state, ()| kifs_mount::open_file(state, &split_components(path), flags, mode, uid, gid),
-        |()| ram_mount::open(path, flags, mode, uid, gid),
-    )
+    ROOTFS.with(|state| kifs_mount::open_file(state, &split_components(path), flags, mode, uid, gid))
 }
 
-pub(super) fn write<F>(index: u32, offset: i64, buf: &[u8], byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    dispatch(
-        (),
-        |mount, pins, ()| mount.write_file(pins, index, offset as u64, buf),
-        |()| ram_mount::write(index, offset, buf, byte_source),
-    )
+pub(super) fn write(index: u32, offset: i64, buf: &[u8]) -> Result<usize, Errno> {
+    with(|Mounted { mount, pins }| mount.write_file(pins, index, offset as u64, buf))
 }
 
-pub(super) fn truncate<F>(index: u32, length: i64, byte_source: F) -> Result<(), Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    dispatch_state(
-        (),
-        |state, ()| state.truncate_kifs(index, length),
-        |()| ram_mount::truncate(index, length, byte_source),
-    )
+pub(super) fn truncate(index: u32, length: i64) -> Result<(), Errno> {
+    ROOTFS.with(|state| state.truncate_kifs(index, length))
 }
 
-pub(super) fn has_positioned_namespace() -> bool {
-    ROOTFS.with(|state| matches!(state.mounted_filesystem(), MountedFilesystem::Standalone(..)))
-}
-
-pub(super) fn release_inode(state: &mut RootfsState, index: u32) -> Result<(), Errno> {
-    match state.mounted_filesystem() {
-        MountedFilesystem::Memory(state) => {
-            state.maybe_free(index);
-            Ok(())
-        }
-        MountedFilesystem::Standalone(..) => kifs_mount::release_unreferenced_inode(state, index),
-    }
-}
-
-pub(super) fn open_directory_handle(path: &OfdPath) -> Result<i64, Errno> {
-    ROOTFS.with(|state| match state.mounted_filesystem() {
-        MountedFilesystem::Memory(_) => Ok(ROOTFS_DIR_SENTINEL),
-        MountedFilesystem::Standalone(..) => kifs_mount::open_directory_handle(state, path),
-    })
-}
-
-pub(super) fn pin_directory(state: &mut RootfsState, components: &[&[u8]]) -> Result<u32, Errno> {
-    match state.mounted_filesystem() {
-        MountedFilesystem::Memory(state) => ram_mount::pin_directory(state, components),
-        MountedFilesystem::Standalone(..) => kifs_mount::pin_directory(state, components),
-    }
+pub(super) fn open_directory_handle(path: &OfdPath, found: Option<u64>) -> Result<i64, Errno> {
+    ROOTFS.with(|state| kifs_mount::open_directory_handle(state, path, found))
 }
 
 pub(super) fn read_directory_entry(
@@ -343,59 +158,34 @@ pub(super) fn read_directory_entry(
         return Ok(None);
     }
     let directory = pin(&state.inodes, iter.directory)?;
-    match state.kifs.as_mut() {
-        None => ram_mount::read_directory_entry(&state.inodes, directory, iter, name_buf),
-        Some(mount) => mount.read_directory_entry(directory, iter, name_buf),
-    }
+    state.kifs.as_mut().ok_or(Errno::EIO)?.read_directory_entry(directory, iter, name_buf)
 }
 
 pub(super) fn mkdir(path: &[&[u8]], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
-    dispatch(
-        (),
-        |mount, _, ()| mount.create_named(path, S_IFDIR | (mode & 0o7777), uid, gid, None),
-        |()| ram_mount::mkdir(path, mode, uid, gid),
-    )
+    with(|root| match path {
+        [] => Err(Errno::EEXIST),
+        _ => root.mount.create_named(path, S_IFDIR | (mode & 0o7777), uid, gid, None),
+    })
 }
 
 pub(super) fn rmdir(path: &[&[u8]]) -> Result<(), Errno> {
-    dispatch(
-        path,
-        |mount, pins, path| mount.remove_name(path, true, pins),
-        ram_mount::rmdir,
-    )
+    with(|Mounted { mount, pins }| mount.remove_name(path, true, pins))
 }
 
 pub(super) fn unlink(path: &[&[u8]]) -> Result<(), Errno> {
-    dispatch(
-        path,
-        |mount, pins, path| mount.remove_name(path, false, pins),
-        ram_mount::unlink,
-    )
+    with(|Mounted { mount, pins }| mount.remove_name(path, false, pins))
 }
 
-pub(super) fn rename(
-    old: &[u8],
-    new: &[u8],
-    old_components: &[&[u8]],
-    new_components: &[&[u8]],
-) -> Result<Option<u64>, Errno> {
-    dispatch(
-        (),
-        |mount, pins, ()| mount.rename(old, new, pins),
-        |()| ram_mount::rename(old_components, new_components),
-    )
+pub(super) fn rename(old: &[u8], new: &[u8]) -> Result<Option<u64>, Errno> {
+    with(|Mounted { mount, pins }| mount.rename(old, new, pins))
 }
 
 pub(super) fn link(old: &[&[u8]], new: &[&[u8]]) -> Result<(), Errno> {
-    dispatch((), |mount, _, ()| mount.link(old, new), |()| ram_mount::link(old, new))
+    with(|root| root.mount.link(old, new))
 }
 
 pub(super) fn symlink(target: &[u8], path: &[&[u8]], uid: u32, gid: u32) -> Result<(), Errno> {
-    dispatch(
-        (),
-        |mount, _, ()| mount.create_named(path, S_IFLNK | 0o777, uid, gid, Some(target)),
-        |()| ram_mount::symlink(target, path, uid, gid),
-    )
+    with(|root| root.mount.create_named(path, S_IFLNK | 0o777, uid, gid, Some(target)))
 }
 
 pub(super) fn mknod_special(
@@ -405,115 +195,20 @@ pub(super) fn mknod_special(
     gid: u32,
     type_bits: u32,
 ) -> Result<(), Errno> {
-    dispatch(
-        (),
-        |mount, _, ()| mount.create_named(path, type_bits | (mode & 0o7777), uid, gid, None),
-        |()| ram_mount::mknod_special(path, mode, uid, gid, type_bits),
-    )
+    with(|root| root.mount.create_named(path, type_bits | (mode & 0o7777), uid, gid, None))
 }
 
 pub(super) fn update_metadata(
     target: MetadataTarget<'_>,
     update: impl FnOnce(&mut InodeMetadata) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    dispatch(
-        (target, update),
-        |mount, pins, (target, update)| mount.update_metadata(pins, target, update),
-        |(target, update)| ram_mount::update_metadata(target, update),
-    )
+    with(|Mounted { mount, pins }| mount.update_metadata(pins, target, update))
 }
 
 pub(super) fn sync() -> Result<(), Errno> {
-    dispatch((), |mount, _, ()| mount.sync(), |()| Ok(()))
+    with(|root| root.mount.sync())
 }
 
 pub(super) fn statfs() -> Result<WasmStatfs, Errno> {
-    dispatch((), |mount, _, ()| Ok(mount.statfs()), |()| ram_mount::statfs())
-}
-
-fn memory_getdents(
-    state: &mut RootfsState,
-    comps: &[&[u8]],
-    buf: &mut [u8],
-    offset: i64,
-    extra: &[(&[u8], u8, u64)],
-) -> Result<(usize, i64, bool), Errno> {
-    use super::{InodeKind, dirent_type};
-    use super::DT_DIR;
-    let root = state.mount_root()?;
-    let idx = state.walk(root, comps)?;
-    let dir = state.get(idx).ok_or(Errno::ENOENT)?;
-    let InodeKind::Dir(map) = &dir.kind else {
-        return Err(Errno::ENOTDIR);
-    };
-    let parent_ino = match comps.split_last() {
-        Some((_, parent)) => state.get(state.walk(root, parent)?).ok_or(Errno::ENOENT)?.ino,
-        None => dir.ino,
-    };
-    for &child_idx in map.values() {
-        state.get(child_idx).ok_or(Errno::ENOENT)?;
-    }
-    if offset < 0 {
-        return Err(Errno::EINVAL);
-    }
-    let injected = extra.iter().enumerate().filter(|(index, (name, _, _))| {
-        !map.contains_key(*name)
-            && !extra[..*index]
-                .iter()
-                .any(|(earlier, _, _)| earlier == name)
-    });
-    let mut written = 0;
-    let mut cookie = offset;
-    while cookie < 2 {
-        let (name, ino) = if cookie == 0 {
-            (b".".as_slice(), dir.ino)
-        } else {
-            (b"..".as_slice(), parent_ino)
-        };
-        let next_cookie = cookie + 1;
-        let bytes =
-            crate::procfs::write_dirent64(buf, written, ino, next_cookie, DT_DIR as u8, name);
-        if bytes == 0 {
-            return if written == 0 {
-                Err(Errno::EINVAL)
-            } else {
-                Ok((written, cookie, false))
-            };
-        }
-        written += bytes;
-        cookie = next_cookie;
-    }
-
-    // Reserve fixed prefix cookies for synthetic mount points. They must
-    // not move when real names are inserted/deleted. Keep ordinary small
-    // cookies usable by 32-bit seekdir/telldir, rather than tagging high bits.
-    let real_base = i64::try_from(extra.len()).map_err(|_| Errno::EOVERFLOW)?
-        .checked_add(2).ok_or(Errno::EOVERFLOW)?;
-    for (index, &(name, d_type, ino)) in injected {
-        let position = i64::try_from(index).map_err(|_| Errno::EOVERFLOW)?
-            .checked_add(2).ok_or(Errno::EOVERFLOW)?;
-        if position < cookie { continue; }
-        let next_cookie = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-        let bytes = crate::procfs::write_dirent64(buf, written, ino, next_cookie, d_type, name);
-        if bytes == 0 {
-            return if written == 0 { Err(Errno::EINVAL) } else { Ok((written, position, false)) };
-        }
-        written += bytes;
-        cookie = next_cookie;
-    }
-    let mut first = u64::try_from(cookie.saturating_sub(real_base).max(0)).map_err(|_| Errno::EINVAL)?;
-    while let Some((entry_cookie, name, child_idx)) = map.next_from_cookie(first) {
-        let position = i64::try_from(entry_cookie).map_err(|_| Errno::EOVERFLOW)?
-            .checked_add(real_base).ok_or(Errno::EOVERFLOW)?;
-        let next_cookie = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-        let child = state.get(child_idx).ok_or(Errno::ENOENT)?;
-        let bytes = crate::procfs::write_dirent64(buf, written, child.ino, next_cookie, dirent_type(child), name);
-        if bytes == 0 {
-            return if written == 0 { Err(Errno::EINVAL) } else { Ok((written, position, false)) };
-        }
-        written += bytes;
-        cookie = next_cookie;
-        first = entry_cookie + 1;
-    }
-    Ok((written, cookie, true))
+    with(|root| Ok(root.mount.statfs()))
 }

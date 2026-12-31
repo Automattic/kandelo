@@ -97,13 +97,13 @@ fn smoke_image(program: Option<&[u8]>) -> Result<Vec<u8>, Errno> {
     let text = b"not in the image\n";
     let digest = Sha256::digest(text);
     rootfs::insert_lazy_file(
-        b"/deferred", 0, b"", text.len() as u64, 0o644, 0, 0, 100, b"deferred.txt", &digest, b"",
+        b"/deferred", 0, b"", text.len() as u64, 0o644, 0, 0, b"deferred.txt", &digest, b"",
     )?;
     if let Some(program) = program {
         rootfs::write_file_at(b"/program", 0, program, 0o755, true, &mut none)?;
     }
     let mut image = Volume::default();
-    rootfs::export_volume(&mut image, None, none)?;
+    rootfs::export_volume(&mut image, None)?;
     Ok(image.0)
 }
 
