@@ -1,0 +1,1 @@
+**Reloading the page in Safari ends the programs that were running.** A program that was computing kept a processor and its memory busy until you closed the tab, and each reload could add another one. Chrome and Firefox were not affected.

@@ -2,7 +2,7 @@
 //! retired, and trap promptly once it is.
 use retirement_checks::{Base, Plan, Skip};
 use std::time::{Duration, Instant};
-use kandelo_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE, WORD_OFFSET};
+use kandelo_shared::retirement::{CHECKS_PER_WAIT, IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE, WORD_OFFSET};
 use wasmtime::{
     Config, Engine, Global, GlobalType, Linker, Module, Mutability, SharedMemory, Store, Trap, Val,
     ValType,
@@ -210,15 +210,44 @@ fn each_check_in_a_loop_loads_from_the_address_the_last_one_loaded() {
             assert_eq!(out[at + 3], "LocalTee { local_index: 1 }");
             assert_eq!(out[at + 4], "I32Eqz");
             assert!(out[at + 5].starts_with("If") && out[at + 6] == "Unreachable");
+            assert!(waits(&out[at + 8..at + 8 + COUNT]), "{out:#?}");
         };
         // The channel is read before each outermost loop, not in one.
         assert_eq!(out[1], "LocalSet { local_index: 1 }");
         check(2);
-        check(10);
+        check(10 + COUNT);
         let sets = out.iter().filter(|op| op.starts_with("LocalSet")).count();
         assert_eq!(sets, 2);
-        check(out.len() - 9);
+        check(out.len() - 9 - COUNT);
     }
+}
+
+/// How many instructions count a check and now and then wait for no time.
+const COUNT: usize = 16;
+
+fn waits(ops: &[String]) -> bool {
+    let names: Vec<_> = ops.iter().map(|op| op.split(' ').next().unwrap()).collect();
+    names
+        == [
+            "GlobalGet",
+            "I32Const",
+            "I32Add",
+            "GlobalSet",
+            "GlobalGet",
+            "I32Const",
+            "I32And",
+            "I32Eqz",
+            "If",
+            "I32Const",
+            "I32Const",
+            "I32Load",
+            "I64Const",
+            "MemoryAtomicWait32",
+            "Drop",
+            "End",
+        ]
+        && ops[5] == format!("I32Const {{ value: {} }}", CHECKS_PER_WAIT - 1)
+        && ops[12] == "I64Const { value: 0 }"
 }
 
 #[test]
@@ -247,7 +276,17 @@ fn only_calls_that_may_close_a_cycle_outside_loops_are_checked() {
         // A tail call may become a loop, where an ordinary load could move.
         let atomic = usize::from(function == 4);
         assert_eq!(count(function, "I32AtomicLoad"), atomic, "{function}");
-        assert_eq!(count(function, "I32Load"), expected - atomic, "{function}");
+        // One more load is of the word that the thread waits on.
+        assert_eq!(
+            count(function, "I32Load"),
+            2 * expected - atomic,
+            "{function}"
+        );
+        assert_eq!(
+            count(function, "MemoryAtomicWait32"),
+            expected,
+            "{function}"
+        );
     }
 }
 
@@ -409,13 +448,27 @@ fn an_imported_channel_leaves_the_modules_own_globals_working() {
           (global.set $first (i32.add (global.get $first) (i32.const 1)))
           (i32.add (i32.mul (global.get $first) (i32.const 100)) (global.get $last)))"#;
     for (globals, first, last) in [
-        ("(global $first (mut i32) (i32.const 4)) (global (mut i64) (i64.const 9)) (global $last i32 (i32.const 7))", 4, 7),
-        ("(global $first (mut i32) (i32.const 4)) (global $last i32 (i32.const 7))", 4, 7),
+        (
+            "(global $first (mut i32) (i32.const 4)) (global (mut i64) (i64.const 9)) (global $last i32 (i32.const 7))",
+            4,
+            7,
+        ),
+        (
+            "(global $first (mut i32) (i32.const 4)) (global $last i32 (i32.const 7))",
+            4,
+            7,
+        ),
     ] {
         let out = rewrite(&module(globals, count), &IMPORT).unwrap();
         let mut run = start(&out);
-        let count = run.instance.get_typed_func::<(), i32>(&mut run.store, "count").unwrap();
-        assert_eq!(count.call(&mut run.store, ()).unwrap(), (first + 1) * 100 + last);
+        let count = run
+            .instance
+            .get_typed_func::<(), i32>(&mut run.store, "count")
+            .unwrap();
+        assert_eq!(
+            count.call(&mut run.store, ()).unwrap(),
+            (first + 1) * 100 + last
+        );
         for (name, value) in [("first", first + 1), ("again", first + 1), ("last", last)] {
             let global = run.instance.get_global(&mut run.store, name).unwrap();
             assert_eq!(global.get(&mut run.store).i32(), Some(value), "{name}");
@@ -427,10 +480,16 @@ fn an_imported_channel_leaves_the_modules_own_globals_working() {
         + &"(global i32 (i32.const 0))".repeat(200)
         + "(global $last i32 (i32.const 7))";
     let mut run = start(&rewrite(&module(&many, count), &IMPORT).unwrap());
-    let count = run.instance.get_typed_func::<(), i32>(&mut run.store, "count").unwrap();
+    let count = run
+        .instance
+        .get_typed_func::<(), i32>(&mut run.store, "count")
+        .unwrap();
     assert_eq!(count.call(&mut run.store, ()).unwrap(), 507);
 
-    let refused = module("(global $first i32 (i32.const 4)) (global i32 (global.get $first))", "");
+    let refused = module(
+        "(global $first i32 (i32.const 4)) (global i32 (global.get $first))",
+        "",
+    );
     assert!(Plan::new(refused.as_slice(), &IMPORT).is_err());
 }
 
@@ -500,7 +559,7 @@ fn memory64_programs_use_their_pointer_width() {
 fn modules_that_need_nothing_are_left_alone() {
     let skip = |wat: &str| rewrite(&wat::parse_str(wat).unwrap(), &Base::ChannelGlobal);
     assert_eq!(
-        skip(r#"(module (import "env" "memory" (memory 1)) (func (loop)))"#),
+        skip(r#"(module (import "env" "memory" (memory 1 1 shared)) (func (loop)))"#),
         Err(Skip::NoChannelBase)
     );
     assert_eq!(skip("(module)"), Err(Skip::Nothing));
@@ -508,13 +567,97 @@ fn modules_that_need_nothing_are_left_alone() {
         rewrite(&program("(func (nop))"), &Base::ChannelGlobal),
         Err(Skip::Nothing)
     );
-    assert_eq!(
-        skip(
-            r#"(module (import "kandelo.memory-group.v3" "memory" (memory 1 2 shared))
-              (import "env" "__channel_base" (global (mut i32))) (func (loop)))"#
-        ),
-        Err(Skip::Grouped)
+}
+
+/// A program in a memory group has safe points already. It only counts them,
+/// whatever its host asked for and wherever its name for the group is.
+#[test]
+fn a_program_in_a_memory_group_only_waits() {
+    let by_import = r#"(module (import "kandelo.memory-group.v3" "memory" (memory 1 2 shared))
+        (import "env" "__channel_base" (global (mut i32)))
+        (global $own (mut i32) (i32.const 3))
+        (func $f (export "f") (result i32)
+          (loop $l (br_if $l (i32.const 0))) (if (i32.const 0) (then (drop (call $f))))
+          (drop (memory.atomic.wait32 (i32.const 8) (i32.const 1) (i64.const -1)))
+          (global.get $own)))"#;
+    let section = kandelo_program_abi::program_extensions::memory_group_v3::SECTION;
+    let by_section = by_import
+        .replace("kandelo.memory-group.v3", "env")
+        .replacen(
+            "(global.get $own)))",
+            &format!("(global.get $own)) (@custom \"{section}\" (after last) \"\"))"),
+            1,
+        );
+    for module in [by_import, &by_section] {
+        let wasm = wat::parse_str(module).unwrap();
+        for base in [Base::ChannelGlobal, ADDRESS, IMPORT, Base::Grouped] {
+            let out = rewrite(&wasm, &base).unwrap();
+            let ops = &instructions(&out)[0];
+            assert!(!ops.contains(&"Unreachable".to_string()));
+            let waits = ops.iter().filter(|op| op.starts_with("MemoryAtomicWait32"));
+            // Before the loop, before the call, and the program's own.
+            assert_eq!(waits.count(), 3);
+            assert!(
+                !out.windows(IMPORT_MODULE.len())
+                    .any(|name| name == IMPORT_MODULE.as_bytes())
+            );
+        }
+    }
+    // Code that a host made for such a program does not name its group.
+    let made = wat::parse_str(
+        r#"(module (import "program" "memory" (memory 1 2 shared)) (func (loop $l (br $l))))"#,
     );
+    let out = rewrite(&made.unwrap(), &Base::Grouped).unwrap();
+    assert!(!instructions(&out)[0].contains(&"Unreachable".to_string()));
+}
+
+/// The waits change nothing for a thread that nobody retires, however often
+/// it comes to one. Its own globals keep their places before the counter.
+#[test]
+fn a_program_goes_on_after_its_waits() {
+    let rounds = 5 * CHECKS_PER_WAIT + 7;
+    for globals in [
+        "",
+        "(global $own (export \"own\") (mut i32) (i32.const 40))",
+    ] {
+        let own = if globals.is_empty() {
+            "(i32.const 0)"
+        } else {
+            "(global.get $own)"
+        };
+        let wasm = program(&format!(
+            r#"{globals}
+            (func (export "loop") (result i32) (local i32)
+              (loop $l (br_if $l (i32.lt_u
+                (local.tee 0 (i32.add (local.get 0) (i32.const 1))) (i32.const {rounds}))))
+              (i32.add (local.get 0) {own}))
+            (func $down (param i32) (result i32)
+              (if (result i32) (i32.eqz (local.get 0)) (then {own})
+                (else (return_call $down (i32.sub (local.get 0) (i32.const 1))))))
+            (func (export "tail") (result i32) (call $down (i32.const {rounds})))"#
+        ));
+        for base in [Base::ChannelGlobal, ADDRESS, IMPORT] {
+            let mut run = start(&rewrite(&wasm, &base).unwrap());
+            let own = if globals.is_empty() { 0 } else { 40 };
+            for (name, result) in [("loop", rounds as i32 + own), ("tail", own)] {
+                let f = run
+                    .instance
+                    .get_typed_func::<(), i32>(&mut run.store, name)
+                    .unwrap();
+                assert_eq!(f.call(&mut run.store, ()).unwrap(), result, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_module_whose_memory_is_not_shared_is_refused() {
+    let wasm = wat::parse_str(
+        r#"(module (import "env" "memory" (memory 1))
+          (import "env" "__channel_base" (global (mut i32))) (func (loop)))"#,
+    )
+    .unwrap();
+    assert!(Plan::new(wasm.as_slice(), &Base::ChannelGlobal).is_err());
 }
 
 #[test]

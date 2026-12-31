@@ -3445,6 +3445,7 @@ pub(crate) fn render_ts_module() -> String {
             ("RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL", m::BASE_CHANNEL_GLOBAL.into()),
             ("RETIREMENT_CHECKS_BASE_ADDRESS", m::BASE_ADDRESS.into()),
             ("RETIREMENT_CHECKS_BASE_IMPORT", m::BASE_IMPORT.into()),
+            ("RETIREMENT_CHECKS_BASE_GROUPED", m::BASE_GROUPED.into()),
             ("RETIREMENT_CHECKS_BASE_MEMORY64", m::BASE_MEMORY64.into()),
             ("RETIREMENT_CHECKS_PLAN_REWRITE", m::PLAN_REWRITE.into()),
             ("RETIREMENT_CHECKS_PLAN_NO_CHANNEL_BASE", m::PLAN_NO_CHANNEL_BASE.into()),

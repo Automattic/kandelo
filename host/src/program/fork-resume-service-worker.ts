@@ -25,7 +25,7 @@ import {
 } from "./fork-resume-service.ts";
 import type { ProgramBytes } from "../shared/program-bytes.ts";
 import { startReader, type Reader } from "./wasm-reader.ts";
-import { RetirementChecksRewriter } from "./retirement-checks.ts";
+import { RetirementChecksRewriter, type ResumeCodeChecks } from "./retirement-checks.ts";
 import { ForkResumeGenerator, type ForkResumeGeneratorSite } from "./fork-resume-generator.ts";
 
 /** A module, or where the generator cuts the stack, or why it failed. */
@@ -132,11 +132,11 @@ export class ForkResumeService {
     stack: readonly string[],
     sites: readonly ForkResumeGeneratorSite[],
     label: string,
-    checks: { readonly wide: boolean } | undefined,
+    checks: ResumeCodeChecks | undefined,
     continuationSites = false,
   ): Answer {
     const shape = forkResumeShapeKey(stack, sites, continuationSites)
-      + (checks === undefined ? "" : " checked");
+      + (checks === undefined ? "" : checks === "grouped" ? " counted" : " checked");
     const cached = this.#modules.get(shape);
     if (cached !== undefined) {
       this.#modules.delete(shape);

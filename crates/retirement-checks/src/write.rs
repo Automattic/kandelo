@@ -4,7 +4,7 @@ use crate::plan::{Channel, Plan, Wait, What};
 use crate::read::{Source, Window};
 use alloc::vec::Vec;
 use anyhow::Result;
-use kandelo_shared::retirement::{WAIT_SLICE_NS, WORD_OFFSET};
+use kandelo_shared::retirement::{CHECKS_PER_WAIT, WAIT_SLICE_NS, WORD_OFFSET};
 
 /// Where the rewritten program goes, in order.
 pub trait Sink {
@@ -159,8 +159,18 @@ fn body(plan: &Plan, index: usize, each: Each<'_>) -> Result<()> {
                 write_channel(&mut new, plan);
                 new.op(LOCAL_SET, link);
             }
-            What::Loop => write_loop_check(&mut new, link, plan.memory64),
-            What::Call { tail, .. } => write_call_check(&mut new, plan, tail),
+            What::Loop => {
+                if plan.channel.is_some() {
+                    write_loop_check(&mut new, link, plan.memory64);
+                }
+                write_count(&mut new, plan);
+            }
+            What::Call { tail, .. } => {
+                if plan.channel.is_some() {
+                    write_call_check(&mut new, plan, tail);
+                }
+                write_count(&mut new, plan);
+            }
             What::Moved { opcode, end } => {
                 new.op(opcode, plan.moved);
                 at = end as usize;
@@ -184,11 +194,13 @@ const LOOP: u8 = 0x03;
 const IF: u8 = 0x04;
 const END: u8 = 0x0b;
 const BR_IF: u8 = 0x0d;
+const DROP: u8 = 0x1a;
 const SELECT: u8 = 0x1b;
 const LOCAL_GET: u8 = 0x20;
 const LOCAL_SET: u8 = 0x21;
 const LOCAL_TEE: u8 = 0x22;
 const GLOBAL_GET: u8 = 0x23;
+const GLOBAL_SET: u8 = 0x24;
 const I32_LOAD: u8 = 0x28;
 const I64_LOAD: u8 = 0x29;
 const I32_CONST: u8 = 0x41;
@@ -199,6 +211,8 @@ const I64_EQZ: u8 = 0x50;
 const I64_LT_S: u8 = 0x53;
 const I64_LT_U: u8 = 0x54;
 const I64_GT_S: u8 = 0x55;
+const I32_ADD: u8 = 0x6a;
+const I32_AND: u8 = 0x71;
 const I64_SUB: u8 = 0x7d;
 const ATOMIC: u8 = 0xfe;
 const WAIT32: u8 = 0x01;
@@ -210,15 +224,17 @@ const I64_ATOMIC_LOAD: u8 = 0x11;
 /// each time, which is why the checks in loops do not read it.
 fn write_channel(out: &mut Vec<u8>, plan: &Plan) {
     match plan.channel {
-        Channel::Global(global) => out.op(GLOBAL_GET, global),
-        Channel::Address(address) if plan.memory64 => {
+        Some(Channel::Global(global)) => out.op(GLOBAL_GET, global),
+        Some(Channel::Address(address)) if plan.memory64 => {
             out.push(I64_CONST);
             out.signed(address as i64);
         }
-        Channel::Address(address) => {
+        Some(Channel::Address(address)) => {
             out.push(I32_CONST);
             out.signed(i64::from(address as u32 as i32));
         }
+        // Only a program in a memory group has none, and it gets no checks.
+        None => {}
     }
 }
 
@@ -260,6 +276,38 @@ fn write_load(out: &mut Vec<u8>, memory64: bool, atomic: bool) {
         (true, true) => out.extend_from_slice(&[ATOMIC, I64_ATOMIC_LOAD, 3]),
     }
     out.leb(WORD_OFFSET as u64);
+}
+
+/// The counter: a mutable i32 global of the module's own, from 0.
+pub(crate) const COUNTER: [u8; 5] = [I32, 1, I32_CONST, 0, END];
+
+/// `if (++counter % CHECKS_PER_WAIT == 0) memory.atomic.wait32(0, *0, 0)`.
+///
+/// A check needs a host that clears the word. When a page is reloaded, the
+/// kernel's Worker and the supervisor are gone before the programs, and
+/// JavaScriptCore stops a Worker's Wasm only where the engine itself looks
+/// for it. A wait looks, also one for no time, if the value is the expected
+/// one. A call into JavaScript does not surely do so.
+///
+/// WHY a global and not a local: a local begins again in each call, so loops
+/// that call each other could go round for hours before one of them counts
+/// far enough. With one counter there are never more than `CHECKS_PER_WAIT`
+/// checks between two waits.
+///
+/// WHY address 0: any aligned word of a shared memory does. Nobody waits for
+/// this one, and if another thread changes it in between, the wait ends at
+/// once and the next one looks.
+fn write_count(out: &mut Vec<u8>, plan: &Plan) {
+    out.op(GLOBAL_GET, plan.counter);
+    out.extend_from_slice(&[I32_CONST, 1, I32_ADD]);
+    out.op(GLOBAL_SET, plan.counter);
+    out.op(GLOBAL_GET, plan.counter);
+    out.push(I32_CONST);
+    out.signed(i64::from(CHECKS_PER_WAIT - 1));
+    out.extend_from_slice(&[I32_AND, I32_EQZ, IF, EMPTY_BLOCK]);
+    let address = if plan.memory64 { I64_CONST } else { I32_CONST };
+    out.extend_from_slice(&[address, 0, address, 0, I32_LOAD, 2, 0]);
+    out.extend_from_slice(&[I64_CONST, 0, ATOMIC, WAIT32, 2, 0, DROP, END]);
 }
 
 fn write_trap_if_zero(out: &mut Vec<u8>, memory64: bool) {

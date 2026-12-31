@@ -252,8 +252,8 @@ function forgetToLeave(memory: ProcessMemorySource, channelOffset: number): void
  * because it does not import its channel's address, as a WASI program does
  * not. This Worker then compiles it again with the address in its checks.
  */
-function needsOwnRetirementChecks({ imports }: ProgramFacts): boolean {
-  return addsRetirementChecks() && !imports.some((entry) =>
+function needsOwnRetirementChecks({ grouped, imports }: ProgramFacts): boolean {
+  return !grouped && addsRetirementChecks() && !imports.some((entry) =>
     entry.module === "env" && entry.name === "__channel_base" && entry.kind === "global");
 }
 
@@ -2465,7 +2465,7 @@ export async function centralizedWorkerMain(
     // threads may grow.
     synchronizeReceivedSharedWasmMemory(physicalMemory, ptrWidth);
     const facts = decodeProgramFacts(initData.programFacts);
-    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, physicalMemory);
+    useRetirementChecks(initData.retirementChecks, channelOffset, ptrWidth, physicalMemory, grouped !== undefined);
     const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
     const module = prepared && !needsOwnRetirementChecks(facts)
       ? prepared
@@ -3219,7 +3219,7 @@ export async function centralizedThreadWorkerMain(
 
   try {
     const facts = decodeProgramFacts(initData.programFacts);
-    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, initData.memory);
+    useRetirementChecks(initData.retirementChecks, channelOffset, ptrWidth, initData.memory, grouped !== undefined);
     const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
     const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(facts);
     const module = usesPrepared

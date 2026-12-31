@@ -1045,8 +1045,17 @@ clear. The Worker then fences and drains as above.
   compiled module serves them all.
 - Everything else that uses a program's bytes, fork resume included, keeps
   the original. Function indices do not change.
-- Programs in memory groups have safe points of their own and get no checks.
+- Programs in memory groups have safe points of their own and get no checks,
+  only the waits described next.
 - Other engines run programs as built. They stop a terminated Worker's loop.
+
+Clearing the word needs a kernel. When a page is reloaded, or left for another
+page of its site, the browser ends the kernel's Worker and the supervisor too,
+and WebKit leaves a computing program running. So every 65,536 checks
+(`CHECKS_PER_WAIT`), counted in a global that the rewriter adds, a thread waits
+in `memory.atomic.wait32` for no time at all. There WebKit ends a Worker that
+was told to end. The same happens when the kernel's Worker fails and the host
+ends the computer by force.
 
 Computer destroy asks the supervisor to end its spares (`dispose`) and waits
 for its `disposed` answer, so no spare outlives the computer. On

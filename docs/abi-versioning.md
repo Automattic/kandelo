@@ -6090,6 +6090,16 @@ start record has a flag for it (`DEVICES_OPEN`).
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 219
+
+The kernel's rewriter for WebKit (`crates/retirement-checks`) has version 2 of
+its interface. Its checks now and then wait for no time, where WebKit ends a
+Worker whose page was reloaded. Programs in memory groups get these waits too,
+so the answer "unchanged: in a memory group" is gone, and the base `GROUPED` is
+new, for generated code that does not name its group.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

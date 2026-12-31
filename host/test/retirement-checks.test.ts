@@ -19,6 +19,7 @@ import {
   addsRetirementChecks,
   compileGuestModule,
   retirementChecksMaxPages,
+  resumeCodeChecks,
   retirementImports,
   useRetirementChecks,
 } from "../src/program/retirement-checks";
@@ -127,6 +128,20 @@ describe("retirement checks", () => {
     expect(WebAssembly.Module.imports(module)).toContainEqual(
       { module: RETIREMENT_IMPORT_MODULE, name: RETIREMENT_IMPORT_CHANNEL, kind: "global" });
     spinRetired(module);
+  });
+
+  it("only counts in a program of a memory group, which has no channel word", () => {
+    const memory = processMemory(false);
+    useRetirementChecks(rewriter, CHANNEL, 4, memory, true);
+    expect(retirementImports()).toEqual({});
+    expect(resumeCodeChecks()).toBe("grouped");
+    // Neither the module of its own Worker nor one for others gets an import.
+    for (const shared of [false, true]) {
+      const module = compileGuestModule(PROGRAM, "a program", shared);
+      expect(WebAssembly.Module.imports(module)).toEqual(WebAssembly.Module.imports(new WebAssembly.Module(PROGRAM)));
+    }
+    expect(new RetirementChecksRewriter(rewriter).rewrite(PROGRAM, "grouped").bytes!.byteLength)
+      .toBeGreaterThan(PROGRAM.byteLength);
   });
 
   it("compiles modules unchanged where the engine needs no checks", () => {

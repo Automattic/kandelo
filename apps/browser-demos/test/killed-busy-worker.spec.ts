@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
-import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { compileSdkFixture, createGroupedSdkFixtures } from "../../../host/test/support/compile-sdk-fixture";
+import { groupOf } from "../../../host/test/support/grouped-programs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // Issue #2127: a killed thread that makes no further system call must still
@@ -19,7 +20,8 @@ const source = new URL("../../../host/test/fixtures/killed-busy-worker.c", impor
 
 type Fixture = ReturnType<typeof compileSdkFixture>;
 let built: { threads: Fixture; forks: Fixture; loads: Fixture; linked: Fixture; shared: Fixture; library: Fixture } | undefined;
-const cleanups: (() => void)[] = [];
+const grouped = createGroupedSdkFixtures();
+const cleanups: (() => void)[] = [() => grouped.cleanup()];
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -41,6 +43,8 @@ test.beforeAll(() => {
     shared,
     library: build(["-DLIBRARY", "-shared", "-fPIC"]),
   };
+  // Kept for the test that runs it.
+  grouped.build(source, ["-pthread"]);
 });
 test.afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
@@ -137,5 +141,51 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
       expect(result.retired).toContain(browserName === "webkit" ? "quiescent" : "no-more-calls");
       expect(result.retired).not.toContain("forced");
     }
+  });
+}
+
+// Nobody is left to retire a program when its page goes: the browser ends the
+// kernel's Worker and the supervisor too. Then the engine alone has to end the
+// Workers, and WebKit does so only where the program's own checks let it.
+for (const mode of ["loop", "recursion", "thread-loop", "wait", "side-module", "group"] as const) {
+  test(`a page that is reloaded leaves no busy thread behind: ${mode}`, async ({ page, context, baseURL }) => {
+    test.setTimeout(120_000);
+    const image = KandeloImageFs.create();
+    for (const path of ["/bin", "/lib"]) image.mkdir(path, 0o755);
+    image.mkdir("/tmp", 0o1777);
+    image.writeFile("/bin/probe", mode === "group" ? grouped.build(source, ["-pthread"]).groupedBytes
+      : readFileSync((mode === "side-module" ? built!.loads : built!.threads).programPath), 0o755);
+    image.writeFile("/lib/libcompute.so", readFileSync(built!.library.programPath), 0o755);
+    const imageBytes = Buffer.from(await image.saveImage());
+    await page.route("**/__reload_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
+    await page.route("**/__reload_image", route => route.fulfill({ body: imageBytes }));
+    const url = new URL("/trap-signal-test.html", baseURL).href;
+    // Another page of the site sees the locks of the Workers that are left.
+    const witness = await context.newPage();
+    await witness.goto(url);
+    const running = () => witness.evaluate(async () => ((await navigator.locks.query()).held ?? [])
+      .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length);
+    await page.goto(url);
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
+    await page.evaluate(async ({ url, argv, memoryGroup }) => {
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
+      const ready = Promise.withResolvers<void>();
+      const computer = new BrowserComputer({ onStdout: () => ready.resolve() });
+      await computer.start({
+        from: new Uint8Array(await (await fetch("/__reload_image")).arrayBuffer()),
+        kernel: await (await fetch("/__reload_kernel")).arrayBuffer(),
+      });
+      await internals(computer).spawn("/bin/probe", argv, { memoryGroup });
+      // It prints just before it stops making calls.
+      await ready.promise;
+    }, {
+      url: new URL(`/@fs${module}`, baseURL).href,
+      argv: ["probe", "child", mode === "group" ? "loop" : mode],
+      memoryGroup: mode === "group" ? groupOf({ name: "probe", prints: [] }) : undefined,
+    });
+    expect(await running()).toBeGreaterThan(0);
+    await page.reload();
+    // Bounds the failure only, as above.
+    await expect.poll(running, { timeout: 10_000 }).toBe(0);
   });
 }

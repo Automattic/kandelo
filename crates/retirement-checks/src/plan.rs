@@ -10,7 +10,7 @@ use kandelo_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE};
 use wasmparser::{
     BinaryReader, CompositeInnerType, ConstExpr, ElementItems, ElementKind, ElementSectionReader,
     ExportSectionReader, ExternalKind, FunctionBody, FunctionSectionReader, GlobalSectionReader,
-    ImportSectionReader, MemorySectionReader, TableInit, TableSectionReader, TypeRef,
+    ImportSectionReader, MemorySectionReader, MemoryType, TableInit, TableSectionReader, TypeRef,
     TypeSectionReader, ValType,
 };
 
@@ -37,6 +37,12 @@ pub enum Base {
     /// index of the module's first own global, which moves behind the last
     /// ([`Scan::globals`]).
     Import { memory64: bool },
+    /// None: the module runs in a shared-memory group. Translation already
+    /// gave it safe points of its own (`crates/shared-memory-instrument`), so
+    /// it only counts and waits. A module that names its group gets this
+    /// whatever its host asked for; code that a host generates for such a
+    /// program does not name one.
+    Grouped,
 }
 
 /// Why a module is used as it is.
@@ -44,9 +50,6 @@ pub enum Base {
 pub enum Skip {
     /// It does not import its channel's address ([`Base::ChannelGlobal`]).
     NoChannelBase,
-    /// It runs in a shared-memory group, whose translation already added
-    /// safe points (`crates/shared-memory-instrument`).
-    Grouped,
     /// It has nothing to check.
     Nothing,
 }
@@ -126,7 +129,10 @@ pub(crate) struct Splice {
 /// Where a program's checks go.
 pub struct Plan {
     pub(crate) length: usize,
-    pub(crate) channel: Channel,
+    /// None in a memory group.
+    pub(crate) channel: Option<Channel>,
+    /// The global that counts checks (`write::write_count`).
+    pub(crate) counter: u32,
     pub(crate) memory64: bool,
     /// The new index of the global that moved, if one did.
     pub(crate) moved: u32,
@@ -188,7 +194,9 @@ impl Plan {
     pub(crate) fn changes(&self, function: usize) -> bool {
         let points = self.points(function);
         if self.functions[function].skipped {
-            points.iter().any(|point| matches!(point.what, What::Moved { .. }))
+            points
+                .iter()
+                .any(|point| matches!(point.what, What::Moved { .. }))
         } else {
             !points.is_empty()
         }
@@ -231,14 +239,17 @@ struct Scan<'s, S: ?Sized> {
     adds_global: bool,
     moved: Option<u32>,
     channel_global: Option<(u32, ValType)>,
-    /// Whether each memory is 64-bit.
-    memories: Vec<bool>,
+    /// The global that counts checks, once the Global section was read.
+    counter: Option<u32>,
+    memories: Vec<MemoryType>,
     side_module: bool,
     grouped: bool,
     imports: Option<[usize; 3]>,
     /// Where an Import section would go: before the first section that must
     /// follow one.
     after_imports: Option<usize>,
+    /// Where a Global section would go.
+    after_globals: Option<usize>,
     splices: Vec<Splice>,
 }
 
@@ -253,11 +264,13 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             adds_global: matches!(base, Base::Import { .. }),
             moved: None,
             channel_global: None,
+            counter: None,
             memories: Vec::new(),
             side_module: false,
             grouped: false,
             imports: None,
             after_imports: None,
+            after_globals: None,
             splices: Vec::new(),
         };
         let length = source.len();
@@ -276,6 +289,9 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             if id > 2 {
                 scan.after_imports.get_or_insert(at);
             }
+            if (7..=12).contains(&id) {
+                scan.after_globals.get_or_insert(at);
+            }
             let (size, contents) = scan.window.leb(at + 1)?;
             let end = contents + size as usize;
             ensure!(end <= length, "a section runs past the end of the module");
@@ -287,16 +303,21 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             }
             at = end;
         }
-        // Translation for a memory group already added safe points.
-        if scan.grouped {
-            return Ok(Err(Skip::Grouped));
+        if scan.grouped && *base != Base::Grouped {
+            // Its name for the group can come last. The code is not read yet.
+            return Scan::run(source, &Base::Grouped);
         }
         let Some(code) = code else {
             return Ok(Err(Skip::Nothing));
         };
         let memory64 = match (scan.memories.first(), base) {
-            (Some(&memory64), _) => memory64,
+            (Some(memory), _) => {
+                ensure!(memory.shared, "the module's memory is not shared");
+                memory.memory64
+            }
             (None, Base::ChannelGlobal) => return Ok(Err(Skip::NoChannelBase)),
+            // Without a memory there is nothing to wait on.
+            (None, Base::Grouped) => return Ok(Err(Skip::Nothing)),
             (None, Base::Address { memory64, .. } | Base::Import { memory64 }) => *memory64,
         };
         let mut imports = Vec::new();
@@ -312,20 +333,29 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
                 Some((index, ty)) => {
                     let expected = if memory64 { ValType::I64 } else { ValType::I32 };
                     ensure!(ty == expected, "env.__channel_base is not an address");
-                    Channel::Global(index)
+                    Some(Channel::Global(index))
                 }
                 None => return Ok(Err(Skip::NoChannelBase)),
             },
-            Base::Address { channel, .. } => Channel::Address(*channel),
+            Base::Address { channel, .. } => Some(Channel::Address(*channel)),
+            Base::Grouped => None,
             Base::Import { .. } => {
                 imports.push((
                     IMPORT_CHANNEL,
                     vec![3, if memory64 { 0x7e } else { 0x7f }, 0],
                 ));
-                Channel::Global(scan.imported_globals)
+                Some(Channel::Global(scan.imported_globals))
             }
         };
         scan.add_imports(&imports)?;
+        if scan.counter.is_none() {
+            let at = scan.after_globals.context("the module has no code")?;
+            scan.own_globals([at, at, at])?;
+        }
+        // The imports and the globals were not found in this order, and a
+        // section may have changed right behind either.
+        scan.splices
+            .sort_by_key(|splice| (splice.start, splice.end));
         scan.code(code, channel, memory64)
     }
 
@@ -353,9 +383,12 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             }
             return Ok(());
         }
+        if id == 6 {
+            return self.own_globals([at, start, end]);
+        }
         if self.adds_global {
             match id {
-                4 | 6 | 7 | 9 => self.globals(id, [at, start, end])?,
+                4 | 7 | 9 => self.globals(id, [at, start, end])?,
                 11 if self.moved.is_some() => self.data(start, end)?,
                 _ => {}
             }
@@ -385,7 +418,7 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
                     self.grouped |= import.module == memory_group_v3::MODULE;
                     match import.ty {
                         TypeRef::Func(_) | TypeRef::FuncExact(_) => self.imported_functions += 1,
-                        TypeRef::Memory(memory) => self.memories.push(memory.memory64),
+                        TypeRef::Memory(memory) => self.memories.push(memory),
                         TypeRef::Global(global) => {
                             if import.module == "env" && import.name == "__channel_base" {
                                 self.channel_global =
@@ -404,17 +437,57 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             }
             _ => {
                 for memory in MemorySectionReader::new(reader).map_err(malformed)? {
-                    self.memories.push(memory.map_err(malformed)?.memory64);
+                    self.memories.push(memory.map_err(malformed)?);
                 }
             }
         }
         Ok(())
     }
 
-    /// Make room for a new global import in the Table (4), Global (6), Export
-    /// (7) or Element (9) section. The import takes the index of the module's
-    /// first own global, which goes behind the last. So every other global
-    /// keeps its index, and only uses of that one change.
+    /// Add the counter behind the module's own globals, in the Global section
+    /// `[at, start, end]` or in a new one where all three are the same.
+    ///
+    /// If the module gets a new global import, that takes the index of its
+    /// first own global, which goes behind the others. So every other global
+    /// keeps its index, and only uses of that one change ([`Scan::globals`]).
+    fn own_globals(&mut self, [at, start, end]: [usize; 3]) -> Result<()> {
+        let first = self.imported_globals;
+        let bytes = self.window.get(start, end - start)?;
+        let (count, entries) = if at == end { (0, 0) } else { leb(bytes)? };
+        let mut contents = Vec::new();
+        contents.leb(u64::from(count) + 1);
+        if self.adds_global && count > 0 {
+            let reader = BinaryReader::new(bytes, start);
+            let mut second = bytes.len();
+            let globals = GlobalSectionReader::new(reader).map_err(malformed)?;
+            for (index, global) in globals.into_iter_with_offsets().enumerate() {
+                let (offset, global) = global.map_err(malformed)?;
+                constant(&global.init_expr, first)?;
+                if index == 1 {
+                    second = offset - start;
+                }
+            }
+            contents.extend_from_slice(&bytes[second..]);
+            contents.extend_from_slice(&bytes[entries..second]);
+            self.moved = Some(first + count);
+        } else {
+            contents.extend_from_slice(&bytes[entries..]);
+        }
+        contents.extend_from_slice(&write::COUNTER);
+        self.counter = Some(first + u32::from(self.adds_global) + count);
+        let mut section = vec![6];
+        section.leb(contents.len() as u64);
+        section.extend_from_slice(&contents);
+        self.splices.push(Splice {
+            start: at,
+            end,
+            bytes: section,
+        });
+        Ok(())
+    }
+
+    /// Follow the global that moved ([`Scan::own_globals`]) in the Table (4),
+    /// Export (7) or Element (9) section.
     fn globals(&mut self, id: u8, [at, start, end]: [usize; 3]) -> Result<()> {
         let first = self.imported_globals;
         let bytes = self.window.get(start, end - start)?;
@@ -427,27 +500,6 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
                         constant(&value, first)?;
                     }
                 }
-            }
-            6 => {
-                let globals = GlobalSectionReader::new(reader).map_err(malformed)?;
-                let count = globals.count();
-                if count == 0 {
-                    return Ok(());
-                }
-                let mut entries = Vec::new();
-                for global in globals.into_iter_with_offsets() {
-                    let (offset, global) = global.map_err(malformed)?;
-                    constant(&global.init_expr, first)?;
-                    if entries.len() < 2 {
-                        entries.push(offset - start);
-                    }
-                }
-                let rest = entries.get(1).copied().unwrap_or(bytes.len());
-                let mut contents = bytes[..entries[0]].to_vec();
-                contents.extend_from_slice(&bytes[rest..]);
-                contents.extend_from_slice(&bytes[entries[0]..rest]);
-                changed = Some(contents);
-                self.moved = Some(first + count);
             }
             7 => {
                 let Some(moved) = self.moved else {
@@ -568,16 +620,13 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
             end,
             bytes: added,
         });
-        // Hints left out may lie before or after the imports.
-        // So may a section that changed, even right behind them.
-        self.splices.sort_by_key(|splice| (splice.start, splice.end));
         Ok(())
     }
 
     fn code(
         mut self,
         code: [usize; 3],
-        channel: Channel,
+        channel: Option<Channel>,
         memory64: bool,
     ) -> Result<Result<Plan, Skip>> {
         let (count, mut at) = self.window.leb(code[1])?;
@@ -589,6 +638,7 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
         let mut plan = Plan {
             length: self.window.len(),
             channel,
+            counter: self.counter.context("the counter has no index")?,
             memory64,
             moved: self.moved.unwrap_or(0),
             code,
@@ -639,7 +689,7 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
                         add(start, What::Moved { opcode, end });
                     }
                     Seen::Loop { outermost } => {
-                        if outermost {
+                        if outermost && channel.is_some() {
                             add(start, What::Channel);
                         }
                         add(position, What::Loop);
@@ -656,6 +706,8 @@ impl<'s, S: Source + ?Sized> Scan<'s, S> {
                             add(start, What::Call { direct, tail });
                         }
                     }
+                    // A group's translation has its own waits.
+                    Seen::Wait(..) if channel.is_none() => {}
                     Seen::Wait(wide, memory) => {
                         if !visitor.in_loop() {
                             add(start, What::Channel);
