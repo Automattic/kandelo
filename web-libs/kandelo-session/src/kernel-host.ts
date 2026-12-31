@@ -133,17 +133,11 @@ export interface FramebufferRegistryLike {
  * as a structural type so kandelo-session doesn't pull host's wire types.
  */
 export interface KernelSyscallEvent {
+  /** When the call began, in milliseconds of the computer's own clock. */
   t: number;
   pid: number;
-  nr: number;
-  args: [
-    number | bigint,
-    number | bigint,
-    number | bigint,
-    number | bigint,
-    number | bigint,
-    number | bigint,
-  ];
+  /** The call as the kernel writes it: `[pid:ttid] open("/etc/passwd", 0x0)`. */
+  decoded?: string;
 }
 
 export type LazyDownloadKind = "file" | "tree" | "archive";
@@ -984,18 +978,12 @@ export interface MemMapEntry {
   path: string;                     // "/bin/bash", "[heap]", "[stack]"
 }
 
+/** A system call as it began. The kernel does not tell what it returned. */
 export interface SyscallEvent {
-  t: string;                        // "+0.001012"
-  pid?: number;
-  call: string;                     // "openat", "mmap"
-  args: string;                     // formatted args string
-  ret: string;                      // "0", "-1 EINVAL"
-}
-
-export interface SyscallFilter {
-  pid?: number;
-  call?: string;
-  names?: string[];
+  /** Milliseconds of the computer's clock, which began at any time. */
+  t: number;
+  pid: number;
+  call: string;                     // `open("/etc/passwd", 0x0)`
 }
 
 // ── Sharing ────────────────────────────────────────────────────────────────
@@ -1058,6 +1046,9 @@ export interface BootableImageArtifact {
 }
 
 // ── A tiny helper for typed subscribe-set bookkeeping ──────────────────────
+
+/** How many system calls {@link ActiveComputer.recentSyscalls} keeps. */
+const RECENT_SYSCALLS = 500;
 
 class ListenerSet<T> {
   private listeners = new Set<(arg: T) => void>();
@@ -1356,6 +1347,9 @@ export class ActiveComputer {
   private lazyDownloadRing: LazyDownloadEvent[] = [];
   private lazyDownloadSummariesById = new Map<string, LazyDownloadSummary>();
   private lazyDownloadListeners = new ListenerSet<LazyDownloadEvent>();
+  private syscallListeners = new ListenerSet<void>();
+  private offSyscalls: (() => void) | null = null;
+  private syscalls: SyscallEvent[] = [];
   private lazyDownloadSummaryListeners = new ListenerSet<void>();
   private lazyDownloadCapacity = 512;
   private machineProgress: MachineProgress | null = null;
@@ -1543,8 +1537,10 @@ export class ActiveComputer {
     this.offAudioActivity = null;
     this.offDiskStorage?.();
     this.offDiskStorage = null;
+    this.leaveSyscalls();
     this.invalidatePtySessions(previousKernel);
     this.kernel = kernel;
+    this.followSyscalls();
     this.setGpuDeviceState(null);
     kernel.setAudioMuted?.(this.audioMuted);
     this.exchange.attach(kernel.exchange);
@@ -1600,6 +1596,7 @@ export class ActiveComputer {
     this.offAudioActivity = null;
     this.offDiskStorage?.();
     this.offDiskStorage = null;
+    this.leaveSyscalls();
     this.invalidatePtySessions(detachedKernel);
     this.kernel = undefined;
     this.memoryGroup = undefined;
@@ -3135,59 +3132,44 @@ export class ActiveComputer {
     return this.filesystemConfiguration === null ? null : { ...this.filesystemConfiguration };
   }
 
-  subscribeSyscalls(cb: (e: SyscallEvent) => void, filter?: SyscallFilter): () => void {
-    if (!this.kernel?.subscribeSyscalls) {
-      throw new Error(
-        "ActiveComputer.subscribeSyscalls: kernel exposes no syscall trace. " +
-        "Wrap a BrowserComputer/NodeComputer ≥ ABI 9 to enable.",
-      );
-    }
-    const t0 = performance.now();
-    const traceOff = this.kernel.subscribeSyscalls((raw) => {
-      // Filter on the raw event before formatting — most of the cost is
-      // in syscallNumberName() and arg formatting, which we want to skip
-      // when the subscriber's filter rejects the event.
-      if (filter?.pid !== undefined && raw.pid !== filter.pid) return;
-      const name = syscallNumberName(raw.nr);
-      if (filter?.call !== undefined && filter.call !== name) return;
-      if (filter?.names && !filter.names.includes(name)) return;
-      const event: SyscallEvent = {
-        t: `+${((raw.t - t0) / 1000).toFixed(6)}`,
-        pid: raw.pid,
-        call: name,
-        args: raw.args
-          .filter((a) => a !== 0 && a !== 0n)
-          .join(", ") || "—",
-        // Return value isn't available at trace-emit time (we only see
-        // the entry, not the completion). v0 leaves this blank; future
-        // work can pair entry/return events.
-        ret: "",
-      };
-      this.syscallHistoryRing.push(event);
-      if (this.syscallHistoryRing.length > 1024) this.syscallHistoryRing.shift();
-      cb(event);
-    });
-    return traceOff;
+  /**
+   * Hear when {@link recentSyscalls} changes, for whichever computer runs now
+   * or later. The kernel notes calls only while somebody listens.
+   */
+  subscribeSyscalls(changed: () => void): () => void {
+    const remove = this.syscallListeners.add(changed);
+    this.followSyscalls();
+    return () => {
+      remove();
+      this.followSyscalls();
+    };
   }
 
-  /**
-   * Ring of recent syscall events that subscribers can replay against
-   * when they first attach. Today this is a soft history (filled by
-   * `subscribeSyscalls` callbacks); a v1 syscallHistory()-from-the-
-   * kernel would dump the active trace ring without requiring a
-   * subscription.
-   */
-  private syscallHistoryRing: SyscallEvent[] = [];
+  /** The last system calls of this computer that were noted, oldest first. */
+  recentSyscalls(): SyscallEvent[] {
+    return this.syscalls.slice();
+  }
 
-  syscallHistory(filter?: SyscallFilter): SyscallEvent[] {
-    let history = this.syscallHistoryRing;
-    if (filter?.pid !== undefined) history = history.filter((e) => e.pid === filter.pid);
-    if (filter?.call !== undefined) history = history.filter((e) => e.call === filter.call);
-    if (filter?.names) {
-      const allowed = new Set(filter.names);
-      history = history.filter((e) => allowed.has(e.call));
+  /** Listen to the attached kernel exactly while somebody listens here. */
+  private followSyscalls(): void {
+    if (this.syscallListeners.size() === 0) {
+      this.offSyscalls?.();
+      this.offSyscalls = null;
+    } else {
+      this.offSyscalls ??= this.kernel?.subscribeSyscalls?.(({ t, pid, decoded = "" }) => {
+        this.syscalls.push({ t, pid, call: decoded.replace(/^\[[^\]]*\] /, "") });
+        if (this.syscalls.length > RECENT_SYSCALLS) this.syscalls.shift();
+        this.syscallListeners.emit();
+      }) ?? null;
     }
-    return history.slice();
+  }
+
+  /** Before the kernel changes: its calls say nothing of the next computer. */
+  private leaveSyscalls(): void {
+    this.offSyscalls?.();
+    this.offSyscalls = null;
+    this.syscalls = [];
+    this.syscallListeners.emit();
   }
 
   async prepareAudio(): Promise<void> {
@@ -3992,54 +3974,6 @@ function humanSize(n: number): string {
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)}M`;
   return `${(n / 1024 / 1024 / 1024).toFixed(1)}G`;
 }
-
-/**
- * Resolve a raw syscall number to a printable name. Falls through to
- * `syscall_<nr>` for any number not in the table — the table is hand-
- * maintained against `crates/shared/src/lib.rs:Syscall`, so a brand-new
- * syscall would show up as `syscall_NNN` until the name is added.
- */
-function syscallNumberName(nr: number): string {
-  return SYSCALL_NAMES_LOCAL[nr] ?? `syscall_${nr}`;
-}
-
-// Hardcoded shim of the most common syscalls. The authoritative table
-// lives in host/src/kernel/driver.ts:SYSCALL_NAMES. We duplicate the
-// common subset here to keep kandelo-session from importing the heavyweight
-// kernel-worker module (which transitively pulls in Node-only imports).
-const SYSCALL_NAMES_LOCAL: Record<number, string> = {
-  1: "open", 2: "close", 3: "read", 4: "write", 5: "lseek", 6: "fstat",
-  7: "dup", 8: "dup2", 9: "pipe", 10: "fcntl", 11: "stat", 12: "lstat",
-  13: "mkdir", 14: "rmdir", 15: "unlink", 16: "rename", 17: "link",
-  18: "symlink", 19: "readlink", 20: "chmod", 21: "chown", 22: "access",
-  23: "getcwd", 24: "chdir", 25: "opendir", 26: "readdir", 27: "closedir",
-  28: "getpid", 29: "getppid", 30: "getuid", 31: "geteuid", 32: "getgid",
-  33: "getegid", 34: "exit", 35: "kill", 36: "sigaction", 37: "sigprocmask",
-  38: "raise", 39: "alarm", 40: "clock_gettime", 41: "nanosleep",
-  42: "isatty", 43: "getenv", 44: "setenv", 45: "unsetenv",
-  46: "mmap", 47: "munmap", 48: "brk", 49: "mprotect",
-  50: "socket", 51: "bind", 52: "listen", 53: "accept", 54: "connect",
-  55: "send", 56: "recv", 57: "shutdown", 58: "getsockopt", 59: "setsockopt",
-  60: "poll", 61: "socketpair", 62: "sendto", 63: "recvfrom",
-  64: "pread", 65: "pwrite", 66: "time", 67: "gettimeofday", 68: "usleep",
-  69: "openat", 70: "tcgetattr", 71: "tcsetattr", 72: "ioctl",
-  73: "signal", 74: "umask", 75: "uname", 76: "sysconf",
-  77: "dup3", 78: "pipe2", 79: "ftruncate", 80: "fsync", 81: "writev",
-  82: "readv", 83: "getrlimit", 84: "setrlimit", 85: "truncate",
-  86: "fdatasync", 87: "fchmod", 88: "fchown", 89: "getpgrp",
-  90: "setpgid", 91: "getsid", 92: "setsid", 93: "fstatat",
-  94: "unlinkat", 95: "mkdirat", 96: "renameat", 97: "faccessat",
-  98: "fchmodat", 99: "fchownat", 100: "linkat", 101: "symlinkat",
-  102: "readlinkat", 103: "select", 104: "setuid", 105: "setgid",
-  106: "seteuid", 107: "setegid", 108: "getrusage", 109: "realpath",
-  110: "sigsuspend", 111: "pause", 112: "pathconf", 113: "fpathconf",
-  114: "getsockname", 115: "getpeername", 116: "rewinddir", 117: "telldir",
-  118: "seekdir", 122: "getdents64", 123: "clock_getres", 124: "clock_nanosleep",
-  125: "utimensat", 126: "mremap", 127: "fchdir", 128: "madvise",
-  129: "statfs", 130: "fstatfs", 131: "setresuid", 132: "getresuid",
-  133: "setresgid", 134: "getresgid", 135: "getgroups", 136: "setgroups",
-  137: "sendmsg", 138: "recvmsg", 139: "wait4", 140: "getaddrinfo",
-};
 
 // ── KernelProcessSnapshot → ProcessInfo ───────────────────────────────────
 

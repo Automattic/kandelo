@@ -757,27 +757,15 @@ const MemMapTable: React.FC<{ entries: MemMapEntry[] }> = ({ entries }) => {
 const SyscallsTab: React.FC = () => {
   const host = useActiveComputer();
   const [events, setEvents] = React.useState<SyscallEvent[]>([]);
-  const [missingMsg, setMissingMsg] = React.useState<string | null>(null);
   const [recording, setRecording] = React.useState(true);
 
   React.useEffect(() => {
-    let off: (() => void) | null = null;
-    try {
-      // Seed with history if available.
-      const history = host.syscallHistory();
-      setEvents(history);
-      if (recording) {
-        off = host.subscribeSyscalls((e) => setEvents((prev) => [...prev, e].slice(-500)));
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("not implemented yet")) setMissingMsg(msg);
-      else throw err;
-    }
-    return () => { if (off) off(); };
+    if (!recording) return;
+    const show = () => setEvents(host.recentSyscalls());
+    show();
+    return host.subscribeSyscalls(show);
   }, [host, recording]);
 
-  if (missingMsg) return <MissingEndpoint label="Syscalls" detail={missingMsg} />;
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
       <div style={{
@@ -809,18 +797,20 @@ const SyscallsTab: React.FC = () => {
       </div>
       <div style={{ overflow: "auto", minHeight: 0 }}>
         <table className="ktable">
-          <thead><tr><th>TIME</th><th>CALL</th><th>ARGS</th><th>RETURN</th></tr></thead>
+          <thead><tr><th>TIME</th><th>PID</th><th>CALL</th></tr></thead>
           <tbody>
             {events.map((e, i) => (
               <tr key={i}>
-                <td className="dim">{e.t}</td>
+                <td className="dim">+{((e.t - events[0].t) / 1000).toFixed(6)}</td>
+                <td className="dim">{e.pid}</td>
                 <td style={{ color: "var(--k-accent-ink)" }}>{e.call}</td>
-                <td>{e.args}</td>
-                <td style={{ color: e.ret.startsWith("-") ? "var(--k-err-ink)" : "var(--k-ok-ink)" }}>{e.ret}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        {events.length === 0 && (
+          <div className="kdownload-empty">No calls yet. Calls that programs make while this tab is open appear here.</div>
+        )}
       </div>
     </div>
   );

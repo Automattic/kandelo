@@ -1,0 +1,1 @@
+**The Syscalls tab of the Internals panel is readable.** It shows each call as the kernel describes it, such as `open("/etc/passwd", 0x0)`, with the process that made it. Before, many calls had only a number, and times could be negative. After you changed to another computer, the tab began with the calls of the one before. An empty tab now says that no call was made yet.
