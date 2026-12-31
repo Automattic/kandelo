@@ -11,16 +11,14 @@ const browserEntry = join(repoRoot, "host", "src", "browser-kernel-worker-entry.
 
 describe("spawn host parity", () => {
   it("both hosts copy a forked memory in the configured mode", () => {
-    for (const entry of [nodeEntry, browserEntry]) {
-      const source = readFileSync(entry, "utf8");
-      expect(source, entry).toMatch(/programs\.openMemories\(\{[\s\S]*?forkCopy(?:: msg\.config\.forkCopy)?,[\s\S]*?\}\);/);
-      expect(source, entry).toContain("msg.config.forkCopy");
-    }
+    const start = readFileSync(join(repoRoot, "host", "src", "start-computer.ts"), "utf8");
+    expect(start).toMatch(/programs\.openMemories\(\{[\s\S]*?forkCopy: config\.forkCopy,[\s\S]*?\}\);/);
+    for (const entry of [nodeEntry, browserEntry]) expect(readFileSync(entry, "utf8"), entry).toContain("await startComputer(msg, runtime, {");
     for (const host of ["node-kernel-host.ts", "browser-kernel-host.ts"]) {
       expect(
         readFileSync(join(repoRoot, "host", "src", host), "utf8"),
         host,
-      ).toContain("forkCopy: this.options.forkCopy,");
+      ).toContain("forkCopy: options.forkCopy,");
     }
   });
 });

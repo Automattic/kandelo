@@ -45,6 +45,15 @@ const REVIEWED_KERNEL_WORKER_HELPERS = new Set([
   "prepareProcessPty",
 ]);
 
+// Calls that hand it on within an entry and the shared start.
+const REVIEWED_KERNEL_WORKER_CALLS = new Set([
+  ...REVIEWED_KERNEL_WORKER_HELPERS,
+  "installBrowserCa",
+  "forwardFramebuffers",
+  "platform.kernelStarted",
+  "platform.filesReady",
+]);
+
 type Finding = {
   readonly line: number;
   readonly message: string;
@@ -66,7 +75,7 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
 
 function isKernelWorker(expression: ts.Expression): boolean {
   const unwrapped = unwrapExpression(expression);
-  return ts.isIdentifier(unwrapped) && unwrapped.text === "kernelWorker";
+  return ts.isIdentifier(unwrapped) && ["kernelWorker", "kernel"].includes(unwrapped.text);
 }
 
 function memberName(
@@ -117,7 +126,7 @@ function auditEntrySource(sourceText: string, fileName: string): Finding[] {
       ts.isVariableDeclaration(node)
       && node.initializer !== undefined
       && isKernelWorker(node.initializer)
-      && (!ts.isIdentifier(node.name) || node.name.text !== "kernelWorker")
+      && !isKernelWorker(node.name as ts.Expression)
     ) {
       report(
         node,
@@ -155,8 +164,8 @@ function auditEntrySource(sourceText: string, fileName: string): Finding[] {
       ts.isCallExpression(node)
       && node.arguments.some((argument) => isKernelWorker(argument))
       && !(
-        ts.isIdentifier(node.expression)
-        && REVIEWED_KERNEL_WORKER_HELPERS.has(node.expression.text)
+        (ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression))
+        && REVIEWED_KERNEL_WORKER_CALLS.has(node.expression.getText(source))
       )
     ) {
       report(
@@ -230,7 +239,7 @@ function kernelCallbackNames(sourceText: string, fileName: string): string[] {
 }
 
 describe("kernel worker entry-root authority contract", () => {
-  it.each(ENTRY_SOURCES)(
+  it.each([...ENTRY_SOURCES, "../src/start-computer.ts"])(
     "%s uses only the reviewed worker surface",
     (relativePath) => {
       const url = new URL(relativePath, import.meta.url);
@@ -241,15 +250,12 @@ describe("kernel worker entry-root authority contract", () => {
     },
   );
 
-  it("keeps the Node and browser kernel callback roots in parity", () => {
-    const callbackSets = ENTRY_SOURCES.map((relativePath) => {
-      const url = new URL(relativePath, import.meta.url);
-      const sourceText = readFileSync(url, "utf8");
-      return kernelCallbackNames(sourceText, url.pathname);
-    });
-
-    expect(callbackSets[0]).toEqual([...REQUIRED_KERNEL_CALLBACKS]);
-    expect(callbackSets[1]).toEqual(callbackSets[0]);
+  it("has one place where a kernel worker is made, with the reviewed callbacks", () => {
+    const url = new URL("../src/start-computer.ts", import.meta.url);
+    expect(kernelCallbackNames(readFileSync(url, "utf8"), url.pathname)).toEqual([...REQUIRED_KERNEL_CALLBACKS]);
+    for (const entry of ENTRY_SOURCES) {
+      expect(readFileSync(new URL(entry, import.meta.url), "utf8")).not.toContain("new CentralizedKernelWorker(");
+    }
   });
 
   it("declares every reviewed kernelWorker helper in the shared lifecycle", () => {

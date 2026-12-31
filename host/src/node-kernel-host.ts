@@ -526,58 +526,62 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           this.options.maxProcessMemoryBytes
           ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
+        const { options } = this;
+        const savedComputer = options.experimentalResizablePersistencePath;
+        if (options.requireExistingRootfsPersistence && savedComputer === undefined) {
+          throw new Error("requireExistingRootfsPersistence requires a path");
+        }
+        const building = options.imageBuildDeterminism !== undefined;
         const initMsg: MainToKernelMessage = {
           type: "init",
-          observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
-          remoteNetwork: this.options.remoteNetwork,
+          observeProcessGenerations: typeof options.onProcessGenerationEvent === "function",
+          remoteNetwork: options.remoteNetwork,
           kernelWasmBytes: wasmBytes,
           supervisorPort: supervisorChannel.port1,
+          rootfsNosuid: options.rootfsNosuid,
+          lazyFiles: {
+            urlBase: options.rootfsLazyUrlBase,
+            assetDirectory: options.rootfsLazyAssetDirectory,
+            closedAssets: rootfsLazyAssets,
+          },
+          savedComputer: savedComputer === undefined ? undefined
+            : { name: savedComputer, mustExist: options.requireExistingRootfsPersistence },
           config: {
             memoryGroups: {
-              totalBytes: this.options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
-              maximumGroups: this.options.memoryGroups?.maximumGroups ?? DESKTOP_MEMORY_PROFILE.memoryGroupMaximumGroups,
+              totalBytes: options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
+              maximumGroups: options.memoryGroups?.maximumGroups ?? DESKTOP_MEMORY_PROFILE.memoryGroupMaximumGroups,
             },
-            kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
-            ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers,
-            maxPages,
-            rootfsMetadataBytes: this.options.rootfsMetadataBytes,
-            ...(this.options.kernelMaxPages === undefined ? {} : {
-              kernelMaxPages: selectKernelMaxPages(this.options.kernelMaxPages),
-            }),
+            maxMemoryPages: maxPages,
+            rootfsMetadataBytes: options.rootfsMetadataBytes,
+            kernelMaxPages: options.kernelMaxPages === undefined ? undefined : selectKernelMaxPages(options.kernelMaxPages),
             maxProcessMemoryBytes,
-            forkCopy: this.options.forkCopy,
-            ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
-            defaultThreadSlots: this.options.defaultThreadSlots,
-            dataBufferSize: this.options.dataBufferSize ?? 65536,
-            useSharedMemory: true,
-            imageBuildDeterminism: validImageBuildDeterminism(
-              this.options.imageBuildDeterminism,
-            ),
-            cpuCount: this.options.cpuCount
-              ?? (this.options.imageBuildDeterminism === undefined ? availableParallelism() : 1),
-            machineUsage: this.options.machineUsage
-              ?? (this.options.imageBuildDeterminism === undefined ? "host" : undefined),
-            exchangeByteLimit: exchangeByteLimit(DEFAULT_KERNEL_MAX_PAGES),
-            exchangeActivation: this.options.exchange?.activation ?? "on-demand",
+            forkCopy: options.forkCopy,
+            directSyscalls: options.directSyscalls,
+            defaultThreadSlots: options.defaultThreadSlots,
+            exchange: {
+              byteLimit: exchangeByteLimit(DEFAULT_KERNEL_MAX_PAGES), activation: options.exchange?.activation,
+            },
           },
-          rootfsImage: rootfsImage ?? undefined,
-          rootfsImageFile: this.options.rootfsImageFile,
-          rootfsImageIntegrity: this.options.rootfsImageIntegrity,
-          rootfsNosuid: this.options.rootfsNosuid,
-          experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
-          requireExistingRootfsPersistence: this.options.requireExistingRootfsPersistence,
-          rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
-          rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
-          rootfsLazyAssets,
-          rootfsLazyAssetSources: this.options.rootfsLazyAssetSources?.slice(),
-          openHostFiles: this.openHostFiles.memory,
-          extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
-          sessionSeedTrees,
-          enableTcpNetwork: this.options.enableTcpNetwork,
-          enableUdpNetwork: this.options.enableUdpNetwork,
-          publishTcpListeners: this.options.publishTcpListeners,
-          offlineEgressLink: this.options.offlineEgressLink,
+          platform: {
+            image: rootfsImage ?? undefined,
+            imageFile: options.rootfsImageFile,
+            imageFileIntegrity: options.rootfsImageIntegrity,
+            lazyAssetSources: options.rootfsLazyAssetSources?.slice(),
+            openHostFiles: this.openHostFiles.memory,
+            extraMounts: options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
+            sessionSeedTrees,
+            enableTcpNetwork: options.enableTcpNetwork,
+            enableUdpNetwork: options.enableUdpNetwork,
+            offlineEgressLink: options.offlineEgressLink,
+            publishTcpListeners: options.publishTcpListeners,
+            kgpuWebGL2Factory: options.kgpuWebGL2Factory,
+            displayPort: options.displayPort,
+            dataBufferSize: options.dataBufferSize,
+            imageBuildDeterminism: validImageBuildDeterminism(options.imageBuildDeterminism),
+            cpuCount: options.cpuCount ?? (building ? 1 : availableParallelism()),
+            machineUsage: options.machineUsage ?? (building ? undefined : "host"),
+          },
         };
         const transfer: Transferable[] = [
           supervisorChannel.port1,

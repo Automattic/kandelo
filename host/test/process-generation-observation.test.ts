@@ -187,7 +187,7 @@ it("the main listener records the exact worker's terminal message", () => {
 
 it.each(["node", "browser"])("the %s host subscribes only for an embedder that listens", (peer) => {
   const host = readFileSync(new URL(`../src/${peer}-kernel-host.ts`, import.meta.url), "utf8");
-  expect(host).toContain('observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function"');
+  expect(host).toContain('observeProcessGenerations: typeof options.onProcessGenerationEvent === "function"');
 });
 
 it("records sealed absence separately, without counting unknown, duplicate or late ACKs", async () => {

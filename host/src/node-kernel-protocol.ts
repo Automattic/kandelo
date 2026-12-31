@@ -7,9 +7,8 @@ import type {
   StderrMessage,
   StdoutMessage,
 } from "./kernel-protocol-shared";
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
-import type { RemoteSegmentInit } from "./networking/remote-segment-port";
-import type { ForkAddressSpaceCopy } from "./process-memory";
+import type { MemoryGroupLaunch } from './memory-group-launch';
+import type { StartMessage } from "./start-computer";
 
 /**
  * Message protocol for Node.js main thread ↔ kernel worker_thread communication.
@@ -25,83 +24,25 @@ import type { ForkAddressSpaceCopy } from "./process-memory";
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
-import type { ClosedLazyAsset, ClosedLazyAssetSource } from "./vfs/closed-lazy-assets";
+import type { ClosedLazyAssetSource } from "./vfs/closed-lazy-assets";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
 
 export type { HostDiagnostic } from "./host-diagnostic";
 
 // ── Main Thread → Kernel Worker ──
 
-export interface InitMessage {
-  type: "init";
-  /** Optional process-image scalar observation, selected before any spawn. */
-  observeProcessGenerations?: boolean;
-  /** Native port ownership passes to this kernel worker during init. */
-  remoteNetwork?: RemoteSegmentInit;
-  kernelWasmBytes: ArrayBuffer;
-  /**
-   * The kernel Worker's end of its channel to the Worker supervisor, which
-   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
-   */
-  supervisorPort: import("node:worker_threads").MessagePort;
-  config: {
-    /** The machine's memory-group budget. The kernel creates every group. */
-    memoryGroups?: MemoryGroupMachineOptions;
-    /** See `NodeKernelHostOptions.kgpuWebGL2Factory`. */
-    kgpuWebGL2Factory?: string;
-    /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
-     * the display's frames go (Task 8b). */
-    displayPort?: MessagePort;
-    maxWorkers: number;
-    maxPages?: number;
-    kernelMaxPages?: number;
-    rootfsMetadataBytes?: number;
-    /**
-     * Sampled live-allocation admission budget. Unmediated memory.grow can
-     * cross it until the next allocation observes current byte lengths.
-     */
-    maxProcessMemoryBytes: number;
-    /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
-    forkCopy?: ForkAddressSpaceCopy;
-    /** Forwarded to KernelConfig.directSyscalls. */
-    directSyscalls?: boolean;
-    /** Host default pthread slots for process-wasm declarations of -1. */
-    defaultThreadSlots?: number;
-    dataBufferSize?: number;
-    useSharedMemory?: boolean;
-    /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
-    imageBuildDeterminism?: ImageBuildDeterminism;
-    /** See `NodeKernelHostOptions.cpuCount`. */
-    cpuCount?: number;
-    /**
-     * See `NodeKernelHostOptions.machineUsage`: `"host"` for the kernel
-     * worker's own `node:os` figures, fixed figures, or none.
-     */
-    machineUsage?: "host" | MachineUsage;
-    /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */
-    exchangeByteLimit?: number;
-    exchangeActivation?: "on-demand" | "off";
-  };
-  /**
-   * Decoded image bytes forwarded to the worker. Either this or
-   * `rootfsImageFile` selects the kernel-owned rootfs and its mount spec.
-   * With neither source, the worker falls back to `NodePlatformIO`.
-   */
-  rootfsImage?: ArrayBuffer;
-  rootfsImageFile?: string;
-  rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
-  experimentalResizablePersistencePath?: string;
-  requireExistingRootfsPersistence?: boolean;
-  /** Exact image/scratch mount contract. Absent preserves the host default. */
-  rootfsNosuid?: boolean;
-  /** Base used to resolve relative lazy URLs embedded in rootfsImage. */
-  rootfsLazyUrlBase?: string;
-  /** Where package members are served; image-owned addresses resolve under it. */
-  rootfsLazyAssetDirectory?: string;
-  /** Exhaustive exact-byte lazy transport for this rootfs; no network fallback. */
-  rootfsLazyAssets?: ClosedLazyAsset[];
-  /** Other addresses for lazy files of this rootfs; nothing else is fetched. */
-  rootfsLazyAssetSources?: ClosedLazyAssetSource[];
+export type InitMessage = StartMessage<import("node:worker_threads").MessagePort, NodePlatform>;
+
+/** What only Node.js knows of a computer that starts. */
+export interface NodePlatform {
+  /** The image with the computer's files, or the path of its file. With
+   * neither, the computer uses the host's files. */
+  image?: ArrayBuffer;
+  imageFile?: string;
+  imageFileIntegrity?: ImageIntegrity;
+  /** Other addresses for lazy files; nothing else is fetched. */
+  lazyAssetSources?: ClosedLazyAssetSource[];
   /** The table of the machine's open host files (vfs/host-file-table.ts). */
   openHostFiles: SharedArrayBuffer;
   extraMounts?: Array<{
@@ -117,16 +58,30 @@ export interface InitMessage {
    * before ready. Guest mutations never write back to the source.
    */
   sessionSeedTrees?: NodeSessionSeedTree[];
-  /** Attach a real-TCP backend (TcpNetworkBackend) to the worker's PlatformIO
-   *  so wasm programs can dial external hosts via Node `net.Socket`. */
+  /** Let programs reach other computers over real TCP (TcpNetworkBackend). */
   enableTcpNetwork?: boolean;
   /** Let that backend also carry UDP beyond the machine. */
   enableUdpNetwork?: boolean;
-  /** Let the worker publish guest TCP listeners as native host ports. */
-  publishTcpListeners?: boolean;
   /** Attach the egress link with nothing behind its gateway
    *  (OfflineEgressBackend). Exclusive with `enableTcpNetwork`. */
   offlineEgressLink?: boolean;
+  /** Permit the worker to publish guest TCP listeners as native host ports. */
+  publishTcpListeners?: boolean;
+  /** See `NodeKernelHostOptions.kgpuWebGL2Factory`. */
+  kgpuWebGL2Factory?: string;
+  /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
+   * the display's frames go (Task 8b). */
+  displayPort?: MessagePort;
+  dataBufferSize?: number;
+  /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
+  imageBuildDeterminism?: ImageBuildDeterminism;
+  /** See `NodeKernelHostOptions.cpuCount`. */
+  cpuCount?: number;
+  /**
+   * See `NodeKernelHostOptions.machineUsage`: `"host"` for the kernel
+   * worker's own `node:os` figures, fixed figures, or none.
+   */
+  machineUsage?: "host" | MachineUsage;
 }
 
 export interface SpawnMessage {

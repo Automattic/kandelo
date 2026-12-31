@@ -1,11 +1,10 @@
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { processMetadataText } from "./process-metadata-entry";
-import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
-import { ServiceNetwork } from "./networking/service-network";
+import type { ServiceNetwork } from "./networking/service-network";
 import { isAbsent, MACHINE_REQUEST, MachineRequestError } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
@@ -29,16 +28,15 @@ installBrowserSetImmediatePolyfill();
 // it stops (kernel-worker.ts).
 workerEventLoopTurns();
 
-import { CentralizedKernelWorker } from "./kernel-worker";
+import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
+import type { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
 import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
 import { createClosedLazyAssetFetcher } from "./vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
 import type { PlatformIO } from "./types";
-import type { LazyFetch } from "./vfs/lazy-download-event";
 import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { OpfsImageReader } from "./vfs/opfs-image-reader";
 import { openOpfsFileReference } from "./vfs/opfs-file-reference";
@@ -58,17 +56,15 @@ import type { ProcessMemories } from "./process-memories";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
+  InitMessage,
   ProcessLimits,
 } from "./browser-kernel-protocol";
 import { closeKernelRealmStorage, kernelRealmDestroyResult } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
-import {
-  configureRootfsOverlayFromImage,
-} from "./process-lifecycle";
 import type { LaunchedImage } from "./program-launcher";
 import { ProgramRuntime } from "./program-runtime";
+import { startComputer } from "./start-computer";
 
-const PAGE_SIZE = 65536;
 // State
 let kernelWorker: CentralizedKernelWorker;
 let hasMemoryGroups = false;
@@ -76,7 +72,6 @@ let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
 let workerAdapter: SupervisedWorkerAdapter;
-let io: PlatformIO;
 let processMemories: ProcessMemories;
 let processForkCopy: ForkAddressSpaceCopy | undefined;
 let processMemoryFactory: BrowserProcessMemoryFactory | undefined;
@@ -281,14 +276,13 @@ function formatError(err: unknown): string {
   return formatHostErrorDiagnostic(err);
 }
 
-/** How much all processes may use together. */
-function openProcessMemories(limits: ProcessLimits, forkCopy: ForkAddressSpaceCopy | undefined): void {
-  processForkCopy = forkCopy;
+/** How much all processes may use together, once a page knows it. */
+function openProcessMemories(limits: ProcessLimits): void {
   processMemories = programs.openMemories({
     createMemoryAsync: processMemoryFactory && ((request) => processMemoryFactory!.allocate(request)),
     maxTotalBytes: limits.maxProcessMemoryBytes,
     pressCollector: processMemoryRetirementPressureHook,
-    forkCopy,
+    forkCopy: processForkCopy,
   });
 }
 
@@ -299,223 +293,54 @@ function closeNetwork(): void {
   services?.dispose();
 }
 
-async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
-  if (msg.observeProcessGenerations === true) runtime.observe();
-  processMemoryCreators.assertOpen("kernel initialization");
-  initReady = false;
-  if (msg.opfsImage !== undefined) {
-    if (msg.vfsImage.byteLength !== 0) {
-      throw new Error("rootfs image cannot have both OPFS and in-memory sources");
+/**
+ * Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
+ * after `init` because the kernel owns `/`, and before any guest process is
+ * launched, which is what the trust requires. Only an image that carries
+ * the certificate directory gets the bundle: that directory is what a
+ * package with a TLS client installs, and an image without one has nothing
+ * to trust it, so the host adds no file or directory of its own to it.
+ *
+ * A failure is reported, not swallowed: every outbound HTTPS connection this
+ * session is terminated by the MITM, so a guest that does not trust the CA
+ * would otherwise fail later with a confusing certificate error.
+ */
+async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: string, saved: boolean): Promise<void> {
+  if (!kernel.servesRoot) return;
+  try {
+    if (saved) {
+      await kernel.askMachine(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
+        .catch((error: unknown) => { if (!isAbsent(error)) throw error; });
     }
-    opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(msg.opfsImage), storageCloseLedger);
-  }
-  if (msg.savedDisk !== undefined && (msg.opfsImage !== undefined || msg.vfsImage.byteLength !== 0
-    || msg.experimentalResizablePersistenceName === undefined)) {
-    throw new Error("A saved disk needs a name and no image beside it");
-  }
-  const { corsProxy } = msg.config;
-  const web = new WebGateway({
-    dnsAliases: msg.config.dnsAliases,
-    corsProxy,
-    onCorsProxyDiagnostic: (message) =>
-      reportHostDiagnostic({ pid: 0, source: "browser CORS proxy", message }, "warn"),
-  });
-  defaultEnv = msg.config.env;
-  vforkMechanismTraceEnabled = msg.config.enableSyscallLog === true;
-  processMemoryCreators.assertOpen("process memory factory initialization");
-  processMemoryFactory = runtimeMemoryProfileSignals({
-    userAgent: navigator.userAgent,
-    maxTouchPoints: navigator.maxTouchPoints,
-  }).chargesDeclaredCeilings ? new BrowserProcessMemoryFactory() : undefined;
-  // The transport for the image's deferred addresses. Relative addresses are
-  // resolved against `lazyUrlBase` at fetch time (see
-  // `configureRootfsOverlayFromImage`); the image itself is never rewritten.
-  let rootfsLazyFetcher: LazyFetch;
-  if (msg.closedLazyAssets !== undefined) {
-    rootfsLazyFetcher = createClosedLazyAssetFetcher(msg.closedLazyAssets);
-  } else if (corsProxy !== undefined) {
-    // WHY: guest networking and lazy VFS downloads are separate fetch paths.
-    // Lazy VFS must read and verify release-asset bytes, which requires CORS.
-    // CORP alone cannot make an opaque response body readable to JavaScript.
-    rootfsLazyFetcher = createBrowserLazyFetcher(corsProxy);
-  } else {
-    // No closed asset bundle and no CORS proxy: the image's addresses are
-    // fetched as ordinary requests, which serves every same-origin asset (the
-    // dev server's `binaries/` tree, a deployment's own archives). The Node
-    // host has the same default. Without one the kernel answered every lazy
-    // read with EIO, though nothing about such an image is unreachable.
-    rootfsLazyFetcher = (url, init) =>
-      init === undefined ? globalThis.fetch(url) : globalThis.fetch(url, init);
-  }
-  io = new BrowserTimeProvider();
-
-  io.network = services = new ServiceNetwork(web);
-
-  // Create worker adapter for spawning sub-workers
-  // Process and pthread Workers belong to the Worker supervisor, the
-  // kernel Worker's sibling (host/src/worker-supervisor.ts).
-  const supervisorPort = msg.supervisorPort;
-  workerEventLoopTurns().noteMessagesFrom(supervisorPort);
-  workerAdapter = new SupervisedWorkerAdapter({
-    postMessage: (message, transfer) => supervisorPort.postMessage(message, transfer ?? []),
-    onMessage: (handler) => { supervisorPort.onmessage = (event: MessageEvent) => handler(event.data); },
-  });
-  // Read at each spare's start, once the kernel below exists.
-  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
-
-  // Create CentralizedKernelWorker
-  kernelWorker = new CentralizedKernelWorker(
-    {
-      maxWorkers: msg.config.maxWorkers,
-      dataBufferSize: PAGE_SIZE,
-      useSharedMemory: true,
-      maxProcessPages: msg.config.maxMemoryPages,
-      defaultThreadSlots: msg.config.defaultThreadSlots,
-      kernelMaxPages: msg.config.kernelMaxPages,
-      rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
-      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-      // Group participants retire independently while peers keep allocating.
-      // On JSC a backing's whole extent must exist before any instance binds,
-      // so later allocation never grows shared storage during another VM's
-      // teardown. The ceiling stays unchanged; allocated payload pages remain
-      // budgeted.
-      memoryGroups: msg.config.memoryGroups === undefined ? undefined : {
-        ...msg.config.memoryGroups, provisionAtConstruction: isJavaScriptCoreUserAgent(navigator.userAgent),
-      },
-      exchange: { byteLimit: msg.config.exchangeByteLimit, activation: msg.config.exchangeActivation },
-      sound: PcmTransportMode.SharedClock,
-      enableSyscallLog: msg.config.enableSyscallLog,
-      syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
-      directSyscalls: msg.config.directSyscalls,
-      // The logical processors the browser may run workers on.
-      cpuCount: navigator.hardwareConcurrency || undefined,
-      // The kgpu GPU worker: every machine is a kgpu display machine, with a
-      // renderer only with an executor URL and OffscreenCanvas
-      // (kgpu-browser.ts).
-      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.displayPort),
-      forkResumeServiceWorker: createBrowserForkResumeServiceWorker,
-      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only JavaScriptCore
-      // keeps running a terminated Worker's Wasm loop.
-      retirementChecksWorker: isJavaScriptCoreUserAgent(navigator.userAgent)
-        ? createBrowserRetirementChecksWorker : undefined,
-    },
-    io,
-    {
-      onProcessMemoryTarget: (memory, target) => {
-        processMemories?.observe(memory, target);
-      },
-      onKernelFatal: terminatePoisonedKernelWorker,
-      onHostDiagnostic: (diagnostic) => {
-        console.error(diagnostic.message);
-        post({ type: "host_diagnostic", ...diagnostic });
-      },
-      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
-      ...runtime.callbacks(),
-    },
-  );
-
-  // Give Worker messages a turn before handling the next syscall. An already
-  // pending syscall can run in the scheduled relisten task itself.
-  kernelWorker.relistenBatchSize = 1;
-
-  kernelWorker.setProcessOutputCallbacks({
-    onStdout: (pid, data) => post({ type: "stdout", pid, data }),
-    onStderr: (pid, data) => post({ type: "stderr", pid, data }),
-  });
-  kernelWorker.setNetworkListenObserver((pid, port) => {
-    post({ type: "listen_tcp", pid, port });
-  });
-
-  // The kernel owns `/`: hand it the boot image and the byte pipe for what the
-  // image does not carry before `init` loads them. Mirrors the Node entry.
-  // A new computer's disk is the image it loads from, so both use one handle.
-  let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
-  if (msg.savedDisk?.installImageSha256 !== undefined) {
-    installing = await OpfsOverlayStorageFile.openEntry(
-      msg.experimentalResizablePersistenceName!, "g0.volume", false, storageCloseLedger);
-    if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
-  }
-  if (msg.experimentalResizablePersistenceName !== undefined) {
-    resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName);
-  }
-  configureRootfsOverlayFromImage(kernelWorker, {
-    ...(msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
-      imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
-        ? imageReadFromContainer(msg.vfsImage)
-        : (at, destination) => opfsImageReader!.readAt(at, destination),
-      imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
-      integrity: msg.opfsImageIntegrity,
-    }),
-    onLazyProgress: (event) => post({ type: "lazy_download", event }),
-    nosuid: msg.rootfsNosuid === true,
-    lazyFetcher: rootfsLazyFetcher,
-    resolvedStore,
-    lazyUrlBase: msg.lazyUrlBase,
-    lazyUrlMap: msg.lazyUrlMap,
-    lazyAssetDirectory: msg.lazyAssetDirectory,
-  });
-
-  // Kandelo exchange: the main thread has the bytes of the files it offered.
-  kernelWorker.setExchangeRangeRequester((source, offset, length) => {
-    post({ type: "exchange_range_request", source, offset, length });
-  });
-  await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistenceName !== undefined);
-  // The start message, which outlives this, would keep the compiled file.
-  releaseBytes(msg.kernelWasmBytes);
-  openProcessMemories(msg.config, msg.config.forkCopy);
-  hasMemoryGroups = msg.config.memoryGroups !== undefined;
-
-  // Programs' connections to the web end in this Worker, which answers them
-  // with fetch(). The service worker sends cross-origin requests through the
-  // CORS proxy in development and in production alike.
-  const caCertPem = web.start(kernelWorker.netGatewayModule());
-
-  // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
-  // after `init` because the kernel owns `/`, and before any guest process is
-  // launched, which is what the trust requires. Only an image that carries
-  // the certificate directory gets the bundle: that directory is what a
-  // package with a TLS client installs, and an image without one has nothing
-  // to trust it, so the host adds no file or directory of its own to it.
-  //
-  // A failure is reported, not swallowed: every outbound HTTPS connection this
-  // session is terminated by the MITM, so a guest that does not trust the CA
-  // would otherwise fail later with a confusing certificate error.
-  const installBrowserCa = async () => {
-    if (!kernelWorker?.servesRoot) return;
-    try {
-      if (msg.experimentalResizablePersistenceName !== undefined) {
-        await kernelWorker.askMachine(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
-          .catch((error: unknown) => { if (!isAbsent(error)) throw error; });
-      }
-      const bundle = new TextEncoder().encode(caCertPem);
-      await kernelWorker.askMachine(
-        MACHINE_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
-    } catch (error) {
-      if (isAbsent(error)) return;
-      console.error(
-        `[kernel-worker] Failed to install the MITM CA certificate at ${BROWSER_MITM_CA_BUNDLE_PATH};`
-        + " guest TLS clients will reject every HTTPS connection this session:",
-        error,
-      );
-      if (msg.experimentalResizablePersistenceName !== undefined) {
-        if (!(error instanceof MachineRequestError)
-          || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
-        try { kernelWorker.syncRootfsPersistence(); }
-        catch { throw error; }
-        post({ type: "host_diagnostic", pid: 0, source: "Browser TLS",
-          message: `TLS bundle unavailable after a clean persistence sync; guest HTTPS may fail: ${formatError(error)}` });
-      }
+    const bundle = new TextEncoder().encode(caCertPem);
+    await kernel.askMachine(
+      MACHINE_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
+  } catch (error) {
+    if (isAbsent(error)) return;
+    console.error(
+      `[kernel-worker] Failed to install the MITM CA certificate at ${BROWSER_MITM_CA_BUNDLE_PATH};`
+      + " guest TLS clients will reject every HTTPS connection this session:",
+      error,
+    );
+    if (saved) {
+      if (!(error instanceof MachineRequestError)
+        || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
+      try { kernel.syncRootfsPersistence(); }
+      catch { throw error; }
+      post({ type: "host_diagnostic", pid: 0, source: "Browser TLS",
+        message: `TLS bundle unavailable after a clean persistence sync; guest HTTPS may fail: ${formatError(error)}` });
     }
-  };
-  if (msg.experimentalResizablePersistenceName === undefined) await installBrowserCa();
+  }
+}
 
+/** Show the page what programs draw into `/dev/fb0`. */
+function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
   // Forward bounded pixels, never an entire process address space.
-  kernelWorker.framebuffers.onChange((pid, ev) => {
+  kernel.framebuffers.onChange((pid, ev) => {
     const processInfo = processes.get(pid);
     if (!processInfo) return;
     if (ev === "bind") {
-      const b = kernelWorker.framebuffers.get(pid);
+      const b = kernel.framebuffers.get(pid);
       if (!b) return;
       const pixels = framebufferMirrors.bind(b, processInfo.generation);
       processInfo.framebufferExposed = true;
@@ -544,7 +369,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // to the main thread, which mirrors them into its own registry.
   // The bytes here are non-shared (kernel.ts copies from the kernel
   // memory before invoking fbWrite), so they transfer cleanly.
-  kernelWorker.framebuffers.onWrite((pid, offset, bytes) => {
+  kernel.framebuffers.onWrite((pid, offset, bytes) => {
     const processInfo = processes.get(pid);
     if (!processInfo) return;
     const buf = bytes.buffer.slice(
@@ -562,50 +387,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       [buf],
     );
   });
+}
 
-  // Accept bridge port for HTTP request handling
-  if (msg.bridgePort) {
-    bridgePort = msg.bridgePort;
-    resetBridgePendingRequests();
-  }
-
-  const persistenceName = msg.experimentalResizablePersistenceName;
-  if (msg.requireExistingRootfsPersistence && persistenceName === undefined) {
-    throw new Error("requireExistingRootfsPersistence requires a name");
-  }
-  if (persistenceName !== undefined) {
-    if (!kernelWorker?.servesRoot) throw new Error("rootfs persistence requires a rootfs image");
-    const directory = opfsDiskDirectory(persistenceName, storageCloseLedger);
-    await kernelWorker.openSavedComputer(
-      {
-        ...directory,
-        // The image that is loaded is the disk's first volume already.
-        open: async (name, create) => {
-          if (installing === null || name !== "g0.volume") return directory.open(name, create);
-          const volume = installing;
-          installing = null;
-          return volume;
-        },
-      },
-      {
-        requireExisting: msg.requireExistingRootfsPersistence, disk: msg.savedDisk,
-        report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
-        onStorage: (left) => post({ type: "disk_storage", left }),
-      },
-    );
-    // The disk has everything now, so the image's owner may remove it.
-    opfsImageReader?.close();
-    opfsImageReader = null;
-  }
-
-  if (msg.experimentalResizablePersistenceName !== undefined) await installBrowserCa();
-
-  await kernelWorker.sessionLinks.start(msg.remoteNetwork);
-
-  processMemoryCreators.assertOpen("kernel readiness");
-  initReady = true;
-  kernelWorker.startRootfsWriteback();
-
+/** The page plays the computer's sound, through a port that it gets from here. */
+function connectSound(): MessagePort {
   const pcmTransport = kernelWorker.pcmTransport();
   pcmMirror = new BrowserPcmMirror(pcmTransport);
   // The page is told once that this machine makes sound. A program that speaks
@@ -622,10 +407,149 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   pcmConnection.onmessage = event => {
     if (event.data?.type === "attach") pcmConnection?.postMessage(pcmMirror?.transport);
   };
+  return connection.port2;
+}
+
+async function handleInit(msg: InitMessage) {
+  const { config, lazyFiles, platform, savedComputer, supervisorPort } = msg;
+  const { corsProxy, image } = platform;
+  initReady = false;
+  if (image === null && savedComputer?.disk === undefined) throw new Error("A computer needs an image or a saved disk");
+  if (image !== null && savedComputer?.disk !== undefined) throw new Error("A saved disk needs no image beside it");
+  if (image !== null && "file" in image) {
+    opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(image.file), storageCloseLedger);
+  }
+  const web = new WebGateway({
+    dnsAliases: platform.dnsAliases,
+    corsProxy,
+    onCorsProxyDiagnostic: (message) =>
+      reportHostDiagnostic({ pid: 0, source: "browser CORS proxy", message }, "warn"),
+  });
+  defaultEnv = platform.env;
+  vforkMechanismTraceEnabled = platform.enableSyscallLog === true;
+  processMemoryFactory = runtimeMemoryProfileSignals({
+    userAgent: navigator.userAgent,
+    maxTouchPoints: navigator.maxTouchPoints,
+  }).chargesDeclaredCeilings ? new BrowserProcessMemoryFactory() : undefined;
+  processForkCopy = config.forkCopy;
+  const io: PlatformIO = new BrowserTimeProvider();
+  io.network = web;
+  workerEventLoopTurns().noteMessagesFrom(supervisorPort);
+
+  // A new computer's disk is the image it loads from, so both use one handle.
+  let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
+  if (savedComputer?.disk?.installImageSha256 !== undefined) {
+    installing = await OpfsOverlayStorageFile.openEntry(savedComputer.name, "g0.volume", false, storageCloseLedger);
+    if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
+  }
+  if (savedComputer !== undefined) resolvedStore = await openOpfsDeferredByteStorage(savedComputer.name);
+  const reader = opfsImageReader;
+  let caCertPem = "";
+
+  await startComputer(msg, runtime, {
+    supervisor: {
+      postMessage: (message, transfer) => supervisorPort.postMessage(message, transfer ?? []),
+      onMessage: (handler) => { supervisorPort.onmessage = (event: MessageEvent) => handler(event.data); },
+    },
+    io,
+    config: {
+      enableSyscallLog: platform.enableSyscallLog,
+      syscallLogPtrWidth: platform.syscallLogPtrWidth,
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      // Group participants retire independently while peers keep allocating.
+      // On JSC a backing's whole extent must exist before any instance binds,
+      // so later allocation never grows shared storage during another VM's
+      // teardown. The ceiling stays unchanged; allocated payload pages remain
+      // budgeted.
+      memoryGroups: config.memoryGroups && {
+        ...config.memoryGroups, provisionAtConstruction: isJavaScriptCoreUserAgent(navigator.userAgent),
+      },
+      sound: PcmTransportMode.SharedClock,
+      // The logical processors the browser may run workers on.
+      cpuCount: navigator.hardwareConcurrency || undefined,
+      // The kgpu GPU worker: every machine is a kgpu display machine, with a
+      // renderer only with an executor URL and OffscreenCanvas
+      // (kgpu-browser.ts).
+      kgpu: browserKgpuConfig(platform.gpuExecutorUrl, platform.gpuTestHooks, platform.displayPort),
+      forkResumeServiceWorker: createBrowserForkResumeServiceWorker,
+      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only JavaScriptCore
+      // keeps running a terminated Worker's Wasm loop.
+      retirementChecksWorker: isJavaScriptCoreUserAgent(navigator.userAgent)
+        ? createBrowserRetirementChecksWorker : undefined,
+    },
+    image: installing !== null ? { read: overlayStorageReader(installing), length: installing.len() }
+      : reader !== null ? {
+        read: (at, into) => reader.readAt(at, into), length: reader.length,
+        integrity: image !== null && "file" in image ? image.integrity : undefined,
+      }
+      : image !== null && "bytes" in image ? { read: imageReadFromContainer(image.bytes), length: image.bytes.byteLength }
+      : null,
+    // WHY: guest networking and lazy VFS downloads are separate fetch paths.
+    // Lazy VFS must read and verify release-asset bytes, which requires CORS.
+    // CORP alone cannot make an opaque response body readable to JavaScript.
+    // Without a proxy, an ordinary request serves every same-origin asset.
+    fetchLazyFile: lazyFiles.closedAssets !== undefined ? createClosedLazyAssetFetcher(lazyFiles.closedAssets)
+      : corsProxy !== undefined ? createBrowserLazyFetcher(corsProxy)
+      : (url, init) => init === undefined ? globalThis.fetch(url) : globalThis.fetch(url, init),
+    resolvedStore,
+    memories: {
+      createMemoryAsync: processMemoryFactory && ((request) => processMemoryFactory!.allocate(request)),
+      pressCollector: processMemoryRetirementPressureHook,
+    },
+    made: ({ kernel, workers, services: network }) => {
+      kernelWorker = kernel;
+      workerAdapter = workers;
+      services = network;
+      // Give Worker messages a turn before handling the next syscall. An already
+      // pending syscall can run in the scheduled relisten task itself.
+      kernel.relistenBatchSize = 1;
+      kernel.setNetworkListenObserver((pid, port) => { post({ type: "listen_tcp", pid, port }); });
+    },
+    openedMemories: (memories) => {
+      processMemories = memories;
+      hasMemoryGroups = config.memoryGroups !== undefined;
+    },
+    kernelStarted: (kernel) => {
+      // Programs' connections to the web end in this Worker, which answers them
+      // with fetch(). The service worker sends cross-origin requests through the
+      // CORS proxy in development and in production alike.
+      caCertPem = web.start(kernel.netGatewayModule());
+      forwardFramebuffers(kernel);
+      if (platform.bridgePort) {
+        bridgePort = platform.bridgePort;
+        resetBridgePendingRequests();
+      }
+    },
+    disk: () => {
+      const directory = opfsDiskDirectory(savedComputer!.name, storageCloseLedger);
+      return {
+        ...directory,
+        // The image that is loaded is the disk's first volume already.
+        open: async (name, create) => {
+          if (installing === null || name !== "g0.volume") return directory.open(name, create);
+          const volume = installing;
+          installing = null;
+          return volume;
+        },
+      };
+    },
+    filesReady: async (kernel) => {
+      if (savedComputer !== undefined) {
+        // The disk has everything now, so the image's owner may remove it.
+        opfsImageReader?.close();
+        opfsImageReader = null;
+      }
+      await installBrowserCa(kernel, caCertPem, savedComputer !== undefined);
+    },
+    fatal: terminatePoisonedKernelWorker,
+    post,
+  });
+  initReady = true;
+  const pcmPort = connectSound();
   post({
-    type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
+    type: "ready", pcmPort, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
     rootfsJournalEnabled: kernelWorker.getRootfsJournalEnabled(),
-  }, [connection.port2]);
+  }, [pcmPort]);
 }
 
 // ── Spawn ──
@@ -936,7 +860,7 @@ sw.onmessage = (e: MessageEvent) => {
       try {
         if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");
         kernelWorker.setMaximumProcessPages(msg.limits.maxMemoryPages);
-        openProcessMemories(msg.limits, processForkCopy);
+        openProcessMemories(msg.limits);
         respond(msg.requestId, true);
       } catch (error) { respondError(msg.requestId, formatError(error)); }
       break;

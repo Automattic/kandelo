@@ -82,11 +82,14 @@ describe("process memory creator destroy gate", () => {
 
   it.each(["browser", "node"])("%s initialization joins the terminal creator gate", (host) => {
     const source = readFileSync(new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url), "utf8");
-    const initialization = source.slice(source.indexOf("async function handleInit("), source.indexOf("async function compileTopLevelProgram("));
     expect(source).toContain('void processMemoryCreators.run("kernel initialization",');
-    const readinessCheck = initialization.indexOf('assertOpen("kernel readiness")');
-    expect(readinessCheck).toBeGreaterThan(0);
-    expect(initialization.indexOf("initReady = true")).toBeGreaterThan(readinessCheck);
+    // The start looks at the gate after the last thing it waits for.
+    const start = readFileSync(new URL("../src/start-computer.ts", import.meta.url), "utf8");
+    expect(start.indexOf('assertOpen("kernel readiness")')).toBeGreaterThan(start.lastIndexOf("await "));
+    const initialization = source.slice(source.indexOf("async function handleInit("));
+    const started = initialization.indexOf("await startComputer(");
+    expect(started).toBeGreaterThan(0);
+    expect(initialization.indexOf("initReady = true")).toBeGreaterThan(started);
     expect(source).toContain("processMemoryCreators.closeAndRunAfterDrain(");
   });
 
