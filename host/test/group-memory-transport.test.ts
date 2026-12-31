@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupMemoryEntry } from '../src/group-memory-transport';
+import { GroupMemoryTransport, type GroupMemoryEntry } from '../src/group-memory-transport';
 import { MEMORY_GROUP_PROTOCOL as P, ERRNO } from '../src/generated/abi';
 import { encodeMemoryGroupReceipt, MemoryGroupProtocolFault } from '../src/memory-group-protocol';
 import { KernelEntryGate, createKernelEntryGatedInstance, createKernelEntryScopedInstance } from '../src/kernel-entry-gate';
@@ -88,7 +88,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     const h = harness(width), handle = h.adopt();
     h.view.setBigUint64(h.fields.value, (1n << 62n) + 9n, true);
     h.view.setUint32(h.fields.waitAddress, h.fixture.launch.expectation.replica + 8, true);
-    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry));
+    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry))!;
     expect(h.settleNative).not.toHaveBeenCalled();
     observation.cancelUnarmed();
     expect(h.settleNative).toHaveBeenCalledExactlyOnceWith(h.receipt, (1n << 62n) + 9n);
@@ -110,7 +110,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
       new Uint8Array(h.memory.buffer, Number(output), capacity).set(h.packet);
       return capacity;
     });
-    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, thread, 65536, entry));
+    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, thread, 65536, entry))!;
     observation.cancelUnarmed();
     expect(h.settleNative).toHaveBeenCalledExactlyOnceWith(thread, 19n);
   });
@@ -119,8 +119,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     const h = harness(width), handle = h.adopt();
     const thread = { ...h.receipt, tid: 101, serial: h.receipt.serial + 1n };
     h.actionStatus(-ERRNO.ESRCH);
-    expect(() => h.enter(entry => h.store.prepareChannelObservation(handle, thread, 65536, entry)))
-      .toThrow(GroupMemoryStorageRefusal);
+    expect(h.enter(entry => h.store.prepareChannelObservation(handle, thread, 65536, entry))).toBeUndefined();
     expect(h.resources).not.toHaveBeenCalled();
     expect(h.settleNative).not.toHaveBeenCalled();
   });
@@ -138,7 +137,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     const h = harness(width), handle = h.adopt();
     h.view.setBigUint64(h.fields.value, 11n, true);
     h.view.setUint32(h.fields.waitAddress, h.fixture.launch.expectation.replica + 8, true);
-    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry));
+    const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry))!;
     const wait = observation.arm(0, 1000); expect(wait.async).toBe(true);
     h.store.close(); expect(h.settleNative).not.toHaveBeenCalled();
     observation.wake(); if (wait.async) await wait.value;

@@ -42,9 +42,8 @@ for (const pointerWidth of [4, 8] as const) {
       const channel = { source: memory, pid, tid: pid, memory, channelOffset: 0, i32View: words };
       const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
-        retiredChannelListeners: new Set(),
-        relistenBatchSize: batchSize, relistenCount: 0,
       });
+      host.channelListeners.batch = batchSize;
       const dispatch = deferred<void>();
       const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
       new DataView(memory.buffer).setUint32(CH_SYSCALL, ABI_SYSCALLS.Getpid, true);
@@ -64,18 +63,18 @@ for (const pointerWidth of [4, 8] as const) {
         timer = setTimeout(() => reject(new Error("actual channel-listener admission deadline")), 5_000);
       }); deadline.catch(() => {});
       try {
-        host.listenOnChannel(channel);
+        host.channelListeners.listen(channel);
         expect(waits).toHaveLength(1);
         // Ordinary completion on the same stack precedes the resolved wait's
         // reaction. Its legitimate relisten must coalesce with that owner.
         Atomics.store(words, index, PENDING); expect(nativeNotify(words, index, 1)).toBe(1);
         Atomics.store(words, index, COMPLETE); nativeNotify(words, index);
-        host.relistenChannel(channel);
+        host.channelListeners.relisten(channel);
         expect(scheduled).toHaveLength(1);
         await Promise.race([Promise.all([waits[0].done, scheduled[0].promise]), deadline]);
         expect(waits).toHaveLength(2);
         expect(waits[1].expected).toBe(COMPLETE);
-        expect(host.pendingChannelListenerCounts.get(channel)).toBe(1);
+        expect(host.channelListeners.isWaiting(channel)).toBe(true);
         const helper = buildSync({
           entryPoints: [fileURLToPath(new URL("../src/channel-completion-wait.ts", import.meta.url))],
           bundle: true, write: false, platform: "node", format: "esm",
@@ -105,12 +104,12 @@ for (const pointerWidth of [4, 8] as const) {
         // No retirement/extra notification occurred before the real guest's
         // completion and realm exit. Remaining host listener custody can now
         // retire independently without pretending it was a guest fence.
-        host.retireChannelListener(channel); host.processes.delete(pid);
-        await Promise.race([host.settleRetiredChannelListeners(pid, memory, 0), deadline]);
-        expect(host.pendingChannelListenerCounts.has(channel)).toBe(false);
+        host.channelListeners.retire(channel); host.processes.delete(pid);
+        await Promise.race([host.channelListeners.settle(pid, memory, 0), deadline]);
+        expect(host.channelListeners.isWaiting(channel)).toBe(false);
       } finally {
         clearTimeout(timer); if (guest) await guest.terminate();
-        host.processes.clear(); host.retireChannelListener(channel);
+        host.processes.clear(); host.channelListeners.retire(channel);
         nativeNotify(words, index);
       }
     }, 10_000);
@@ -122,9 +121,8 @@ function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const channel = { source: memory, pid: 73, tid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer) };
   const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
-    retiredChannelListeners: new Set(),
-    relistenBatchSize: 1, relistenCount: 0,
   });
+  host.channelListeners.batch = 1;
   return { host, channel, memory };
 }
 
@@ -142,13 +140,13 @@ it("does not claim an async listener when the real native wait returns not-equal
     const result = nativeWait(view, index, expected, timeout); outcomes.push(result.async); return result;
   }) as typeof Atomics.waitAsync);
   try {
-    host.listenOnChannel(channel);
-    expect(outcomes).toEqual([false]); expect(host.pendingChannelListenerCounts?.has(channel) ?? false).toBe(false);
+    host.channelListeners.listen(channel);
+    expect(outcomes).toEqual([false]); expect(host.channelListeners.isWaiting(channel)).toBe(false);
     await rechecked.promise;
-    expect(outcomes).toEqual([false, true]); expect(host.pendingChannelListenerCounts.get(channel)).toBe(1);
+    expect(outcomes).toEqual([false, true]); expect(host.channelListeners.isWaiting(channel)).toBe(true);
   } finally {
-    host.retireChannelListener(channel); host.processes.clear();
-    await host.settleRetiredChannelListeners(73, memory, 0);
+    host.channelListeners.retire(channel); host.processes.clear();
+    await host.channelListeners.settle(73, memory, 0);
   }
 });
 
@@ -158,17 +156,17 @@ it("settles exact retired ownership before reporting a failed wait continuation 
   let reject!: (error: Error) => void;
   const waiting = new Promise<"ok">((_, fail) => { reject = fail; });
   const wait = vi.spyOn(Atomics, "waitAsync").mockReturnValue({ async: true, value: waiting });
-  host.listenOnChannel(channel); expect(host.pendingChannelListenerCounts.get(channel)).toBe(1);
-  host.retireChannelListener(channel); host.processes.clear();
-  const settlement = host.settleRetiredChannelListeners(73, memory, 0);
+  host.channelListeners.listen(channel); expect(host.channelListeners.isWaiting(channel)).toBe(true);
+  host.channelListeners.retire(channel); host.processes.clear();
+  const settlement = host.channelListeners.settle(73, memory, 0);
   // A controlled rejected continuation tests failure custody, not a claim
   // that an actual native Atomics.waitAsync promise rejects on this runtime.
   reject(new Error("controlled waiter continuation failure"));
   await settlement;
   const error = await fatal.promise;
   expect(error.message).toContain("wait failed");
-  expect(host.pendingChannelListenerCounts.has(channel)).toBe(false);
-  expect(host.retiredChannelListeners.has(channel)).toBe(false);
-  const calls = wait.mock.calls.length; host.listenOnChannel(channel);
+  expect(host.channelListeners.isWaiting(channel)).toBe(false);
+  expect(host.channelListeners.isRetired(channel)).toBe(false);
+  const calls = wait.mock.calls.length; host.channelListeners.listen(channel);
   expect(wait.mock.calls).toHaveLength(calls);
 });

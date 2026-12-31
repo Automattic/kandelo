@@ -28,9 +28,9 @@ describe("browser channel-listener scheduling", () => {
       value: new Promise<"ok">(() => {}),
     } as any);
 
-    worker.relistenChannel(channel);
+    worker.channelListeners.relisten(channel);
 
-    expect(worker.relistenBatchSize).toBe(1);
+    expect(worker.channelListeners.batch).toBe(1);
     expect(tasks.setImmediate).toHaveBeenCalledOnce();
     expect(tasks.queueMicrotask).not.toHaveBeenCalled();
     expect(waitAsync).not.toHaveBeenCalled();
@@ -44,7 +44,7 @@ describe("browser channel-listener scheduling", () => {
     const { handleChannel, worker, channel } =
       createScheduler(CHANNEL_STATUS_PENDING);
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
 
     expect(tasks.setImmediate).toHaveBeenCalledOnce();
     expect(tasks.queueMicrotask).not.toHaveBeenCalled();
@@ -63,7 +63,7 @@ describe("browser channel-listener scheduling", () => {
     const { handleChannel, worker, channel } =
       createScheduler(CHANNEL_STATUS_PENDING);
 
-    worker.relistenChannel(channel);
+    worker.channelListeners.relisten(channel);
     expect(tasks.setImmediate).toHaveBeenCalledOnce();
     expect(handleChannel).not.toHaveBeenCalled();
 
@@ -84,7 +84,7 @@ describe("browser channel-listener scheduling", () => {
     });
     vi.spyOn(Atomics, "waitAsync").mockReturnValueOnce({ async: true, value: waited });
 
-    worker.relistenChannel(channel);
+    worker.channelListeners.relisten(channel);
     tasks.runNextImmediate();
     expect(tasks.setImmediate).toHaveBeenCalledOnce();
 
@@ -125,7 +125,7 @@ describe("browser channel-listener scheduling", () => {
         } as any;
       });
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
     expect(waitAsync).toHaveBeenCalledOnce();
     // The listener retains only its exact physical word, rather than a view
     // spanning the rest of the process. Assert the target, not view identity.
@@ -160,7 +160,7 @@ describe("browser channel-listener scheduling", () => {
     const { handleChannel, worker, channel, answer } = createScheduler(CHANNEL_STATUS_PENDING, () => CHANNEL_REQUEST.left.waits);
     const mark = (status: number) => { Atomics.store(channel.i32View, CH_STATUS / Int32Array.BYTES_PER_ELEMENT, status); };
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
     tasks.runNextImmediate();
     expect(handleChannel).toHaveBeenCalledOnce();
     const whileItWaits = listeners.length;
@@ -186,7 +186,7 @@ describe("browser channel-listener scheduling", () => {
     const waitAsync = vi.spyOn(Atomics, "waitAsync").mockReturnValue({ async: true, value: new Promise<"ok">(() => {}) } as any);
     const { handleChannel, worker, channel } = createScheduler(CHANNEL_STATUS_PENDING);
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
     Atomics.store(channel.i32View, CH_STATUS / Int32Array.BYTES_PER_ELEMENT, CHANNEL_STATUS_COMPLETE);
     tasks.runAllImmediates();
 
@@ -199,7 +199,7 @@ describe("browser channel-listener scheduling", () => {
     const { handleChannel, worker, channel } =
       createScheduler(CHANNEL_STATUS_PENDING);
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
 
     const replacementMemory = createMemory();
     const replacement = createChannel(channel.pid, replacementMemory);
@@ -218,7 +218,7 @@ describe("browser channel-listener scheduling", () => {
     const { worker, channel } = createScheduler(CHANNEL_STATUS_IDLE);
     const waitAsync = vi.spyOn(Atomics, "waitAsync");
 
-    worker.relistenChannel(channel);
+    worker.channelListeners.relisten(channel);
     worker.processes.delete(channel.pid);
     tasks.runNextImmediate();
 
@@ -250,9 +250,8 @@ function createScheduler(
   const answer = reportAnswers(kernelExports, kernelMemory, channels.answer);
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
-    relistenBatchSize: 1,
-    relistenCount: 0,
   });
+  worker.channelListeners.batch = 1;
   installKernelWorkerTestScratch(
     worker,
     kernelMemory,

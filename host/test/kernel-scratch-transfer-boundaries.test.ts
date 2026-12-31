@@ -209,8 +209,8 @@ function makeScratchHarness(
   });
   worker.testAuthority.configureScratchBoundaryHooksForTest({
     isRegisteredChannel: () => true,
-    relistenChannel: vi.fn(),
   });
+  worker.channelListeners.relisten = vi.fn();
   worker.currentHandlePid = 0;
   worker.processes = new Map([
     [
