@@ -1,1 +1,1 @@
-On Node.js, `pthread_create` no longer waits forever if the Worker of the new thread ends without a word, and a program that loses a running thread like that ends with SIGSEGV instead of waiting for it.
+**A thread whose Worker exits unexpectedly no longer leaves its program waiting forever (Node.js).** If the thread had not started yet, `pthread_create` now fails. If it was already running, the program ends with `SIGSEGV`.

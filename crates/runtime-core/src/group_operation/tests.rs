@@ -1379,7 +1379,7 @@ fn a_mapping_call_of_a_program_that_ends_is_undone() {
     crate::syscalls::sys_exit(f.process.table.get_mut(pid).unwrap(), &mut f.host, 0);
     crate::wait_park::retire_process(pid);
     f.process.table.stop_group_place(pid, generation, &mut f.host).unwrap();
-    // Its Worker leaves without a word: the engine's wait ends by its time.
+    // Its Worker is gone and sent nothing: the engine's wait ends by its time.
     for (_, token) in core::mem::take(&mut f.host.waits) {
         f.process.table.group_memory_woken(f.resource, token).unwrap();
     }
