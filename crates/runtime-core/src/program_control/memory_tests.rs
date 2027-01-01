@@ -19,6 +19,9 @@ impl Host {
     }
 
     fn tell(&mut self, kind: u32, program: u64, a: u32, b: u32) {
+        if kind == fact::ENDED {
+            self.control.runs(program, 0);
+        }
         let mut effects = Vec::new();
         self.control.report(&mut NoLaunches::default(), &[Record { kind, program, a, b, ..Record::default() }], &mut effects).unwrap();
         for done in effects {

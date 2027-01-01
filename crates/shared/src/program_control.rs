@@ -6,16 +6,16 @@
 //! `docs/plans/2026-12-24-rust-program-control-design.md` has the design; the
 //! rules are in `runtime_core::program_control`.
 //!
-//! A program is named by a number the host chooses and never reuses, because
-//! exec gives a process a new image under the same pid. The kernel names the
-//! ones it starts itself, from [`KERNEL_PROGRAMS`] on. A Worker is named by
-//! its program and the task that runs on it: the pid for the main one. A
-//! memory has a number of its own, in `program`, from the same row.
+//! A program is named by the number that the kernel gave its launch, from
+//! [`KERNEL_PROGRAMS`] on, until its memory is given up. Exec gives a process a
+//! new program under the same pid. A Worker is named by its program and the task
+//! that runs on it: the pid for the main one. A memory has a number of its own,
+//! in `program`, which the host chooses and never reuses.
 
 use crate::Errno;
 
-/// The first number the kernel gives a program. A host's own stay below, and
-/// both fit the integers a JavaScript number can hold.
+/// The first number the kernel gives a program. Those of memories stay below,
+/// and both fit the integers a JavaScript number can hold.
 pub const KERNEL_PROGRAMS: u64 = 1 << 40;
 
 /// A fact or an effect on the wire: little-endian words.

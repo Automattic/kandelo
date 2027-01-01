@@ -64,6 +64,8 @@ fn compile_kernel(engine: &Engine, wasm: &[u8]) -> Result<Module> {
 
 /// A program that runs, or whose threads have not all left it yet.
 struct Program {
+    /// The number of its launch.
+    number: u64,
     memory: Memory,
     /// Which of the programs of its process it is, once it has its memory.
     generation: u64,
@@ -240,9 +242,9 @@ impl Computer {
         self.serve(pid)
     }
 
-    /// Make a program's memory, with the layout that is in the scratch.
+    /// Make the memory of program `number`, with the layout that is in the scratch.
     fn make_program(
-        &mut self, module: Module, forks: Option<Arc<forks::Program>>, start: Start,
+        &mut self, number: u64, module: Module, forks: Option<Arc<forks::Program>>, start: Start,
     ) -> Result<Result<Prepared, Errno>> {
         let layout = read(&self.memory, self.scratch.into(), LAYOUT_BYTES as usize)?;
         let field = |index: usize| u64_at(&layout, index * 8);
@@ -252,9 +254,10 @@ impl Computer {
         }
         let kind = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
         let wasi_module = self.wasi_module(&module)?;
-        Ok(self.make_memory(kind)?.map(|(number, memory)| Prepared {
+        Ok(self.make_memory(kind)?.map(|(own, memory)| Prepared {
             program: Program {
-                memory: Memory::Own(number),
+                number,
+                memory: Memory::Own(own),
                 guest: Guest {
                     engine: self.engine.clone(),
                     module,
@@ -336,8 +339,8 @@ impl Computer {
         write(&guest.memory, channel, &[0; MIN_CHANNEL_SIZE])?;
         // It has what its parent shares.
         self.store.data_mut().guests.insert(pid, guest.memory.clone());
-        let generation = self.take_memory(pid, channel, parent)?;
-        let program = Program { memory, generation, guest, over: false, replaced: false };
+        let generation = self.take_memory(number, pid, channel, parent)?;
+        let program = Program { number, memory, generation, guest, over: false, replaced: false };
         Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
     }
 
@@ -353,19 +356,19 @@ impl Computer {
         }
     }
 
-    /// Give process `pid` the memory of its program. A process that has ended
+    /// Give process `pid` the memory of its next one, `program`. A process that has ended
     /// needs none, and the kernel drops the program next. Returns which program
     /// of the process it is.
-    fn take_memory(&mut self, pid: u32, channel: u64, parent: u32) -> Result<u64> {
+    fn take_memory(&mut self, program: u64, pid: u32, channel: u64, parent: u32) -> Result<u64> {
         const LENGTH: u32 = program_start_contract::RECORD_BYTES;
-        self.checked("kernel_program_take_memory", (pid, channel, 0u64, parent, self.scratch, LENGTH))?;
+        self.checked("kernel_program_take_memory", (program, pid, channel, 0u64, parent, self.scratch, LENGTH))?;
         Ok(u64_at(&read(&self.memory, self.scratch.into(), LENGTH as usize)?, 0))
     }
 
     /// Run a program that the kernel has committed as process `pid`.
     fn start(&mut self, pid: u32, Prepared { mut program, channel, start }: Prepared) -> Result<()> {
         if let Start::Main = start {
-            program.generation = self.take_memory(pid, channel, 0)?;
+            program.generation = self.take_memory(program.number, pid, channel, 0)?;
         }
         self.main_channels.insert(pid, channel);
         let host = self.store.data_mut();
@@ -412,7 +415,7 @@ impl Computer {
                 effect::TRY_IMAGE => bail!("this host has no memory groups"),
                 effect::PREPARE => {
                     ensure!(c == 0, "this host has no memory groups");
-                    let errno = match self.prepare(pid, a)? {
+                    let errno = match self.prepare(program, pid, a)? {
                         Ok(prepared) => {
                             self.launches.insert(program, prepared);
                             0
@@ -434,15 +437,17 @@ impl Computer {
                 }
                 effect::DROP => {
                     if let Some(Prepared { program, start, .. }) = self.launches.remove(&program) {
+                        self.memory_gone(&program)?;
+                        // The kernel gave it its memory before it could start.
                         if let Start::Forked(_) = start {
                             self.store.data_mut().guests.remove(&pid);
+                            self.finish(pid, &program)?;
                         }
-                        self.memory_gone(&program)?;
                     }
                     continue;
                 }
-                // What is left of a program that exec replaced. Its memory went
-                // with its last thread.
+                // What is left of a program that ended. Its memory went with its
+                // last thread.
                 effect::DETACH => done(fact::DETACHED, detached::DONE),
                 effect::RELEASE_VIEWS => done(fact::VIEWS_RELEASED, 1),
                 effect::RELEASE_MEMORY => done(fact::MEMORY_RELEASED, 0),
@@ -454,8 +459,9 @@ impl Computer {
         Ok(())
     }
 
-    /// Compile what exec target `target` of `pid` holds, and make its memory.
-    fn prepare(&mut self, pid: u32, target: u32) -> Result<Result<Prepared, Errno>> {
+    /// Compile what exec target `target` of `pid` holds for program `number`, and
+    /// make its memory.
+    fn prepare(&mut self, number: u64, pid: u32, target: u32) -> Result<Result<Prepared, Errno>> {
         let size: i64 = self.call("kernel_exec_target_size", (pid, target))?;
         let mut bytes = Vec::with_capacity(usize::try_from(size).context("program size")?);
         while (bytes.len() as i64) < size {
@@ -476,7 +482,7 @@ impl Computer {
         if layout < 0 {
             return Ok(Err(Errno::from_u32(layout.unsigned_abs()).unwrap_or(Errno::EIO)));
         }
-        self.make_program(module, forks, Start::Main)
+        self.make_program(number, module, forks, Start::Main)
     }
 
     // ── The session ─────────────────────────────────────────────────────────
@@ -691,9 +697,7 @@ impl Computer {
                 self.store.data_mut().guests.remove(&pid);
                 let old = self.programs.remove(&pid).context("a program ended twice")?;
                 self.memory_gone(&old)?;
-                if old.replaced {
-                    self.go_on(pid, &old)?;
-                }
+                self.finish(pid, &old)?;
             }
             return Ok(());
         }
@@ -703,15 +707,15 @@ impl Computer {
         Ok(())
     }
 
-    /// The last thread has left `old`, which exec replaced: go on with the next
-    /// program of `pid`, unless the process ends.
-    fn go_on(&mut self, pid: u32, old: &Program) -> Result<()> {
-        let program = match old.memory {
-            Memory::Own(number) | Memory::Lent(number) => number,
-        };
-        let ended = |a| Record { kind: fact::ENDED, program, task: pid, a, ..Record::default() };
-        let effects = self.control.tell(&mut self.store, ended(reason::REPLACED))?;
-        self.perform(effects)?;
+    /// The last thread has left `old`. If exec replaced it, go on with the next
+    /// program of `pid`, unless the process ends. The kernel has published how
+    /// that ended, and only forgets the program here.
+    fn finish(&mut self, pid: u32, old: &Program) -> Result<()> {
+        let ended = |a| Record { kind: fact::ENDED, program: old.number, task: pid, a, ..Record::default() };
+        if old.replaced {
+            let effects = self.control.tell(&mut self.store, ended(reason::REPLACED))?;
+            self.perform(effects)?;
+        }
         let then = if self.programs.contains_key(&pid) {
             Record { kind: fact::SUCCEEDED, ..ended(0) }
         } else {

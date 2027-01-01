@@ -285,6 +285,11 @@ impl LaunchKernel for Launches {
         let runs_there = table.get(order.caller_pid).is_some_and(|proc| proc.thread_slots.slot(lent).is_some());
         if runs_there { order.caller_pid } else { 0 }
     }
+
+    fn unknown_program(&mut self, program: u64, pid: u32) {
+        crate::kmsg::klog(&mut WasmHostIO, crate::kmsg::KlogSite::UnknownProgramEnded,
+            format_args!("pid {pid}: the host ends program {program}, which was not started"));
+    }
 }
 
 /// Take in what the host saw of its programs and answer with what it does
@@ -459,8 +464,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
     0
 }
 
-/// Give process `pid` the memory of the program it runs next, before anything
-/// of that runs. The program's main thread has its channel at `channel`. The
+/// Give process `pid` the memory of the program it runs next, which is that of
+/// launch `program`, before anything of that runs. The program's main thread has its channel at `channel`. The
 /// memory is `place` in the process's memory group (the serial number of its
 /// receipt), or its own if that is 0. A forked child, which `parent` is for (0
 /// for others), then shares with it what the parent shares.
@@ -469,7 +474,7 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
 /// or a negated errno. Without `RUNS` the process has no other memory than before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_program_take_memory(
-    pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
+    program: u64, pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
 ) -> i32 {
     use runtime_core::program_start::{Taken, take_memory};
     use kandelo_shared::program_start_contract as contract;
@@ -480,7 +485,10 @@ pub extern "C" fn kernel_program_take_memory(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let generation = match take_memory(table, pid, channel, place) {
         Ok(Taken::Runs(generation)) => generation,
-        Ok(Taken::Ended) => return contract::ENDED,
+        Ok(Taken::Ended) => {
+            table.program_control().never_ran(program);
+            return contract::ENDED;
+        }
         Err(error) => return -(error as i32),
     };
     // The kernel answers in the channels of a group by the group's own books.
@@ -496,6 +504,8 @@ pub extern "C" fn kernel_program_take_memory(
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
     out.copy_from_slice(&generation.to_le_bytes());
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.program_control().runs(program, pid);
     contract::RUNS
 }
 

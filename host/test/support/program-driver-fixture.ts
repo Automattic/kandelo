@@ -12,6 +12,7 @@ import {
 } from "../../src/kernel/program-driver";
 import { MockWorkerHandle, type WorkerHandle } from "../../src/shared/worker-adapter";
 import { beginProcessWorkerExecution, createProcessWorkerStartupPermit, createWorkerQuiescence } from "../../src/program/worker-quiescence";
+import { PROGRAM } from "./program-number";
 
 /**
  * A kernel whose decisions about ending programs are the real ones. It runs
@@ -93,12 +94,14 @@ export async function programDriverFixture() {
     reportDiagnostic: ({ message }) => { diagnostics.push(message); },
   };
   const driver = new ProgramDriver(host);
+  let program = PROGRAM;
   return {
     driver, kernel, host, images, threads, log, results, progress, diagnostics, observed,
     /** Register a running image as `pid`. */
     run(pid: number, start = true): TestImage {
       const image: TestImage = {
         ...testWorker(start),
+        program: program++,
         memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
         memoryLease: {
           release() {

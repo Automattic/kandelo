@@ -26,6 +26,7 @@ impl LaunchKernel for NoLaunches {
     fn commit(&mut self, _: &Order, _: u32) -> Result<(), Errno> { Ok(()) }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { true }
     fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
+    fn unknown_program(&mut self, program: u64, pid: u32) { panic!("program {program} of {pid} was not started") }
 }
 
 /// A process whose programs are in a memory group.
@@ -48,6 +49,7 @@ struct Fake {
     caller_lives: bool,
     committed: u32,
     answers: Vec<Result<(), Errno>>,
+    unknown: Vec<(u64, u32)>,
 }
 
 fn next<T: Copy>(answers: &mut Vec<T>) -> T {
@@ -86,6 +88,7 @@ impl LaunchKernel for Fake {
     fn contain(&mut self, _: &Order) -> u32 {
         if self.caller_lives { PARENT } else { 0 }
     }
+    fn unknown_program(&mut self, program: u64, pid: u32) { self.unknown.push((program, pid)) }
 }
 
 struct Computer {
@@ -108,9 +111,13 @@ impl Computer {
             caller_lives: true,
             committed: 0,
             answers: Vec::new(),
+            unknown: Vec::new(),
         };
         change(&mut kernel);
         let mut control = ProgramControl::new();
+        if kernel.place == Place::Caller {
+            control.runs(OLD, PARENT);
+        }
         let mut id = 0;
         let place = kernel.place;
         control.launch(&mut kernel, place, PARENT, PARENT + 90, |named| id = named);
@@ -343,6 +350,8 @@ fn exec_starts_nothing_in_a_process_that_ended() {
 #[test]
 fn exec_waits_for_the_program_that_it_replaces_and_no_other() {
     let mut computer = replacing();
+    computer.control.runs(1, PARENT);
+    computer.control.runs(2, CHILD);
     // An earlier program of the process gives its memory up, and one of another
     // process is replaced.
     assert!(computer.old_program(1, fact::LIVE, 0).is_empty());
@@ -351,6 +360,7 @@ fn exec_waits_for_the_program_that_it_replaces_and_no_other() {
     computer.pid = PARENT;
     assert!(!computer.over());
     assert_eq!(computer.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    assert_eq!(computer.kernel.unknown, []);
 }
 
 /// The new program execs before the host has said that it runs.
@@ -358,10 +368,68 @@ fn exec_waits_for_the_program_that_it_replaces_and_no_other() {
 fn an_exec_right_after_another_waits_for_its_own_program() {
     let mut computer = replacing();
     assert_eq!(computer.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    let first = computer.id;
     computer.launches_again();
     assert_eq!(computer.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
     assert_eq!((computer.tell(&[]), computer.over()), (vec![], false));
-    assert_eq!(computer.old_program(OLD + 1, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    assert_eq!(computer.old_program(first, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    assert_eq!(computer.kernel.unknown, []);
+}
+
+/// A program has the number of its launch until it ends, whichever way it got
+/// its memory.
+#[test]
+fn a_program_is_known_from_its_start_to_its_end() {
+    for place in [Place::Child, Place::Caller, Place::Empty, Place::Fork, Place::Vfork] {
+        for (ended_first, why) in [(false, reason::EXITED), (false, reason::ABANDONED), (true, reason::EXITED)] {
+            let (mut computer, _) = Computer::new(|kernel| kernel.place = place);
+            let pid = if place.makes_child() { CHILD } else { PARENT };
+            computer.pid = pid;
+            let id = computer.id;
+            // The Worker of a `fork` child has its memory before the kernel lets
+            // it run, and can fail or end before that.
+            if matches!(place, Place::Fork | Place::Vfork) {
+                computer.control.runs(id, pid);
+                if ended_first {
+                    computer.old_program(id, fact::ENDED, why);
+                }
+            }
+            computer.tell(&[PREPARED]);
+            if place == Place::Caller {
+                computer.old_program(OLD, fact::ENDED, reason::REPLACED);
+            }
+            assert_eq!(computer.control.running.contains_key(&id), !ended_first || !place.makes_child() || place == Place::Child);
+            computer.old_program(id, fact::ENDED, why);
+            assert!(computer.control.running.is_empty() && computer.control.programs.contains_key(&id));
+            assert_eq!(computer.kernel.unknown, [], "{place:?}");
+        }
+    }
+}
+
+#[test]
+fn a_program_that_never_ran_leaves_nothing() {
+    let (mut computer, _) = Computer::new(|_| {});
+    assert_eq!(computer.tell(&[PREPARED]), [START]);
+    assert_eq!(computer.control.running.len(), 1);
+    // The process ended before the host could give it the memory.
+    computer.control.never_ran(computer.id);
+    assert!(computer.control.running.is_empty());
+}
+
+/// It ends all the same: nothing of it may stay because the numbers differ.
+#[test]
+fn an_end_of_a_program_that_nobody_started_is_told() {
+    let (mut computer, _) = Computer::new(|_| {});
+    computer.pid = CHILD;
+    computer.id = OLD;
+    assert!(!computer.old_program(OLD, fact::ENDED, reason::EXITED).is_empty());
+    assert_eq!(computer.kernel.unknown, [(OLD, CHILD)]);
+    // Said once.
+    computer.old_program(OLD, fact::ENDED, reason::EXITED);
+    // And a number that is another process's.
+    computer.control.runs(OLD + 1, PARENT);
+    computer.old_program(OLD + 1, fact::LIVE, 0);
+    assert_eq!(computer.kernel.unknown, [(OLD, CHILD), (OLD + 1, CHILD)]);
 }
 
 /// Two threads exec. The commit of one takes the request of the other away.

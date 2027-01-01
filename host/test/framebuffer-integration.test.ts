@@ -32,6 +32,7 @@ import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,
 } from "../src/program/worker-protocol";
+import { PROGRAM } from "./support/program-number";
 
 const fbtestBinary = tryResolveBinary("programs/fbtest.wasm") ?? "";
 const kernelBinary = tryResolveBinary("kernel.wasm") ?? "";
@@ -141,7 +142,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     memory.grow(MAX_PAGES - 17);
     new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
 
-    const start = kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth });
+    const start = kernel.registerProcess(PROGRAM, pid, memory, [channelOffset], { ptrWidth });
     if ("ended" in start) throw new Error(`the process ended with ${start.ended}`);
 
     const initData: CentralizedWorkerInitMessage = {

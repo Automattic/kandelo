@@ -1,6 +1,7 @@
 import type { KernelDriver } from "../../src/kernel/driver";
 import { encodeOwnerProgram, type OwnerProgram } from "../../src/shared/owner-program";
 import type { ProcessLayout } from "../../src/kernel/process-layout";
+import { PROGRAM } from "./program-number";
 
 /** `(module (import "env" "memory" (memory 18 1024 shared)))`: the least a
  * program can be. */
@@ -50,6 +51,6 @@ export function registerTestProcess(
   const memory = new WebAssembly.Memory({
     initial: layout.initialPages, maximum: layout.maximumPages, shared: true,
   });
-  worker.registerProcess(pid, memory, [layout.channelOffset]);
+  worker.registerProcess(PROGRAM, pid, memory, [layout.channelOffset]);
   return { memory, channelOffset: layout.channelOffset, layout };
 }

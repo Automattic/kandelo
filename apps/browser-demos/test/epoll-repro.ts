@@ -17,6 +17,7 @@ import {
   CH_TOTAL_SIZE,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
+  PROGRAM_CONTROL,
   STRUCT_SIZE_WASM_EPOLL_EVENT,
   WASM_EPOLL_EVENT_DATA_OFFSET,
 } from "../../../host/src/generated/abi.ts";
@@ -63,7 +64,7 @@ async function main() {
   procMem.grow(MAX_PAGES - 17);
   const channelOff = (MAX_PAGES - 2) * PAGE_SIZE;
   const pid = kw.createProcess();
-  kw.registerProcess(pid, procMem, [channelOff]);
+  kw.registerProcess(PROGRAM_CONTROL.kernel_programs, pid, procMem, [channelOff]);
 
   const issueChannel = async (
     syscall: number,

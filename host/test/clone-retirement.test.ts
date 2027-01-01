@@ -28,6 +28,7 @@ import { decidingKernel } from "./support/program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 import { bindPlainProgramFacts } from "./support/program-facts";
 import { sharedProgramFacts } from "../src/program/program-facts";
+import { PROGRAM } from "./support/program-number";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
 const forkResumeStatus = new SharedArrayBuffer(4);
@@ -56,7 +57,7 @@ async function actualCloneRetirementControl(
   // compiles a real Wasm module through the same cache as the host entry.
   const programBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
   const programModule = bindPlainProgramFacts(new WebAssembly.Module(programBytes));
-  const info = { memory, memoryLease, programBytes, programModule, ptrWidth, channelOffset: 0,
+  const info = { program: PROGRAM, memory, memoryLease, programBytes, programModule, ptrWidth, channelOffset: 0,
     libraries: [],
   };
   const processes = new Map<number, any>([[pid, info]]);

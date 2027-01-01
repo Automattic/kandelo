@@ -4,6 +4,7 @@ import { KernelEntryGate, createKernelEntryGatedInstance, KernelReentrantEntryEr
 import { allocateKernelScratchRegion } from '../src/kernel/scratch';
 import { CH_TOTAL_SIZE, MEMORY_GROUP_PROTOCOL as P } from '../src/generated/abi';
 import { createKernelScratchTestInstance } from './support/kernel-scratch-instance';
+import { PROGRAM } from './support/program-number';
 
 // Explicit wire replies only. Real ownership and Worker retirement are checked
 // in group-memory-worker-boundary and the Rust/SDK suites.
@@ -24,7 +25,7 @@ function harness(pointerWidth: 4 | 8 = 4) {
       return capacity;
     },
     // The process has a place in a group, and no other memory will do.
-    kernel_program_take_memory: (_pid: number, _channel: bigint, place: bigint) => place === SERIAL ? 0 : -22,
+    kernel_program_take_memory: (_program: bigint, _pid: number, _channel: bigint, place: bigint) => place === SERIAL ? 0 : -22,
     kernel_kgpu_state: () => 0,
   };
   const raw = createKernelScratchTestInstance(pointerWidth, memory, () => implementations,
@@ -40,7 +41,7 @@ describe('kernel-Worker memory group metadata transport', () => {
   it('refuses a native registration for an admitted grouped image', () => {
     const { worker } = harness();
     const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
-    expect(() => worker.registerProcess(100, memory, [65536])).toThrow('did not take the memory of a program');
+    expect(() => worker.registerProcess(PROGRAM, 100, memory, [65536])).toThrow('did not take the memory of a program');
   });
   it.each([4, 8] as const)('uses scoped metadata at kernel width %s', async width => {
     const { worker, implementations, memory } = harness(width);

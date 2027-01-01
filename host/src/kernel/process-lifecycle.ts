@@ -39,6 +39,8 @@ import {
 
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
+  /** The number that the kernel gave its launch. */
+  readonly program: number;
   memory: WebAssembly.Memory;
   /** Its address space, if a memory group's programs share the memory. */
   space?: GroupProcessAddressSpace;

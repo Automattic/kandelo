@@ -193,9 +193,9 @@ describe("a launch that failed", () => {
 
   it("can have got no further than its memory", async () => {
     const f = await programDriverFixture();
-    const { memory, memoryLease } = f.run(PID);
+    const { program, memory, memoryLease } = f.run(PID);
     f.images.clear();
-    await f.driver.abandoned(PID, { memory, memoryLease });
+    await f.driver.abandoned(PID, { program, memory, memoryLease });
     expect(f.log).toEqual([`release ${PID}`]);
   });
 });

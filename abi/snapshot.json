@@ -1819,7 +1819,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 220,
+      "required_host_adapter_version": 221,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2105,7 +2105,7 @@
       "offset": 65608,
       "rewriter_version": 2
     },
-    "version": 220,
+    "version": 221,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4085,7 +4085,7 @@
     {
       "kind": "func",
       "name": "kernel_program_take_memory",
-      "signature": "(i32,i64,i64,i32,i32,i32) -> (i32)"
+      "signature": "(i64,i32,i64,i64,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

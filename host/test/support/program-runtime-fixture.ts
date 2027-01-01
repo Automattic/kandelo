@@ -43,6 +43,9 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const messages: ProgramMessage[] = [];
   const exits: [number, number][] = [];
   const workers: { init: CentralizedWorkerInitMessage; handle: WorkerHandle }[] = [];
+  /** The process and the number of each program that got its memory, and of each
+   * that ended. */
+  const registered: [pid: number, program: number][] = [], ended: [pid: number, program: number][] = [];
   /** What the kernel answers. */
   const answers = { lives: true, ended: undefined as number | undefined, reaped: false, handoff: false, commit: 0 };
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
@@ -78,6 +81,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const kernel = Object.assign(deciding, {
     programReport: ((report) => (facts, perform) => {
       for (const { kind, program, task: about, a } of decodeProgramRecords(facts)) {
+        if (kind === FACT.ended) ended.push([about, program]);
         for (const exec of replacing.values()) {
           if (kind === FACT.ended && a === REASON.replaced && about === exec.task) exec.old = program;
           if (program !== exec.old) continue;
@@ -85,7 +89,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
           if (kind === FACT.workerGone) exec.workers.delete(about);
         }
         const fork = forks.get(program);
-        if (fork !== undefined) {
+        if (fork !== undefined && (kind === FACT.prepared || kind === FACT.returned)) {
           const task = CHILD;
           if (kind === FACT.returned) {
             note(a === 1 ? "memory back" : "memory in doubt", undefined);
@@ -124,7 +128,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }, () => { throw new Error("no library is read here"); }),
     isExecHandoffActive: () => answers.handoff,
-    registerProcess(pid) {
+    registerProcess(program, pid) {
+      registered.push([pid, program]);
       // The launch goes on in the same turn.
       setTimeout(startAsked.resolve);
       return note(`register ${pid}`, answers.lives && !answers.reaped && answers.ended === undefined ? { runs: true } : { ended: true });
@@ -217,7 +222,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     return result;
   };
   return {
-    runtime, kernel, memories, facts, answers, log, messages, exits, workers, callbacks, parent,
+    runtime, kernel, memories, facts, answers, registered, ended, log, messages, exits, workers, callbacks, parent,
     get child(): LaunchedImage | undefined { return runtime.images.get(CHILD); },
     /** The last Worker as a mock. */
     get mock(): MockWorkerHandle { return workers.at(-1)!.handle as MockWorkerHandle; },

@@ -12,6 +12,7 @@ import { retryKernelEntryResult } from '../src/kernel/entry-retry';
 import type { GroupPlace } from '../src/kernel/group-place';
 import { fixtureGroupBudget, orderMemoryGroup } from './support/fixture-memory-group';
 import { groupedFixture } from './support/grouped-fixture';
+import { PROGRAM } from './support/program-number';
 
 // The actual Rust kernel owns allocation and lifecycle here. The test-only
 // bridge installs its exact gate/scratch on the host worker; no fake owner or
@@ -49,7 +50,7 @@ async function started() {
   // No Worker comes, so nothing may listen to its channel.
   worker.channelListeners.listen = () => {};
   const place = await h.reserve(), { handle, launch, space } = place.open();
-  h.worker.registerGroupProgram(place);
+  h.worker.registerGroupProgram(PROGRAM, place);
   delete worker.channelListeners.listen;
   const registration = worker.processes.get(h.pid);
   return { ...h, place, handle, launch, space, registration, channel: registration.channels[0], receipt: launch.expectation.receipt,

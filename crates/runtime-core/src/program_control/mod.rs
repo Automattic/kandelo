@@ -11,10 +11,10 @@
 //! moves each program as far as that allows. So facts may arrive in any
 //! order, late, or twice.
 //!
-//! Only programs that are starting or ending are known here. One is forgotten
-//! once its Worker may start, and again once the host has given up its memory.
-//! The two meet in exec: the new program starts when every Worker of the old one
-//! is gone, unless the process ends first.
+//! A program has one number, which its launch gets, until the host has given up
+//! its memory. While it runs, only its process is known here. A launch and an
+//! end meet in exec: the new program starts when every Worker of the old one is
+//! gone, unless the process ends first.
 
 mod ending;
 mod launching;
@@ -28,7 +28,7 @@ mod tests;
 
 use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
 use ending::{Program, Step};
-use launching::Launch;
+use launching::{Launch, Progress};
 pub use launching::{Backend, Found, LaunchKernel, NotOpen, Order, Place};
 use memory::Memories;
 use kandelo_shared::Errno;
@@ -46,6 +46,9 @@ const COOPERATIVE_EXIT_MS: u32 = 1500;
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct ProgramControl {
+    /// The programs that run, and their processes.
+    running: BTreeMap<u64, u32>,
+    /// Those that end.
     programs: BTreeMap<u64, Program>,
     launches: BTreeMap<u64, Launch>,
     /// How many programs the kernel has named.
@@ -72,6 +75,7 @@ struct Shutdown {
 impl ProgramControl {
     pub const fn new() -> Self {
         Self {
+            running: BTreeMap::new(),
             programs: BTreeMap::new(),
             launches: BTreeMap::new(),
             named: 0,
@@ -119,9 +123,27 @@ impl ProgramControl {
         self.undelivered.extend(effects);
     }
 
+    /// Process `pid` has the memory of `program`, which can run from here on.
+    pub fn runs(&mut self, program: u64, pid: u32) {
+        self.running.insert(program, pid);
+    }
+
+    /// The process of `program` ended before it could run, and the host gives up
+    /// what it made for it.
+    pub fn never_ran(&mut self, program: u64) {
+        self.running.remove(&program);
+    }
+
     fn advance_launches(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) {
-        let programs = &self.programs;
-        self.launches.retain(|_, launch| !launch.advance(kernel, programs, out));
+        let Self { running, programs, launches, .. } = self;
+        launches.retain(|&id, launch| match launch.advance(kernel, running, programs, out) {
+            Progress::Waits => true,
+            Progress::Over => false,
+            Progress::Runs(pid) => {
+                running.insert(id, pid);
+                false
+            }
+        });
     }
 
     /// `report` for a host on the other side of a Wasm boundary: both lists
@@ -155,14 +177,14 @@ impl ProgramControl {
             }
             fact::WOKEN | fact::TIMER if fact.program == 0 => return self.learn_shutdown(fact),
             fact::ENDED | fact::LIVE => {
-                let program = self
-                    .programs
-                    .entry(fact.program)
-                    .or_insert_with(|| Program::new(fact.program, fact.task));
+                let (id, pid) = (fact.program, fact.task);
+                // That of a `fork` child can have a Worker before it starts.
+                let ran = self.running.remove(&id) == Some(pid);
+                if !ran && !self.programs.contains_key(&id) && !self.launches.contains_key(&id) {
+                    kernel.unknown_program(id, pid);
+                }
+                let program = self.programs.entry(id).or_insert_with(|| Program::new(id, pid));
                 if fact.kind == fact::ENDED {
-                    if fact.a == reason::REPLACED {
-                        self.launches.values_mut().for_each(|launch| launch.replaces(fact.task, fact.program));
-                    }
                     program.ended(fact.a, fact.b, fact.c, kernel.in_group(fact.task));
                 }
                 return;
