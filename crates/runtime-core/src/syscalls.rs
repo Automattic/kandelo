@@ -13984,12 +13984,18 @@ fn is_ipv4_multicast_addr(addr: [u8; 4]) -> bool {
 fn is_bindable_ipv4_addr(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
     addr == [0; 4]
         || is_loopback_addr(addr)
-        || is_ipv4_multicast_addr(addr)
-        || addr == [255; 4]
-        || crate::netif::INTERFACES.iter().any(|iface| {
-            crate::netif::interface_address(iface, host) == Some(addr)
-                || crate::netif::interface_broadcast(iface, host) == Some(addr)
-        })
+        || is_group_ipv4_addr(addr, host)
+        || crate::netif::INTERFACES
+            .iter()
+            .any(|iface| crate::netif::interface_address(iface, host) == Some(addr))
+}
+
+/// An address that names a group of receivers rather than this host: a
+/// multicast group, the limited broadcast address or an interface's directed
+/// broadcast address. A socket may bind one to receive what is sent there;
+/// it never sends from it.
+fn is_group_ipv4_addr(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
+    is_ipv4_multicast_addr(addr) || addr == [255; 4] || crate::netif::is_interface_broadcast(addr, host)
 }
 
 fn udp_canonical_dst_addr(dst_addr: [u8; 4]) -> [u8; 4] {
@@ -14683,6 +14689,9 @@ fn udp_send_datagram(
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (sock.bind_addr, sock.bind_port)
     };
+    // A socket bound to a group address sends from the address the route
+    // selects, as from the wildcard; macOS, Linux and the BSDs do the same.
+    let src_addr = if is_group_ipv4_addr(src_addr, host) { [0; 4] } else { src_addr };
     let mut src_addr = if let Some(source) = route.source {
         source
     } else if src_addr == [0, 0, 0, 0] && is_loopback_addr(dst_addr) {
@@ -39005,6 +39014,86 @@ pub(crate) mod tests {
             sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 3])),
             Err(Errno::EADDRNOTAVAIL),
         );
+    }
+
+    #[test]
+    fn inet_bind_accepts_the_addresses_a_datagram_can_arrive_at() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9073);
+        let mut host = MockHostIO::new();
+        let bind = |proc: &mut Process, host: &mut MockHostIO, ip: [u8; 4]| {
+            let fd = sys_socket(proc, host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            let result = sys_bind(proc, host, fd, &inet_sockaddr(ip));
+            sys_close(proc, host, fd).unwrap();
+            result
+        };
+        // The wildcard, the limited broadcast address and every multicast
+        // group, 224.0.0.0/4, are the machine's with or without an interface.
+        // The addresses just outside the multicast range are not.
+        for (ip, result) in [
+            ([0, 0, 0, 0], Ok(())),
+            ([255, 255, 255, 255], Ok(())),
+            ([224, 0, 0, 0], Ok(())),
+            ([224, 0, 0, 1], Ok(())),
+            ([239, 255, 255, 250], Ok(())),
+            ([223, 255, 255, 255], Err(Errno::EADDRNOTAVAIL)),
+            ([240, 0, 0, 0], Err(Errno::EADDRNOTAVAIL)),
+            ([10, 89, 0, 255], Err(Errno::EADDRNOTAVAIL)),
+        ] {
+            assert_eq!(bind(&mut proc, &mut host, ip), result, "{ip:?} without an interface");
+        }
+        // A configured interface adds its directed broadcast address, and
+        // only that one.
+        host.network_interface =
+            crate::netif::InterfaceConfig::validated([10, 89, 0, 2], [255, 255, 255, 0]);
+        for (ip, result) in [
+            ([10, 89, 0, 255], Ok(())),
+            ([10, 89, 1, 255], Err(Errno::EADDRNOTAVAIL)),
+            ([10, 89, 0, 0], Err(Errno::EADDRNOTAVAIL)),
+        ] {
+            assert_eq!(bind(&mut proc, &mut host, ip), result, "{ip:?} on 10.89.0.2/24");
+        }
+    }
+
+    #[test]
+    fn a_socket_bound_to_a_group_receives_there_and_sends_from_this_host() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9074);
+        let mut host = MockHostIO::new();
+        let group = [224, 0, 0, 251];
+        let lo = [127, 0, 0, 1];
+        let port = 5353u16;
+        let at = |ip: [u8; 4], port: u16| {
+            let mut addr = inet_sockaddr(ip);
+            addr[2..4].copy_from_slice(&port.to_be_bytes());
+            addr
+        };
+
+        // The mDNS pattern: bind the group and port, then join the group.
+        let member = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_bind(&mut proc, &mut host, member, &at(group, port)).unwrap();
+        sys_setsockopt_ipv4_multicast(&mut proc, member, MCAST_JOIN_GROUP, group, lo, None).unwrap();
+        let mut name = [0u8; 16];
+        sys_getsockname(&proc, member, &mut name).unwrap();
+        assert_eq!(name, at(group, port));
+
+        let peer = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_bind(&mut proc, &mut host, peer, &at(lo, 0)).unwrap();
+        let mut peer_name = [0u8; 16];
+        sys_getsockname(&proc, peer, &mut peer_name).unwrap();
+        assert_eq!(sys_sendto(&mut proc, &mut host, peer, b"query", 0, &at(group, port)), Ok(5));
+        let mut buf = [0u8; 16];
+        let mut from = [0u8; 16];
+        let (n, _) = sys_recvfrom(&mut proc, &mut host, member, &mut buf, 0, &mut from).unwrap();
+        assert_eq!(&buf[..n], b"query");
+
+        // Its answer leaves from this host, never from the group address.
+        assert_eq!(sys_sendto(&mut proc, &mut host, member, b"answer", 0, &peer_name), Ok(6));
+        let (n, _) = sys_recvfrom(&mut proc, &mut host, peer, &mut buf, 0, &mut from).unwrap();
+        assert_eq!(&buf[..n], b"answer");
+        assert_eq!(from, at(lo, port));
+        sys_close(&mut proc, &mut host, member).unwrap();
+        sys_close(&mut proc, &mut host, peer).unwrap();
     }
 
     #[test]
