@@ -38,6 +38,7 @@
 #include "js/WeakMap.h"
 #include "js/Wrapper.h"
 #include "util/StringBuilder.h"
+#include "vm/BytecodeUtil.h"
 #include "vm/Shape.h"
 #include "vm/NativeObject.h"
 #include "vm/JSFunction.h"
@@ -1419,7 +1420,8 @@ bool NormalizeNonExtensibleMessage(JSContext* cx, JS::HandleObject target,
 // does not say which operation failed, so read it from the bytecode being
 // executed, as the undeclared-binding rewrite does; any other operation, a
 // native caller among them, keeps the engine's text. V8 words a read of
-// Symbol.iterator as an iteration error, so that read keeps it as well.
+// Symbol.iterator as an iteration error; NormalizeDestructuringMessage does
+// that one.
 bool NormalizeNullishPropertyMessage(JSContext* cx, JS::HandleObject target,
                                      JS::HandleObject captureMap) {
   if (!target->is<js::ErrorObject>()) return true;
@@ -1480,6 +1482,216 @@ bool NormalizeNullishPropertyMessage(JSContext* cx, JS::HandleObject target,
   if (!replacement) return false;
   return JS_DefineProperty(cx, target, "message", replacement, 0);
 }
+// What the bytecode around an iterator's creation is for. The engine compiles
+// each construct to one fixed sequence (BytecodeEmitter::emitIterator and its
+// callers).
+enum class IteratorUse { Other, Loop, CallSpread, Pattern };
+IteratorUse CurrentIteratorUse(JSScript* script, jsbytecode* pc) {
+  auto next = [&]() {
+    pc += js::GetBytecodeLength(pc);
+    return pc < script->codeEnd() ? JSOp(*pc) : JSOp::Nop;
+  };
+  auto isCall = [](JSOp op) { return op == JSOp::CallIter || op == JSOp::CallContentIter; };
+  // The read of Symbol.iterator, or the call of what it gave.
+  if (JSOp(*pc) == JSOp::GetElem) {
+    if (next() != JSOp::Swap || !isCall(next())) return IteratorUse::Other;
+  } else if (!isCall(JSOp(*pc))) {
+    return IteratorUse::Other;
+  }
+  for (JSOp op : {JSOp::CheckIsObj, JSOp::Dup, JSOp::GetProp, JSOp::Swap}) {
+    if (next() != op) return IteratorUse::Other;
+  }
+  switch (next()) {
+    case JSOp::LoopHead: case JSOp::Pick: return IteratorUse::Loop;  // for-of; [...x]
+    case JSOp::NewArray: return IteratorUse::CallSpread;             // f(...x)
+    case JSOp::False: case JSOp::Swap: return IteratorUse::Pattern;  // [a] = x; [] = x
+    default: return IteratorUse::Other;                              // yield*
+  }
+}
+
+// Where the value that a pattern takes apart comes from, as far as V8's text
+// depends on it.
+struct PatternSource {
+  bool member = false;   // A property that an enclosing object pattern read.
+  bool element = false;  // Inside an array pattern, not directly in a loop head.
+};
+PatternSource CurrentPatternSource(JSScript* script, jsbytecode* pc) {
+  PatternSource source;
+  JSOp previous = JSOp::Nop, beforePrevious = JSOp::Nop;
+  for (jsbytecode* at = script->code(); at < pc; at += js::GetBytecodeLength(at)) {
+    beforePrevious = previous;
+    previous = JSOp(*at);
+    if (previous == JSOp::TryDestructuring) source.element = true;
+    if (previous == JSOp::LoopHead) source.element = false;
+  }
+  source.member = previous == JSOp::GetProp &&
+                  (beforePrevious == JSOp::Dup || beforePrevious == JSOp::DupAt);
+  return source;
+}
+
+// The first property an object pattern reads, from the bytecode after its
+// check for undefined and null (BytecodeEmitter::emitDestructuringOpsObject).
+// The name stays empty for {}, a rest element and a computed name.
+void FirstPatternProperty(JSScript* script, jsbytecode* pc,
+                          JS::MutableHandleString name, std::u16string* index, bool* hasDefault) {
+  auto step = [&]() {
+    pc += js::GetBytecodeLength(pc);
+    return pc < script->codeEnd() ? JSOp(*pc) : JSOp::Nop;
+  };
+  int32_t number = 0;
+  for (JSOp op = step();; op = step()) {
+    switch (op) {
+      // The names a rest element leaves out, and the variable to assign to.
+      case JSOp::NewInit: case JSOp::NewObject: case JSOp::Object: case JSOp::Undefined:
+      case JSOp::InitProp: case JSOp::InitElem: case JSOp::Swap: case JSOp::Dup: case JSOp::DupAt:
+      case JSOp::BindName: case JSOp::BindUnqualifiedName: case JSOp::BindUnqualifiedGName: case JSOp::BindVar:
+        continue;
+      case JSOp::Zero: number = 0; continue;
+      case JSOp::One: number = 1; continue;
+      case JSOp::Int8: number = GET_INT8(pc); continue;
+      case JSOp::Uint16: number = GET_UINT16(pc); continue;
+      case JSOp::Uint24: number = int32_t(GET_UINT24(pc)); continue;
+      case JSOp::Int32: number = GET_INT32(pc); continue;
+      case JSOp::GetElem:
+        for (char c : std::to_string(number)) index->push_back(char16_t(c));
+        break;
+      case JSOp::GetProp:
+        name.set(script->getName(pc));
+        break;
+      default:
+        return;
+    }
+    *hasDefault = step() == JSOp::Dup && step() == JSOp::StrictConstantEq;  // DefaultEmitter
+    return;
+  }
+}
+
+// Code that takes undefined or null apart, or iterates over it, is among the
+// most common mistakes in JavaScript, and V8's texts for it are widely known:
+// "Cannot destructure property 'a' of 'x' as it is undefined." and "undefined
+// is not iterable". SpiderMonkey says "x is undefined" and "can't access
+// property Symbol.iterator, x is undefined". V8's text also depends on the
+// construct and on where the value came from, which the bytecode around the
+// failing instruction shows. Where V8 prints an artifact of its own source
+// printer, such as "(intermediate value)(intermediate value)" for a parameter
+// with a default, this prints the value.
+bool NormalizeDestructuringMessage(JSContext* cx, JS::HandleObject target,
+                                   JS::HandleObject captureMap) {
+  if (!target->is<js::ErrorObject>()) return true;
+  auto& error = target->as<js::ErrorObject>();
+  if (error.type() != JSEXN_TYPEERR) return true;
+  const auto* report = error.getErrorReport();
+  if (!report) return true;
+  const unsigned number = report->errorNumber;
+  const bool iteratorRead = number == JSMSG_PROPERTY_FAIL || number == JSMSG_PROPERTY_FAIL_EXPR;
+  const bool pattern = number == JSMSG_UNEXPECTED_TYPE || number == JSMSG_NO_PROPERTIES;
+  if (!iteratorRead && !pattern && number != JSMSG_NOT_ITERABLE) return true;
+  jsbytecode* pc = nullptr;
+  JS::RootedScript script(cx, cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow));
+  if (!script || !pc || (pattern && JSOp(*pc) != JSOp::CheckObjCoercible)) return true;
+  JS::RootedValue key(cx, JS::ObjectValue(*target));
+  JS::RootedValue existing(cx);
+  if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
+  if (!existing.isUndefined()) return true;
+
+  JS::RootedString message(cx, error.getMessage());
+  if (!message) return true;
+  JSLinearString* linear = JS_EnsureLinearString(cx, message);
+  if (!linear) return false;
+  std::u16string text(JS::GetLinearStringLength(linear), u'\0');
+  JS::CopyLinearStringChars(text.data(), linear, text.size());
+
+  // Take the expression, and the value if the engine names it, from the text.
+  std::u16string_view expression(text);
+  auto removeSuffix = [&](std::u16string_view suffix) {
+    if (!expression.ends_with(suffix)) return false;
+    expression.remove_suffix(suffix.size());
+    return true;
+  };
+  std::u16string value;
+  if (number == JSMSG_NOT_ITERABLE) {
+    if (!removeSuffix(u" is not iterable")) return true;
+  } else {
+    if (iteratorRead) {
+      constexpr std::u16string_view kRead = u"can't access property Symbol.iterator";
+      if (!expression.starts_with(kRead)) return true;
+      expression.remove_prefix(kRead.size());
+      const std::u16string_view separator = number == JSMSG_PROPERTY_FAIL ? u" of " : u", ";
+      if (!expression.starts_with(separator)) return true;
+      expression.remove_prefix(separator.size());
+    } else if (number == JSMSG_NO_PROPERTIES && !removeSuffix(u" has no properties")) {
+      return true;
+    }
+    value = expression.ends_with(u"null") ? u"null" : u"undefined";
+    const bool named = number == JSMSG_PROPERTY_FAIL_EXPR || number == JSMSG_UNEXPECTED_TYPE;
+    if (named ? !removeSuffix(u" is " + value) : expression != value) return true;
+  }
+  // V8 describes a value it has no expression for by its type.
+  const std::u16string described = value == u"null" ? u"object null" : value;
+  const bool parameter = expression == u"(destructured parameter)";
+  // The engine's name for a value that a loop or an array pattern took from
+  // an iterator. V8 calls the loop's own variable ".for".
+  const bool iterated = expression.ends_with(u"[Symbol.iterator]().next().value");
+
+  std::u16string rewritten;
+  if (pattern) {
+    const PatternSource source = CurrentPatternSource(script, pc);
+    JS::RootedString name(cx);
+    std::u16string property;
+    bool hasDefault = false;
+    FirstPatternProperty(script, pc, &name, &property, &hasDefault);
+    if (name) {
+      JSLinearString* chars = JS_EnsureLinearString(cx, name);
+      if (!chars) return false;
+      property.resize(JS::GetLinearStringLength(chars));
+      JS::CopyLinearStringChars(property.data(), chars, property.size());
+    }
+    if (source.member || (iterated && source.element) || hasDefault) {
+      if (property.empty()) return true;
+      rewritten = u"Cannot read properties of " + value + u" (reading '" + property + u"')";
+    } else {
+      std::u16string subject(expression);
+      if (parameter) subject = described;
+      if (iterated) subject = u".for";
+      for (size_t at = 0; (at = subject.find(u"()", at)) != std::u16string::npos;) subject.replace(at, 2, u"(...)");
+      rewritten = u"Cannot destructure ";
+      if (!property.empty()) rewritten += u"property '" + property + u"' of ";
+      rewritten += u"'" + subject + u"' as it is " + value + u".";
+    }
+  } else {
+    // Array.from and other built-in functions written in JavaScript.
+    const IteratorUse use = script->selfHosted() ? IteratorUse::Other : CurrentIteratorUse(script, pc);
+    std::u16string subject(expression);
+    if (use == IteratorUse::Pattern && iterated && !CurrentPatternSource(script, pc).element) subject = u".for";
+    auto isIdentifier = [](std::u16string_view text) {
+      return text.find_first_of(u" .([") == std::u16string_view::npos;
+    };
+    std::u16string_view callee(expression);
+    for (std::u16string_view call : {std::u16string_view(u"()"), std::u16string_view(u"(...)")}) {
+      if (callee.ends_with(call)) { callee.remove_suffix(call.size()); break; }
+    }
+    // For an array pattern, V8 names only a variable or a function in one.
+    if (callee.size() < expression.size() &&
+        (use == IteratorUse::Loop || (use == IteratorUse::Pattern && isIdentifier(callee)))) {
+      rewritten.assign(callee);
+      rewritten += u" is not a function or its return value is not iterable";
+    } else if (number == JSMSG_NOT_ITERABLE) {
+      // The engine's text is V8's, but for the loop's variable.
+      if (subject == expression) return true;
+      rewritten = subject + u" is not iterable";
+    } else if (use == IteratorUse::CallSpread) {
+      rewritten = subject + u" is not iterable (cannot read property " + value + u")";
+    } else if (use == IteratorUse::Loop || subject == u".for" ||
+               (use == IteratorUse::Pattern && isIdentifier(expression) && number == JSMSG_PROPERTY_FAIL_EXPR)) {
+      rewritten = subject + u" is not iterable";
+    } else {
+      rewritten = described + u" is not iterable (cannot read property Symbol(Symbol.iterator))";
+    }
+  }
+  JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
+  if (!replacement) return false;
+  return JS_DefineProperty(cx, target, "message", replacement, 0);
+}
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
@@ -1506,6 +1718,7 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
   if (!NormalizeEngineMessage(cx, target, map)) return false;
   if (!NormalizeNullishPropertyMessage(cx, target, map)) return false;
+  if (!NormalizeDestructuringMessage(cx, target, map)) return false;
   if (!NormalizeNonExtensibleMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;

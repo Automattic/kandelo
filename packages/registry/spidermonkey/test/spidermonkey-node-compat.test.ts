@@ -1006,6 +1006,70 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Taking undefined apart, or iterating over it, is one of the most common
+  // mistakes in JavaScript, and programs show these texts to their users. The
+  // expected values are those host Node 26.5 reports for the same code.
+  it("reports failed destructuring and iteration in V8's words", async () => {
+    const cases: [statement: string, error: string][] = [
+      ["const { a } = value", "TypeError: Cannot destructure property 'a' of 'value' as it is undefined."],
+      ["const { a } = nothing", "TypeError: Cannot destructure property 'a' of 'nothing' as it is null."],
+      ["const { a, ...rest } = value", "TypeError: Cannot destructure property 'a' of 'value' as it is undefined."],
+      ["const { 'x-y': b } = value", "TypeError: Cannot destructure property 'x-y' of 'value' as it is undefined."],
+      ["const { 0: first } = value", "TypeError: Cannot destructure property '0' of 'value' as it is undefined."],
+      ["const {} = value", "TypeError: Cannot destructure 'value' as it is undefined."],
+      ["const { ...rest } = value", "TypeError: Cannot destructure 'value' as it is undefined."],
+      ["const { ['a']: b } = value", "TypeError: Cannot destructure 'value' as it is undefined."],
+      ["const { a } = object.missing", "TypeError: Cannot destructure property 'a' of 'object.missing' as it is undefined."],
+      ["const { a } = list[0]", "TypeError: Cannot destructure property 'a' of 'list[0]' as it is undefined."],
+      ["const { a } = none()", "TypeError: Cannot destructure property 'a' of 'none(...)' as it is undefined."],
+      ["var a; ({ a } = value)", "TypeError: Cannot destructure property 'a' of 'value' as it is undefined."],
+      ["const { a = 1 } = value", "TypeError: Cannot read properties of undefined (reading 'a')"],
+      ["const { a: { b } } = object", "TypeError: Cannot read properties of undefined (reading 'b')"],
+      ["const { a: { b } } = value", "TypeError: Cannot destructure property 'a' of 'value' as it is undefined."],
+      ["const [{ a }] = [nothing]", "TypeError: Cannot read properties of null (reading 'a')"],
+      ["(({ a }) => 1)()", "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined."],
+      ["(function ({ a }) {})(null)", "TypeError: Cannot destructure property 'a' of 'object null' as it is null."],
+      ["(({}) => 1)()", "TypeError: Cannot destructure 'undefined' as it is undefined."],
+      ["class K { constructor({ a }) {} } new K()", "TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined."],
+      ["for (const { a } of [value]);", "TypeError: Cannot destructure property 'a' of '.for' as it is undefined."],
+      ["for (const [key, { a }] of [[1]]);", "TypeError: Cannot read properties of undefined (reading 'a')"],
+      ["const [a] = value", "TypeError: value is not iterable"],
+      ["const [...rest] = nothing", "TypeError: nothing is not iterable"],
+      ["const [a] = object.missing", "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["const [a] = none()", "TypeError: none is not a function or its return value is not iterable"],
+      ["const [a] = object.none()", "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["const [[a]] = [value]", "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["(([a]) => 1)()", "TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["(([a]) => 1)(null)", "TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["for (const [a] of [value]);", "TypeError: .for is not iterable"],
+      ["for (const [a] of [1]);", "TypeError: .for is not iterable"],
+      ["for (const x of value);", "TypeError: value is not iterable"],
+      ["for (const x of object.missing);", "TypeError: object.missing is not iterable"],
+      ["for (const x of none());", "TypeError: none is not a function or its return value is not iterable"],
+      ["for (const x of null);", "TypeError: null is not iterable"],
+      ["[1, ...value]", "TypeError: value is not iterable"],
+      ["[...object.none()]", "TypeError: object.none is not a function or its return value is not iterable"],
+      ["none(...value)", "TypeError: value is not iterable (cannot read property undefined)"],
+      ["list.push(...object.missing)", "TypeError: object.missing is not iterable (cannot read property undefined)"],
+      ["new Set(...nothing)", "TypeError: nothing is not iterable (cannot read property null)"],
+      ["Array.from(null)", "TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))"],
+      ["const [a] = one()", "TypeError: one is not a function or its return value is not iterable"],
+      ["for (const x of one());", "TypeError: one is not a function or its return value is not iterable"],
+    ];
+    const result = await runNode(
+      `for (const statement of ${JSON.stringify(cases.map(([statement]) => statement))}) {
+        const setup = "const value = undefined, nothing = null, list = [], none = () => undefined, one = () => 1;" +
+          " const object = { none };";
+        try { (0, eval)("{ " + setup + " " + statement + " }"); console.log(JSON.stringify("no error")) }
+        catch (e) { console.log(JSON.stringify(e.name + ": " + e.message)) }
+      }`,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const reported = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(cases.map(([statement], index) => [statement, reported[index]])).toEqual(cases);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 says what JSON.parse expected and where. Node's REPL prints this text
   // (test/parallel/test-repl.js) and programs show it to their users. The
   // expected values are those host Node 26.5 reports for the same texts;
