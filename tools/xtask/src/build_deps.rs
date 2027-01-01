@@ -810,20 +810,30 @@ impl AnchoredDirectory {
     ) -> Result<(), String> {
         validate_single_path_component(from, label)?;
         validate_single_path_component(to, label)?;
-        rustix::fs::renameat_with(
-            &self.file,
-            from,
-            &destination.file,
-            to,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )
-        .map_err(|error| {
-            format!(
-                "rename {label} {} -> {} without replacement: {error}",
-                self.path.join(from).display(),
-                destination.path.join(to).display()
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        {
+            return rustix::fs::renameat_with(
+                &self.file,
+                from,
+                &destination.file,
+                to,
+                rustix::fs::RenameFlags::NOREPLACE,
             )
-        })
+            .map_err(|error| {
+                format!(
+                    "rename {label} {} -> {} without replacement: {error}",
+                    self.path.join(from).display(),
+                    destination.path.join(to).display()
+                )
+            });
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        {
+            let _ = destination;
+            Err(format!(
+                "rename without replacement is unavailable for {label} on this Unix platform"
+            ))
+        }
     }
 
     fn exchange_child(

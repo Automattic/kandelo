@@ -3,10 +3,10 @@ name = "xtask"
 version.workspace = true
 edition.workspace = true
 publish = false
-# xtask is a host-only build tool. The workspace `.cargo/config.toml`
-# defaults `target` to `wasm32-unknown-unknown`, but xtask MUST be
-# built and tested for the host: `ureq`'s `tls` feature transitively
-# depends on `ring`, whose C build does not support wasm targets.
+# The workspace `.cargo/config.toml` defaults `target` to
+# `wasm32-unknown-unknown`, which has no operating system: xtask must be built
+# and tested for the system it runs on. A build that runs on Kandelo also turns
+# the `tls` feature off (see `[features]`).
 #
 # Always pass an explicit host target when working with this crate:
 #
@@ -20,6 +20,15 @@ publish = false
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
+
+[features]
+default = ["tls"]
+# Fetch over HTTPS. This needs `ring`, whose C and assembly do not support wasm,
+# so an xtask built to run on Kandelo itself is built with
+# `--no-default-features`. Commands that only read local files, such as
+# `vfs-image build`, work without it; an https:// fetch fails and says so. The
+# tests need it.
+tls = ["ureq/tls"]
 
 [dependencies]
 wasm-posix-shared = { path = "../../crates/shared" }
@@ -54,7 +63,7 @@ zip = { version = "2", default-features = false, features = ["deflate", "zstd"] 
 # Remote-fetch path (Task A.9). `ureq` is used because the resolver only
 # needs sync, blocking HTTP and ureq pulls a much smaller transitive
 # tree than reqwest. `zstd` + `tar` decode the binary-cache archive.
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { version = "2", default-features = false }
 zstd = "0.13"
 tar = "0.4"
 # Source-kind default fetch+extract (Task C.4). flate2 with the pure-rust

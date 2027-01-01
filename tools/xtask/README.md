@@ -99,9 +99,8 @@ it routes work through these commands. Key subcommands:
 ## Always build/test xtask with `--target <host>`
 
 The workspace `.cargo/config.toml` sets the default build target to
-`wasm32-unknown-unknown` (for the kernel). xtask is a **host-only** tool:
-it pulls in `ureq` with TLS, which transitively depends on `ring`, whose
-C build does not support wasm targets.
+`wasm32-unknown-unknown` (for the kernel), which has no operating system.
+xtask is built for the system it runs on.
 
 Run from the repository root inside `scripts/dev-shell.sh bash`, and always
 pass an explicit host target:
@@ -130,6 +129,18 @@ without callers having to remember `--target`. It is gated on the
 nightly-only `per-package-target` feature, and currently panics inside
 the cargo resolver on our toolchain (`cargo 1.91.0-nightly`). Until it
 stabilises, the explicit `--target` flag is the supported path.
+
+### Build xtask to run on Kandelo
+
+xtask fetches over HTTPS with `ureq`, which needs `ring`, and `ring` has no
+Wasm build. Turn off the `tls` feature to build xtask on Kandelo:
+
+```bash
+cargo install --locked --path tools/xtask --no-default-features
+```
+
+Commands that only read local files, such as `vfs-image build`, work as usual.
+Fetching an `https://` URL fails with an error.
 
 ### Optional node disk reserve
 
