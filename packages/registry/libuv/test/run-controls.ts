@@ -19,7 +19,7 @@ const expectedCases = [
   "prepare-check-phases", "thread-to-loop-async-wakeup",
   "threadpool-work-and-main-callback", "pipe-readiness-and-poll-close",
   "real-file-async-write-read-and-errors", "process-title-storage-and-process-name",
-  "physical-memory-unknown-and-rss-follows-proc-status",
+  "memory-follows-sysinfo-and-rss-follows-proc-status",
   "memory-constraints-follow-real-guest-resource-limits",
   "random-needs-no-descriptor", "filesystem-watch-provider-contract",
 ];
