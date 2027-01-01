@@ -1,0 +1,223 @@
+# Purpose: give an error's stack a frame for each running built-in function
+# (js/src/vm/SavedStacks.cpp, SavedFrame.h, JSContext.h).
+#
+# Reason: V8's stacks show the built-in between a callback and its caller,
+# "at Array.map (<anonymous>)" or "at new Promise (<anonymous>)", and name the
+# built-in that threw, "at JSON.parse (<anonymous>)". People read them, and
+# Node's snapshot tests hold them. SpiderMonkey hides the built-ins it
+# implements in JavaScript, and keeps no frame for a native.
+#
+# Justification: only the engine can walk the running frames. The native
+# function comes from the operands of the caller's call instruction, so
+# ordinary calls cost nothing. Without the embedding's filter no stack
+# changes. The filter decides which built-ins show; the bridge names them.
+#
+# Exit: drop when SpiderMonkey's saved stacks can include built-in calls.
+--- a/js/src/vm/JSContext.h
++++ b/js/src/vm/JSContext.h
+@@ -406,6 +406,11 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
+   bool (*embedderFrameMetadataCapture)(JSContext*, JSScript*,
+                                       js::NativeFrameMetadata**) = nullptr;
+ 
++  // Whether an error's stack has a frame for a running built-in function. No
++  // built-in has one when this is unset. |newest| says that no frame above it
++  // is in the stack. The callback must not allocate or execute JS.
++  bool (*embedderBuiltinFrameFilter)(JSFunction*, bool newest) = nullptr;
++
+   // Synchronous construction observations; the embedding must not enter JS.
+   // Objects and actual constructors are rooted at the original event sites.
+   bool (*embedderConstructionObserver)(JSContext*, JS::HandleObject,
+--- a/js/src/vm/SavedFrame.h
++++ b/js/src/vm/SavedFrame.h
+@@ -65,7 +65,9 @@ class SavedFrame : public NativeObject {
+   // Capture compiler provenance while the script is live. Reconstructed frames
+   // without this metadata remain explicitly Unknown.
+   enum class KandeloSourceKind : uint32_t {
+-    Unknown, Script, Eval, Function, Wasm, PromiseAll, PromiseAllSettled, PromiseAny
++    Unknown, Script, Eval, Function, Wasm, PromiseAll, PromiseAllSettled, PromiseAny,
++    // A built-in function, which has neither source nor position.
++    Builtin
+   };
+   KandeloSourceKind getKandeloSourceKind();
+   uint32_t getPromiseElementIndex();
+--- a/js/src/vm/SavedStacks.cpp
++++ b/js/src/vm/SavedStacks.cpp
+@@ -30,6 +30,7 @@
+ #include "util/DifferentialTesting.h"
+ #include "util/RandomSeed.h"
+ #include "util/StringBuilder.h"
++#include "vm/BoundFunctionObject.h"
+ #include "vm/BytecodeUtil.h"
+ #include "vm/Compartment.h"
+ #include "vm/FrameIter.h"
+@@ -38,6 +39,7 @@
+ #include "vm/JSScript.h"
+ #include "vm/Realm.h"
+ #include "vm/SavedFrame.h"
++#include "vm/SelfHosting.h"
+ #include "vm/WrapperObject.h"
+ 
+ #include "debugger/DebugAPI-inl.h"
+@@ -1604,6 +1606,121 @@ static SavedFrame::KandeloSourceKind CaptureScriptKind(JSScript* script) {
+   return sourceKind;
+ }
+ 
++// A call of a built-in function that is on the stack.
++struct MOZ_STACK_CLASS BuiltinCall {
++  explicit BuiltinCall(JSContext* cx) : callee(cx), receiver(cx) {}
++  RootedFunction callee;
++  RootedValue receiver;
++  bool constructing = false;
++};
++
++// The native function |iter|'s frame is calling, if any. A native has no frame
++// of its own, but its caller still holds the call's operands. Calls made
++// through a bound function, call or apply are calls of their target. A native
++// that stores its result before it fails has overwritten the callee, as
++// Object.freeze does, and is not found.
++static void GetNativeCall(const FrameIter& iter, BuiltinCall* call) {
++  if (iter.isWasm() || !iter.isInterp()) return;
++  jsbytecode* pc = iter.pc();
++  const JSOp op = JSOp(*pc);
++  bool spread = false;
++  switch (op) {
++    case JSOp::CallContent:
++    case JSOp::CallContentIter:
++    case JSOp::NewContent:
++      break;
++    case JSOp::SpreadCall:
++    case JSOp::SpreadNew:
++    case JSOp::SpreadSuperCall:
++      spread = true;
++      [[fallthrough]];
++    case JSOp::Call:
++    case JSOp::CallIgnoresRv:
++    case JSOp::CallIter:
++    case JSOp::New:
++    case JSOp::SuperCall:
++      // Self-hosted code calls its own helpers with these.
++      if (iter.script()->selfHosted()) return;
++      break;
++    default:
++      return;
++  }
++  const bool constructing = op == JSOp::New || op == JSOp::NewContent ||
++                            op == JSOp::SuperCall || op == JSOp::SpreadNew ||
++                            op == JSOp::SpreadSuperCall;
++  // The operands are the callee, |this|, the arguments or their array, and
++  // new.target for a construct call.
++  const size_t operands = 2 + (spread ? 1 : GET_ARGC(pc)) + constructing;
++  const size_t depth = iter.numFrameSlots();
++  if (depth < operands) return;
++  const size_t base = depth - operands;
++  Value callee = iter.frameSlotValue(base);
++  Value receiver = iter.frameSlotValue(base + 1);
++
++  const BoundFunctionObject* bound = nullptr;
++  size_t consumed = 0;
++  auto takeArgument = [&]() -> Value {
++    size_t index = consumed++;
++    if (bound) {
++      if (index < bound->numBoundArgs()) return bound->getBoundArg(index);
++      index -= bound->numBoundArgs();
++    }
++    if (!spread) {
++      return index < GET_ARGC(pc) ? iter.frameSlotValue(base + 2 + index)
++                                  : UndefinedValue();
++    }
++    const auto& array =
++        iter.frameSlotValue(base + 2).toObject().as<NativeObject>();
++    return index < array.getDenseInitializedLength()
++               ? array.getDenseElement(index)
++               : UndefinedValue();
++  };
++  while (callee.isObject()) {
++    JSObject* object = &callee.toObject();
++    if (object->is<BoundFunctionObject>()) {
++      // One layer of bound arguments covers what programs write.
++      if (bound) return;
++      bound = &object->as<BoundFunctionObject>();
++      callee = bound->getTargetVal();
++      receiver = bound->getBoundThis();
++      continue;
++    }
++    if (!object->is<JSFunction>()) return;
++    JSFunction* function = &object->as<JSFunction>();
++    if (!function->isBuiltinNative()) return;
++    if (function->native() == fun_call || function->native() == fun_apply) {
++      callee = receiver;
++      receiver = takeArgument();
++      continue;
++    }
++    // Calling new on a function that is no constructor fails in the caller.
++    if (constructing && !function->isConstructor()) return;
++    call->callee = function;
++    call->receiver =
++        constructing || receiver.isMagic() ? UndefinedValue() : receiver;
++    call->constructing = constructing;
++    return;
++  }
++}
++
++// The built-in function that |iter|'s frame runs, if it is one that the engine
++// implements in JavaScript and that programs can call. Helpers it calls keep
++// the name they have in the engine's source.
++static void GetSelfHostedCall(JSContext* cx, const FrameIter& iter,
++                              BuiltinCall* call) {
++  if (iter.isWasm() || !iter.isFunctionFrame() ||
++      !iter.script()->selfHosted()) {
++    return;
++  }
++  JSFunction* function = iter.callee(cx);
++  JSAtom* name = GetClonedSelfHostedFunctionName(function);
++  if (!name || function->maybePartialExplicitName() == name) return;
++  call->callee = function;
++  call->receiver = iter.thisArgument(cx);
++  if (call->receiver.isMagic()) call->receiver.setUndefined();
++  call->constructing = iter.isConstructing();
++}
++
+ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
+                                JS::StackCapture&& capture,
+                                HandleObject startAtObj) {
+@@ -1754,6 +1871,40 @@ bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
+     auto principals = iter.realm()->principals();
+     MOZ_ASSERT_IF(framePtr && !iter.isWasm(), iter.pc());
+ 
++    // A built-in function called by this frame is younger than it.
++    if (captureAwaiters && cx->embedderBuiltinFrameFilter) {
++      BuiltinCall native(cx), selfHosted(cx);
++      GetNativeCall(iter, &native);
++      GetSelfHostedCall(cx, iter, &selfHosted);
++      bool satisfied = false;
++      for (const BuiltinCall* call : {&native, &selfHosted}) {
++        if (!call->callee) continue;
++        if (!seenStartAt) {
++          // matchCallee below finds a self-hosted start.
++          seenStartAt = call == &native && call->callee.get() == startAt.get();
++          continue;
++        }
++        if (!cx->embedderBuiltinFrameFilter(call->callee,
++                                            stackChain.empty())) {
++          continue;
++        }
++        if (!stackChain.emplaceBack(
++                cx->runtime()->emptyString, 0, 0,
++                JS::TaggedColumnNumberOneOrigin(), nullptr, nullptr, nullptr,
++                principals, false, Nothing(), nullptr, nullptr,
++                SavedFrame::KandeloSourceKind::Builtin)) {
++          return false;
++        }
++        stackChain[stackChain.length() - 1].setCall(
++            call->receiver, call->callee, call->constructing);
++        satisfied = captureIsSatisfied(cx, principals,
++                                       cx->runtime()->emptyString, capture);
++        if (satisfied) break;
++        capture.as<JS::MaxFrames>().maxFrames--;
++      }
++      if (satisfied) break;
++    }
++
+     // If we haven't yet seen the start, then don't add anything to the stack
+     // chain.
+     const bool framePushed =

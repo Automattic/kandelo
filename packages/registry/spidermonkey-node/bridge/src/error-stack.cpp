@@ -123,6 +123,11 @@ bool LimitHook(JSContext* cx, JS::HandleObject newTarget, uint32_t* limit, bool*
   if (newTarget && !startAfter) startAfter.set(newTarget);
   *handled = true; *limit = count < 0 ? 0 : uint32_t(count); return true;
 }
+// Whether a stack entry is a built-in function, which has no script.
+bool IsBuiltinSite(JSContext* cx, JS::HandleObject frame) {
+  auto* raw = js::CheckedUnwrapDynamic(frame, cx, false);
+  return raw && raw->is<js::SavedFrame>() && IsBuiltinFrame(raw->as<js::SavedFrame>());
+}
 JSObject* Frame(JSContext* cx, JS::HandleValue receiver) {
   if (!receiver.isObject() || JS::GetClass(&receiver.toObject()) != &kSite ||
       !JS::GetReservedSlot(&receiver.toObject(), SiteFrame).isObject()) {
@@ -440,7 +445,39 @@ bool SiteMethodName(JSContext* cx, unsigned argc, JS::Value* vp) {
   return SiteCallName(cx, JS::CallArgsFromVp(argc, vp), false);
 }
 
+// The name of the built-in function of a stack entry, in this realm. A bound
+// or wrapped function never gets here: the engine reports the real one.
+bool BuiltinName(JSContext* cx, JS::HandleObject site, JS::MutableHandleString name) {
+  name.set(nullptr);
+  JS::RootedObject callee(cx, JS::GetReservedSlot(site, SiteCallee).toObjectOrNull());
+  callee = callee ? js::CheckedUnwrapDynamic(callee, cx) : nullptr;
+  if (!callee || !callee->is<JSFunction>()) return !JS_IsExceptionPending(cx);
+  {
+    JSAutoRealm realm(cx, callee);
+    JS::RootedFunction function(cx, &callee->as<JSFunction>());
+    if (!JS_GetFunctionId(cx, function, name)) return false;
+  }
+  JS::RootedValue value(cx);
+  if (!name) return true;
+  value.setString(name);
+  if (!JS_WrapValue(cx, &value)) return false;
+  name.set(value.toString());
+  return true;
+}
+// "Array.map (<anonymous>)" or "new Promise (<anonymous>)".
+JSString* FormatBuiltinSite(JSContext* cx, JS::HandleObject site) {
+  JS::RootedString name(cx);
+  CallNames names(cx);
+  if (!BuiltinName(cx, site, &name) || !ReadCallNames(cx, site, names, true, true)) return nullptr;
+  js::JSStringBuilder text(cx);
+  const bool named = (name && name->length()) || names.type || names.constructing;
+  if ((named && (!AppendCallName(cx, text, name, names) || !text.append(" ("))) ||
+      !text.append("<anonymous>") || (named && !text.append(')'))) return nullptr;
+  return text.finishString();
+}
+
 JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject site) {
+  if (IsBuiltinSite(cx, frame)) return FormatBuiltinSite(cx, site);
   JS::SavedPromiseCombinator combinator;
   if (!ReadPromiseCombinator(cx, frame, &combinator)) return nullptr;
   if (const char* name = PromiseCombinatorName(combinator.kind)) {
@@ -512,6 +549,14 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
     } else {
       args.rval().setNull();
     }
+    return true;
+  }
+  if (IsBuiltinSite(cx, frame)) {
+    // Only its name is known; V8 has no file and no position either.
+    JS::RootedObject site(cx, &args.thisv().toObject());
+    JS::RootedString name(cx);
+    if (field == FunctionName && !BuiltinName(cx, site, &name)) return false;
+    if (name) args.rval().setString(name); else args.rval().setNull();
     return true;
   }
   const auto* record = VisibleRecord(cx, frame);
@@ -664,7 +709,8 @@ JSObject* Trace(JSContext* cx, JS::HandleObject state, JS::HandleObject capture)
       JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return nullptr;
     }
     JS::RootedValue filename(cx);
-    if (!JS_GetElement(cx, files, sourceId, &filename)) return nullptr;
+    if (IsBuiltinSite(cx, frame)) filename.setNull();
+    else if (!JS_GetElement(cx, files, sourceId, &filename)) return nullptr;
     if (filename.isUndefined()) {
       // A suspended caller's script need not be on the live stack. Its
       // SavedFrame retains the source captured at the suspension point.

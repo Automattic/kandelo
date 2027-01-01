@@ -20,7 +20,8 @@ Local<StackTrace> NativeSavedStack(Frame& frame,JS::HandleObject input,int count
     // Async ancestry is preserved by the VM, but is not a live synchronous
     // frame. The native current-stack interface stops at that real boundary.
     if(saved.getAsyncCause())break;
-    if(!saved.isSelfHosted(frame.cx)){
+    // V8's StackTrace has script frames only.
+    if(!saved.isSelfHosted(frame.cx)&&!kandelo::node::IsBuiltinFrame(saved)){
       JS::RootedValue value(frame.cx,JS::ObjectValue(*cursor));
       if(!JS_WrapValue(frame.cx,&value)||!values.append(value))return {};
     }
