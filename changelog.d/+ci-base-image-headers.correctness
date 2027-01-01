@@ -1,0 +1,1 @@
+**The CI base image builds again.** Since the C headers became build outputs, bundling the host inside the image tried to generate them there and stopped at a missing script. See [the image's Dockerfile](https://github.com/Automattic/kandelo/blob/main/images/ci-base/Dockerfile).

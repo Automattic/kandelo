@@ -55,6 +55,10 @@ COPY host/package.json host/package-lock.json host/
 RUN --mount=type=cache,target=/root/.npm \
     cd host && nix develop path:/flake#ci-base-build --command npm ci --no-audit --no-fund
 COPY host host
+# build-ci-base-image.sh generated the host's constants. The bundle checks
+# them together with the C headers generated beside them.
+COPY libc/glue libc/glue
+COPY libc/musl-overlay libc/musl-overlay
 # The daemon runs from tsup's bundle (no TypeScript loader), with only the
 # host package's runtime dependencies beside it.
 RUN --mount=type=cache,target=/root/.npm \
