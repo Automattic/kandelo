@@ -1,0 +1,1 @@
+**A program's shared libraries are downloaded together again when an image fetches them on first use.** Kandelo asked for the libraries that a program names all at once, but for the ones those need one after another. PHP has 50 archives to fetch. With 40 ms of network delay its first start now takes 2.0 seconds instead of 2.9, and with 150 ms about 3 seconds instead of 6.8.
