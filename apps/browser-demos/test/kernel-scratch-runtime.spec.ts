@@ -46,15 +46,10 @@ if (largeVectorBytes <= CH_DATA_SIZE) {
 }
 
 for (const program of programs) {
-  test(`owned kernel scratch preserves ${program.arch} vector operations and chunked PTY input in Chromium`, async ({
+  test(`owned kernel scratch preserves ${program.arch} vector operations and chunked PTY input in the browser`, async ({
     page,
     baseURL,
-    browserName,
   }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

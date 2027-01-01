@@ -11,9 +11,7 @@ const programPath = resolve(
 test("initial, forked, replacement, and empty environments stay coherent", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   expect(baseURL).toBeTruthy();
 
   await page.goto(new URL("/pages/test-runner/", baseURL).href);

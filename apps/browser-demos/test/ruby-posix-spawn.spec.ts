@@ -218,9 +218,7 @@ test("Ruby uid 1000 selects upstream vfork in every browser engine", async ({
 test("Ruby execs through vfork and root retains ordinary fork", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "Chromium is the aggregate Ruby gate");
   test.skip(!artifactsAvailable, "The Ruby package artifacts are unavailable");
   test.setTimeout(600_000);
   if (!baseURL || !rubyBinaryPath) throw new Error("browser fixture unavailable");

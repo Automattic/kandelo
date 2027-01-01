@@ -28,12 +28,7 @@ const entries = [
 test("legacy browser boots receive rootfs-owned OpenSSL defaults", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

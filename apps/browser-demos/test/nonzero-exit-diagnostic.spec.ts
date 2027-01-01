@@ -15,12 +15,7 @@ const trapProgramPath = resolve(
 test("an ordinary nonzero browser process exit is not a host diagnostic", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const ambientDiagnostics: string[] = [];
@@ -56,12 +51,7 @@ test("an ordinary nonzero browser process exit is not a host diagnostic", async 
 test("a browser worker trap retains process failure context", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   await page.goto(new URL("/pages/test-runner/", baseURL).href);
@@ -85,7 +75,8 @@ test("a browser worker trap retains process failure context", async ({
   const diagnosticText = result.hostDiagnostics
     .map((diagnostic: { message: string }) => diagnostic.message)
     .join("\n");
-  expect(diagnosticText).toContain("RuntimeError");
+  // Each engine has its own words for it.
+  expect(diagnosticText).toMatch(/failed: .*unreachable/i);
   expect(diagnosticText).toContain('argv=["wasm_trap_test"]');
   expect(diagnosticText).toMatch(/last syscalls:\n\s+\[\d+(?::t\d+)?\] /);
 });

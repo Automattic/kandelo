@@ -8,15 +8,10 @@ const programPath = resolve(
   "../../../local-binaries/programs/wasm32/procfs-foreign-fd-stat.wasm",
 );
 
-test("procfs follows foreign fd metadata in Chromium", async ({
+test("procfs follows foreign fd metadata in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

@@ -11,12 +11,7 @@ const programPath = resolve(
 test("an inherited AF_UNIX listener keeps its queue across exec", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

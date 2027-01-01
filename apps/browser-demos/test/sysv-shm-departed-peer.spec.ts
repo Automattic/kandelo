@@ -28,12 +28,8 @@ test("SysV VM edits preserve the surviving ranges", async ({ page, baseURL }) =>
 // this proves a sole surviving attachment imports a departed child's writes
 // there too.
 test(
-  "SysV sole attachment sees a departed child's writes in Chromium",
-  async ({ page, baseURL, browserName }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
+  "SysV sole attachment sees a departed child's writes in the browser",
+  async ({ page, baseURL }) => {
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

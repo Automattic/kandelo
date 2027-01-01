@@ -11,12 +11,7 @@ const programPath = resolve(
 test("browser resolves pathname components and rejects an invalid initial cwd", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);

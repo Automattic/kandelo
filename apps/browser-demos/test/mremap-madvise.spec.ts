@@ -21,15 +21,10 @@ const programs = [
 ];
 
 for (const program of programs)
-  test(`mremap and madvise work in Chromium (${program.name})`, async ({
+  test(`mremap and madvise work in the browser (${program.name})`, async ({
     page,
     baseURL,
-    browserName,
   }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

@@ -36,12 +36,10 @@ interface StackProbeResult {
   iterations: number;
 }
 
-test("kernel allocations and reusable exports remain bounded under churn in Chromium", async ({
+test("kernel allocations and reusable exports remain bounded under churn in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   test.setTimeout(900_000);
   expect(baseURL).toBeTruthy();
 

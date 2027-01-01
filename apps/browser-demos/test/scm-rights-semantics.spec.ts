@@ -61,15 +61,10 @@ const semanticCases = [
 
 for (const guest of guests) {
   for (const semanticCase of semanticCases) {
-    test(`SCM_RIGHTS ${semanticCase.name} semantics use the actual ${guest.name} binary in Chromium`, async ({
+    test(`SCM_RIGHTS ${semanticCase.name} semantics use the actual ${guest.name} binary in the browser`, async ({
       page,
       baseURL,
-      browserName,
     }) => {
-      test.skip(
-        browserName !== "chromium",
-        "the aggregate browser gate uses Chromium",
-      );
       expect(baseURL).toBeTruthy();
 
       const runtimeErrors: string[] = [];

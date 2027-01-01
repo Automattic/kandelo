@@ -41,9 +41,7 @@ type AudioResult = AudioSnapshot & {
 test("the production AudioWorklet drains /dev/dsp after a trusted resume", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

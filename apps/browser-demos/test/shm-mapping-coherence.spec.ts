@@ -13,12 +13,8 @@ const programPath = resolve(
 // kernel worker as Node; this proves separate MAP_SHARED mappings of
 // kernel-owned files (/dev/shm, memfd, /tmp) converge there too.
 test(
-  "MAP_SHARED mappings of kernel-owned files converge in Chromium",
-  async ({ page, baseURL, browserName }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
+  "MAP_SHARED mappings of kernel-owned files converge in the browser",
+  async ({ page, baseURL }) => {
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];
@@ -65,12 +61,8 @@ const boundaryProgramPath = resolve(
 // memory.rs). The browser host reports the same quiescence as Node; every
 // writer must still reach its peer.
 test(
-  "MAP_SHARED stores reach peers under lazy pulls in Chromium",
-  async ({ page, baseURL, browserName }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
+  "MAP_SHARED stores reach peers under lazy pulls in the browser",
+  async ({ page, baseURL }) => {
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];
@@ -118,12 +110,8 @@ const procMapsProgramPath = resolve(
 // browser host must report the same lines Node does, including the file a
 // forked child inherited.
 test(
-  "/proc/self/maps reports mapping files and sharing in Chromium",
-  async ({ page, baseURL, browserName }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
+  "/proc/self/maps reports mapping files and sharing in the browser",
+  async ({ page, baseURL }) => {
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];
@@ -177,12 +165,8 @@ const fenceProgramPath = resolve(
 // as Node: read, sendfile, copy_file_range and a MAP_PRIVATE copy see a sole
 // writer's store, and a later pwrite or truncation lands after it.
 test(
-  "descriptor I/O sees and orders after MAP_SHARED stores in Chromium",
-  async ({ page, baseURL, browserName }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
+  "descriptor I/O sees and orders after MAP_SHARED stores in the browser",
+  async ({ page, baseURL }) => {
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

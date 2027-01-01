@@ -8,15 +8,10 @@ const programPath = resolve(
   "../../../local-binaries/programs/wasm32/sched-getaffinity.wasm",
 );
 
-test("sched_getaffinity preserves raw and libc semantics in Chromium", async ({
+test("sched_getaffinity preserves raw and libc semantics in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];
