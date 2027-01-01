@@ -124,7 +124,9 @@ waits_in "$1" poll-pipe poll-hangup poll-room poll-eventfd poll-timerfd poll-ter
 waits_in "$1" open timer-repeats timer-alarm timer-overrun timer-absolute timer-silent timer-ends sound-ends random-bytes
 echo "Wasmtime guest waited in calls on pipes, sockets, events, timers, a terminal, queues and semaphores"
 "$runner" image "$work/spawn.kandelo-disk" "$work/spawn.wasm"
-"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" -- spawn > "$work/stdout"
+# Enough memory for its programs at once, but not if one that never started keeps
+# what it had.
+"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" --memory-pages 1024 -- spawn > "$work/stdout"
 if [ "$(cat "$work/stdout")" != spawned ]; then
     echo "Wasmtime guest could not spawn other programs" >&2
     cat "$work/stdout" >&2
