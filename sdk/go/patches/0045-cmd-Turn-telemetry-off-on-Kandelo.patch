@@ -1,0 +1,24 @@
+cmd: Turn telemetry off on Kandelo
+
+Each Go tool counts events in a file that it maps as MAP_SHARED, and
+adds to a count with an atomic instruction on the mapping. Kandelo gives
+each process its own copy of a mapped file, so an atomic instruction in
+one process does not see what another did, and counts get lost. Go turns
+telemetry off on MIPS for the same reason.
+
+The mapping also slows every system call of a tool: see "cmd: Read files
+instead of mapping them on Kandelo". The compiler reads the clock twice
+for each pass over each function. Compiling 1,500 small functions took
+11 to 16 seconds inside Kandelo, and 3 to 4 seconds without the mapping.
+
+Drop this patch when processes share the memory of a mapped file.
+
+diff --git a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go b/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go
+--- a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go
++++ b/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go
+@@ -160,4 +160,5 @@
+ 	runtime.GOOS == "js" || // #60971
+ 	runtime.GOOS == "wasip1" || // #60971
+ 	runtime.GOOS == "plan9" || // https://github.com/golang/go/issues/57540#issuecomment-1470766639
++	runtime.GOOS == "kandelo" || // each process maps its own copy of a file
+ 	runtime.GOARCH == "mips" || runtime.GOARCH == "mipsle" // mips lacks cross-process 64-bit atomics
