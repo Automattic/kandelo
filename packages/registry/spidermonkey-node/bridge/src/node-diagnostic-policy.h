@@ -51,6 +51,15 @@ inline constexpr char kNullishPropertyWrite[] = "Cannot set properties of {1} (s
 inline constexpr char kAddPropertyNonExtensible[] = "Cannot add property {0}, object is not extensible";
 inline constexpr char kDefinePropertyNonExtensible[] =
     "Cannot define property {0}, object is not extensible";
+// V8's texts that several engine errors share.
+inline constexpr char kNullishToObject[] = "Cannot convert undefined or null to object";
+inline constexpr char kObjectToPrimitive[] = "Cannot convert object to primitive value";
+inline constexpr char kInvalidWeakMapKey[] = "Invalid value used as weak map key";
+inline constexpr char kInvalidWeakSetValue[] = "Invalid value used in weak set";
+// V8 names the class called without new. {0} is its name.
+inline constexpr Format kClassConstructorCall{
+    "Class constructor {0} cannot be invoked without 'new'", 1, ErrorKind::Type};
+inline constexpr char kAnonymousClassConstructorCall[] = "Class constructors cannot be invoked without 'new'";
 // V8's text for a BigInt past its size limit, a RangeError.
 inline constexpr char kBigIntTooBig[] = "Maximum BigInt size exceeded";
 inline constexpr char kProxyDefinePropertyNonConfigurable[] =

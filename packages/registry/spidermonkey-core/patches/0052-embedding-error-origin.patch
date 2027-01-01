@@ -10,7 +10,9 @@
 # JSMSG_GETTER_ONLY, and the target object when it reports
 # JSMSG_CANT_DELETE or JSMSG_READ_ONLY for a native object. js/src/vm/ArrayBufferObject.{h,cpp}
 # and SharedArrayObject.cpp record the constructor and "length" or
-# "maxByteLength" when the constructors reject a length.
+# "maxByteLength" when the constructors reject a length. jsapi.cpp also
+# records the array and the index for JSMSG_CANT_DEFINE_PAST_ARRAY_LENGTH,
+# and js/src/vm/Interpreter.cpp the class called without new.
 #
 # Reason: Node code and tests observe V8's messages for these errors, such
 # as "Cannot set property origin of [object URL] which has only a getter",
@@ -19,7 +21,9 @@
 # buffer length". The getter-only text names the holder, here
 # URL.prototype, not the assignment target, and ObjectOpResult keeps only
 # the error code, so the bridge cannot find the holder or the target
-# afterwards. The
+# afterwards. The same holds for "Cannot add property 2, object is not
+# extensible", V8's text for a push onto a frozen array, and for "Class
+# constructor Server cannot be invoked without 'new'". The
 # buffer-length errors share error numbers with unrelated failures, so the
 # number alone does not say which argument was rejected. Node tests
 # parallel/test-whatwg-url-custom-properties,
@@ -86,7 +90,7 @@
  bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
                                       HandleId id) {
    static_assert(unsigned(OkCode) == unsigned(JSMSG_NOT_AN_ERROR),
-@@ -169,6 +188,19 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+@@ -169,6 +188,21 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
      return ReportValueError(cx, code_, JSDVG_IGNORE_STACK, val, nullptr);
    }
  
@@ -95,11 +99,13 @@
 +    if (NativeObject* holder = GetterOnlyHolder(cx, obj, id)) {
 +      origin.emplace(cx, nullptr, nullptr, holder, id);
 +    }
-+  } else if ((code_ == JSMSG_CANT_DELETE || code_ == JSMSG_READ_ONLY) &&
++  } else if ((code_ == JSMSG_CANT_DELETE || code_ == JSMSG_READ_ONLY ||
++              code_ == JSMSG_CANT_DEFINE_PAST_ARRAY_LENGTH) &&
 +             obj->is<NativeObject>()) {
 +    // A refused [[Delete]] names its target. A refused [[Set]] of a
 +    // read-only property names the receiver, as V8 does, even when the
-+    // read-only property is inherited.
++    // read-only property is inherited. An index refused for an array of
++    // fixed length names the array.
 +    origin.emplace(cx, nullptr, nullptr, obj, id);
 +  }
 +
@@ -229,6 +235,19 @@
  // The inheritance hierarchy for the various classes relating to typed arrays
  // is as follows.
  //
+--- a/js/src/vm/Interpreter.cpp
++++ b/js/src/vm/Interpreter.cpp
+@@ -637,6 +637,10 @@ bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args,
+ 
+   // Calling class constructors throws an error from the callee's realm.
+   if (construct != CONSTRUCT && fun->isClassConstructor()) {
++    // The error text does not name the class; let an embedding see which it
++    // was.
++    AutoErrorOrigin origin(cx, fun, nullptr, nullptr,
++                           JS::PropertyKey::Void());
+     JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                               JSMSG_CANT_CALL_CLASS_CONSTRUCTOR);
+     return false;
 --- a/js/src/vm/JSContext.cpp
 +++ b/js/src/vm/JSContext.cpp
 @@ -647,6 +647,22 @@ static void PrintErrorImpl(FILE* file, JS::ConstUTF8CharsZ toStringResult,

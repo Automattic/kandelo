@@ -932,6 +932,80 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Programs show these messages, match them and compare them in tests, and
+  // people search for them. The engine words them its own way; the bridge
+  // rewrites them. The expected values are the first lines of what host Node
+  // 26.5 reports for the same expressions.
+  it("reports common mistakes in V8's words", async () => {
+    const cases: [expression: string, error: string][] = [
+      ["Object.keys(undefined)", "TypeError: Cannot convert undefined or null to object"],
+      ["Object.prototype.hasOwnProperty.call(null, 'a')", "TypeError: Cannot convert undefined or null to object"],
+      ["delete null.x", "TypeError: Cannot convert undefined or null to object"],
+      ["BigInt(null)", "TypeError: Cannot convert null to a BigInt"],
+      ["BigInt(1.5)", "RangeError: The number 1.5 cannot be converted to a BigInt because it is not an integer"],
+      ["new BigInt64Array(1).fill(1)", "TypeError: Cannot convert 1 to a BigInt"],
+      ["1n + 1", "TypeError: Cannot mix BigInt and other types, use explicit conversions"],
+      ["+1n", "TypeError: Cannot convert a BigInt value to a number"],
+      ["Math.max(1n)", "TypeError: Cannot convert a BigInt value to a number"],
+      ["1n >> 1", "TypeError: Cannot mix BigInt and other types, use explicit conversions"],
+      ["1n >>> 1n", "TypeError: BigInts have no unsigned right shift, use >> instead"],
+      ["1n / 0n", "RangeError: Division by zero"],
+      ["1n ** -1n", "RangeError: Exponent must be positive"],
+      ["+Symbol()", "TypeError: Cannot convert a Symbol value to a number"],
+      ["`${Object.create(null)}`", "TypeError: Cannot convert object to primitive value"],
+      ["+{ toString() { return {}; }, valueOf() { return {}; } }", "TypeError: Cannot convert object to primitive value"],
+      ["`${{ [Symbol.toPrimitive]() { return {}; } }}`", "TypeError: Cannot convert object to primitive value"],
+      ["(() => { const c = 1; c = 2; })()", "TypeError: Assignment to constant variable."],
+      ["(() => { q; let q; })()", "ReferenceError: Cannot access 'q' before initialization"],
+      ["(() => { ünï; let ünï; })()", "ReferenceError: Cannot access 'ünï' before initialization"],
+      ["new (class extends Object { constructor() { this.x; } })()", "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor"],
+      ["new (class extends Object { constructor() { super(); super(); } })()", "ReferenceError: Super constructor may only be called once"],
+      ["new (class extends Object { constructor() { return 1; } })()", "TypeError: Derived constructors may only return object or undefined"],
+      ["(class Server {})()", "TypeError: Class constructor Server cannot be invoked without 'new'"],
+      ["[1].map(class Größe {})", "TypeError: Class constructor Größe cannot be invoked without 'new'"],
+      ["({ f: class {} }).f()", "TypeError: Class constructor f cannot be invoked without 'new'"],
+      ["(class {})()", "TypeError: Class constructors cannot be invoked without 'new'"],
+      ["Object.freeze([1, 2]).push(3)", "TypeError: Cannot add property 2, object is not extensible"],
+      ["(() => { const o = {}; Object.setPrototypeOf(o, Object.create(o)); })()", "TypeError: Cyclic __proto__ value"],
+      ["(() => { const g = (function* () { g.next(); })(); g.next(); })()", "TypeError: Generator is already running"],
+      ["'abc' in 'def'", "TypeError: Cannot use 'in' operator to search for 'abc' in def"],
+      ["'a b' in 'it\\'s \"x\"'", "TypeError: Cannot use 'in' operator to search for 'a b' in it's \"x\""],
+      ["new Array(-1)", "RangeError: Invalid array length"],
+      ["[].reduce((a) => a)", "TypeError: Reduce of empty array with no initial value"],
+      ["[1].forEach()", "TypeError: undefined is not a function"],
+      ["decodeURIComponent('%')", "URIError: URI malformed"],
+      ["new Date(NaN).toISOString()", "RangeError: Invalid time value"],
+      ["new Intl.DateTimeFormat('en').format(NaN)", "RangeError: Invalid time value"],
+      ["JSON.stringify((() => { const a = {}; a.a = a; return a; })())", "TypeError: Converting circular structure to JSON"],
+      ["JSON.stringify({ a: 1n })", "TypeError: Do not know how to serialize a BigInt"],
+      ["(1).toString(99)", "RangeError: toString() radix argument must be between 2 and 36"],
+      ["String.fromCodePoint(-1)", "RangeError: Invalid code point -1"],
+      ["'a'.normalize('x')", "RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD."],
+      ["'x'.replaceAll(/a/, '')", "TypeError: String.prototype.replaceAll called with a non-global RegExp argument"],
+      ["'x'.matchAll(/a/)", "TypeError: String.prototype.matchAll called with a non-global RegExp argument"],
+      ["'a'.localeCompare('b', 'x_y')", "RangeError: Invalid language tag: x_y"],
+      ["new DataView(new ArrayBuffer(1)).getInt32(0)", "RangeError: Offset is outside the bounds of the DataView"],
+      ["new WeakMap().set('k', 1)", "TypeError: Invalid value used as weak map key"],
+      ["new WeakSet([1])", "TypeError: Invalid value used in weak set"],
+      ["new WeakRef(1)", "TypeError: WeakRef: invalid target"],
+    ];
+    const result = await runNode(
+      `for (const source of ${JSON.stringify(cases.map(([source]) => source))}) {
+        try { (0, eval)(source); console.log(JSON.stringify("no error")) }
+        catch (e) { console.log(JSON.stringify(e.name + ": " + e.message)) }
+      }
+      const self = new Promise((resolve) => setImmediate(() => resolve(self)));
+      self.catch((e) => console.log(JSON.stringify(e.name + ": " + e.message)));`,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const reported = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(cases.map(([source], index) => [source, reported[index]])).toEqual(cases);
+    expect(reported.slice(cases.length)).toEqual([
+      "TypeError: Chaining cycle detected for promise #<Promise>",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 says what JSON.parse expected and where. Node's REPL prints this text
   // (test/parallel/test-repl.js) and programs show it to their users. The
   // expected values are those host Node 26.5 reports for the same texts;
