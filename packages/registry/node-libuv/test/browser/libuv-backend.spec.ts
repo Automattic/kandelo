@@ -49,9 +49,9 @@ test("real libuv loop backend", async ({ page, baseURL, browser }, testInfo) => 
     expect(row.hostDiagnostics).toEqual([]);
     const rows = row.stdout.trim().split("\n").map((line) => JSON.parse(line));
     const summary = rows.pop();
-    expect(summary).toEqual({ kind: "libuv-backend-controls", cases: 19, failures: 0 });
-    expect(rows).toHaveLength(19);
-    expect(new Set(rows.map((item) => item.case)).size).toBe(19);
+    expect(summary).toEqual({ kind: "libuv-backend-controls", cases: 20, failures: 0 });
+    expect(rows).toHaveLength(20);
+    expect(new Set(rows.map((item) => item.case)).size).toBe(20);
     expect(rows.every((item) => item.status === "pass")).toBe(true);
     await Promise.all(responses);
     expect(resources.some((item) => item.sha256 === identity(program).sha256)).toBe(true);

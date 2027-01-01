@@ -1,4 +1,4 @@
-//! A write to a lazy file must keep its bytes. It answers `ENOMEM` when the
+//! A write to a lazy file must keep its bytes. It answers `ENOSPC` when the
 //! kernel heap cannot hold them, and leaves the file as it was. A read only
 //! caches them, and succeeds either way.
 //!
@@ -333,10 +333,11 @@ fn a_full_heap_never_traps_and_lazy_files_stay_usable() {
         assert_eq!(second.as_deref(), Ok(expected));
     }
 
-    // A write has to keep the whole file. Without room for it nothing changes.
+    // A write has to keep the whole file. Files leave memory to the kernel, so without room for it the disk is full,
+    // and nothing changes.
     for (uri, archive) in [(b"test:big".as_slice(), None), (b"test:deflate", Some(&archive[..]))] {
         image(uri, archive, &member);
-        assert_eq!(write_with_headroom(MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
+        assert_eq!(write_with_headroom(MEMBER_BYTES / 2, &mut host), Err(Errno::ENOSPC));
         assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host).as_deref(), Ok(expected));
         assert_eq!(write_with_headroom(usize::MAX / 2, &mut host), Ok(1));
         let mut changed = expected.to_vec();
