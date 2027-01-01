@@ -1,5 +1,5 @@
-# Node observes the await reaction that resumes a frame. The default
-# SavedFrame parent remains in use for other stack captures.
+# Node observes the await reaction that resumes a frame, after the frame's real
+# callers. The default SavedFrame parent remains in use for other stack captures.
 --- a/js/src/vm/SavedStacks.cpp
 +++ b/js/src/vm/SavedStacks.cpp
 @@ -1573,7 +1573,11 @@
@@ -11,7 +11,7 @@
 +      capture.is<JS::MaxFrames>() && capture.as<JS::MaxFrames>().includeAwaiters;
 +  const uint32_t visibleLimit =
 +      captureAwaiters ? capture.as<JS::MaxFrames>().maxFrames : 0;
-+  bool reachedAwaitBoundary = false;
++  const bool followsAwaiters = captureAwaiters && cx->activeErrorStackJob;
    RootedField<LocationValue, 1> location(roots);
    RootedField<JSAtom*, 2> displayAtom(roots);
    RootedField<JSAtom*, 3> causeAtom(roots);
@@ -28,28 +28,33 @@
        auto sourceKind = iter.isWasm() ? SavedFrame::KandeloSourceKind::Wasm
                                        : CaptureScriptKind(iter.script());
        RefPtr<NativeFrameMetadata> metadata;
-@@ -1723,6 +1729,13 @@
-       break;
-     }
+@@ -1710,10 +1716,17 @@
+     // stack.
+     //
+     // Captures using FirstSubsumedFrame expect us to ignore async parents.
++    //
++    // An Error made in a promise job keeps its real callers, as in V8: the
++    // code that runs the jobs is on the JavaScript stack. The functions that
++    // await the job follow them. Those come from the pending await reactions,
++    // and not from the place where a promise was allocated. See
++    // CaptureSimpleStackTrace:
++    // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/execution/isolate.cc
+     bool hasAsyncStackToAdopt =
+         iter.activation() != &activation && activation.asyncStack() &&
+         (activation.asyncCallIsExplicit() || iter.done()) &&
+-        !capture.is<JS::FirstSubsumedFrame>();
++        !capture.is<JS::FirstSubsumedFrame>() && !followsAwaiters;
  
-+    if (hasAsyncStackToAdopt && captureAwaiters && cx->activeErrorStackJob) {
-+      // The ordinary SavedFrame parent at this boundary comes from promise
-+      // allocation. Node error stacks follow the pending await reaction here.
-+      reachedAwaitBoundary = true;
-+      break;
-+    }
-+
-     if (hasAsyncStackToAdopt) {
-       // Atomize the async cause string. There should only be a few
-       // different strings used.
+     // If we're censoring the stack for Error.captureStackTrace we also
+     // don't want to re-parent an empty stack trace, so make sure
 @@ -1776,12 +1789,14 @@
      }
    }
  
 -  if (seenStartAt && iter.done() && capture.is<JS::MaxFrames>() &&
 -      capture.as<JS::MaxFrames>().includeAwaiters && cx->activeErrorStackJob) {
-+  if (seenStartAt && captureAwaiters && cx->activeErrorStackJob &&
-+      (iter.done() || reachedAwaitBoundary) && stackChain.length() < visibleLimit) {
++  if (seenStartAt && followsAwaiters && iter.done() &&
++      stackChain.length() < visibleLimit) {
      RootedObject job(cx, cx->activeErrorStackJob.ref()->get());
      RootedObjectVector generators(cx);
 -    if (job && !GetAwaitingGenerators(cx, job, capture.as<JS::MaxFrames>().maxFrames,

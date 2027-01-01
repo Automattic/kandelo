@@ -548,6 +548,32 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // A resumed async function has real callers too: the code that runs the
+  // promise jobs. V8 lists them before the functions that await it, as the
+  // snapshot of async_error_nexttick_main.js has it. Host Node 26.5 prints the
+  // expected values:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/fixtures/errors/async_error_nexttick_main.snapshot
+  it("lists the real callers of a resumed async function before its awaiting callers", async () => {
+    const result = await runNode(`
+      const show = (label, stack) => console.log(label + ":" + stack.split("\\n").slice(1).map((line) => line.trim().replace(/ \\(.*/, "")).join("|"));
+      async function leaf() { await 0; show("await", new Error("x").stack); }
+      async function caller() { await leaf(); }
+      async function hidden() { await 0; const e = {}; Error.captureStackTrace(e, hidden); show("captured", e.stack); }
+      async function outer() { await hidden(); }
+      process.nextTick(() => {
+        caller();
+        outer();
+        Promise.resolve().then(function callback() { show("then", new Error("x").stack); });
+      });
+    `);
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "await:at leaf|at process.processTicksAndRejections|at async caller",
+      "captured:at process.processTicksAndRejections|at async outer",
+      "then:at callback|at process.processTicksAndRejections",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 captures a new Error's stack as Error.captureStackTrace(error, new.target)
   // would: frames through the newest new.target frame are left out, so Error
   // subclass constructors never appear, and no frames remain when new.target
