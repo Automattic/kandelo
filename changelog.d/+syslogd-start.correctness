@@ -1,0 +1,1 @@
+**No false alarm from the system log.** Now and then a computer said at its start that the system log daemon had failed to start, although it was running. The message no longer comes when nothing is wrong.
