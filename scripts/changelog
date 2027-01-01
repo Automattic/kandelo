@@ -196,6 +196,13 @@ def prepare(day, preview):
     print(f"Prepared {identifier}; review the update and commit all changelog changes.")
 
 
+def contains(commit, source):
+    """Whether `commit` is on this branch and has the changes up to `source`."""
+    return all(subprocess.run(["git", "merge-base", "--is-ancestor", older, newer],
+                              cwd=ROOT, stderr=subprocess.DEVNULL).returncode == 0
+               for older, newer in ((source, commit), (commit, "HEAD")))
+
+
 def publish(identifier, repository):
     identifier = update_id(identifier)
     check()
@@ -216,14 +223,18 @@ def publish(identifier, repository):
             raise ValueError(f"GitHub lookup failed: {result.stderr.strip()}")
         return json.loads(result.stdout)
 
+    # The tag names the commit that publishes: the tested tip of main. WHY not
+    # the update's source: nobody tested that commit by itself, and GitHub
+    # refuses a workflow's token a tag on a commit whose workflow files are
+    # no longer on a branch.
     # Never move an existing tag or edit a published update on a retry.
     ref = api(f"git/ref/tags/{tag}")
     if ref is None:
         subprocess.run(["gh", "api", "--method", "POST", f"repos/{repository}/git/refs",
-                        "-f", f"ref=refs/tags/{tag}", "-f", f"sha={metadata['source']}"],
+                        "-f", f"ref=refs/tags/{tag}", "-f", f"sha={git('rev-parse', 'HEAD')}"],
                        check=True, stdout=sys.stderr)
-    elif ref["object"]["type"] != "commit" or ref["object"]["sha"] != metadata["source"]:
-        raise ValueError(f"existing tag {tag} does not identify the update source")
+    elif ref["object"]["type"] != "commit" or not contains(ref["object"]["sha"], metadata["source"]):
+        raise ValueError(f"existing tag {tag} names no commit of this branch with the update's changes")
     release = api(f"releases/tags/{tag}")
     if release is not None:
         if release["draft"] or (release.get("body") or "").strip() != body:

@@ -261,13 +261,15 @@ required PR checks before merging. No personal token is required for local
 preparation.
 
 On `main`, **Publish changelog updates** publishes newly added update files
-as GitHub Releases under `kandelo-update-YYYY.MM.DD`. Tags point to the pinned
-source commit, and update releases do not replace GitHub's latest software
+as GitHub Releases under `kandelo-update-YYYY.MM.DD`. A tag names the commit
+of `main` that published the update. That commit was tested; it holds the
+update's changes and can hold later ones. The update's text links the exact
+source that it describes. Update releases do not replace GitHub's latest software
 release. Existing tags/releases are checked rather than overwritten; reruns
 can finish an interrupted publication. A manual dispatch retries a selected
 update. Promotion must preserve the pinned source ancestry, as required by
-the development workflow. Hosted behavior still needs verification after
-the CI transition and operator enablement.
+the development workflow. The updates 2026.11.08 and 2026.11.10 were tagged at
+their source.
 
 The documentation page ships with the normal guide publication. This change
 does not introduce a separate website deployment.

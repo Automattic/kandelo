@@ -260,7 +260,7 @@ Additional package details for the same outcome.
         bin_dir = self.repo / "fake-bin"
         bin_dir.mkdir()
         state_file = self.repo / "github-state.json"
-        state_file.write_text(json.dumps({"source": self.source, "calls": []}))
+        state_file.write_text(json.dumps({"calls": []}))
         gh = bin_dir / "gh"
         gh.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -277,7 +277,7 @@ def finish(value=None, error=None):
 if state.get("fail"):
     finish(error="HTTP 503 service unavailable")
 if args[:3] == ["api", "--method", "POST"]:
-    state["tag"] = state["source"]
+    state["tag"] = args[-1].removeprefix("sha=")
     finish({})
 elif args[0] == "api" and "/git/ref/tags/" in args[1]:
     if "tag" not in state:
@@ -299,6 +299,9 @@ else:
 
     def test_publication_retries_without_overwriting(self):
         self.prepare()
+        self.commit("Changelog: Prepare the update")
+        published = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(published, self.source)
         state_file = self.fake_github()
         self.run_cli("publish", "2026.11.09", "--repo", "example/project")
         state = json.loads(state_file.read_text())
@@ -306,10 +309,17 @@ else:
         self.assertEqual(len(creates), 1)
         self.assertIn("--verify-tag", creates[0])
         self.assertIn("--latest=false", creates[0])
-        self.assertEqual(state["tag"], self.source)
+        self.assertEqual(state["tag"], published)
+        # A retry after the branch has moved on keeps the tag.
+        self.commit("Kernel: A later change")
         self.run_cli("publish", "2026.11.09", "--repo", "example/project")
         state = json.loads(state_file.read_text())
+        self.assertEqual(state["tag"], published)
         self.assertEqual(sum(c[:2] == ["release", "create"] for c in state["calls"]), 1)
+        # Earlier updates were tagged at their source.
+        state["tag"] = self.source
+        state_file.write_text(json.dumps(state))
+        self.run_cli("publish", "2026.11.09", "--repo", "example/project")
         state["release"] = "Different published text"
         state_file.write_text(json.dumps(state))
         self.assertIn("refusing to overwrite", self.run_cli("publish", "2026.11.09", "--repo", "example/project", ok=False).stderr)
@@ -317,8 +327,9 @@ else:
     def test_publication_refuses_wrong_tag_and_uncertain_lookup(self):
         self.prepare()
         state_file = self.fake_github()
-        for extra in ({"tag": "0" * 40}, {"fail": True}):
-            state_file.write_text(json.dumps({"source": self.source, "calls": [], **extra}))
+        before_source = self.git("rev-parse", f"{self.source}^")
+        for extra in ({"tag": "0" * 40}, {"tag": before_source}, {"fail": True}):
+            state_file.write_text(json.dumps({"calls": [], **extra}))
             self.run_cli("publish", "2026.11.09", "--repo", "example/project", ok=False)
             calls = json.loads(state_file.read_text())["calls"]
             self.assertFalse(any(c[:2] == ["release", "create"] or "POST" in c for c in calls))
