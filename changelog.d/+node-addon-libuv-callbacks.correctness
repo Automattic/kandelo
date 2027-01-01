@@ -1,0 +1,4 @@
+**Older Node addons that pass libuv a one-argument callback no longer crash.**
+Some C++ addons cast a callback to a libuv type that takes one more argument.
+macOS, Linux and the BSDs ignore the extra argument; Kandelo's libuv now does
+too.
