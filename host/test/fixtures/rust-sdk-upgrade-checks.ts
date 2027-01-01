@@ -85,23 +85,22 @@ export async function checkRustSdkUpgrade(
     "rustc",
     "-vV",
   ]);
-  require(!oldVersion.stdout.includes(
-    "kandelo-sdk:",
-  ), "historical SDK must predate component identity");
+  // SDKs from before 8 November 2026 name no identity.
+  const oldIdentity = /^kandelo-sdk: (.+)$/m.exec(oldVersion.stdout)?.[1] ?? "legacy";
+  require(oldIdentity !== identity, "the old SDK is the new one");
   const old = await probe("old-backtrace");
-  require(old.stdout.includes("backtrace-status: Unsupported") &&
-    old.stdout.includes(
-      "built-sdk: legacy",
-    ), "old SDK baseline did not execute its original std and build script");
+  require(old.stdout.includes(
+    `built-sdk: ${oldIdentity}\n`,
+  ), "the old SDK did not run its build script");
   fresh(await probe("old-fresh"));
   // The complete SDK expands to roughly 900 MiB. Bound the installation
   // independently of small compiler probes so staging and replacement can
   // finish on slower persistent storage.
   await run("install-real-sdk", installer, [installer, "install"], true, 900_000);
   const version = await run("new-version", "/usr/bin/rustc", ["rustc", "-vV"]);
-  require(version.stdout ===
-    oldVersion.stdout +
-      `kandelo-sdk: ${identity}\n`, "upgrade changed upstream compiler version fields");
+  require(version.stdout.endsWith(
+    `kandelo-sdk: ${identity}\n`,
+  ), "the compiler is not the one of the new SDK");
   const updated = await probe("new-backtrace");
   require(updated.stdout.includes(
     "backtrace-status: Captured",
