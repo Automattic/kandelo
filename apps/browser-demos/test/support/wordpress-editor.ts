@@ -6,12 +6,22 @@ export async function expectWordPressEditor(frame: FrameLocator): Promise<void> 
   const canvas = frame.frameLocator('iframe[name="editor-canvas"]');
   await expect(canvas.getByRole("textbox", { name: "Add title", exact: true }))
     .toBeVisible({ timeout: 120_000 });
-  await expect.poll(() => frame.locator('link[rel="stylesheet"]').evaluateAll(links =>
-    links.every(link => {
-      const sheet = (link as HTMLLinkElement).sheet;
-      return sheet !== null && sheet.cssRules.length > 0;
-    }),
-  ), { timeout: 120_000, message: "WordPress editor stylesheets must contain parsed CSS rules" }).toBe(true);
+  await expect.poll(() => frame.locator('link[rel="stylesheet"]').evaluateAll(async links => {
+    for (const link of links as HTMLLinkElement[]) {
+      const sheet = link.sheet;
+      if (sheet === null) return false;
+      if (sheet.cssRules.length > 0) continue;
+      // WHY: WordPress 7.2 keeps deprecated style handles such as wp-nux and
+      // wp-reusable-blocks as empty files. A sheet without rules passes only
+      // when its file has none either, so a truncated or failed load still fails.
+      const source = await (await fetch(link.href)).text();
+      if (source.replace(/\/\*[\s\S]*?\*\//g, "").trim() !== "") return false;
+    }
+    return true;
+  }), {
+    timeout: 120_000,
+    message: "WordPress editor stylesheets must load and contain the CSS rules their files define",
+  }).toBe(true);
 }
 
 export async function publishWordPressPost(frame: FrameLocator, title: string): Promise<number> {
