@@ -226,6 +226,13 @@ pub struct Mapper<'a> {
     host_cwd: String,
 }
 
+fn check_same(guest: &str, native: &str) -> Result<(), String> {
+    if native == guest {
+        return Ok(());
+    }
+    Err(format!("{guest} is {native} on the build machine, and the compiler records the paths it uses"))
+}
+
 impl<'a> Mapper<'a> {
     pub fn new(map: &'a PathMap, guest_cwd: &'a str) -> Result<Mapper<'a>, String> {
         Ok(Mapper { map, guest_cwd, host_cwd: map.host_cwd(guest_cwd)? })
@@ -233,6 +240,17 @@ impl<'a> Mapper<'a> {
 
     pub fn host_cwd(&self) -> &str {
         &self.host_cwd
+    }
+
+    /// A path that names the same file under the same name on both systems, for
+    /// a compiler that writes the paths it reads into its output.
+    pub fn same(&self, path: &str, access: Access) -> Result<(), String> {
+        check_same(path, &self.path(path, access)?)
+    }
+
+    /// The same for the working directory, as the guest names it.
+    pub fn same_cwd(&self, guest_cwd: &str) -> Result<(), String> {
+        check_same(guest_cwd, &self.host_cwd)
     }
 
     /// A library search directory. libtool passes `-L/usr/lib` to every C++
@@ -867,7 +885,7 @@ pub fn plan(tool: Tool, args: &[String], guest_cwd: &str, map: &PathMap) -> Resu
             &["-t", "--radix", "-f", "--format", "--target", "-X"],
         ),
         // It has more to check than its arguments.
-        Tool::Rustc => Err("rustc is planned by delegate::rustc".into()),
+        Tool::Rustc | Tool::Go => Err("planned by delegate::rustc and delegate::go".into()),
     }
 }
 

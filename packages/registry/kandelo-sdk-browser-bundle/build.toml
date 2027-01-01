@@ -35,4 +35,5 @@ commit      = "UNPUBLISHED"
 # Revision 18 accepts -Werror in commands that link nothing.
 # Revision 19 ships the runtime of -fprofile-instr-generate.
 # Revision 20 ships kandelo-rustc-wrapper.
-revision    = 20
+# Revision 21 ships kandelo-go-tool.
+revision    = 21

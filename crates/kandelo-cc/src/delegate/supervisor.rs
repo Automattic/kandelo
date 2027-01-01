@@ -26,7 +26,7 @@
 //! guest process is gone and the tool is killed.
 
 use super::mapping::{self, Access, PathMap, Plan, Root, StdoutMode};
-use super::rustc;
+use super::{go, rustc};
 use super::sandbox::{self, Policy};
 use super::translate::{Translation, is_plain_path};
 use super::{MAX_FRAME_PAYLOAD, Tool, decode_fields, encode_fields, encode_frame, frame};
@@ -181,16 +181,34 @@ struct Config {
     programs: Vec<(String, String)>,
     /// Why no run can be delegated, when the host could not prepare.
     unavailable: Option<String>,
-    /// The build machine's rustc, its installation and its release, or why
-    /// it has none to offer.
-    rustc: Option<Rustc>,
+    /// The build machine's rustc, or why it has none to offer.
+    rustc: Option<Installed>,
     rustc_unavailable: Option<String>,
+    /// The same for the directory of its Go tools.
+    go_tools: Option<Installed>,
+    go_tools_unavailable: Option<String>,
 }
 
-#[derive(Clone)]
-struct Rustc {
-    program: String,
+/// What the operator named for guests to use, and the release it says it is.
+struct Installed {
+    path: String,
     release: String,
+}
+
+/// A program that is not the SDK driver, and the directory it may read for
+/// itself.
+struct Compiler {
+    program: String,
+    installation: String,
+}
+
+/// How a run is delegated.
+struct Decision {
+    tool: Tool,
+    map: PathMap,
+    plan: Plan,
+    /// What to run in place of the SDK driver.
+    compiler: Option<Compiler>,
 }
 
 /// What the guest asked, from its OPEN frame.
@@ -233,6 +251,11 @@ fn limit_value(text: &str) -> Result<u64, String> {
     text.parse().map_err(|_| format!("malformed resource limit {text:?}"))
 }
 
+fn installed(text: &str) -> Result<Installed, String> {
+    let (path, release) = text.split_once('\n').ok_or("malformed compiler field")?;
+    Ok(Installed { path: path.into(), release: release.into() })
+}
+
 fn parse_config(bytes: &[u8]) -> Result<Config, String> {
     let mut config = Config::default();
     for (key, value) in decode_fields(bytes)? {
@@ -273,11 +296,10 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
             "tmpdir" => config.tmpdir = Some(value),
             "glue-cache" => config.glue_cache = Some(value),
             "unavailable" => config.unavailable = Some(value),
-            "rustc" => {
-                let (program, release) = value.split_once('\n').ok_or("malformed rustc field")?;
-                config.rustc = Some(Rustc { program: program.into(), release: release.into() });
-            }
+            "rustc" => config.rustc = Some(installed(&value)?),
             "rustc-unavailable" => config.rustc_unavailable = Some(value),
+            "go-tools" => config.go_tools = Some(installed(&value)?),
+            "go-tools-unavailable" => config.go_tools_unavailable = Some(value),
             other => return Err(format!("unknown configuration field {other:?}")),
         }
     }
@@ -486,9 +508,9 @@ fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Pol
     Ok((policy, plugin))
 }
 
-/// What the native rustc may read and write: the guest's shared
-/// directories, and its own installation.
-fn rustc_policy(map: &PathMap, rustc: &Rustc) -> Policy {
+/// What a compiler that is not the SDK driver may read and write: the guest's
+/// shared directories, and its own installation.
+fn compiler_policy(map: &PathMap, compiler: &Compiler) -> Policy {
     let mut policy = Policy::default();
     policy.allow_system();
     for root in map.roots() {
@@ -498,10 +520,7 @@ fn rustc_policy(map: &PathMap, rustc: &Rustc) -> Policy {
             policy.allow_read(&root.host);
         }
     }
-    let real = std::fs::canonicalize(&rustc.program).unwrap_or_else(|_| rustc.program.clone().into());
-    if let Some(prefix) = real.parent().and_then(Path::parent) {
-        policy.allow_read(&prefix.to_string_lossy());
-    }
+    policy.allow_read(&compiler.installation);
     policy
 }
 
@@ -584,7 +603,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
 /// Whether this run may be delegated, and how: the operator's program list,
 /// the guest's environment, and a translation of every path it names.
 /// Whether the tool can be confined is decided after this (`confine`).
-fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), String> {
+fn decide(config: &Config, request: &Request) -> Result<Decision, String> {
     if let Some(reason) = &config.unavailable {
         return Err(format!("delegation is unavailable: {reason}"));
     }
@@ -602,8 +621,10 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
     }
     let tool = Tool::from_driver_name(&request.name)
         .ok_or_else(|| format!("{} is not a delegated SDK tool", request.name))?;
-    if tool == Tool::Rustc {
-        return decide_rustc(config, request);
+    match tool {
+        Tool::Rustc => return decide_rustc(config, request),
+        Tool::Go => return decide_go(config, request),
+        _ => {}
     }
     if let Some(reason) = mapping::environment_refusal(&request.env) {
         return Err(reason);
@@ -619,11 +640,11 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
         plan.local_dirs = mapping::local_dirs(&map, &request.cwd, &request.searched_dirs)?;
         plan.library_path = mapping::library_path(&map, &request.cwd, &request.env)?;
     }
-    Ok((tool, map, plan))
+    Ok(Decision { tool, map, plan, compiler: None })
 }
 
 /// The same for the Rust compiler (`delegate::rustc`).
-fn decide_rustc(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), String> {
+fn decide_rustc(config: &Config, request: &Request) -> Result<Decision, String> {
     let Some(native) = &config.rustc else {
         return Err(config.rustc_unavailable.clone().unwrap_or_else(|| "this build machine has no rustc for guests".into()));
     };
@@ -632,7 +653,30 @@ fn decide_rustc(config: &Config, request: &Request) -> Result<(Tool, PathMap, Pl
     let mapper = mapping::Mapper::new(&map, &request.cwd)?;
     let plan = rustc::plan(&mapper, &request.rustc, &request.args, &request.cwd, tmpdir)?;
     rustc::check_release(rustc::sysroot(&request.rustc)?, &native.release)?;
-    Ok((Tool::Rustc, map, plan))
+    let program = native_path(&native.path)?;
+    let installation = program.parent().and_then(Path::parent).unwrap_or(&program).to_string_lossy().into_owned();
+    let compiler = Some(Compiler { program: program.to_string_lossy().into_owned(), installation });
+    Ok(Decision { tool: Tool::Rustc, map, plan, compiler })
+}
+
+/// The same for Go's tools (`delegate::go`), whose path is the first argument.
+fn decide_go(config: &Config, request: &Request) -> Result<Decision, String> {
+    let Some(native) = &config.go_tools else {
+        return Err(config.go_tools_unavailable.clone().unwrap_or_else(|| "this build machine has no Go tools for guests".into()));
+    };
+    let (path, args) = request.args.split_first().ok_or("no Go tool is named")?;
+    let map = PathMap::new(config.roots.clone())?;
+    let plan = go::plan(&mapping::Mapper::new(&map, &request.cwd)?, path, args, &request.env, &request.cwd)?;
+    let (root, tool) = go::tool(path)?;
+    go::check_release(root, &native.release)?;
+    let installation = native_path(&native.path)?.to_string_lossy().into_owned();
+    let compiler = Some(Compiler { program: format!("{installation}/{tool}"), installation });
+    Ok(Decision { tool: Tool::Go, map, plan, compiler })
+}
+
+/// Where an installation is, without links, which the sandbox would refuse.
+fn native_path(path: &str) -> Result<std::path::PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))
 }
 
 /// One frame from the guest; `None` at the end of its connection.
@@ -946,15 +990,15 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         .map_err(|_| "malformed request".to_string())
         .and_then(|fields| parse_request(&fields, &mut request))
         .and_then(|()| decide(config, &request))
-        .and_then(|(tool, map, plan)| {
-            let (policy, plugin) = match &config.rustc {
-                Some(rustc) if tool == Tool::Rustc => (rustc_policy(&map, rustc), None),
-                _ => sandbox_policy(config, &map, &program)?,
+        .and_then(|decision| {
+            let (policy, plugin) = match &decision.compiler {
+                Some(compiler) => (compiler_policy(&decision.map, compiler), None),
+                None => sandbox_policy(config, &decision.map, &program)?,
             };
             let confinement = sandbox::prepare(&policy)?;
-            Ok((tool, map, plan, confinement, plugin))
+            Ok((decision, confinement, plugin))
         });
-    let (tool, map, plan, confinement, plugin) = match decided {
+    let (Decision { tool, map, plan, compiler }, confinement, plugin) = match decided {
         Ok(decided) => decided,
         Err(reason) => {
             let reason = reason.replace('\n', " ");
@@ -963,8 +1007,7 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             return Ok(());
         }
     };
-    let rustc = config.rustc.as_ref().filter(|_| tool == Tool::Rustc);
-    let mut env = match rustc {
+    let mut env = match compiler {
         Some(_) => rustc::environment(&request.env),
         None => tool_environment(config, &request, &plan, &map),
     };
@@ -990,7 +1033,7 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
                 .unwrap_or("/tmp");
             (private, guest.to_string())
         });
-    let translation = if rustc.is_some() {
+    let translation = if compiler.is_some() {
         // Its paths are the guest's own.
         Translation::new([])
     } else {
@@ -1003,7 +1046,7 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         )
     };
     // The native rustc's stream to the guest: this process's end and its.
-    let channel = match rustc.map(|_| UnixStream::pair()).transpose() {
+    let channel = match (tool == Tool::Rustc).then(UnixStream::pair).transpose() {
         Ok(channel) => channel,
         Err(error) => return Err(format!("cannot open a stream for rustc: {error}")),
     };
@@ -1066,8 +1109,8 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         None if plan.reads_stdin => (None, Stdio::piped()),
         None => (None, Stdio::null()),
     };
-    let arguments = match rustc {
-        // rustc's own argument files have another form.
+    let arguments = match compiler {
+        // Argument files have another form for these.
         Some(_) => Ok((plan.args.clone(), None)),
         None => native_args(config, &plan.args),
     };
@@ -1078,8 +1121,8 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             return finish(report, &out, &request, Outcome::Status(127));
         }
     };
-    let program = rustc.map_or(program.as_path(), |rustc| Path::new(&rustc.program));
-    let mut command = sandbox::command(&confinement, program);
+    let program = compiler.map_or(program, |compiler| compiler.program.into());
+    let mut command = sandbox::command(&confinement, &program);
     apply_limits(&mut command, &request);
     if let Some(end) = &compiler_end {
         let fd = std::os::fd::AsRawFd::as_raw_fd(end);
@@ -1601,7 +1644,7 @@ mod tests {
         };
         // Neither the guest nor the operator names what the tool searches.
         let empty = request("cc", &["-c", "a.c"], &[]);
-        let (_, map, plan) = decide(&config, &empty).unwrap();
+        let Decision { map, plan, .. } = decide(&config, &empty).unwrap();
         let env = tool_environment(&config, &empty, &plan, &map);
         assert_eq!(values(&env, DELEGATED_ENV), ["1"]);
         assert_eq!(values(&env, LOCAL_DIRS_ENV), [""]);
@@ -1616,7 +1659,7 @@ mod tests {
         // A host-backed /usr/local is searched at its host path.
         std::fs::create_dir_all(dirs.0.join("prefix/include")).unwrap();
         config.roots.push(Root { guest: "/usr/local".into(), host: dirs.path("prefix"), writable: true });
-        let (_, map, plan) = decide(&config, &holding).unwrap();
+        let Decision { map, plan, .. } = decide(&config, &holding).unwrap();
         let env = tool_environment(&config, &holding, &plan, &map);
         assert_eq!(
             values(&env, LOCAL_DIRS_ENV),

@@ -18,6 +18,7 @@
 /usr/bin/kandelo-cc f 0755 artifact=driver package=kandelo-sdk
 /usr/bin/kandelo-rustc-wrapper f 0755 artifact=rustc-wrapper package=kandelo-sdk
 /usr/bin/wasm-opt f 0755 artifact=wasm-opt package=binaryen
+/usr/bin/kandelo-go-tool l 0777 target=kandelo-cc
 /usr/bin/wasm32posix-cc l 0777 target=kandelo-cc
 /usr/bin/wasm32posix-c++ l 0777 target=kandelo-cc
 /usr/bin/wasm32posix-ar l 0777 target=kandelo-cc

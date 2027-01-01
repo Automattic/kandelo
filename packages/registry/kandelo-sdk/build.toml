@@ -46,4 +46,5 @@ commit      = "UNPUBLISHED"
 # Revision 22 accepts -Werror in commands that link nothing.
 # Revision 23 ships the runtime of -fprofile-instr-generate.
 # Revision 24 ships kandelo-rustc-wrapper.
-revision    = 24
+# Revision 25 ships kandelo-go-tool.
+revision    = 25

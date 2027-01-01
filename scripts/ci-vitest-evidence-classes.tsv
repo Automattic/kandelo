@@ -69,6 +69,7 @@ host/test/common-symbols.test.ts	prepared-product
 host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product
 host/test/compiler-inputs.test.ts	prepared-product
+host/test/compiler-wrappers.test.ts	prepared-product
 host/test/composer-file.test.ts	prepared-product
 host/test/computer-loses-its-workers.test.ts	prepared-product
 host/test/computer-worker.test.ts	source-only
@@ -522,7 +523,6 @@ host/test/rust-sdk-upgrade.test.ts	prepared-product
 host/test/rust-std-spawn.test.ts	prepared-product
 host/test/rust-std.test.ts	prepared-product
 host/test/rustc-in-guest.test.ts	prepared-product
-host/test/rustc-wrapper.test.ts	prepared-product
 host/test/saved-computer-host-files.test.ts	prepared-product
 host/test/saved-computer-pressure.test.ts	prepared-product
 host/test/saved-computer.test.ts	prepared-product

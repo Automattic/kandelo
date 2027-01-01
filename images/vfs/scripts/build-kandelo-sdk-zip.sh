@@ -207,7 +207,7 @@ chmod 755 "$STAGING/bin/kandelo-cc" "$STAGING/bin/kandelo-rustc-wrapper" "$STAGI
 for tool in cc c++ ar ranlib nm strip configure pkg-config; do
     ln -s kandelo-cc "$STAGING/bin/wasm32posix-$tool"
 done
-for name in cc c89 c99 c++ clang clang++ cpp; do
+for name in cc c89 c99 c++ clang clang++ cpp kandelo-go-tool; do
     ln -s kandelo-cc "$STAGING/bin/$name"
 done
 # ld is WebAssembly's linker, wasm-ld. Native configure scripts look for an

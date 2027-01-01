@@ -72,7 +72,7 @@ class FakeMachine implements SdkToolDelegationHost {
       "/": [directory("usr")],
       "/usr": [directory("bin")],
       "/usr/bin": [{ name: "cc", mode: 0o120777, size: 0, target: "clang" }, { name: "clang", mode: 0o100755, size: 1 },
-        { name: "kandelo-rustc-wrapper", mode: 0o100755, size: 1 }],
+        { name: "kandelo-rustc-wrapper", mode: 0o100755, size: 1 }, { name: "kandelo-go-tool", mode: 0o120777, size: 0, target: "clang" }],
       "/usr/lib/llvm/lib/clang": [directory(clangVersion)],
     };
     const host = this.hostPath(path);
@@ -249,19 +249,54 @@ describe("the SDK delegation service", () => {
     // What must run in the guest: a directory with another name here, a
     // question about the compiler, and another release.
     const refusal = async (cwd: string, args: string[]) => (await rustc(cwd, args)).answer.get(REFUSE)!.toString();
-    expect(await refusal("/work", ["lib.rs"])).toMatch(/rustc records the paths it uses/);
+    expect(await refusal("/work", ["lib.rs"])).toMatch(/the compiler records the paths it uses/);
     expect(await refusal(work, ["-vV"])).toMatch(/-vV is not delegated/);
     core(metadata.replace("9.9.9", "9.9.8"));
     expect(await refusal(work, ["lib.rs"])).toMatch(/not the build machine's rustc 9\.9\.9/);
   }, 60_000);
 
-  it("runs rustc in the guest when the build machine has none for it", async () => {
+  it("runs a compiler in the guest when the build machine has none for it", async () => {
     await start();
     const request = [["name", "kandelo-rustc-wrapper"], ["program", "/usr/bin/kandelo-rustc-wrapper"], ["cwd", "/work"]];
     expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/no rustc for guests/);
+    const go = [["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", "/work"]];
+    expect((await machine.driver(go)).answer.get(REFUSE)!.toString()).toMatch(/no Go tools for guests/);
     await service!.close();
     await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(work, "none") } });
     expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run WASM_POSIX_GUEST_RUSTC/);
+  }, 60_000);
+
+  it("runs the Go tools of the guest's release natively", async () => {
+    const [native, guest] = [join(work, "native"), join(work, "guest")];
+    for (const directory of [native, guest]) mkdirSync(directory);
+    for (const tool of ["compile", "link"]) writeFileSync(join(native, tool), `#!${process.execPath}
+      const args = process.argv.slice(2);
+      if (args[0] === "-V=full") { console.log("compile version go9.9 buildID=a/b"); process.exit(); }
+      require("node:fs").writeFileSync("out", JSON.stringify({ tool: "${tool}", args, cwd: process.cwd(), goos: process.env.GOOS }));
+      console.error("note: " + __dirname);
+      process.exitCode = 2;
+    `, { mode: 0o755 });
+    writeFileSync(join(guest, "VERSION"), "go9.9\ntime 2027-01-01T00:00:00Z\n");
+    for (const file of ["a.go", "a.a"]) writeFileSync(join(work, file), "");
+    const go = async (tool: string, args: string[], cwd = work) => (await machine.driver([
+      ["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", cwd], ["env", "GOOS=kandelo"], ["env", "GOARCH=wasm32"],
+      ...[join(guest, "pkg/tool/kandelo_wasm32", tool), ...args].map((arg) => ["arg", arg]),
+    ])).answer;
+    await start({ env: { ...process.env, WASM_POSIX_GUEST_GO_TOOLS: native } });
+    for (const [tool, args] of [["compile", ["-o", "a.o", "a.go"]], ["link", ["-o", "a.out", "a.a"]]] as const) {
+      const answer = await go(tool, [...args]);
+      expect(answer.get(REFUSE)?.toString()).toBeUndefined();
+      expect(answer.get(STDERR)!.toString()).toBe(`note: ${native}\n`);
+      expect(answer.get(EXIT)!.readUInt32LE(1)).toBe(2);
+      expect(JSON.parse(readFileSync(join(work, "out"), "utf8"))).toEqual({ tool, args, cwd: work, goos: "kandelo" });
+    }
+
+    const refusal = async (...command: Parameters<typeof go>) => (await go(...command)).get(REFUSE)!.toString();
+    expect(await refusal("compile", ["a.go"], "/work")).toMatch(/the compiler records the paths it uses/);
+    expect(await refusal("compile", ["-V=full"])).toMatch(/-V=full is not delegated/);
+    expect(await refusal("vet", ["a.go"])).toMatch(/not a Go compiler, assembler or linker/);
+    writeFileSync(join(guest, "VERSION"), "go9.8\n");
+    expect(await refusal("compile", ["a.go"])).toMatch(/go9\.8, not the build machine's go9\.9/);
   }, 60_000);
 
   it("kills a tool whose guest is gone, and everything when the machine is", async () => {
