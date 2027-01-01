@@ -184,17 +184,9 @@ test.describe.serial("real scoped production deployments", () => {
     await pageA.reload({ waitUntil: "domcontentloaded" });
     await waitForShell(pageA);
     expect((await cachedVimEntry(pageA, lazyCacheA)).response.body).toEqual(corrupted.corrupt);
-    // Rust must reject the corrupt response before the guest can use it.
+    // The kernel refuses the corrupt archive and asks the real static server
+    // anew, which also repairs this scope's cache. The program just starts.
     server.clearRequests();
-    const firstCorruptAttempt = await runCorruptVimProbe(pageA);
-    expect(firstCorruptAttempt).toMatchObject({ exitCode: 0 });
-    expect(firstCorruptAttempt.output).toContain(
-      "bash: line 1: /usr/bin/vim: I/O error",
-    );
-    expect(firstCorruptAttempt.output).toContain("VIM_CORRUPT_REJECTED");
-    expect(firstCorruptAttempt.output).not.toContain("VIM_CORRUPT_MATERIALIZED");
-
-    // Later reads can repair this scope's cache from the real static server.
     await runVimVersion(pageA);
     expect((await cachedVimEntry(pageA, lazyCacheA)).response.body).toEqual(vimArchiveIdentity);
     expect(server.requests().some(request => request.pathname.endsWith("/vim.zip"))).toBe(true);
@@ -291,7 +283,7 @@ test.describe.serial("real scoped production deployments", () => {
       for await (const name of directory.keys()) names.push(name);
       return names;
     });
-    expect(first).toContainEqual(expect.stringMatching(/\.base\.json$/));
+    expect(first).toContainEqual(expect.stringMatching(/^pages-.*\.volume$/));
     expect(first.some((name) => name.startsWith("source-"))).toBe(false);
     await page.reload({ waitUntil: "domcontentloaded" });
     await waitForShell(page);
@@ -429,17 +421,6 @@ async function cachedVimEntry(page: Page, cache: string): Promise<CacheEntrySnap
     return matches.length;
   }, { message: "cached Vim archives" }).toBe(1);
   return matches[0]!;
-}
-
-async function runCorruptVimProbe(page: Page) {
-  return runTerminalCommand(
-    page,
-    "vim --version >/tmp/kandelo-corrupt-vim 2>&1; status=$?; " +
-      "cat /tmp/kandelo-corrupt-vim; " +
-      "if [ \"$status\" -eq 0 ]; then printf VIM_CORRUPT_MATERIALIZED; " +
-      "else printf VIM_CORRUPT_REJECTED; fi",
-    "VIM_CORRUPT_REJECTED",
-  );
 }
 
 async function scopes(page: Page) {
