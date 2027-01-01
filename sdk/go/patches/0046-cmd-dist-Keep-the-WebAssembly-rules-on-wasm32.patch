@@ -1,0 +1,23 @@
+cmd/dist: Keep the WebAssembly rules on wasm32
+
+To build the first compiler faster, cmd/dist replaces the instruction
+rules of every architecture but the machine's own by ones that panic. It
+finds the machine's by file name. wasm32 shares rewriteWasm.go with wasm,
+so on Kandelo cmd/dist replaced the rules that it needs, and the first
+compiler stopped on every package with "unused during bootstrap".
+
+Drop this patch if Go gains upstream Kandelo support.
+
+diff --git a/src/cmd/dist/buildtool.go b/src/cmd/dist/buildtool.go
+--- a/src/cmd/dist/buildtool.go
++++ b/src/cmd/dist/buildtool.go
+@@ -399,6 +399,9 @@
+ 	if fileArch == strings.TrimSuffix(goArch, "le") {
+ 		return "", false
+ 	}
++	if fileArch == "wasm" && goArch == "wasm32" {
++		return "", false
++	}
+ 	return archCaps, true
+ }
+ 
