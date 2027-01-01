@@ -2250,8 +2250,8 @@ export function buildDlopenImports(
     if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
     return decoder.decode(bytes.subarray(0, length));
   };
-  // The reason the linker refused this Worker's last MAP or ADVANCE, kept
-  // for the guest's REASON request (libc's dlerror). A message names a
+  // Why this Worker's last INSPECT, MAP or ADVANCE was refused, kept for
+  // the guest's REASON request (libc's dlerror). A message names a
   // guest mapping by its internal key; the guest reads the module's path.
   let guestRefusal: string | undefined;
   const recordGuestRefusal = (message: string | null | undefined): void => {
@@ -2329,6 +2329,7 @@ export function buildDlopenImports(
       unanswered = undefined;
       if (action === LOADER_INSPECT) {
         lastInspected = 0;
+        guestRefusal = undefined;
         if (readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
         inspected.delete(source.offset);
@@ -2488,6 +2489,10 @@ export function buildDlopenImports(
         recordGuestRefusal(getLinker().dlerror());
         releaseLoaderOwnershipIfIdle();
         notifyCommit(processLibraries.sync(getLinker().forkState()));
+      } else if (action === LOADER_INSPECT) {
+        // The engine refuses a module that is malformed, too large or built
+        // with a feature it lacks, and only its error says which.
+        recordGuestRefusal(error instanceof Error ? error.message : String(error));
       }
       return -22;
     } finally {

@@ -1,0 +1,1 @@
+**`dlerror` now says why a library can't be read.** Every such failure used to read "side module inspection failed". A program opened as a library now gives "not a shared library (no dylink.0 section)", and a library the engine can't compile gives the engine's own error.

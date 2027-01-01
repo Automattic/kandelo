@@ -744,11 +744,11 @@ mark across Workers. Retire releases the process-selected mapping
 after libc has applied its lifetime rules and called finalizers.
 
 Reason copies the host's account of why it refused this Worker's last
-Map or Advance (a grouped process's missing variant, a variant naming
-other bytes, a link on the variant's path) into the buffer, and clears
-it. The text is truncated at a UTF-8 boundary to capacity minus one and
+Inspect, Map or Advance (a module the engine can't compile, a grouped
+process's missing variant, a variant naming other bytes, a link on the
+variant's path) into the buffer, and clears it. The text is truncated at a UTF-8 boundary to capacity minus one and
 always NUL-terminated; the result counts the bytes before the NUL. The
-host clears a pending reason at the next Map, so a reason never outlives
+host clears a pending reason at the next Inspect or Map, so a reason never outlives
 the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
 appends the library's path when the reason does not name it.
 
