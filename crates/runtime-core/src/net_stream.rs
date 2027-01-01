@@ -170,7 +170,7 @@ pub fn connect(
 /// Returns the pipe that carries what the outside sends; the next index is
 /// the pipe that carries the answers.
 pub fn queue_client(to: Endpoint, from: Endpoint) -> Result<usize, Errno> {
-    let listener = crate::ports::listener_for_host(to).ok_or(Errno::ECONNREFUSED)?;
+    let listener = crate::ports::listener_for_host(to, from.port).ok_or(Errno::ECONNREFUSED)?;
     let listener = listener.borrow();
     // The accepted socket inherits the listener's linger, and its close can't
     // wait for the host's queue yet. Leave the accept queue untouched.
