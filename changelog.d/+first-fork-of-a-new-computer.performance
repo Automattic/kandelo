@@ -1,0 +1,1 @@
+**The first program that forks on a new computer no longer waits up to a second in WebKit.** About two seconds after Kandelo had started, its Workers could stop reading their messages for a second, so a first command typed then took that much longer to start. It now takes about 50 milliseconds, as at other times.
