@@ -1,0 +1,1 @@
+**Forks no longer wait a second in WebKit after a pause.** When a program had been idle and then forked from a place in its code where it had not forked before, WebKit often took a second to start on it. Such a fork now takes as long as others, about 20 milliseconds in our test.

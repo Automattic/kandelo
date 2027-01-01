@@ -10,7 +10,8 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // its messages for a second (WEBKIT-WORKER-OVERDUE-TIMER-STALL in
 // tests/runtime-workarounds), which made every fork, exec, posix_spawn and
 // pthread_create on an idle computer take one second longer
-// (host/src/program/worker-event-loop-turns.ts).
+// (host/src/program/worker-event-loop-turns.ts). So did the first fork from a
+// place the host had no code for yet.
 //
 // WHY 800 ms and the median of three: a stalled launch takes at least a
 // second, others tens of milliseconds. The first launch can escape the stall,
@@ -62,12 +63,14 @@ for (const directSyscalls of [true, false]) {
     expect(result.status, JSON.stringify(result)).toBe(0);
     expect(result.stderr).toBe("");
     const lines = result.stdout.trim().split("\n").map(line => line.split(" "));
-    expect(lines.map(([operation]) => operation), result.stdout).toEqual(["fork", "exec", "spawn", "thread"]);
+    expect(lines.map(([operation]) => operation), result.stdout).toEqual(["fork", "places", "exec", "spawn", "thread"]);
     console.log(`[launch-after-idle] ${test.info().project.name} direct=${directSyscalls ? "on" : "off"} `
       + result.stdout.trim().replaceAll("\n", "; "));
     for (const [operation, ...times] of lines) {
       expect(times, result.stdout).toHaveLength(3);
-      expect(times.map(Number).sort((a, b) => a - b)[1], `${operation} (ms): ${times.join(" ")}`).toBeLessThan(STALL_FREE_MS);
+      // Of the forks from new places, only the first has been seen to stall.
+      const judged = operation === "places" ? 2 : 1;
+      expect(times.map(Number).sort((a, b) => a - b)[judged], `${operation} (ms): ${times.join(" ")}`).toBeLessThan(STALL_FREE_MS);
     }
   });
 }

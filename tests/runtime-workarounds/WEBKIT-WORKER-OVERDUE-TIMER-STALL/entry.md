@@ -58,14 +58,16 @@ On WebKit browsers every long-lived Worker that waits in its event loop takes
 a few turns of that loop after each activity (`WorkerEventLoopTurns` in
 `host/src/program/worker-event-loop-turns.ts`): the process and thread Workers,
 spares included, the Worker supervisor, the kernel Worker, the Worker that
-adds retirement checks to programs, the GPU Worker, the Linux engine's Worker
-and the OPFS proxy Worker. A turn is a no-op timer:
+adds retirement checks to programs, the one that generates the code with which
+forks go on, the GPU Worker, the Linux engine's Worker and the OPFS proxy
+Worker. A turn is a no-op timer:
 it lets the engine's own timers run before one is a second overdue. The first
 comes 250 ms after the activity and each later delay is twice the last, up to
 256 s. After those eleven turns, about eight and a half minutes, the Worker
 has no timer from this until its next activity. Loading, each message it
 receives, and each request the OPFS proxy serves count as activity. Only the
-launch path has been measured to stall; the other Workers get the turns
+launch path and the generator of fork code have been measured to stall; the
+other Workers get the turns
 because they receive messages the same way.
 
 The delays double because a short run of turns is not enough: how long after
@@ -142,6 +144,13 @@ on that port 1,002.7 ms later. In other runs the wait was the supervisor's:
 receiving it. A 10 ms timer on the page did not help; a 5 ms timer in the new
 Worker removed the stall, as did leaving out the spare's prepared kernel
 instance.
+
+**The generator of fork code** (2027-01-01, `webkit-2405`). The same spec forks
+from three functions, for each of which the host has to get new code. Without the
+turns, the first of them took 1,007 or 1,008 ms in 8 of 8 computers, and the
+others 16 to 25 ms. With the turns, all took 17 to 22 ms in 8 of 8. The fork
+sends that Worker two messages: a head start while the child is made, and the
+request that the program waits on.
 
 **The standalone page.** `repro/repro.html` through `driver.mjs`:
 

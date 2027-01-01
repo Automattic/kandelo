@@ -1167,7 +1167,8 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
 - `apps/browser-demos/test/launch-after-idle.spec.ts`: `fork`, `exec`,
   `posix_spawn` and `pthread_create` on a computer that has been idle, with
   the in-thread kernel on and off, in the three browsers. It fails if two of
-  three launches meet WebKit's one-second stall.
+  three launches meet WebKit's one-second stall, or any of three forks from
+  places that the host has no code for yet.
 - `apps/browser-demos/test/bundled-process-churn.spec.ts`: a page built for
   production starts at least 100 programs one after another, with the
   in-thread kernel on and off, in the three browsers. On WebKit it fails with
