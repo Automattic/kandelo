@@ -144,6 +144,7 @@ pub mod sdef;
 pub mod seal;
 pub mod session;
 pub mod signal;
+pub mod signal_polls;
 pub mod socket;
 pub mod spawn;
 pub mod syscalls;

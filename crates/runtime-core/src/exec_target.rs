@@ -1537,6 +1537,7 @@ fn finish_commit(
     let psync_head = wasm_artifact::program_extensions::declares_psync(image)
         .then(crate::psync::HeldHead::try_new)
         .transpose()?;
+    let polls_signals = wasm_artifact::program_extensions::declares_signal_polls(image);
     match caller_tid {
         Some(tid) => crate::syscalls::commit_exec_state_with_locks(proc, locks, host, tid)?,
         None => crate::syscalls::commit_spawn_exec_state_with_locks(proc, locks, host)?,
@@ -1554,6 +1555,7 @@ fn finish_commit(
     proc.grouped_artifact = grouped_artifact;
     proc.psync_admitted = psync_head.is_some();
     proc.psync_main_head = psync_head;
+    proc.polls_signals = polls_signals;
     // The host registers the incoming image's channel before that image runs;
     // the outgoing one's address means nothing to it.
     proc.main_channel_addr = 0;
@@ -1808,6 +1810,7 @@ pub fn lay_out_host_program(
     if wasm_artifact::program_extensions::declares_psync(&program) {
         proc.admit_psync()?;
     }
+    proc.polls_signals = wasm_artifact::program_extensions::declares_signal_polls(&program);
     proc.pointer_width = layout.pointer_width;
     layout.install(proc);
     Ok(layout)

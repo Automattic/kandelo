@@ -64,6 +64,10 @@ impl ProcessTable {
             None => process.thread_root,
         };
         let main = u32::try_from(process.main_channel_addr).ok().filter(|main| *main != 0).ok_or(Errno::EFAULT)?;
+        if process.polls_signals {
+            // As in `fork_start::start`.
+            crate::signal_polls::clear(process, host, channel.into());
+        }
         self.memory_groups().prepare_storage_fork(caller, child, epoch, host)?;
         // The call in the copied mailbox is the parent's.
         let (store, admission) = self.memory_groups().storage_owner(child)?;

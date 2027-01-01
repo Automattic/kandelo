@@ -152,6 +152,9 @@ impl ProcessTable {
         let layout = Layout::configured(artifact, limits.maximum_pages, limits.threads)?;
         let space = crate::IoBox::try_new(AddressSpace::new(&layout)?)?;
         self.provide_group_memory(id, host)?;
+        if attached {
+            self.get_mut(pid).ok_or(Errno::ESRCH)?.polls_signals = artifact.polls_signals;
+        }
         if attached && artifact.psync {
             // A commit does this for any other program.
             self.get_mut(pid).ok_or(Errno::ESRCH)?.admit_psync()?;

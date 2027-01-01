@@ -1049,6 +1049,8 @@ pub struct Process {
     pub exec_generation: u64,
     /// Admission of kandelo.psync.v1 for this exact executable image.
     pub psync_admitted: bool,
+    /// This image polls for signals while it computes (`crate::signal_polls`).
+    pub polls_signals: bool,
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     /// The shared libraries that this image has loaded.
@@ -1467,6 +1469,7 @@ impl Process {
             main_channel_addr: 0,
             exec_generation: 0,
             psync_admitted: false,
+            polls_signals: false,
             psync_main_head: None,
             grouped_artifact: None,
             libraries: Default::default(),
@@ -1685,7 +1688,9 @@ impl Process {
         }
         self.state = ProcessState::Stopped;
         self.stopping = Some(signum);
-        self.finish_stop();
+        if !self.finish_stop() {
+            self.note_polls_due();
+        }
         true
     }
 
@@ -1808,6 +1813,14 @@ impl Process {
         self.clear_directed_signal(signum);
     }
 
+    /// A thread of it that computes may have something to hear
+    /// (`crate::signal_polls`).
+    fn note_polls_due(&self) {
+        if self.polls_signals {
+            crate::wait_park::with(|parks| parks.note_polls_due());
+        }
+    }
+
     /// Apply process-control effects when a signal is generated, before the
     /// signal is queued or tested against a mask/disposition.
     fn prepare_signal_generation(&mut self, signum: u32) {
@@ -1821,6 +1834,7 @@ impl Process {
         // decision is made later, by `wait_park::Parks::sweep_signals`, once
         // the generating syscall has finished and the target is final.
         crate::wait_park::note_signal_generated();
+        self.note_polls_due();
         if signum == SIGCONT {
             for stop in [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU] {
                 self.clear_signal_everywhere(stop);
@@ -1931,6 +1945,7 @@ impl Process {
             // parked, thread: treat the removal as a generation.
             if self.signals.pending != 0 {
                 crate::wait_park::note_signal_retargeted(self.pid);
+                self.note_polls_due();
             }
             Some(self.identity.threads.swap_remove(idx).into_state())
         } else {
@@ -2138,6 +2153,7 @@ impl Process {
         // kernel-owned parks. Blocking a directed signal changes no target.
         if (old_blocked ^ new_blocked) & self.signals.pending != 0 {
             crate::wait_park::note_signal_retargeted(self.pid);
+            self.note_polls_due();
         }
         true
     }

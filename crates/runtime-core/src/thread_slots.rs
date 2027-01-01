@@ -79,8 +79,9 @@ pub struct ThreadSlots {
     /// `vfork` children where threads need longer ones.
     free: Vec<usize>,
     free_control: Vec<usize>,
-    /// Those of a program in a memory group, by the threads they are for.
-    in_group: BTreeMap<u32, ReceiptRecord>,
+    /// Those of a program in a memory group: the threads they are for, and
+    /// their addresses.
+    in_group: BTreeMap<u32, (ReceiptRecord, usize)>,
     /// Whether somebody heard that the program may have no more threads.
     pub limit_told: bool,
 }
@@ -121,7 +122,7 @@ pub fn give_back(
     table: &mut ProcessTable, host: &mut dyn HostIO, pid: u32, slot: u32, gone: Gone,
 ) -> Result<(), Errno> {
     let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
-    match (proc.thread_slots.in_group.get(&slot).copied(), gone) {
+    match (proc.thread_slots.in_group.get(&slot).map(|&(thread, _)| thread), gone) {
         (None, Gone::Surely) => proc.thread_slots.give_back(slot),
         (None, Gone::Perhaps) => Ok(()),
         // A change of the program's memory waits for each of its threads.
@@ -215,7 +216,7 @@ impl ThreadSlots {
     /// The slot at `address` that the group made for `thread`.
     pub(crate) fn take_in_group(&mut self, thread: ReceiptRecord, address: usize) -> ThreadSlot {
         let id = next_id();
-        self.in_group.insert(id, thread);
+        self.in_group.insert(id, (thread, address));
         ThreadSlot { id, address, length: CONTROL_LENGTH, tls_address: address, tls_length: PAGE }
     }
 
@@ -227,7 +228,8 @@ impl ThreadSlots {
 
     /// The syscall channel in a slot that is in use.
     pub fn channel(&self, id: u32) -> Option<u64> {
-        self.used.get(&id).map(|&(address, _)| channel_of(address))
+        let address = self.used.get(&id).map(|&(address, _)| address);
+        address.or_else(|| self.in_group.get(&id).map(|&(_, address)| address)).map(channel_of)
     }
 
     /// Whether a `vfork` child has one.

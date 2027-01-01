@@ -392,6 +392,8 @@ pub struct Parks {
     undrained: bool,
     /// See [`Self::owe_settle`].
     settle_owed: bool,
+    /// See [`Self::note_polls_due`].
+    polls_due: bool,
     /// Parks whose thread sleeps in a direct syscall (the in-thread kernel)
     /// instead of on a channel, by generation: the task, and its result once
     /// decided. Finishing one stores the result and wakes the sleeper; no
@@ -450,6 +452,7 @@ impl Parks {
             calls_missed: false,
             undrained: false,
             settle_owed: false,
+            polls_due: false,
             direct: BTreeMap::new(),
             direct_deadlines_changed: false,
         }
@@ -1270,10 +1273,21 @@ impl Parks {
     /// host settles right after a channel call parks, and an in-thread call
     /// looks for its own pending signal before it sleeps.
     pub fn awaits_settle(&self) -> bool {
-        self.undrained || self.settle_owed || !self.queue.is_empty()
+        self.undrained || self.settle_owed || self.polls_due || !self.queue.is_empty()
             && (!self.dirty_sources.is_empty()
                 || self.signals_dirty
                 || self.children_dirty)
+    }
+
+    /// A thread that computes may have something to hear
+    /// (`crate::signal_polls`).
+    pub fn note_polls_due(&mut self) {
+        self.polls_due = true;
+    }
+
+    /// Whether that was noted since the last time.
+    pub(crate) fn take_polls_due(&mut self) -> bool {
+        core::mem::take(&mut self.polls_due)
     }
 
     /// The host has to settle after this entry, whoever waits: a signal came

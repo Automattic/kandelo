@@ -68,6 +68,12 @@ pub fn start(
         None => (proc.thread_root, proc.main_channel_addr),
     };
     let continuation = saved_stack(proc, host, channel)?;
+    if proc.polls_signals {
+        // The child's loops still look at this word, but another thread's
+        // channel is the child's own unless the main thread forked. So they
+        // find nothing here, and go on to look at the child's.
+        crate::signal_polls::clear(proc, host, channel);
+    }
     let slot = match mode {
         Mode::Fork => None,
         // One child at a time can work in a memory that is not its own.

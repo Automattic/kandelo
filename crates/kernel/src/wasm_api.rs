@@ -13552,6 +13552,7 @@ fn settle_wakeup_sources() {
     if settle_parks() || direct_deadlines || group_calls {
         crate::wakeup::push_completions();
     }
+    crate::signal_polls::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
     if crate::device_notice::is_empty()

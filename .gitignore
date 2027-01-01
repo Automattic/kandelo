@@ -92,6 +92,7 @@ test-results/
 /libc/glue/abi_constants.h
 /libc/glue/kandelo-loader-wire.h
 /libc/glue/kandelo-stat-cache.h
+/libc/glue/kandelo-signal-poll.h
 /libc/glue/kandelo-syscall-submit.h
 /libc/musl-overlay/include/bits/kandelo_channel_asm.h
 /libc/musl-overlay/include/bits/kandelo_channel_scalars.h

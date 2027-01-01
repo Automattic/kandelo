@@ -117,8 +117,9 @@ fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, end
     // Asleep in an in-thread call, it makes that call again on its channel.
     let asleep = stops && direct::end_sleep(pid, tid);
     if !asleep || ended {
-        // One that computes leaves at its next look at this word.
-        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 8]);
+        // One that computes leaves at its next look at either word: this one,
+        // and the poll word after it.
+        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 16]);
         if stops {
             // SAFETY: a host import without pointers.
             unsafe { host_close_channel(pid as i32, channel) };

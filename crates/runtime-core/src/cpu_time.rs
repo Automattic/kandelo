@@ -146,7 +146,12 @@ impl ProcessCpu {
 
     /// Whether a thread of it may be executing its program.
     pub fn computing(&self) -> bool {
-        self.tasks.values().any(|task| matches!(task.at, At::Program(_)))
+        self.computing_tids().next().is_some()
+    }
+
+    /// The threads that may be executing their program.
+    pub fn computing_tids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.tasks.iter().filter(|(_, task)| matches!(task.at, At::Program(_))).map(|(&tid, _)| tid)
     }
 
     /// How many of its threads are not waiting.
@@ -201,6 +206,9 @@ pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: imp
     }
     if let Some(now) = now_ns(host) {
         proc.cpu.moved(tid, at, now);
+    }
+    if proc.polls_signals && proc.cpu.computing_tids().any(|computing| computing == tid) {
+        crate::signal_polls::tell(proc, host, tid);
     }
     proc.finish_stop()
 }

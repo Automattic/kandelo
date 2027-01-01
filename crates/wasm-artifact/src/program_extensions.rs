@@ -12,7 +12,7 @@ use wasm_posix_program_abi::program_extensions::{
     fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
     continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
-    resume_map_v1 as resume_map,
+    resume_map_v1 as resume_map, signal_poll_v1 as signal_poll,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -43,6 +43,7 @@ pub const IMPLEMENTED: &[&str] = &[
     continuation_library::MODULE,
     resume_map::MODULE,
     fork_functions::MODULE,
+    signal_poll::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -329,15 +330,25 @@ fn describe_continuation_resume_failures(
     }
 }
 
-/// Read the psync declaration from an executable that already passed
-/// artifact policy. Only the import section is needed at exec commit.
+/// Whether the executable keeps its process-shared objects in the kernel.
 pub fn declares_psync(bytes: &[u8]) -> bool {
+    declares(bytes, psync::MODULE, psync::IMPORT)
+}
+
+/// Whether the executable polls for signals while it computes.
+pub fn declares_signal_polls(bytes: &[u8]) -> bool {
+    declares(bytes, signal_poll::MODULE, signal_poll::DECLARATION)
+}
+
+/// Read a declaration from an executable that already passed artifact policy.
+/// Only the import section is needed at exec commit.
+fn declares(bytes: &[u8], module: &str, name: &str) -> bool {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
             Ok(Payload::ImportSection(reader)) => {
                 return reader.into_iter().flatten().flatten().flatten().any(|(_, import)| {
-                    import.module == psync::MODULE && import.name == psync::IMPORT
+                    import.module == module && import.name == name
                         && matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
                 });
             }
@@ -420,6 +431,14 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
         ));
     }
     describe_continuation_resume_failures(facts, supported, &mut failures);
+    if supported.contains(&signal_poll::MODULE)
+        && facts.import_descriptors.iter().any(|import| import.module == signal_poll::MODULE)
+        && !facts.function_export_types.get(signal_poll::POLL).is_some_and(|types| {
+            matches!(types.as_slice(), [ty] if ty.params.is_empty() && ty.results.is_empty())
+        })
+    {
+        failures.push(format!("{} requires the function export {} ()", signal_poll::MODULE, signal_poll::POLL));
+    }
     if supported.contains(&fork_functions::MODULE) && declares_fork_functions(facts) {
         describe_fork_functions_failures(facts, &mut failures);
     }
@@ -472,6 +491,8 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(resume_map::function)
         } else if import.module == fork_functions::MODULE {
             Some(fork_functions::function)
+        } else if import.module == signal_poll::MODULE {
+            Some(signal_poll::function)
         } else {
             None
         };
@@ -581,6 +602,21 @@ mod tests {
             assert!(!describe_failures(&facts, &[]).is_empty());
         }
     }
+    #[test]
+    fn signal_polls_are_declared_with_the_function_they_call() {
+        let import = format!(r#"(import "{}" "{}" (func))"#, signal_poll::MODULE, signal_poll::DECLARATION);
+        let poll = |ty: &str| format!(r#"(func (export "{}") {ty} unreachable)"#, signal_poll::POLL);
+        let module = |body: &str| wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
+        let failures = |body: &str| describe_failures(&read_artifact_facts(&module(body)).unwrap(), IMPLEMENTED);
+        let accepted = format!("{import} {}", poll(""));
+        assert_eq!(failures(&accepted), [""; 0]);
+        assert!(declares_signal_polls(&module(&accepted)));
+        assert!(!declares_signal_polls(&module(&poll(""))));
+        for refused in [import.clone(), format!("{import} {}", poll("(result i32)"))] {
+            assert_eq!(failures(&refused).len(), 1, "{refused}");
+        }
+    }
+
     fn fork_tables_module(body: &str) -> Vec<String> {
         let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
         describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)

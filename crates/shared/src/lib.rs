@@ -2614,8 +2614,10 @@ pub mod retirement {
     /// Offset of the word from the channel's start. It is a 64-bit integer;
     /// a memory32 program reads its low half.
     pub const WORD_OFFSET: usize = MIN_CHANNEL_SIZE;
-    /// Bytes of a channel's region the host clears before a thread uses it.
-    pub const CHANNEL_REGION_SIZE: usize = WORD_OFFSET + 8;
+    /// Bytes of a channel's region that are cleared before a thread uses it:
+    /// the channel, this word, and the poll word after it, of a program that
+    /// polls for signals (`crate::program_extensions::signal_poll_v1`).
+    pub const CHANNEL_REGION_SIZE: usize = WORD_OFFSET + 16;
     /// How long a program's own `memory.atomic.wait` sleeps before it looks
     /// at the word again. It matches the bound on waits for system calls on
     /// JavaScriptCore, and only delays retirement, never decides it.
@@ -2683,6 +2685,7 @@ pub mod retirement {
     // The channel's pages are its size rounded up; the word is in the last.
     const _: () = assert!(
         WORD_OFFSET % 8 == 0
+            && crate::program_extensions::signal_poll_v1::WORD_OFFSET == WORD_OFFSET + 8
             && CHANNEL_REGION_SIZE.div_ceil(PAGE) == MIN_CHANNEL_SIZE.div_ceil(PAGE)
     );
 }
@@ -4063,7 +4066,11 @@ pub mod abi {
     ///     then lists none (`program_extensions::fork_functions_v1`).
     /// 214: the start record says how many processes and threads may live at
     ///     once (`MOST_TASKS`).
-    pub const HOST_ADAPTER_VERSION: u32 = 214;
+    /// 215: a program can poll for signals while it computes
+    ///     (`program_extensions::signal_poll_v1`). The kernel writes the poll
+    ///     word after the retirement word, and the host clears both for a new
+    ///     thread.
+    pub const HOST_ADAPTER_VERSION: u32 = 215;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

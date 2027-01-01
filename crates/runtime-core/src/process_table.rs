@@ -1947,6 +1947,7 @@ impl ProcessTable {
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
         child.thread_slots =
             self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.thread_slots.for_child();
+        child.polls_signals = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.polls_signals;
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
         }
