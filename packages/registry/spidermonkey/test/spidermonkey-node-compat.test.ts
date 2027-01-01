@@ -1447,6 +1447,41 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(module.stderr).toMatch(/^SyntaxError: Invalid or unexpected token$/m);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names its own rules for a misplaced await: outside an async function
+  // or module body, and in an async function's parameters. Tests such as
+  // test-node-output-eval.mjs (eval_typescript.js) match these words:
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/parsing/parser-base.h
+  // Host Node 24.21 prints the expected values.
+  it("reports a misplaced await in V8's words", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('vm');",
+        "const out = [];",
+        "for (const source of ['function f(){ await 1 }', 'x = await y', 'function* g(){ await 1 }', 'async function f(a = await 1){}', 'async function f({a = await 1}){}', 'async function* g(a = await 1){}', 'function f(){ await\\n1 }']) {",
+        "  try { new vm.Script(source); out.push('compiled'); } catch (e) { out.push(e.name + ': ' + e.message); }",
+        "}",
+        "try { eval('await 1'); } catch (e) { out.push('eval ' + e.message); }",
+        "try { new Function('await 1'); } catch (e) { out.push('Function ' + e.message); }",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const outside = "await is only valid in async functions and the top level bodies of modules";
+    const parameter = "SyntaxError: Illegal await-expression in formal parameters of async function";
+    expect(JSON.parse(result.stdout.trim())).toEqual([
+      `SyntaxError: ${outside}`,
+      `SyntaxError: ${outside}`,
+      `SyntaxError: ${outside}`,
+      parameter,
+      parameter,
+      parameter,
+      "compiled",
+      `eval ${outside}`,
+      `Function ${outside}`,
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // When Node's definer declines, V8 still validates the definition against
   // the descriptor the interceptor reports, so a vm global cannot redefine a
   // non-configurable sandbox property; the expected values come from V8.

@@ -20,6 +20,16 @@ inline constexpr Format kMissingConstInitializer{
     "Missing initializer in const declaration", 0, ErrorKind::Syntax};
 inline constexpr Format kMissingDestructuringInitializer{
     "Missing initializer in destructuring declaration", 0, ErrorKind::Syntax};
+// V8 reports an await expression outside an async function or module body
+// where it expects the statement to end, and one in an async function's
+// parameters by its own rule (ParserBase::ExpectSemicolon and
+// ParseAwaitExpression).
+inline constexpr Format kAwaitNotInAsyncContext{
+    "await is only valid in async functions and the top level bodies of modules",
+    0, ErrorKind::Syntax};
+inline constexpr Format kAwaitExpressionFormalParameter{
+    "Illegal await-expression in formal parameters of async function", 0,
+    ErrorKind::Syntax};
 inline constexpr Format kScriptImport{
     "Cannot use import statement outside a module", 0, ErrorKind::Syntax};
 inline constexpr Format kScriptImportMeta{
