@@ -1,20 +1,38 @@
-cmd/dist: Keep the WebAssembly rules on wasm32
-
-To build the first compiler faster, cmd/dist replaces the instruction
-rules of every architecture but the machine's own by ones that panic. It
-finds the machine's by file name. wasm32 shares rewriteWasm.go with wasm,
-so on Kandelo cmd/dist replaced the rules that it needs, and the first
-compiler stopped on every package with "unused during bootstrap".
-
-Drop this patch if Go gains upstream Kandelo support.
-
+# cmd/dist: Keep the WebAssembly rules on wasm32
+#
+# Purpose: let Go be built from source inside Kandelo. cmd/dist, the program
+#   that runs Go's build, keeps rewriteWasm.go when the machine's GOARCH is
+#   wasm32 (isUnneededSSARewriteFile in src/cmd/dist/buildtool.go).
+#
+# Reason: a Go build first makes a small compiler that only has to work for
+#   the machine it runs on. To save time, cmd/dist leaves out the
+#   instruction rules of every other architecture: it replaces each of their
+#   rewrite<ARCH>.go files by functions that panic. It recognizes the
+#   machine's own file by name. Kandelo's GOARCH is wasm32, but there is no
+#   rewriteWasm32.go, because wasm32 and wasm share rewriteWasm.go. So
+#   cmd/dist removed the very rules that the new compiler needed. Inside
+#   Kandelo the build stopped after about 8 minutes, when that compiler
+#   panicked with "unused during bootstrap" on every package.
+#
+# Justification: wasm32 is the GOARCH that this patch series adds to Go, so
+#   Kandelo has nothing to fix and upstream Go has no such case yet. Go's
+#   build has no option to keep the rules. cmd/dist already knows one such
+#   pair, where ppc64le uses the rules of ppc64. Only a build on a wasm32
+#   machine changes; the SDK's builds on macOS and Linux don't. Checked by
+#   building Go from source inside Kandelo, as the Homebrew go formula does.
+#   No test in this repository does that.
+#
+# Exit: drop this when Go supports wasm32 machines upstream.
 diff --git a/src/cmd/dist/buildtool.go b/src/cmd/dist/buildtool.go
 --- a/src/cmd/dist/buildtool.go
 +++ b/src/cmd/dist/buildtool.go
-@@ -399,6 +399,9 @@
+@@ -399,6 +399,12 @@
  	if fileArch == strings.TrimSuffix(goArch, "le") {
  		return "", false
  	}
++	// Kandelo's GOARCH, wasm32, has no rules file of its own: it shares
++	// rewriteWasm.go with wasm. The name tests above miss that, and a compiler
++	// without these rules panics on the first package it compiles.
 +	if fileArch == "wasm" && goArch == "wasm32" {
 +		return "", false
 +	}
