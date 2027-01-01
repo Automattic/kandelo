@@ -155,6 +155,11 @@ impl ProcessCpu {
         !self.tasks.is_empty() && self.running() == 0
     }
 
+    /// Whether thread `tid` waits. One that has made no call yet does not.
+    pub fn task_waits(&self, tid: u32) -> bool {
+        self.tasks.get(&tid).is_some_and(|task| task.at == At::Waiting)
+    }
+
     /// What it leaves behind when the process is removed. A process that was
     /// killed from outside may still have threads.
     pub fn at_removal(&self) -> CpuTime {

@@ -48,6 +48,16 @@ pub fn procfs_buf_handle(idx: usize) -> i64 {
 
 // ── Entry types ─────────────────────────────────────────────────────────────
 
+/// What `/proc/<pid>/task/<tid>` has of its own for each thread. Its other
+/// names are those of the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskFile {
+    Directory,
+    Stat,
+    Status,
+    Comm,
+}
+
 /// A parsed procfs path entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcfsEntry {
@@ -69,6 +79,8 @@ pub enum ProcfsEntry {
     Comm(u32),            // /proc/<pid>/comm
     Environ(u32),         // /proc/<pid>/environ
     Maps(u32),            // /proc/<pid>/maps
+    TaskDir(u32),         // /proc/<pid>/task
+    Task(u32, u32, TaskFile), // /proc/<pid>/task/<tid>[/<file>]
     Cwd(u32),             // /proc/<pid>/cwd (symlink)
     Exe(u32),             // /proc/<pid>/exe (symlink)
     Root_(u32),           // /proc/<pid>/root (symlink)
@@ -112,6 +124,8 @@ impl ProcfsEntry {
             self,
             ProcfsEntry::Root
                 | ProcfsEntry::PidDir(_)
+                | ProcfsEntry::TaskDir(_)
+                | ProcfsEntry::Task(_, _, TaskFile::Directory)
                 | ProcfsEntry::FdDir(_)
                 | ProcfsEntry::FdInfoDir(_)
                 | ProcfsEntry::NetDir(_)
@@ -179,6 +193,8 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::Environ(pid)
         | ProcfsEntry::Maps(pid)
         | ProcfsEntry::MemGroup(pid)
+        | ProcfsEntry::TaskDir(pid)
+        | ProcfsEntry::Task(pid, _, _)
         | ProcfsEntry::Cwd(pid)
         | ProcfsEntry::Exe(pid)
         | ProcfsEntry::Root_(pid) => Some(*pid),
@@ -300,7 +316,8 @@ pub fn match_procfs(path: &[u8], current_pid: u32) -> Option<ProcfsEntry> {
     }
 
     // /proc/self/... → resolve to current pid
-    // /proc/thread-self/... → resolve to current pid (simplified)
+    // /proc/thread-self/... → resolve to current pid; the path walk follows
+    // the link to the thread first
     let (pid, remainder) = if rest.starts_with(b"self") {
         let after = &rest[4..];
         if after.is_empty() {
@@ -381,6 +398,7 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
         b"root" => Some(ProcfsEntry::Root_(pid)),
         b"fd" => Some(ProcfsEntry::FdDir(pid)),
         b"fdinfo" => Some(ProcfsEntry::FdInfoDir(pid)),
+        b"task" => Some(ProcfsEntry::TaskDir(pid)),
         _ => {
             if rem.starts_with(b"fd/") {
                 let fd_str = &rem[3..];
@@ -388,6 +406,8 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
             } else if rem.starts_with(b"fdinfo/") {
                 let fd_str = &rem[7..];
                 parse_i32(fd_str).map(|fd| ProcfsEntry::FdInfo(pid, fd))
+            } else if let Some(rem) = rem.strip_prefix(b"task/") {
+                match_task_path(pid, rem)
             } else if rem == b"net" || rem.starts_with(b"net/") {
                 match_net_path(rem, Some(pid))
             } else {
@@ -395,6 +415,24 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
             }
         }
     }
+}
+
+/// Match `<tid>[/...]` under `/proc/<pid>/task`.
+fn match_task_path(pid: u32, rest: &[u8]) -> Option<ProcfsEntry> {
+    let (tid, name) = match_pid_path(rest);
+    if tid == u32::MAX {
+        return None;
+    }
+    let file = match name {
+        b"" => TaskFile::Directory,
+        b"stat" => TaskFile::Stat,
+        b"status" => TaskFile::Status,
+        b"comm" => TaskFile::Comm,
+        // The path walk has checked the thread by now.
+        _ => return match_pid_subpath(pid, name)
+            .filter(|entry| !matches!(entry, ProcfsEntry::TaskDir(_) | ProcfsEntry::Task(..) | ProcfsEntry::MemGroup(_))),
+    };
+    Some(ProcfsEntry::Task(pid, tid, file))
 }
 
 /// Match /proc/net/* paths.
@@ -426,11 +464,56 @@ pub(crate) fn process_state(proc: &Process) -> (char, &'static str) {
     }
 }
 
+/// [`process_state`] of one thread.
+fn task_state(proc: &Process, tid: u32) -> (char, &'static str) {
+    match proc.state {
+        crate::process::ProcessState::Running if proc.cpu.task_waits(tid) => ('S', "sleeping"),
+        crate::process::ProcessState::Running if proc.pid != 1 => ('R', "running"),
+        _ => process_state(proc),
+    }
+}
+
+/// Whether `tid` is a thread of `proc`.
+fn has_task(proc: &Process, tid: u32) -> bool {
+    tid == proc.pid || proc.get_thread(tid).is_some()
+}
+
+/// A thread's name, which for the first thread is the process's.
+fn task_name(proc: &Process, tid: u32) -> Result<&[u8], Errno> {
+    if tid == proc.pid {
+        return Ok(process_name(proc).as_bytes());
+    }
+    let name = proc.task_name(tid).ok_or(Errno::ENOENT)?;
+    Ok(&name[..name.iter().position(|&byte| byte == 0).unwrap_or(name.len())])
+}
+
+/// Bytes as procfs text shows them.
+struct Text<'a>(&'a [u8]);
+
+impl core::fmt::Display for Text<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.utf8_chunks().try_for_each(|chunk| {
+            formatter.write_str(chunk.valid())?;
+            if chunk.invalid().is_empty() { Ok(()) } else { formatter.write_str("?") }
+        })
+    }
+}
+
 /// Generate /proc/<pid>/stat content. Without a host there is no clock, and the
 /// CPU time of running threads is not in it.
 pub fn generate_stat(proc: &Process, host: Option<&mut dyn crate::process::HostIO>) -> Result<crate::IoBuffer<u8>, Errno> {
-    let name = process_name(proc);
-    let (state, _) = process_state(proc);
+    generate_stat_with(proc, None, host)
+}
+
+/// The `stat` of a process, or of one of its threads.
+fn generate_stat_with(
+    proc: &Process,
+    tid: Option<u32>,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let id = tid.unwrap_or(proc.pid);
+    let name = Text(task_name(proc, id)?);
+    let (state, _) = tid.map_or_else(|| process_state(proc), |tid| task_state(proc, tid));
 
     // Linux /proc/pid/stat format (simplified):
     // pid (comm) state ppid pgrp session tty_nr tpgid flags
@@ -446,14 +529,17 @@ pub fn generate_stat(proc: &Process, host: Option<&mut dyn crate::process::HostI
     // vsize and rss stay zero. Those slots are not the /proc/<pid>/status
     // VmRSS measurement, and this fixed record cannot report a missing quantity.
     let priority = 20 + proc.nice;
-    let used = host.map_or(proc.cpu.gone, |host| crate::cpu_time::process_cpu(proc, host));
+    let used = match tid {
+        None => host.map_or(proc.cpu.gone, |host| crate::cpu_time::process_cpu(proc, host)),
+        Some(tid) => host.map_or_else(Default::default, |host| crate::cpu_time::thread_cpu(proc, host, tid)),
+    };
     let [user, system, children_user, children_system] =
         [used.user_ns, used.system_ns, proc.cpu.children.user_ns, proc.cpu.children.system_ns].map(ticks);
     let threads = 1 + proc.threads.len();
     let started = proc.cpu.started_ns.map_or(0, |at| ticks(crate::kmsg::uptime_at(at)));
     crate::IoBuffer::formatted(format_args!(
         "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 {user} {system} {children_user} {children_system} {} {} {threads} 0 {started} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-        proc.pid, name, state, proc.ppid, proc.pgid, proc.sid, priority, proc.nice,
+        id, name, state, proc.ppid, proc.pgid, proc.sid, priority, proc.nice,
     ))
 }
 
@@ -563,15 +649,25 @@ fn status_quantities(report: ResidentReport) -> Result<(u32, u32), Errno> {
 
 /// Generate /proc/<pid>/status content.
 pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None))
+    generate_status_with(proc, None, resident_report(proc.pid, proc.exec_generation, proc.state, None))
 }
 
-fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -> Result<crate::IoBuffer<u8>, Errno> {
-    let name = process_name(proc);
+/// The `status` of a process, or of one of its threads.
+fn generate_status_with(
+    proc: &Process,
+    tid: Option<u32>,
+    report: Result<ResidentReport, Errno>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let id = tid.unwrap_or(proc.pid);
+    let name = Text(task_name(proc, id)?);
+    let blocked = match proc.get_thread(id) {
+        Some(thread) => thread.signals.blocked,
+        None => proc.signals.blocked,
+    };
     let groups = SupplementaryGroups(proc.supplementary_groups());
     let (vm_size, vm_rss) = status_quantities(report?)?;
 
-    let (letter, state) = process_state(proc);
+    let (letter, state) = tid.map_or_else(|| process_state(proc), |tid| task_state(proc, tid));
 
     crate::IoBuffer::formatted(format_args!(
         "Name:\t{}\n\
@@ -594,7 +690,7 @@ fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -
         name,
         proc.umask,
         proc.pid,
-        proc.pid,
+        id,
         proc.ppid,
         proc.real_uid(),
         proc.effective_uid(),
@@ -607,8 +703,8 @@ fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -
         groups,
         count_open_fds(&proc.fd_table),
         1 + proc.threads.len(), // main thread + spawned threads
-        proc.pending_for(proc.pid),
-        proc.signals.blocked,
+        proc.pending_for(id),
+        blocked,
     ))
 }
 
@@ -618,7 +714,11 @@ fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -
 /// process that never exec'd, its `argv[0]`'s basename; at most
 /// `TASK_COMM_LEN - 1` (15) bytes.
 pub fn generate_comm(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    let name = comm_bytes(process_name(proc).as_bytes());
+    generate_task_comm(proc, proc.pid)
+}
+
+fn generate_task_comm(proc: &Process, tid: u32) -> Result<crate::IoBuffer<u8>, Errno> {
+    let name = comm_bytes(task_name(proc, tid)?);
     let mut buf = crate::IoBuffer::try_with_capacity(name.len() + 1)?;
     buf.extend_from_slice(name);
     buf.push(b'\n');
@@ -642,6 +742,30 @@ pub fn comm_for_exec_path(path: &[u8]) -> [u8; kandelo_shared::kernel_scratch_wi
     let base = comm_bytes(base);
     name[..base.len()].copy_from_slice(base);
     name
+}
+
+/// Write to an open `comm` of this process: the thread's name becomes the
+/// first 15 bytes, as on Linux.
+pub fn write_comm(proc: &mut Process, ofd_idx: usize, name: &[u8]) -> Result<usize, Errno> {
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+    let handle = ofd.host_handle;
+    let tid = match match_procfs(&ofd.path, proc.pid) {
+        Some(ProcfsEntry::Comm(pid)) if pid == proc.pid => pid,
+        Some(ProcfsEntry::Task(pid, tid, TaskFile::Comm)) if pid == proc.pid => tid,
+        // A forked child has its parent's descriptors, and Linux lets only
+        // the process itself name its threads.
+        _ => return Err(Errno::EINVAL),
+    };
+    let text = comm_bytes(name);
+    let text = &text[..text.iter().position(|&byte| byte == 0).unwrap_or(text.len())];
+    let kept = proc.task_name_mut(tid).ok_or(Errno::ESRCH)?;
+    *kept = [0; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+    kept[..text.len()].copy_from_slice(text);
+    let content = generate_task_comm(proc, tid)?;
+    crate::descriptor_backing::with_procfs_bufs(|table| {
+        table.get_mut(procfs_buf_idx(handle)).ok_or(Errno::EBADF)?.data = content;
+        Ok(name.len())
+    })
 }
 
 /// Generate /proc/<pid>/cmdline: every argument with its zero byte.
@@ -914,7 +1038,7 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
     WasmStat {
         st_dev: PROCFS_DEV,
         st_ino: procfs_ino(pid, etype),
-        st_mode: S_IFREG | 0o444,
+        st_mode: S_IFREG | if is_comm(entry) { 0o644 } else { 0o444 },
         st_nlink: 1,
         st_uid: 0,
         st_gid: 0,
@@ -930,6 +1054,10 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
         st_blksize: crate::file_metadata::STREAM_IO_SIZE,
         st_blocks: 0,
     }
+}
+
+fn is_comm(entry: &ProcfsEntry) -> bool {
+    matches!(entry, ProcfsEntry::Comm(_) | ProcfsEntry::Task(_, _, TaskFile::Comm))
 }
 
 /// Extract (pid, entry_type_id) for inode generation.
@@ -971,6 +1099,9 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloMemgroupStatus(group) => (*group, 31),
         ProcfsEntry::KandeloMemgroupProcs(group) => (*group, 32),
         ProcfsEntry::MemGroup(pid) => (*pid, 33),
+        ProcfsEntry::TaskDir(pid) => (*pid, 60),
+        // A thread id, which no process has: the first thread's is its own.
+        ProcfsEntry::Task(_, tid, file) => (*tid, 61 + *file as u8),
     }
 }
 
@@ -1011,8 +1142,9 @@ pub fn procfs_open(
         O_CLOEXEC, O_CLOFORK, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDWR, O_TRUNC, O_WRONLY,
     };
 
-    // Procfs is read-only
-    if oflags & (O_WRONLY | O_RDWR) != 0 {
+    // Procfs is read-only, but for the names of the caller's own threads.
+    let writable = is_comm(entry) && entry_pid(entry) == Some(proc.pid);
+    if oflags & (O_WRONLY | O_RDWR) != 0 && !writable {
         return Err(if entry.is_dir() { Errno::EISDIR } else { Errno::EACCES });
     }
 
@@ -1032,10 +1164,8 @@ pub fn procfs_open(
     }
 
     if entry.is_dir() {
-        // Validate that the target pid exists for pid-scoped directories
-        if let Some(target_pid) = entry_pid(entry) {
-            validate_pid(proc, target_pid)?;
-        }
+        // Validate that the target exists for process-scoped directories
+        validate_entry(proc, entry)?;
         return proc.open_descriptor(FileType::Directory, status_flags, &resolved_path, fd_flags, |_, description| {
             description.dir_host_handle = PROCFS_DIR_HANDLE;
             Ok(PROCFS_DIR_HANDLE)
@@ -1054,6 +1184,28 @@ pub fn procfs_open(
     })
 }
 
+/// Generate a file about `proc` or one of its threads.
+fn generate_process_file(
+    proc: &Process,
+    entry: &ProcfsEntry,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let status = |tid, host| generate_status_with(proc, tid, resident_report(proc.pid, proc.exec_generation, proc.state, host));
+    match entry {
+        ProcfsEntry::Stat(_) => generate_stat(proc, host),
+        ProcfsEntry::Status(_) => status(None, host),
+        ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
+        ProcfsEntry::Comm(_) => generate_comm(proc),
+        ProcfsEntry::Environ(_) => generate_environ(proc),
+        ProcfsEntry::Maps(_) => generate_maps(proc),
+        ProcfsEntry::FdInfo(_, fd) => generate_fdinfo(proc, *fd),
+        ProcfsEntry::Task(_, tid, TaskFile::Stat) => generate_stat_with(proc, Some(*tid), host),
+        ProcfsEntry::Task(_, tid, TaskFile::Status) => status(Some(*tid), host),
+        ProcfsEntry::Task(_, tid, TaskFile::Comm) => generate_task_comm(proc, *tid),
+        _ => Err(Errno::ENOENT),
+    }
+}
+
 /// Generate content for a procfs regular file entry.
 pub(crate) fn generate_content(
     proc: &Process,
@@ -1066,18 +1218,12 @@ pub(crate) fn generate_content(
         | ProcfsEntry::Cmdline(pid)
         | ProcfsEntry::Comm(pid)
         | ProcfsEntry::Environ(pid)
-        | ProcfsEntry::Maps(pid) => {
+        | ProcfsEntry::Maps(pid)
+        | ProcfsEntry::Task(pid, _, _)
+        | ProcfsEntry::FdInfo(pid, _) => {
             validate_pid(proc, *pid)?;
             if *pid == proc.pid {
-                match entry {
-                    ProcfsEntry::Stat(_) => generate_stat(proc, host),
-                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
-                    ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
-                    ProcfsEntry::Comm(_) => generate_comm(proc),
-                    ProcfsEntry::Environ(_) => generate_environ(proc),
-                    ProcfsEntry::Maps(_) => generate_maps(proc),
-                    _ => unreachable!(),
-                }
+                generate_process_file(proc, entry, host)
             } else {
                 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
                 {
@@ -1085,22 +1231,6 @@ pub(crate) fn generate_content(
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
                 {
-                    Err(Errno::ENOENT)
-                }
-            }
-        }
-        ProcfsEntry::FdInfo(pid, fd) => {
-            validate_pid(proc, *pid)?;
-            if *pid == proc.pid {
-                generate_fdinfo(proc, *fd)
-            } else {
-                #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
-                {
-                    crate::procfs::procfs_generate_for_pid(*pid, entry, host)
-                }
-                #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
-                {
-                    let _ = (fd, host);
                     Err(Errno::ENOENT)
                 }
             }
@@ -1206,6 +1336,18 @@ pub fn validate_entry(proc: &Process, entry: &ProcfsEntry) -> Result<(), Errno> 
     if let Some(group) = entry_memory_group(entry) {
         crate::process_table::global_memory_groups().resolve_group(group)?;
     }
+    if let ProcfsEntry::Task(pid, tid, _) = entry {
+        let exists = if *pid == proc.pid {
+            has_task(proc, *tid)
+        } else {
+            // SAFETY: as in `validate_pid`, which found the process.
+            let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
+            table.get(*pid).is_some_and(|target| has_task(target, *tid))
+        };
+        if !exists {
+            return Err(Errno::ENOENT);
+        }
+    }
     if let ProcfsEntry::FdLink(pid, fd) | ProcfsEntry::FdInfo(pid, fd) = entry {
         let exists = if *pid == proc.pid {
             has_open_fd(proc, *fd)
@@ -1273,7 +1415,8 @@ pub fn procfs_readlink(
             crate::IoBuffer::formatted(format_args!("{}", proc.pid))?
         }
         ProcfsEntry::ThreadSelfLink => {
-            crate::IoBuffer::formatted(format_args!("{}/task/{}", proc.pid, proc.pid))?
+            let tid = crate::syscalls::sys_gettid(proc);
+            crate::IoBuffer::formatted(format_args!("{}/task/{tid}", proc.pid))?
         }
         ProcfsEntry::FdLink(pid, _)
         | ProcfsEntry::Cwd(pid)
@@ -1510,6 +1653,37 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"exe")?, DT_LNK, procfs_ino(pid, 17)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"root")?, DT_LNK, procfs_ino(pid, 18)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"net")?, DT_DIR, procfs_ino(pid, 19)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"task")?, DT_DIR, procfs_ino(pid, 60)))?;
+        }
+        ProcfsEntry::TaskDir(pid) => {
+            let threads = proc.threads.iter().map(|thread| thread.tid);
+            for tid in core::iter::once(pid).chain(threads) {
+                let name = crate::IoBuffer::formatted(format_args!("{tid}"))?;
+                entries.try_push((name, DT_DIR, procfs_ino(tid, 61)))?;
+            }
+        }
+        ProcfsEntry::Task(pid, tid, TaskFile::Directory) => {
+            if !has_task(proc, tid) {
+                return Err(Errno::ENOENT);
+            }
+            for (name, kind, file) in [
+                (b"stat".as_slice(), DT_REG, procfs_ino(tid, 61 + TaskFile::Stat as u8)),
+                (b"status", DT_REG, procfs_ino(tid, 61 + TaskFile::Status as u8)),
+                (b"comm", DT_REG, procfs_ino(tid, 61 + TaskFile::Comm as u8)),
+                (b"fd", DT_DIR, procfs_ino(pid, 7)),
+                (b"fdinfo", DT_DIR, procfs_ino(pid, 9)),
+                (b"cmdline", DT_REG, procfs_ino(pid, 13)),
+                (b"environ", DT_REG, procfs_ino(pid, 14)),
+                (b"maps", DT_REG, procfs_ino(pid, 15)),
+                (b"mounts", DT_REG, procfs_ino(pid, 5)),
+                (b"mountinfo", DT_REG, procfs_ino(pid, 6)),
+                (b"cwd", DT_LNK, procfs_ino(pid, 16)),
+                (b"exe", DT_LNK, procfs_ino(pid, 17)),
+                (b"root", DT_LNK, procfs_ino(pid, 18)),
+                (b"net", DT_DIR, procfs_ino(pid, 19)),
+            ] {
+                entries.try_push((crate::IoBuffer::copy_from(name)?, kind, file))?;
+            }
         }
         ProcfsEntry::FdDir(pid) => {
             // /proc/<pid>/fd/: one symlink per open fd
@@ -1634,16 +1808,7 @@ pub fn procfs_generate_for_pid(
 ) -> Result<crate::IoBuffer<u8>, Errno> {
     let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
     let proc = table.get(pid).ok_or(Errno::ENOENT)?;
-    match entry {
-        ProcfsEntry::Stat(_) => generate_stat(proc, host),
-        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
-        ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
-        ProcfsEntry::Comm(_) => generate_comm(proc),
-        ProcfsEntry::Environ(_) => generate_environ(proc),
-        ProcfsEntry::Maps(_) => generate_maps(proc),
-        ProcfsEntry::FdInfo(_, fd) => generate_fdinfo(proc, *fd),
-        _ => Err(Errno::ENOENT),
-    }
+    generate_process_file(proc, entry, host)
 }
 
 /// Get the readlink target for a procfs symlink in a foreign process.
@@ -2015,12 +2180,12 @@ mod tests {
         assert!(zombie.contains("VmRSS:\t0 kB\n"));
         assert!(zombie.contains("VmSize:\t0 kB\n"));
 
-        let measured = generate_status_with(&proc, Ok(ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 })).unwrap();
+        let measured = generate_status_with(&proc, None, Ok(ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 })).unwrap();
         let measured = core::str::from_utf8(&measured).unwrap();
         assert!(measured.contains("VmSize:\t320 kB\n"));
         assert!(measured.contains("VmRSS:\t192 kB\n"));
-        assert_eq!(generate_status_with(&proc, Err(Errno::EAGAIN)).unwrap_err(), Errno::EAGAIN);
-        assert_eq!(generate_status_with(&proc, Err(Errno::EIO)).unwrap_err(), Errno::EIO);
+        assert_eq!(generate_status_with(&proc, None, Err(Errno::EAGAIN)).unwrap_err(), Errno::EAGAIN);
+        assert_eq!(generate_status_with(&proc, None, Err(Errno::EIO)).unwrap_err(), Errno::EIO);
     }
 
     #[test]
@@ -2391,8 +2556,8 @@ mod tests {
         assert!(bytes > 0);
         assert!(exhausted);
         // . , .. , fd, fdinfo, stat, status, cmdline, comm, environ, maps,
-        // memgroup, mounts, mountinfo, cwd, exe, root, net = 17
-        assert_eq!(offset, 17);
+        // memgroup, mounts, mountinfo, cwd, exe, root, net, task = 18
+        assert_eq!(offset, 18);
     }
 
     #[test]
