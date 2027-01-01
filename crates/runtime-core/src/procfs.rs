@@ -53,7 +53,7 @@ pub fn procfs_buf_handle(idx: usize) -> i64 {
 pub enum ProcfsEntry {
     Root,                 // /proc
     Mounts,               // /proc/mounts
-    Machine(MachineFile), // /proc/stat, meminfo, loadavg, uptime
+    Machine(MachineFile), // /proc/stat, meminfo, loadavg, uptime, cpuinfo
     SelfLink,             // /proc/self (symlink → /proc/<pid>)
     ThreadSelfLink,       // /proc/thread-self (symlink)
     PidDir(u32),          // /proc/<pid>
@@ -2397,9 +2397,9 @@ mod tests {
             procfs_getdents64(&proc, b"/proc", &mut buf, 0, &pids).unwrap();
         assert!(bytes > 0);
         assert!(exhausted);
-        // ., .., mounts, stat, meminfo, loadavg, uptime, self, thread-self, 1,
-        // net and kandelo.
-        assert_eq!(offset, 12);
+        // ., .., mounts, stat, meminfo, loadavg, uptime, cpuinfo, self,
+        // thread-self, 1, net and kandelo.
+        assert_eq!(offset, 13);
     }
 
     #[test]

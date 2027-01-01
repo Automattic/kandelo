@@ -1,9 +1,11 @@
-//! The files of `/proc` about the whole machine: `stat`, `meminfo`, `loadavg`
-//! and `uptime`.
+//! The files of `/proc` about the whole machine: `stat`, `meminfo`, `loadavg`,
+//! `uptime` and `cpuinfo`.
 //!
 //! WHY: `ps`, `free`, `top`, `uptime` and `vmstat` from procps read them. POSIX
 //! has no interface for these figures, and every system has its own: macOS and
-//! the BSDs answer `sysctl`, Linux has these files.
+//! the BSDs answer `sysctl`, Linux has these files. libuv, and so Node's
+//! `os.cpus()`, counts processors in `stat` and wants their models from
+//! `cpuinfo`.
 //!
 //! They say what `sysinfo` and `times` say. A host that knows the memory and
 //! load of the machine under Kandelo tells them (`HostIO::host_machine_usage`).
@@ -24,14 +26,16 @@ pub enum MachineFile {
     Meminfo,
     Loadavg,
     Uptime,
+    Cpuinfo,
 }
 
 impl MachineFile {
-    pub const ALL: [(&'static [u8], MachineFile); 4] = [
+    pub const ALL: [(&'static [u8], MachineFile); 5] = [
         (b"stat", MachineFile::Stat),
         (b"meminfo", MachineFile::Meminfo),
         (b"loadavg", MachineFile::Loadavg),
         (b"uptime", MachineFile::Uptime),
+        (b"cpuinfo", MachineFile::Cpuinfo),
     ];
 
     pub fn named(name: &[u8]) -> Option<MachineFile> {
@@ -115,6 +119,7 @@ pub(crate) fn render(
         MachineFile::Meminfo => meminfo(&machine.usage),
         MachineFile::Loadavg => loadavg(&machine),
         MachineFile::Uptime => uptime(&machine),
+        MachineFile::Cpuinfo => cpuinfo(machine.cpus),
     }
 }
 
@@ -239,6 +244,19 @@ fn stat(machine: &Machine) -> Result<IoBuffer<u8>, Errno> {
     Ok(out)
 }
 
+/// One block for each processor, in Linux's layout.
+///
+/// The host says how many processors there are and nothing about their kind: a
+/// browser gives no model or speed. "unknown" is what Linux prints for a model
+/// that it was not told. It has no such word for the speed, so there is no line.
+fn cpuinfo(cpus: u32) -> Result<IoBuffer<u8>, Errno> {
+    let mut out = IoBuffer::try_with_capacity(cpus as usize * 40)?;
+    for index in 0..cpus {
+        out.try_write_fmt(format_args!("processor\t: {index}\nmodel name\t: unknown\n\n"))?;
+    }
+    Ok(out)
+}
+
 /// The machine has no swap, and keeps no account of buffers and cached files
 /// (`syscalls::sys_sysinfo`). All the memory that is free is available.
 fn meminfo(usage: &MachineUsage) -> Result<IoBuffer<u8>, Errno> {
@@ -309,6 +327,11 @@ mod tests {
             "MemTotal:       16777216 kB\nMemFree:         3145728 kB\nMemAvailable:    3145728 kB\n"));
         assert_eq!(text(loadavg(&machine)), "1.50 0.00 12.01 2/7 41\n");
         assert_eq!(text(uptime(&machine)), "90.25 260.00\n");
+    }
+
+    #[test]
+    fn each_processor_has_a_block_in_cpuinfo() {
+        assert_eq!(text(cpuinfo(2)), "processor\t: 0\nmodel name\t: unknown\n\nprocessor\t: 1\nmodel name\t: unknown\n\n");
     }
 
     #[test]
