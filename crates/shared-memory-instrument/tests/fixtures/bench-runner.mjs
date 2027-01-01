@@ -11,6 +11,10 @@ const KERNELS = [
   ['bulk copy 64 B', e => e.bulk_copies(128, 64)],
   ['bulk copy 4 KiB', e => e.bulk_copies(128, 4096)],
   ['pointer chase', e => e.chase(4_000_000)],
+  ['interpreter', e => e.interp(2_000_000)],
+  ['rigid bodies', e => e.bodies(400)],
+  ['decoder', e => e.decode(200)],
+  ['hash lookup', e => e.hlookup(4_000_000)],
 ];
 
 async function ordinary(bytes, pages) {
@@ -45,7 +49,7 @@ function median(values) {
  * see the same machine load; returns medians in milliseconds. */
 export async function bench(ordinaryBytes, groupedBytes, { pages = 64, rounds = 7, only } = {}) {
   const builds = { ordinary: await ordinary(ordinaryBytes, pages), grouped: await grouped(groupedBytes, pages) };
-  for (const e of Object.values(builds)) e.setup();
+  for (const e of Object.values(builds)) { e.setup(); e.setup2(); }
   const results = [];
   for (const [name, run] of KERNELS) {
     if (only && !only.includes(name)) continue;
