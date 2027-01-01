@@ -610,6 +610,7 @@ host/test/syslog-client.test.ts	prepared-product
 host/test/syslog-end-to-end.test.ts	prepared-product
 host/test/sysv-ipc.test.ts	prepared-product
 host/test/sysv-shm-departed-peer.test.ts	prepared-product
+host/test/task-limit.test.ts	prepared-product
 host/test/tcp-backend.test.ts	source-only
 host/test/tcp-peer-closed.test.ts	prepared-product
 host/test/tcp-reset-on-close.test.ts	prepared-product

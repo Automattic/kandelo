@@ -117,6 +117,8 @@ export interface InternalOptions {
    * `KANDELO_DIRECT_SYSCALLS=0` also turns it off.
    */
   directSyscalls?: boolean;
+  /** The most processes and threads at once (default: what the browser can run, `mostTasksOf`). */
+  mostTasks?: number;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
   /**
@@ -272,6 +274,7 @@ export abstract class Machine<Own extends { type: string }> {
         forkCopy: options.forkCopy,
         directSyscalls: options.directSyscalls,
         defaultThreadSlots: options.defaultThreadSlots,
+        mostTasks: options.mostTasks,
       },
     };
   }

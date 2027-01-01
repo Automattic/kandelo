@@ -5,7 +5,7 @@ use super::*;
 use crate::exchange::activation;
 use crate::process::ProcessState;
 use crate::process_table::SYNTHETIC_INIT_PID;
-use crate::program_control::{Backend, Found, LaunchKernel, Order, Place, ProgramControl};
+use crate::program_control::{Backend, Found, LaunchKernel, NotOpen, Order, Place, ProgramControl};
 use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;
 use runtime_core::fork_start::{self, ForkLaunch};
@@ -69,17 +69,20 @@ impl Launches {
         path: &[u8],
         request: &crate::spawn::ParsedBlob,
         opened: &mut u8,
-    ) -> Result<(u32, u32), Errno> {
+    ) -> Result<(u32, u32), NotOpen> {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let mut host = WasmHostIO;
         let (caller, locks) = table.process_and_advisory_locks(order.caller_pid).ok_or(Errno::ESRCH)?;
         if !caller.is_live_explicit_tid(order.caller_tid) {
-            return Err(Errno::ESRCH);
+            return Err(NotOpen::Refused(Errno::ESRCH));
         }
         crate::exec_target::probe_spawn_target(caller, locks, &mut host, path, opened)?;
         let argv: Vec<&[u8]> = request.argv.iter().map(|entry| entry.as_slice()).collect();
         let envp: Vec<&[u8]> = request.envp.iter().map(|entry| entry.as_slice()).collect();
         let (pid, tid) = (order.caller_pid, order.caller_tid);
+        if !table.has_room_for_task() {
+            return Err(NotOpen::Refused(Errno::EAGAIN));
+        }
         let child =
             table.spawn_child_for_caller(pid, tid, &argv, &envp, &request.file_actions, &request.attrs, &mut host)?;
         // The child's own state decides what its path names: its file actions
@@ -136,12 +139,12 @@ pub(super) fn take_back(pid: u32) {
 }
 
 impl LaunchKernel for Launches {
-    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), NotOpen> {
         if let Some(Asked::Fork { mode, launch, .. }) = self.asked().get_mut(&order.id) {
             return match launch {
                 // Its memory group made it.
                 Some(launch) => Ok((launch.child, 0)),
-                None => fork(order, *mode, launch),
+                None => fork(order, *mode, launch).map_err(NotOpen::Refused),
             };
         }
         // A program is read from its file as mappings last published it; see
@@ -151,7 +154,7 @@ impl LaunchKernel for Launches {
             Some(Asked::Spawn { path, request, opened, .. }) => self.spawn(order, path, request, opened),
             Some(Asked::Exec { request } | Asked::Owner { request, .. }) => Ok((order.caller_pid, *request)),
             Some(Asked::Agent { pid, request }) => Ok((*pid, *request)),
-            Some(Asked::Fork { .. }) | None => Err(Errno::ESRCH),
+            Some(Asked::Fork { .. }) | None => Err(NotOpen::Refused(Errno::ESRCH)),
         }
     }
 

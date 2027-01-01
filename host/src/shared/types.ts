@@ -28,6 +28,8 @@ export interface KernelConfig {
   gpu?: { readonly runs: boolean; readonly renders: boolean };
   /** The most memory a process may have, in pages. */
   maxProcessPages?: number;
+  /** The most processes and threads at once, if the engine has a limit that it does not tell. */
+  mostTasks?: number;
   /** Host default pthread slots when process wasm declares -1. */
   defaultThreadSlots?: number;
   /** Log every syscall with decoded args and return values to stderr */

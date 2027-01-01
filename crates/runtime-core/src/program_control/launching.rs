@@ -88,14 +88,30 @@ pub struct Found {
     pub backend: Backend,
 }
 
+/// Why a launch could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOpen {
+    /// Bytes that it has to see are still arriving. Nothing has changed.
+    Arriving,
+    /// The caller gets the errno, which can be `EAGAIN`, too: there may be no
+    /// room for one more process.
+    Refused(Errno),
+}
+
+/// Of a read of files, where `EAGAIN` means bytes that are still arriving.
+impl From<Errno> for NotOpen {
+    fn from(error: Errno) -> Self {
+        if error == Errno::EAGAIN { NotOpen::Arriving } else { NotOpen::Refused(error) }
+    }
+}
+
 /// What a launch does in the kernel itself.
 pub trait LaunchKernel {
     /// Make the child, if there will be one, and the request for its program.
     /// A `fork` child comes with where it goes on instead.
-    /// `EAGAIN` when bytes that this has to see are still arriving;
-    /// nothing has changed then.
-    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno>;
-    /// Find and read the program. `EAGAIN` as for `open`. `image_tried` says
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), NotOpen>;
+    /// Find and read the program. `EAGAIN` when bytes that this has to see are
+    /// still arriving; nothing has changed then. `image_tried` says
     /// that the host has looked for a build for a memory group.
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno>;
     /// Whether process `pid` ended.
@@ -230,11 +246,11 @@ impl Launch {
                             None => Phase::Finding,
                         };
                     }
-                    Err(Errno::EAGAIN) if order.place.fork_mode().is_none() => {
+                    Err(NotOpen::Arriving) => {
                         tell(effect::AWAIT_CONTENT, 0, 0, 0);
                         self.phase = Phase::AwaitingContent;
                     }
-                    Err(error) => self.phase = Phase::Failed(error),
+                    Err(NotOpen::Refused(error)) => self.phase = Phase::Failed(error),
                 },
                 Phase::Finding => match kernel.find(&order, self.image_tried) {
                     Ok(Found { target, backend: Backend::Unknown }) => {

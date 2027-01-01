@@ -413,6 +413,15 @@ pipe pair.
 - `clone()` with `CLONE_VM|CLONE_THREAD` — shared Memory between parent and thread Workers
 - Used by MariaDB (5 threads), Redis (3 background threads)
 
+Firefox runs 512 Workers for all pages of one site together, and lets one more
+wait without an error until another ends. So in Firefox a computer has at most
+448 processes and threads at once (`host/src/shared/browser/most-tasks.ts`), and
+`fork`, `vfork`, `posix_spawn` and `pthread_create` fail with `EAGAIN` beyond
+that. The rest is for Workers that Kandelo itself needs. A page cannot count the
+Workers of other pages: several computers of one site can still reach the limit
+together, and then a program waits. Chromium and WebKit started 540 Workers when
+this was measured, and their limit, if they have one, is not known.
+
 ### When the page is hidden, frozen or left
 
 A computer lives in its page's Workers, so what the browser does to the page

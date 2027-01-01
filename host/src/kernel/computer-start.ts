@@ -55,6 +55,7 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
   ];
   set(FIELD.flags, flags.reduce((all, [on, flag]) => on ? all | flag : all, 0));
   set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));
+  set(FIELD.mostTasks, config.mostTasks ?? 0);
   set(FIELD.kernelPages, config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES);
   set(FIELD.metadataBytes, config.rootfsMetadataBytes ?? 0);
   if (image !== undefined) set(FIELD.imageLength, image.length);

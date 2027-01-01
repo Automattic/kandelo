@@ -106,6 +106,8 @@ pub struct ProcessTable {
     /// allocated by this kernel instance. `MAX_TASK_ID + 1` is the exhausted
     /// sentinel, so successful IDs always fit in the positive `i32` ABI.
     next_task_id: u32,
+    /// How many processes and threads may live at once (`limit_tasks`).
+    most_tasks: u32,
     /// The CPU time of processes that were removed.
     gone_cpu: crate::cpu_time::CpuTime,
     /// Kernel/libc thread id for the syscall currently being serviced.
@@ -946,6 +948,7 @@ impl ProcessTable {
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,
+            most_tasks: u32::MAX,
             gone_cpu: crate::cpu_time::CpuTime::new(0, 0),
             current_tid: 0,
             current_tid_pid: 0,
@@ -2273,7 +2276,13 @@ impl ProcessTable {
     /// namespace. IDs are never reused within a kernel instance, including
     /// after process reaping or thread exit. Exhaustion is reported instead of
     /// wrapping into reserved IDs or the negative half of the `i32` ABI.
+    ///
+    /// Every new process and thread comes here, so this keeps to the most that
+    /// may live at once, too.
     fn allocate_task_id(&mut self) -> Result<AllocatedTaskId, Errno> {
+        if !self.has_room_for_task() {
+            return Err(Errno::EAGAIN);
+        }
         let mut candidate = self.next_task_id;
         while candidate <= MAX_TASK_ID {
             let in_use = self.processes.contains_key(&candidate)
@@ -2289,6 +2298,26 @@ impl ProcessTable {
         }
         self.next_task_id = MAX_TASK_ID + 1;
         Err(Errno::EAGAIN)
+    }
+
+    /// Let no more than `most` processes and threads live at once.
+    ///
+    /// Each runs in a thread of the host, and an engine can have a limit that
+    /// it does not tell: Firefox lets a Worker over it wait without an error. The
+    /// host names a number that is safe, and a program over it hears `EAGAIN`.
+    /// A process that ended, and nobody waited for yet, does not count.
+    pub fn limit_tasks(&mut self, most: u32) {
+        self.most_tasks = most;
+    }
+
+    /// Whether one more process or thread can be made.
+    pub fn has_room_for_task(&self) -> bool {
+        self.next_task_id <= MAX_TASK_ID
+            && (self.most_tasks == u32::MAX || self.live_tasks() < self.most_tasks as usize)
+    }
+
+    fn live_tasks(&self) -> usize {
+        self.live_processes_descending().map(|(_, process)| 1 + process.threads.len()).sum()
     }
 
     /// Create a pthread task in an existing live process.
@@ -3705,6 +3734,25 @@ mod wait_tests {
         table.processes.insert(100, zombie);
 
         assert_eq!(table.allocate_task_id().map(|id| id.into_raw()), Ok(102));
+    }
+
+    #[test]
+    fn no_more_processes_and_threads_live_than_the_host_can_run() {
+        let mut table = ProcessTable::new();
+        table.limit_tasks(3);
+        let parent = table.create_process().unwrap();
+        let thread = table.create_thread(parent, parent, 0, 0, 0).unwrap();
+        let child = table.fork_process_for_caller(parent, parent).unwrap();
+        assert_eq!(table.create_process(), Err(Errno::EAGAIN));
+        assert_eq!(table.fork_process_for_caller(parent, parent), Err(Errno::EAGAIN));
+        assert_eq!(table.create_thread(child, child, 0, 0, 0), Err(Errno::EAGAIN));
+
+        // One that ended makes room, also while its parent has not waited for it.
+        assert!(table.get_mut(child).unwrap().record_normal_exit(0));
+        assert!(table.create_thread(parent, parent, 0, 0, 0).is_ok());
+        assert_eq!(table.create_process(), Err(Errno::EAGAIN));
+        table.get_mut(parent).unwrap().remove_thread(thread);
+        assert!(table.create_process().is_ok());
     }
 
     #[test]

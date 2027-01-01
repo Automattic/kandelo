@@ -6116,3 +6116,13 @@ run as before, also beside side modules built later and the reverse. A host
 without the extension refuses a new program before instantiation.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 214
+
+The record with which a host starts the computer says how many processes and
+threads may live at once (`MOST_TASKS` of `computer_start_wire`), 0 if the host
+knows of no limit. The kernel refuses more with `EAGAIN`. A host in Firefox says
+448, because Firefox runs 512 Workers for all pages of a site and lets one more
+wait without an error.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

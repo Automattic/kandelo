@@ -53,6 +53,7 @@ import type {
 } from "../../owner/browser/messages";
 import { closeKernelRealmStorage } from "../../shared/kernel-realm-destroy";
 import { StorageCloseLedger } from "../storage-close-ledger";
+import { mostTasksOf } from "../../shared/browser/most-tasks";
 import type { LaunchedImage } from "../program-launcher";
 
 // State
@@ -346,6 +347,7 @@ async function prepare({ config, lazyFiles, platform, savedComputer, supervisorP
       memoryGroups: config.memoryGroups && {
         ...config.memoryGroups, provisionAtConstruction: isJavaScriptCoreUserAgent(navigator.userAgent),
       },
+      mostTasks: config.mostTasks ?? mostTasksOf(navigator.userAgent),
       sound: PcmTransportMode.SharedClock,
       // The logical processors the browser may run workers on.
       cpuCount: navigator.hardwareConcurrency || undefined,
