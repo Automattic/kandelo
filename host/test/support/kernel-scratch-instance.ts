@@ -294,14 +294,13 @@ export function takesAnyMemory(memory: WebAssembly.Memory) {
 /** Answer `kernel_program_take_memory` as the kernel does. */
 export function writeProgramStart(
   memory: WebAssembly.Memory, pointer: number | bigint,
-  { generation = 0n, ended }: { generation?: bigint; ended?: number | "reaped" },
+  { generation = 0n, ended = false }: { generation?: bigint; ended?: boolean },
 ): number {
   const { fields } = PROGRAM_START;
-  if (ended === "reaped") return PROGRAM_START.reaped;
+  if (ended) return PROGRAM_START.ended;
   const record = new DataView(memory.buffer, Number(pointer), PROGRAM_START.record_bytes);
   record.setBigUint64(fields.generation, generation, true);
-  record.setInt32(fields.status, ended ?? 0, true);
-  return ended === undefined ? PROGRAM_START.runs : PROGRAM_START.ended;
+  return PROGRAM_START.runs;
 }
 
 /**
