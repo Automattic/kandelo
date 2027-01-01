@@ -1,7 +1,9 @@
 #include "kandelo-node/engine-process.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cstdint>
 #include <cctype>
 #include <cstdio>
 #include <mutex>
@@ -46,6 +48,10 @@ struct EngineProcess {
   std::atomic<uint64_t> maxOldSpaceMiB{0};
   // V8's --max-semi-space-size, in MiB; zero keeps the isolate's constraints.
   std::atomic<uint64_t> maxSemiSpaceMiB{0};
+  // V8's --stack-size, in KiB: the native stack an isolate's JavaScript may
+  // use when its constraints set no stack limit. V8's default is 984 KiB
+  // (V8_DEFAULT_STACK_SIZE_KB, just under Windows' 1 MiB main-thread stack).
+  std::atomic<uint64_t> stackSizeKiB{984};
   std::thread::id foreground;
 };
 EngineProcess& Process(){
@@ -82,7 +88,8 @@ bool ApplyEngineOption(std::string_view input){
         "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n"
         "  --stack-trace-limit=<frames> (initial Error.stackTraceLimit)\n"
         "  --max-old-space-size=<MiB> (garbage-collected heap limit)\n"
-        "  --max-semi-space-size=<MiB> (young generation limit, as in V8)\n",
+        "  --max-semi-space-size=<MiB> (young generation limit, as in V8)\n"
+        "  --stack-size=<KiB> (native stack for JavaScript, default 984)\n",
         JS_GetImplementationVersion());
     return true;
   }
@@ -127,6 +134,16 @@ bool ApplyEngineOption(std::string_view input){
     auto parsed=std::from_chars(value.data(),value.data()+value.size(),semiSpaceMiB);
     if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
   }
+  // Node documents --stack-size for programs that recurse deeply, and its
+  // tests raise it. As in V8, it sizes the stack the engine lets JavaScript
+  // use; a size beyond the thread's real stack overflows that stack instead.
+  constexpr std::string_view stackSize="--stack-size=";
+  uint64_t stackSizeKiB=0;const bool stackQuota=option.starts_with(stackSize);
+  if(stackQuota){
+    const auto value=option.substr(stackSize.size());
+    auto parsed=std::from_chars(value.data(),value.data()+value.size(),stackSizeKiB);
+    if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
+  }
   // Node explicitly enables standard import attributes during ordinary startup.
   // ESR153 parses them unconditionally (Parser::importDeclaration/withClause),
   // so enabling this syntax needs no alternate parser or source rewriting.
@@ -136,7 +153,7 @@ bool ApplyEngineOption(std::string_view input){
   // rehash. Actual snapshot creation/restoration remains explicitly rejected.
   const bool freshHeapRehash=option=="--rehash-snapshot"||option=="--no-rehash-snapshot";
   if (!source && !freeze && !memory && !abort && !expose && !importAttributes &&
-      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping && !stackLimit && !heapLimit && !youngLimit) return false;
+      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping && !stackLimit && !heapLimit && !youngLimit && !stackQuota) return false;
   CHECK(!process.flagsFrozen);
   if (immutable) {
     process.immutableArrayBuffers.store(option == "--js-immutable-arraybuffer", std::memory_order_release);
@@ -150,6 +167,7 @@ bool ApplyEngineOption(std::string_view input){
   if(stackLimit)process.stackTraceLimit.store(stackTraceLimit,std::memory_order_release);
   if(heapLimit)process.maxOldSpaceMiB.store(oldSpaceMiB,std::memory_order_release);
   if(youngLimit)process.maxSemiSpaceMiB.store(semiSpaceMiB,std::memory_order_release);
+  if(stackQuota)process.stackSizeKiB.store(stackSizeKiB,std::memory_order_release);
   return true;
 }
 }
@@ -240,6 +258,10 @@ uint64_t MaxOldSpaceMiB() {
 }
 uint64_t MaxSemiSpaceMiB() {
   return Process().maxSemiSpaceMiB.load(std::memory_order_acquire);
+}
+size_t NativeStackQuotaBytes() {
+  const uint64_t kib = Process().stackSizeKiB.load(std::memory_order_acquire);
+  return size_t(std::min<uint64_t>(kib, SIZE_MAX >> 10) << 10);
 }
 void CheckExternalMemoryDelta(int64_t bytes){
   const auto limit=Process().externalMemoryReasonableGiB.load(std::memory_order_acquire);

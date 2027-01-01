@@ -812,6 +812,38 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("3 3");
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("sizes the JavaScript stack with --stack-size as V8 does", async () => {
+    // Node documents V8's --stack-size for deep recursion, and its own test
+    // raises it (test/parallel/test-stack-size-limit.js). The default is
+    // V8's 984 KiB. The probe recurses through JSON.stringify, so every level
+    // uses native stack: plain JavaScript recursion first meets the bridge's
+    // interpreter-frame budget, which no stack size changes. Running out is a
+    // RangeError either way.
+    const depth = (flags: string[]) =>
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        argv: [
+          "node",
+          ...flags,
+          "-e",
+          "let n = 0; const o = { toJSON() { n++; return JSON.stringify(o) } }; try { JSON.stringify(o) } catch (e) { console.log(n, e.constructor.name, e.message) }",
+        ],
+        timeout: DEFAULT_TIMEOUT,
+      });
+    const small = await withCiProgress("applies --stack-size=200", depth(["--stack-size=200"]));
+    const standard = await withCiProgress("applies the default stack size", depth([]));
+    const large = await withCiProgress("applies --stack-size=2000", depth(["--stack-size=2000"]));
+    const parsed = [small, standard, large].map((result) => {
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      const [count, name, ...message] = result.stdout.trim().split(" ");
+      expect([name, message.join(" ")]).toEqual(["RangeError", "Maximum call stack size exceeded"]);
+      return Number(count);
+    });
+    expect(parsed[0]).toBeLessThan(parsed[1]);
+    expect(parsed[1]).toBeLessThan(parsed[2]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("applies --max-old-space-size from the command line and NODE_OPTIONS", async () => {
     // Build tools raise the heap ceiling this way; an unknown engine option
     // used to stop Node before it ran anything. The bridge reports the cell
