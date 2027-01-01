@@ -223,18 +223,28 @@ pub enum BlockingRetryTarget {
 /// analogue, `do_msgsnd`, calls `load_msg()` before the wait for the same
 /// reason.
 ///
-/// The kernel only reaches EAGAIN with zero bytes transferred (see
-/// `sys_write`, which returns a short count whenever any byte moved), so
-/// replaying the whole retained request can never write the same byte twice.
+/// A blocking write to a pipe or stream goes on until all of it is accepted.
+/// `written` says how much was, so a retry sends only the rest and no byte
+/// twice. Its bytes are gathered one queue's worth at a time, each when the
+/// one before it is gone, as Unix kernels copy them. Every other transfer
+/// reaches EAGAIN only with nothing transferred.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PendingVectorIo {
     /// The caller's decoded table, or one internal entry for scalar I/O.
     pub entries: crate::IoBuffer<crate::msghdr::NativeIovec>,
-    /// Bytes gathered from the caller at entry. Empty for a read, whose
-    /// buffers are outputs rather than inputs.
+    /// Bytes gathered from the caller, at entry or for the part of a long
+    /// write that is under way. Empty for a read, whose buffers are outputs
+    /// rather than inputs.
     pub outgoing: crate::IoBuffer<u8>,
-    /// Bytes admitted for this attempt, which may cover only a prefix of the table.
+    /// Bytes admitted for this attempt of a read, which may cover only a prefix
+    /// of the table; for a write, all that the table names.
     pub total: usize,
+    /// The pipe that a write goes to had no room for all of it at entry.
+    pub crowded: bool,
+    /// How much of `outgoing` was accepted.
+    pub sent: usize,
+    /// How much of the whole request was accepted: the answer if it ends early.
+    pub written: usize,
 }
 
 /// A `msgsnd` message held across EAGAIN retries.
@@ -264,8 +274,9 @@ impl BlockingRetryTarget {
             // The vector syscalls normalize onto the same four scalar
             // operations as their scalar twins, and the socket transfers
             // with one buffer and no address use the same engine
-            // (`syscalls::sys_guest_io`), so this target answers for exactly
-            // those and nothing else.
+            // (`syscalls::sys_guest_io`), as does the rest of a `sendmsg`
+            // that a stream took a part of, so this target answers for
+            // exactly those and nothing else.
             Self::Vector { .. } => matches!(
                 operation,
                 BlockingRetryOperation::Read
@@ -276,6 +287,7 @@ impl BlockingRetryTarget {
                     | BlockingRetryOperation::Recv
                     | BlockingRetryOperation::Sendto
                     | BlockingRetryOperation::Recvfrom
+                    | BlockingRetryOperation::Sendmsg
             ),
         }
     }
@@ -566,6 +578,20 @@ impl BlockingRetryState {
 
     pub fn clear_dispatch(&mut self) {
         self.dispatch_tid = None;
+    }
+
+    /// How much the blocked write of `tid` has written.
+    pub fn written(&self, tid: u32) -> i32 {
+        self.bindings
+            .iter()
+            .find(|binding| binding.tid == tid)
+            .map_or(0, |binding| match &binding.target {
+                BlockingRetryTarget::Vector {
+                    pending: Some(pending),
+                    ..
+                } => pending.written as i32,
+                _ => 0,
+            })
     }
 
     pub fn active_binding(

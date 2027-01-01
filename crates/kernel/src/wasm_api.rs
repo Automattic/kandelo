@@ -548,6 +548,12 @@ fn host_stat_buffer() -> WasmStat {
 }
 
 impl HostIO for WasmHostIO {
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    #[inline]
+    fn cannot_wait(&self, timed: bool) -> bool {
+        direct::current_thread().is_some_and(|thread| direct::waits_on_channel(thread, timed))
+    }
+
     fn kgpu_kick(&self) {
         unsafe { host_kgpu_kick() }
     }
@@ -9035,6 +9041,16 @@ pub fn kernel_sendmsg(
             return -($error as i32);
         }};
     }
+    // A message that a stream took a part of was read when the call began.
+    match syscalls::go_on_with_message(proc, &mut host, advisory_locks, tid, fd, flags) {
+        Ok(None) => {}
+        Ok(Some(sent)) => {
+            finish_direct_blocking_retry_dispatch(proc, owns_active, owns_dispatch);
+            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
+            return sent as i32;
+        }
+        Err(error) => bail!(error),
+    }
     let width = match pointer_width {
         4 => 4u8,
         8 => 8u8,
@@ -9146,8 +9162,30 @@ pub fn kernel_sendmsg(
         syscalls::sys_send_ipv6_datagram_message(proc, fd, buf, flags, addr, control)
     } else if let Some(control) = ipv4_control {
         syscalls::sys_send_ipv4_datagram_message(proc, &mut host, fd, buf, flags, addr, control)
+    } else if syscalls::refuses_partial_write(
+        proc,
+        &host,
+        fd,
+        syscalls::VectorIoKind::Send { flags },
+        buf.len(),
+    ) {
+        Err(Errno::EAGAIN)
     } else {
-        syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds)
+        syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds).and_then(
+            |sent| {
+                syscalls::send_rest_of_message(
+                    proc,
+                    &mut host,
+                    advisory_locks,
+                    tid,
+                    fd,
+                    flags,
+                    iovecs,
+                    buf.len(),
+                    sent,
+                )
+            },
+        )
     };
     let mut result = match sent {
         Ok(n) => n as i32,
