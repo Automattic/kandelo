@@ -17,7 +17,7 @@ import { describe, expect, it, vi } from "vitest";
 import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/shared/worker-adapter";
 import { hostBuildFingerprintBanner } from "../src/shared/compiled-worker-entry";
 import {
-  createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, nodeWorkerCodeCopies, type NodeWorkerCode,
+  createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, NODE_WORKER_CODE_ROOM, nodeWorkerCodeCopies, type NodeWorkerCode,
 } from "../src/shared/node/worker-code-cache";
 
 function waitForMessage(handle: WorkerHandle): Promise<unknown> {
@@ -322,6 +322,27 @@ describe("Node Worker code cache", () => {
     } finally {
       await adapter.dispose();
       await Promise.all(handles.map((handle) => handle.terminate().catch(() => undefined)));
+    }
+  }, 60_000);
+
+  it("has room for an entry whose functions were all used", async () => {
+    const adapter = new NodeWorkerAdapter();
+    try {
+      const { entry, cache } = (adapter as unknown as { resolveProgramCode(): NodeWorkerCode }).resolveProgramCode();
+      // --no-lazy compiles every function, so no Worker's copy is larger.
+      const run = spawnSync(process.execPath, ["--no-lazy", "-e", `
+        const source = require("node:fs").readFileSync(process.argv[1], "utf8");
+        const script = new (require("node:vm").Script)("(function (exports, require, module, __filename, __dirname) { " + source + "\\n})");
+        script.runInThisContext();
+        console.log(script.createCachedData().byteLength, Buffer.byteLength(source));
+      `, entry], { encoding: "utf8", timeout: 30_000 });
+      expect(run.status, run.stderr).toBe(0);
+      const [largest, source] = run.stdout.trim().split(" ").map(Number);
+      expect(largest).toBeGreaterThan(0);
+      expect(largest).toBeLessThan(NODE_WORKER_CODE_ROOM * source!);
+      expect(cache.byteLength).toBeGreaterThan(2 * largest!);
+    } finally {
+      await adapter.dispose();
     }
   }, 60_000);
 

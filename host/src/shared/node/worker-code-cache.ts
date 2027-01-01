@@ -36,11 +36,16 @@ const COPIES = 2;
 const STORE = Symbol.for("kandelo.node-worker.store-code");
 
 /**
- * V8's cache of an entry is smaller than its source. A larger one is not
- * stored. Pages no copy reaches are never touched, so they cost nothing.
+ * Room for one copy, as a multiple of the entry's size. V8's cache of the
+ * whole compiled entry takes about 1.6 times its source. A copy that does
+ * not fit is not stored, and then every later Worker compiles the entry
+ * again. Pages no copy reaches are never touched, so they cost nothing.
  */
-export function createNodeWorkerCodeCache(sourceBytes: number): SharedArrayBuffer {
-  return new SharedArrayBuffer(HEADER_BYTES + COPIES * sourceBytes);
+export const NODE_WORKER_CODE_ROOM = 4;
+
+/** A cache with room for copies of up to `copyBytes`. */
+export function createNodeWorkerCodeCache(copyBytes: number): SharedArrayBuffer {
+  return new SharedArrayBuffer(HEADER_BYTES + COPIES * copyBytes);
 }
 
 /** @internal How many copies are ready. */
