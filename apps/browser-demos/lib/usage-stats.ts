@@ -4,7 +4,7 @@
  * Events and their allowed property values are declared in
  * apps/usage-stats/catalog.json; apps/usage-stats/README.md documents the
  * catalog and the privacy rules. The collector only adds to daily counters,
- * so nothing here may identify a person, a computer or a page load:
+ * so nothing here may identify a person, a device or a page load:
  *
  * - no identifier is created, stored or sent;
  * - every property value is a catalogued enum, a bucket label, or an ID

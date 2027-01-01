@@ -1,6 +1,6 @@
 /*
  * kgpu-egl-wayland: EGL on Wayland with kandelo-gl, on a kgpu display
- * machine (Rust GPU slice 5 Task 10), for host/test/kgpu-display.test.ts
+ * computer (Rust GPU slice 5 Task 10), for host/test/kgpu-display.test.ts
  * and apps/browser-demos/test/kgpu-egl-wayland.spec.ts.
  *
  * The process forks. The parent is a minimal libwayland-server compositor

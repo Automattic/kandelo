@@ -131,7 +131,7 @@ describe.skipIf(!available)("NetHack shared playground (Node host, shell product
       expect(atMap, `${player.name} reached the map:\n${opening}`).toBe(true);
       if (restore) {
         expect(opening).toContain("Restoring save file");
-        // The banner names the Kandelo port, not the OS of the machine that
+        // The banner names the Kandelo port, not the OS of the computer that
         // ran the build's host-side makedefs.
         expect(opening).toContain("Version 3.6.7 Kandelo");
       } else {

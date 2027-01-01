@@ -76,7 +76,7 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   expect(result.connected.stdout).toMatch(/sent 300000 received 300000 sum \d+ upper-cased/);
 });
 
-test("the page connects to a server in the machine", async ({ page, baseURL }) => {
+test("the page connects to a server in the computer", async ({ page, baseURL }) => {
   const server = compileSdkFixture(new URL("../../../host/test/fixtures/host-tcp-echo.c", import.meta.url));
   try {
     const fs = KandeloImageFs.create();

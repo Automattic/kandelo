@@ -1,7 +1,7 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { readFileSync } from "node:fs";
-import { gotoMachine, machineAppPrefix, previewFrameSelector } from "./support/kandelo-machine";
+import { gotoComputer, computerAppPrefix, previewFrameSelector } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 const declaredVersion = readFileSync(
@@ -15,7 +15,7 @@ for (const { profile, title, pageText } of [
 ]) {
   test(`${profile} runs PHP in its unprivileged terminal while FPM serves pages`, async ({ page }) => {
     test.setTimeout(300_000);
-    await gotoMachine(page, profile);
+    await gotoComputer(page, profile);
     // Wait for the boot-to-web transition before selecting the terminal,
     // so the new primary surface cannot take focus during command input.
     const preview = page.locator(previewFrameSelector(title));
@@ -27,7 +27,7 @@ for (const { profile, title, pageText } of [
       frame.contentDocument?.body?.innerText ?? "",
     );
     await expect.poll(previewText, { timeout: 240_000 }).toMatch(pageText);
-    const appPrefix = await machineAppPrefix(page, title);
+    const appPrefix = await computerAppPrefix(page, title);
     await page.getByRole("button", { name: "Terminal", exact: true }).click({
       timeout: 120_000,
     });

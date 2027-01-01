@@ -3,7 +3,7 @@ import { ERRNO } from "../../../host/src/generated/abi";
 import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
-import { memoryGroupShellCommand, memoryGroupShellPrefix } from "./machine-display";
+import { memoryGroupShellCommand, memoryGroupShellPrefix } from "./computer-display";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
@@ -22,7 +22,7 @@ import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-roo
 
 // ActiveComputer — the contract between Kandelo session UI and the kernel/host runtime.
 //
-// Every Kandelo UI surface (Sidebar, LiveURLBar, MachineView, Inspector tabs,
+// Every Kandelo UI surface (Sidebar, LiveURLBar, ComputerView, Inspector tabs,
 // Gallery, Share dialog, System Config, EmptyState) consumes this one
 // interface. ActiveComputer wraps the real host runtime in host/src/.
 //
@@ -156,8 +156,8 @@ export interface LazyDownloadEvent {
   t: number;
 }
 
-/** Stage of a machine switch that can report progress. */
-export type MachinePhase = "destroying" | "image";
+/** Stage of a computer switch that can report progress. */
+export type ComputerPhase = "destroying" | "image";
 
 export interface ImageDecompressionProgress {
   completed: number;
@@ -167,22 +167,22 @@ export interface ImageDecompressionProgress {
 }
 
 /**
- * Progress of a machine switch: tearing the outgoing machine down, then
- * loading the incoming machine's VFS image.
+ * Progress of a computer switch: tearing the outgoing computer down, then
+ * loading the incoming computer's VFS image.
  *
  * Deliberately separate from {@link LazyDownloadEvent}: both halves run while
  * no kernel is attached, and `attachKernel` clears the lazy-download ledger.
  *
  * Progress counters contain only scalars. This record must never retain image
- * bytes or process memory — the main thread is not an owner of machine memory.
+ * bytes or process memory — the main thread is not an owner of computer memory.
  *
  * `total` is absent when no total is known, which callers render as
  * indeterminate rather than inventing a denominator. `totalProvisional` marks
  * a total that is a lower bound and may still grow; see the teardown phases in
  * `SHUTDOWN_PROGRESS` in `crates/shared/src/program_control.rs`.
  */
-export interface MachineProgress {
-  phase: MachinePhase;
+export interface ComputerProgress {
+  phase: ComputerPhase;
   label: string;
   completed: number;
   total?: number;
@@ -312,7 +312,7 @@ export interface KernelLike {
   statVfsPath?(path: string): Promise<KernelVfsPathStat | null>;
   /** /dev/fb0 binding registry. Used by attachFramebuffer. */
   readonly framebuffers?: FramebufferRegistryLike;
-  /** Kandelo exchange: moving files into and out of the machine. */
+  /** Kandelo exchange: moving files into and out of the computer. */
   readonly exchange?: ExchangeLike;
   /**
    * Per-pid wasm Memory accessor. Needed for mmap-based framebuffer
@@ -327,7 +327,7 @@ export interface KernelLike {
    */
   signalProcess?(pid: number, signum: number): Promise<boolean>;
   /**
-   * Network-session controls on the running machine. The kernel worker
+   * Network-session controls on the running computer. The kernel worker
    * owns the session's addresses and forwarding; these only start, join,
    * and end it, and hand it WebRTC links as MessagePorts.
    */
@@ -370,12 +370,12 @@ export interface KernelLike {
   resumeAudio?(): Promise<void>;
   suspendAudio?(): Promise<void>;
   setAudioMuted?(muted: boolean): void;
-  getAudioState?(): MachineAudioState;
-  onAudioStateChange?(cb: (state: MachineAudioState) => void): () => void;
+  getAudioState?(): ComputerAudioState;
+  onAudioStateChange?(cb: (state: ComputerAudioState) => void): () => void;
   /**
-   * Has a guest in this machine opened the audio device? Orthogonal to
+   * Has a guest in this computer opened the audio device? Orthogonal to
    * `getAudioState`, which describes the host sink rather than demand for it.
-   * Latched for the machine's lifetime.
+   * Latched for the computer's lifetime.
    */
   getAudioActivity?(): boolean;
   onAudioActivityChange?(cb: (active: boolean) => void): () => void;
@@ -468,7 +468,7 @@ export interface KernelLike {
  */
 export const KMS_PRIMARY_CRTC = 1;
 
-export type MachineStatus =
+export type ComputerStatus =
   | "idle"      // no descriptor applied yet
   | "booting"   // applyBootDescriptor is in progress; dmesg streams
   | "running"   // init reached steady state
@@ -649,21 +649,21 @@ export interface TerminalSessionPolicy {
  *
  * Keyboard input is delivered as raw bytes to the bound process's stdin —
  * the same channel fbDOOM reads scancodes from. Mouse input goes through
- * `/dev/input/mice`. PCM playback belongs to the machine-level host.
+ * `/dev/input/mice`. PCM playback belongs to the computer-level host.
  */
 export interface FramebufferHandle {
-  /** Press or release a key of the machine's keyboard, named by its position
+  /** Press or release a key of the computer's keyboard, named by its position
    *  (`KeyboardEvent.code`). For controls the page draws itself. */
   sendKey(code: string, down: boolean): void;
   /** Pass on records of a mouse locked to the canvas
    *  (`host/src/framebuffer/browser-controls.ts`). */
   sendPointer(records: Uint8Array): void;
   /**
-   * Return a compatibility handle for the machine-level PCM output.
+   * Return a compatibility handle for the computer-level PCM output.
    *
    * @deprecated PCM is not framebuffer-scoped. Call `ActiveComputer.resumeAudio`
    * from a trusted user gesture instead. Closing this compatibility handle
-   * does not stop machine audio.
+   * does not stop computer audio.
    */
   startAudio(): Promise<AudioOutputHandle | null>;
   /** Pid currently bound to /dev/fb0, or null if no binding is live. */
@@ -677,7 +677,7 @@ export interface FramebufferHandle {
 /**
  * Legacy Web Audio-shaped output handle retained for source compatibility.
  *
- * @deprecated Use the machine-level audio methods on `ActiveComputer`.
+ * @deprecated Use the computer-level audio methods on `ActiveComputer`.
  */
 export interface AudioOutputHandle {
   resume(): Promise<void>;
@@ -685,7 +685,7 @@ export interface AudioOutputHandle {
   getState(): AudioContextState | "unavailable";
 }
 
-export type MachineAudioState =
+export type ComputerAudioState =
   | "unavailable"
   | "unprepared"
   | "suspended"
@@ -725,7 +725,7 @@ export interface KmsDisplayAttachOptions {
  *   8: current DRM master PID (0 = no display owner)
  *   9: the CRTC is scanning out
  *   10, 11: the scanout mode's width and height, when the frame is not
- *      the mode (a kgpu display machine letterboxes it into a
+ *      the mode (a kgpu display computer letterboxes it into a
  *      display-sized frame); 0 otherwise
  *   12-15: the rectangle of the frame the mode fills (x, y, w, h from
  *      the top left), as Rust decided it (`kmsPointerGeometry`)
@@ -833,7 +833,7 @@ export type WebPreviewStatus =
   | "starting"
   | "running"
   | "error"
-  // The machine's owning tab went away (terminal) or its service worker is
+  // The computer's owning tab went away (terminal) or its service worker is
   // restarting (transient). Both keep the web-preview pane mounted so the demo
   // chrome can annotate the last-known preview rather than silently vanishing.
   | "offline"
@@ -849,9 +849,9 @@ export interface WebPreviewState {
   message?: string;
   pendingRequests?: number;
   /**
-   * The in-machine TCP port that `url` forwards to through the service-worker
+   * The in-computer TCP port that `url` forwards to through the service-worker
    * HTTP bridge. Consumers that have to decide whether a loopback URL the
-   * machine printed is reachable from the page need this: the bridge forwards
+   * computer printed is reachable from the page need this: the bridge forwards
    * exactly this one port, so `http://localhost:<port>/` is reachable only
    * when `<port>` matches.
    */
@@ -866,7 +866,7 @@ export type SurfaceAvailability = Record<PrimarySurface, boolean>;
 
 export interface DemoPresentation {
   /**
-   * Surface that should dominate while the machine is booting. Most demos use
+   * Surface that should dominate while the computer is booting. Most demos use
    * syslog so users can see real startup progress.
    */
   bootPrimary: PrimarySurface;
@@ -1205,7 +1205,7 @@ export interface ActiveComputerOptions {
    * attach) and hand the kernel over once it has booted.
    */
   kernel?: KernelLike;
-  /** The memory group of the machine `kernel` runs (`runtime.memoryGroup`);
+  /** The memory group of the computer `kernel` runs (`runtime.memoryGroup`);
    *  see `attachKernel`. */
   memoryGroup?: DemoMemoryGroupConfig;
   /**
@@ -1227,7 +1227,7 @@ export interface ActiveComputerOptions {
     groups?: readonly number[];
   };
   /** Initial status. Defaults to "idle". */
-  status?: MachineStatus;
+  status?: ComputerStatus;
   /** Initial boot descriptor surfaced to the UI. */
   descriptor?: BootDescriptor;
   /** Initial presentation intent surfaced to the UI. */
@@ -1241,7 +1241,7 @@ export interface ActiveComputerOptions {
 const DEFAULT_DESCRIPTOR: BootDescriptor = {
   version: 1,
   id: "untitled",
-  title: "Untitled machine",
+  title: "Untitled computer",
   base: "kandelo:shell@abi8",
   runtime: {
     arch: "wasm32",
@@ -1292,7 +1292,7 @@ const NOT_IMPLEMENTED = (m: string) =>
  * program's environment (`A=1 exec prog`, as bash and dash do). Only plain
  * `NAME=value` words are moved; one with quoting or expansion is refused
  * rather than split wrongly (slice 7 Task 3: the desktops' commands, once
- * they became kgpu display machines, which start their command this way).
+ * they became kgpu display computers, which start their command this way).
  *
  * With `memoryGroup` the shell execs `kandelo-memgroup`
  * (`memoryGroupShellPrefix`), which joins that group or creates it and then
@@ -1312,9 +1312,9 @@ const NOT_IMPLEMENTED = (m: string) =>
 export function execShellCommand(command: string, memoryGroup?: DemoMemoryGroupConfig): string {
   const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$`]*\s+)*)(.*)$/s.exec(command.trim())!;
   const [, assignments, rest] = match as unknown as [string, string, string];
-  if (rest === "") throw new Error("ActiveComputer.startMachineProgram: the command names no program");
+  if (rest === "") throw new Error("ActiveComputer.startComputerProgram: the command names no program");
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
-    throw new Error("ActiveComputer.startMachineProgram: a leading assignment must be a plain NAME=value word");
+    throw new Error("ActiveComputer.startComputerProgram: a leading assignment must be a plain NAME=value word");
   }
   const program = memoryGroup === undefined ? rest : `${memoryGroupShellPrefix(memoryGroup)} ${rest}`;
   return `${assignments}exec ${program} || exit $?`;
@@ -1338,8 +1338,8 @@ export class ActiveComputer {
     return [...owners];
   }
   private readonly exchange = new ExchangeSession();
-  private _status: MachineStatus;
-  private statusListeners = new ListenerSet<MachineStatus>();
+  private _status: ComputerStatus;
+  private statusListeners = new ListenerSet<ComputerStatus>();
 
   private dmesgRing: DmesgLine[] = [];
   private dmesgListeners = new ListenerSet<DmesgLine>();
@@ -1352,8 +1352,8 @@ export class ActiveComputer {
   private syscalls: SyscallEvent[] = [];
   private lazyDownloadSummaryListeners = new ListenerSet<void>();
   private lazyDownloadCapacity = 512;
-  private machineProgress: MachineProgress | null = null;
-  private machineProgressListeners = new ListenerSet<MachineProgress | null>();
+  private computerProgress: ComputerProgress | null = null;
+  private computerProgressListeners = new ListenerSet<ComputerProgress | null>();
   private processListeners = new ListenerSet<ProcessEvent>();
   private webPreviewListeners = new ListenerSet<WebPreviewState | null>();
   private presentationListeners = new ListenerSet<DemoPresentation>();
@@ -1365,7 +1365,7 @@ export class ActiveComputer {
   private clipboardPasteFailureListeners = new ListenerSet<ClipboardPasteFailure>();
   private gpuDeviceState: GpuDeviceState | null = null;
   private gpuDeviceStateListeners = new ListenerSet<GpuDeviceState | null>();
-  private audioStateListeners = new ListenerSet<MachineAudioState>();
+  private audioStateListeners = new ListenerSet<ComputerAudioState>();
   private audioActivityListeners = new ListenerSet<boolean>();
   private diskStorageListeners = new ListenerSet<DiskStorage>();
   private programsOfOtherVersion = false;
@@ -1399,7 +1399,7 @@ export class ActiveComputer {
   private audioMuted = false;
 
   private kernel?: KernelLike;
-  /** The attached machine's memory group (`machineMemoryGroup`), or
+  /** The attached computer's memory group (`computerMemoryGroup`), or
    *  undefined when it has none. Scoped to the kernel: replacing or
    *  detaching it forgets the group. */
   private memoryGroup?: DemoMemoryGroupConfig;
@@ -1425,8 +1425,8 @@ export class ActiveComputer {
    * drop naturally when the canvas itself is GC'd.
    */
   private kmsHandles = new WeakMap<HTMLCanvasElement, KmsDisplayHandle>();
-  /** The session's end of the machine's display channel
-   *  (`constructMachineKernel`), or null with no kernel attached. Scoped to
+  /** The session's end of the computer's display channel
+   *  (`constructComputerKernel`), or null with no kernel attached. Scoped to
    *  the kernel: replacing or detaching it closes the port. */
   private displayPort: MessagePort | null = null;
   /** The display sink attached per canvas on the current kgpu kernel, with
@@ -1500,8 +1500,8 @@ export class ActiveComputer {
   /** Replace the wrapped KernelLike. Used after `boot` resolves. */
   attachKernel(kernel: KernelLike, opts: {
     displayPort?: MessagePort;
-    /** The machine's memory group (`runtime.memoryGroup`). A launch that
-     *  asks to start in the group is refused on a machine without one. */
+    /** The computer's memory group (`runtime.memoryGroup`). A launch that
+     *  asks to start in the group is refused on a computer without one. */
     memoryGroup?: DemoMemoryGroupConfig;
   } = {}): void {
     this.retireKgpuDisplay();
@@ -1690,7 +1690,7 @@ export class ActiveComputer {
   }
 
   /**
-   * Kandelo exchange for the attached machine: its consumer state, offered
+   * Kandelo exchange for the attached computer: its consumer state, offered
    * batches and the output tray. Follows the kernel: empty until one is
    * attached, and reset when it is replaced or detached.
    */
@@ -1774,7 +1774,7 @@ export class ActiveComputer {
     beforeWrite?: () => void | Promise<void>;
     memoryGroup?: boolean;
   } = {}): Promise<void> {
-    // WHY first: a grouped launch the machine cannot make is refused before
+    // WHY first: a grouped launch the computer cannot make is refused before
     // the terminal is attached or anything is written to it.
     const line = opts.memoryGroup ? memoryGroupShellCommand(this.requireMemoryGroup(command), command) : command;
     await this.startShellCommand(line, opts.beforeWrite, opts.path);
@@ -1787,8 +1787,8 @@ export class ActiveComputer {
     await completion;
   }
 
-  /** The machine's memory group, for a launch of `command` that asks to
-   *  start in it; a machine without one refuses the launch. */
+  /** The computer's memory group, for a launch of `command` that asks to
+   *  start in it; a computer without one refuses the launch. */
   private requireMemoryGroup(command: string): DemoMemoryGroupConfig {
     if (this.memoryGroup === undefined) {
       throw new Error(`This computer declares no memory group, so '${command.trim()}' cannot start in one`);
@@ -1797,18 +1797,18 @@ export class ActiveComputer {
   }
 
   /**
-   * Run `command` as the program of the machine's own terminal
+   * Run `command` as the program of the computer's own terminal
    * (`/dev/pts/0`): the terminal's login starts as for any terminal, and
    * its shell execs the command, so no shell stays behind it. With
    * `memoryGroup` the shell execs `kandelo-memgroup`, which joins the
-   * machine's memory group or creates it and then execs the command's
+   * computer's memory group or creates it and then execs the command's
    * program (`execShellCommand`); the logged-in user therefore owns the
    * group. When the program exits, the terminal session's after-exit
    * program starts the way the policy says. A process still running on the
    * terminal (a program, or the shell left after one exited) is ended
-   * first; a grouped start on a machine that declares no memory group is
+   * first; a grouped start on a computer that declares no memory group is
    * refused before that. Resolves once the command is written. A kgpu
-   * display machine starts its command and its dock actions this way, in
+   * display computer starts its command and its dock actions this way, in
    * its memory group, and the shell a user lands in afterwards is an
    * ordinary login shell. With `untilExit` it resolves
    * once the command's program has exited and the after-exit program prints
@@ -1821,18 +1821,18 @@ export class ActiveComputer {
    * program replaced the shell that would have waited for it (Rust GPU
    * slice 7, ruling C1). Without `untilExit` it resolves with `undefined`.
    */
-  async startMachineProgram(command: string, opts: {
+  async startComputerProgram(command: string, opts: {
     memoryGroup: boolean;
     beforeWrite?: () => void | Promise<void>;
     untilExit?: boolean;
   }): Promise<number | undefined> {
     const kernel = this.kernel;
     const policy = this.terminalSessions;
-    if (!kernel) throw new Error("ActiveComputer.startMachineProgram: no kernel attached");
-    if (!policy) throw new Error("ActiveComputer.startMachineProgram: no terminal session policy");
-    if (/[\r\n]/.test(command)) throw new Error("ActiveComputer.startMachineProgram: the command must be one line");
+    if (!kernel) throw new Error("ActiveComputer.startComputerProgram: no kernel attached");
+    if (!policy) throw new Error("ActiveComputer.startComputerProgram: no terminal session policy");
+    if (/[\r\n]/.test(command)) throw new Error("ActiveComputer.startComputerProgram: the command must be one line");
     // WHY here: a start the shell cannot be given (a memory group the
-    // machine does not have, a command `exec` cannot take) must be refused
+    // computer does not have, a command `exec` cannot take) must be refused
     // before the terminal's current program is ended for it.
     const line = execShellCommand(command, opts.memoryGroup ? this.requireMemoryGroup(command) : undefined);
     const sessionKey = "/dev/pts/0";
@@ -1910,7 +1910,7 @@ export class ActiveComputer {
 
   /**
    * Deliberately NOT queued behind `ptyCommandQueues`: the command it ends is
-   * usually the one still holding that queue (a machine's long-lived
+   * usually the one still holding that queue (a computer's long-lived
    * foreground program was dispatched and never returned to a prompt).
    * Commands dispatched afterwards wait on that same prompt through the
    * queue, so they reach the shell, not the dying program.
@@ -1939,46 +1939,46 @@ export class ActiveComputer {
   }
 
   /** Update the status and fan out to subscribers. */
-  setStatus(s: MachineStatus): void {
+  setStatus(s: ComputerStatus): void {
     if (s === "booting" || s === "idle" || s === "halted" || s === "error") {
       this.filesystemConfiguration = null;
       this.services = undefined;
     }
     if (s === this._status) return;
     this._status = s;
-    // The boot screen owns this record; once the machine leaves `booting`
+    // The boot screen owns this record; once the computer leaves `booting`
     // there is no boot screen left to show it.
-    if (s !== "booting") this.setMachineProgress(null);
+    if (s !== "booting") this.setComputerProgress(null);
     this.refreshTerminalAvailability();
     this.statusListeners.emit(s);
   }
 
   /**
-   * Publish machine-switch progress. Pass `null` to clear it.
+   * Publish computer-switch progress. Pass `null` to clear it.
    *
    * Survives `attachKernel` on purpose: both the teardown and the image load
    * finish before the incoming kernel is created, so this cannot live in the
    * lazy-download ledger.
    */
-  setMachineProgress(progress: MachineProgress | null): void {
-    this.machineProgress = progress === null ? null : {
+  setComputerProgress(progress: ComputerProgress | null): void {
+    this.computerProgress = progress === null ? null : {
       ...progress,
       ...(progress.decompression === undefined ? {} : { decompression: { ...progress.decompression } }),
     };
-    this.machineProgressListeners.emit(this.machineProgress);
+    this.computerProgressListeners.emit(this.computerProgress);
   }
 
-  getMachineProgress(): MachineProgress | null {
-    return this.machineProgress === null ? null : {
-      ...this.machineProgress,
-      ...(this.machineProgress.decompression === undefined ? {} : { decompression: { ...this.machineProgress.decompression } }),
+  getComputerProgress(): ComputerProgress | null {
+    return this.computerProgress === null ? null : {
+      ...this.computerProgress,
+      ...(this.computerProgress.decompression === undefined ? {} : { decompression: { ...this.computerProgress.decompression } }),
     };
   }
 
-  subscribeMachineProgress(
-    cb: (progress: MachineProgress | null) => void,
+  subscribeComputerProgress(
+    cb: (progress: ComputerProgress | null) => void,
   ): () => void {
-    return this.machineProgressListeners.add(cb);
+    return this.computerProgressListeners.add(cb);
   }
 
   /**
@@ -2112,7 +2112,7 @@ export class ActiveComputer {
     // A running preview is available; "offline" and "reconnecting" also keep
     // the web surface available so the pane stays mounted to show that state
     // rather than the view silently falling back to syslog/terminal when a
-    // machine's bridge goes away.
+    // computer's bridge goes away.
     const status = this.webPreview?.status;
     this.setSurfaceAvailability({
       web:
@@ -2135,8 +2135,8 @@ export class ActiveComputer {
   }
 
   /**
-   * Whether an attached kernel has a KMS display. Every machine is a kgpu
-   * display machine (the Rust GPU switch), whose GPU worker's presenter
+   * Whether an attached kernel has a KMS display. Every computer has a kgpu
+   * display (the Rust GPU switch), whose GPU worker's presenter
    * draws the display; false only while no such kernel is attached.
    */
   hasKmsDisplay(): boolean {
@@ -2157,11 +2157,11 @@ export class ActiveComputer {
 
   // ── ActiveComputer: status ───────────────────────────────────────────────────
 
-  getStatus(): MachineStatus {
+  getStatus(): ComputerStatus {
     return this._status;
   }
 
-  subscribeStatus(cb: (s: MachineStatus) => void): () => void {
+  subscribeStatus(cb: (s: ComputerStatus) => void): () => void {
     return this.statusListeners.add(cb);
   }
 
@@ -2862,7 +2862,7 @@ export class ActiveComputer {
       stdin: options.stdin ?? new Uint8Array(0),
     });
     // The job record carries lifecycle and output. Consume the separate root
-    // exit so destroying the machine mid-command cannot reject unhandled.
+    // exit so destroying the computer mid-command cannot reject unhandled.
     void spawned.exit.catch(() => {});
   }
 
@@ -2917,13 +2917,13 @@ export class ActiveComputer {
     }
     return kernel as Required<Pick<KernelLike, "hostRemoteNetwork" | "joinRemoteNetwork" | "attachRemotePeer" | "leaveRemoteNetwork" | "remoteNetworkSnapshot">>;
   }
-  /** Start hosting a session; resolves this machine's session address. */
+  /** Start hosting a session; resolves this computer's session address. */
   async hostRemoteNetwork(): Promise<string> { return this.remoteNetwork().hostRemoteNetwork(); }
   /** Join the session at the other end of `peer`; resolves the assigned address. */
   async joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string> { return this.remoteNetwork().joinRemoteNetwork(peer); }
-  /** Admit one more computer to the session this machine hosts. */
+  /** Admit one more computer to the session this computer hosts. */
   async attachRemotePeer(peer: RemoteSegmentPeer): Promise<number> { return this.remoteNetwork().attachRemotePeer(peer); }
-  /** End this machine's part in its session. A host ends it for everyone. */
+  /** End this computer's part in its session. A host ends it for everyone. */
   async leaveRemoteNetwork(): Promise<void> { return this.remoteNetwork().leaveRemoteNetwork(); }
   async remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> { return this.remoteNetwork().remoteNetworkSnapshot(); }
 
@@ -2980,7 +2980,7 @@ export class ActiveComputer {
 
   /**
    * uid/gid → name tables from the guest's own /etc/passwd and /etc/group.
-   * A machine without those files (or a kernel that cannot read) still lists:
+   * A computer without those files (or a kernel that cannot read) still lists:
    * ids fall back to root for 0 and the bare number otherwise.
    */
   private loadIdNameMaps(): Promise<IdNameMaps> {
@@ -3089,9 +3089,9 @@ export class ActiveComputer {
     }
     out.push({ k: "kandelo.kernel", v: this._descriptor.runtime.kernel });
     if (kernel?.getMemoryGroupUsage) {
-      // Inspect only the attached machine. A late reply from a replaced
-      // kernel must not label the new machine with the old groups' counters.
-      const changed = () => new Error("Kernel changed during state inspection; refresh to read the current machine");
+      // Inspect only the attached computer. A late reply from a replaced
+      // kernel must not label the new computer with the old groups' counters.
+      const changed = () => new Error("Kernel changed during state inspection; refresh to read the current computer");
       if (kernel !== this.kernel) throw changed();
       const groups = await kernel.getMemoryGroupUsage();
       if (kernel !== this.kernel) throw changed();
@@ -3115,7 +3115,7 @@ export class ActiveComputer {
     }
     if (kernel?.getLinuxMemoryUsage) {
       const usage = await kernel.getLinuxMemoryUsage();
-      if (kernel !== this.kernel) throw new Error("Kernel changed during state inspection; refresh to read the current machine");
+      if (kernel !== this.kernel) throw new Error("Kernel changed during state inspection; refresh to read the current computer");
       if (usage !== null) {
         out.push({ k: "kandelo.linux.instances", v: String(usage.instances) });
         out.push({ k: "kandelo.linux.configuredMemoryBytes", v: String(usage.configuredBytes) });
@@ -3197,11 +3197,11 @@ export class ActiveComputer {
     this.kernel?.setAudioMuted?.(muted);
   }
 
-  getAudioState(): MachineAudioState {
+  getAudioState(): ComputerAudioState {
     return this.kernel?.getAudioState?.() ?? "unavailable";
   }
 
-  subscribeAudioState(cb: (state: MachineAudioState) => void): () => void {
+  subscribeAudioState(cb: (state: ComputerAudioState) => void): () => void {
     const off = this.audioStateListeners.add(cb);
     cb(this.getAudioState());
     return off;
@@ -3243,7 +3243,7 @@ export class ActiveComputer {
     return is;
   }
 
-  /** Latched: has any guest in this machine opened the audio device? */
+  /** Latched: has any guest in this computer opened the audio device? */
   getAudioActivity(): boolean {
     return this.kernel?.getAudioActivity?.() ?? false;
   }
@@ -3346,7 +3346,7 @@ export class ActiveComputer {
         if (!kernel.resumeAudio) return null;
         return {
           resume: () => kernel.resumeAudio!(),
-          // Audio is a machine resource shared by all Unix applications. A
+          // Audio is a computer resource shared by all Unix applications. A
           // framebuffer-scoped compatibility handle must not tear it down.
           close: () => {},
           getState: () => {
@@ -3612,12 +3612,12 @@ export class ActiveComputer {
   ): KmsDisplayHandle | null {
     const kernel = this.kernel;
     if (!this.hasKmsDisplay() || !kernel) return null;
-    // A kgpu display machine has one display: KgpuHost serves CRTC 1 only,
+    // A kgpu display computer has one display: KgpuHost serves CRTC 1 only,
     // and its one display port carries that CRTC's frames. A second sink on
     // the same port would acknowledge every frame twice and show a bitmap
     // another sink already took.
     if (crtcId !== KMS_PRIMARY_CRTC) {
-      throw new Error(`a kgpu display machine has one display, on CRTC ${KMS_PRIMARY_CRTC}; CRTC ${crtcId} has none`);
+      throw new Error(`a kgpu display computer has one display, on CRTC ${KMS_PRIMARY_CRTC}; CRTC ${crtcId} has none`);
     }
     // The pane's stats carry the DRM master and the pointer geometry. A
     // kgpu pane without them would drop every pointer event and read as
@@ -3653,7 +3653,7 @@ export class ActiveComputer {
     const statsSab = new SharedArrayBuffer(64);
     const stats = new Int32Array(statsSab);
     this.kmsOwnerStats.set(crtcId, stats);
-    // A kgpu display machine (Rust GPU slice 6 ruling H4): the GPU
+    // A kgpu display computer (Rust GPU slice 6 ruling H4): the GPU
     // worker's presenter draws each frame and KgpuHost relays it as an
     // ImageBitmap on the display port. The sink shows it with a
     // `bitmaprenderer` context on THIS canvas, so the canvas is never

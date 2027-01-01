@@ -1,4 +1,4 @@
-//! The links of the machine's network session, over a socket of this computer.
+//! The links of the computer's network session, over a socket of the host system.
 //!
 //! The kernel has the session (`runtime_core::session`). This carries its
 //! frames to another `host-native`, as the JavaScript hosts carry them over
@@ -23,16 +23,16 @@ use crate::{KernelHost, read};
 pub const LIMITS: (u32, u32) = (MAX_UDP_PAYLOAD as u32, MAX_TCP_DATA as u32);
 const MAX_FRAME: usize = 64 * 1024;
 
-/// Where the machine has its session, if it has one.
+/// Where the computer has its session, if it has one.
 #[derive(Clone)]
 pub enum Session {
     Host(PathBuf),
     Join(PathBuf),
 }
 
-/// What happened outside the machine.
+/// What happened outside the computer.
 pub enum News {
-    /// Another machine wants to join.
+    /// Another computer wants to join.
     Arrived(UnixStream),
     Frame { link: u32, kind: u32, frame: Vec<u8> },
     Closed(u32),
@@ -90,7 +90,7 @@ fn read_frame(stream: &mut UnixStream) -> Result<(u32, Vec<u8>)> {
 
 pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
     // The reader of each link never waits, so a write only waits for the
-    // other machine to be scheduled, and no link is ever full.
+    // other computer to be scheduled, and no link is ever full.
     linker.func_wrap(
         "env",
         "host_link_send",
@@ -103,8 +103,8 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
             i32::from(stream.write_all(&whole).is_ok())
         },
     )?;
-    // A server is there for its own machine and the session. This host opens no
-    // port on the computer for it.
+    // A server is there for its own computer and the session. This host opens no
+    // port on the host system for it.
     linker.func_wrap(
         "env",
         "host_net_port",

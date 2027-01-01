@@ -28,7 +28,7 @@ import {
 import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { checkShellDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
 import { CANONICAL_SHELL_SELECTION } from "../../images/vfs/scripts/shell-selection";
-import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
+import { computerMemoryGroup } from "../../web-libs/kandelo-session/src/computer-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
 import { readShellContents } from "../../images/vfs/lib/init/shell-manifest-files";
@@ -108,7 +108,7 @@ interface ScummvmFreewareCatalog {
   unavailable: Array<{ id: string; title: string; reason: string }>;
 }
 
-/** The tracked catalog the ScummVM machine fetches from; the builder validates it. */
+/** The tracked catalog the ScummVM computer fetches from; the builder validates it. */
 function loadScummvmFreewareCatalog(): ScummvmFreewareCatalog {
   return JSON.parse(readFileSync(join(canonicalPackageRoot, "scummvm-freeware-games.json"), "utf8"));
 }
@@ -758,7 +758,7 @@ describe("canonical source-rootfs shell", () => {
   // identity (`/etc/profile.d/00-kandelo-shell.sh`) once shipped absent from
   // this product for weeks while a unit test calling its registrar directly
   // stayed green — the registrar was simply never reached by THIS builder, so
-  // every shell-family machine showed `-bash-5.2$` instead of `kandelo$`. A
+  // every shell-family computer showed `-bash-5.2$` instead of `kandelo$`. A
   // test that exercises a builder helper cannot catch that class of bug; only
   // reading the bytes the product actually ships can.
   //
@@ -813,7 +813,7 @@ describe("canonical source-rootfs shell", () => {
     expect(text(readVfsFile(fs, pageTerminal)))
       .toContain("application/x-kandelo-terminal-command");
     // A request names the display its command draws on (slice 6 review
-    // I3): kms for a kgpu program, which a display machine starts grouped.
+    // I3): kms for a kgpu program, which a display computer starts grouped.
     const script = text(readVfsFile(fs, pageTerminal));
     expect(pageTerminalRequest(root, script, ["--display=kms", "--title", "Imported games", "scummvm x"]))
       .toEqual({ version: 1, command: "scummvm x", title: "Imported games", display: "kms" });
@@ -825,7 +825,7 @@ describe("canonical source-rootfs shell", () => {
       "freeciv", "scummvm", "modeset", "sdl2",
     ]));
     // The ScummVM computer runs the plugin engine, which draws on its kgpu
-    // display machine (slice 7 Task 9).
+    // display computer (slice 7 Task 9).
     expect(config.profiles!.scummvm?.init?.shellCommand).toBe("/usr/bin/scummvm");
     expect(() => fs.lstat("/usr/bin/scummvm-static")).toThrow(/ENOENT/);
     const deferred = fs.lazyEntries().files;
@@ -1082,7 +1082,7 @@ describe("canonical source-rootfs shell", () => {
       expect(fs.stat(path).mode & 0o777).toBe(0o755);
     expect(fs.stat("/usr/share/dos-play/games.tsv").mode & 0o777).toBe(0o644);
 
-    // The ScummVM machine's dock actions run this script, so it must be an
+    // The ScummVM computer's dock actions run this script, so it must be an
     // eager executable, and every game it can fetch must be pinned in the
     // catalog it reads: an unverified download would let a changed file
     // start as the game.
@@ -1102,7 +1102,7 @@ describe("canonical source-rootfs shell", () => {
       game.title,
     ]));
     // The dock menu offers exactly the catalog, so no entry names a game the
-    // machine cannot fetch.
+    // computer cannot fetch.
     const bakedDemo = parseKandeloDemoConfig(
       text(readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH)),
     )!;
@@ -1119,7 +1119,7 @@ describe("canonical source-rootfs shell", () => {
       .find((action) => action.id === "freeware");
     expect(scummvmMenu && "menu" in scummvmMenu ? scummvmMenu.menu : null)
       .toEqual(scummvmFreewareMenuEntries(catalog));
-    // Ctrl+C at the machine's terminal must stop ScummVM itself. The wrapper's
+    // Ctrl+C at the computer's terminal must stop ScummVM itself. The wrapper's
     // supervisor runs the engine in the background, where POSIX has SIGINT
     // ignored, so it must forward it or the old engine keeps the display.
     const scummvmWrapper = text(readVfsFile(fs, "/usr/bin/scummvm"));
@@ -1127,7 +1127,7 @@ describe("canonical source-rootfs shell", () => {
       `trap 'kill -TERM "$engine" 2>/dev/null; wait "$engine"; rm -f "$pidfile"; exit 130' INT TERM`,
     );
     expect(scummvmWrapper).toContain("supervise /run/user/1000/scummvm-launch.pid");
-    // The game machines' exchange rules and handlers: rule files root-owned
+    // The game computers' exchange rules and handlers: rule files root-owned
     // and not group- or world-writable (kxchgd refuses others), handlers
     // executable.
     for (const ruleName of ["50-doom-wad", "50-quake-pak", "60-game-content"]) {
@@ -1276,7 +1276,7 @@ describe("canonical source-rootfs shell", () => {
     validateKandeloDemoConfig(demo!);
     expect(resolveDemoInit(demo!, "shell")).toBeNull();
     // DOOM runs under its supervising launcher, which plays a WAD sent to the
-    // machine and otherwise the shareware one.
+    // computer and otherwise the shareware one.
     expect(resolveDemoInit(demo!, "doom")).toEqual({
       shellCommand: "/usr/bin/doom-launch",
     });
@@ -1355,7 +1355,7 @@ describe("canonical source-rootfs shell", () => {
       "terminal",
       "syslog",
     ]);
-    // The profile command runs through the machine's shell, so the filter
+    // The profile command runs through the computer's shell, so the filter
     // graph's ';' and '[...]' are quoted.
     expect(resolveDemoInit(demo!, "ffplay")).toEqual({
       shellCommand:
@@ -1462,7 +1462,7 @@ describe("canonical source-rootfs shell", () => {
         const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
         const owner = where === "base" ? base : overlay;
         if (owner.profiles[id] === undefined) continue;
-        // Off the KMS display, which validation accepts on a machine that
+        // Off the KMS display, which validation accepts on a computer that
         // declares a memory group.
         owner.profiles[id].runtime.features = ["framebuffer", "evdev-input"];
         const basePath = join(root, `base-${id}.json`), mutatedOverlay = join(root, `overlay-${id}.json`);
@@ -1474,7 +1474,7 @@ describe("canonical source-rootfs shell", () => {
     }
   });
 
-  // Every computer is a kgpu display machine (the Rust GPU switch): a KMS
+  // Every computer has a kgpu display (the Rust GPU switch): a KMS
   // computer runs its programs in the image's display group, and no profile
   // names a retired runtime feature.
   it("every_kms_profile_is_grouped (Task 9 review M7)", () => {
@@ -1492,7 +1492,7 @@ describe("canonical source-rootfs shell", () => {
     // profile starts its KMS Activities in that one group.
     for (const id of Object.keys(composed.profiles ?? {})) {
       expect(resolveDemoRuntime(composed, id).memoryGroup !== undefined, id).toBe(kmsComputers.includes(id));
-      expect(machineMemoryGroup(composed, id), id).toEqual({ name: "display", memory: "1G", gpu: true });
+      expect(computerMemoryGroup(composed, id), id).toEqual({ name: "display", memory: "1G", gpu: true });
     }
     expect([...kmsComputers].sort()).toEqual([...SOURCE_ROOTFS_KMS_PROFILES].sort());
     // An eleventh GL computer that nobody pinned (a package-owned base

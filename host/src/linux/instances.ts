@@ -37,7 +37,7 @@ export class LinuxInstances {
     uid: number, distro: LinuxDistro, progress: (text: string) => void, network: (() => LinuxBootNetwork) | undefined,
     openDisk: OpenLinuxDisk,
   ): Promise<LinuxInstance> {
-    if (this.closing) throw new LinuxRunError(108, "the machine is shutting down");
+    if (this.closing) throw new LinuxRunError(108, "the computer is shutting down");
     const key = this.key(uid, distro);
     const existing = this.entries.get(key);
     if (existing) {
@@ -45,7 +45,7 @@ export class LinuxInstances {
       return existing.boot;
     }
     if (this.entries.size >= MAX_INSTANCES) {
-      throw new LinuxRunError(16, "the machine's Linux instance limit was reached. Run linux-run --shutdown when an instance is no longer needed.");
+      throw new LinuxRunError(16, "the computer's Linux instance limit was reached. Run linux-run --shutdown when an instance is no longer needed.");
     }
     const abort = new AbortController();
     const entry: Instance = {

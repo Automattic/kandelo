@@ -14,7 +14,7 @@
 //! without libwayland-client and libwayland-egl linked that platform is
 //! `EGL_BAD_PARAMETER`. Initializing a display probes the device once: it creates one
 //! kgpu context, waits for an empty submission on it, and destroys it. A
-//! machine without a renderer answers the create `-ENODEV`, a task outside
+//! computer without a renderer answers the create `-ENODEV`, a task outside
 //! a memory group `-EOPNOTSUPP`, and either leaves EGL uninitialized,
 //! truthfully, with one diagnostic naming the boundary. The wait is what
 //! learns that the renderer refused the context: the executor refuses
@@ -259,7 +259,7 @@ impl Driver {
     }
 }
 
-/// Learns whether the machine can render at all, whether its renderer
+/// Learns whether the computer can render at all, whether its renderer
 /// accepts contexts, and whether it meets OpenGL ES 3.0's limits: whether
 /// a probe context asking for them (`Op::RequireEs3Limits`) survives. A
 /// renderer below them refuses that context, as one below ES 2.0's
@@ -283,16 +283,16 @@ fn probe(dev: &mut impl Device) -> Result<bool> {
 fn probe_context(dev: &mut impl Device, es3: bool, report: bool) -> Result<bool> {
     // One diagnostic for each refusal, naming the boundary (Rust GPU slice
     // 6, ruling H2): a program linked to this driver draws only as a member
-    // of the memory group that has the GPU, on a machine with a renderer,
+    // of the memory group that has the GPU, on a computer with a renderer,
     // and anywhere else its eglInitialize fails rather than falling back.
     let context = dev.context_create().map_err(|errno| {
         match -errno {
             // The line also says how to start the program grouped: on a
-            // kgpu display machine an ordinary terminal is where a user
+            // kgpu display computer an ordinary terminal is where a user
             // meets this (maintainer ruling 2026-12-02), and the dock or a
             // `--display=kms` terminal request is the way in. The kernel
             // checks group membership before the renderer, so on a display
-            // machine this, not ENODEV, is what an ordinary process sees,
+            // computer this, not ENODEV, is what an ordinary process sees,
             // and what a member of a group without the GPU sees.
             EOPNOTSUPP => crate::diag(format_args!(
                 "eglInitialize: the GPU serves only programs in the memory group that has it, and this process is not in that group ({}); \
@@ -302,7 +302,7 @@ fn probe_context(dev: &mut impl Device, es3: bool, report: bool) -> Result<bool>
                 crate::Errno(errno)
             )),
             ENODEV => crate::diag(format_args!(
-                "eglInitialize: this machine has no GPU renderer ({})",
+                "eglInitialize: this computer has no GPU renderer ({})",
                 crate::Errno(errno)
             )),
             _ => crate::diag(format_args!("eglInitialize: kgpu context create failed: {}", crate::Errno(errno))),

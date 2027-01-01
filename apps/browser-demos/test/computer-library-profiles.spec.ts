@@ -1,6 +1,6 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { machineUrl, previewFrame } from "./support/kandelo-machine";
+import { computerUrl, previewFrame } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { bootStoredComputer, CANONICAL_IMAGES, configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { resolve } from "node:path";
@@ -18,7 +18,7 @@ async function ready(page: Page): Promise<void> {
 test("new computer names can be regenerated before creation without changing the running computer", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   page.setDefaultTimeout(20_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const original = await currentComputerMetadata(page);
   await configureNewComputer(page, "shell");
@@ -65,7 +65,7 @@ test("Library groups images, creates named computers and changes a computer's bo
   page.setDefaultTimeout(20_000);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  const template = new URL(await machineUrl(page, "shell"), baseURL);
+  const template = new URL(await computerUrl(page, "shell"), baseURL);
   template.searchParams.delete("profile");
   await page.goto(template.href);
   await ready(page);
@@ -151,7 +151,7 @@ test("Library groups images, creates named computers and changes a computer's bo
 test("a disk-backed shell computer can play Doom and return to shell without losing files", async ({ page }) => {
   test.setTimeout(420_000);
   page.setDefaultTimeout(20_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const id = new URL(page.url()).searchParams.get("computer")!;
   await runTerminalCommand(page, "printf 'game-profile\\n' > /home/projects/game-note; sync; printf 'GAME_NOTE_SAVED\\n'", "GAME_NOTE_SAVED");
@@ -178,7 +178,7 @@ test("a disk-backed shell computer can play Doom and return to shell without los
 test("Library creates a working WordPress MariaDB computer from its image card", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
   page.setDefaultTimeout(20_000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await ready(page);
   const initialId = new URL(page.url()).searchParams.get("computer");
   await configureNewComputer(page, "wordpress-mariadb", "WordPress workshop");

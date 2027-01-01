@@ -148,8 +148,8 @@ test("an unknown storage format fails before boot and never replaces the stored 
   const computerUrl = page.url();
   const original = await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
-    const machines = await (await root.getDirectoryHandle("kandelo")).getDirectoryHandle("computers");
-    const directory = await machines.getDirectoryHandle(new URL(location.href).searchParams.get("computer")!);
+    const computers = await (await root.getDirectoryHandle("kandelo")).getDirectoryHandle("computers");
+    const directory = await computers.getDirectoryHandle(new URL(location.href).searchParams.get("computer")!);
     const metadata = await directory.getFileHandle("computer.json");
     const original = await (await metadata.getFile()).text();
     const writer = await metadata.createWritable();
@@ -164,8 +164,8 @@ test("an unknown storage format fails before boot and never replaces the stored 
   expect((await currentComputerMetadata(page)).storageFormat).toBe("kandelo-opfs-files-v1");
   await page.evaluate(async original => {
     const root = await navigator.storage.getDirectory();
-    const machines = await (await root.getDirectoryHandle("kandelo")).getDirectoryHandle("computers");
-    const directory = await machines.getDirectoryHandle(new URL(location.href).searchParams.get("computer")!);
+    const computers = await (await root.getDirectoryHandle("kandelo")).getDirectoryHandle("computers");
+    const directory = await computers.getDirectoryHandle(new URL(location.href).searchParams.get("computer")!);
     const writer = await (await directory.getFileHandle("computer.json")).createWritable();
     await writer.write(original); await writer.close();
   }, original);

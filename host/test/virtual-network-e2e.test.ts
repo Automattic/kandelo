@@ -11,7 +11,7 @@ import { runCentralizedProgram, type RunProgramOptions } from "./centralized-tes
 
 // This file hands each guest a 10s budget via runCentralizedProgram's
 // `timeout`. Vitest's 5s default wall budget is smaller than that, so on any
-// machine slower than a quiet CI runner the wall clock fires first and reports
+// computer slower than a quiet CI runner the wall clock fires first and reports
 // "Test timed out in 5000ms" instead of the guest timeout the test declared.
 // Give the wall budget room to contain the guest budget; the guest timeout
 // still fails the test with its own stdout/stderr diagnostics.
@@ -30,14 +30,14 @@ afterAll(() => { for (const fixture of fixtures.values()) fixture.cleanup(); });
 const programPath = (name: string) => fixtures.get(name)!.programPath;
 const load = (path: string) => Uint8Array.from(readFileSync(path)).buffer;
 
-/** Run a server on machine 0 and, once it listens, a client on machine 1. */
-async function twoMachines(
+/** Run a server on computer 0 and, once it listens, a client on computer 1. */
+async function twoComputers(
   server: { program: string; argv: string[]; stdin?: string }, kind: "bindings" | "tcpListeners", port: number,
   client: { program: string; argv: string[]; stdin?: string },
 ): Promise<[server: Run, client: Run]> {
   const room = await SessionRoom.open(2);
-  const run = (machine: number, { program, argv, stdin }: typeof server) =>
-    room.run(machine, load(program), argv, { stdin: new TextEncoder().encode(stdin ?? "") });
+  const run = (computer: number, { program, argv, stdin }: typeof server) =>
+    room.run(computer, load(program), argv, { stdin: new TextEncoder().encode(stdin ?? "") });
   try {
     const serving = run(0, server);
     // A server that fails early still reports its own diagnostics.
@@ -177,10 +177,10 @@ async function sendAfterPeerFin(
   });
 }
 
-describe("programs on two machines of a session", () => {
+describe("programs on two computers of a session", () => {
   it("exchange datagrams with sendto and recvfrom", async () => {
     const port = 24123;
-    const [server, client] = await twoMachines(
+    const [server, client] = await twoComputers(
       { program: programPath("virtual-udp-echo-server"), argv: ["virtual-udp-echo-server", String(port)] },
       "bindings", port,
       { program: programPath("virtual-udp-echo-client"), argv: ["virtual-udp-echo-client", "10.89.0.1", String(port), "ping"] },
@@ -192,7 +192,7 @@ describe("programs on two machines of a session", () => {
   it("connect, and still send after the other end has finished", async () => {
     const port = 24124;
     const postFinBytes = String(128 * 1024 + 123);
-    const [server, client] = await twoMachines(
+    const [server, client] = await twoComputers(
       { program: programPath("virtual-tcp-echo-server"), argv: ["virtual-tcp-echo-server", String(port), "half-close-bulk", postFinBytes] },
       "tcpListeners", port,
       { program: programPath("virtual-tcp-echo-client"), argv: ["virtual-tcp-echo-client", "10.89.0.1", String(port), "ping", postFinBytes] },
@@ -221,7 +221,7 @@ describe("programs on two machines of a session", () => {
 
   it.skipIf(!ncPath)("talk with the packaged nc over TCP", async () => {
     const port = 24125;
-    const [server, client] = await twoMachines(
+    const [server, client] = await twoComputers(
       // No -w: in listen mode GNU netcat's -w only bounds the wait for the
       // client, whose launch can take longer than any short bound.
       { program: ncPath!, argv: ["nc", "-n", "-l", "-p", String(port)] }, "tcpListeners", port,
@@ -239,7 +239,7 @@ describe("programs on two machines of a session", () => {
 
   it.skipIf(!ncPath)("talk with the packaged nc over UDP", async () => {
     const port = 24126;
-    const [server, client] = await twoMachines(
+    const [server, client] = await twoComputers(
       { program: ncPath!, argv: ["nc", "-n", "-c", "-u", "-l", "-p", String(port)] }, "bindings", port,
       { program: ncPath!, argv: ["nc", "-n", "-u", "-c", "10.89.0.1", String(port)], stdin: "from-nc-udp\n" },
     );
@@ -255,12 +255,12 @@ describe("Node TCP guest socket integration", () => {
     const bulkBytes = 2 * 1024 * 1024;
     let output = "";
     const print = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-    // The child answers after its parent is gone, so the machine has to outlive
+    // The child answers after its parent is gone, so the computer has to outlive
     // the program it was started for. runCentralizedProgram's does not.
-    const machine = new NodeComputer({ publishTcpListeners: true, onStdout: print, onStderr: print });
+    const computer = new NodeComputer({ publishTcpListeners: true, onStdout: print, onStderr: print });
     try {
-      await machine.start({ from: "host", kernel: Uint8Array.from(kernelWasmBytes).buffer });
-      const parent = machine.spawn(
+      await computer.start({ from: "host", kernel: Uint8Array.from(kernelWasmBytes).buffer });
+      const parent = computer.spawn(
         Uint8Array.from(readFileSync(programPath("virtual-tcp-echo-server"))).buffer,
         ["virtual-tcp-echo-server", String(port), "fork-bulk", String(bulkBytes)],
       ).then(({ exit }) => exit);
@@ -277,7 +277,7 @@ describe("Node TCP guest socket integration", () => {
       // then close when the child becomes the final owner.
       await waitForReusableTcpPort(port);
     } finally {
-      await machine.destroy();
+      await computer.destroy();
     }
   }, 15_000);
 

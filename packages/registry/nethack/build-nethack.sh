@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build NetHack 3.6.7 for Kandelo, inside a Kandelo machine.
+# Build NetHack 3.6.7 for Kandelo, inside a Kandelo computer.
 #
 # NetHack's build compiles generators (util/makedefs, dgn_comp, lev_comp,
 # dlb) and runs them to write headers (onames.h, pm.h, date.h, vis_tab.c)
@@ -19,7 +19,7 @@ set -euo pipefail
 # the SDK inside Kandelo has no instrumenter yet) and runtime/share/nethack/
 # {nhdat,symbols,license}.
 #
-# Resolver-only: the machine boots the declared kernel and build image.
+# Resolver-only: the computer boots the declared kernel and build image.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -321,7 +321,7 @@ fi
 # --- Build inside Kandelo ---
 cp "$SCRIPT_DIR/build-nethack-guest.sh" "$SRC_DIR/build-nethack-guest.sh"
 source "$REPO_ROOT/scripts/guest-build.sh"
-echo "==> Building NetHack inside a Kandelo machine..."
+echo "==> Building NetHack inside a Kandelo computer..."
 kandelo_guest_build --workspace "$SRC_DIR" \
     --input "$GUEST_NCURSES=$NCURSES_PREFIX" \
     -- /bin/sh /build/build-nethack-guest.sh

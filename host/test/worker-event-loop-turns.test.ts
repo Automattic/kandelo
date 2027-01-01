@@ -28,7 +28,7 @@ describe("worker event-loop turns", () => {
   it("takes turns at doubling delays after an activity, then keeps no timer", () => {
     const { turns, delays } = turnsOn(WEBKIT);
     turns.noteActivity();
-    // Battery life: an idle machine must stop waking for this.
+    // Battery life: an idle computer must stop waking for this.
     vi.advanceTimersByTime(24 * 3600 * 1000);
     expect(delays).toEqual(Array.from({ length: 11 }, (_, turn) => FIRST_TURN_DELAY_MS * 2 ** turn));
     expect(delays.at(-1)).toBe(LAST_TURN_DELAY_MS);
@@ -60,7 +60,7 @@ describe("worker event-loop turns", () => {
   });
 
   it("leaves WebKit room before its one-second stall", () => {
-    // A turn may run late on a loaded machine and must still beat a second.
+    // A turn may run late on a busy host system and must still beat a second.
     expect(FIRST_TURN_DELAY_MS).toBeLessThanOrEqual(500);
   });
 

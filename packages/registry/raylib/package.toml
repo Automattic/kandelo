@@ -47,7 +47,7 @@ version_constraint = ">=3.11"
 probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
 install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
 
-# Every program below has a grouped output, the one a kgpu display machine
+# Every program below has a grouped output, the one a kgpu display computer
 # launches: its GL answers only a memory-group member. The ordinary output
 # stays at its path; outside a group its EGL initialization fails.
 [[outputs]]

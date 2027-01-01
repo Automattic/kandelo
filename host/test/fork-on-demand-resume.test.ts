@@ -24,7 +24,7 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;
-/** Ends a program that hangs, and shows its output. Not a measure of speed: a busy machine needs many times the usual second. */
+/** Ends a program that hangs, and shows its output. Not a measure of speed: a busy host system needs many times the usual second. */
 const HANG_TIMEOUT_MS = 120_000;
 
 interface Case {

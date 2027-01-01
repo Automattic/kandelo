@@ -1,4 +1,4 @@
-//! This machine's session, and what it needs of the kernel.
+//! This computer's session, and what it needs of the kernel.
 
 use alloc::format;
 use alloc::string::String;
@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 
 use super::wire::{Datagram, Endpoint};
-use super::{Cast, FrameKind, Machine, Session};
+use super::{Cast, FrameKind, SessionComputer, Session};
 use crate::process::HostIO;
 
 static SESSION: spin::Mutex<Session> = spin::Mutex::new(Session::new());
@@ -18,9 +18,9 @@ pub fn with<R>(f: impl FnOnce(&mut Session) -> R) -> R {
 }
 
 /// Do something that may send or deliver.
-pub fn with_machine<R>(
+pub fn with_computer<R>(
     host: &mut dyn HostIO,
-    f: impl FnOnce(&mut Session, &mut dyn Machine) -> R,
+    f: impl FnOnce(&mut Session, &mut dyn SessionComputer) -> R,
 ) -> R {
     f(&mut SESSION.lock(), &mut Kernel { host })
 }
@@ -29,7 +29,7 @@ struct Kernel<'a> {
     host: &'a mut dyn HostIO,
 }
 
-impl Machine for Kernel<'_> {
+impl SessionComputer for Kernel<'_> {
     fn send(&mut self, link: u32, kind: FrameKind, frame: &[u8]) -> bool {
         self.host.host_link_send(link, kind as u32, frame)
     }
@@ -61,7 +61,7 @@ pub fn settle(host: &mut dyn HostIO) -> bool {
         return false;
     }
     let tcp: Vec<Endpoint> = crate::ports::listening().map(|(_, endpoint)| endpoint).collect();
-    with_machine(host, |session, machine| session.settle(&tcp, machine));
+    with_computer(host, |session, computer| session.settle(&tcp, computer));
     true
 }
 
@@ -71,7 +71,7 @@ pub fn next_deadline() -> Option<i64> {
 
 pub fn expire(host: &mut dyn HostIO, now: i64) {
     if next_deadline().is_some_and(|deadline| deadline <= now) {
-        with_machine(host, |session, machine| session.expire(now, machine));
+        with_computer(host, |session, computer| session.expire(now, computer));
     }
 }
 

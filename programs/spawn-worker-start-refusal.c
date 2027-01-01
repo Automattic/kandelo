@@ -1,5 +1,5 @@
 // A posix_spawn child whose Worker the host cannot start ends like a process
-// the system killed, and the machine keeps running.
+// the system killed, and the computer keeps running.
 //
 // The parent spawns this program twice from /bin/spawn-worker-start-refusal.
 // The first child's environment carries

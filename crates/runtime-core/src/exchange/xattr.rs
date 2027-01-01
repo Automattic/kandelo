@@ -135,7 +135,7 @@ fn validate_status(status: &[u8]) -> Result<(), Errno> {
 }
 
 /// One ID issued by this mount per line, at most 64; a trailing newline is
-/// allowed. IDs from another machine or an earlier boot are EINVAL.
+/// allowed. IDs from another computer or an earlier boot are EINVAL.
 fn validate_derived_from(list: &[u8]) -> Result<(), Errno> {
     let body = list.strip_suffix(b"\n").unwrap_or(list);
     if body.is_empty() {

@@ -11,7 +11,7 @@
  *   - scripts/check-image-demo-config.ts (tracked-source validation and the
  *     baked-equals-tracked comparison)
  *   - scripts/check-pages-vfs-product-registry.mjs (deriving the universe of
- *     machine profile ids for the no-app-machine-identities guard)
+ *     computer profile ids for the no-app-computer-identities guard)
  * Neither file should re-implement this parsing; that was the seam a
  * previous drift risk lived at (see the truncation-hardening tests).
  */
@@ -77,8 +77,8 @@ export function trackedSourcePaths() {
 
 /**
  * Every profile id declared by any tracked demo-config source, e.g. "doom",
- * "wordpress-sqlite", "ruby-todo". This is the FULL universe of real machine
- * identities; the no-app-machine-identities guard subtracts the ids that are
+ * "wordpress-sqlite", "ruby-todo". This is the FULL universe of real computer
+ * identities; the no-app-computer-identities guard subtracts the ids that are
  * also legitimate product/artifact plumbing (see
  * check-pages-vfs-product-registry.mjs) to get the ids that must never
  * appear as a table key in the app.

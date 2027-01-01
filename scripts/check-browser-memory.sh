@@ -37,7 +37,7 @@ echo "=== Browser memory ownership and teardown: host regressions ==="
     npm run test:teardown:engines
 )
 
-echo "=== Repeated machine switching: Chromium, Firefox, WebKit ==="
+echo "=== Repeated computer switching: Chromium, Firefox, WebKit ==="
 report="$(mktemp "${TMPDIR:-/tmp}/kandelo-browser-memory-report.XXXXXX")"
 trap 'rm -f -- "$report"' EXIT
 (
@@ -48,8 +48,8 @@ trap 'rm -f -- "$report"' EXIT
     export CI=1 KANDELO_MEMORY_SWITCH_REQUIRED=1
     export PLAYWRIGHT_JSON_OUTPUT_FILE="$report"
     npx playwright test \
-        test/machine-audio-activation.spec.ts \
-        test/machine-audio-gesture.spec.ts \
+        test/computer-audio-activation.spec.ts \
+        test/computer-audio-gesture.spec.ts \
         test/bundled-process-churn.spec.ts \
         test/kandelo-memory-switch.spec.ts \
         test/browser-process-memory-churn.spec.ts \

@@ -16,9 +16,9 @@ import { zstdCompressSync } from "node:zlib";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/shared/constants";
 import { ERRNO } from "../src/generated/abi";
-import { MACHINE_REQUEST } from "../src/shared/request-record";
+import { COMPUTER_REQUEST } from "../src/shared/request-record";
 import { encodeOwnerProgram } from "../src/shared/owner-program";
-import { describeChanges, describeFile, readMachineRequest } from "./support/machine-requests";
+import { describeChanges, describeFile, readComputerRequest } from "./support/computer-requests";
 import type { HttpResponse } from "../src/networking/in-kernel-http";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/shared/kernel-realm-destroy";
 
@@ -880,12 +880,12 @@ describe("BrowserComputer", () => {
 
     const readPromise = kernel.readFileFromVfs("/sqlite/testrunner.db");
     await new Promise((r) => setTimeout(r, 0));
-    const { requestId, record } = w.lastMessage("machine_request");
-    expect(readMachineRequest({ record })).toMatchObject({
-      kind: MACHINE_REQUEST.readFile, name: "/sqlite/testrunner.db", values: [0, 64 * 1024 * 1024, 1, 0] });
+    const { requestId, record } = w.lastMessage("computer_request");
+    expect(readComputerRequest({ record })).toMatchObject({
+      kind: COMPUTER_REQUEST.readFile, name: "/sqlite/testrunner.db", values: [0, 64 * 1024 * 1024, 1, 0] });
     // The answer comes in pieces, and not all of them at once.
     const answer = (pieces: Uint8Array[], end?: number) =>
-      w.simulateMessage({ type: "machine_answer", requestId, pieces, end });
+      w.simulateMessage({ type: "computer_answer", requestId, pieces, end });
     answer([describeFile(0o100644, 3)]);
     answer([new Uint8Array([1]), new Uint8Array([2])]);
     answer([new Uint8Array([3])], 0);
@@ -894,7 +894,7 @@ describe("BrowserComputer", () => {
       [5, "rootfs read failed: /x (errno 5)"], [27, "use ranged reads"]] as const) {
       const failed = kernel.readFileFromVfs("/x").catch((error: Error) => error.message);
       await new Promise((r) => setTimeout(r, 0));
-      w.simulateMessage({ type: "machine_answer", requestId: w.lastMessage("machine_request").requestId, pieces: [], end });
+      w.simulateMessage({ type: "computer_answer", requestId: w.lastMessage("computer_request").requestId, pieces: [], end });
       if (outcome === null) expect(await failed).toBeNull();
       else expect(await failed).toContain(outcome);
     }
@@ -911,11 +911,11 @@ describe("BrowserComputer", () => {
 
     const listPromise = kernel.readDirFromVfs("/home/maker/mcp");
     await new Promise((r) => setTimeout(r, 0));
-    const { requestId, record } = w.lastMessage("machine_request");
-    expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.listDirectory, name: "/home/maker/mcp" });
+    const { requestId, record } = w.lastMessage("computer_request");
+    expect(readComputerRequest({ record })).toMatchObject({ kind: COMPUTER_REQUEST.listDirectory, name: "/home/maker/mcp" });
     const word = (value: number) => new Uint8Array(new Uint32Array([value]).buffer);
     const blob = (text: string) => [word(text.length), new TextEncoder().encode(text)];
-    w.simulateMessage({ type: "machine_answer", requestId, end: 0, pieces: [
+    w.simulateMessage({ type: "computer_answer", requestId, end: 0, pieces: [
       ...blob("run_command.json"), describeFile(0o100644, 12), ...blob(""), word(0),
       ...blob("link"), describeFile(0o120777, 5), ...blob("there"), word(1),
     ] });
@@ -937,23 +937,23 @@ describe("BrowserComputer", () => {
     const seen: unknown[] = [];
     const off = internals(kernel).subscribeVfsChanges("/home/maker/mcp", (event) => seen.push(event));
     const offOther = internals(kernel).subscribeVfsChanges("/home/maker/mcp", () => {});
-    const watches = w.sent.filter(({ data }) => (data as any).type === "machine_request");
+    const watches = w.sent.filter(({ data }) => (data as any).type === "computer_request");
     expect(watches).toHaveLength(1);
     const { requestId, record } = watches[0]!.data as any;
-    expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.watch, name: "/home/maker/mcp" });
+    expect(readComputerRequest({ record })).toMatchObject({ kind: COMPUTER_REQUEST.watch, name: "/home/maker/mcp" });
 
     const changes = [
       { kind: "modify" as const, path: "/home/maker/mcp/foo.json" },
       { kind: "delete" as const, path: "/home/maker/mcp/old.json" },
     ];
-    const answer = { type: "machine_answer", requestId, pieces: [describeChanges(changes)] };
+    const answer = { type: "computer_answer", requestId, pieces: [describeChanges(changes)] };
     w.simulateMessage(answer);
     expect(seen).toEqual(changes.map((change) => ({ ...change, t: expect.any(Number) })));
 
     off();
-    expect(w.sent.some(({ data }) => (data as any).type === "machine_request_end")).toBe(false);
+    expect(w.sent.some(({ data }) => (data as any).type === "computer_request_end")).toBe(false);
     offOther();
-    expect(w.lastMessage("machine_request_end")).toEqual({ type: "machine_request_end", requestId });
+    expect(w.lastMessage("computer_request_end")).toEqual({ type: "computer_request_end", requestId });
     w.simulateMessage(answer);
     expect(seen).toHaveLength(2);
   });
@@ -969,15 +969,15 @@ describe("BrowserComputer", () => {
 
     const signalPromise = kernel.signalProcess(41, 15);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const signal = worker.lastMessage("machine_request");
-    expect(readMachineRequest(signal)).toMatchObject({ kind: MACHINE_REQUEST.signal, name: "", values: [41, 15, 0, 0] });
-    worker.simulateMessage({ type: "machine_answer", requestId: signal.requestId, pieces: [], end: 0 });
+    const signal = worker.lastMessage("computer_request");
+    expect(readComputerRequest(signal)).toMatchObject({ kind: COMPUTER_REQUEST.signal, name: "", values: [41, 15, 0, 0] });
+    worker.simulateMessage({ type: "computer_answer", requestId: signal.requestId, pieces: [], end: 0 });
     await expect(signalPromise).resolves.toBe(true);
 
     for (const [end, answer] of [[ERRNO.ESRCH, false], [ERRNO.EINVAL, "signal failed (errno 22)"]] as const) {
       const refused = kernel.signalProcess(41, 15).catch((error: Error) => error.message);
       worker.simulateMessage({
-        type: "machine_answer", requestId: worker.lastMessage("machine_request").requestId, pieces: [], end,
+        type: "computer_answer", requestId: worker.lastMessage("computer_request").requestId, pieces: [], end,
       });
       expect(await refused).toBe(answer);
     }
@@ -995,18 +995,18 @@ describe("BrowserComputer", () => {
     const original = new Uint8Array([9, 8, 7]);
     const writePromise = kernel.writeFileToVfs("/php-src/generated.php", original, 0o640);
     await new Promise((r) => setTimeout(r, 0));
-    const write = w.lastMessage("machine_request");
-    expect(readMachineRequest(write)).toEqual({
-      kind: MACHINE_REQUEST.writeFile, name: "/php-src/generated.php", values: [0o640, 3, 0, 1], body: original,
+    const write = w.lastMessage("computer_request");
+    expect(readComputerRequest(write)).toEqual({
+      kind: COMPUTER_REQUEST.writeFile, name: "/php-src/generated.php", values: [0o640, 3, 0, 1], body: original,
     });
-    w.simulateMessage({ type: "machine_answer", requestId: write.requestId, pieces: [], end: 0 });
+    w.simulateMessage({ type: "computer_answer", requestId: write.requestId, pieces: [], end: 0 });
     await writePromise;
 
     const snapshotPromise = internals(kernel).readFileSnapshotFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
     w.simulateMessage({
-      type: "machine_answer",
-      requestId: w.lastMessage("machine_request").requestId,
+      type: "computer_answer",
+      requestId: w.lastMessage("computer_request").requestId,
       pieces: [describeFile(0o100751, 2), new Uint8Array([1, 2])],
       end: 0,
     });
@@ -1014,9 +1014,9 @@ describe("BrowserComputer", () => {
 
     const unlinkPromise = kernel.unlinkFileFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
-    const unlink = w.lastMessage("machine_request");
-    expect(readMachineRequest(unlink)).toMatchObject({ kind: MACHINE_REQUEST.removeFile, name: "/php-src/generated.php" });
-    w.simulateMessage({ type: "machine_answer", requestId: unlink.requestId, pieces: [], end: 0 });
+    const unlink = w.lastMessage("computer_request");
+    expect(readComputerRequest(unlink)).toMatchObject({ kind: COMPUTER_REQUEST.removeFile, name: "/php-src/generated.php" });
+    w.simulateMessage({ type: "computer_answer", requestId: unlink.requestId, pieces: [], end: 0 });
     expect(await unlinkPromise).toBe(true);
   });
 
@@ -2205,11 +2205,11 @@ describe("BrowserComputer", () => {
     await destroyPromise;
 
     // [RUNTIME-WORKAROUND: WEBKIT-AUDIOWORKLET-CLOSE-LEAK]
-    // The AudioContext is page-wide (PR #1410): closing one per machine
+    // The AudioContext is page-wide (PR #1410): closing one per computer
     // leaves a WebCore AudioWorklet rendering thread parked forever on WebKit
     // (a suspected WebKit defect). Teardown suspends the pipeline and
-    // unhooks this machine's worklet node, then leaves the context open and
-    // suspended for the next machine to reuse.
+    // unhooks this computer's worklet node, then leaves the context open and
+    // suspended for the next computer to reuse.
     expect(teardownOrder).toEqual([
       "pcm-pipeline-settle",
       "kernel-worker-terminate",
@@ -2358,8 +2358,8 @@ describe("BrowserComputer", () => {
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(3));
     MockWorker.instances[2]!.simulateMessage({ type: "ready" });
     await successorBoot;
-    for (const [machine, realm] of [[waitingSuccessor, MockWorker.instances[1]!], [successor, MockWorker.instances[2]!]] as const) {
-      const closed = machine.destroy();
+    for (const [computer, realm] of [[waitingSuccessor, MockWorker.instances[1]!], [successor, MockWorker.instances[2]!]] as const) {
+      const closed = computer.destroy();
       await vi.waitFor(() => expect(realm.lastMessage("destroy")).toBeDefined());
       realm.simulateMessage({ type: "response", requestId: realm.lastMessage("destroy").requestId,
         result: { gracefulDetachComplete: true } });

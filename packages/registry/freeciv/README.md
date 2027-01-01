@@ -3,7 +3,7 @@
 The Freeciv package builds the upstream 3.2.6 SDL2 client and dedicated
 server. The shell image carries them, their rulesets, Lua scripts,
 tilesets, theme, fonts, and ICU data in the lazy `freeciv.zip` archive.
-Opening another machine does not download that archive until Freeciv is
+Opening another computer does not download that archive until Freeciv is
 used.
 
 ## Build and run
@@ -86,10 +86,10 @@ only the driver, and the build checks that the client's one GPU import is
 (`scripts/check-kgpu-gl-imports.py --no-gpu`).
 
 The client therefore draws only as a memory-group member on a kgpu
-display machine (its grouped output, `freeciv-client-shared`). Its
+display computer (its grouped output, `freeciv-client-shared`). Its
 ordinary output fails `eglInitialize` with the driver's diagnostic
 (ruling H2). A grouped client inside Sway or Cage, which are not display
-machines until slice 7, is expected to fail too; that has not been
+computers until slice 7, is expected to fail too; that has not been
 observed yet, and the desktop checks are marked expected failures.
 
 The helper seeds the private sysroot from this checkout's `sysroot/`.
@@ -148,7 +148,7 @@ unqualified. The cause of that result has not been established.
 The port enables Freeciv's standard sound effects and menu music, using the
 shared `sdl2-mixer` package and the shipped `stdsounds`/`stdmusic` Ogg files.
 There is no Freeciv-specific browser audio path. SDL opens `/dev/dsp`; the
-machine's normal PCM transport and AudioWorklet play the result.
+computer's normal PCM transport and AudioWorklet play the result.
 
 The launcher seeds Freeciv's normal **Sound volume** setting at 25% on
 first launch, affecting menu music and sound effects. Change it under
@@ -167,7 +167,7 @@ The Network panel’s optional **Freeciv game** activity creates a room and
 starts the host server/client in one action. Guests open the activity link,
 choose their own player name, and join. This also works from the bare shell;
 the declared KMS display is prepared before launch. Use **Already running**
-only when a multiplayer server is already listening on this hosting machine.
+only when a multiplayer server is already listening on this hosting computer.
 Configure the game in Freeciv’s native lobby. See [package sessions](../../../docs/package-sessions.md).
 
 The launcher can also be run by hand in a plain network session:
@@ -184,7 +184,7 @@ The launcher can also be run by hand in a plain network session:
 Hosting starts a real `freeciv-server` process listening on IPv4 TCP port
 5556 and connects the host's client to `127.0.0.1`. Joining connects to
 the session's `host` DNS name (`10.89.0.1`). Each launcher chooses a
-screen name from guest entropy to avoid collisions between machines
+screen name from guest entropy to avoid collisions between computers
 that all use the `maker` account. Set `FREECIV_PLAYER` when invoking
 `freeciv-play` from a terminal to choose a name explicitly.
 
@@ -200,7 +200,7 @@ client and server wrappers are also available as `freeciv`,
 
 The launchers use upstream’s `--Announce none` option and direct TCP
 connections, so joining does not depend on the discovery list.
-Browser clients connect to servers on Kandelo peer machines; public native
+Browser clients connect to servers on Kandelo peer computers; public native
 Freeciv servers require outbound raw TCP, which the browser host does not
 provide.
 The existing network-session STUN/TURN and browser limitations still
@@ -254,9 +254,9 @@ Extended list without a separate guest filesystem seek for each lookup.
 ## Saves and runtime files
 
 The multiplayer host saves under `$HOME/.freeciv/saves`. Single-player
-uses Freeciv's own save management. Saves belong to the running machine's
+uses Freeciv's own save management. Saves belong to the running computer's
 filesystem; download the save files to retain them beyond that
-machine's lifetime.
+computer's lifetime.
 
 The wrappers set `FREECIV_DATA_PATH=/usr/share/freeciv` and
 `ICU_DATA=/usr/share/icu`. The bundle installs the resolver's ICU data
@@ -264,7 +264,7 @@ under its upstream name, `icudt74l.dat`, so Freeciv's Unicode operations
 use the actual data rather than a stub library alone.
 
 The Node host can run the dedicated server and the clients' CLI options.
-Graphical presentation uses the kgpu GPU worker on a kgpu display machine
+Graphical presentation uses the kgpu GPU worker on a kgpu display computer
 (above); Node supplies no WebGL 2 context of its own. The bare-display
 launcher selects Freeciv's fullscreen option so its drawing and pointer
 coordinates match the display mode. Inside Wayland it uses a normal
@@ -360,7 +360,7 @@ invented default-arrow drawing have been removed. SDL supplies the normal
 arrow. This is an application use of a platform cursor facility; the KMS
 implementation also serves other SDL and libdrm applications.
 
-The cursor plane exists on a kgpu display machine, whose GPU worker
+The cursor plane exists on a kgpu display computer, whose GPU worker
 composes it from the kernel's `Cursor` display records. Elsewhere the KMS
 device reports zero cursor dimensions and lists no cursor plane, and
 the legacy cursor ioctls fail with `ENXIO`. Clients should query the capability
@@ -510,7 +510,7 @@ Kandelo: six exchanges without media permission failed (three with STUN and
 three without), while six with permission connected. The failing contexts
 published default-interface LAN/public candidates; the granted contexts
 also enumerated loopback. This identifies a local test route boundary; it
-does not establish Internet connectivity or explain why this machine's LAN
+does not establish Internet connectivity or explain why this computer's LAN
 route failed. The fixture records descriptions actually published, candidate
 arrival times, and live candidate-pair statistics so failures retain evidence.
 Internet NAT traversal, Firefox, and WebKit have not been verified for

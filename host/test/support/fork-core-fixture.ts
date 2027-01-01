@@ -11,8 +11,8 @@ export interface TestMappings {
   deallocate(address: number, bytes: number): void;
 }
 
-/** One machine: the real kernel with one process, and any number of its threads. */
-export class ForkCoreMachine {
+/** One computer: the real kernel with one process, and any number of its threads. */
+export class ForkCoreComputer {
   readonly #bytes = readFileSync(resolveBinary("kernel.wasm"));
   readonly #module = new WebAssembly.Module(this.#bytes);
   readonly #imports = importSignatures(this.#bytes);

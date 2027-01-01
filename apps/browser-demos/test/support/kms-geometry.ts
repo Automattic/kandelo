@@ -1,4 +1,4 @@
-// Aiming at and sampling a KMS mode on a kgpu display machine's sink
+// Aiming at and sampling a KMS mode on a kgpu display computer's sink
 // canvas (Rust GPU slice 7 Task 3, ruling J12). The sink canvas carries
 // the presenter's frames, letterboxed into the pane; the pane publishes
 // the mode, the frame and the viewport the mode occupies in it as
@@ -11,8 +11,8 @@ import { kmsModeClientRect, kmsModeSourceRect, type ClientRect } from "./kms-geo
 
 export { kmsModeClientRect, kmsModeSourceRect, type ClientRect };
 
-/** The visible machine's KMS surface and its sink canvas. */
-export const kmsSurface = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+/** The visible computer's KMS surface and its sink canvas. */
+export const kmsSurface = (page: Page) => page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-surface").first();
 export const sinkCanvas = (page: Page) => kmsSurface(page).locator(".kmodeset-canvas").first();
 
 /** The geometry the pane publishes, once it has one. */

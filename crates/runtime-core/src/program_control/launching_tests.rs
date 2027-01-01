@@ -88,7 +88,7 @@ impl LaunchKernel for Fake {
     }
 }
 
-struct Machine {
+struct Computer {
     control: ProgramControl,
     kernel: Fake,
     id: u64,
@@ -96,7 +96,7 @@ struct Machine {
     pid: u32,
 }
 
-impl Machine {
+impl Computer {
     fn new(change: impl FnOnce(&mut Fake)) -> (Self, Vec<(u32, u32)>) {
         let mut kernel = Fake {
             open: vec![Ok((CHILD, REQUEST))],
@@ -115,9 +115,9 @@ impl Machine {
         let place = kernel.place;
         control.launch(&mut kernel, place, PARENT, PARENT + 90, |named| id = named);
         assert_eq!(id, KERNEL_PROGRAMS);
-        let mut machine = Self { control, kernel, id, pid: PARENT };
-        let effects = machine.tell(&[]);
-        (machine, effects)
+        let mut computer = Self { control, kernel, id, pid: PARENT };
+        let effects = computer.tell(&[]);
+        (computer, effects)
     }
 
     /// The caller asks for another program.
@@ -171,19 +171,19 @@ const PREPARED: (u32, u32, u32) = (fact::PREPARED, 0, 0);
 
 #[test]
 fn a_program_starts_once_it_is_prepared_and_committed() {
-    let (mut machine, effects) = Machine::new(|_| {});
+    let (mut computer, effects) = Computer::new(|_| {});
     assert_eq!(effects, [MADE, PREPARE]);
-    assert_eq!((machine.kernel.committed, machine.kernel.answers.len()), (0, 0));
-    assert_eq!(machine.tell(&[PREPARED]), [START]);
-    assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (1, &[Ok(())][..]));
-    assert!(machine.over());
+    assert_eq!((computer.kernel.committed, computer.kernel.answers.len()), (0, 0));
+    assert_eq!(computer.tell(&[PREPARED]), [START]);
+    assert_eq!((computer.kernel.committed, &computer.kernel.answers[..]), (1, &[Ok(())][..]));
+    assert!(computer.over());
     // Late or repeated facts change nothing.
-    assert_eq!(machine.tell(&[PREPARED, (fact::CONTENT, 1, 0)]), []);
+    assert_eq!(computer.tell(&[PREPARED, (fact::CONTENT, 1, 0)]), []);
 }
 
 #[test]
 fn a_program_that_is_still_arriving_is_asked_for_again() {
-    let (mut machine, effects) = Machine::new(|kernel| {
+    let (mut computer, effects) = Computer::new(|kernel| {
         kernel.open = vec![Err(NotOpen::Arriving), Ok((CHILD, REQUEST))];
         kernel.find = vec![Err(Errno::EAGAIN), Err(Errno::EAGAIN), Ok(Backend::Own)];
     });
@@ -192,35 +192,35 @@ fn a_program_that_is_still_arriving_is_asked_for_again() {
     for expected in [vec![AWAIT], vec![MADE, AWAIT], vec![AWAIT]] {
         assert_eq!(effects, expected);
         // Nothing else moves it.
-        assert_eq!(machine.tell(&[PREPARED]), []);
-        effects = machine.tell(&[(fact::CONTENT, 1, 0)]);
+        assert_eq!(computer.tell(&[PREPARED]), []);
+        effects = computer.tell(&[(fact::CONTENT, 1, 0)]);
     }
     assert_eq!(effects, [PREPARE]);
 }
 
 #[test]
 fn no_room_for_a_child_is_no_wait_for_bytes() {
-    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EAGAIN))]);
-    assert_eq!((effects, machine.over()), (vec![], true));
-    assert_eq!(machine.kernel.answers, [Err(Errno::EAGAIN)]);
+    let (computer, effects) = Computer::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EAGAIN))]);
+    assert_eq!((effects, computer.over()), (vec![], true));
+    assert_eq!(computer.kernel.answers, [Err(Errno::EAGAIN)]);
 }
 
 #[test]
 fn it_waits_as_long_as_bytes_are_on_their_way_and_not_much_longer() {
     for (on_the_way, most) in [(1, 10_000), (0, 3_001)] {
-        let (mut machine, mut effects) = Machine::new(|kernel| kernel.find = vec![Err(Errno::EAGAIN)]);
+        let (mut computer, mut effects) = Computer::new(|kernel| kernel.find = vec![Err(Errno::EAGAIN)]);
         assert_eq!(effects.remove(0), MADE);
         let mut rounds = 0;
         while effects == [(effect::AWAIT_CONTENT, 0)] && rounds < most {
-            effects = machine.tell(&[(fact::CONTENT, on_the_way, 0)]);
+            effects = computer.tell(&[(fact::CONTENT, on_the_way, 0)]);
             rounds += 1;
         }
         assert_eq!(rounds, most);
         if on_the_way == 0 {
             assert_eq!(effects, [TAKEN_BACK]);
-            assert_eq!(machine.kernel.answers, [Err(Errno::ETIMEDOUT)]);
+            assert_eq!(computer.kernel.answers, [Err(Errno::ETIMEDOUT)]);
         } else {
-            assert!(machine.kernel.answers.is_empty());
+            assert!(computer.kernel.answers.is_empty());
         }
     }
 }
@@ -228,20 +228,20 @@ fn it_waits_as_long_as_bytes_are_on_their_way_and_not_much_longer() {
 #[test]
 fn every_failure_reaches_the_caller_and_takes_the_child_back() {
     // Before there is a child there is nothing to give up.
-    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EACCES))]);
-    assert_eq!((effects, machine.over()), (vec![], true));
-    assert_eq!(machine.kernel.answers, [Err(Errno::EACCES)]);
+    let (computer, effects) = Computer::new(|kernel| kernel.open = vec![Err(NotOpen::Refused(Errno::EACCES))]);
+    assert_eq!((effects, computer.over()), (vec![], true));
+    assert_eq!(computer.kernel.answers, [Err(Errno::EACCES)]);
 
-    let (machine, effects) = Machine::new(|kernel| kernel.find = vec![Err(Errno::ENOEXEC)]);
-    assert_eq!((effects, machine.over()), (vec![MADE, TAKEN_BACK], true));
-    assert_eq!(machine.kernel.answers, [Err(Errno::ENOEXEC)]);
+    let (computer, effects) = Computer::new(|kernel| kernel.find = vec![Err(Errno::ENOEXEC)]);
+    assert_eq!((effects, computer.over()), (vec![MADE, TAKEN_BACK], true));
+    assert_eq!(computer.kernel.answers, [Err(Errno::ENOEXEC)]);
 
     let late = |change: fn(&mut Fake), fact| {
-        let (mut machine, _) = Machine::new(change);
-        assert_eq!(machine.tell(&[fact]), [TAKEN_BACK]);
-        assert!(machine.over());
-        assert_eq!(machine.kernel.answers.len(), 1);
-        machine.kernel.answers[0]
+        let (mut computer, _) = Computer::new(change);
+        assert_eq!(computer.tell(&[fact]), [TAKEN_BACK]);
+        assert!(computer.over());
+        assert_eq!(computer.kernel.answers.len(), 1);
+        computer.kernel.answers[0]
     };
     assert_eq!(late(|_| {}, (fact::PREPARED, Errno::ENOMEM as u32, 0)), Err(Errno::ENOMEM));
     assert_eq!(late(|_| {}, (fact::PREPARED, 60_000, 0)), Err(Errno::EIO));
@@ -254,36 +254,36 @@ fn every_failure_reaches_the_caller_and_takes_the_child_back() {
 
 #[test]
 fn a_child_that_ended_meanwhile_stays_for_its_parent() {
-    let (mut machine, _) = Machine::new(|_| {});
-    machine.kernel.ended = true;
-    assert_eq!(machine.tell(&[PREPARED]), [GIVEN_UP]);
-    assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (0, &[Ok(())][..]));
-    assert!(machine.over());
+    let (mut computer, _) = Computer::new(|_| {});
+    computer.kernel.ended = true;
+    assert_eq!(computer.tell(&[PREPARED]), [GIVEN_UP]);
+    assert_eq!((computer.kernel.committed, &computer.kernel.answers[..]), (0, &[Ok(())][..]));
+    assert!(computer.over());
 }
 
 #[test]
 fn a_child_goes_when_its_parent_is_gone() {
     for ended in [false, true] {
-        let (mut machine, _) = Machine::new(|_| {});
-        machine.kernel.caller_lives = false;
-        machine.kernel.ended = ended;
-        assert_eq!(machine.tell(&[PREPARED]), [TAKEN_BACK]);
-        assert!(machine.over());
+        let (mut computer, _) = Computer::new(|_| {});
+        computer.kernel.caller_lives = false;
+        computer.kernel.ended = ended;
+        assert_eq!(computer.tell(&[PREPARED]), [TAKEN_BACK]);
+        assert!(computer.over());
     }
 }
 
 #[test]
 fn a_program_for_a_memory_group_is_looked_for_first() {
     for (backend, group) in [(Backend::Group(3), 3), (Backend::Own, 0)] {
-        let (mut machine, effects) =
-            Machine::new(|kernel| kernel.find = vec![Ok(Backend::Unknown), Ok(backend)]);
+        let (mut computer, effects) =
+            Computer::new(|kernel| kernel.find = vec![Ok(Backend::Unknown), Ok(backend)]);
         assert_eq!(effects, [MADE, (effect::TRY_IMAGE, TARGET)]);
-        assert_eq!(machine.tell(&[(fact::IMAGE_TRIED, 0, 0)]), [PREPARE]);
-        assert_eq!(machine.tell(&[PREPARED]), [(effect::START, group)]);
-        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+        assert_eq!(computer.tell(&[(fact::IMAGE_TRIED, 0, 0)]), [PREPARE]);
+        assert_eq!(computer.tell(&[PREPARED]), [(effect::START, group)]);
+        assert_eq!((&computer.kernel.answers[..], computer.over()), (&[Ok(())][..], true));
     }
     // A group without room for it says so before the commit.
-    let (mut full, _) = Machine::new(|kernel| kernel.find = vec![Ok(Backend::Group(3))]);
+    let (mut full, _) = Computer::new(|kernel| kernel.find = vec![Ok(Backend::Group(3))]);
     assert_eq!(full.tell(&[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
     assert_eq!((&full.kernel.answers[..], full.kernel.committed), (&[Err(Errno::ENOMEM)][..], 0));
 }
@@ -292,22 +292,22 @@ fn a_program_for_a_memory_group_is_looked_for_first() {
 fn a_program_for_the_callers_own_process_makes_no_child() {
     for (place, replaces) in [(Place::Caller, 1), (Place::Empty, 0)] {
         for group in [0, 3] {
-            let (mut machine, effects) = Machine::new(|kernel| {
+            let (mut computer, effects) = Computer::new(|kernel| {
                 kernel.place = place;
                 kernel.commit = Ok(true);
                 kernel.find = vec![Ok(if group == 0 { Backend::Own } else { Backend::Group(group) })];
             });
             assert_eq!(effects, [PREPARE]);
-            let mut effects = machine.tell_all(&[PREPARED]);
+            let mut effects = computer.tell_all(&[PREPARED]);
             // Whoever called is gone with the commit.
-            assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (1, &[Ok(())][..]));
+            assert_eq!((computer.kernel.committed, &computer.kernel.answers[..]), (1, &[Ok(())][..]));
             if place == Place::Caller {
                 assert_eq!((effects.len(), effects[0].kind, effects[0].task), (1, effect::REPLACE, PARENT));
-                assert_eq!(machine.tell(&[PREPARED]), []);
-                effects = machine.old_program(OLD, fact::ENDED, reason::REPLACED);
+                assert_eq!(computer.tell(&[PREPARED]), []);
+                effects = computer.old_program(OLD, fact::ENDED, reason::REPLACED);
             }
-            let start = Record { kind: effect::START, program: machine.id, task: PARENT, a: group, b: 1, c: replaces };
-            assert_eq!((effects, machine.over()), (vec![start], true));
+            let start = Record { kind: effect::START, program: computer.id, task: PARENT, a: group, b: 1, c: replaces };
+            assert_eq!((effects, computer.over()), (vec![start], true));
         }
     }
 }
@@ -315,76 +315,76 @@ fn a_program_for_the_callers_own_process_makes_no_child() {
 /// The number of the program that `PARENT` ran before.
 const OLD: u64 = 3;
 
-fn replacing() -> Machine {
-    let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
-    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
-    machine
+fn replacing() -> Computer {
+    let (mut computer, _) = Computer::new(|kernel| kernel.place = Place::Caller);
+    assert_eq!(computer.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+    computer
 }
 
 #[test]
 fn exec_starts_nothing_in_a_process_that_ended() {
     // The commit can end it: signals that waited arrive.
-    let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
-    machine.kernel.ends_with_commit = true;
-    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0), GIVEN_UP]);
-    assert!(machine.over());
+    let (mut computer, _) = Computer::new(|kernel| kernel.place = Place::Caller);
+    computer.kernel.ends_with_commit = true;
+    assert_eq!(computer.tell(&[PREPARED]), [(effect::REPLACE, 0), GIVEN_UP]);
+    assert!(computer.over());
     // Any report tells the launch, whether the host has named the old program
     // or not.
-    let mut machine = replacing();
-    machine.kernel.ended = true;
-    assert_eq!((machine.tell(&[]), machine.over()), (vec![GIVEN_UP], true));
-    let mut machine = replacing();
-    machine.kernel.ended = true;
-    let effects = machine.old_program(OLD, fact::ENDED, reason::REPLACED);
-    assert_eq!((effects[0].kind, effects[0].a, machine.over()), (GIVEN_UP.0, GIVEN_UP.1, true));
+    let mut computer = replacing();
+    computer.kernel.ended = true;
+    assert_eq!((computer.tell(&[]), computer.over()), (vec![GIVEN_UP], true));
+    let mut computer = replacing();
+    computer.kernel.ended = true;
+    let effects = computer.old_program(OLD, fact::ENDED, reason::REPLACED);
+    assert_eq!((effects[0].kind, effects[0].a, computer.over()), (GIVEN_UP.0, GIVEN_UP.1, true));
     // An answer that comes late changes nothing.
-    assert_eq!((machine.tell(&[PREPARED]), &machine.kernel.answers[..]), (vec![], &[Ok(())][..]));
+    assert_eq!((computer.tell(&[PREPARED]), &computer.kernel.answers[..]), (vec![], &[Ok(())][..]));
 }
 
 #[test]
 fn exec_waits_for_the_program_that_it_replaces_and_no_other() {
-    let mut machine = replacing();
+    let mut computer = replacing();
     // An earlier program of the process gives its memory up, and one of another
     // process is replaced.
-    assert!(machine.old_program(1, fact::LIVE, 0).is_empty());
-    machine.pid = CHILD;
-    assert!(machine.old_program(2, fact::ENDED, reason::REPLACED).is_empty());
-    machine.pid = PARENT;
-    assert!(!machine.over());
-    assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    assert!(computer.old_program(1, fact::LIVE, 0).is_empty());
+    computer.pid = CHILD;
+    assert!(computer.old_program(2, fact::ENDED, reason::REPLACED).is_empty());
+    computer.pid = PARENT;
+    assert!(!computer.over());
+    assert_eq!(computer.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
 }
 
 /// The new program execs before the host has said that it runs.
 #[test]
 fn an_exec_right_after_another_waits_for_its_own_program() {
-    let mut machine = replacing();
-    assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
-    machine.launches_again();
-    assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
-    assert_eq!((machine.tell(&[]), machine.over()), (vec![], false));
-    assert_eq!(machine.old_program(OLD + 1, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    let mut computer = replacing();
+    assert_eq!(computer.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+    computer.launches_again();
+    assert_eq!(computer.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+    assert_eq!((computer.tell(&[]), computer.over()), (vec![], false));
+    assert_eq!(computer.old_program(OLD + 1, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
 }
 
 /// Two threads exec. The commit of one takes the request of the other away.
 #[test]
 fn the_second_of_two_execs_fails_and_leaves_the_first_alone() {
     for prepared_first in [true, false] {
-        let (mut machine, _) = Machine::new(|kernel| kernel.place = Place::Caller);
-        let first = machine.id;
-        machine.launches_again();
-        let second = core::mem::replace(&mut machine.id, first);
-        assert_eq!(machine.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
-        machine.kernel.commit = Err(Errno::EBADF);
-        let lose = |machine: &mut Machine| {
-            machine.id = second;
-            assert_eq!(machine.tell(&[PREPARED]), [LEFT]);
-            machine.id = first;
+        let (mut computer, _) = Computer::new(|kernel| kernel.place = Place::Caller);
+        let first = computer.id;
+        computer.launches_again();
+        let second = core::mem::replace(&mut computer.id, first);
+        assert_eq!(computer.tell(&[PREPARED]), [(effect::REPLACE, 0)]);
+        computer.kernel.commit = Err(Errno::EBADF);
+        let lose = |computer: &mut Computer| {
+            computer.id = second;
+            assert_eq!(computer.tell(&[PREPARED]), [LEFT]);
+            computer.id = first;
         };
-        if prepared_first { lose(&mut machine) }
-        assert!(!machine.over());
-        assert_eq!(machine.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
-        if !prepared_first { lose(&mut machine) }
-        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(()), Err(Errno::EBADF)][..], true));
+        if prepared_first { lose(&mut computer) }
+        assert!(!computer.over());
+        assert_eq!(computer.old_program(OLD, fact::ENDED, reason::REPLACED)[0].kind, effect::START);
+        if !prepared_first { lose(&mut computer) }
+        assert_eq!((&computer.kernel.answers[..], computer.over()), (&[Ok(()), Err(Errno::EBADF)][..], true));
     }
 }
 
@@ -392,14 +392,14 @@ fn the_second_of_two_execs_fails_and_leaves_the_first_alone() {
 fn a_program_that_fails_leaves_the_callers_process_as_it_was() {
     let failed = |change: fn(&mut Fake), facts: &[(u32, u32, u32)]| {
         let mut errors = [Place::Caller, Place::Empty].map(|place| {
-            let (mut machine, mut effects) = Machine::new(|kernel| {
+            let (mut computer, mut effects) = Computer::new(|kernel| {
                 kernel.place = place;
                 change(kernel);
             });
-            effects.extend(machine.tell(facts));
-            assert_eq!((effects.last(), machine.over()), (Some(&LEFT), true));
-            assert_eq!(machine.kernel.answers.len(), 1);
-            machine.kernel.answers[0]
+            effects.extend(computer.tell(facts));
+            assert_eq!((effects.last(), computer.over()), (Some(&LEFT), true));
+            assert_eq!(computer.kernel.answers.len(), 1);
+            computer.kernel.answers[0]
         });
         assert_eq!(errors[0], errors[1]);
         core::mem::replace(&mut errors[0], Ok(()))
@@ -414,55 +414,55 @@ fn a_program_that_fails_leaves_the_callers_process_as_it_was() {
 const FORK: (u32, u32) = (effect::FORK, Mode::Fork as u32);
 const VFORK: (u32, u32) = (effect::FORK, Mode::Vfork as u32);
 
-fn forking(place: Place) -> Machine {
-    let (machine, effects) = Machine::new(|kernel| kernel.place = place);
+fn forking(place: Place) -> Computer {
+    let (computer, effects) = Computer::new(|kernel| kernel.place = place);
     assert_eq!(effects, [MADE, if place == Place::Fork { FORK } else { VFORK }]);
-    machine
+    computer
 }
 
 #[test]
 fn a_fork_child_goes_on_once_it_stands_where_its_parent_does() {
     for caller_lives in [true, false] {
-        let mut machine = forking(Place::Fork);
-        machine.kernel.caller_lives = caller_lives;
-        assert!(machine.kernel.answers.is_empty());
-        assert_eq!(machine.tell(&[PREPARED]), [START]);
-        assert_eq!((&machine.kernel.answers[..], machine.kernel.committed), (&[Ok(())][..], 0));
-        assert!(machine.over());
+        let mut computer = forking(Place::Fork);
+        computer.kernel.caller_lives = caller_lives;
+        assert!(computer.kernel.answers.is_empty());
+        assert_eq!(computer.tell(&[PREPARED]), [START]);
+        assert_eq!((&computer.kernel.answers[..], computer.kernel.committed), (&[Ok(())][..], 0));
+        assert!(computer.over());
     }
 }
 
 #[test]
 fn a_fork_child_that_ended_on_the_way_is_its_parents_to_wait_for() {
-    let mut machine = forking(Place::Fork);
-    machine.kernel.ended = true;
-    assert_eq!(machine.tell(&[PREPARED]), [GIVEN_UP]);
-    assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+    let mut computer = forking(Place::Fork);
+    computer.kernel.ended = true;
+    assert_eq!(computer.tell(&[PREPARED]), [GIVEN_UP]);
+    assert_eq!((&computer.kernel.answers[..], computer.over()), (&[Ok(())][..], true));
 }
 
 #[test]
 fn a_fork_that_fails_takes_its_child_back() {
     for place in [Place::Fork, Place::Vfork] {
-        let mut machine = forking(place);
-        assert_eq!(machine.tell(&[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
-        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Err(Errno::ENOMEM)][..], true));
-        let (machine, effects) = Machine::new(|kernel| {
+        let mut computer = forking(place);
+        assert_eq!(computer.tell(&[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
+        assert_eq!((&computer.kernel.answers[..], computer.over()), (&[Err(Errno::ENOMEM)][..], true));
+        let (computer, effects) = Computer::new(|kernel| {
             kernel.place = place;
             kernel.open = vec![Err(NotOpen::Refused(Errno::EAGAIN))];
         });
-        assert_eq!((effects, machine.over()), (vec![], true));
-        assert_eq!(machine.kernel.answers, [Err(Errno::EAGAIN)]);
+        assert_eq!((effects, computer.over()), (vec![], true));
+        assert_eq!(computer.kernel.answers, [Err(Errno::EAGAIN)]);
     }
 }
 
 #[test]
 fn the_caller_of_vfork_waits_until_its_memory_is_back() {
     let exact = (fact::RETURNED, 1, 0);
-    let mut machine = forking(Place::Vfork);
-    assert_eq!(machine.tell(&[PREPARED]), [START]);
-    assert_eq!((machine.tell(&[PREPARED]), machine.kernel.answers.is_empty()), (vec![], true));
-    assert_eq!(machine.tell(&[exact]), []);
-    assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+    let mut computer = forking(Place::Vfork);
+    assert_eq!(computer.tell(&[PREPARED]), [START]);
+    assert_eq!((computer.tell(&[PREPARED]), computer.kernel.answers.is_empty()), (vec![], true));
+    assert_eq!(computer.tell(&[exact]), []);
+    assert_eq!((&computer.kernel.answers[..], computer.over()), (&[Ok(())][..], true));
     // The child ended before it got there.
     let mut early = forking(Place::Vfork);
     assert_eq!(early.tell(&[exact]), []);
@@ -476,11 +476,11 @@ fn the_caller_of_vfork_waits_until_its_memory_is_back() {
 fn a_caller_whose_memory_may_still_be_in_use_does_not_go_on() {
     for (caller_lives, caller) in [(true, PARENT), (false, 0)] {
         for before in [&[][..], &[PREPARED]] {
-            let mut machine = forking(Place::Vfork);
-            machine.kernel.caller_lives = caller_lives;
-            machine.tell(before);
-            assert_eq!(machine.tell(&[(fact::RETURNED, 0, 0)]), [(effect::CONTAIN, caller)]);
-            assert!(machine.over() && machine.kernel.answers.is_empty());
+            let mut computer = forking(Place::Vfork);
+            computer.kernel.caller_lives = caller_lives;
+            computer.tell(before);
+            assert_eq!(computer.tell(&[(fact::RETURNED, 0, 0)]), [(effect::CONTAIN, caller)]);
+            assert!(computer.over() && computer.kernel.answers.is_empty());
         }
     }
 }

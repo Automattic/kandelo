@@ -5,25 +5,25 @@
  * Two facts drive every decision:
  *
  * 1. **Whose network is the URL naming?** Text printed by a program running
- *    inside a Kandelo machine describes the machine's world, not the user's.
- *    `http://localhost:8080/` from an in-machine server names a socket in the
- *    machine's network namespace. The page can only reach that socket through
- *    the service-worker HTTP bridge, which forwards exactly one machine port
+ *    inside a Kandelo computer describes the computer's world, not the user's.
+ *    `http://localhost:8080/` from an in-computer server names a socket in the
+ *    computer's network namespace. The page can only reach that socket through
+ *    the service-worker HTTP bridge, which forwards exactly one computer port
  *    to one same-origin URL prefix. Any other loopback port is simply not
- *    reachable from the page, and the user's own computer is a different
- *    machine that happens to answer the same name.
+ *    reachable from the page, and the host system is another one
+ *    that happens to answer the same name.
  * 2. **Should the current page's URL leak to the destination?** Kandelo pages
- *    carry machine state in the URL (`#k1=` boot descriptors, share links).
+ *    carry computer state in the URL (`#k1=` boot descriptors, share links).
  *    Handing that to a third-party site as a `Referer` header leaks it. Only
- *    destinations that are the current machine — or the site hosting it — may
+ *    destinations that are the current computer — or the site hosting it — may
  *    see the referrer.
  *
  * This module is DOM-free so it can be unit tested. The xterm.js wiring that
  * consumes it lives in the browser app.
  */
 
-/** The machine's web surface, as the hosting page can actually reach it. */
-export interface MachineWebSurface {
+/** The computer's web surface, as the hosting page can actually reach it. */
+export interface ComputerWebSurface {
   /**
    * URL of the surface root — the service worker's app prefix. May be
    * relative to the page (`/kandelo/computer/<name>/`); it is resolved against the page
@@ -31,7 +31,7 @@ export interface MachineWebSurface {
    */
   readonly url: string;
   /**
-   * The in-machine TCP port that `url` forwards to. Loopback URLs naming any
+   * The in-computer TCP port that `url` forwards to. Loopback URLs naming any
    * other port are not reachable through this surface.
    */
   readonly port: number;
@@ -41,11 +41,11 @@ export interface TerminalLinkContext {
   /** Absolute URL of the page hosting the terminal. */
   readonly pageUrl: string;
   /**
-   * The machine's reachable web surface, or `null`/absent when no HTTP bridge
-   * is running — in which case no loopback URL the machine prints is
+   * The computer's reachable web surface, or `null`/absent when no HTTP bridge
+   * is running — in which case no loopback URL the computer prints is
    * reachable from the page.
    */
-  readonly machine?: MachineWebSurface | null;
+  readonly computer?: ComputerWebSurface | null;
 }
 
 /**
@@ -54,14 +54,14 @@ export interface TerminalLinkContext {
  * `unreachable` is a deliberate outcome, not an error: the text is a real URL,
  * but it names something this page cannot reach. Callers should leave such
  * text unlinked rather than offer a click that lands somewhere the user did
- * not mean — most importantly the user's own computer.
+ * not mean — most importantly the host system.
  */
 export type TerminalLinkTarget =
   | {
-    readonly kind: "machine";
+    readonly kind: "computer";
     /** Absolute URL to open. */
     readonly href: string;
-    /** True: the destination is the machine or its host site. */
+    /** True: the destination is the computer or its host site. */
     readonly sendReferrer: true;
   }
   | {
@@ -83,8 +83,8 @@ const DEFAULT_PORTS: Readonly<Record<string, number>> = {
 };
 
 /**
- * Hosts that resolve to "this computer". Inside a Kandelo machine these name
- * the machine; typed into the user's browser they name the user's laptop.
+ * Hosts that resolve to "this computer". Inside a Kandelo computer these name
+ * the computer; typed into the user's browser they name the host system.
  * `0.0.0.0` and `::` are wildcard bind addresses that servers commonly print
  * as if they were reachable addresses.
  */
@@ -105,10 +105,10 @@ function effectivePort(url: URL): number | null {
 }
 
 /**
- * Re-express an in-machine loopback URL as the page-reachable surface URL that
+ * Re-express an in-computer loopback URL as the page-reachable surface URL that
  * forwards to it, preserving path, query and fragment.
  */
-function rebaseOntoSurface(url: URL, surface: MachineWebSurface, pageUrl: string): string | null {
+function rebaseOntoSurface(url: URL, surface: ComputerWebSurface, pageUrl: string): string | null {
   let root: URL;
   try {
     root = new URL(surface.url, pageUrl);
@@ -139,7 +139,7 @@ function rebaseOntoSurface(url: URL, surface: MachineWebSurface, pageUrl: string
  * Returns `null` when `raw` is not an http(s) URL at all — callers should not
  * linkify it. Other schemes are excluded on purpose: `javascript:` and
  * `data:` URLs written by a program are a script-injection vector, and
- * `file:` names the user's disk rather than the machine's.
+ * `file:` names the user's disk rather than the computer's.
  */
 export function classifyTerminalLink(
   raw: string,
@@ -154,34 +154,34 @@ export function classifyTerminalLink(
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
 
   if (isLoopbackHost(url.hostname)) {
-    const machine = context.machine;
-    if (!machine) {
+    const computer = context.computer;
+    if (!computer) {
       return {
         kind: "unreachable",
         reason:
-          "This machine has no web bridge, so nothing in the browser can reach its local ports.",
+          "This computer has no web bridge, so nothing in the browser can reach its local ports.",
       };
     }
     const port = effectivePort(url);
     if (port === null) {
       return { kind: "unreachable", reason: `${raw} does not name a usable port.` };
     }
-    if (port !== machine.port) {
+    if (port !== computer.port) {
       return {
         kind: "unreachable",
         reason:
-          `The web bridge only forwards this machine's port ${machine.port}, ` +
+          `The web bridge only forwards this computer's port ${computer.port}, ` +
           `so port ${port} is not reachable from the browser.`,
       };
     }
-    const href = rebaseOntoSurface(url, machine, context.pageUrl);
+    const href = rebaseOntoSurface(url, computer, context.pageUrl);
     if (!href) {
       return {
         kind: "unreachable",
-        reason: "This machine's web surface URL could not be resolved.",
+        reason: "This computer's web surface URL could not be resolved.",
       };
     }
-    return { kind: "machine", href, sendReferrer: true };
+    return { kind: "computer", href, sendReferrer: true };
   }
 
   let page: URL;
@@ -191,7 +191,7 @@ export function classifyTerminalLink(
     return { kind: "external", href: url.href, sendReferrer: false };
   }
   if (url.origin === page.origin) {
-    return { kind: "machine", href: url.href, sendReferrer: true };
+    return { kind: "computer", href: url.href, sendReferrer: true };
   }
   return { kind: "external", href: url.href, sendReferrer: false };
 }

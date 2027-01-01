@@ -50,7 +50,7 @@ way: the event still counts, and only the retired detail is dropped.
 These rules apply to every event, current and future. A change that cannot
 meet them does not belong in the catalog.
 
-- **No identifiers.** Nothing identifies a person, a browser, a computer or
+- **No identifiers.** Nothing identifies a person, a browser, a device or
   a page load. No cookie, local storage key or session ID is created for
   counting. The only stored preference is a visitor's own opt-out.
 - **Counters, not events.** The collector stores only
@@ -229,7 +229,7 @@ Where to run them:
 | `activity.dependency` | A file an activity depends on was obtained. | `source`: `local`, `installed`, `file`, `network`<br>`result`: `ok`, `error`<br>`size`: `<1MB`, `1-10MB`, `10-100MB`, `100MB-1GB`, `1GB+` |
 | `demo_action.run` | A demo guide action was run. | `kind`: `terminal.run`, `terminal.write`, `web.wordpressLogin`<br>`result`: `ok`, `error` |
 | `pane.opened` | A dock pane or dialog was opened. | `pane`: `library`, `gallery`, `activities`, `internals`, `network`, `services`, `share`, `help`, `export`, `credits`, `demo_guide` |
-| `view.selected` | The machine view was switched. | `view`: `web`, `graphics`, `terminal` |
+| `view.selected` | The computer view was switched. | `view`: `web`, `graphics`, `terminal` |
 | `internals.tab` | A System Internals tab was selected. | `tab`: `syslog`, `procs`, `vfs`, `lazy-load`, `config`, `syscalls` |
 | `terminal.created` | An interactive terminal was created. | `via`: `dock`, `webmcp` |
 | `service.changed` | A service was started, stopped, enabled or disabled from the Services panel. Built-in computers report the service ID; other computers report custom. | `action`: `start`, `stop`, `enable`, `disable`<br>`service`: a built-in ID, or `custom`<br>`result`: `ok`, `error` |

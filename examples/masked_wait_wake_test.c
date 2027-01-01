@@ -37,7 +37,7 @@
 
 enum wait_api { API_PPOLL, API_PSELECT, API_COUNT };
 enum { RACE_ROUNDS = 6, LATENCY_ROUNDS = 9 };
-/* Half the removed delay: loose enough for a loaded machine, and every
+/* Half the removed delay: loose enough for a busy host system, and every
  * round of a 50 ms grace period would exceed it. */
 enum { LATENCY_LIMIT_US = 25000 };
 

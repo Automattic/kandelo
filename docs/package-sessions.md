@@ -23,7 +23,7 @@ through activity selection, boot, progress and errors. Their body scrolls
 independently so the header and footer remain available on short screens.
 Activity descriptions and package versions are collapsed under **About this
 activity**. The main view shows settings, actions and the current readiness
-state. Copy confirmation, machine startup, connection status and dependency
+state. Copy confirmation, computer startup, connection status and dependency
 transfers use a prominent status card outside the scrolling body. Transfers show
 actual bytes received, a percentage and a progress bar. The session name
 precedes the activity and status, with vertical space around status cards. Optional local-file controls and fingerprints are collapsed unless
@@ -63,7 +63,7 @@ Image composition selects which packages' session files to install and uses
 the authoritative runtime-file metadata for their paths and modes. The
 canonical shell includes these packages’ declarations. These small files are eager, so
 forms are available before lazy executables download. Browser code discovers
-them through the running machine's VFS, not a compiled list of applications.
+them through the running computer's VFS, not a compiled list of applications.
 The shell's composition selection lives in
 [`package-session-files.ts`](../images/vfs/scripts/package-session-files.ts).
 
@@ -82,7 +82,7 @@ package version, and arrays of `offers` and `joins`. Each offer declares:
 - The identifier of its compatible join procedure.
 - `attachExisting`, explicitly permitting sharing without launching again.
 - Optional `requiresHost`, for procedures that need to run on the room’s
-  hosting machine even when the hostname is implicit in a product launcher.
+  hosting computer even when the hostname is implicit in a product launcher.
 
 A join procedure declares its own title, description, participant fields and
 launch procedure. A join can request `computer: "default"` to open the
@@ -141,7 +141,7 @@ choice's package-owned argument list. `dependency.<id>.source` supplies a verifi
 identifier, or `file` for an uploaded file. This lets a package-owned guest
 launcher prepare downloaded data using ordinary guest tools. No preparation
 commands or archive paths are accepted from an invitation. `network.host` supplies the room's
-resolvable hosting-machine name. References must exist in the relevant form;
+resolvable hosting-computer name. References must exist in the relevant form;
 a host launch cannot reference participant-only fields.
 
 A website join instead declares `{ "surface": "web", "host": "network.host",
@@ -166,7 +166,7 @@ room closes a network preview and restores the computer's original local
 preview, if it had one. This uses the existing service-worker origin and
 cookie handling; it does not introduce an isolated browser origin.
 
-Program launches run as the machine's configured guest account in a fresh terminal.
+Program launches run as the computer's configured guest account in a fresh terminal.
 Each working directory and argument is quoted as a literal shell value;
 participant text is not evaluated as a shell template. An existing activity
 is shared only when its package permits that operation and the host explicitly
@@ -186,7 +186,7 @@ Other terminals and services started separately or shared as already running
 are not cancelled. Device-owner checks still require those programs to quit
 before launching another display consumer. Owned interactive terminals use
 `timeoutMs: 0` (no deadline) and remain subject to explicit cancellation and
-machine teardown. This works for raw-input games as well as terminal apps;
+computer teardown. This works for raw-input games as well as terminal apps;
 Ctrl+C bytes are not used to simulate process cancellation. Keeping a room
 does not restart its members; guests use the new invitation to change their
 activity. Choosing a network-only invitation leaves running programs alone.
@@ -199,7 +199,7 @@ launch can declare `displayScale` between 0.5 and 4, in CSS pixels per guest
 pixel. Freeciv uses 1.5 for both hosting and joining, matching its demo's
 bitmap presentation independently of device density. The host remeasures
 an existing pane before the client selects a video mode. Omission inherits
-the image's presentation preference; activity retirement and machine
+the image's presentation preference; activity retirement and computer
 replacement clear the override. This is installed launch metadata, never a
 command-line argument or a preference accepted from invitation URLs. The same
 evdev input source captures keyboard and wheel events over a KMS canvas
@@ -245,7 +245,7 @@ notices. Catalog inspection does not redistribute the data in the package.
 
 ## Invitations
 
-Activity links retain the ordinary machine `vfs`/`profile` selection unless
+Activity links retain the ordinary computer `vfs`/`profile` selection unless
 the join requests the default client computer. That choice replaces `vfs`
 with the standard shell image and removes `profile`, so sharing a service
 does not boot another server. Links retain the network room parameters
@@ -295,7 +295,7 @@ them. Ordinary network links still discard script-bearing fragments.
 
 An activity link and a `#k1=` startup-script link are distinct link kinds;
 the activity builder does not preserve or run an unrelated startup script.
-Changing or stopping the machine invalidates pending activity operations.
+Changing or stopping the computer invalidates pending activity operations.
 
 ## Declared activity data
 
@@ -334,13 +334,13 @@ formats and content compatibility.
 The network connection declares purpose `network-activities-v1`, including
 an ordered, reliable `activity-data-v1` channel separate from guest network
 traffic. Transfers request one 16 KiB chunk at a time with a bounded send
-buffer, a 15-second request timeout and cancellation on leave, machine
+buffer, a 15-second request timeout and cancellation on leave, computer
 replacement or channel closure. Preparation is limited to two minutes and
 64 MiB per dependency (128 MiB total). No general VFS read service is exposed:
 the sender serves only bytes explicitly published for the current offer.
 Creating another invitation replaces that published dependency set; leaving
 or replacing the room releases it. Old files already installed in the guest
-VFS remain until the machine or user removes them.
+VFS remain until the computer or user removes them.
 
 This wire-purpose change requires both pages to run the current application;
 connections from older pages fail the purpose/channel compatibility check.
@@ -366,8 +366,8 @@ computer. Joined participants can keep the room to offer discovery-only
 activities such as termchat, share a plain network invite, or replace the
 room to host a server-based activity on their own computer.
 
-The room still belongs to its hosting machine. Leaving or replacing that
-machine ends the room. Exiting an activity leaves the network connected; its plain network link
+The room still belongs to its hosting computer. Leaving or replacing that
+computer ends the room. Exiting an activity leaves the network connected; its plain network link
 remains usable while that room exists. Activity links record setup intent,
 and peer data remains available only for the currently published offer.
 Termchat’s received-file storage is unchanged. No kernel ABI change is involved.
@@ -384,7 +384,7 @@ Termchat’s received-file storage is unchanged. No kernel ABI change is involve
 | netcat | One-to-one TCP text connection on a selected unprivileged port |
 | python-browser-bundle | Python’s built-in HTTP directory server; guest Kandelo web preview |
 | php | PHP’s built-in HTTP server; guest Kandelo web preview |
-| web-stack-vfs | Share whichever website the Web Stack machine is running (nginx, nginx + PHP, nginx + Python, the Ruby todo app or the Redis voting board, whose phpCacheAdmin console lets guests edit the board's Redis data); guest Kandelo web preview |
+| web-stack-vfs | Share whichever website the Web Stack computer is running (nginx, nginx + PHP, nginx + Python, the Ruby todo app or the Redis voting board, whose phpCacheAdmin console lets guests edit the board's Redis data); guest Kandelo web preview |
 | wordpress, lamp | Share WordPress with SQLite or MariaDB; guest Kandelo web preview. The MariaDB image also offers a WordPress MySQL connection in an interactive SQL terminal. |
 
 Service images own their declarations, embedded by the image builder. The
@@ -461,7 +461,7 @@ Quake demo, [LibreQuake 0.09 beta’s lite release](https://github.com/lavenderd
 [OpenQuartz 2004.08.01](https://sourceforge.net/projects/openquartz/files/Open%20Quartz%20game%20content/Open%20Quartz%202004.08.01/),
 or the player’s own `pak0.pak`. The package’s `quake-data` helper is reused
 by the demo and activity. It extracts the original shareware inside the
-machine with unzip/lha; the standalone extracted shareware PAK is not a
+computer with unzip/lha; the standalone extracted shareware PAK is not a
 catalog download. LibreQuake’s release documentation and notices remain in
 the extracted tree. OpenQuartz includes its original documentation/license
 archive; its `informationUrl` links to the accompanying source distribution.

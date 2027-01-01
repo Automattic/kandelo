@@ -99,7 +99,7 @@ struct Outside {
     now: i64,
 }
 
-impl Machine for Outside {
+impl SessionComputer for Outside {
     fn send(&mut self, link: u32, kind: FrameKind, frame: &[u8]) -> bool {
         if self.full.contains(&link) {
             return false;
@@ -271,7 +271,7 @@ fn a_joiner_hears_why_its_session_ended() {
 }
 
 #[test]
-fn datagrams_reach_the_machine_they_are_for() {
+fn datagrams_reach_the_computer_they_are_for() {
     let mut room = Room::new(2);
     room.computers[2].outside.udp = vec![53];
     room.run();

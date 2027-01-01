@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { MACHINE_REQUEST } from "../src/shared/request-record";
+import { COMPUTER_REQUEST } from "../src/shared/request-record";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { KernelToMainMessage } from "../src/owner/node/messages";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
-import { describeChanges, readMachineRequest } from "./support/machine-requests";
+import { describeChanges, readComputerRequest } from "./support/computer-requests";
 
 interface TestableNodeComputer {
   handleWorkerMessage(message: KernelToMainMessage, observationRealm?: number): void;
@@ -131,10 +131,10 @@ describe("NodeComputer VFS change events", () => {
     const offSecond = internals(host).subscribeVfsChanges("/home/maker/mcp", second);
     expect(postMessage).toHaveBeenCalledOnce();
     const { type, requestId, record } = postMessage.mock.calls[0]![0];
-    expect(type).toBe("machine_request");
-    expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.watch, name: "/home/maker/mcp" });
+    expect(type).toBe("computer_request");
+    expect(readComputerRequest({ record })).toMatchObject({ kind: COMPUTER_REQUEST.watch, name: "/home/maker/mcp" });
 
-    const answer = { type: "machine_answer", requestId, pieces };
+    const answer = { type: "computer_answer", requestId, pieces };
     testable.handleWorkerMessage(answer);
     expect(first).toHaveBeenCalledExactlyOnceWith({ ...change, t: expect.any(Number) });
     expect(second).toHaveBeenCalledOnce();
@@ -143,7 +143,7 @@ describe("NodeComputer VFS change events", () => {
     expect(postMessage).toHaveBeenCalledTimes(1);
     offSecond();
     offSecond();
-    expect(postMessage.mock.calls.slice(1).map(([message]) => message)).toEqual([{ type: "machine_request_end", requestId }]);
+    expect(postMessage.mock.calls.slice(1).map(([message]) => message)).toEqual([{ type: "computer_request_end", requestId }]);
     testable.handleWorkerMessage(answer);
     expect(first).toHaveBeenCalledTimes(1);
   });
@@ -160,7 +160,7 @@ describe("NodeComputer VFS change events", () => {
 
     const testable = internals(host) as unknown as TestableNodeComputer;
     expect(() => {
-      testable.handleWorkerMessage({ type: "machine_answer", requestId: postMessage.mock.calls[0]![0].requestId, pieces });
+      testable.handleWorkerMessage({ type: "computer_answer", requestId: postMessage.mock.calls[0]![0].requestId, pieces });
     }).not.toThrow();
     expect(survivingSubscriber).toHaveBeenCalledOnce();
   });

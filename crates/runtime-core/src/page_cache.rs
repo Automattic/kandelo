@@ -3,7 +3,7 @@
 //!
 //! The pages live in kernel memory, which every Worker's kernel instance
 //! shares, so a call running in a process Worker can read them without the
-//! storage handle only the kernel Worker has. There is one cache per machine.
+//! storage handle only the kernel Worker has. There is one cache per computer.
 //!
 //! A page is named by its *source* and its position there. Every
 //! [`CachedStorage`] is a new source, so pages of a volume that compaction

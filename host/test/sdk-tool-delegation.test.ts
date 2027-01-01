@@ -3,7 +3,7 @@
  * linker, archiver and symbol lister run as the build machine's native SDK
  * tool (docs/sdk-guide.md, "Running SDK tools natively").
  *
- * The same commands run on two machines with identical guest paths, one with
+ * The same commands run on two computers with identical guest paths, one with
  * delegation and one without, and everything they produce must be the same
  * bytes: objects (with and without debug info), programs, archives, symbol
  * listings, dependency files, preprocessor output, diagnostics and exit
@@ -16,7 +16,7 @@
  * link, an `#include` of a host path) is stopped by its sandbox; and the
  * delegated process keeps guest process semantics (exit status, death by
  * signal, SIGINT, SIGKILL, standard streams, a closed output pipe, a terminal
- * on standard error, machine teardown).
+ * on standard error, computer teardown).
  *
  * GNU hello 2.12.2 (`./configure && make`) is compared and timed when
  * KANDELO_GNU_HELLO_TARBALL names its release tarball (sha256 below).
@@ -36,7 +36,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/shared/binary-resolver";
-import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import {
   SdkToolDelegationService,
   type SdkToolDecision,
@@ -145,13 +145,13 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-interface Machine {
+interface Computer {
   host: NodeComputer;
   run(command: string, options?: { cwd?: string }): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
-/** Boot a machine with `workspace` mounted at /work, as uid 1000. */
-async function boot(workspace: string, delegate: boolean, extra: Partial<NodeMachineOptions> = {}): Promise<Machine> {
+/** Boot a computer with `workspace` mounted at /work, as uid 1000. */
+async function boot(workspace: string, delegate: boolean, extra: Partial<AllNodeOptions> = {}): Promise<Computer> {
   const [kernel, shell] = artifacts as Uint8Array[];
   let stdout = "";
   let stderr = "";
@@ -255,11 +255,11 @@ async function hasNativeProcess(marker: string): Promise<boolean> {
   throw new Error("no ps program to list native processes with");
 }
 
-/** The machine's delegation service, for what only it can show: its glue cache. */
-function delegationService(machine: Machine): Promise<SdkToolDelegationService> {
-  const service = (internals(machine.host) as unknown as { sdkToolDelegation?: Promise<SdkToolDelegationService> })
+/** The computer's delegation service, for what only it can show: its glue cache. */
+function delegationService(computer: Computer): Promise<SdkToolDelegationService> {
+  const service = (internals(computer.host) as unknown as { sdkToolDelegation?: Promise<SdkToolDelegationService> })
     .sdkToolDelegation;
-  if (service === undefined) throw new Error("the machine has no SDK tool delegation service");
+  if (service === undefined) throw new Error("the computer has no SDK tool delegation service");
   return service;
 }
 
@@ -282,7 +282,7 @@ async function eventually(check: () => boolean | Promise<boolean>, ms = 10_000):
   return check();
 }
 
-let delegated: Machine | undefined;
+let delegated: Computer | undefined;
 let delegatedWork = "";
 
 describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
@@ -305,11 +305,11 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     let glueCache = "";
     for (const side of ["off", "on"] as const) {
       writeSources(join(work[side], "c"));
-      const machine = await boot(work[side], side === "on");
+      const computer = await boot(work[side], side === "on");
       try {
         decisions.length = 0;
         const started = performance.now();
-        const result = await machine.run(comparisonScript, { cwd: "/work/c" });
+        const result = await computer.run(comparisonScript, { cwd: "/work/c" });
         console.log(`comparison script, delegation ${side}: ${Math.round(performance.now() - started)} ms`);
         expect(result.exitCode, result.stderr).toBe(0);
         transcripts[side] = readFileSync(join(work[side], "c/transcript"), "utf8");
@@ -320,18 +320,18 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           expect(decisions).toHaveLength(22);
         }
         // Natively created files look to the guest as guest-created ones do.
-        const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
+        const modes = await computer.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
         transcripts[`${side}-modes`] = modes.stdout;
         if (side === "on") {
           // The links shared the service's glue cache. Its entries: the C
           // glue of links that compile a source, which the C++ link reuses
           // too; the C glue of links of objects only, which declares the
           // thread slot differently; and the C++ glue.
-          glueCache = glueCacheOf(await delegationService(machine));
+          glueCache = glueCacheOf(await delegationService(computer));
           expect(glueCacheEntries(glueCache)).toHaveLength(3);
         }
       } finally {
-        await machine.host.destroy();
+        await computer.host.destroy();
       }
     }
     // The cache was the service's, and went with it.
@@ -369,18 +369,18 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
       execFileSync("tar", ["-xzf", helloTarball!, "-C", work]);
       // Kandelo recognition in the release's config.guess and config.sub.
       execFileSync("python3", [join(repoRoot, "sdk/src/refresh-gnu-config.py"), join(work, "hello-2.12.2")]);
-      const machine = await boot(work, side === "on");
+      const computer = await boot(work, side === "on");
       try {
         decisions.length = 0;
         let started = performance.now();
-        const configure = await machine.run("./configure > configure.log 2>&1", { cwd: "/work/hello-2.12.2" });
+        const configure = await computer.run("./configure > configure.log 2>&1", { cwd: "/work/hello-2.12.2" });
         timings[`configure-${side}`] = performance.now() - started;
         expect(configure.exitCode, readFileSync(join(work, "hello-2.12.2/configure.log"), "utf8").slice(-4000)).toBe(0);
         started = performance.now();
-        const make = await machine.run("make > make.log 2>&1", { cwd: "/work/hello-2.12.2" });
+        const make = await computer.run("make > make.log 2>&1", { cwd: "/work/hello-2.12.2" });
         timings[`make-${side}`] = performance.now() - started;
         expect(make.exitCode, readFileSync(join(work, "hello-2.12.2/make.log"), "utf8").slice(-4000)).toBe(0);
-        const greeting = await machine.run("./hello && ./hello -g bonjour", { cwd: "/work/hello-2.12.2" });
+        const greeting = await computer.run("./hello && ./hello -g bonjour", { cwd: "/work/hello-2.12.2" });
         expect(greeting.stdout).toBe("Hello, world!\nbonjour\n");
         if (side === "on") {
           const refused = decisions.filter((d) => !d.delegated);
@@ -388,7 +388,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           for (const d of refused) console.log(`  in the guest: ${d.name} ${d.args.join(" ")}: ${d.reason}`);
         }
       } finally {
-        await machine.host.destroy();
+        await computer.host.destroy();
       }
       trees[side] = tree(join(work, "hello-2.12.2"));
     }
@@ -403,7 +403,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     expect(differing, "hello files that differ between the guest and the native SDK").toEqual([]);
   }, 3_600_000);
 
-  describe("one machine with delegation", () => {
+  describe("one computer with delegation", () => {
     beforeAll(async () => {
       delegatedWork = join(scratch, "single");
       writeSources(join(delegatedWork, "c"));
@@ -563,7 +563,7 @@ wait $pid; echo "status=$?"
       }
     }, 600_000);
 
-    it("ends the native tool when the guest process is killed or the machine goes away", async () => {
+    it("ends the native tool when the guest process is killed or the computer goes away", async () => {
       const killed = `MARKER_KILL_${process.pid}`;
       const { running, gone, result } = await signalWhileRunning("KILL", killed, false);
       expect(running).toBe(true);
@@ -573,13 +573,13 @@ wait $pid; echo "status=$?"
       const orphan = `MARKER_DESTROY_${process.pid}`;
       const work = join(scratch, "destroyed");
       writeSources(join(work, "c"));
-      const machine = await boot(work, true);
-      const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", `(sleep 600) | cc -x c -fsyntax-only -D${orphan} -`], {
+      const computer = await boot(work, true);
+      const { exit } = await computer.host.spawn("/bin/bash", ["bash", "-c", `(sleep 600) | cc -x c -fsyntax-only -D${orphan} -`], {
         env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp"], cwd: "/work/c", uid: 1000, gid: 1000, stdin: new Uint8Array(),
       });
       void exit.catch(() => {});
       expect(await eventually(() => hasNativeProcess(orphan), 120_000)).toBe(true);
-      await machine.host.destroy();
+      await computer.host.destroy();
       expect(await eventually(async () => !await hasNativeProcess(orphan))).toBe(true);
     }, 600_000);
   });
@@ -608,7 +608,7 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
       writeFileSync(join(work, "c/use.c"), program);
       const prefix = join(scratch, `local-${side}-prefix`);
       mkdirSync(prefix, { recursive: true });
-      const machine = await boot(work, side !== "off", side === "image" ? {} : {
+      const computer = await boot(work, side !== "off", side === "image" ? {} : {
         extraMounts: [
           { mountPoint: "/work", hostPath: work, uid: 1000, gid: 1000 },
           { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000 },
@@ -618,17 +618,17 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
         decisions.length = 0;
         if (side === "image") {
           // The image's /usr/local belongs to root.
-          const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
+          const { exit } = await computer.host.spawn("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
             env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C"], cwd: "/work/c", uid: 0, gid: 0,
             stdin: new Uint8Array(),
           });
           expect(await exit).toBe(0);
         } else {
-          const installed = await machine.run(install, { cwd: "/work/c" });
+          const installed = await computer.run(install, { cwd: "/work/c" });
           expect(installed.exitCode, installed.stderr).toBe(0);
         }
         const before = decisions.length;
-        const result = await machine.run(build, { cwd: "/work/c" });
+        const result = await computer.run(build, { cwd: "/work/c" });
         expect(result.exitCode, result.stderr).toBe(0);
         expect(result.stdout).toBe("kdemo 42\n");
         programs[side] = sha256(readFileSync(join(work, "c/use.wasm")));
@@ -643,7 +643,7 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
           expect(link[0]!.reason).toMatch(/the guest's \/usr\/local\/(include|lib) holds files/);
         }
       } finally {
-        await machine.host.destroy();
+        await computer.host.destroy();
       }
     }
     expect(programs.on).toBe(programs.off);
@@ -656,19 +656,19 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
       const work = join(scratch, `terminal-${side}`);
       writeSources(join(work, "c"));
       let output = "";
-      const machine = await boot(work, side === "on", {
+      const computer = await boot(work, side === "on", {
         onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       });
       try {
         decisions.length = 0;
-        const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", "cc -c bad.c -o bad.o; echo status=$?"], {
+        const { exit } = await computer.host.spawn("/bin/bash", ["bash", "-c", "cc -c bad.c -o bad.o; echo status=$?"], {
           env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C", "TERM=xterm-256color"],
           cwd: "/work/c", uid: 1000, gid: 1000, pty: true, ptyCols: 50, ptyRows: 20,
         });
         expect(await exit).toBe(0);
         if (side === "on") expect(decisions).toMatchObject([{ delegated: true, exit: { status: 1 } }]);
       } finally {
-        await machine.host.destroy();
+        await computer.host.destroy();
       }
       outputs[side] = output;
     }
@@ -683,12 +683,12 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
     const work = join(scratch, "default");
     writeSources(join(work, "c"));
     decisions.length = 0;
-    const machine = await boot(work, false);
+    const computer = await boot(work, false);
     try {
       const marker = `MARKER_DEFAULT_${process.pid}`;
       let seen = false;
       let done = false;
-      const pending = machine.run(`cc -O2 -D${marker} hello.c -o hello.wasm && ./hello.wasm`, { cwd: "/work/c" })
+      const pending = computer.run(`cc -O2 -D${marker} hello.c -o hello.wasm && ./hello.wasm`, { cwd: "/work/c" })
         .finally(() => { done = true; });
       while (!done) {
         seen ||= await hasNativeProcess(marker);
@@ -700,7 +700,7 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
       expect(decisions).toEqual([]);
       expect(statSync(join(work, "c/hello.wasm")).size).toBeGreaterThan(0);
     } finally {
-      await machine.host.destroy();
+      await computer.host.destroy();
     }
   }, 600_000);
 });

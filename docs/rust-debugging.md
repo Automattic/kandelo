@@ -14,7 +14,7 @@ scripts/dev-shell.sh npx tsx scripts/debug-rust.ts \
   path/to/program.wasm --break src/main.rs:12 -- argument
 ```
 
-The debugger starts an ephemeral Kandelo machine with the normal rootfs.
+The debugger starts an ephemeral Kandelo computer with the normal rootfs.
 `--image IMAGE.vfs` and `--kernel KERNEL.wasm` select explicit artifacts.
 Explicit raw VFS images use positioned file reads.
 The program executes in an ordinary process worker, with a dedicated kernel
@@ -31,7 +31,7 @@ At a source breakpoint, these commands are available:
 | `next` / `n` | Step over calls until the source location changes. |
 | `where` / `bt` | Print the current stack with available names and locations. |
 | `continue` / `c` | Resume until another breakpoint or program exit. |
-| `quit` / `q` | Close the debugger, retire the machine, and exit with status 130. |
+| `quit` / `q` | Close the debugger, retire the computer, and exit with status 130. |
 
 `--commands next,where,continue` supplies commands without a terminal. When
 that list ends, execution continues at subsequent stops. The command returns
@@ -46,7 +46,7 @@ module's SHA-256 before interpreting its instruction offsets. Files without
 matching executable mappings cannot receive source breakpoints.
 
 Stepping is bounded to 4096 instructions per command. An exhausted budget
-fails visibly and tears down the debugging machine. A breakpoint query is limited to 4096 mapped locations,
+fails visibly and tears down the debugging computer. A breakpoint query is limited to 4096 mapped locations,
 and input modules to 256 MiB. This command provides
 source locations and a call stack; inspecting Rust locals and evaluating
 Rust expressions are not implemented.
@@ -62,11 +62,11 @@ scripts/dev-shell.sh npx tsx scripts/debug-rust-browser.ts \
   --break src/main.rs:12 -- argument
 ```
 
-The command launches its own headless Chromium machine. It uses the same
+The command launches its own headless Chromium computer. It uses the same
 `next`, `where`, `continue`, `quit` and scripted commands as the Node debugger.
 It accepts `--image` and `--kernel`; an explicit raw image streams to a
 private OPFS file and boots through positioned reads. That temporary file
-and the debugging machine are removed when the session closes.
+and the debugging computer are removed when the session closes.
 Guest stdout and debugger stdin behave as in the Node command. Browser audio
 output is quiet by default; `KANDELO_PLAYWRIGHT_AUDIBLE_AUDIO=1` opts in.
 

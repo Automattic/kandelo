@@ -6,7 +6,7 @@ import { test } from "./support/persistent-page";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { quitDosAndCheck } from "./support/dos-exit";
 import { DEFAULT_BROWSER_CORS_PROXY_CONFIG } from "../lib/browser-cors-proxy";
 import { corsProxyFetchUrl } from "../../../host/src/networking/cors-proxy-url";
@@ -18,7 +18,7 @@ test("Keen catalog archive verifies through the public browser proxy @slow", asy
   if (!keenEntry) throw new Error("Missing keen1 in the DOS game catalog");
   const [, size, hash, url] = keenEntry.split("\t");
   // The public proxy admits the deployed origin, not loopback origins. Serve
-  // only a blank fixture here; no deployed app or machine is loaded or changed.
+  // only a blank fixture here; no deployed app or computer is loaded or changed.
   const fixtureUrl = "https://kandelo.dev/__catalog-network-fixture__.html";
   await page.route(fixtureUrl, route => route.fulfill({
     contentType: "text/html",
@@ -45,7 +45,7 @@ test("dos-play fetches the three freely licensed DOS demos @slow", async ({ page
   const terminal = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").first();
   const terminalText = () => terminal.textContent().then(value => value ?? "");
   const prompt = /maker@[^:\s]+:[^\r\n]*\$\s*$/;
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(terminal).toBeVisible({ timeout: 180_000 });
   await expect.poll(terminalText, { timeout: 180_000 }).toMatch(prompt);
   const screenshots = join(findRepoRoot(), ".scratch/dos-play");

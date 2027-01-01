@@ -1,5 +1,5 @@
 /**
- * The memory groups of a machine, as the host sees them.
+ * The memory groups of a computer, as the host sees them.
  *
  * The kernel makes groups, sizes them, and decides which program has which
  * pages (`runtime_core::memory_group`). The host asks it for a program's place,

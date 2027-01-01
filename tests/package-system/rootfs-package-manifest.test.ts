@@ -289,9 +289,9 @@ describe("rootfs package fragment artifact provenance", () => {
       readFileSync(configPath, "utf8"),
     );
 
-    // The machine boots its own init, which starts the system log daemon and
+    // The computer boots its own init, which starts the system log daemon and
     // then execs the login shell. Naming the init here rather than /bin/login
-    // is what makes logging start with the machine: the browser reads this
+    // is what makes logging start with the computer: the browser reads this
     // file out of the image to decide what to boot, so a boot program changed
     // anywhere else has no effect at all.
     expect(config.initial).toEqual({
@@ -860,7 +860,7 @@ describe("rootfs image builds", () => {
   // binary IN PLACE (same path, new bytes), so hashing paths, or one tier's
   // projection file, let a rebuilt binary keep a stale image looking current.
   // It runs the whole rootfs build three times, which outgrows Vitest's 5 s
-  // default on an ordinary machine.
+  // default on an ordinary computer.
   it("rebuilds the image when a resolved binary changes in place", () => {
     const scratch = makeScratch();
     const resolverRoot = makeResolverRoot();

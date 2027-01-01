@@ -75,7 +75,7 @@ export interface DemoCompanionConfig {
 }
 
 /**
- * Presentation hints for sending files to a machine (Kandelo exchange). The
+ * Presentation hints for sending files to a computer (Kandelo exchange). The
  * guest decides what it accepts (its handler rules); these only shape the UI.
  */
 export interface DemoExchangeConfig {
@@ -86,18 +86,18 @@ export interface DemoExchangeConfig {
 }
 
 /**
- * Where the session records the profile a machine booted (its id and a
+ * Where the session records the profile a computer booted (its id and a
  * newline), so guest programs can read their own profile's image metadata
  * in `/etc/kandelo/demo.json`. It is under `/run`, so it describes this
  * boot only.
  */
-export const KANDELO_MACHINE_PROFILE_PATH = "/run/kandelo/profile";
+export const KANDELO_COMPUTER_PROFILE_PATH = "/run/kandelo/profile";
 
 /**
- * A dock button that replaces the machine's foreground program.
+ * A dock button that replaces the computer's foreground program.
  *
- * A display machine's command is a long-lived program that owns the
- * machine's terminal and its display device, so offering "run this instead"
+ * A display computer's command is a long-lived program that owns the
+ * computer's terminal and its display device, so offering "run this instead"
  * means ending that program first. The host does it as a person at the
  * terminal would — Ctrl+C, then this command once the shell prompt is back
  * (`runDemoDockAction` in demo-dock-action.ts) — so an action behaves exactly
@@ -148,7 +148,7 @@ const MAX_DOCK_ACTIONS = 4;
 const MAX_DOCK_MENU_ENTRIES = 40;
 
 /**
- * Declared runtime shape of a machine.
+ * Declared runtime shape of a computer.
  *
  * There is deliberately no `network` flag. One was carried here as
  * "descriptive only", but nothing ever gated a socket syscall on it, and a
@@ -165,10 +165,10 @@ export interface DemoRuntimeConfig {
 }
 
 /**
- * The machine's memory group: one shared memory that its grouped programs
+ * The computer's memory group: one shared memory that its grouped programs
  * run in. The kernel owns the group; a grouped launch is a command the
  * logged-in user's shell runs through `/usr/bin/kandelo-memgroup`
- * (`memoryGroupShellPrefix`, machine-display.ts), which joins the live
+ * (`memoryGroupShellPrefix`, computer-display.ts), which joins the live
  * group `name` or creates it with these attributes. That user owns the
  * group they create. The image must ship the utility.
  */
@@ -179,7 +179,7 @@ export interface DemoMemoryGroupConfig {
   /** The group's memory budget, as `kandelo-memgroup --memory` takes it: a
    * number of bytes, or a number with K, M or G (powers of 1024). */
   memory: string;
-  /** The machine's GPU serves this group. The kgpu driver and dumb buffers
+  /** The computer's GPU serves this group. The kgpu driver and dumb buffers
    * work only for its members, and one group at a time has it. */
   gpu?: boolean;
 }
@@ -203,16 +203,16 @@ export interface DemoRuntimeConfigInput {
 /**
  * Each feature here changes what the host actually does: `framebuffer` and
  * `kms` select a display surface, `evdev-input` makes the host attach a DOM
- * input source before the machine's command runs, and `clipboard` makes that
+ * input source before the computer's command runs, and `clipboard` makes that
  * source turn the browser's paste gesture into an offer on
  * `/dev/kandelo/clipboard` (the image runs an agent, kclipd, that reads it).
  * A feature with no consumer is a claim the platform does not honour, so it
  * does not belong in this union.
  *
- * Every machine is a kgpu display machine (the Rust GPU switch): the GPU
+ * Every computer has a kgpu display (the Rust GPU switch): the GPU
  * worker's presenter draws the KMS display. A `kms` profile's programs link
  * the kgpu driver, so the profile needs the GPU executor, which the
- * deployment serves (`constructMachineKernel`, machine-display.ts), and a
+ * deployment serves (`constructComputerKernel`, computer-display.ts), and a
  * memory group the GPU serves, which the profile declares
  * (`runtime.memoryGroup` with `gpu`).
  */
@@ -243,17 +243,17 @@ export interface DemoResourceRequests {
   maxWorkers?: number;
 }
 
-/** 1 GiB, matching the largest legitimate machine today (wordpress-mariadb). */
+/** 1 GiB, matching the largest legitimate computer today (wordpress-mariadb). */
 export const MAX_REQUESTED_PROGRAM_MEMORY_BYTES = 1024 ** 3;
 /** Comfortably above wordpress-mariadb's 24 without permitting worker floods. */
 export const MAX_REQUESTED_WORKERS = 64;
 
 /**
- * WHAT THIS MACHINE RUNS. A profile with no `init` block boots the image's
+ * WHAT THIS COMPUTER RUNS. A profile with no `init` block boots the image's
  * default login session.
  *
  * Three mutually exclusive shapes, and the exclusivity is STRUCTURAL: a
- * machine has exactly one answer to "what runs here", so all three forms
+ * computer has exactly one answer to "what runs here", so all three forms
  * live in one union rather than one of them sitting in `presentation` and
  * being kept apart by a validation rule.
  *
@@ -264,7 +264,7 @@ export const MAX_REQUESTED_WORKERS = 64;
  *   share one launcher (`dinit --container <target>`).
  * - `{ program, args, cwd?, uid, gid, groups? }` — exec a program from the image
  *   directly as pid 1, no service manager involved. Booting a program
- *   directly as init is a legitimate POSIX shape; not every machine needs or
+ *   directly as init is a legitimate POSIX shape; not every computer needs or
  *   wants a service manager, and the image families boot the
  *   `/sbin/kandelo-init` shell script, which starts dinit itself.
  *   `program` must be an absolute, normalized path — validated the
@@ -281,9 +281,9 @@ export const MAX_REQUESTED_WORKERS = 64;
  *   reader can see it. `groups` are its supplementary groups, and none if they
  *   are missing: a program that draws on the screen, plays sound or reads
  *   `/dev/input` as a user other than root needs the groups of those devices.
- * - `{ shellCommand }` — a command line for the machine's interactive shell,
+ * - `{ shellCommand }` — a command line for the computer's interactive shell,
  *   run after the image's default login session comes up. This is the shape
- *   for a machine that IS one program over an ordinary shell (fbDOOM, the
+ *   for a computer that IS one program over an ordinary shell (fbDOOM, the
  *   KMS fluid sim, espeak): exiting the program returns to that shell. It is
  *   not pid 1, which is exactly why it is a separate arm rather than a
  *   variant of `{ program }`.
@@ -317,7 +317,7 @@ export interface DemoWebConfigInput {
 }
 
 /**
- * What the gallery and machine chrome show for this profile.
+ * What the gallery and computer chrome show for this profile.
  *
  * There is deliberately no `base` field. The base image reference an image
  * would have declared (`kandelo:shell@abi<N>`) is not verified against
@@ -336,8 +336,8 @@ export interface DemoIdentityConfig {
 }
 
 /**
- * A FLOOR the machine states, not a size it imposes. The viewport is the
- * browser window; these only tell the host the smallest surface the machine
+ * A FLOOR the computer states, not a size it imposes. The viewport is the
+ * browser window; these only tell the host the smallest surface the computer
  * expects to be usable at.
  */
 export interface DemoDisplayConfig {
@@ -391,7 +391,7 @@ export interface KandeloDemoProfileConfig {
 }
 
 /**
- * The file AS IT APPEARS ON DISK. Machine fields live in a profile and
+ * The file AS IT APPEARS ON DISK. Computer fields live in a profile and
  * NOWHERE ELSE: there is no top-level copy of `presentation`, `runtime`,
  * `init` and the rest that a profile falls back to.
  *
@@ -467,9 +467,9 @@ export function parseKandeloDemoConfig(text: string): KandeloDemoConfig | null {
 }
 
 /**
- * Machine fields that belong to a profile. Declared at the top level they
+ * Computer fields that belong to a profile. Declared at the top level they
  * are REJECTED rather than ignored: a silently dropped `init` block would
- * boot a different machine than the file describes.
+ * boot a different computer than the file describes.
  */
 const PROFILE_ONLY_KEYS = [
   "presentation",
@@ -488,7 +488,7 @@ const PROFILE_ONLY_KEYS = [
 
 /** Why a retired `ingest` block is refused, and where its hints now live. */
 function retiredIngestMessage(where: string, exchangeField: string): string {
-  return `${where} is no longer supported: files reach a machine through ` +
+  return `${where} is no longer supported: files reach a computer through ` +
     `Kandelo exchange (handler rules in /etc/kandelo/exchange-handlers.d); ` +
     `${exchangeField} holds the picker's label and accept hints`;
 }
@@ -515,7 +515,7 @@ export function validateKandeloDemoConfig(config: KandeloDemoConfig): void {
   if (misplaced.length > 0) {
     throw new Error(
       `demo config declares ${misplaced.join(", ")} at the top level;`
-        + " every machine field belongs to a profile (profiles.<id>)",
+        + " every computer field belongs to a profile (profiles.<id>)",
     );
   }
   if (config.profiles !== undefined) {
@@ -599,7 +599,7 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
 
   if (value.executionBackend !== undefined) {
     throw new Error(
-      `${field}.executionBackend is no longer supported; declare the machine's memory group as `
+      `${field}.executionBackend is no longer supported; declare the computer's memory group as `
         + `${field}.memoryGroup: { "name": ..., "memory": ..., "gpu": ... }`,
     );
   }
@@ -771,7 +771,7 @@ function normalizeInit(value: unknown, field: string): DemoInitConfig {
   if (declared.length > 1) {
     throw new Error(
       `${field} cannot declare ${declared.join(" and ")}`
-        + " — only one thing can be what the machine runs",
+        + " — only one thing can be what the computer runs",
     );
   }
   if (value.shellCommand !== undefined) {
@@ -827,7 +827,7 @@ function normalizeInit(value: unknown, field: string): DemoInitConfig {
 }
 
 /** A POSIX uid/gid: a non-negative integer. 0 is root and is allowed — it is
- *  what every dinit-based machine already runs as; what is not allowed is
+ *  what every dinit-based computer already runs as; what is not allowed is
  *  leaving it unsaid. */
 function accountId(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -906,7 +906,7 @@ function probePath(value: unknown, field: string): string {
   if (path.startsWith("//")) {
     throw new Error(
       `${field} must not start with "//" — that is a protocol-relative URL, `
-        + "not a path on this machine",
+        + "not a path on this computer",
     );
   }
   for (const forbidden of ["\0", "?", "#", "\\"]) {
@@ -1042,7 +1042,7 @@ export function resolveDemoRuntime(
 ): DemoRuntimeConfig {
   const profile = profileConfig(config, profileId);
   // A fresh object each call: `features` and `requests` are mutable and a
-  // shared constant would let one caller's edit leak into every machine.
+  // shared constant would let one caller's edit leak into every computer.
   return profile?.runtime === undefined
     ? { features: [], requests: {} }
     : normalizeRuntime(profile.runtime, `profiles.${profileId}.runtime`);
@@ -1092,7 +1092,7 @@ function normalizeExchange(value: unknown, field: string): DemoExchangeConfig {
 }
 
 /**
- * The one place a machine field is looked up. Anything that is not a record
+ * The one place a computer field is looked up. Anything that is not a record
  * — a missing profile id, or a profile declared as an array or a string —
  * resolves to "this profile declares nothing", the same answer the
  * resolvers give for an unknown id. `validateKandeloDemoConfig` rejects the
@@ -1121,7 +1121,7 @@ function validateProfileFields(
   }
   if (value.init !== undefined) {
     // No cross-block check here any more: `init` is the ONLY block that says
-    // what a machine runs, and its three shapes exclude each other inside
+    // what a computer runs, and its three shapes exclude each other inside
     // normalizeInit.
     normalizeInit(value.init, `${field}.init`);
   }

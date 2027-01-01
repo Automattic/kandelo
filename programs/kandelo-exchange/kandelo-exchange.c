@@ -59,7 +59,7 @@ static const char help_text[] =
 	"\n"
 	"Run commands in exchange work sessions and manage exchange handlers.\n"
 	"\n"
-	"Kandelo exchange moves files between the host and the machine through\n"
+	"Kandelo exchange moves files between the host and the computer through\n"
 	"the filesystem mounted at " KX_MOUNT ".\n"
 	"\n"
 	"run opens a work session, a directory under " KX_WORK "/\n"

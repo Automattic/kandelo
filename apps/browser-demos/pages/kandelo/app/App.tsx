@@ -1,18 +1,18 @@
 import { type ThemeFamily, type ResolvedThemeMode, type ThemeMode, type ThemePreference, type StoredThemePreference, THEME_STORAGE_KEY, THEME_STORAGE_VERSION, readThemePreference, getSystemThemeMode, applyTheme } from "./theme";
 import { CANONICAL_SHELL_IMAGE_URL } from "../kernel-host/canonical-shell-image";
-// Top-level Kandelo app. The machine remains the primary canvas; the dock
-// switches machine views and opens exploratory panes for gallery and overlays.
+// Top-level Kandelo app. The computer remains the primary canvas; the dock
+// switches computer views and opens exploratory panes for gallery and overlays.
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { useActiveComputer, useMachineProgress, useWebPreview } from "../kernel-host/react";
+import { useActiveComputer, useComputerProgress, useWebPreview } from "../kernel-host/react";
 import { useServiceControls } from "./use-service-controls";
 import { ServicesPanel } from "./ServicesPanel";
 import { previewServiceNotice, runningServiceShortcuts } from "../../../../../web-libs/kandelo-session/src/computer-services";
 import { useVfsTools } from "../webmcp/use-vfs-tools";
 import { Dock, DockPane, type DockLayoutState, type DockPaneId, type DockViewId } from "./Dock";
-import { MachineView, useMachineSurfaceController } from "../views/MachineView";
-import { MachineProgressOverlay } from "../panes/MachineProgressOverlay";
+import { ComputerView, useComputerSurfaceController } from "../views/ComputerView";
+import { ComputerProgressOverlay } from "../panes/ComputerProgressOverlay";
 import { descriptorFromGalleryItem } from "../gallery-descriptor";
 import { ComputerLibraryView, useComputerLibrary } from "../views/ComputerLibrary";
 import type { ComputerRetention } from "../../../../../web-libs/kandelo-session/src/computer-library";
@@ -25,7 +25,7 @@ import { BootableImageExportDialog, useBootableImageExport } from "./BootableIma
 import { VfsImageImportDialog } from "./VfsImageImportDialog";
 import { CreditsDialog } from "./CreditsDialog";
 import { PersistenceWarningDialog } from "./PersistenceReleaseWarning";
-import { isMachineProgressBlocking } from "../panes/machine-progress-format";
+import { isComputerProgressBlocking } from "../panes/computer-progress-format";
 import { EmptyState } from "../views/EmptyState";
 import { createShellTerminal, type ShellTerminal } from "../panes/Shell";
 import { Inspector, INSPECTOR_TABS } from "../panes/Inspector";
@@ -34,7 +34,7 @@ import { ShareDialog } from "../dialogs/ShareDialog";
 import type {
   BootDescriptor,
   GalleryItem,
-  MachineAudioState,
+  ComputerAudioState,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { DiskStorageNotice } from "./DiskStorageNotice";
 import { OtherVersionNotice } from "./OtherVersionNotice";
@@ -51,7 +51,7 @@ import { ActivitiesPanel } from "./ActivitiesPanel";
 import { activityConflicts } from "./activity-launcher";
 import { countUsage, markNextCreationSource, recordActivityLaunched } from "./usage-events";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
-import { launchesInMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { launchesInMemoryGroup } from "../../../../../web-libs/kandelo-session/src/computer-display";
 import { useExchangeConsumer } from "../kernel-host/react";
 
 /** What an activity launch needs to know about where its command shows. */
@@ -108,8 +108,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const [networkInitialActivity, setNetworkInitialActivity] = React.useState<{ activity: string; imageId?: string } | undefined>();
   const exchangeConsumer = useExchangeConsumer();
   const exchangePicker = useExchangePicker();
-  const machineProgress = useMachineProgress();
-  const surface = useMachineSurfaceController();
+  const computerProgress = useComputerProgress();
+  const surface = useComputerSurfaceController();
   const services = useServiceControls(host, surface.status);
   const webPreview = useWebPreview();
   const serviceNotice = surface.activeView === "web"
@@ -145,7 +145,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const [terminals, setTerminals] = React.useState<ShellTerminal[]>(() => [createShellTerminal(1)]);
   const [activeTerminalId, setActiveTerminalId] = React.useState("tty-1");
   useVfsTools(() => terminals.find((terminal) => terminal.id === activeTerminalId)?.path ?? null);
-  const [audioState, setAudioState] = React.useState<MachineAudioState>(() => host.getAudioState());
+  const [audioState, setAudioState] = React.useState<ComputerAudioState>(() => host.getAudioState());
   const [audioActive, setAudioActive] = React.useState<boolean>(() => host.getAudioActivity());
   const [audioError, setAudioError] = React.useState<string | null>(null);
   const nextTerminalIndex = React.useRef(2);
@@ -155,17 +155,17 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const desc = host.getBootDescriptor();
   const resolvedThemeMode = theme.mode === "auto" ? systemThemeMode : theme.mode;
 
-  // Keep the machine and the address bar in agreement across back/forward.
+  // Keep the computer and the address bar in agreement across back/forward.
   //
   // Gallery launches now use `pushState` instead of navigating, so the browser
   // no longer reloads on back/forward — it just fires `popstate` and changes
-  // the URL underneath us. Without this the address bar would name a machine
+  // the URL underneath us. Without this the address bar would name a computer
   // that is not running, which is exactly the kind of lie the platform
   // contract forbids.
   //
   // KNOWN LIMITATION: this reloads rather than booting the popped descriptor
   // in place, so back/forward is still a real navigation and still leaks one
-  // machine's workers. That is a single user action rather than the
+  // computer's workers. That is a single user action rather than the
   // accumulating switch loop this change fixes, and reloading is what
   // back/forward already did before. Booting the popped URL in place needs a
   // URL-to-descriptor path that also handles `#k1=` links and protected
@@ -186,7 +186,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     [host],
   );
 
-  // Whether any guest in this machine has opened the audio device. Separate
+  // Whether any guest in this computer has opened the audio device. Separate
   // from the sink's state: it is what tells a real audio failure apart from a
   // sink nothing ever asked for.
   React.useEffect(
@@ -203,7 +203,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   }, [host]);
 
   // Web Audio starts only after a trusted gesture. Keep activation at the
-  // machine shell so terminal-only SDL applications use the same PCM sink.
+  // computer shell so terminal-only SDL applications use the same PCM sink.
   React.useEffect(() => {
     window.addEventListener("pointerdown", activateAudio, { capture: true });
     window.addEventListener("keydown", activateAudio, { capture: true });
@@ -237,7 +237,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     const key = `${desc.id}:${shortcuts.map(service => service.id).join(",")}`;
     if (autoOpenedDemoGuideKey.current === key) return;
     autoOpenedDemoGuideKey.current = key;
-    // Close a guide left open by the previous machine; never auto-open.
+    // Close a guide left open by the previous computer; never auto-open.
     setDemoGuideOpen(false);
   }, [shortcuts, desc.id, dockPane]);
 
@@ -280,7 +280,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setDockPane((current) => current === pane ? null : pane);
   }, []);
 
-  const selectMachineView = React.useCallback((view: DockViewId) => {
+  const selectComputerView = React.useCallback((view: DockViewId) => {
     setDockPane(null);
     setInternalsOpen(false);
     setThemeOpen(false);
@@ -326,13 +326,13 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     //
     // Launching used to call `location.assign` whenever the item carried a
     // VFS image URL, which navigates. A navigation destroys this document
-    // without running the machine's teardown, and on JavaScriptCore a worker
+    // without running the computer's teardown, and on JavaScriptCore a worker
     // parked in `Atomics.wait` does not release its OS thread when the
     // browser terminates it — so every gallery switch leaked the whole
-    // machine's worker set and the tab grew until it threw "Out of memory".
+    // computer's worker set and the tab grew until it threw "Out of memory".
     // Measured at roughly +2.4 leaked threads per navigation. See
     // docs/jsc-terminate-atomics-wait-workaround.md and
-    // benchmarks/measure-machine-switch-leak.mjs.
+    // benchmarks/measure-computer-switch-leak.mjs.
     //
     // `applyBootDescriptor` awaits the previous kernel's `destroy()` while
     // this document is still alive, which is what lets those workers exit on
@@ -349,7 +349,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     else await host.applyBootDescriptor(next);
     if (vfsImageUrl && !host.computers) {
       // WHY after the boot: if composition fails, applyBootDescriptor throws
-      // and the address bar keeps naming the machine that is actually
+      // and the address bar keeps naming the computer that is actually
       // loaded, rather than one that never booted.
       const url = galleryItemUrl({ ...item, vfsImageUrl });
       if (url !== window.location.href) {
@@ -462,7 +462,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     flushSync(() => {
       setTerminals(previous => [...previous, terminal]);
       setActiveTerminalId(terminal.id);
-      selectMachineView("terminal");
+      selectComputerView("terminal");
     });
     if (procedure.display === "kms") {
       if (!host.whenKmsDisplaySized || !host.getSurfaceAvailability().kms) throw new Error("This computer does not provide the required KMS display");
@@ -474,7 +474,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     }
     if (procedure.surface === "display" && procedure.display !== "kms") flushSync(() => surface.requestActivityDisplay("framebuffer"));
     // The Activity's terminal is an ordinary login, like every terminal.
-    // Every KMS launch runs in the machine's memory group (Rust GPU slice 6
+    // Every KMS launch runs in the computer's memory group (Rust GPU slice 6
     // ruling H6): an Activity, a package session, and a terminal request
     // alike. The terminal's user starts it there through `kandelo-memgroup`
     // and so owns the group. A framebuffer launch uses no GL and stays
@@ -491,7 +491,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   };
   const packageSessions = usePackageSessions(host, networkSession, launchActivity, CANONICAL_SHELL_IMAGE_URL ?? undefined);
 
-  // A program in the machine asked for a terminal running a command (a
+  // A program in the computer asked for a terminal running a command (a
   // dropped ROM's handler does, through kandelo-page-terminal). It opens as an
   // activity: a fresh terminal with the command typed at its prompt, so the
   // user sees what ran and can run it again once it exits.
@@ -518,12 +518,12 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       let terminal!: ShellTerminal;
       flushSync(() => {
         terminal = createTerminal(activate);
-        if (activate) selectMachineView("terminal");
+        if (activate) selectComputerView("terminal");
       });
       return terminal;
     },
     selectTerminal: (id) => {
-      flushSync(() => { setActiveTerminalId(id); selectMachineView("terminal"); });
+      flushSync(() => { setActiveTerminalId(id); selectComputerView("terminal"); });
     },
     launch: (item) => {
       // The library creation that follows is counted with this source.
@@ -535,7 +535,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       if (!webMcpPreview.current) return false;
       webMcpPreview.current.navigate(path);
       countUsage("preview.opened", { via: "webmcp", target: "localhost" });
-      selectMachineView("web");
+      selectComputerView("web");
       return true;
     },
   });
@@ -616,8 +616,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   return (
     <div className={appClassName} style={appStyle} data-audio-state={audioState} data-audio-active={audioActive ? "true" : "false"}>
       <div
-        data-machine-content
-        {...(isMachineProgressBlocking(machineProgress) ? { inert: true } : {})}
+        data-computer-content
+        {...(isComputerProgressBlocking(computerProgress) ? { inert: true } : {})}
       >
         <main className={`kmain kdocked-main${isEmpty ? " kmain-flush" : ""}`}>
           {isEmpty ? (
@@ -628,7 +628,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
               onImportImage={host.computers ? () => setImageImportOpen(true) : undefined}
             />
           ) : (
-            <MachineView
+            <ComputerView
               shortcuts={shortcuts}
               servicesBusy={services.busy}
               onPreviewError={setPreviewError}
@@ -719,7 +719,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
           themeOpen={themeOpen}
           shareAvailable={!isEmpty && !isLocalVfsImage(desc)}
           status={surface.status}
-          machineTitle={library.current === null ? desc.title : `${library.current.title} · ${library.current.retention === "saved" ? "Saved on this device" : "Temporary"}`}
+          computerTitle={library.current === null ? desc.title : `${library.current.title} · ${library.current.retention === "saved" ? "Saved on this device" : "Temporary"}`}
           temporary={library.current?.retention === "temporary"}
           onShowPersistenceWarning={library.current?.retention === "saved" ? () => setPersistenceDialog("warning") : undefined}
           onKeepComputer={library.current?.retention === "temporary" && !keepingComputer ? () => setPersistenceDialog("keep") : undefined}
@@ -729,7 +729,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
             terminal: !surface.canUseTerminal,
           }}
           onSelectPane={selectDockPane}
-          onSelectView={(view) => { countUsage("view.selected", { view }); selectMachineView(view); }}
+          onSelectView={(view) => { countUsage("view.selected", { view }); selectComputerView(view); }}
           onToggleGuide={toggleDemoGuide}
           onToggleInternals={toggleInternals}
           onToggleTheme={toggleTheme}
@@ -748,7 +748,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
         />
       </div>
 
-      <MachineProgressOverlay />
+      <ComputerProgressOverlay />
       {persistenceDialog && library.current && <PersistenceWarningDialog title={library.current.title} onKeep={persistenceDialog === "keep" ? () => void keepCurrentComputer() : undefined} onClose={() => setPersistenceDialog(null)} />}
       {openWebsite && <OpenWebsiteDialog session={networkSession.state.snapshot} initialTarget={websiteTarget} onClose={() => setOpenWebsite(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
@@ -767,7 +767,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
 };
 
 const AudioStatusToast: React.FC<{
-  state: MachineAudioState;
+  state: ComputerAudioState;
   error: string | null;
   onEnable: () => void;
 }> = ({ state, error, onEnable }) => {

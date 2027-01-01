@@ -6,7 +6,7 @@ import { BrowserTimeProvider, NodeTimeProvider } from "../src/vfs/time";
 import { makeWorkerRealtimeClockImport } from "../src/program/main";
 
 describe("worker realtime clock", () => {
-  it.each([4, 8] as const)("uses the machine clock with %i-byte pointers", (ptrWidth) => {
+  it.each([4, 8] as const)("uses the computer clock with %i-byte pointers", (ptrWidth) => {
     for (const provider of [new NodeTimeProvider(), new BrowserTimeProvider()]) {
       const memory = new WebAssembly.Memory({ initial: 1 });
       const read = makeWorkerRealtimeClockImport(memory, ptrWidth, provider.workerRealtimeClock);

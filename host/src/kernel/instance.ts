@@ -147,7 +147,7 @@ export interface KmsDisplaySize {
 
 /** A display reported as a reference grid (CSS pixels over the image's
  *  scale) rather than device pixels, with the image's declared maximum
- *  mode. See `Machine.kmsSetDisplaySize`. */
+ *  mode. See `Computer.kmsSetDisplaySize`. */
 export interface KmsDisplayGrid {
   maximum?: { width: number; height: number };
 }
@@ -161,8 +161,8 @@ export interface KmsDisplayReportResult {
 }
 
 export interface KernelCallbacks {
-  /** `publish` is false for a port that belongs to the machine's session. */
-  /** Who carries a connection that did not begin in the machine, or nothing if
+  /** `publish` is false for a port that belongs to the computer's session. */
+  /** Who carries a connection that did not begin in the computer, or nothing if
    * `handle` is none. */
   acceptedStreams?: (handle: number) => NetworkStreams | undefined;
   /** Whether programs listen on a port, and the address of the computer on
@@ -326,7 +326,7 @@ export class KernelInstance {
   #reportedStorageSpaceFailure = false;
   /** Where bytes for the kernel are first, so that each read need not allocate. */
   #staging = new Uint8Array(0);
-  /** Files of the host, and programs that the machine's owner gave as bytes. */
+  /** Files of the host, and programs that the computer's owner gave as bytes. */
   readonly hostFiles = new HostFileImports((stream, bytes) => this.#print(stream, bytes));
   /**
    * Live `/dev/fb0` mappings the kernel has reported via
@@ -903,8 +903,8 @@ export class KernelInstance {
             return -1;
           }
         },
-        host_machine_usage: (figuresPtr: KernelPointer): number => {
-          const usage = this.config.machineUsage?.();
+        host_computer_usage: (figuresPtr: KernelPointer): number => {
+          const usage = this.config.computerUsage?.();
           if (usage === undefined) return -ENOSYS;
           const figures = Float64Array.of(usage.totalRam, usage.freeRam, ...usage.loads);
           return kernel.write(figuresPtr, new Uint8Array(figures.buffer)) ? 0 : -EFAULT;

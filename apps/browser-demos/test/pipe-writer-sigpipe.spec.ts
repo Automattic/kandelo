@@ -1,10 +1,10 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 // A writer blocked on a full pipe whose reader exits must die by SIGPIPE
 // without taking the kernel down. `grep -v zzz big.txt | head -3` used to end
-// the whole machine with "fatal kernel instance failure". The Node host runs
+// the whole computer with "fatal kernel instance failure". The Node host runs
 // the same pipelines in host/test/blocked-syscall-signal-death.test.ts.
 
 async function terminalText(page: Page): Promise<string> {
@@ -34,7 +34,7 @@ async function runTerminalLine(page: Page, command: string) {
   await page.keyboard.press("Enter");
 }
 
-test("a pipe writer killed by SIGPIPE leaves the shell machine running", async ({ page }) => {
+test("a pipe writer killed by SIGPIPE leaves the shell computer running", async ({ page }) => {
   test.setTimeout(420_000);
 
   const runtimeErrors: string[] = [];
@@ -46,7 +46,7 @@ test("a pipe writer killed by SIGPIPE leaves the shell machine running", async (
   });
   page.on("pageerror", (err) => runtimeErrors.push(`pageerror: ${err.message}`));
 
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 180_000 });
   await waitForPrompt(page);
 

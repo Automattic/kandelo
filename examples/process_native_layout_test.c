@@ -587,7 +587,7 @@ static int test_statfs_layout(void)
 }
 
 /*
- * A host that reports machine usage (the Node host) answers with a whole
+ * A host that reports computer usage (the Node host) answers with a whole
  * record; one that reports none (the browser host, image builders) keeps
  * ENOSYS and must leave the caller's record untouched.
  */

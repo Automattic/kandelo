@@ -1,11 +1,11 @@
 /**
  * The kernel's imports for files outside of it: files and directories of the
- * host below a mount, and programs that the machine's owner gave as bytes.
+ * host below a mount, and programs that the computer's owner gave as bytes.
  */
 import { directoryImports, nameReader, statWriter } from "../program/directory-imports";
 import { encodeName } from "../program/file-name";
 import {
-  ERRNO, MACHINE_REQUEST_WIRE, ST_RDONLY, STATFS_FLAGS, STRUCT_SIZE_WASM_DIRENT,
+  ERRNO, COMPUTER_REQUEST_WIRE, ST_RDONLY, STATFS_FLAGS, STRUCT_SIZE_WASM_DIRENT,
   WASM_DIRENT_INO_OFFSET, WASM_DIRENT_NAME_LENGTH_OFFSET, WASM_DIRENT_TYPE_OFFSET,
 } from "../generated/abi";
 import { encodeWasmStatfs, negErrno } from "../program/host-file-records";
@@ -32,7 +32,7 @@ export class HostFileImports {
   readonly #programs = new Map<number, Uint8Array>();
   /** Far above any handle of a `HostFiles`, and the kernel takes no other for a
    * program. */
-  #nextProgram = Number(MACHINE_REQUEST_WIRE.runProgram.firstImageHandle);
+  #nextProgram = Number(COMPUTER_REQUEST_WIRE.runProgram.firstImageHandle);
   /**
    * The entry that a directory gave last, until the kernel has it. The
    * directory has gone on to the next by then.

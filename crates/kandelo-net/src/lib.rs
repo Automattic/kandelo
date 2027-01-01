@@ -7,13 +7,13 @@
 //! may have to pass a CORS proxy, which carries only some of their headers
 //! ([`proxy`]). [`http`] reads and writes the messages themselves. For HTTPS
 //! the gateway is also a TLS server ([`tls`]), with certificates that the
-//! machine makes for itself ([`certificate`]).
+//! computer makes for itself ([`certificate`]).
 //!
 //! The host supplies only `fetch`, the reading of response bodies and random
 //! numbers.
 //!
 //! The kernel uses [`http`] too, without the rest, for the requests that a host
-//! sends to a server in the machine.
+//! sends to a server in the computer.
 #![no_std]
 extern crate alloc;
 

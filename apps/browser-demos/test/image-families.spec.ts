@@ -1,7 +1,7 @@
 import { expect, type Page } from "../playwright-test";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
-import { gotoInPreview, machineAppPrefix, machineUrl } from "./support/kandelo-machine";
+import { gotoInPreview, computerAppPrefix, computerUrl } from "./support/kandelo-computer";
 import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login";
 import { publishWordPressPost } from "./support/wordpress-editor";
 import { clickDockTool } from "./support/dock";
@@ -33,7 +33,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   page.setDefaultTimeout(30000);
   const kernels: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
-  await page.goto(await machineUrl(page, "nginx-php"));
+  await page.goto(await computerUrl(page, "nginx-php"));
   await expectPreview(page, /Kandelo SQLite demo/i, 240000);
   const computer = await currentComputerMetadata(page);
   const originalUrl = page.url();
@@ -92,7 +92,7 @@ test("Web stays live while a kgpu-only KMS program fails truthfully in its termi
   const errors: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(await machineUrl(page, "nginx"));
+  await page.goto(await computerUrl(page, "nginx"));
   await expectPreview(page, /Hello from nginx/, 240000);
   await expect(page.getByLabel("Computer views").getByRole("button")).toHaveText(["Web", "Graphics", "Terminal", "Activities"]);
   await expect(page.getByRole("button", { name: "Web", exact: true })).toBeEnabled();
@@ -105,8 +105,8 @@ test("Web stays live while a kgpu-only KMS program fails truthfully in its termi
   await terminal(page);
   await runTerminalCommand(page, `${supervisorPid} >/tmp/display-supervisor-pid && printf 'VIEW_TEST_READY\\n'`, "VIEW_TEST_READY");
   // Since Rust GPU slice 6, /usr/bin/modeset links the kgpu driver
-  // (kandelo-gl) with no old-stack variant (ruling H2). This computer is no
-  // kgpu display machine and its terminal is ordinary, so the program
+  // (kandelo-gl) with no old-stack variant (ruling H2). This computer has no
+  // kgpu display and its terminal is ordinary, so the program
   // finds no GPU: eglInitialize fails with the driver's one diagnostic and
   // the program exits, with no frame. The website and the computer are
   // untouched, and the Graphics view stays unavailable.
@@ -142,12 +142,12 @@ for (const backend of ["sqlite", "mariadb"] as const) {
   test(`WordPress family boots ${backend} and switches two independent sites without duplicating core files`, async ({ page, browserName }) => {
     test.setTimeout(900000);
     page.setDefaultTimeout(30000);
-    await page.goto(await machineUrl(page, `wordpress-${backend}`));
+    await page.goto(await computerUrl(page, `wordpress-${backend}`));
     await expectPreview(page, /Hello world|WordPress on Kandelo/i, 240000);
     const computer = await currentComputerMetadata(page);
     const other = backend === "sqlite" ? "mariadb" : "sqlite";
     const frame = page.frameLocator("iframe.kweb-frame");
-    const prefix = await machineAppPrefix(page, backend === "sqlite" ? "WordPress SQLite" : "WordPress MariaDB");
+    const prefix = await computerAppPrefix(page, backend === "sqlite" ? "WordPress SQLite" : "WordPress MariaDB");
     // Initiate navigation from the service-worker-controlled preview in WebKit.
     const navigate = (path: string) => gotoInPreview(
       frame, prefix, path, browserName === "webkit" ? { initiator: "document" } : undefined,

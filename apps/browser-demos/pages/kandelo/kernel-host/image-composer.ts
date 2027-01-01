@@ -1,7 +1,7 @@
 /**
- * Read the machine that a VFS image describes, and prepare the image to boot.
+ * Read the computer that a VFS image describes, and prepare the image to boot.
  *
- * The page changes no file in the image. What a machine needs is put there by
+ * The page changes no file in the image. What a computer needs is put there by
  * the image's build, or written by its own boot services. What only the page
  * knows is given to the kernel at each boot: the program environment of init,
  * and small files in the fresh `/run`.
@@ -16,13 +16,13 @@
  * a disposable worker makes the staging filesystem die with its realm, and
  * hands the main thread only plain transferable bytes. A
  * saved computer needs none of this: its kernel mounts the image as
- * the computer's own disk, and the page reads the machine from there. (This replaced
+ * the computer's own disk, and the page reads the computer from there. (This replaced
  * the `trackTransientImageBuffer`/`settleWebKitReclaim` GC nudge, which was
  * best-effort with a deadline; terminating a realm is not.)
  *
  * This module is realm-agnostic: it touches no DOM and is imported by both
  * `image-composer-worker.ts` (to run) and `live-setup.ts` (for the pure
- * machine-resolution helpers). Keep it that way — a DOM reference here would
+ * computer-resolution helpers). Keep it that way — a DOM reference here would
  * quietly force composition back onto the main thread. Anything the page
  * knows and composition needs arrives as plain data on {@link ComposeImageJob}.
  */
@@ -33,7 +33,7 @@ import { ensureImageWriterInstalled } from "../../../lib/kernel-owned-boot";
 import { ensureDirRecursive } from "../../../../../images/vfs/lib/image-helpers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
-  KANDELO_MACHINE_PROFILE_PATH,
+  KANDELO_COMPUTER_PROFILE_PATH,
   resolveDefaultProfileId,
   resolveDemoDisplay,
   resolveDemoIdentity,
@@ -97,8 +97,8 @@ export interface ComposeImageResult {
   profileId: string;
   terminalSession: ExperimentalTerminalSession | null;
   /**
-   * The dinit readiness closure of the machine's init target (empty when the
-   * machine declares no dinit target). Computed here because it is read off
+   * The dinit readiness closure of the computer's init target (empty when the
+   * computer declares no dinit target). Computed here because it is read off
    * the staged filesystem's own /etc/dinit.d tree.
    */
   requiredServices: string[];
@@ -107,8 +107,8 @@ export interface ComposeImageResult {
   bootInputFiles?: { path: string; bytes: Uint8Array; mode: number }[];
 }
 
-/** The whole machine, read from the image it lives in, for one profile. */
-export interface ImageMachine {
+/** The whole computer, read from the image it lives in, for one profile. */
+export interface ImageComputer {
   profileId: string;
   identity: DemoIdentityConfig | null;
   runtime: DemoRuntimeConfig;
@@ -117,11 +117,11 @@ export interface ImageMachine {
   display: DemoDisplayConfig | null;
 }
 
-/** Read the whole machine out of the image config, for one selected profile. */
-export function imageMachine(
+/** Read the whole computer out of the image config, for one selected profile. */
+export function imageComputer(
   config: KandeloDemoConfig,
   profileId: string,
-): ImageMachine {
+): ImageComputer {
   return {
     profileId,
     identity: resolveDemoIdentity(config, profileId),
@@ -133,15 +133,15 @@ export function imageMachine(
 }
 
 /**
- * The profile this machine booted, for guest programs that read their own
+ * The profile this computer booted, for guest programs that read their own
  * profile's image metadata (the game importer reads the ScummVM computer's
  * `exchange.prefer`). The image holds every profile's metadata, and nothing
  * else in the guest says which one is running. Like the boot inputs, it goes
  * into the fresh /run after the kernel mounts it; the kernel's scratch layout
  * always has /run/kandelo (docs/filesystem-layout.md).
  */
-export function machineProfileFile(profileId: string): { path: string; bytes: Uint8Array; mode: number } {
-  return { path: KANDELO_MACHINE_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 };
+export function computerProfileFile(profileId: string): { path: string; bytes: Uint8Array; mode: number } {
+  return { path: KANDELO_COMPUTER_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 };
 }
 
 /**
@@ -202,28 +202,28 @@ export async function composeKandeloImage(
       assertImageTerminalProgram(buildFs, terminalSession.afterExit);
     }
   }
-  // ── The machine, read from the image it lives in ────────────────────────
+  // ── The computer, read from the image it lives in ────────────────────────
   //
   // Nothing here consults an app-side table. An image with no
   // /etc/kandelo/demo.json, or a malformed one, fails the boot here with the
-  // real reason: there is no fallback machine to synthesize any more.
+  // real reason: there is no fallback computer to synthesize any more.
   const imageConfig = readImageConfig(buildFs);
   if (imageConfig === null) {
-    throw new Error(noMachineMessage("VFS image"));
+    throw new Error(noComputerMessage("VFS image"));
   }
   const profileId = resolveImageProfileId(
     imageConfig,
     job.requestedProfileId,
     job.requestedProfileSource,
   );
-  const machine = imageMachine(imageConfig, profileId);
-  if (terminalSession === null && machine.init !== null && "shellCommand" in machine.init) {
+  const computer = imageComputer(imageConfig, profileId);
+  if (terminalSession === null && computer.init !== null && "shellCommand" in computer.init) {
     throw new Error(shellCommandWithoutTerminalMessage("VFS image"));
   }
   const requiredServices: string[] = [];
-  if (machine.init !== null && "target" in machine.init) {
+  if (computer.init !== null && "target" in computer.init) {
     requiredServices.push(
-      ...dinitServiceClosure(buildFs, machine.init.target),
+      ...dinitServiceClosure(buildFs, computer.init.target),
     );
   }
 
@@ -246,7 +246,7 @@ export async function composeKandeloImage(
     });
   }
 
-  bootInputFiles.push(machineProfileFile(profileId));
+  bootInputFiles.push(computerProfileFile(profileId));
 
   // The image's lazy URLs are NOT rewritten here: the image keeps its
   // canonical addresses and the page hands the deployment's lazy-asset directory to the
@@ -265,9 +265,9 @@ export async function composeKandeloImage(
   };
 }
 
-export function noMachineMessage(source: string): string {
+export function noComputerMessage(source: string): string {
   return `${source} has no ${KANDELO_DEMO_CONFIG_PATH}, so it does not describe`
-    + " a machine. Kandelo boots what the image declares; it does not"
+    + " a computer. Kandelo boots what the image declares; it does not"
     + " invent a default.";
 }
 
@@ -294,7 +294,7 @@ export function resolveImageProfileId(
   if (requestedProfileId !== null) {
     if (declared.includes(requestedProfileId)) return requestedProfileId;
     // A profile id nobody declared is a real boundary: refusing to guess is
-    // what keeps `&profile=` from silently booting a different machine.
+    // what keeps `&profile=` from silently booting a different computer.
     throw new Error(
       `${requestedProfileSource ?? "the request"} selected profile ${
         JSON.stringify(requestedProfileId)
@@ -319,7 +319,7 @@ export function resolveImageProfileId(
  * The readiness service list, derived from the image's own dinit tree
  * instead of a hand-maintained copy: the transitive `depends-on` closure of
  * the target `demo.json` selected, including the target itself. A dependency
- * with no `/etc/dinit.d/<name>` file throws, naming it — a machine that can
+ * with no `/etc/dinit.d/<name>` file throws, naming it — a computer that can
  * never become ready is a defect, not something to wait out.
  */
 function dinitServiceClosure(

@@ -1,17 +1,17 @@
-/** WHY TypeScript: it compiles a fixture and boots a machine with the host's API. */
+/** WHY TypeScript: it compiles a fixture and boots a computer with the host's API. */
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "../../../../host/test/centralized-test-helper";
-import { SharedLibraryMachine } from "../../../../host/test/support/shared-library-machine";
+import { SharedLibraryComputer } from "../../../../host/test/support/shared-library-computer";
 
 const ldd = tryResolveBinary("programs/posix-utils-lite/ldd.wasm");
 
 describe.skipIf(!ldd)("posix-utils-lite ldd", () => {
-  let machine: SharedLibraryMachine;
-  const run = async (args: string[], env: string[] = []) => machine.run("/bin/ldd", ["ldd", ...args], env);
+  let computer: SharedLibraryComputer;
+  const run = async (args: string[], env: string[] = []) => computer.run("/bin/ldd", ["ldd", ...args], env);
 
   beforeAll(async () => {
     const out = makeHostScratchTempRoot("ldd-");
@@ -25,7 +25,7 @@ describe.skipIf(!ldd)("posix-utils-lite ldd", () => {
     const base = library("base", "int base(void) { return 1; }");
     const top = library("top", "int base(void); int top(void) { return base(); }", "-lbase", "-Wl,-rpath,$ORIGIN/../deep");
     const main = "int top(void); int main(void) { return top(); }";
-    machine = await SharedLibraryMachine.boot({
+    computer = await SharedLibraryComputer.boot({
       "/bin/ldd": ldd!,
       "/opt/lib/libtop.so.1": top,
       "/opt/deep/libbase.so.1": base,
@@ -36,7 +36,7 @@ describe.skipIf(!ldd)("posix-utils-lite ldd", () => {
       "/etc/text": new TextEncoder().encode("text\n"),
     });
   }, 120_000);
-  afterAll(() => machine?.destroy());
+  afterAll(() => computer?.destroy());
 
   it("prints each library where the loader finds it", async () => {
     expect(await run(["/bin/run-path"])).toEqual({

@@ -32,7 +32,7 @@ The package installs `skopeo` and upstream's default
 
 ## Runtime requirements
 
-- Registry access needs the machine's network and TLS roots. Go reads
+- Registry access needs the computer's network and TLS roots. Go reads
   `/etc/ssl/certs/ca-certificates.crt` or `/etc/ssl/cert.pem`; install the
   `ca-certificates` package in the image.
 - `containers-storage:` transports need a writable storage root

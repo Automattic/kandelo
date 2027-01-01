@@ -25,7 +25,7 @@
 /etc/containers/registries.d/default.yaml f 0644 artifact=skopeo-registries package=skopeo
 
 # @section homebrew
-# Homebrew's settings for a Kandelo machine. The first three are the agreed
+# Homebrew's settings for a Kandelo computer. The first three are the agreed
 # Kandelo settings (kandelo-dev/homebrew-core AGENTS.md).
 #
 # HOMEBREW_TEST_TIMEOUT_SECS: upstream's `brew test` stops a test after
@@ -60,7 +60,7 @@
 /usr/lib/ruby/4.0.0/bootsnap.rb f 0644 inherit=required
 
 # @section container
-# setup-homebrew and Homebrew take a machine with /.dockerenv for a container.
+# setup-homebrew and Homebrew take a computer with /.dockerenv for a container.
 /.dockerenv f 0644 0 0 src=images/ci-base/dockerenv
 # The daemon serves the container's /usr/local to the guest user (uid and
 # gid 1000, `maker`), seeding it from this tree, which must have that one

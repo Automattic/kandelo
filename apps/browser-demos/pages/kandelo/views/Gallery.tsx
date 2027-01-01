@@ -42,9 +42,9 @@ export const Gallery: React.FC<GalleryProps> = ({ onLaunch, onShare, compact = f
     () => vfsImageUrlFromDescriptor(currentDescriptor),
     [currentDescriptor],
   );
-  // `&profile=` names which machine inside a shared image booted. Read it
+  // `&profile=` names which computer inside a shared image booted. Read it
   // alongside the descriptor: a launch rewrites the address bar, so this is
-  // re-read whenever the machine changes.
+  // re-read whenever the computer changes.
   const requestedProfileId = React.useMemo(
     () => readKandeloBootQuery().profileId,
     [currentDescriptor],
@@ -188,12 +188,12 @@ const GalleryRow: React.FC<{
       onKeyDown={handleKeyDown}
       aria-label={`Launch ${item.title}`}
     >
-      <td className="kgal-machine-cell">
-        <div className="kgal-machine">
+      <td className="kgal-computer-cell">
+        <div className="kgal-computer">
           <span className="kgal-glyph" style={thumbStyle} aria-hidden="true">{item.glyph}</span>
-          <span className="kgal-machine-copy">
-            <span className="kgal-machine-title-row">
-              <span className="kgal-machine-title">{item.title}</span>
+          <span className="kgal-computer-copy">
+            <span className="kgal-computer-title-row">
+              <span className="kgal-computer-title">{item.title}</span>
               {current && <span className="kgal-current-badge">Current</span>}
             </span>
           </span>

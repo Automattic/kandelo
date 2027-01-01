@@ -7,17 +7,17 @@ import { loginToWordPress, wordPressRestNonce } from "./support/wordpress-login"
 import { expectWordPressEditor, publishWordPressPost } from "./support/wordpress-editor";
 import {
   gotoInPreview,
-  machineAppPrefix,
-  machineUrl,
+  computerAppPrefix,
+  computerUrl,
   previewFrame,
-} from "./support/kandelo-machine";
+} from "./support/kandelo-computer";
 
 for (const storageMode of ["experimental", "library"] as const) {
-for (const { profile, title: machineTitle } of [
+for (const { profile, title: computerTitle } of [
   { profile: "wordpress-sqlite", title: "WordPress SQLite" },
   { profile: "wordpress-mariadb", title: "WordPress MariaDB" },
 ]) {
-test(`${machineTitle} posts and uploads survive OPFS restart without checkpointing or the source image (${storageMode})`, async ({ playwright, browserName }, testInfo) => {
+test(`${computerTitle} posts and uploads survive OPFS restart without checkpointing or the source image (${storageMode})`, async ({ playwright, browserName }, testInfo) => {
   test.setTimeout(540_000);
   const projectUse = testInfo.project.use as {
     channel?: string;
@@ -42,7 +42,7 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
     try {
       await context.addInitScript(() => { window.confirm = () => true; });
       const page = observationPage;
-      const resolvedTarget = await machineUrl(page, profile, {
+      const resolvedTarget = await computerUrl(page, profile, {
         search: {
           experimentalPersistence: `wordpress-${crypto.randomUUID()}`,
         },
@@ -52,7 +52,7 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
         targetUrl.searchParams.delete("experimentalPersistence");
       }
       const originalImage = targetUrl.searchParams.get("vfs");
-      if (originalImage === null) throw new Error("WordPress machine URL has no image");
+      if (originalImage === null) throw new Error("WordPress computer URL has no image");
       // Serve the app and its real product from the same test origin. The
       // source server sees the worker's fetch even when Playwright routing
       // cannot intercept it, and the app still recognizes its product URL.
@@ -72,10 +72,10 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
         await expect(imageStatus.getByRole("progressbar", { name: /^Downloading / })).toBeVisible();
         await page.screenshot({ path: "../../.scratch/persistent-mariadb-decompression.png" });
       }
-      const frame = previewFrame(page, machineTitle);
+      const frame = previewFrame(page, computerTitle);
       await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 360_000 });
       timings.push({ operation: "fresh-profile installation to first WordPress response", elapsedMs: performance.now() - installationStarted });
-      const appPrefix = await machineAppPrefix(page, machineTitle);
+      const appPrefix = await computerAppPrefix(page, computerTitle);
 
       await loginToWordPress(frame, appPrefix);
       await gotoInPreview(frame, appPrefix, "wp-admin/post-new.php");
@@ -152,12 +152,12 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       } else {
         await page.reload({ waitUntil: "domcontentloaded" });
       }
-      const recoveryFrame = previewFrame(recoveryPage, machineTitle);
+      const recoveryFrame = previewFrame(recoveryPage, computerTitle);
       await expect(recoveryFrame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
       timings.push({ operation: browserName === "chromium"
         ? "browser-process crash, relaunch and saved-computer boot to first WordPress response"
         : "page reload and saved-computer boot to first WordPress response", elapsedMs: performance.now() - recoveryStarted });
-      const reopenedPrefix = await machineAppPrefix(recoveryPage, machineTitle);
+      const reopenedPrefix = await computerAppPrefix(recoveryPage, computerTitle);
       expect(reopenedPrefix).toBe(appPrefix);
       await gotoInPreview(recoveryFrame, reopenedPrefix, `?p=${postId}`);
       await expect(recoveryFrame.locator("body")).toContainText(title, { timeout: 120_000 });

@@ -2,13 +2,13 @@ import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import {
   gotoInPreview,
-  gotoMachineOrSkip,
-  machineAppPrefix,
+  gotoComputerOrSkip,
+  computerAppPrefix,
   previewFrame,
-} from "./support/kandelo-machine";
+} from "./support/kandelo-computer";
 
-// The machine's own identity.title from its image's /etc/kandelo/demo.json.
-const MACHINE_TITLE = "WordPress MariaDB";
+// The computer's own identity.title from its image's /etc/kandelo/demo.json.
+const COMPUTER_TITLE = "WordPress MariaDB";
 
 // The demo dock auto-opens a guide/theme popover whose full-screen dismiss
 // layer overlays the iframe and intercepts pointer events (a real user's first
@@ -43,11 +43,11 @@ async function readPersistedCookieJar(
     }
     const cache = await caches.open(cacheName);
     const keys = await cache.keys();
-    // Each machine owns its own authority record, keyed
-    // `bridge-authority-v1/<machine-name>` (see bridgeAuthorityKeyFor in
+    // Each computer owns its own authority record, keyed
+    // `bridge-authority-v1/<computer-name>` (see bridgeAuthorityKeyFor in
     // public/service-worker.js). Match the PREFIX, not a whole-segment
     // equality on the old single-instance key — that equality silently
-    // matched nothing once routing became per-machine, which turns a real
+    // matched nothing once routing became per-computer, which turns a real
     // "cookies were not persisted" failure into an empty list that reads
     // like one.
     const authorityReqs = keys.filter((r) =>
@@ -55,13 +55,13 @@ async function readPersistedCookieJar(
     );
     if (authorityReqs.length !== 1) {
       throw new Error(
-        `expected exactly one machine authority record in ${cacheName}, got `
+        `expected exactly one computer authority record in ${cacheName}, got `
           + JSON.stringify(keys.map((r) => new URL(r.url).pathname)),
       );
     }
     const resp = await cache.match(authorityReqs[0]);
     if (!resp) {
-      throw new Error(`machine authority record has no response body`);
+      throw new Error(`computer authority record has no response body`);
     }
     const authority = JSON.parse(await resp.text());
     return authority?.version === 1 && Array.isArray(authority.cookies)
@@ -72,14 +72,14 @@ async function readPersistedCookieJar(
 
 /**
  * Boot the WordPress demo and sign into wp-admin. Returns the app frame and
- * the prefix the service worker minted for this machine's web preview, which
+ * the prefix the service worker minted for this computer's web preview, which
  * later navigations need to name an absolute app path.
  */
 async function loginToWpAdmin(page: Page) {
-  await gotoMachineOrSkip(page, "wordpress-mariadb");
-  const appPrefix = await machineAppPrefix(page, MACHINE_TITLE);
+  await gotoComputerOrSkip(page, "wordpress-mariadb");
+  const appPrefix = await computerAppPrefix(page, COMPUTER_TITLE);
 
-  const frame = previewFrame(page, MACHINE_TITLE);
+  const frame = previewFrame(page, COMPUTER_TITLE);
   await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, {
     timeout: 240_000,
   });
@@ -101,8 +101,8 @@ test("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async
 }) => {
   test.setTimeout(240_000);
 
-  await gotoMachineOrSkip(page, "wordpress-mariadb");
-  const appPrefix = await machineAppPrefix(page, MACHINE_TITLE);
+  await gotoComputerOrSkip(page, "wordpress-mariadb");
+  const appPrefix = await computerAppPrefix(page, COMPUTER_TITLE);
 
   // The preview pane mounts as soon as the bridge has a prefix, which is
   // before MariaDB has finished starting. Benchmarking the mysqli transports
@@ -110,7 +110,7 @@ test("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async
   // refused"), so wait for the site to actually render first — the same
   // readiness signal every other test in this file uses.
   await expect(
-    previewFrame(page, MACHINE_TITLE).locator("body"),
+    previewFrame(page, COMPUTER_TITLE).locator("body"),
   ).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
 
   const result = await page.evaluate(async (prefix) => {
@@ -165,10 +165,10 @@ test("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", asy
 }) => {
   test.setTimeout(420_000);
 
-  await gotoMachineOrSkip(page, "wordpress-mariadb");
-  const appPrefix = await machineAppPrefix(page, MACHINE_TITLE);
+  await gotoComputerOrSkip(page, "wordpress-mariadb");
+  const appPrefix = await computerAppPrefix(page, COMPUTER_TITLE);
 
-  const frame = previewFrame(page, MACHINE_TITLE);
+  const frame = previewFrame(page, COMPUTER_TITLE);
   await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, {
     timeout: 240_000,
   });
@@ -257,8 +257,8 @@ test("@slow Kandelo WordPress site editor loads assets through the bridge (no bl
   // interceptor their asset requests (load-scripts.php/load-styles.php) escape
   // the bridge and 404 against the static origin. The interceptor rewrites
   // such iframes to about:srcdoc, which the SW controls. Assert that no editor
-  // asset 404s and nothing under this machine's app prefix escapes to the
-  // origin. The prefix is minted per machine, so the listener reads it from a
+  // asset 404s and nothing under this computer's app prefix escapes to the
+  // origin. The prefix is minted per computer, so the listener reads it from a
   // binding the login fills in; the window that matters starts after the reset
   // below, by which time it is set.
   let appPrefix = "";

@@ -320,7 +320,7 @@ export function windowsDriveMounts(
       [letter, letter.toLowerCase()].map((name) => ({ mountPoint: `/${name}`, hostPath, nosuid: true })));
 }
 
-/** The host's whole file system as `/`, for a machine started without a root image. */
+/** The host's whole file system as `/`, for a computer started without a root image. */
 export class NodePlatformIO extends HostDirectories {
   constructor(programFiles?: ProgramFiles) {
     super(

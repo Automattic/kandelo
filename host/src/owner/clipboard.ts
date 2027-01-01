@@ -13,7 +13,7 @@ import {
   KANDELO_CLIPBOARD_ACK_SUPERSEDED,
   KANDELO_CLIPBOARD_MAX_TEXT_BYTES,
 } from "../generated/abi.js";
-import { AnswerReader, joinPieces, MachineRequestError } from "../shared/request-record.js";
+import { AnswerReader, joinPieces, ComputerRequestError } from "../shared/request-record.js";
 
 /** Why an offer did not become the guest's clipboard. */
 export type ClipboardOfferFailure =
@@ -48,7 +48,7 @@ export function readOfferAnswer(pieces: readonly Uint8Array[]): ClipboardOfferRe
 
 /** Why the kernel did not take an offer. */
 export function offerRefusal(error: unknown): ClipboardOfferResult {
-  if (error instanceof MachineRequestError) {
+  if (error instanceof ComputerRequestError) {
     if (error.errno === ERRNO.ENXIO) return { ok: false, reason: "no-agent" };
     if (error.errno === ERRNO.EMSGSIZE) return { ok: false, reason: "too-large" };
     if (error.errno === ERRNO.EINVAL) return { ok: false, reason: "invalid-text" };
@@ -58,7 +58,7 @@ export function offerRefusal(error: unknown): ClipboardOfferResult {
 
 /** Why no selection came. */
 export function selectionRefusal(error: unknown): GuestClipboardResult {
-  if (error instanceof MachineRequestError) {
+  if (error instanceof ComputerRequestError) {
     if (error.errno === ERRNO.ETIMEDOUT) return { ok: false, reason: "timeout" };
     if (error.errno === ERRNO.ENXIO) return { ok: false, reason: "no-agent" };
   }

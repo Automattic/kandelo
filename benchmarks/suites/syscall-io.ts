@@ -14,7 +14,7 @@
  *   poll_timeout_us_per_op / select_timeout_us_per_op — A timed wait that
  *                      runs to expiry, including the timeout itself
  *   unix_* / tcp_*   — Transfers and round trips on Unix stream sockets and
- *                      on TCP within the machine
+ *                      on TCP within the computer
  *   tcp_connection_us — A local connection from connect to both ends closed
  *   eventfd_*        — Writes, reads and round trips on eventfd counters
  *   poll_wait_us / epoll_wait_us / select_wait_us — A round trip whose sides

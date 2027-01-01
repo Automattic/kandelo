@@ -6,7 +6,7 @@ import {
   noteBootImage, noteBootStage, noteComputerCreated, noteComputerOpened, offerFiles, recordActivityLaunched,
   REFERRER_SITES, referrerSource, templateValue, trackBoots, trackNetworkSession,
 } from "./usage-events.ts";
-import type { ActiveComputer, MachineProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host.ts";
+import type { ActiveComputer, ComputerProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host.ts";
 import type { SessionState } from "../../../lib/network-session.ts";
 import type { ExchangeSession } from "../../../../../web-libs/kandelo-session/src/exchange-session.ts";
 
@@ -102,7 +102,7 @@ test("templates and custom image locations never carry an address", () => {
 });
 
 test("a failed boot names the stage it reached", () => {
-  const image = (patch: Partial<MachineProgress>): MachineProgress => ({ phase: "image", label: "", completed: 1, unit: "bytes", status: "loading", ...patch });
+  const image = (patch: Partial<ComputerProgress>): ComputerProgress => ({ phase: "image", label: "", completed: 1, unit: "bytes", status: "loading", ...patch });
   assert.equal(failedStage({}), "unknown");
   assert.equal(failedStage({ stage: "init", progress: image({}) }), "init");
   assert.equal(failedStage({ progress: image({ phase: "destroying", unit: "processes" }) }), "destroying");
@@ -124,14 +124,14 @@ test("join failures are classified from the controller's own messages", () => {
 });
 
 function fakeHost() {
-  const listeners = { status: new Set<(s: string) => void>(), progress: new Set<(p: MachineProgress | null) => void>(),
+  const listeners = { status: new Set<(s: string) => void>(), progress: new Set<(p: ComputerProgress | null) => void>(),
     lazy: new Set<(e: unknown) => void>(), audio: new Set<(s: string) => void>(), process: new Set<(e: unknown) => void>() };
   let status = "booting";
   const add = <T>(set: Set<T>) => (listener: T) => { set.add(listener); return () => set.delete(listener); };
   const host = {
     getStatus: () => status,
     subscribeStatus: add(listeners.status),
-    subscribeMachineProgress: add(listeners.progress),
+    subscribeComputerProgress: add(listeners.progress),
     subscribeLazyDownloads: add(listeners.lazy),
     subscribeAudioState: add(listeners.audio),
     subscribeProcessEvents: add(listeners.process),
@@ -139,7 +139,7 @@ function fakeHost() {
   return {
     host,
     setStatus(next: string) { status = next; for (const listener of listeners.status) listener(next); },
-    progress(progress: MachineProgress | null) { for (const listener of listeners.progress) listener(progress); },
+    progress(progress: ComputerProgress | null) { for (const listener of listeners.progress) listener(progress); },
     lazy(event: object) { for (const listener of listeners.lazy) listener(event); },
     audio(state: string) { for (const listener of listeners.audio) listener(state); },
     exit(exitStatus: number) { for (const listener of listeners.process) listener({ kind: "exit", pid: 9, exitStatus }); },

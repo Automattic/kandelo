@@ -1,5 +1,5 @@
 /**
- * The terminal request format: what a program in the machine may ask the app
+ * The terminal request format: what a program in the computer may ask the app
  * to type at a new terminal's prompt.
  */
 import { describe, expect, it } from "vitest";

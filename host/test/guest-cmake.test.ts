@@ -9,7 +9,7 @@ import { runGuestBuild } from "../src/owner/node/guest-build";
 import { guestBuildPlan } from "./support/guest-build-plan";
 
 // CMake configures, builds, tests and packages a C/C++ project inside
-// Kandelo: cmake identifies the machine as Kandelo and runs its configure
+// Kandelo: cmake identifies the computer as Kandelo and runs its configure
 // checks natively (compile, link and run), finds a pkg-config module,
 // generates Makefiles that GNU make runs with the guest compiler, ctest runs
 // the tests, and cpack writes a tarball through CMake's libarchive.
@@ -64,7 +64,7 @@ describe.skipIf(!available)("CMake inside Kandelo (Node host, build image)", () 
       /^cmake version 4\.5\.0\n[\s\S]*ctest version 4\.5\.0\n[\s\S]*cpack version 4\.5\.0\n/,
     );
 
-    // CMake named the machine Kandelo and built natively, not as a cross
+    // CMake named the computer Kandelo and built natively, not as a cross
     // build, so its checks ran inside Kandelo.
     const system = read("build/CMakeFiles/4.5.0/CMakeSystem.cmake");
     expect(system).toContain('set(CMAKE_HOST_SYSTEM_NAME "Kandelo")');

@@ -1,6 +1,6 @@
 // A kgpu BO shared between two processes as an EGLImage, in each browser
 // engine (Rust GPU slice 5 Task 7, ruling G9): programs/kgpu-egl-image.c
-// makes a GBM BO on a kgpu display machine (ruling G1), clears it red
+// makes a GBM BO on a kgpu display computer (ruling G1), clears it red
 // through an EGLImage renderbuffer sibling, and passes its dma-buf to a
 // forked child over SCM_RIGHTS; the child samples it as an EGLImage
 // texture and reads 255 0 0 255. Both print "image ok".
@@ -60,7 +60,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
-        // A kgpu display machine (ruling G1): GPU BOs are kgpu BOs. Nothing
+        // A kgpu display computer (ruling G1): GPU BOs are kgpu BOs. Nothing
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
         const host = new BrowserComputer({

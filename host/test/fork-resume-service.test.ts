@@ -7,7 +7,7 @@
  * starting work ahead (`prepare`), the generator cutting a stack at a large
  * function's frame, a program it refuses, a host with no
  * generator Worker, and a generator Worker that dies. Also covers the
- * generator's memory as a machine runs ever more programs that fork.
+ * generator's memory as a computer runs ever more programs that fork.
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";

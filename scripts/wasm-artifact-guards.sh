@@ -1578,7 +1578,7 @@ wasm_require_target_aware_exec_authority() {
         kernel_exec_target_cancel \
         kernel_launch_exec \
         kernel_launch_spawn \
-        kernel_machine_request &&
+        kernel_computer_request &&
         wasm_reject_exports "$path" \
             kernel_exec_prepare \
             kernel_exec_setup \

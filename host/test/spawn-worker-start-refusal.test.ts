@@ -1,6 +1,6 @@
 /**
  * A process whose Worker the host cannot start ends like a process the
- * system killed, not the machine.
+ * system killed, not the computer.
  *
  * Chromium throws `DataCloneError: Data cannot be cloned, out of memory` from
  * the start message when many processes launch at once; a Worker constructor
@@ -29,7 +29,7 @@ describe("posix_spawn child whose Worker cannot start", () => {
       });
 
       // The parent received SIGCHLD and reaped a SIGKILL death, then a later
-      // spawn on the same machine started and exited normally.
+      // spawn on the same computer started and exited normally.
       expect(result.stdout).toContain("REFUSED: signaled sig=9");
       expect(result.stdout).toContain("SECOND: exited status=7");
       expect(result.stdout).toContain("PASS: SPAWN_WORKER_START_REFUSAL");

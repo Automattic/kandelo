@@ -1,7 +1,7 @@
 import type { TimeProvider } from "./types";
 
 /**
- * Enough information to read this machine's realtime clock in any Worker.
+ * Enough information to read this computer's realtime clock in any Worker.
  *
  * `offset` holds one signed 64-bit count of nanoseconds, shared by every
  * Worker: what to add to the high-resolution timer to get the time of day.

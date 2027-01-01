@@ -10,7 +10,7 @@
 /usr/bin/kandelo-service f 4755 artifact=control package=service-activity-tools
 
 # @section scripts
-/etc/dinit.d/machine f 0644 artifact=machine package=service-activity-tools
+/etc/dinit.d/computer f 0644 artifact=computer package=service-activity-tools
 /usr/libexec/kandelo-service f 0755 artifact=helper package=service-activity-tools
 /sbin/kandelo-init f 0755 artifact=init package=service-activity-tools
 

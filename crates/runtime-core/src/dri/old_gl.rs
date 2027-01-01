@@ -12,7 +12,7 @@
 //! `ENOSYS` or `EINVAL` depending on how far it got. `ENODEV` says the GL
 //! device the program asked for is absent, which is what libEGL already
 //! reports as an initialization failure, and it is the answer a kgpu
-//! display machine gave old-stack contexts before the switch. One kmsg line
+//! display computer gave old-stack contexts before the switch. One kmsg line
 //! per process names the reason and the remedy.
 
 use crate::process::HostIO;

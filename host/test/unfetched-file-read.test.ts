@@ -1,5 +1,5 @@
 /**
- * A machine's owner reads a file whose bytes the image only points to, and
+ * A computer's owner reads a file whose bytes the image only points to, and
  * they do not come. That is another answer than for a file that cannot be
  * read, and a file that somebody wrote never gives it.
  */

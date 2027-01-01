@@ -5,7 +5,7 @@ import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-// Real mouse events on the page reach both of the machine's mouse devices.
+// Real mouse events on the page reach both of the computer's mouse devices.
 
 test.use({ serviceWorkers: "block", viewport: { width: 800, height: 600 } });
 
@@ -16,7 +16,7 @@ test.beforeAll(() => {
 });
 test.afterAll(() => fixture?.cleanup());
 
-test("a real mouse moves, clicks and turns the machine's pointer", async ({ page, baseURL }) => {
+test("a real mouse moves, clicks and turns the computer's pointer", async ({ page, baseURL }) => {
   const image = KandeloImageFs.create();
   let imageBytes: Uint8Array;
   try {

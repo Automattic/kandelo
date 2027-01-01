@@ -53,8 +53,8 @@
 enum { ROUNDS = 15, PERIODIC_TICKS = 20 };
 enum { WAIT_TIMEOUT_MS = 5000 };
 /* Half the old 10 ms epoll fallback: every round woken only by that
- * fallback exceeds it, while a loaded machine's late millisecond timers
- * stay well inside it. */
+ * fallback exceeds it, while the late millisecond timers of a busy
+ * host system stay well inside it. */
 enum { LATENCY_LIMIT_US = 5000 };
 
 static void require(int ok, const char *what)

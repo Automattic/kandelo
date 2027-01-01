@@ -12,9 +12,9 @@ SDL2 is the `sdl2` package: KMSDRM when the program owns a computer's
 display, Wayland inside a compositor. EGL and GLES are the SDK sysroot's
 Rust GL driver (`crates/kandelo-gl`); the build fails unless every program
 reaches the GPU only through `kandelo.kgpu.v2`. Each program also has a
-grouped output, which is what runs on a kgpu display machine; outside a
+grouped output, which is what runs on a kgpu display computer; outside a
 memory group the ordinary output fails at `eglInitialize` with the
-driver's diagnostic. GL programs on one machine share its memory group
+driver's diagnostic. GL programs on one computer share its memory group
 and must trust one another
 ([security model](../../../docs/architecture.md#security-model)).
 

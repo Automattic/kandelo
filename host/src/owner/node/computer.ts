@@ -15,11 +15,11 @@ export type { SpawnOptions } from "../computer";
 import {
   checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
 } from "../computer";
-import { internals, setMachine } from "../internals";
+import { internals, setInternals } from "../internals";
 export { internals };
-import { Machine, type InternalOptions } from "../machine";
+import { ComputerInternals, type InternalOptions } from "../computer-internals";
 import { HostFileTable } from "../../vfs/host-file-table";
-import type { ImageBuildDeterminism, MachineUsage } from "../../shared/types";
+import type { ImageBuildDeterminism, ComputerUsage } from "../../shared/types";
 import { isImageIntegrity, type ImageIntegrity } from "../../vfs/image-integrity";
 import { closeSync, existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -38,7 +38,7 @@ import type {
   KernelToMainMessage,
   NodePlatform,
 } from "./messages";
-import type { ImageSource, MachineLazyFiles, SavedComputer, StartOptions } from "../start-options";
+import type { ImageSource, InternalLazyFiles, SavedComputer, StartOptions } from "../start-options";
 import { createOwnedJobLifetime } from "../owned-job-lifetime";
 import type { HttpRequest, HttpResponse } from "../../networking/in-kernel-http";
 import { nodeWorkerCompiled, nodeWorkerSource, type NodeWorkerFile } from "../../shared/node/worker-files";
@@ -77,9 +77,9 @@ export interface NodeComputerOptions extends ComputerOptions {
    */
   enableUdpNetwork?: boolean;
   /**
-   * Publish guest TCP listeners as ports of this computer, on all of its
+   * Publish guest TCP listeners as ports of the host system, on all of its
    * network interfaces, when the configured backend does not own them. Off
-   * unless set, so a machine's servers are reachable only within the machine.
+   * unless set, so a computer's servers are reachable only within the computer.
    * This does not depend on `enableTcpNetwork`, which is about connections
    * that programs make.
    */
@@ -121,17 +121,17 @@ export interface InternalNodeOptions extends InternalOptions {
   /**
    * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
    * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
-   * so without one the machine has no renderer and kgpu context creation
+   * so without one the computer has no renderer and kgpu context creation
    * answers ENODEV.
    */
   kgpuWebGL2Factory?: string;
   /**
-   * Boot the machine with the internet egress link the browser host always
+   * Boot the computer with the internet egress link the browser host always
    * gives it (eth0 at 10.0.2.15/24 behind a NAT gateway), but with nothing
-   * behind the gateway: connections beyond the machine fail with
+   * behind the gateway: connections beyond the computer fail with
    * EHOSTUNREACH and guest listeners are never published as host ports.
    * The host's network is never touched. For conformance
-   * runs that must observe the browser's machine. Cannot be combined with
+   * runs that must observe the browser's computer. Cannot be combined with
    * `enableTcpNetwork`.
    */
   offlineEgressLink?: boolean;
@@ -141,12 +141,12 @@ export interface InternalNodeOptions extends InternalOptions {
    * `/dev/urandom`) draws from a stream seeded by `seed`. For image builders
    * only -- the kernels that run an installer inside an image being built --
    * so the image is a function of its inputs. Seeded entropy is public: an
-   * image built this way must replace every secret on each machine's first
+   * image built this way must replace every secret on each computer's first
    * boot. See `crates/runtime-core/src/image_build_determinism.rs`.
    */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /**
-   * Processors the machine reports to its programs (`nproc`,
+   * Processors the computer reports to its programs (`nproc`,
    * `sysconf(_SC_NPROCESSORS_ONLN)`, `sched_getaffinity`). Defaults to
    * `os.availableParallelism()`, the processors this Node process may run
    * worker threads on, so `make -j$(nproc)` runs one job per processor. An
@@ -155,14 +155,14 @@ export interface InternalNodeOptions extends InternalOptions {
    */
   cpuCount?: number;
   /**
-   * Memory and load the machine reports through `sysinfo` (and so
+   * Memory and load the computer reports through `sysinfo` (and so
    * `sysconf(_SC_PHYS_PAGES)`), in place of this host's current figures
    * from `os.totalmem()`, `os.freemem()` and `os.loadavg()`, which it
    * reports by default. An image builder (`imageBuildDeterminism`) leaves
-   * them to the kernel (`KernelConfig.machineUsage`): what it reports must
+   * them to the kernel (`KernelConfig.computerUsage`): what it reports must
    * not depend on the building machine.
    */
-  machineUsage?: MachineUsage;
+  computerUsage?: ComputerUsage;
   /**
    * Mount a private copy of each host directory. Changes in the guest are
    * never written back.
@@ -170,7 +170,7 @@ export interface InternalNodeOptions extends InternalOptions {
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
 }
 
-export type NodeMachineOptions = NodeComputerOptions & InternalNodeOptions;
+export type AllNodeOptions = NodeComputerOptions & InternalNodeOptions;
 
 export const NODE_OPTIONS: Names<NodeComputerOptions> = {
   ...COMPUTER_OPTIONS, enableTcpNetwork: true, enableUdpNetwork: true, publishTcpListeners: true,
@@ -178,21 +178,21 @@ export const NODE_OPTIONS: Names<NodeComputerOptions> = {
 };
 
 /** The arguments for `new NodeComputer(...)` from all options in one object. */
-export const nodeOptions = (all: NodeMachineOptions = {}) => splitOptions<NodeComputerOptions, InternalNodeOptions>(all, NODE_OPTIONS);
+export const nodeOptions = (all: AllNodeOptions = {}) => splitOptions<NodeComputerOptions, InternalNodeOptions>(all, NODE_OPTIONS);
 
 export type NodeImageSource =
   | ImageSource
   /** The absolute path of an image that is not compressed. It is read in pieces,
    * which are checked with `integrity`, and must not change meanwhile. */
   | { file: string; integrity?: ImageIntegrity }
-  /** No image: programs see the files of this computer, as they are. */
+  /** No image: programs see the files of the host system, as they are. */
   | "host";
 
 export type NodeStartOptions = StartOptions<NodeImageSource>;
 
 /** The same, with what only our own code uses. */
-export interface NodeMachineStartOptions extends StartOptions<NodeImageSource, SavedComputer, MachineLazyFiles> {
-  lazyFiles?: MachineLazyFiles & {
+export interface InternalNodeStartOptions extends StartOptions<NodeImageSource, SavedComputer, InternalLazyFiles> {
+  lazyFiles?: InternalLazyFiles & {
     /**
      * Fetch these files from other addresses than the image records, each when
      * a program first reads it. Nothing else is fetched. An address can be a
@@ -222,7 +222,7 @@ export class NodeComputer extends Computer {
   constructor(options: NodeComputerOptions = {}, internal: InternalNodeOptions = {}) {
     super();
     checkNames("NodeComputer", options, NODE_OPTIONS);
-    setMachine(this, new NodeMachine({ ...options, ...internal }));
+    setInternals(this, new NodeComputerInternals({ ...options, ...internal }));
   }
 
   /** Start the computer. Programs can run once this resolves (`spawn`). */
@@ -236,8 +236,8 @@ export class NodeComputer extends Computer {
   exportBootableImage(path: string): Promise<{ length: number }> { return internals(this).exportBootableImage(path); }
 }
 
-/** The machine behind a `NodeComputer`; see `internals()`. */
-export class NodeMachine extends Machine<MainToKernelMessage> {
+/** What is behind a `NodeComputer`; see `internals()`. */
+export class NodeComputerInternals extends ComputerInternals<MainToKernelMessage> {
   protected readonly hostName = "NodeComputer";
   private worker!: NodeThreadWorker;
   private readonly openHostFiles = new HostFileTable();
@@ -253,37 +253,37 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
   private sdkToolDelegation?: Promise<SdkToolDelegationService>;
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
-  protected options: NodeMachineOptions;
+  protected options: AllNodeOptions;
   /** The most memory of one program. */
   private readonly maxPages: number;
   /** Its disk may need longer at the end. */
   private saved = false;
 
-  constructor(options: NodeMachineOptions) {
+  constructor(options: AllNodeOptions) {
     super();
     this.options = options;
     this.maxPages = programMemoryPages(options.maxProgramMemoryBytes) ?? NODE_MAX_PAGES;
   }
 
   /** Start the computer. Programs can run once this resolves (`spawn`). */
-  start(options: NodeMachineStartOptions): Promise<void> {
+  start(options: InternalNodeStartOptions): Promise<void> {
     return this.starting((begin, canceled) => this.startFrom(options, begin, canceled));
   }
 
-  private async startFrom(options: NodeMachineStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
+  private async startFrom(options: InternalNodeStartOptions, begin: () => void, canceled: AbortSignal): Promise<void> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.ownedJobLifetime.token.closed) throw new Error("Previous kernel worker namespace is still active");
     const { from, savedComputer, lazyFiles = {}, nosuid } = options;
-    const machine = this.options;
-    if (machine.enableTcpNetwork && machine.offlineEgressLink) {
-      throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
+    const computer = this.options;
+    if (computer.enableTcpNetwork && computer.offlineEgressLink) {
+      throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a computer has one egress link");
     }
-    if (machine.enableUdpNetwork && !machine.enableTcpNetwork) {
+    if (computer.enableUdpNetwork && !computer.enableTcpNetwork) {
       throw new Error("enableUdpNetwork needs enableTcpNetwork, whose egress link carries it");
     }
     if (from === "host") {
       for (const [name, value] of Object.entries({
-        lazyFiles: options.lazyFiles, nosuid, savedComputer, sessionSeedTrees: machine.sessionSeedTrees?.length || undefined,
+        lazyFiles: options.lazyFiles, nosuid, savedComputer, sessionSeedTrees: computer.sessionSeedTrees?.length || undefined,
       })) {
         if (value !== undefined) throw new Error(`${name} needs an image`);
       }
@@ -345,7 +345,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
       this.failActiveComputer(error);
       this.reportWorkerFailure(`kernel worker error: ${error.message}`);
     });
-    // The supervisor fails with the machine: without it no process Worker
+    // The supervisor fails with the computer: without it no process Worker
     // can start or be watched.
     const supervisorFailed = (reason: string): void => {
       if (this.supervisor !== supervisor || this.kernelWorkerExitExpected || this.kernelFatalError !== null) return;
@@ -359,7 +359,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     this.worker.on("exit", (code) => {
       jobLifetime.close();
       if (this.worker !== worker) return;
-      // The supervisor's Workers belong to this machine: end them with it.
+      // The supervisor's Workers belong to this computer: end them with it.
       void this.terminateWorker().catch(() => {});
       this.workerStarted = false;
       this.initialized = false;
@@ -375,15 +375,15 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
 
     try {
       await this.startKernel(() => {
-        const profile = machine.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
-          : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(machine.kernelMaxPages) };
-        this.maxVfsFileReadBytes = selectVfsFileReadBytes(machine.maxVfsFileReadBytes, machine.kernelMaxPages);
-        const building = machine.imageBuildDeterminism !== undefined;
+        const profile = computer.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
+          : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(computer.kernelMaxPages) };
+        this.maxVfsFileReadBytes = selectVfsFileReadBytes(computer.maxVfsFileReadBytes, computer.kernelMaxPages);
+        const building = computer.imageBuildDeterminism !== undefined;
         const initMsg: MainToKernelMessage = {
           ...this.startMessage(profile, {
             maxMemoryPages: this.maxPages,
-            maxProcessMemoryBytes: machine.maxProcessMemoryBytes
-              ?? (machine.maxWorkers ?? DEFAULT_MAX_WORKERS) * this.maxPages * WASM_PAGE_SIZE,
+            maxProcessMemoryBytes: computer.maxProcessMemoryBytes
+              ?? (computer.maxWorkers ?? DEFAULT_MAX_WORKERS) * this.maxPages * WASM_PAGE_SIZE,
           }),
           kernelWasmBytes: wasmBytes,
           supervisorPort: supervisorChannel.port1,
@@ -396,17 +396,17 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
             ...image,
             lazyAssetSources: lazyFiles.sources?.slice(),
             openHostFiles: this.openHostFiles.memory,
-            extraMounts: machine.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
-            sessionSeedTrees: machine.sessionSeedTrees?.map(({ sourcePath, destinationPath }) => ({ sourcePath, destinationPath })),
-            enableTcpNetwork: machine.enableTcpNetwork,
-            enableUdpNetwork: machine.enableUdpNetwork,
-            offlineEgressLink: machine.offlineEgressLink,
-            publishTcpListeners: machine.publishTcpListeners,
-            kgpuWebGL2Factory: machine.kgpuWebGL2Factory,
-            displayPort: machine.displayPort,
-            imageBuildDeterminism: validImageBuildDeterminism(machine.imageBuildDeterminism),
-            cpuCount: machine.cpuCount ?? (building ? 1 : availableParallelism()),
-            machineUsage: machine.machineUsage ?? (building ? undefined : "host"),
+            extraMounts: computer.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
+            sessionSeedTrees: computer.sessionSeedTrees?.map(({ sourcePath, destinationPath }) => ({ sourcePath, destinationPath })),
+            enableTcpNetwork: computer.enableTcpNetwork,
+            enableUdpNetwork: computer.enableUdpNetwork,
+            offlineEgressLink: computer.offlineEgressLink,
+            publishTcpListeners: computer.publishTcpListeners,
+            kgpuWebGL2Factory: computer.kgpuWebGL2Factory,
+            displayPort: computer.displayPort,
+            imageBuildDeterminism: validImageBuildDeterminism(computer.imageBuildDeterminism),
+            cpuCount: computer.cpuCount ?? (building ? 1 : availableParallelism()),
+            computerUsage: computer.computerUsage ?? (building ? undefined : "host"),
           },
         };
         const transfer: Transferable[] = [
@@ -454,20 +454,20 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
 
   /**
    * Create each missing `seedFromImage` mount's host directory from the
-   * image, read through a machine of its own that starts from the same image
-   * with no mounts and is gone before this machine starts.
+   * image, read through a computer of its own that starts from the same image
+   * with no mounts and is gone before this computer starts.
    */
-  private async seedMountsFromImage(start: NodeMachineStartOptions, canceled: AbortSignal): Promise<void> {
+  private async seedMountsFromImage(start: InternalNodeStartOptions, canceled: AbortSignal): Promise<void> {
     const missing = (this.options.extraMounts ?? []).filter(
       (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
     );
     if (missing.length === 0) return;
     if (start.from === "host") throw new Error("seedFromImage needs an image");
     if (start.savedComputer !== undefined) {
-      throw new Error("seedFromImage cannot read a saved computer: a second machine would share its storage");
+      throw new Error("seedFromImage cannot read a saved computer: a second one would share its storage");
     }
     const { rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages } = this.options;
-    const reader = new NodeMachine({
+    const reader = new NodeComputerInternals({
       rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages, exchange: { activation: "off" },
     });
     try {
@@ -498,7 +498,7 @@ export class NodeMachine extends Machine<MainToKernelMessage> {
     }
     this.shuttingDown = true;
     await this.closeLinuxService();
-    // Native tools still running for guests end with the machine.
+    // Native tools still running for guests end with the computer.
     await this.sdkToolDelegation?.then((service) => service.close()).catch(() => {});
     this.sdkToolDelegation = undefined;
     let gracefulDetachFailure: string | undefined;

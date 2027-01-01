@@ -1,5 +1,5 @@
 /** What a computer's owner can learn of its processes: the types, and how to
- * read them from the kernel's answers (`machine_request_wire`). */
+ * read them from the kernel's answers (`computer_request_wire`). */
 import { AnswerReader, joinPieces } from "../shared/request-record";
 
 /** One process of the computer. */

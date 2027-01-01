@@ -24,7 +24,7 @@ import {
 // Boots the full shell built with optional compilers
 // (`./run.sh local-build --with-package-group compilers-extra`,
 // docs/package-management.md "Optional shell packages") and runs each
-// compiler's existing check in that one machine: Fortran and Zig as in
+// compiler's existing check in that one computer: Fortran and Zig as in
 // partial-image.test.ts, Swift as in sdk/swift/test/guest-swift.ts and D as in
 // sdk/d/test/guest-dub.ts. Skipped unless the published shell records
 // optional packages; KANDELO_REQUIRE_EXTENDED_SHELL=1 makes that a failure.
@@ -91,7 +91,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     }
   });
 
-  it("runs every optional compiler in one machine", async () => {
+  it("runs every optional compiler in one computer", async () => {
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];

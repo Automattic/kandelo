@@ -1,20 +1,20 @@
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { typePhysicalText } from "./support/physical-typing";
 import { runTerminalCommand } from "./support/terminal-command";
-import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
+import { expectComputerProgramExit, showsAfterExitPrompt } from "./support/computer-program-exit";
 import { painted, isLauncher, type Rect } from "./support/scummvm-paint";
 
 test.use({ headless: true });
 
-const canvas = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
-const owner = async (page: Page) => Number(await page.locator(".kmachine-primary .kmodeset-surface")
+const canvas = (page: Page) => page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
+const owner = async (page: Page) => Number(await page.locator(".kcomputer-view-primary .kmodeset-surface")
   .getAttribute("data-kms-owner-pid"));
 
 async function showDemo(page: Page) {
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   await setInternalsOpen(page, false);
   const demo = page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true });
   if ((await demo.getAttribute("aria-current")) !== "true") await demo.click();
@@ -26,7 +26,7 @@ test.describe("ScummVM's Wayland GLES launcher inside shared Sway", () => {
 
   test("paints the launcher, handles its dialog and quits without taking the compositor's DRM master", async ({ page }) => {
     test.setTimeout(480_000);
-    await gotoMachine(page, "sway");
+    await gotoComputer(page, "sway");
     await showDemo(page);
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
@@ -136,13 +136,13 @@ test.describe("ScummVM's Wayland GLES launcher inside shared Sway", () => {
     await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
 
-    // Sway is the program the machine terminal's login shell exec'd, so no
+    // Sway is the program the computer terminal's login shell exec'd, so no
     // shell waited for it and `$?` in the shell after it is not its status
     // (ruling C1); the boot log reports the status the kernel gave at its
     // exit. Keys typed before the after-exit shell starts reach no process,
     // so the report below waits for that shell's prompt (on WebKit the
     // former `$?` line was typed into the gap and lost its first letters).
-    await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+    await expectComputerProgramExit(page, "/usr/bin/sway", 0);
     await setInternalsOpen(page, false);
     await expect.poll(async () => showsAfterExitPrompt(
       await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText()),

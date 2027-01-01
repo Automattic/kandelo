@@ -312,7 +312,7 @@ changed the bytes in place. A computer that starts from an image it keeps
 elsewhere, and whose first record was torn, begins again by itself: nothing was
 on its disk yet.
 
-After it mounts the disk, the page reads the machine that the image describes
+After it mounts the disk, the page reads the computer that the image describes
 from the disk's own `/etc/kandelo/demo.json`. The computer's Library record,
 `computer.json`, holds one more thing that the disk cannot say: the addresses
 of files that load on demand, when the page served them from somewhere else
@@ -422,10 +422,10 @@ root replica leaves publication uncertain and stops the writer until reopen.
 Use a disposable computer and a disposable storage device. Record the
 computer model, storage model and firmware, connection, OS build, host
 runtime version, and hashes of the candidate kernel, host bundle and image.
-The witness needs a separate power source. Record the witness computer and
+The witness needs a separate power source. Record the witness system and
 the independently controlled switched outlet or DC relay used to cut power
-to both the test machine and any separately powered storage. Remove battery
-backup from the test path, or use a test machine with no battery. Use a
+to both the system under test and any separately powered storage. Remove battery
+backup from the test path, or use a system with no battery. Use a
 supported electrical switching device sized for the equipment.
 
 Start from a fresh saved computer. Run a guest workload that records

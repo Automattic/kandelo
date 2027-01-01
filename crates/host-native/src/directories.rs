@@ -1,4 +1,4 @@
-//! Directories of this machine that the guest's kernel mounts.
+//! Directories of the host system that the guest's kernel mounts.
 //!
 //! The kernel owns paths, mount routing, file positions and what guests set on
 //! a file (`runtime_core::hostdir`). It asks for one entry of a directory it
@@ -69,7 +69,7 @@ fn stat_bytes(stat: &WasmStat) -> [u8; STAT_BYTES] {
     )
 }
 
-/// This machine numbers errors its own way.
+/// The host system numbers errors its own way.
 fn errno(error: impl Into<std::io::Error>) -> Errno {
     let Some(error) = rustix::io::Errno::from_io_error(&error.into()) else {
         return Errno::EIO;
@@ -247,7 +247,7 @@ impl Directories {
         Ok(self.issue(file))
     }
 
-    /// Append as this machine's own programs do.
+    /// Append as programs outside Kandelo do.
     fn append(&self, handle: i64, bytes: &[u8]) -> Answer<usize> {
         let mut file = self.file(handle)?;
         // WHY only for this write: the kernel decides for each write whether

@@ -1,6 +1,6 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 // Exercise the packaged guest runtime on each browser host, through the
@@ -37,7 +37,7 @@ function shellQuote(value: string): string {
 
 test("packaged Node compatibility supports ESM, isolated vm, zstd and async children", async ({ page }) => {
   test.setTimeout(420_000);
-  await gotoMachineOrSkip(page, "node");
+  await gotoComputerOrSkip(page, "node");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 180_000 });
   await expect.poll(
     () => page.locator(".xterm-rows").first().textContent(),

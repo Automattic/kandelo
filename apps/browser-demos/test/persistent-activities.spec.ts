@@ -1,9 +1,9 @@
 import { expect, type Page } from "../playwright-test";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
-import { expectRunningMachineAudio } from "./support/machine-audio";
+import { expectRunningComputerAudio } from "./support/computer-audio";
 
 const sharewareHash = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771";
 
@@ -41,7 +41,7 @@ async function doomKeys(page: Page, keys: string[]) {
 
 test("the normal user home persists on the root filesystem while temporary files reset", async ({ page }) => {
   test.setTimeout(240000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });
   await shell(page);
   await runTerminalCommand(page, "set -eu; test \"$(id -u)\" = 1000; test \"$(stat -c '%u:%g:%a' \"$HOME\")\" = 1000:1000:755; test \"$(stat -c %a /root)\" = 700; test \"$(stat -c %d \"$HOME\")\" = \"$(stat -c %d /srv)\"; printf 'home-saved\\n' > \"$HOME/home-note\"; ln \"$HOME/home-note\" /home/projects/home-link; printf 'temporary\\n' > /tmp/home-test; sync");
@@ -63,7 +63,7 @@ for (const initialProfile of ["shell", "doom"]) test(`Doom menu saves survive qu
     await expect(page.locator(".kshell-host:visible .xterm-rows")).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 30000 });
     await page.getByRole("button", { name: "Graphics", exact: true }).click();
   };
-  await page.goto(await machineUrl(page, initialProfile));
+  await page.goto(await computerUrl(page, initialProfile));
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });
   if (initialProfile === "shell") await startDoom(page);
   await expectDoom(page);
@@ -125,9 +125,9 @@ for (const initialProfile of ["shell", "doom"]) test(`Doom menu saves survive qu
 test("Doom activity reads the same WAD and starts with music after a persistent shell refresh", async ({ page }, testInfo) => {
   test.setTimeout(420000);
   page.setDefaultTimeout(30000);
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });
-  const computerUrl = page.url();
+  const savedUrl = page.url();
   await startDoom(page);
   await expectDoom(page);
   await shell(page);
@@ -138,7 +138,7 @@ test("Doom activity reads the same WAD and starts with music after a persistent 
   // may be downloaded again after a restart. What the program reads must match.
   await page.reload();
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });
-  expect(page.url()).toBe(computerUrl);
+  expect(page.url()).toBe(savedUrl);
   await shell(page);
   const after = await runTerminalCommand(page, "sha256sum /usr/share/doom/doom1.wad; wc -c /usr/share/doom/doom1.wad");
   expect(after.exitCode).toBe(0);
@@ -146,7 +146,7 @@ test("Doom activity reads the same WAD and starts with music after a persistent 
   await startDoom(page);
   await expectDoom(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 30000 });
-  await expectRunningMachineAudio(page, 30000);
+  await expectRunningComputerAudio(page, 30000);
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/persistent-doom-recovered-${testInfo.project.name}.png`) });
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.locator(".kshell-host:visible .xterm-rows")).not.toContainText("GENMIDI not found");

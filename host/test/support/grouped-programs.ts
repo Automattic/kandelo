@@ -1,6 +1,6 @@
 /**
  * C programs that check, from the inside, what a memory group promises its
- * programs, and how a test runs one on a machine. Node and browser tests share
+ * programs, and how a test runs one on a computer. Node and browser tests share
  * them; the browser page imports this file, so it uses no Node module.
  */
 import type { DestroyProgressEvent } from "../../src/owner/messages";
@@ -17,7 +17,7 @@ export interface GroupedProgram {
   readonly flags?: readonly string[];
   readonly args?: readonly string[];
   readonly env?: readonly string[];
-  /** What to set to `once` for the whole machine. */
+  /** What to set to `once` for the whole computer. */
   readonly fault?: string;
   /** What it prints when all is well. */
   readonly prints: readonly string[];
@@ -107,7 +107,7 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
 export const HOLDER: GroupedProgram = { name: "inspection", prints: [] };
 
 /** What a test needs of a `NodeComputer` or a `BrowserComputer`. */
-export interface GroupedMachine {
+export interface GroupedComputer {
   spawn(path: string, argv: string[], options: {
     memoryGroup?: MemoryGroupLaunch;
     env: string[];
@@ -124,7 +124,7 @@ export interface GroupedRun {
   readonly stderr: string;
 }
 
-/** Hears what the programs of a machine say, and answers them. */
+/** Hears what the programs of a computer say, and answers them. */
 export class GroupedConsole {
   #stdout = "";
   #stderr = "";
@@ -142,10 +142,10 @@ export class GroupedConsole {
 
   /** Start `HOLDER` in `memoryGroup`, which keeps the group while others come
    * and go. Resolves to its pid and exit once it has all that it needs. */
-  async hold(machine: GroupedMachine, memoryGroup: MemoryGroupLaunch): Promise<{ pid: number; exit: Promise<number> }> {
+  async hold(computer: GroupedComputer, memoryGroup: MemoryGroupLaunch): Promise<{ pid: number; exit: Promise<number> }> {
     const ready = Promise.withResolvers<void>();
     this.#hear = (line) => { if (line === "inspection-ready") ready.resolve(); };
-    const held = await machine.spawn(`/bin/${HOLDER.name}`, [HOLDER.name], { memoryGroup, env: [], stdin: "open" });
+    const held = await computer.spawn(`/bin/${HOLDER.name}`, [HOLDER.name], { memoryGroup, env: [], stdin: "open" });
     await ready.promise;
     return held;
   }
@@ -153,22 +153,22 @@ export class GroupedConsole {
   /** Run the file `path` for `program`, in `memoryGroup`, or in a memory of
    * its own if that is `null`. */
   async run(
-    machine: GroupedMachine, program: GroupedProgram, path: string, memoryGroup: MemoryGroupLaunch | null = groupOf(program),
+    computer: GroupedComputer, program: GroupedProgram, path: string, memoryGroup: MemoryGroupLaunch | null = groupOf(program),
   ): Promise<GroupedRun> {
     this.#stdout = this.#stderr = this.#line = "";
     const pid = Promise.withResolvers<number>();
     this.#hear = (line) => {
       const answer = program.answers?.find(([asks]) => asks.test(line))?.[1];
-      if (answer !== undefined) void pid.promise.then((pid) => machine.appendStdinData(pid, new TextEncoder().encode(answer)));
+      if (answer !== undefined) void pid.promise.then((pid) => computer.appendStdinData(pid, new TextEncoder().encode(answer)));
     };
     const argv = [`grouped-sdk-${program.name}`, ...program.args ?? []];
     // `exec` and its kin tell a first run by its number of arguments.
     if (program.source?.startsWith("exec-")) argv.splice(1, 0, "0");
-    const started = await machine.spawn(path, argv, {
+    const started = await computer.spawn(path, argv, {
       ...(memoryGroup && { memoryGroup }), env: [...program.env ?? []], stdin: "open",
     });
     pid.resolve(started.pid);
-    const status = await inTime(program, machine, started.exit);
+    const status = await inTime(program, computer, started.exit);
     this.#hear = undefined;
     return { status, stdout: this.#stdout, stderr: this.#stderr };
   }
@@ -178,7 +178,7 @@ export class GroupedConsole {
 const MOST_MS = 120_000;
 
 /** A program that hangs says nothing by itself, so this asks the kernel. */
-async function inTime(program: GroupedProgram, machine: GroupedMachine, exit: Promise<number>): Promise<number> {
+async function inTime(program: GroupedProgram, computer: GroupedComputer, exit: Promise<number>): Promise<number> {
   const after = <T>(ms: number, value: T) => new Promise<T>((resolve) => { setTimeout(resolve, ms, value); });
   const status = await Promise.race([exit, after(MOST_MS, undefined)]);
   if (status !== undefined) return status;
@@ -186,7 +186,7 @@ async function inTime(program: GroupedProgram, machine: GroupedMachine, exit: Pr
     `${what}: ${JSON.stringify(await Promise.race([answer, after(5_000, "the kernel does not answer")]),
       (_key, value: unknown) => typeof value === "bigint" ? Number(value) : value)}`;
   throw new Error([`${program.name} did not end within ${MOST_MS} ms`,
-    await ask("processes", machine.enumProcs()), await ask("groups", machine.getMemoryGroupUsage())].join("; "));
+    await ask("processes", computer.enumProcs()), await ask("groups", computer.getMemoryGroupUsage())].join("; "));
 }
 
 export function groupOf({ groupPages = 2048, processes = 8, tasks = 1024 }: GroupedProgram): MemoryGroupLaunch {
@@ -196,34 +196,34 @@ export function groupOf({ groupPages = 2048, processes = 8, tasks = 1024 }: Grou
 /** Resolves to whether process `pid` is gone. A host hears of an exit first: its
  * Workers may still be stopping, and the kernel reaps it next. A list of
  * processes would hide a zombie. */
-export async function reaped(machine: { readFileFromVfs(path: string): Promise<Uint8Array | null> }, pid: number): Promise<boolean> {
+export async function reaped(computer: { readFileFromVfs(path: string): Promise<Uint8Array | null> }, pid: number): Promise<boolean> {
   for (const deadline = Date.now() + 10_000;;) {
-    if (await machine.readFileFromVfs(`/proc/${pid}/stat`) === null) return true;
+    if (await computer.readFileFromVfs(`/proc/${pid}/stat`) === null) return true;
     if (Date.now() > deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 
-/** Destroys `machine`. Resolves to whether the Workers of its programs ended by
+/** Destroys `computer`. Resolves to whether the Workers of its programs ended by
  * themselves, before the host had to end them. */
-export async function endsByItself(machine: {
+export async function endsByItself(computer: {
   subscribeDestroyProgress(hear: (event: DestroyProgressEvent) => void): () => void;
   destroy(): Promise<void>;
 }): Promise<boolean> {
   let last: DestroyProgressEvent | undefined;
-  machine.subscribeDestroyProgress((event) => { last = event; });
-  await machine.destroy();
-  // A machine without programs reports nothing.
+  computer.subscribeDestroyProgress((event) => { last = event; });
+  await computer.destroy();
+  // A computer without programs reports nothing.
   return last === undefined || (last.phase === "draining" && last.completed === last.total);
 }
 
 /** The groups that are left once `done` accepts them. A program's place goes
  * back just after its exit. */
 export async function groupsAfter(
-  machine: GroupedMachine, done: (groups: readonly MemoryGroupUsage[]) => boolean,
+  computer: GroupedComputer, done: (groups: readonly MemoryGroupUsage[]) => boolean,
 ): Promise<readonly MemoryGroupUsage[]> {
   for (const deadline = Date.now() + 20_000;;) {
-    const groups = await machine.getMemoryGroupUsage();
+    const groups = await computer.getMemoryGroupUsage();
     if (done(groups) || Date.now() > deadline) return groups;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }

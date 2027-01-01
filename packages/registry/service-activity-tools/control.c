@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
     uid_t caller = getuid();
     struct passwd *account = getpwnam("maker");
     if (geteuid() != 0 || (caller != 0 && (!account || account->pw_uid != caller))) {
-        fputs("Only the machine's maker account may control its service activities\n", stderr);
+        fputs("Only the computer's maker account may control its service activities\n", stderr);
         return 1;
     }
     const char *directories[] = { "/", "/usr", "/usr/libexec", "/etc", "/etc/dinit.d", "/etc/kandelo", "/run", "/run/kandelo-services", NULL };

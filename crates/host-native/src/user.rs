@@ -4,12 +4,12 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_shared::machine_request_wire::LAST;
-use wasm_posix_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, machine_request_wire};
-use wasm_posix_shared::machine_request_wire::run_program;
+use wasm_posix_shared::computer_request_wire::LAST;
+use wasm_posix_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, computer_request_wire};
+use wasm_posix_shared::computer_request_wire::run_program;
 use wasmtime::{Instance, SharedMemory, Store};
 
-use crate::machine::call;
+use crate::computer::call;
 use crate::{KernelHost, check, read, u32_at, write};
 
 /// What the user does while the guest runs.
@@ -20,9 +20,9 @@ pub enum Action {
     Key(String),
     /// Press and release the left button at a point of a 640 x 400 screen.
     Click(f32, f32),
-    /// Print a file of the machine.
+    /// Print a file of the computer.
     Print(String),
-    /// Write a text to a file of the machine.
+    /// Write a text to a file of the computer.
     Write(String, String),
     /// Send a process a signal.
     Signal(u32, u32),
@@ -83,7 +83,7 @@ pub struct User {
 /// The only request of this kind at a time.
 const REQUEST: u32 = 1;
 /// The one for the first program, which only a host may ask for.
-const PROGRAM: u32 = machine_request_wire::FIRST_HOST_REQUEST;
+const PROGRAM: u32 = computer_request_wire::FIRST_HOST_REQUEST;
 
 /// The kernel, with memory for one request to it.
 pub struct Kernel<'a> {
@@ -95,7 +95,7 @@ pub struct Kernel<'a> {
 
 impl Kernel<'_> {
     /// Ask for something, about the file `path` if it is about one. Returns
-    /// what `kernel_machine_request` answered last.
+    /// what `kernel_computer_request` answered last.
     fn ask(&mut self, id: u32, kind: u32, path: &str, values: [u64; 4], body: &[u8]) -> Result<i32> {
         let words = [kind, path.len() as u32].into_iter().flat_map(u32::to_le_bytes);
         let mut record: Vec<u8> = words.chain(values.into_iter().flat_map(u64::to_le_bytes)).collect();
@@ -103,17 +103,17 @@ impl Kernel<'_> {
         record.extend_from_slice(body);
         let mut result = 0;
         for piece in record.chunks(MIN_CHANNEL_SIZE) {
-            check("ask the machine", result)?;
+            check("ask the computer", result)?;
             write(self.memory, self.scratch.into(), piece)?;
             let request = (id, piece.len() as u32, self.scratch, MIN_CHANNEL_SIZE as u32);
-            result = call(self.store, self.instance, "kernel_machine_request", request)?;
+            result = call(self.store, self.instance, "kernel_computer_request", request)?;
         }
         Ok(result)
     }
 
     /// More of the answer to request `id`.
     fn answer(&mut self, id: u32) -> Result<i32> {
-        call(self.store, self.instance, "kernel_machine_answer", (id, self.scratch, MIN_CHANNEL_SIZE as u32))
+        call(self.store, self.instance, "kernel_computer_answer", (id, self.scratch, MIN_CHANNEL_SIZE as u32))
     }
 }
 
@@ -133,14 +133,14 @@ impl User {
             body.extend(text);
         }
         let values = [handle, body.len() as u64, 0, 0];
-        let given = kernel.ask(PROGRAM, machine_request_wire::KIND_RUN_PROGRAM, "", values, &body)?;
+        let given = kernel.ask(PROGRAM, computer_request_wire::KIND_RUN_PROGRAM, "", values, &body)?;
         ensure!(given == 4, "the kernel made no process ({given})");
         let pid = u32_at(&read(kernel.memory, kernel.scratch.into(), 4)?, 0);
         self.program = Some(Vec::new());
         if !self.actions.iter().any(|action| matches!(action, Action::Input(..))) {
             // It reads nothing.
             let values = [pid.into(), 0, 1, 0];
-            self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, b"", Answer::Print(0))?;
+            self.request(kernel, computer_request_wire::KIND_GIVE_INPUT, "", values, b"", Answer::Print(0))?;
         }
         Ok(pid)
     }
@@ -187,7 +187,7 @@ impl User {
             None => {}
             Some(Action::Paste(text)) => {
                 let values = [text.len() as u64, 0, 0, 0];
-                self.request(kernel, machine_request_wire::KIND_OFFER_TEXT, "", values, text.as_bytes(), Answer::Pasted)?;
+                self.request(kernel, computer_request_wire::KIND_OFFER_TEXT, "", values, text.as_bytes(), Answer::Pasted)?;
             }
             Some(Action::Key(code)) => {
                 let events = [host_input_wire::KEY_DOWN, 0].map(|flags| host_input_wire::Record::key(flags, code, ""));
@@ -202,19 +202,19 @@ impl User {
             }
             Some(Action::Print(path)) => {
                 let values = [0, u32::MAX.into(), 0, 0];
-                self.request(kernel, machine_request_wire::KIND_READ_FILE, path, values, b"", Answer::Print(size_of::<WasmStat>()))?;
+                self.request(kernel, computer_request_wire::KIND_READ_FILE, path, values, b"", Answer::Print(size_of::<WasmStat>()))?;
             }
             Some(Action::Write(path, text)) => {
                 let values = [0o644, text.len() as u64, 0, 0];
-                self.request(kernel, machine_request_wire::KIND_WRITE_FILE, path, values, text.as_bytes(), Answer::Print(0))?;
+                self.request(kernel, computer_request_wire::KIND_WRITE_FILE, path, values, text.as_bytes(), Answer::Print(0))?;
             }
             Some(Action::Signal(pid, signum)) => {
                 let values = [(*pid).into(), (*signum).into(), 0, 0];
-                self.request(kernel, machine_request_wire::KIND_SIGNAL, "", values, b"", Answer::Print(0))?;
+                self.request(kernel, computer_request_wire::KIND_SIGNAL, "", values, b"", Answer::Print(0))?;
             }
             Some(Action::Input(pid, text)) => {
                 let values = [(*pid).into(), text.len() as u64, 1, 0];
-                self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, text.as_bytes(), Answer::Print(0))?;
+                self.request(kernel, computer_request_wire::KIND_GIVE_INPUT, "", values, text.as_bytes(), Answer::Print(0))?;
             }
         }
         Ok(())
@@ -228,7 +228,7 @@ impl User {
             length += event.encode(&mut records[length..]).context("event is too long")?;
         }
         let values = [length as u64, 0, 0, 0];
-        self.request(kernel, machine_request_wire::KIND_REPORT_INPUT, "", values, &records[..length], Answer::Print(0))
+        self.request(kernel, computer_request_wire::KIND_REPORT_INPUT, "", values, &records[..length], Answer::Print(0))
     }
 
     /// [`Kernel::ask`], for something the user does.
@@ -249,7 +249,7 @@ impl User {
     /// returned last. A notice says when there is more.
     fn take_answer(&mut self, mut kernel: Kernel, mut count: i32) -> Result<()> {
         while let Some(answer) = self.asked && count != -(Errno::EAGAIN as i32) {
-            let given = check("ask the machine", count)?;
+            let given = check("ask the computer", count)?;
             let bytes = read(kernel.memory, kernel.scratch.into(), (given & !LAST) as usize)?;
             match answer {
                 Answer::Print(skip) => std::io::stdout().write_all(&bytes[skip..])?,
@@ -283,7 +283,7 @@ impl User {
                 continue;
             }
             ensure!(
-                field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_MACHINE_REQUEST,
+                field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_COMPUTER_REQUEST,
                 "a notice nobody asked for"
             );
             let mut kernel = Kernel { store: &mut *store, instance, memory, scratch };

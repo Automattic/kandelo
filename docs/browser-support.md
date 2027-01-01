@@ -20,7 +20,7 @@ ZIP generation writes sequentially with backpressure to a browser save
 picker, or buffers up to 256 MB for a normal download. Cancellation aborts
 the writer; read failures fail the archive. One kind does not: a file whose
 bytes are not in the image and cannot be fetched. The kernel answers a read of
-it with `ENODATA` (`machine_request_wire`), which it never does for a file whose
+it with `ENODATA` (`computer_request_wire`), which it never does for a file whose
 contents were written or changed. The export leaves such a file out, counts it
 in its message, and names it in `MISSING-FILES.txt` in the ZIP. The live traversal does not freeze
 the guest or produce a bootable image. See the [user guide](../docs-site/guide/moving-files.md#download-files-as-a-zip)
@@ -29,7 +29,7 @@ the download controls are browser-only.
 
 The default is **Added and changed files**. The kernel says for each entry of a
 folder whether the computer made or changed it since it was made of its image
-(`KIND_LIST_DIRECTORY` in `machine_request_wire`), which it knows from the disk
+(`KIND_LIST_DIRECTORY` in `computer_request_wire`), which it knows from the disk
 alone ([which files a computer changed](persistence-durability.md#which-files-a-computer-changed)).
 So this works for computers of older versions too, and nothing that is left out
 is read or downloaded. A file counts as changed once it was written, even if its
@@ -157,7 +157,7 @@ Main Thread (BrowserComputer)              Kernel Worker
 ├── Local virtual network                ├── POSIX socket routing
 ├── App clients (MySQL, Redis)           ├── Process lifecycle (fork/exec/clone/exit)
 │   └── async pipe ops ────────────────> ├── Process sub-worker creation
-│                                        ├── HTTP client for servers in the machine
+│                                        ├── HTTP client for servers in the computer
 │                                        ├── Exec reads binaries from VFS
 └──── MessagePort (RPC) ───────────────> └── Blocking retry management
                                                     │
@@ -227,11 +227,11 @@ Native Safari has not been checked for this reproduction.
   not establish release acceptance of the new source candidate.
 - **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserComputer` a pre-built VFS image, the main thread transfers its bytes to the kernel worker, which zstd-decodes them, and the kernel parses the image and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
-  `BrowserMachine`'s methods (`writeFileToVfs`,
+  `BrowserComputerInternals`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
   `readFileSnapshotFromVfs` to restore a file later). The owning
   worker passes those to the kernel as
-  [requests](architecture.md#requests-of-the-machines-owner), so live guests see
+  [requests](architecture.md#requests-of-the-computers-owner), so live guests see
   the change and the main thread never touches filesystem state. On both hosts,
   Rust syncs rootfs persistence after the last bytes of `writeFileToVfs` and
   before the answer. A journal or storage-flush failure rejects the
@@ -241,7 +241,7 @@ Native Safari has not been checked for this reproduction.
   `close` keep their POSIX writeback semantics; guests needing a durability
   boundary still use `fsync`, `fdatasync`, or `sync`.
   Reads follow the same rule. `readFileFromVfs`, `readDirFromVfs` and
-  `statVfsPath` ask the worker (both `BrowserMachine` and `NodeMachine`
+  `statVfsPath` ask the worker (both `BrowserComputerInternals` and `NodeComputerInternals`
   implement them), and they are the only way `ActiveComputer.readFile`,
   `readDir`, `stat` and the process list's uid-to-name lookup reach the
   filesystem. There is no synchronous filesystem handle on the kernel object
@@ -251,29 +251,29 @@ Native Safari has not been checked for this reproduction.
   empty listing. The process list comes from `enumProcs`; directory and
   metadata inspection also expose live `/proc` and `/dev` entries.
   Files, directory snapshots and path metadata are
-  [requests that the kernel reads and answers](architecture.md#requests-of-the-machines-owner),
+  [requests that the kernel reads and answers](architecture.md#requests-of-the-computers-owner),
   using the same component-wise namespace walker as guest syscalls.
   This follows links across rootfs, tmpfs and Node foreign mounts. Directory
   entries retain their own symlink type/target and current uid/gid; `stat`
   follows the final link. Inspection uses root credentials from the immutable
   reserved init record without creating a process or borrowing guest file
   descriptors.
-  `subscribeVfsChanges(prefix, cb)` reports what programs of the machine change,
+  `subscribeVfsChanges(prefix, cb)` reports what programs of the computer change,
   on both hosts. On Node.js it does not report what
-  [other programs of the computer](architecture.md#changes-that-outside-programs-make-are-not-reported)
+  [programs outside Kandelo](architecture.md#changes-that-outside-programs-make-are-not-reported)
   change in a mounted host directory. It is disabled until a prefix is watched. Events
   are hints to look again, and a bounded queue refreshes a watched directory on
   overflow. See `docs/webmcp.md` for limits.
-  A quiescent machine can return durable root-image bytes through
-  `BrowserMachine.exportRootfsImage()`. The worker rejects export while a guest
+  A quiescent computer can return durable root-image bytes through
+  `BrowserComputerInternals.exportRootfsImage()`. The worker rejects export while a guest
   process or teardown is live, and returns the image the kernel writes of its live
   `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
-  are boot-local and are recreated when those bytes start another machine.
+  are boot-local and are recreated when those bytes start another computer.
   `BrowserComputer.exportBootableImage(file)` stages a portable disk image in an
   empty OPFS file while processes stay alive. Kandelo names the download
   `.kandelo-disk` through **More → Export → Export disk image** and WebMCP's
   `kandelo_export_disk_image`.
-- **Transient programs** (`kernel.spawn(programBytes, argv)`): pages that fetch binaries at runtime (test runners, REPLs that load arbitrary user code, benchmark suites) transfer each program's bytes to the worker; the Rust `ProcessTable` allocates the PID and the worker returns it. Top-level creation, guest fork/spawn, and thread clone all draw from that one authoritative task-ID sequence; no browser or host-side allocator exists. There is no main-thread filesystem option: the former `memfs:` constructor option is gone, and every machine boots from an image.
+- **Transient programs** (`kernel.spawn(programBytes, argv)`): pages that fetch binaries at runtime (test runners, REPLs that load arbitrary user code, benchmark suites) transfer each program's bytes to the worker; the Rust `ProcessTable` allocates the PID and the worker returns it. Top-level creation, guest fork/spawn, and thread clone all draw from that one authoritative task-ID sequence; no browser or host-side allocator exists. There is no main-thread filesystem option: the former `memfs:` constructor option is gone, and every computer boots from an image.
 - **Exact module reflection**: each process worker binds a compiled module to
   the exact Wasm bytes that passed artifact admission. Import and export names,
   kinds, and declaration order come from Kandelo's binary contract parser.
@@ -336,10 +336,10 @@ Native Safari has not been checked for this reproduction.
   bridge. The corresponding Node demo commands resolve and authenticate the
   same VFS artifacts, apply only per-run configuration such as a listen port,
   and start image-owned dinit through `NodeComputer.spawn()`.
-- **Requests to servers in the machine**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserComputer.fetchInKernel()`, and the kernel connects to the server like any client in the machine.
+- **Requests to servers in the computer**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserComputer.fetchInKernel()`, and the kernel connects to the server like any client in the computer.
 - **App clients on main thread**: MySQL and Redis wire protocol clients stay on the main thread and use async pipe operations via the message protocol.
 - **Rust-owned advisory locks**: the browser host does not hold advisory-lock
-  records in a `SharedArrayBuffer` or inspect their ranges. The machine-wide
+  records in a `SharedArrayBuffer` or inspect their ranges. The computer-wide
   Rust `ProcessTable` manager is authoritative. When a blocking `F_SETLKW`
   conflicts, the browser worker parks that syscall channel; a Rust advisory-lock
   wake event reschedules parked lock requests after unlock, conversion, close,
@@ -388,7 +388,7 @@ Such a connection's pipes live in the kernel's global pipe table, so a listener 
 connection in any nginx worker. The standalone nginx image runs with
 `master_process on` and `worker_processes 2`.
 
-The machine activation also owns its HTTP readiness probe. Retiring or
+The computer activation also owns its HTTP readiness probe. Retiring or
 halting that activation aborts its pending fetch and retry timer before its
 HTTP bridge is taken offline. A replacement activation has an independent
 signal, so late old results cannot change its preview state. Current HTTP
@@ -427,7 +427,7 @@ this was measured, and their limit, if they have one, is not known.
 A computer lives in its page's Workers, so what the browser does to the page
 happens to the computer.
 
-- **Reloaded, closed or left:** the computer ends at once, like a machine that
+- **Reloaded, closed or left:** the computer ends at once, like a computer that
   loses its power. No program gets a signal. The files of an unsaved computer are
   gone. A saved computer keeps what was synced or written back
   ([durability](persistence-durability.md)). An application that can ask first
@@ -443,11 +443,11 @@ happens to the computer.
   is not known whether a page with a running computer gets into this cache.
 
 ### Networking
-- POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 machine-to-machine networking
+- POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 computer-to-computer networking
 - Partial AF_INET6 streams and datagrams for `::`/`::1`, also between processes; neither provides external or virtual-network IPv6
 - Loopback datagrams over IPv4 (unicast and multicast), IPv6 (unicast) and AF_UNIX route between processes
-- A network session gives Kandelo machines IPv4 addresses on a link of their own, which WebRTC carries between computers (see [network sessions](#purpose-checked-browser-peer-connections))
-- Our own pages can use `BrowserMachine.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
+- A network session gives Kandelo computers IPv4 addresses on a link of their own, which WebRTC carries between computers (see [network sessions](#purpose-checked-browser-peer-connections))
+- Our own pages can use `BrowserComputerInternals.serveHostTcp()` to accept its computer's guest TCP connections as Web streams. Each service is private to that computer. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
 - Service worker cookie jar for session persistence (WordPress)
 - HTTPS response streaming applies backpressure when the guest stops reading.
@@ -488,7 +488,7 @@ happens to the computer.
   the check: those opened, linked or renamed there, and files with several
   names. A growing write to any other file never touches the directory.
 - **The image provides `/var/log`; the kernel no longer does.** While it was a
-  scratch mount, every machine had a `/var/log` whether or not its image
+  scratch mount, every computer had a `/var/log` whether or not its image
   shipped one. Now the directory is part of the root filesystem, so an image
   that does not contain it has no `/var/log`, and a daemon opening
   `/var/log/messages` there fails with `ENOENT` until something creates it. The
@@ -502,7 +502,7 @@ happens to the computer.
 - Reading the log. `dmesg` prints the kernel's own message ring -- boot
   details, device first-opens, processes killed by a signal, and every syscall
   a program asked for that Kandelo does not implement. It needs no daemon and
-  works on every machine, because the ring is a kernel surface: `dmesg` reads
+  works on every computer, because the ring is a kernel surface: `dmesg` reads
   it through `/dev/kmsg`, or through `klogctl` with `-S` (served by the
   `kandelo.klog.v1` program extension), which returns the whole buffer in
   one call as `<pri>[seconds.microseconds] text` lines.
@@ -552,7 +552,7 @@ happens to the computer.
   URL-supplied script against saved state. `experimentalPersistenceMode` may
   only be `resizable`, which is also the default, and
   `experimentalPersistenceIntegrity=sha256` is an error. There is no
-  per-computer reset; clearing site data removes this origin's machines and
+  per-computer reset; clearing site data removes this origin's computers and
   other site data. To try it, launch a computer from the gallery, append
   `&experimentalPersistence=<new-name>` to its URL and confirm the warning.
 - Source images are staged in OPFS while they download. Scoped Pages products
@@ -581,11 +581,11 @@ happens to the computer.
   limits report `ENOMEM`, a full disk `ENOSPC`, and growth past the per-file
   size limit `EFBIG` before it accepts the growth.
   [What the kernel charges to which budget](architecture.md#the-in-kernel-root-filesystem)
-- Persistent machines on both hosts allow up to 30 seconds for graceful
+- Persistent computers on both hosts allow up to 30 seconds for graceful
   shutdown, including queued synchronous storage work, compaction, process
   teardown and final sync. This is a bounded wait, not a
   durability acknowledgement: timeout still forces worker-realm termination
-  and preserves unconfirmed browser ownership. Nonpersistent machines retain
+  and preserves unconfirmed browser ownership. Nonpersistent computers retain
   their shorter deadlines. Storage sync failures remain errors even
   when the worker acknowledges shutdown.
 - Browser writer ownership is marked unproven before persistent initialization
@@ -689,20 +689,20 @@ text URLs and OSC 8 hyperlinks go through one policy, decided by
 wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
 
 - **Third-party destinations** open with `rel="noopener noreferrer"`. A Kandelo
-  page URL can carry machine state — a `#k1=` boot descriptor, a share link —
-  so the `Referer` header is withheld from anything that is not this machine.
-- **Same-origin destinations**, including the machine's own web surface, open
+  page URL can carry computer state — a `#k1=` boot descriptor, a share link —
+  so the `Referer` header is withheld from anything that is not this computer.
+- **Same-origin destinations**, including the computer's own web surface, open
   with `rel="noopener"` and do send a referrer.
-- **Loopback URLs an in-machine program printed** (`localhost`, `127.0.0.0/8`,
-  `0.0.0.0`, `[::1]`, `[::]`) name a port in the *machine's* network namespace,
-  not on the user's computer. The service-worker HTTP bridge forwards exactly
-  one machine port to the app prefix, so such a URL is rewritten onto that
+- **Loopback URLs an in-computer program printed** (`localhost`, `127.0.0.0/8`,
+  `0.0.0.0`, `[::1]`, `[::]`) name a port in the *computer's* network namespace,
+  not on the host system. The service-worker HTTP bridge forwards exactly
+  one computer port to the app prefix, so such a URL is rewritten onto that
   prefix — `http://localhost:8080/wp-admin/` becomes
   `<origin>/computer/<name>/wp-admin/` —
   and only when its port matches the bridged one.
 - **Loopback URLs on any other port, or with no bridge running, are not
   linkified at all.** Nothing forwards them, and a click that silently landed
-  on the user's own machine would be worse than plain text.
+  on the user's own computer would be worse than plain text.
 - Only `http:` and `https:` are linkified. `javascript:`, `data:` and `file:`
   URLs a program writes are never clickable.
 - An **OSC 8 hyperlink** lets a program choose the visible text and the
@@ -734,12 +734,12 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
 
 ### kgpu display
 
-> **GL programs on one machine must trust one another.** Every GL program
-> runs in the machine's memory group and shares its memory with the
+> **GL programs on one computer must trust one another.** Every GL program
+> runs in the computer's memory group and shares its memory with the
 > compositor, terminals and other GL programs there
 > ([kgpu security model](architecture.md#security-model)).
 
-Every machine is a kgpu display machine (since the Rust GPU switch; Rust
+Every computer has a kgpu display (since the Rust GPU switch; Rust
 GPU slice 5 introduced them). Its GPU buffers are kgpu BOs, and KMS
 scanout, gamma, the cursor and the vblank clock belong to the GPU
 worker's executor. The display is the default framebuffer of the GPU
@@ -763,7 +763,7 @@ answers `ENODEV`, and an image profile with `kms` fails at boot with
 "this computer needs the kgpu GPU executor, which this deployment does not
 serve". The driver serves only programs in the memory group that has the
 GPU, which a `kms` profile's display programs create or join when they
-start. A machine's memory-group budget has a default, so no deployment
+start. A computer's memory-group budget has a default, so no deployment
 setting enables it.
 
 Engines: the relay, the presenter's formats and pacing were measured on
@@ -775,23 +775,22 @@ display; [conformance](graphics/kgpu-conformance.md)). Native
 Safari and iOS are unverified.
 
 **The four demo computers (Rust GPU slice 6).** The Freeciv, ScummVM,
-SDL2 and modeset computers are kgpu display machines
+SDL2 and modeset computers have a kgpu display
 whose programs run grouped on the Rust driver. On Playwright headless
 Firefox 155, WebKit 26.6 and Chromium 153 against the canonical products,
 each boots, presents through the sink, takes one input it acts on and
-retires its GPU worker at a machine switch, and a framebuffer Activity
+retires its GPU worker at a computer switch, and a framebuffer Activity
 runs on the modeset computer, and the shell left after the Freeciv
 client quits is ordinary (`kandelo-kgpu-demos.spec.ts`, 6 of 6 on each
 engine, at slice 6); the ScummVM dock fetches and starts Mystery House and
-Beneath a Steel Sky on each engine; and the browser-memory gate's machine
+Beneath a Steel Sky on each engine; and the browser-memory gate's computer
 switch boots the Freeciv computer four times on each, retiring its GPU
 worker each time (on WebKit, which lists no nested workers, inferred from
 the host's `terminate()` and the realm's end). Native
 Safari and iOS are unverified.
 
-**LÖVE (Rust GPU slice 7 Task 7).** The LÖVE computer is a kgpu display
-machine too: `love` links the driver, its grouped output runs in the
-machine's memory group, and an ordinary `love` outside a group fails at
+**LÖVE (Rust GPU slice 7 Task 7).** The LÖVE computer has a kgpu display too: `love` links the driver, its grouped output runs in the
+computer's memory group, and an ordinary `love` outside a group fails at
 `eglInitialize` with the driver's one-line diagnostic. A LÖVE program
 started from a shell on that computer runs through
 `kandelo-page-terminal --display=kms`. The driver exposes
@@ -799,8 +798,8 @@ started from a shell on that computer runs through
 image with `glTexImage2D`, NPOT ones included, which ES 2.0 alone
 refuses. Firefox runs of the LÖVE spec on the rebuilt driver are owed.
 
-**raylib (OpenGL ES 3.0).** The raylib examples computer is a kgpu
-display machine whose programs are OpenGL ES 3.0 programs: raylib 6.2 is
+**raylib (OpenGL ES 3.0).** The raylib examples computer has a kgpu
+display whose programs are OpenGL ES 3.0 programs: raylib 6.2 is
 built with `GRAPHICS_API_OPENGL_ES3`, so SDL creates an ES 3.0 context on
 kandelo-gl and rlgl compiles GLSL ES 3.00 shaders. It boots
 `raylib-gallery`, which starts each upstream example as its own grouped
@@ -825,7 +824,7 @@ Firefox measured 48.5-53.3 in three runs (Chromium 58-59, WebKit 57-58);
 before it, 44-47, when the case was briefly marked as an accepted failure.
 Firefox's ordinary execution is slower than Chromium's (Box2D and Vorbis
 take 1.4-1.5 times as long), and grouped translation still costs 2.5-5x,
-so a loaded machine can push Firefox under the floor. The follow-ups that widen
+so a busy host system can push Firefox under the floor. The follow-ups that widen
 the margin are translator loop hoisting and lower syscall latency.
 
 ### Mouse input (`/dev/input/mice`)
@@ -885,7 +884,7 @@ speaker and microphone settings are never changed by the test policy.
 - The default 4096-byte queue is about 21.3 ms at 48 kHz stereo S16. A normal
   128-frame worklet render quantum adds about 2.7 ms at 48 kHz; the browser's
   `AudioContext.baseLatency` and `outputLatency` are device-specific and must
-  be measured separately. Machine teardown first waits for the shared PCM ring
+  be measured separately. Computer teardown first waits for the shared PCM ring
   to drain. Driver close refuses new resume/suspend requests and allows up to
   three seconds for a native transition already in progress. Starting an
   idle output can take nearly two seconds even after trusted input. The
@@ -893,7 +892,7 @@ speaker and microphone settings are never changed by the test policy.
   driver suspends the context. If the context is running, it then suspends it so Web
   Audio hands already-rendered blocks to the output device and waits a bounded
   interval covering the reported base/output latency and final render quantum
-  before disconnecting this machine's worklet. The processor clears both mirror
+  before disconnecting this computer's worklet. The processor clears both mirror
   views and closes its connection before acknowledging terminal detach; later
   render callbacks return false. Disconnecting alone does not end a source
   processor that keeps returning true. The independent mirror bounds retained
@@ -904,7 +903,7 @@ speaker and microphone settings are never changed by the test policy.
   does not reopen a closed driver or clear quarantine. Admission is checked
   again after asynchronous module acquisition. Preparation failures after node
   construction must retire that node rather than discard its ownership record.
-  The shared context stays open for subsequent machines to avoid a suspected
+  The shared context stays open for subsequent computers to avoid a suspected
   WebKit context-close rendering-thread leak recorded in the runtime registry
   ([`WEBKIT-AUDIOWORKLET-CLOSE-LEAK`](../tests/runtime-workarounds/WEBKIT-AUDIOWORKLET-CLOSE-LEAK/entry.md));
   explicitly supplied private contexts are closed. A suspended or interrupted
@@ -920,15 +919,15 @@ speaker and microphone settings are never changed by the test policy.
   stops: the queue fills, writers apply backpressure, and drain/close stays
   pending instead of pretending audio played. Resuming the context continues
   from the queued position.
-- **Audio demand is a separate signal from audio state.** Every machine gets a
+- **Audio demand is a separate signal from audio state.** Every computer gets a
   PCM transport at kernel ready, so the sink's state (`unprepared`,
   `suspended`, `running`, `error`, …) says nothing about whether anything in
-  the machine wants audio. The kernel reports each change of the device's state
+  the computer wants audio. The kernel reports each change of the device's state
   to the host, and the first one is the demand: the device is closed until a
   guest opens `/dev/dsp`. `ActiveComputer.getAudioActivity()` /
-  `subscribeAudioActivity()` report that, latched for the machine's lifetime,
+  `subscribeAudioActivity()` report that, latched for the computer's lifetime,
   and the browser app shows its audio warning only when demand is set — so a
-  shell machine stays silent while a machine that has opened the device still
+  shell computer stays silent while a computer that has opened the device still
   surfaces a suspended, errored, interrupted or unavailable sink. The latch is
   what keeps the warning up after a program that played one short sound exits.
   The current candidate does not attach a worklet to that transport at ready
@@ -1028,20 +1027,20 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | lamp | MariaDB + nginx + PHP-FPM + WP | dinit | Full LAMP stack; website and interactive MySQL connection invitations to the same WordPress database |
 | mariadb-test | MariaDB + mysqltest | dinit + spawn | Playwright-driven mysql-test runner |
 | benchmark | (per-suite) | legacy spawn | Micro-benchmarks + WordPress + Erlang ring |
-| network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo machines and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
+| network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo computers and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
 | doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via the terminal + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is a deferred file of the image: the kernel fetches it from a commit-pinned CDN URL when the game first opens it, and checks its size and SHA-256. No IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
-| sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display machine, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
-| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
-| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
-| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation through `kandelo-gl` on the kgpu GPU worker (the client is a grouped program on a kgpu display machine, Rust GPU slice 6; the server uses no GPU), and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
-| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port, a grouped program on a kgpu display machine rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 7), with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output was verified in Chromium on the old GL stack; on kgpu the LÖVE spec has run on Firefox (and its changed cases on WebKit), and the Node `love-audio` test checks the PCM path. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
-| omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
+| sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display computer, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
+| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display computer, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
+| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display computer — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
+| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation through `kandelo-gl` on the kgpu GPU worker (the client is a grouped program on a kgpu display computer, Rust GPU slice 6; the server uses no GPU), and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
+| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port, a grouped program on a kgpu display computer rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 7), with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output was verified in Chromium on the old GL stack; on kgpu the LÖVE spec has run on Firefox (and its changed cases on WebKit), and the Node `love-audio` test checks the PCM path. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
+| omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the computer boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
 - **program** — the language interpreter is the first user process.
 - **dinit** — exec dinit as the first user process (PID 100), which brings up the per-demo service tree; PID 1 remains synthetic.
 - **dinit + spawn** — dinit boots the supervised services; the page spawns transient binaries (e.g. mysqltest) via `kernel.spawn()`.
-- **spawn** — the page calls `kernel.spawn(programBytes, argv)` for each binary on a booted machine, and the Rust kernel allocates the PID before the worker launches it.
+- **spawn** — the page calls `kernel.spawn(programBytes, argv)` for each binary on a booted computer, and the Rust kernel allocates the PID before the worker launches it.
 
 ### Desktop demo selection
 
@@ -1066,7 +1065,7 @@ installed Node's Amaro and Undici libraries); a library without one fails
 The desktop browser test boots a dedicated VFS image with the `wayland`
 profile (`kms`, `evdev-input` and the `memory-group` backend) and four
 programs from the `wayland-demo` package. Since the Rust GPU switch the test
-and its Node twins are skipped: every machine is a kgpu display machine,
+and its Node twins are skipped: every computer has a kgpu display,
 which gives dumb buffers only to memory-group processes, and
 `wayland-demo` has no grouped output yet. Converting it is a recorded
 follow-up ([future improvements](future-improvements.md#run-the-wlcompositor-smokes-grouped)).
@@ -1111,10 +1110,10 @@ callbacks and the flip counters. The compositor prints a one-shot
 blits committed buffers into the dumb-bo scanout. Either way the GPU
 worker's presenter shows the scanout.
 
-The desktop itself also fills the pane. A machine declaring `kms` mounts
+The desktop itself also fills the pane. A computer declaring `kms` mounts
 its display pane as soon as the kernel is attached — hidden while booting, but laid out, so it has its real size —
 and the boot flow waits for that pane's first size report before starting
-init or the machine's command. The kernel then advertises a preferred
+init or the computer's command. The kernel then advertises a preferred
 mode derived from the pane's reported size (`kmsSetDisplaySize`;
 see the `displayMaxSize` rules below). The wait is
 bounded at 5 s; a pane that never reports (no layout) leaves the
@@ -1207,7 +1206,7 @@ image does not ship any. **Short-term follow-up:** ship each theme's
 real Omarchy background. The images must come from upstream as sourced
 inputs (URL, sha256, license) and be converted to KWLP in the
 `wayland-demo` package build. Previously the page decoded them at boot,
-which does not exist once machines are declared by the image. Staged at
+which does not exist once computers are declared by the image. Staged at
 source resolution (capped at 3840 per axis), the six backgrounds cost
 about 49 MB of VFS, so they belong in a lazy archive rather than the
 eager image.
@@ -1281,7 +1280,7 @@ same tiling compositor with a desktop shell on top, so the shell image
 carries only that one; the `wayland-demo` package still builds the
 Hyprland launcher (`hyprdesktop`) and its config
 (`hyprland-wlcompositor.conf`) as runtime files for an image that wants
-it. As packaged, the Hyprland tiling machine boots the same `wlcompositor`
+it. As packaged, the Hyprland tiling computer boots the same `wlcompositor`
 binary as a Hyprland-class tiling window manager (the floating Wayland desktop
 above is its default layout). The image declares one command,
 `/usr/bin/hyprdesktop`, which starts the compositor with
@@ -1322,19 +1321,19 @@ See
 [architecture.md](architecture.md#tiling-window-manager-wlc_layout-workspaces-kwlctl-keybinds).
 The tiling paths are gated node-side by
 `host/test/wlcompositor-{tiling,resize,kwlctl,keybind,decoration}-smoke.test.ts`
-and in the browser through the Omarchy machine
+and in the browser through the Omarchy computer
 (`apps/browser-demos/test/kandelo-omarchy.spec.ts`, including the
 eight-window launch storm that guards the kernel's SCM_RIGHTS fd delivery).
 
 ### Omarchy desktop demo (retired from the default build)
 
-The Omarchy-style desktop machine (`?vfs=<shell image>&profile=omarchy`)
+The Omarchy-style desktop computer (`?vfs=<shell image>&profile=omarchy`)
 is the tiling desktop above plus the shell that makes it a desktop: a
 wallpaper, a status bar, a launcher, notifications, an on-screen display,
 a lock screen, and themes. Omarchy is not a program but a set of files
 layered over Hyprland, and Omarchy v4 folds its shell — what used to be
 swaybg, Waybar, Walker, mako, SwayOSD, hyprlock and hypridle — into one
-Quickshell QML process. This machine does the same: it is the same
+Quickshell QML process. This computer does the same: it is the same
 `wlcompositor` binary with its own
 `/usr/share/kandelo/omarchy/wlcompositor.conf`, `.desktop` entries under
 `/usr/share/kandelo/applications`, the shell's QML under
@@ -1427,7 +1426,7 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
 - **The on-screen display.** A short-lived pill above the bottom edge
   (`Osd.qml`) names what just changed — the theme, on a switch. SwayOSD's
   volume, brightness and caps-lock triggers have no source on this
-  machine: the kernel exposes no volume control or backlight, and the compositor
+  computer: the kernel exposes no volume control or backlight, and the compositor
   reports no lock-key state.
 - **The lock screen.** `Alt+X` locks the session (`LockScreen.qml`)
   through ext-session-lock: the compositor blanks the output, renders only
@@ -1435,7 +1434,7 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
   keyboard, and sends `locked` once a blanked frame has flipped. The
   password goes to `login -c maker`, the image's own credential check
   against `/etc/shadow` (the demo user's password is the one the login
-  machine documents); on success the shell sends `unlock_and_destroy` and
+  computer documents); on success the shell sends `unlock_and_destroy` and
   the desktop returns, otherwise the field clears and the session stays
   locked. If the shell dies while locked, the compositor keeps the session
   locked, as the protocol requires. An `IdleMonitor` on ext-idle-notify
@@ -1478,9 +1477,9 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
   clipboard; the Quickshell shell and the Qt gallery take no pasted
   text.
 - **Paste from your own clipboard.** Text copied anywhere on your
-  computer pastes into the desktop with the same chord: `Cmd+V` on macOS,
+  device pastes into the desktop with the same chord: `Cmd+V` on macOS,
   `Ctrl+V`, `Ctrl+Shift+V` or `Shift+Insert` elsewhere. The page lets the browser's own paste happen, hands
-  the text to the machine (through `/dev/kandelo/clipboard` to `kclipd`,
+  the text to the computer (through `/dev/kandelo/clipboard` to `kclipd`,
   which makes it the desktop's selection), and only then delivers the
   chord, so the focused window pastes the new text; keys typed meanwhile
   wait behind it. Line endings are converted to LF. The browser never
@@ -1495,7 +1494,7 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
 - **Copy to your own clipboard.** A copy chord over the desktop —
   `Cmd+C`/`Cmd+X` on macOS; `Ctrl+Shift+C`, `Ctrl+Insert`, `Ctrl+C` or
   `Ctrl+X` elsewhere — puts what the focused window copies on your
-  computer's clipboard. The page starts the clipboard write on the
+  device's clipboard. The page starts the clipboard write on the
   chord's keydown and waits up to two seconds for the desktop's new
   selection (reported by `kclipd`); if nothing is copied in that time —
   `Ctrl+C` in a terminal is SIGINT, not copy — your clipboard keeps what
@@ -1511,12 +1510,12 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
   Internals log says so). Automated tests cover Chromium; other engines
   are verified by hand.
 
-polkit-gnome has no counterpart here: the machine runs no polkit, so
+polkit-gnome has no counterpart here: the computer runs no polkit, so
 there is no authentication agent to replace.
 
 #### What is not real yet (deferred work)
 
-The Omarchy machine is an honest imitation in two places, and the gaps
+The Omarchy computer is an honest imitation in two places, and the gaps
 visitors notice come from them. They are recorded here as near-term
 follow-ups, not as the end state.
 
@@ -1537,13 +1536,13 @@ follow-ups, not as the end state.
   describes the card and the input devices, and upstream libseat and
   libudev-zero use them. Kandelo's EGL imports dmabufs as EGLImages, and
   upstream wlroots renders with its GLES2 renderer under cage in the
-  browser's `cage` machine (see "Wayland kiosk compositor" in
+  browser's `cage` computer (see "Wayland kiosk compositor" in
   `docs/architecture.md`). cage hosts one application, not a desktop.
   The dependency graph, each platform gap and a build order are in
   `docs/plans/2026-09-30-real-hyprland-port-inventory.md`.
 - **The shell is this repository's QML, not Omarchy's.** Omarchy v4's
   Quickshell configuration is written against real Hyprland and against
-  services this machine does not run (PipeWire, UPower, NetworkManager,
+  services this computer does not run (PipeWire, UPower, NetworkManager,
   Bluetooth, the system tray). The shell in
   `packages/registry/wayland-demo/desktops/data/quickshell/` plays the
   same roles — wallpaper, bar, launcher and menu, notifications, OSD,
@@ -1640,7 +1639,7 @@ the shell process is one worker and one compiled copy:
   Qt's thread pool, and `blockLoading` only blocks the first read.
   Quickshell's desktop-entry index scans synchronously at start; only a
   rescan after a change under an `applications/` directory uses the pool,
-  and nothing on the machine writes there while the desktop runs.
+  and nothing on the computer writes there while the desktop runs.
 
 - **A watcher that actually fires.** The kernel used to stub
   `inotify_init` with a fake-success fd that never delivered events,
@@ -1704,7 +1703,7 @@ per program; later threads reuse it), the compile
 throws SpiderMonkey's `InternalError: out of memory`, Qt logs
 `QThread::start: Thread creation error`, and the surface that thread was
 for never maps. This is an engine limit, not a memory shortage — the
-process RSS stays far below the machine's capacity when it hits. Chromium
+process RSS stays far below the computer's capacity when it hits. Chromium
 and WebKit have no fixed per-process code cap.
 
 A thread slows down before that limit. SpiderMonkey collects garbage when the
@@ -1738,7 +1737,7 @@ hit. The gap is in the spec's observation, not the shell; retiling only
 when the work area changes is the compositor follow-up that closes it.
 
 WebKit passes the desktop test and fails the launch-storm test: after
-the eight `CTRL+K` launches the machine stops presenting frames (the
+the eight `CTRL+K` launches the computer stops presenting frames (the
 Modeset badge's flip count freezes) and the terminal never repaints,
 while the page itself still answers. It happens only when the test reads
 the terminal every 100 ms during the storm, which is what `expect.poll`
@@ -1780,10 +1779,10 @@ AudioWorklet intentionally exposes transport cursors, not rendered samples.
 
 ### ScummVM demo
 
-The ScummVM machine (`?vfs=<shell image>&profile=scummvm`) runs unmodified
+The ScummVM computer (`?vfs=<shell image>&profile=scummvm`) runs unmodified
 upstream ScummVM fullscreen on `/dev/dri/card0`: SDL2's
 KMSDRM backend takes DRM master and renders GLES2 straight to the display,
-and audio goes through OSS on `/dev/dsp`. It is a kgpu display machine
+and audio goes through OSS on `/dev/dsp`. It has a kgpu display
 (Rust GPU slice 6): its GL is the Rust driver, so the engine runs as a
 memory-group program. Since slice 7 Task 9 that is the plugin build:
 `/usr/bin/scummvm` and `/usr/bin/scummvm-play`, with each engine plugin
@@ -1792,7 +1791,7 @@ loaded through its grouped variant (below). The program
 the package declares as runtime files (themes, icons and fonts, and the
 engine data files Dráscula, Lure, Queen, Sky, God of Thunder and WAGE read
 at startup, under `/usr/share/scummvm`) are lazy files in the shell image,
-fetched on first use. Every computer is a kgpu display machine (the Rust
+fetched on first use. Every computer has a kgpu display (the Rust
 GPU switch), so the shared game importer starts ScummVM wherever a game
 is dropped. A game zip dropped on the ScummVM computer is detected, the
 launcher is stopped, and a terminal opens running `scummvm` on the game;
@@ -1812,7 +1811,7 @@ God of Thunder, Griffon, Lure, ADL, Parallaction, CGE, CGE2, SLUDGE and
 WAGE). ScummVM's own plugin support loads them with `dlopen` in its
 "uncached" mode, opening only the one engine a game needs, by engine id
 (`sky` → `libsky.so`). Game detection stays in the program, so the launcher
-recognizes every game without loading an engine. A machine therefore
+recognizes every game without loading an engine. A computer therefore
 downloads the program plus the one engine of the game it plays. SDL2's
 `SDL_LoadObject` is the real loader (the `sdl2` package builds with
 `--enable-loadso`), and the program links with `--export-all` so a plugin
@@ -1847,7 +1846,7 @@ archive and kept beside the data, allows free redistribution as long as
 that readme and the copyright notices stay intact). Two catalog games are
 listed but disabled, with the reason: Broken Sword 2.5 needs Theora video
 and Lua, which the build leaves out, and its 859 MB archive does not fit
-the machine's filesystem; Helga Deep in Trouble needs the Wintermute
+the computer's filesystem; Helga Deep in Trouble needs the Wintermute
 engine's JPEG support.
 
 The catalog is image content.
@@ -1858,8 +1857,8 @@ ScummVM project publishes beside it; the image builder writes it to
 profile's dock menu does not list exactly its games. Each button and menu
 entry is a `dockActions` command: it ends the running ScummVM (the
 framebuffer pane signals the `/dev/fb0` owner, described below), then runs
-`/usr/bin/scummvm-play <game>` in the machine's shell. That script
-downloads the archive with the machine's own `curl` — in the browser that
+`/usr/bin/scummvm-play <game>` in the computer's shell. That script
+downloads the archive with the computer's own `curl` — in the browser that
 goes through the CORS proxy described below, because the site grants no CORS
 — reporting a percentage against the catalog size (the guest receives
 downloads as chunked responses, so `curl` never learns the total), starts
@@ -1872,17 +1871,17 @@ SHA-256, unzips into `/var/games/scummvm/<game>`, and deletes the
 archive. ScummVM's own `--add --recursive` then finds the game and records
 it as a launcher target, and the script starts that target; a collection
 (the WAGE games) opens the launcher instead. A failed download or a digest
-mismatch stops there with a message in the machine's terminal; nothing is
+mismatch stops there with a message in the computer's terminal; nothing is
 started from unverified data. `scummvm-play --list` prints the catalog in
 the terminal. A game stays unpacked for the rest of the session, so choosing
 it again starts it without downloading; nothing persists across a reboot.
-Since the computer became a kgpu display machine (Rust GPU slice 6), this
+Since the computer became a kgpu display computer (Rust GPU slice 6), this
 path has run end to end for the smallest catalog game, Mystery House, on
 Firefox, Chromium and WebKit (`kandelo-scummvm.spec.ts`, partial image);
-the other games were not run on the display machine.
+the other games were not run on the display computer.
 
-No other game ships with the machine: no Kandelo package carries a commercial
-SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
+No other game ships with the computer: no Kandelo package carries a commercial
+SCUMM title. Sending a `.zip` to the computer (**Load game data** in the
 display's dock, or a drop) hands it to the game importer, which detects
 the game and starts it on `scummvm`, as described above. The pointer is a real absolute device (`/dev/input/event1`
 reports `EV_ABS` positions), and the browser hides its own cursor over the
@@ -1901,7 +1900,7 @@ pitch, volume, looping, and independent clones. Core games have generated
 sound effects and an M-key mute toggle; BYTEPATH and SNKRX use upstream audio.
 The wasm32 package and shell image have been rebuilt. Headless browser tests
 check nonzero audio output from all six games, source controls and streaming,
-pointer tracking, and repeated machine switching in Chromium, Firefox, and
+pointer tracking, and repeated computer switching in Chromium, Firefox, and
 Playwright WebKit. They require no desktop-control permission. The full native
 Safari repeated-switch follow-up remains incomplete. Audio-only programs can
 disable both graphics and window modules through `conf.lua` and play in real
@@ -1990,7 +1989,7 @@ handler replaces the old extension-only ScummVM ZIP rule. See the
 for the guest command and persistence details.
 
 ZIP writes are stored in per-user save overlays. They are durable only
-when their containing machine is saved. The frontend does not expose
+when their containing computer is saved. The frontend does not expose
 save-state controls, gamepads, accelerated 3dfx rendering or multiplayer.
 Quitting cancels queued sound before closing `/dev/dsp`, including when the
 browser audio clock is suspended.
@@ -2006,7 +2005,7 @@ no game-speed improvement is promised before measurement.
 
 ### Retro emulators
 
-Every shell machine carries three emulators from the `retro-emulators`
+Every shell computer carries three emulators from the `retro-emulators`
 package as lazy files, each a libretro core linked with one small frontend
 and named for the emulator it is:
 
@@ -2054,10 +2053,10 @@ detected (`nes`, `md`, `sms`, `gg` or `sfc`) and exits 0, or exits 1 when
 the file is not a ROM. `retro-run --keys [FILE]` prints the key list for
 that ROM's emulator.
 
-Dropping a ROM, or a folder holding ROMs, on a machine plays it. ROMs are
+Dropping a ROM, or a folder holding ROMs, on a computer plays it. ROMs are
 recognised by their contents, because collections name them `.rom`, `.bin`
 or nothing at all: the image's exchange rule `90-retro-rom.handler` takes
-every drop that the game machines' rules do not, and
+every drop that the game computers' rules do not, and
 `/usr/libexec/kandelo/retro-load-rom` asks `retro-run --identify` about
 each file whose name could be a ROM (a console extension, `.rom`, `.bin`,
 or none). A drop with no ROM in it goes to `exchange-save`, so it is saved
@@ -2071,7 +2070,7 @@ exits, Up and Enter in that terminal run it again. The drop's status reads
 "opened a terminal: retro-run ~/roms/NAME". Files over 16 MiB are left to
 the catch-all.
 
-Where nothing outside the machine opens terminals (the Node host, or no
+Where nothing outside the computer opens terminals (the Node host, or no
 listener for exchange outputs), `kandelo-page-terminal` fails and the handler
 starts the game in the background instead: it stops the emulator if one is
 playing, starts `retro-run`, and reports "playing NAME" once the emulator
@@ -2108,7 +2107,7 @@ are covered by `web-libs/kandelo-session/test/terminal-request.test.ts` and
 
 #### Terminal requests
 
-A program in the machine can ask the page for a terminal running a
+A program in the computer can ask the page for a terminal running a
 command: `kandelo-page-terminal [--display[=framebuffer|kms]] [--title
 TITLE] COMMAND-LINE` (`/usr/bin/kandelo-page-terminal` in the shell image).
 It publishes a Kandelo exchange output of type
@@ -2120,13 +2119,13 @@ output tray, and the app opens them as an activity: a new terminal tab
 labelled with the title, the command typed at its prompt, and for
 `--display` the display owner stopped and the display shown. `--display`
 alone means the framebuffer. `--display=kms` is for a program that draws
-on the KMS display through the kgpu driver: on a kgpu display machine
+on the KMS display through the kgpu driver: on a kgpu display computer
 the command is written to the terminal's shell through
-`kandelo-memgroup`, so it runs in the machine's memory group, as the
+`kandelo-memgroup`, so it runs in the computer's memory group, as the
 driver requires (a framebuffer request stays ordinary there), and a
 computer without a KMS display refuses it. The command
 runs as that terminal's login user, the same account a guest publisher
-already is, so a request grants nothing a program in the machine could not
+already is, so a request grants nothing a program in the computer could not
 do itself.
 
 The request is untrusted input. A command must be one line of at most 2,048
@@ -2476,7 +2475,7 @@ entrypoint checks the calling account, root-owned configuration paths and
 arguments, clears inherited groups/environment, and takes a POSIX process lock
 before entering its fixed guest dispatcher. The dinit control socket lives in
 a root-only runtime directory. Guest services and their dependencies are owned
-by dinit, not by the short-lived browser command job. The independent `machine`
+by dinit, not by the short-lived browser command job. The independent `computer`
 service keeps the supervisor alive when all website activities stop.
 
 Starting an activity stops all competing website targets, including pending
@@ -2524,7 +2523,7 @@ upload media, and reopen with the original image unavailable. Refresh recovery
 is established by the new worker and rendered document, not only by a browser
 navigation event or an HTTP response.
 
-Graphics devices are machine capabilities, not prerequisites selected by an
+Graphics devices are computer capabilities, not prerequisites selected by an
 activity's boot profile. The app attaches one persistent KMS display per
 kernel, including for the bare shell, and discovers framebuffer/KMS owners
 when ordinary shell-launched programs open those devices. The kgpu GPU worker
@@ -2541,7 +2540,7 @@ any guest service. **Activities** follows **Terminal** in the dock. Keyboard/poi
 capture remains scoped to the corresponding surface. No profile is needed
 merely to run an ABI-compatible downloaded or newly compiled graphics program.
 
-Memory/worker budgets, root mounts and kernel ABI remain machine-level choices.
+Memory/worker budgets, root mounts and kernel ABI remain computer-level choices.
 Activities do not enlarge Wasm reservations or replace filesystems to satisfy
 per-profile resource requests. Browser permission/gesture requirements also
 remain in force. Clipboard-agent setup and conversion of init-only profiles
@@ -2664,20 +2663,20 @@ Because that error has no stack, the scratch-spool create and remove steps also
 name the storage step a `DOMException` interrupted.
 
 
-The Kandelo app at `/pages/kandelo/` keeps the running machine as the primary
+The Kandelo app at `/pages/kandelo/` keeps the running computer as the primary
 browser canvas and exposes related tools through a bottom dock. Dock controls
 switch between Demo, Terminal, and Internals views, while dock panes open for
-new-machine setup, gallery browsing, system config, and sharing. These controls
+new-computer setup, gallery browsing, system config, and sharing. These controls
 consume `ActiveComputer` state and actions rather than replacing the runtime path.
 
 Opening Internals during boot keeps diagnostics visible while image composition
-enriches the boot descriptor and the machine becomes ready. Descriptor updates
+enriches the boot descriptor and the computer becomes ready. Descriptor updates
 preserve the user's open or closed choice; the dock's explicit controls still
 close the panel or switch views.
 
 The dock may be collapsed or moved horizontally within the browser viewport;
 that placement is UI-only presentation state and does not alter the running
-machine, boot descriptor, VFS image, or share/export data.
+computer, boot descriptor, VFS image, or share/export data.
 
 Theme tokens distinguish decorative fills from readable text. `--k-accent` and
 the status colors (`--k-ok`, `--k-warn`, `--k-err`, `--k-info`) supply fills,
@@ -2695,7 +2694,7 @@ cannot wash out their labels. Disabled controls and decorative preset glyphs
 are outside that text-contrast check.
 
 Image-declared demo guides from `/etc/kandelo/demo.json` remain part of the
-machine presentation owned by the demo image. Guide actions may run terminal or
+computer presentation owned by the demo image. Guide actions may run terminal or
 web actions through `ActiveComputer`, but they do not replace process supervision,
 VFS state, networking, or runtime behavior.
 
@@ -2709,7 +2708,7 @@ fixed asset cap. `subscribeLazyDownloadSummaries()` reports both event updates
 and lifecycle resets. The Lazy Load inspector and acceptance tests use the
 summary ledger, so response chunk volume cannot erase evidence that an earlier
 download completed. Both views reset when the kernel is replaced; neither is
-persisted as a machine snapshot.
+persisted as a computer snapshot.
 
 Cross-origin browser fetches are routed through `public/service-worker.js`,
 which defaults to `https://wordpress-playground-cors-proxy.net/?`. Only GET
@@ -2908,7 +2907,7 @@ CacheStorage authority, so a client-only timeout could reject while leaving a
 discarded bridge authoritative. Closing this gap requires a coordinated
 transaction, cancellation acknowledgement, and restart reconciliation.
 
-### Multiple machines under one service worker scope
+### Multiple computers under one service worker scope
 
 The guest HTTP bridge preserves an exposed request `User-Agent`. If the
 browser omits that browser-controlled header from the service worker's
@@ -2919,12 +2918,12 @@ such as WordPress can incorrectly disable its visual editor. This does not
 spoof another browser, change guest application settings, or change Node's
 ordinary HTTP request path.
 
-A single service-worker scope can host several live Kandelo machines at
+A single service-worker scope can host several live Kandelo computers at
 once, one per booted browser tab. On `init-bridge` the worker mints a
 three-word route name for an unmanaged, memory-only computer
 (`adjective-color-noun`, e.g. `brisk-amber-otter`, drawn from three embedded
 word lists of 128+ entries each). This route name is separate from the
-Library's editable computer title. The worker gives that running machine
+Library's editable computer title. The worker gives that running computer
 its own URL space at
 `/<scope>/computer/<name>/`. The worker keeps one in-memory `InstanceRecord` per
 name in a registry (name -> record), so two tabs under the same scope route
@@ -2958,59 +2957,59 @@ redirects rather than receiving the current computer's prefix. Only unscoped
 same-host guest URLs receive it. Prototype content already saved with an old
 temporary name is not silently reassigned to another computer.
 
-A request is attributed to a machine one of two ways. A path that already
-contains `/computer/<name>/` resolves directly to that machine's record; an
-unknown or malformed name never falls back to another machine, it is a real
+A request is attributed to a computer one of two ways. A path that already
+contains `/computer/<name>/` resolves directly to that computer's record; an
+unknown or malformed name never falls back to another computer, it is a real
 "not found" (see the 503 page below). A root-relative subresource request
 with no name in its path — the common case for a page's own same-origin
 asset requests — is attributed by the requesting client's id: the first time
 the worker resolves a named request for a given client, it remembers that
-client is "viewing" that machine, and later nameless requests from the same
+client is "viewing" that computer, and later nameless requests from the same
 tab or iframe keep routing to it. That same client-id bookkeeping is what
-makes cross-tab viewing work: opening a machine's `/<scope>/computer/<name>/` link
-in a second tab reaches the same running machine and relays through the
-bridge on the tab that owns it, rather than starting a second machine, because
+makes cross-tab viewing work: opening a computer's `/<scope>/computer/<name>/` link
+in a second tab reaches the same running computer and relays through the
+bridge on the tab that owns it, rather than starting a second computer, because
 the name in the URL always takes priority over any per-client attribution.
 
-Nameless GET and HEAD requests redirect into the viewing machine's URL
-space. Other methods dispatch once through that machine's bridge with the
+Nameless GET and HEAD requests redirect into the viewing computer's URL
+space. Other methods dispatch once through that computer's bridge with the
 original unread request body. WebKit loses body bytes when replaying a
 synthetic service-worker 307, so body-bearing methods avoid that redirect
 on every engine. Their browser response URL remains the original request
 URL; the guest receives the canonical app path and forwarded prefix and
-URI. Owner reconciliation, bridge restoration, and the machine's cookie
+URI. Owner reconciliation, bridge restoration, and the computer's cookie
 and session checks are the same as for explicitly named requests.
 
 After idle termination or restart, the worker recovers a nameless request's
-machine from the requesting window client's actual same-origin app URL.
+computer from the requesting window client's actual same-origin app URL.
 It waits for the durable registry and uses the ordinary bridge restoration
-handshake. Host documents remain outside machine routing even if their
-request supplies an app-shaped referrer; unknown machines fail explicitly.
+handshake. Host documents remain outside computer routing even if their
+request supplies an app-shaped referrer; unknown computers fail explicitly.
 Recovery enumerates controlled window clients and matches the request's
 client id. It does not look up worker clients: Firefox can wait for a
 loading worker's imports inside that lookup while the imports wait for
 the service-worker response. Worker imports retain ordinary network
-fetching without acquiring a machine's viewer authority.
+fetching without acquiring a computer's viewer authority.
 
-Each machine has its own cookie jar, keyed by its SW-minted name, so session
-cookies for one machine (WordPress admin cookies, for example) are never
-visible to another machine's requests even though both live under the same
+Each computer has its own cookie jar, keyed by its SW-minted name, so session
+cookies for one computer (WordPress admin cookies, for example) are never
+visible to another computer's requests even though both live under the same
 scope's origin.
 
-Each machine's bridge authority (session id and cookie jar, not its live
+Each computer's bridge authority (session id and cookie jar, not its live
 `MessagePort`) is also persisted to Cache Storage under a per-name key as it is
 established, independent of the in-memory registry. If the browser
-terminates and restarts the service worker while a machine's host tab is
+terminates and restarts the service worker while a computer's host tab is
 still open, the worker has lost every live `MessagePort` but still has each
-machine's durable authority record. On the next request for that machine it
+computer's durable authority record. On the next request for that computer it
 broadcasts `need-bridge` to window clients and accepts only a
 `bridge-restored` reply whose name, app prefix, and session id match that
 exact record, re-establishing the bridge and replaying the persisted cookie
 jar. This restart is transient: while the worker waits for the owning tab to
-respond, the machine is "reconnecting", not offline, and it recovers without
+respond, the computer is "reconnecting", not offline, and it recovers without
 losing session state once the tab answers.
 
-A machine goes terminally offline only when its owning tab actually closes
+A computer goes terminally offline only when its owning tab actually closes
 (a `pagehide`-driven `instance-closing` message, or — for a crashed tab that
 never sends one — the worker noticing on a later request that the owning
 window client is gone). Its HTTP authority and cookie jar are dropped, not
@@ -3019,19 +3018,19 @@ Both saved and disk-backed temporary Library computers have stable routes.
 Reopening a disk-backed computer requires its exclusive runtime lease and
 reclaims the same stable route with a fresh boot session.
 
-When a machine goes offline or starts reconnecting, the worker pushes a
+When a computer goes offline or starts reconnecting, the worker pushes a
 `computer-offline` or `computer-reconnecting` message to every tab currently
-viewing it (any client whose viewing map points at that machine, not just the
-host tab). Demo pages that render a web preview of the machine map that push
+viewing it (any client whose viewing map points at that computer, not just the
+host tab). Demo pages that render a web preview of the computer map that push
 to the preview's `offline` or `reconnecting` status via
-`webPreviewForMachineChromeMessage()`
-(`web-libs/kandelo-session/src/machine-chrome-message.ts`); the pane keeps
+`webPreviewForComputerChromeMessage()`
+(`web-libs/kandelo-session/src/computer-chrome-message.ts`); the pane keeps
 its existing label and URL and only its status and message change, so a
 viewer sees the same preview pane report itself unavailable or reconnecting
-rather than disappearing. A request that reaches the worker for a machine
+rather than disappearing. A request that reaches the worker for a computer
 that is offline, or whose name was never minted, gets one 503 HTML page
-naming the machine — 503 rather than 404, because the name is a valid route,
-the machine behind it is just not running here. This is the raw-request
+naming the computer — 503 rather than 404, because the name is a valid route,
+the computer behind it is just not running here. This is the raw-request
 fallback for any request that has no demo chrome to render a status in, such
 as loading `/<scope>/computer/<name>/` directly with no page-side listener
 attached.
@@ -3086,7 +3085,7 @@ metadata rather than recreating a second layout after boot.
 
 A worktree's [partial image](package-management.md#partial-images) is not a
 product and has no place in these registries. On the dev server only,
-`vite/dev-partial-image.ts` lists it as its own gallery machine, first,
+`vite/dev-partial-image.ts` lists it as its own gallery computer, first,
 titled `Partial <image> + <packages>`, with its listing read from the
 image's own `demo.json`. The server uses
 `<base>@kandelo-partial/image.kandelo-disk` and accepts the old
@@ -3162,7 +3161,7 @@ Reopening a saved computer reports an OPFS restore rather than a download.
 The kernel's workers start loading their code while the image downloads
 (`PreparedKernelWorkers`). A new Library computer's staged source then becomes
 its disk: the page renames the file, and the kernel checks it, installs it and
-mounts it. The page then reads the machine from the mounted disk. It does not
+mounts it. The page then reads the computer from the mounted disk. It does not
 use the composer, and it changes no file of the image.
 
 1. **Build time**: `cargo xtask vfs-image build` reads the product's manifest
@@ -3172,7 +3171,7 @@ use the composer, and it changes no file of the image.
    (`images/vfs/lib/kandelo-image-fs.ts`), a thin wrapper over that writer as a
    Wasm module with no imports (`crates/kandelo-image-module`,
    `local-binaries/kandelo_image_module32.wasm`, built by `./run.sh setup`).
-   The exported body is sized to the tree; the growth ceiling the machine may
+   The exported body is sized to the tree; the growth ceiling the computer may
    use at runtime is recorded as a number, so capacity never ships as download
    bytes.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
@@ -3268,8 +3267,8 @@ references must be present at its declared size, or setup fails naming the
 path and its consumer. Optional gallery globs are outside this rule; their
 artifacts are optional by design.
 
-Machine-booting Playwright specs treat a missing image the same way.
-`gotoMachineOrSkip` fails when the machine's product is one the supported set
+Computer-booting Playwright specs treat a missing image the same way.
+`gotoComputerOrSkip` fails when the computer's product is one the supported set
 declares, and any Vite error overlay fails the spec with its message. Only a
 product outside the supported set is skipped as optional content.
 
@@ -3305,13 +3304,13 @@ The build of a product image also walks every resident Wasm file and rejects
 stale ABI or fork-instrumentation state (`check_wasm_artifacts` in
 `crates/runtime-core/src/image_policy.rs`). No product image has an exception.
 
-### Selecting a machine: `?vfs=` and `&profile=`
+### Selecting a computer: `?vfs=` and `&profile=`
 
-A Kandelo VFS image describes the machine it contains, in a tracked
+A Kandelo VFS image describes the computer it contains, in a tracked
 `/etc/kandelo/demo.json` baked into the image
 (`web-libs/kandelo-session/src/demo-config.ts`). The browser app holds no
-machine identities: no id list, no per-id switch, no per-id spec table. `?vfs=`
-alone is therefore enough to boot a first-party machine or a stranger's image,
+computer identities: no id list, no per-id switch, no per-id spec table. `?vfs=`
+alone is therefore enough to boot a first-party computer or a stranger's image,
 and both travel one code path.
 
 **Library → New computer → Import disk image** accepts a local `.kandelo-disk`,
@@ -3339,17 +3338,17 @@ profile channel.)
 An id no profile in the image declares is a **loud boot error** naming the
 profiles the image does declare — never a silent fall back to its default. An
 image with no `/etc/kandelo/demo.json`, or a malformed one, fails the boot
-with that reason; nothing synthesizes a fallback machine.
+with that reason; nothing synthesizes a fallback computer.
 
 The gallery roster includes the cage kiosk and sway desktop profiles from
 the shell image. Their browser tests resolve that image through the current
 `?vfs=...&profile=...` launch path and require built products. The repeated
 browser-memory sequence includes cage with a live terminal, then switches
-away through ordinary machine teardown. The graphics inventory records which
+away through ordinary computer teardown. The graphics inventory records which
 combined-tree integration checks have actually run.
 
 The older `?demo=<id>` parameter is **removed**. It named one of a dozen ids
-the app held, which is exactly what image-owned machine definitions delete. It
+the app held, which is exactly what image-owned computer definitions delete. It
 is ignored rather than rejected, so links in the wild degrade instead of
 breaking: `galleryItemUrl` has always written `?vfs=` alongside it, so such a
 link still resolves its image and boots that image's declared default profile.
@@ -3418,7 +3417,7 @@ file bytes separately. After kernel initialization mounts a fresh tmpfs at
 filesystem before launching any guest process. Files placed only in the
 root image beneath `/run` would be hidden by that mount.
 
-Opening a script link boots the machine selected by the query parameters
+Opening a script link boots the computer selected by the query parameters
 (the fragment cannot select an image the query parameters could not) and
 materializes the boot inputs. A script travels as input id `"script"`
 → `/run/kandelo/inputs/script/kandelo-link.sh` (mode 0o755). An input
@@ -3437,14 +3436,14 @@ command is added to Bash history, so Up Arrow recalls it for editing or
 rerunning. The startup hook clears itself before execution and runs only in
 the first terminal. The file remains available
 for editing after boot. The script takes the image's own `init.shellCommand`'s
-place in the launch sequence. Navigating to a different machine from the
+place in the launch sequence. Navigating to a different computer from the
 gallery drops the fragment.
 
 Links built before boot inputs were folded in could carry a top-level
 `script: { text }` field on the descriptor (superseded by `boot.inputs` +
 `boot.parameters.runScript`). The decoder tolerates that unknown field
 rather than rejecting the link, so such a link still boots — but the script
-field is ignored: no script is materialized or run. The machine log carries
+field is ignored: no script is materialized or run. The computer log carries
 a visible warning so this isn't silent: a warn-level dmesg line at the start
 of boot, from `apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`,
 names the ignored field.
@@ -3501,10 +3500,10 @@ on the running computer's disk before init at each boot, checks them when
 `sha256` is provided, and keeps a file that is already there.
 
 The schema is PROFILE-ONLY. `version`, `defaultProfile`, and `profiles` are
-the only top-level keys; every machine block below belongs to a
+the only top-level keys; every computer block below belongs to a
 `profiles.<id>` entry, and declaring one at the top level is a validation
 error naming it. There is no top-level fallback for a profile that omits a
-block — a machine field is read from the selected profile or from nowhere.
+block — a computer field is read from the selected profile or from nowhere.
 
 Alongside `presentation`, `assets`, `guide`, and `exchange`, a profile may
 declare these blocks.
@@ -3514,16 +3513,16 @@ declare these blocks.
   (a list of package specs, at most 64). There is no `base` field: the app
   computes `kandelo:shell@abi<N>` from the ABI it was built with, and real
   ABI compatibility is enforced by the `__abi_version` check on binaries.
-- `runtime` — what the machine needs: `features` (any of `framebuffer`,
+- `runtime` — what the computer needs: `features` (any of `framebuffer`,
   `kms`, `evdev-input`, `clipboard`) and
   `requests` (`maxProgramMemory`, a size such as `256M`, and `maxWorkers`),
   which the host clamps to its own policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
-  (kclipd), so the host turns a browser paste over the machine into an
-  offer on it, and a copy chord over the machine into a copy-out from it;
+  (kclipd), so the host turns a browser paste over the computer into an
+  offer on it, and a copy chord over the computer into a copy-out from it;
   it rides on the DOM input source, so the parser rejects it
   without `evdev-input`. `kms` asks for the KMS display, which every
-  machine's GPU worker draws; its programs link the kgpu driver, which
+  computer's GPU worker draws; its programs link the kgpu driver, which
   serves only programs in the memory group that has the GPU, so `kms`
   requires a `runtime.memoryGroup` with `gpu: true`, and the app boots it
   only when the deployment serves the GPU executor
@@ -3535,7 +3534,7 @@ declare these blocks.
   no `network` flag: it gated no socket syscall, and a field that reads
   like a sandbox control without being one is a trap for third-party
   images.
-- `init` — what this machine runs. Exactly one of three mutually exclusive
+- `init` — what this computer runs. Exactly one of three mutually exclusive
   shapes, so the exclusivity is structural rather than a cross-block rule:
   - `{ "target": "<name>" }` — a bare dinit service name matching
     `/etc/dinit.d/<name>`. It selects among init configurations the image
@@ -3547,14 +3546,14 @@ declare these blocks.
     root to any image that omitted them, and defaulting to 1000 would invent
     an account convention an image may not share.
   - `{ "shellCommand": "..." }` — a command line (at most 4096 characters)
-    run in the machine's login shell after boot. This is the shape for a
-    machine that is one program over an ordinary shell, such as fbDOOM or
+    run in the computer's login shell after boot. This is the shape for a
+    computer that is one program over an ordinary shell, such as fbDOOM or
     the KMS fluid sim; exiting the program returns to that shell.
 - `web` — readiness signalling for the web pane: `requiredPorts` (non-empty,
   at most 64), `probeHttp` (defaults to true), and an optional `probePath`
   that must be a plain absolute path.
-- `display` — `minWidth`/`minHeight`, the smallest surface the machine
-  expects to be usable at. A floor the machine states, not a size it imposes.
+- `display` — `minWidth`/`minHeight`, the smallest surface the computer
+  expects to be usable at. A floor the computer states, not a size it imposes.
 - `defaultProfile` (top level) — which profile a bare `?vfs=` URL boots.
   An image with exactly one profile needs no declaration; an image with
   several must name one.
@@ -3567,22 +3566,22 @@ written into the fresh `/run` at each boot, like the boot inputs; absent
 on the Node host); the game importer reads the profile's runtime features
 there.
 
-Files reach a machine through Kandelo exchange (`docs/architecture.md`,
+Files reach a computer through Kandelo exchange (`docs/architecture.md`,
 "Kandelo exchange"), not through the profile. Dropping files or folders on
 the terminal, framebuffer, or display surface, or choosing them with the
-dock's "Send files" button, offers them to the machine as one batch. The
-machine's agent and its handler rules decide what happens: the game
-machines' rules load a WAD, a pak or zipped game data; on every shell
-machine a NES, SNES, Mega Drive, Master System or Game Gear ROM is kept in
+dock's "Send files" button, offers them to the computer as one batch. The
+computer's agent and its handler rules decide what happens: the game
+computers' rules load a WAD, a pak or zipped game data; on every shell
+computer a NES, SNES, Mega Drive, Master System or Game Gear ROM is kept in
 `~/roms` and played (see "Retro emulators" below); and the catch-all saves
 anything else to `~/Downloads`. Each batch gets a toast with its
-status and outcome; outputs the machine publishes appear in a tray with
+status and outcome; outputs the computer publishes appear in a tray with
 Save and Dismiss. Run `kandelo-publish FILE` inside the guest to offer a file
 for saving; see the [file-transfer guide](../docs-site/guide/moving-files.md)
 for user and agent examples, directories, streams, and command options.
 Save streams through `showSaveFilePicker` where the
 browser has it, and otherwise buffers the output and downloads it. A
-machine with no agent shows "This machine doesn't accept files" and refuses
+computer with no agent shows "This computer doesn't accept files" and refuses
 the drop. A profile may add presentation hints:
 
 ```json
@@ -3596,7 +3595,7 @@ dock, and `accept` filters that picker. They are hints only; the guest's
 rules stay the authority. The retired `ingest` block is refused with a
 message pointing here, never silently ignored.
 
-A profile may also declare up to four dock buttons that replace the machine's
+A profile may also declare up to four dock buttons that replace the computer's
 foreground program. The browser UI shows them on the display surface's dock,
 before the exchange button:
 
@@ -3638,11 +3637,11 @@ knows about but cannot run declares `unavailable`, the reason, instead of
 `restart`; the menu shows it disabled with that reason, so the gap stays
 visible rather than silently missing.
 
-A display machine's command (its `init.shellCommand`) is a long-lived
-program that owns the machine's terminal and a single-owner display device,
+A display computer's command (its `init.shellCommand`) is a long-lived
+program that owns the computer's terminal and a single-owner display device,
 so running something else means ending that program first. A click does what
 a person at the terminal would: the host types the interrupt character
-(Ctrl+C) into the machine's shell PTY, which the kernel's line discipline
+(Ctrl+C) into the computer's shell PTY, which the kernel's line discipline
 delivers as `SIGINT` to the foreground process group, and waits for the
 shell's prompt to come back (`ActiveComputer.interruptShellForeground`). The
 prompt is the evidence the program exited and released its devices; if it
@@ -3951,7 +3950,7 @@ This file completely replaces `/etc/kandelo/shell.json`; the browser neither
 reads the old path nor supplies a fallback shell. The experimental name is an
 intentional warning that this image-facing session-supervision contract is not
 stable. A malformed, oversized, or unsupported declaration fails loudly. An
-image without the file has no terminal: the machine boots, the terminal
+image without the file has no terminal: the computer boots, the terminal
 surface stays unavailable, and no program starts on a terminal.
 
 The loader parses the declaration from the fully staged VFS image, rejects
@@ -3989,7 +3988,7 @@ For local browser artifacts, force a rebuild with `./run.sh rebuild <target>`.
 
 | Demo | Image | Build command | What's inside |
 |------|-------|--------------|---------------|
-| Shell | `shell.kandelo-disk` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
+| Shell | `shell.kandelo-disk` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo computers' programs — is a first-use package output, and the composer rejects any other program it would embed |
 | WordPress | `wordpress.kandelo-disk` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
 | LAMP | `lamp.kandelo-disk` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
 | MariaDB test | `mariadb-test.kandelo-disk` | `bash images/vfs/scripts/build-mariadb-test-vfs-image.sh` | MariaDB + test suite |
@@ -3999,7 +3998,7 @@ The shell recipe registers Harper 3.0.0 as two lazy archive members:
 `harper-cli lint --format json file.md` for batch checking, or let an LSP
 client launch `harper-ls --stdio`. First use of either command downloads the
 shared `harper-browser-bundle` ZIP (about 23 MiB for the current build);
-launching the other command reuses that archive in the same running machine.
+launching the other command reuses that archive in the same running computer.
 The ZIP compresses both complete executables; it does not deduplicate their
 uncompressed code or data. Building `harper` prepares the binaries, and
 `harper-browser-bundle` packages them without recompiling. An existing shell
@@ -4297,11 +4296,11 @@ deployment. Bridge authority, cookie jar, cross-origin-isolation retry marker,
 and lazy VFS cache are separately namespaced by registration scope. Restarting
 one worker restores only that prefix's durable state. The Kandelo theme is the
 intentional origin-wide exception because it is ordinary `localStorage` UI
-preference state, not machine, bridge, cookie, retry, or VFS state.
+preference state, not computer, bridge, cookie, retry, or VFS state.
 Within one scope, that bridge authority and cookie jar are further split per
-machine by its SW-minted name — see [Multiple machines under one service
-worker scope](#multiple-machines-under-one-service-worker-scope) — so
-restarting one worker restores every machine that scope was hosting, each
+computer by its SW-minted name — see [Multiple computers under one service
+worker scope](#multiple-computers-under-one-service-worker-scope) — so
+restarting one worker restores every computer that scope was hosting, each
 from its own persisted record.
 
 The production coexistence scenario has been measured in Chromium with `/a/`
@@ -4322,13 +4321,13 @@ An unresolved failed download remains visible ahead of active transfers until
 it is dismissed or a new attempt updates its state. Switching/remounting the
 UI restores failures from the authoritative summary; it does not acknowledge
 them. Dismissing one failure does not suppress a later rejection of the same
-asset. Replacing the machine clears the previous machine's failure state.
+asset. Replacing the computer clears the previous computer's failure state.
 Transport failures retain their actual HTTP or native byte-bound
 cause, and a byte-bound failure ends the transfer with `EFBIG`. No oversized
 bytes reach the kernel. Because an oversized response may be an earlier build
 held in the browser's HTTP cache (lazy URLs carry no version), the kernel
 resolves it once more with `cache: "reload"`; if that response is oversized
-too, the failure is final for that machine.
+too, the failure is final for that computer.
 
 If one prefix retains a stale worker, unregister only that exact registration
 from a page on the same origin, then reload that prefix:
@@ -4436,9 +4435,9 @@ them, and flips complete on the kernel worker's timer vblanks.
 Chrome rejects SharedArrayBuffer-backed views in `TextDecoder.decode()` and `crypto.getRandomValues()`. Always copy to a temporary non-shared buffer first.
 
 ### No external raw sockets
-Browser sandboxing prevents Kandelo from listening on real network ports or opening raw TCP/UDP sockets to arbitrary external peers. Loopback sockets work inside a machine, and in a network session Kandelo machines communicate with each other using POSIX UDP/TCP. Browser-facing HTTP server demos use a service worker to intercept HTTP requests and pass them to the kernel, which connects to the server.
+Browser sandboxing prevents Kandelo from listening on real network ports or opening raw TCP/UDP sockets to arbitrary external peers. Loopback sockets work inside a computer, and in a network session Kandelo computers communicate with each other using POSIX UDP/TCP. Browser-facing HTTP server demos use a service worker to intercept HTTP requests and pass them to the kernel, which connects to the server.
 
-Outbound internet traffic leaves through the fetch and TLS bridges, which the guest sees as a NAT link: `eth0` is `10.0.2.15/24`, internet streams report that address from `getsockname`, and DNS names resolve to made-up addresses in `198.18.0.0/15`. The link carries TCP only, so a UDP datagram for anywhere beyond the machine fails with `EHOSTUNREACH` (see [architecture](architecture.md)).
+Outbound internet traffic leaves through the fetch and TLS bridges, which the guest sees as a NAT link: `eth0` is `10.0.2.15/24`, internet streams report that address from `getsockname`, and DNS names resolve to made-up addresses in `198.18.0.0/15`. The link carries TCP only, so a UDP datagram for anywhere beyond the computer fails with `EHOSTUNREACH` (see [architecture](architecture.md)).
 
 ### Purpose-checked browser peer connections
 
@@ -4489,13 +4488,13 @@ in the kernel. This does not expose raw physical LAN sockets to browser code.
 The Kandelo app's dock has a network button for **network sessions** between
 independent computers that are already running. Creating a session makes this
 computer the host of a `10.89.0.0/24` link (`10.89.0.1`) and shows an invite
-link carrying a random room token, the session's name, and the machine the
+link carrying a random room token, the session's name, and the computer the
 host runs (its `vfs` image and `profile`, as a Share link names them), never
-the fragment where startup scripts travel. Opening the link boots that machine
+the fragment where startup scripts travel. Opening the link boots that computer
 and opens the panel with a Join button; joining always waits for that click, because it shows the hosting
 computer this computer's network address. A session admits up to 31 joiners;
 the host forwards their traffic in its dedicated kernel worker, and the panel
-lists the computers and addresses the worker reports. Booting another machine
+lists the computers and addresses the worker reports. Booting another computer
 or leaving ends this computer's part in the session, and a host leaving ends
 it for everyone, with the reason shown. Multiplayer games use the
 packages' session activities in the Kandelo app instead.
@@ -4513,7 +4512,7 @@ programs use ordinary IPv4 UDP and TCP sockets; DNS names `host` and
 `peer-N` resolve through the worker's segment membership, and broadcasts
 reach every computer in the session, so LAN discovery works: in Chromium, a
 joiner's `fbdoom -localsearch` finds the hosting computer's server, and
-TyrQuake's own menus find each other: on the Quake machine, Multiplayer →
+TyrQuake's own menus find each other: on the Quake computer, Multiplayer →
 New Game on one computer and Multiplayer → Join a Game → Search for local
 games on another list and join the game, with no restart, even though Quake
 was already running when the session started. (Upstream TyrQuake 0.71 never
@@ -4792,7 +4791,7 @@ exec retirement, process draining, framebuffer release, or PCM draining.
 Teardown also retires every pending futex engine wait before deleting its
 registration. Clearing a JavaScript map does not cancel `Atomics.waitAsync`:
 the engine retains its promise reaction and process memory, even after Worker
-termination. Whole-machine teardown retires all waits; per-process teardown
+termination. Whole-computer teardown retires all waits; per-process teardown
 retires only the selected PID's waits.
 
 Boot image composition loads an image once and reads metadata and capacity from
@@ -4831,10 +4830,10 @@ The kernel decides about the first and the last, for Node and browsers alike.
   the processes and memory groups that ended since the last run had used
   256 MiB. The pressure
   below doesn't grow with a process's size, so V8 kept about 16 ended
-  processes: 20 runs of `ruby` in turn took a Kandelo machine from 1.7 to
+  processes: 20 runs of `ruby` in turn took a Kandelo computer from 1.7 to
   6.6 GB, and it now stays at 2 GB. It also runs the collector 35 seconds
   after a process ends, because compiled code counts in no process's memory:
-  a few short runs of `rustc` left over 1 GB in an idle machine. A run takes
+  a few short runs of `rustc` left over 1 GB in an idle computer. A run takes
   about 9 ms there. Browsers have no such function, and Kandelo does not use
   Bun's.
 - **Collection pressure.** After a retirement, the kernel worker allocates
@@ -4898,7 +4897,7 @@ the syscall glue, recorded in the runtime workaround registry as
 WebKit defect: the standalone page below shows helper-thread pinning only
 through a manual stack sample, so the cause is a hypothesis that fits every
 measurement. It would apply to JavaScriptCore everywhere: Safari on every
-device, and Bun. The machine hang and the effect of the workaround are
+device, and Bun. The computer hang and the effect of the workaround are
 measured and do not depend on the hypothesis.
 
 A Kandelo process makes each syscall by writing its channel and waiting in
@@ -4916,7 +4915,7 @@ runs JavaScript that reaches an allocation slow path.
 Until then, under this hypothesis, the collection keeps every shared GC
 helper thread that joined it. JavaScriptCore has one small pool of helpers
 (six on the tested Mac) for all the page's workers, and helpers choose a
-collecting heap at random. A machine with a few idle processes (a shell at
+collecting heap at random. A computer with a few idle processes (a shell at
 its prompt, a database waiting for a client, PHP-FPM waiting for requests)
 would soon pin all of them. Other workers' concurrent collections would
 then depend on helpers that never return, which matches what was observed:
@@ -4930,8 +4929,8 @@ then depend on helpers that never return, which matches what was observed:
   collection in the kernel worker, which never returns, and every process
   waiting for a syscall answer waits forever.
 
-On the WordPress + MariaDB machine in Playwright's WebKit this hung the
-machine within the first few terminal commands (4 of 4 runs stopped after
+On the WordPress + MariaDB computer in Playwright's WebKit this hung the
+computer within the first few terminal commands (4 of 4 runs stopped after
 the first). Stack samples showed all six helpers in
 `SlotVisitor::drainFromShared`, six collector threads in
 `drainInParallelPassively`, four exiting workers in
@@ -4974,7 +4973,7 @@ Kandelo must sleep through futex(2) or libc's locks. Go's runtime and Zig's
 standard library were changed to do so
 ([Go](../sdk/go/patches/0032-runtime-Park-Kandelo-threads-in-the-kernel-futex.patch),
 [Zig](../sdk/zig/0003-stdlib-musl.patch)); before that, idle Zig threads
-stopped the whole machine during some `zig build` runs on WebKit.
+stopped the whole computer during some `zig build` runs on WebKit.
 
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)
@@ -5036,7 +5035,7 @@ later. Chromium and Firefox do not show it. Native Safari has not been
 tested; the reproduction ran on Playwright's WebKit 27.2.
 
 With the in-thread kernel on, starting a process or a thread takes several
-messages between Workers that sit idle between launches. On a machine that
+messages between Workers that sit idle between launches. On a computer that
 had been idle, each `fork`, `exec`, `posix_spawn` and `pthread_create`
 therefore took one second longer. With it off, a launch is usually one
 message and rarely met the defect (1 of 24 measured).
@@ -5048,7 +5047,7 @@ timers run before one is a second overdue, which is what starts the stall.
 The first turn comes after 250 ms and each later delay doubles; after eleven
 turns, about eight and a half minutes, an idle Worker has no such timer until
 its next activity. Without the turns, the four operations took about 1,020 ms
-on a machine idle for 1.5 to 15 s, and the first `fork` up to 3 s. With them,
+on a computer idle for 1.5 to 15 s, and the first `fork` up to 3 s. With them,
 and up to 45 s idle, they took 10 to 50 ms, the first `fork` up to 174 ms.
 Other engines take no such turns. Whether WebKit delays these timers in a
 hidden page, which could bring the pause back there, has not been measured.
@@ -5074,7 +5073,7 @@ The trigger was the burst of wrappers a process start created. The host
 parsed each program's export and import names with a new `TextDecoder` per
 name, in the kernel and again in the new process worker, and a PHP binary
 exports about 22,000 names. In Playwright's WebKit, booting the
-WordPress + MariaDB machine crashed in 5 of 32 runs, 8 of 32 without the
+WordPress + MariaDB computer crashed in 5 of 32 runs, 8 of 32 without the
 disposable memory-allocation workers, and 8 of 32 with JavaScriptCore's
 concurrent collector off, so the crash is not the
 [garbage-collection deadlock](#javascriptcore-garbage-collection-and-blocked-workers)
@@ -5159,7 +5158,7 @@ on those builds, and none on Playwright's Chromium 160.0.8195.19, Chrome
 Canary 161.0.8205.0, WebKit 27.2 or (beyond rare listing noise) Firefox.
 
 Kandelo meets it when a computer is switched away: the kernel Worker's
-destroy ends the machine's process Workers, and the page then terminates
+destroy ends the computer's process Workers, and the page then terminates
 the kernel Worker. Sway's bar starts `date` and `sleep` every second, so a
 Sway computer usually has process Workers ending at that moment, and the
 old kernel Worker sometimes survives the switch on affected Chrome
@@ -5359,7 +5358,7 @@ the row's height.
 
 The computer view met it when a KMS display booted. The KMS pane is
 measured while hidden, in an absolutely positioned slot inside the primary
-surface, so it can report its size to the kernel before the machine's
+surface, so it can report its size to the kernel before the computer's
 command picks a video mode. On WebKit the surface shrank as that slot was
 added, and the kernel was first told a display about three quarters of the
 real height. The computer view's workspace is now a flex column rather

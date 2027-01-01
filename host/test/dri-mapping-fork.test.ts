@@ -1,8 +1,8 @@
 import {expect,it} from "vitest";
 import {compileSdkFixture} from "./support/compile-sdk-fixture";
 import {runCentralizedProgram} from "./centralized-test-helper";
-// A dumb buffer is display storage, which a kgpu display machine (every
-// machine since the Rust GPU switch) gives only to a grouped process, and
+// A dumb buffer is display storage, which a kgpu display computer (every
+// computer since the Rust GPU switch) gives only to a grouped process, and
 // memory groups are memory32 only: wasm64 has no KMS display (architecture
 // Known gaps, "wasm32 only").
 it.each(["wasm32"] as const)("retains and synchronizes inherited CPU mappings through the normal %s SDK",async arch=>{

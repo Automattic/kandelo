@@ -37,7 +37,7 @@ const PROGRAM = (() => {
 const PROGRAM_HANDLE = 1_000n;
 
 /** The kernel alone, with one program whose memory and channel this test plays. */
-class Machine {
+class Computer {
   readonly program = new WebAssembly.Memory({ initial: 4, maximum: 128, shared: true });
   get mailbox(): DataView { return new DataView(this.program.buffer, CHANNEL); }
   readonly published: number[] = [];
@@ -45,19 +45,19 @@ class Machine {
   /** How often an idle channel was closed. */
   closed = 0;
   pid = 0;
-  /** How long the machine runs. */
+  /** How long the computer runs. */
   seconds = 0;
   #exports!: Exports;
   room = 0;
 
   /** With `config`, start it as a host does. */
-  static async start(config?: KernelConfig): Promise<Machine> {
-    const machine = new Machine();
+  static async start(config?: KernelConfig): Promise<Computer> {
+    const computer = new Computer();
     const bytes = readFileSync(resolveBinary("kernel.wasm"));
     const initial = readImportedMemoryLimits(new Uint8Array(bytes).buffer)!.minimum;
     const memory = new WebAssembly.Memory({ initial, maximum: 16_384, shared: true });
     const kernel = (at: number, length: number) => new Uint8Array(memory.buffer, at, length);
-    const guest = (at: bigint, length: number) => new Uint8Array(machine.program.buffer, Number(at), length);
+    const guest = (at: bigint, length: number) => new Uint8Array(computer.program.buffer, Number(at), length);
     const imports: Record<string, unknown> = {
       memory,
       host_proc_read_bytes: (_pid: number, at: bigint, out: number, length: number) => {
@@ -70,26 +70,26 @@ class Machine {
       },
       host_publish_wait_completion: (_pid: number, channel: bigint, value: bigint, errno: number) => {
         expect(channel).toBe(BigInt(CHANNEL));
-        machine.mailbox.setBigInt64(CH_RETURN, value, true);
-        machine.mailbox.setUint32(CH_ERRNO, errno, true);
-        machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
-        machine.published.push(Number(value));
+        computer.mailbox.setBigInt64(CH_RETURN, value, true);
+        computer.mailbox.setUint32(CH_ERRNO, errno, true);
+        computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
+        computer.published.push(Number(value));
         return 0;
       },
-      host_monotonic_ns: () => machine.seconds * 1e9,
+      host_monotonic_ns: () => computer.seconds * 1e9,
       host_clock_gettime: (_clock: number, seconds: number, nanoseconds: number) => {
-        new DataView(memory.buffer).setBigInt64(Number(seconds), BigInt(machine.seconds), true);
+        new DataView(memory.buffer).setBigInt64(Number(seconds), BigInt(computer.seconds), true);
         new DataView(memory.buffer).setBigInt64(Number(nanoseconds), 0n, true);
         return 0;
       },
       host_close_channel: () => {
-        machine.closed += 1;
-        machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_TEARDOWN, true);
+        computer.closed += 1;
+        computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_TEARDOWN, true);
       },
       host_proc_grow_memory: (_pid: number, end: bigint) => {
-        const before = machine.program.buffer.byteLength;
+        const before = computer.program.buffer.byteLength;
         const missing = Math.ceil((Number(end) - before) / 65_536);
-        if (missing > 0) machine.program.grow(missing);
+        if (missing > 0) computer.program.grow(missing);
         return BigInt(before);
       },
       host_proc_clear_memory: (_pid: number, at: bigint, length: bigint) => {
@@ -110,7 +110,7 @@ class Machine {
         return bytes.length;
       },
       host_debug_log: (at: number, length: number) => {
-        machine.log.push(new TextDecoder().decode(kernel(at, length).slice()));
+        computer.log.push(new TextDecoder().decode(kernel(at, length).slice()));
       },
     };
     const module = await WebAssembly.compile(bytes);
@@ -118,16 +118,16 @@ class Machine {
       if (from === "env" && kind === "function") imports[name] ??= () => 0;
     }
     const instance = await WebAssembly.instantiate(module, { env: imports } as WebAssembly.Imports);
-    machine.#exports = instance.exports as Exports;
-    machine.room = machine.call("kernel_alloc_scratch", CH_TOTAL_SIZE);
-    machine.memory = memory;
+    computer.#exports = instance.exports as Exports;
+    computer.room = computer.call("kernel_alloc_scratch", CH_TOTAL_SIZE);
+    computer.memory = memory;
     if (config !== undefined) {
       const record = encodeComputerStart({ config, contract: null, nosuid: false });
-      kernel(machine.room, record.byteLength).set(record);
-      expect(machine.call("kernel_start", record.byteLength, machine.room, CH_TOTAL_SIZE)).toBe(0);
+      kernel(computer.room, record.byteLength).set(record);
+      expect(computer.call("kernel_start", record.byteLength, computer.room, CH_TOTAL_SIZE)).toBe(0);
     }
-    machine.pid = machine.call("kernel_create_process");
-    return machine;
+    computer.pid = computer.call("kernel_create_process");
+    return computer;
   }
   memory!: WebAssembly.Memory;
 
@@ -196,40 +196,40 @@ class Machine {
 }
 
 describe("a request in a channel", () => {
-  let machine: Machine;
-  beforeEach(async () => { machine = await Machine.start(); });
+  let computer: Computer;
+  beforeEach(async () => { computer = await Computer.start(); });
 
   it("is answered where it was made", () => {
-    machine.mailbox.setUint32(CH_SIG_SIGNUM, 10, true);
-    expect(machine.ask(ABI_SYSCALLS.Getpid) & left.answered).toBe(left.answered);
-    expect(machine.answer).toEqual({ status: CHANNEL_STATUS_COMPLETE, value: machine.pid, errno: 0, signal: 0, reason: 0 });
-    expect(machine.published).toHaveLength(1);
+    computer.mailbox.setUint32(CH_SIG_SIGNUM, 10, true);
+    expect(computer.ask(ABI_SYSCALLS.Getpid) & left.answered).toBe(left.answered);
+    expect(computer.answer).toEqual({ status: CHANNEL_STATUS_COMPLETE, value: computer.pid, errno: 0, signal: 0, reason: 0 });
+    expect(computer.published).toHaveLength(1);
   });
 
   it.each([
     ["contradict each other", CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED],
     ["are unknown", CHANNEL_REQUEST_FLAGS_KNOWN_MASK + 1],
   ])("is refused if its flags %s, which hurts no other request", (_why, flags) => {
-    machine.ask(ABI_SYSCALLS.Getpid, flags);
-    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.EINVAL });
-    expect(machine.mailbox.getUint32(CH_REQUEST_FLAGS, true)).toBe(0);
-    machine.ask(ABI_SYSCALLS.Getpid);
-    expect(machine.answer).toMatchObject({ value: machine.pid, errno: 0 });
+    computer.ask(ABI_SYSCALLS.Getpid, flags);
+    expect(computer.answer).toMatchObject({ value: -1, errno: ERRNO.EINVAL });
+    expect(computer.mailbox.getUint32(CH_REQUEST_FLAGS, true)).toBe(0);
+    computer.ask(ABI_SYSCALLS.Getpid);
+    expect(computer.answer).toMatchObject({ value: computer.pid, errno: 0 });
   });
 
   it("that waits is answered by the kernel, which then tells the host once", () => {
     const TIME = 1_024;
-    new DataView(machine.program.buffer).setBigInt64(TIME, 5n, true);
-    machine.mailbox.setBigInt64(CH_ARGS, BigInt(TIME), true);
-    expect(machine.ask(ABI_SYSCALLS.Nanosleep)).toBe(left.waits | left.timer);
-    expect(machine.look(), "the host may look twice").toBe(left.waits);
-    expect(machine.records()).toEqual([]);
-    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
-    machine.seconds = 6;
-    expect(machine.records().map(({ pid }) => pid)).toEqual([machine.pid]);
-    expect(machine.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: 0, errno: 0 });
-    expect(machine.records()).toEqual([]);
-    expect(machine.published).toEqual([0]);
+    new DataView(computer.program.buffer).setBigInt64(TIME, 5n, true);
+    computer.mailbox.setBigInt64(CH_ARGS, BigInt(TIME), true);
+    expect(computer.ask(ABI_SYSCALLS.Nanosleep)).toBe(left.waits | left.timer);
+    expect(computer.look(), "the host may look twice").toBe(left.waits);
+    expect(computer.records()).toEqual([]);
+    expect(computer.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    computer.seconds = 6;
+    expect(computer.records().map(({ pid }) => pid)).toEqual([computer.pid]);
+    expect(computer.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: 0, errno: 0 });
+    expect(computer.records()).toEqual([]);
+    expect(computer.published).toEqual([0]);
   });
 
   // The host goes on until nothing is left, and only then asks for the next
@@ -238,95 +238,95 @@ describe("a request in a channel", () => {
     const settle = () => {
       const says: number[] = [];
       do {
-        says.push(machine.call("kernel_settle", 0));
-        machine.records();
+        says.push(computer.call("kernel_settle", 0));
+        computer.records();
       } while (says.at(-1) !== 0 && says.length < 10);
       return says.at(-1);
     };
     expect(settle(), "at the start").toBe(0);
-    new DataView(machine.program.buffer).setBigInt64(1_024, 5n, true);
-    machine.mailbox.setBigInt64(CH_ARGS, 1_024n, true);
-    machine.ask(ABI_SYSCALLS.Nanosleep);
+    new DataView(computer.program.buffer).setBigInt64(1_024, 5n, true);
+    computer.mailbox.setBigInt64(CH_ARGS, 1_024n, true);
+    computer.ask(ABI_SYSCALLS.Nanosleep);
     expect(settle(), "while a call waits for a time").toBe(0);
-    machine.seconds = 6;
+    computer.seconds = 6;
     expect(settle(), "when the time has passed").toBe(0);
-    expect(machine.published).toEqual([0]);
-    machine.signal(SIGURG);
+    expect(computer.published).toEqual([0]);
+    computer.signal(SIGURG);
     expect(settle(), "after a signal").toBe(0);
   });
 
   it("is not made again after a signal that ended its wait just as another stopped the process", () => {
-    const TIME = 1_024, ACTION = 2_048, HANDLER = 7, memory = new DataView(machine.program.buffer);
+    const TIME = 1_024, ACTION = 2_048, HANDLER = 7, memory = new DataView(computer.program.buffer);
     memory.setUint32(ACTION, HANDLER, true);
     memory.setUint32(ACTION + 4, SA_RESTART, true);
-    [SIGURG, ACTION, 0, 8].forEach((word, index) => machine.mailbox.setBigInt64(CH_ARGS + index * 8, BigInt(word), true));
-    machine.ask(ABI_SYSCALLS.Sigaction);
-    expect(machine.answer).toMatchObject({ value: 0, errno: 0 });
+    [SIGURG, ACTION, 0, 8].forEach((word, index) => computer.mailbox.setBigInt64(CH_ARGS + index * 8, BigInt(word), true));
+    computer.ask(ABI_SYSCALLS.Sigaction);
+    expect(computer.answer).toMatchObject({ value: 0, errno: 0 });
 
     memory.setBigInt64(TIME, 5n, true);
-    machine.mailbox.setBigInt64(CH_ARGS, BigInt(TIME), true);
-    machine.mailbox.setBigInt64(CH_ARGS + 8, 0n, true);
-    machine.published.length = 0;
-    expect(machine.ask(ABI_SYSCALLS.Nanosleep) & left.waits).toBe(left.waits);
-    machine.signal(SIGURG);
-    machine.signal(SIGTSTP);
-    expect(machine.records()).toEqual([]);
-    expect(machine.published, "the process is stopped").toEqual([]);
-    machine.signal(SIGCONT);
-    expect(machine.records().map(({ pid }) => pid)).toEqual([machine.pid]);
-    expect(machine.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGURG });
-    expect(machine.mailbox.getUint32(CH_SIG_FLAGS, true) & SA_RESTART).toBe(0);
+    computer.mailbox.setBigInt64(CH_ARGS, BigInt(TIME), true);
+    computer.mailbox.setBigInt64(CH_ARGS + 8, 0n, true);
+    computer.published.length = 0;
+    expect(computer.ask(ABI_SYSCALLS.Nanosleep) & left.waits).toBe(left.waits);
+    computer.signal(SIGURG);
+    computer.signal(SIGTSTP);
+    expect(computer.records()).toEqual([]);
+    expect(computer.published, "the process is stopped").toEqual([]);
+    computer.signal(SIGCONT);
+    expect(computer.records().map(({ pid }) => pid)).toEqual([computer.pid]);
+    expect(computer.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGURG });
+    expect(computer.mailbox.getUint32(CH_SIG_FLAGS, true) & SA_RESTART).toBe(0);
   });
 
   it("waits while the process is stopped", () => {
-    machine.signal(SIGSTOP);
-    expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
-    expect(machine.look(), "the host may look twice").toBe(left.waits);
-    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
-    machine.signal(SIGCONT);
+    computer.signal(SIGSTOP);
+    expect(computer.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
+    expect(computer.look(), "the host may look twice").toBe(left.waits);
+    expect(computer.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    computer.signal(SIGCONT);
     // Nobody has served it, so the host asks again.
-    const again = machine.records().filter(({ flags }) => (flags & WAIT_COMPLETION_FLAGS.continued) !== 0);
-    expect(again.map(({ pid }) => pid)).toEqual([machine.pid]);
-    machine.look();
-    expect(machine.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: machine.pid });
-    expect(machine.published).toHaveLength(1);
+    const again = computer.records().filter(({ flags }) => (flags & WAIT_COMPLETION_FLAGS.continued) !== 0);
+    expect(again.map(({ pid }) => pid)).toEqual([computer.pid]);
+    computer.look();
+    expect(computer.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: computer.pid });
+    expect(computer.published).toHaveLength(1);
   });
 
   it("of a thread that the kernel does not know is refused, for the host to end the program", () => {
-    machine.ask(ABI_SYSCALLS.Getpid);
-    const stranger = machine.pid + 7;
-    expect(machine.call(
-      "kernel_channel_request", machine.room, CH_TOTAL_SIZE, machine.pid, stranger, BigInt(CHANNEL), 0n,
+    computer.ask(ABI_SYSCALLS.Getpid);
+    const stranger = computer.pid + 7;
+    expect(computer.call(
+      "kernel_channel_request", computer.room, CH_TOTAL_SIZE, computer.pid, stranger, BigInt(CHANNEL), 0n,
     )).toBe(-ERRNO.ESRCH);
-    expect(machine.published).toHaveLength(1);
+    expect(computer.published).toHaveLength(1);
   });
 
   it.each([false, true])("of a program that ended tells the thread to leave, once per request (reaped: %s)", (reaped) => {
-    expect(machine.call("kernel_mark_process_failed", machine.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0)).toBe(0);
-    if (reaped) expect(machine.call("kernel_remove_process", machine.pid)).toBe(0);
-    machine.ask(ABI_SYSCALLS.Getpid);
-    expect(machine.answer).toEqual({
+    expect(computer.call("kernel_mark_process_failed", computer.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0)).toBe(0);
+    if (reaped) expect(computer.call("kernel_remove_process", computer.pid)).toBe(0);
+    computer.ask(ABI_SYSCALLS.Getpid);
+    expect(computer.answer).toEqual({
       status: CHANNEL_STATUS_COMPLETE, value: -1, errno: ERRNO.EINTR, signal: SIGKILL, reason: EXIT_RETIRE_SIGNAL_CODE,
     });
-    machine.mailbox.setUint32(CH_SIG_SIGNUM, 0, true);
-    machine.ask(ABI_SYSCALLS.Exit);
-    expect(machine.answer, "it is on its way out").toMatchObject({ value: 0, errno: 0, signal: 0 });
-    expect(machine.published).toEqual([-1, 0]);
+    computer.mailbox.setUint32(CH_SIG_SIGNUM, 0, true);
+    computer.ask(ABI_SYSCALLS.Exit);
+    expect(computer.answer, "it is on its way out").toMatchObject({ value: 0, errno: 0, signal: 0 });
+    expect(computer.published).toEqual([-1, 0]);
   });
 
   it("that waits ends when its thread has to leave, and for the reason given", () => {
     for (const [reason, code] of [[retire.image_replaced, EXEC_RETIRE_SIGNAL_CODE], [retire.host_stops, 0]] as const) {
-      machine.signal(SIGSTOP);
-      expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
-      machine.published.length = 0;
-      machine.call("kernel_channel_retire", machine.pid, machine.pid, BigInt(CHANNEL), 0n, reason);
-      expect(machine.answer).toEqual({
+      computer.signal(SIGSTOP);
+      expect(computer.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
+      computer.published.length = 0;
+      computer.call("kernel_channel_retire", computer.pid, computer.pid, BigInt(CHANNEL), 0n, reason);
+      expect(computer.answer).toEqual({
         status: CHANNEL_STATUS_COMPLETE, value: -1, errno: ERRNO.EINTR, signal: SIGKILL, reason: code,
       });
-      machine.signal(SIGCONT);
-      machine.records();
-      expect(machine.published, "nothing answers it a second time").toHaveLength(1);
-      machine.look();
+      computer.signal(SIGCONT);
+      computer.records();
+      expect(computer.published, "nothing answers it a second time").toHaveLength(1);
+      computer.look();
     }
   });
 
@@ -336,40 +336,40 @@ describe("a request in a channel", () => {
     [{ syscallLogPtrWidth: 4 }, true],
     [{ syscallLogPtrWidth: 8 }, false],
   ] as const)("is logged with its answer if the host wants a log: %o", async (wanted, logged) => {
-    const machine = await Machine.start({ maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, ...wanted });
-    machine.ask(ABI_SYSCALLS.Getpid);
-    expect(machine.log).toEqual(logged
-      ? [expect.stringMatching(new RegExp(`getpid.* = ${machine.pid}$`))] : []);
+    const computer = await Computer.start({ maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, ...wanted });
+    computer.ask(ABI_SYSCALLS.Getpid);
+    expect(computer.log).toEqual(logged
+      ? [expect.stringMatching(new RegExp(`getpid.* = ${computer.pid}$`))] : []);
   });
 
   it("is refused once the host ends its program, but for the last one", () => {
-    const word = new DataView(machine.program.buffer);
+    const word = new DataView(computer.program.buffer);
     word.setBigUint64(CHANNEL + RETIREMENT_WORD_OFFSET, 1n, true);
-    machine.ask(ABI_SYSCALLS.Getpid);
+    computer.ask(ABI_SYSCALLS.Getpid);
     // The thread computes now. It leaves at its next look at that word.
-    expect(machine.retire(retire.host_stops)).toBe(0);
+    expect(computer.retire(retire.host_stops)).toBe(0);
     expect(word.getBigUint64(CHANNEL + RETIREMENT_WORD_OFFSET, true)).toBe(0n);
-    expect(machine.closed).toBe(0);
-    machine.ask(ABI_SYSCALLS.Getpid);
-    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.EINTR, signal: SIGKILL });
+    expect(computer.closed).toBe(0);
+    computer.ask(ABI_SYSCALLS.Getpid);
+    expect(computer.answer).toMatchObject({ value: -1, errno: ERRNO.EINTR, signal: SIGKILL });
 
-    machine.published.length = 0;
-    machine.mailbox.setBigInt64(CH_ARGS, 7n, true);
-    machine.mailbox.setUint32(CH_SYSCALL, ABI_SYSCALLS.ExitGroup, true);
-    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-    expect(machine.retire(retire.host_stops), "it leaves by itself").toBe(retired.listen);
-    expect(machine.published).toEqual([]);
-    machine.look();
-    expect(machine.call("kernel_get_process_exit_status", machine.pid)).toBe(7);
+    computer.published.length = 0;
+    computer.mailbox.setBigInt64(CH_ARGS, 7n, true);
+    computer.mailbox.setUint32(CH_SYSCALL, ABI_SYSCALLS.ExitGroup, true);
+    computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
+    expect(computer.retire(retire.host_stops), "it leaves by itself").toBe(retired.listen);
+    expect(computer.published).toEqual([]);
+    computer.look();
+    expect(computer.call("kernel_get_process_exit_status", computer.pid)).toBe(7);
   });
 
   it("is not made any more by an idle thread whose channel is closed", () => {
-    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
-    expect(machine.retire(retire.process_ended), "there is nothing to answer").toBe(0);
-    expect(machine.closed).toBe(0);
-    expect(machine.retire(retire.host_stops)).toBe(0);
-    expect(machine.closed).toBe(1);
-    expect(machine.published).toEqual([]);
+    computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
+    expect(computer.retire(retire.process_ended), "there is nothing to answer").toBe(0);
+    expect(computer.closed).toBe(0);
+    expect(computer.retire(retire.host_stops)).toBe(0);
+    expect(computer.closed).toBe(1);
+    expect(computer.published).toEqual([]);
   });
 
   it.each([
@@ -378,35 +378,35 @@ describe("a request in a channel", () => {
     ["waited for an answer", "forced"],
   ] as const)("tells whether a thread had to be ended because it computed: it %s", (what, outcome) => {
     const { effects, facts, fences, outcomes, reasons } = PROGRAM_CONTROL;
-    const program = 1, task = machine.pid;
+    const program = 1, task = computer.pid;
     const kinds = (records: ProgramRecord[]) => records.map(({ kind }) => kind);
-    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
+    computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
     if (what === "waited for an answer") {
-      machine.signal(SIGSTOP);
-      machine.ask(ABI_SYSCALLS.Getpid);
+      computer.signal(SIGSTOP);
+      computer.ask(ABI_SYSCALLS.Getpid);
     }
-    machine.call("kernel_mark_process_failed", machine.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0);
-    const wake = machine.report(
+    computer.call("kernel_mark_process_failed", computer.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0);
+    const wake = computer.report(
       { kind: facts.ended, program, task, a: reasons.exited, b: 137 },
       { kind: facts.worker, program, task, a: fences.noneYet },
     ).find(({ kind }) => kind === effects.wake)!;
-    machine.retire(retire.host_stops);
-    const timer = machine.report({ kind: facts.woken, program, task, a: wake.a })
+    computer.retire(retire.host_stops);
+    const timer = computer.report({ kind: facts.woken, program, task, a: wake.a })
       .find(({ kind }) => kind === effects.setTimer)!;
-    if (what === "makes one and hangs in it") machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-    expect(kinds(machine.report({ kind: facts.timer, program, task, a: timer.a }))).toContain(effects.endWorker);
-    expect(kinds(machine.report({ kind: facts.workerGone, program, task }))).toContain(effects.detach);
-    machine.report({ kind: facts.detached, program, task });
-    expect(machine.report({ kind: facts.viewsReleased, program, a: 1 }).find(({ kind }) => kind === effects.finished))
+    if (what === "makes one and hangs in it") computer.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
+    expect(kinds(computer.report({ kind: facts.timer, program, task, a: timer.a }))).toContain(effects.endWorker);
+    expect(kinds(computer.report({ kind: facts.workerGone, program, task }))).toContain(effects.detach);
+    computer.report({ kind: facts.detached, program, task });
+    expect(computer.report({ kind: facts.viewsReleased, program, a: 1 }).find(({ kind }) => kind === effects.finished))
       .toMatchObject({ a: outcomes[outcome] });
   });
 
   it("of a program that ended is answered with that, whoever wants the thread to leave", () => {
-    machine.signal(SIGSTOP);
-    expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
-    expect(machine.call("kernel_mark_process_failed", machine.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0)).toBe(0);
-    expect(machine.retire(retire.host_stops)).toBe(retired.told | retired.listen);
-    expect(machine.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGKILL, reason: EXIT_RETIRE_SIGNAL_CODE });
+    computer.signal(SIGSTOP);
+    expect(computer.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
+    expect(computer.call("kernel_mark_process_failed", computer.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0)).toBe(0);
+    expect(computer.retire(retire.host_stops)).toBe(retired.told | retired.listen);
+    expect(computer.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGKILL, reason: EXIT_RETIRE_SIGNAL_CODE });
   });
 
 });
@@ -414,88 +414,88 @@ describe("a request in a channel", () => {
 describe("a `clone`", () => {
   // CLONE_VM, CLONE_THREAD and CLONE_PARENT_SETTID.
   const PARENT_WORD = 1_024, FLAGS = 0x0011_0100;
-  let machine: Machine;
+  let computer: Computer;
   beforeEach(async () => {
-    machine = await Machine.start();
-    machine.runProgram(2);
-    machine.mailbox.setBigInt64(CH_ARGS, BigInt(FLAGS), true);
-    machine.mailbox.setBigInt64(CH_ARGS + 16, BigInt(PARENT_WORD), true);
+    computer = await Computer.start();
+    computer.runProgram(2);
+    computer.mailbox.setBigInt64(CH_ARGS, BigInt(FLAGS), true);
+    computer.mailbox.setBigInt64(CH_ARGS + 16, BigInt(PARENT_WORD), true);
   });
 
-  const word = () => new DataView(machine.program.buffer).getUint32(PARENT_WORD, true);
+  const word = () => new DataView(computer.program.buffer).getUint32(PARENT_WORD, true);
   /** Make a thread. Returns its id, as the record for the host has it. */
   const make = (): number => {
-    expect(machine.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.clone);
-    return Number(decodeThreadLaunch(new Uint8Array(machine.memory.buffer, machine.room, THREAD_SLOT_LAUNCH_RECORD_BYTES).slice()).tid);
+    expect(computer.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.clone);
+    return Number(decodeThreadLaunch(new Uint8Array(computer.memory.buffer, computer.room, THREAD_SLOT_LAUNCH_RECORD_BYTES).slice()).tid);
   };
-  const done = (tid: number, started: boolean) => machine.call("kernel_clone_done", machine.pid, machine.pid, tid, started ? 1 : 0);
-  const lives = (tid: number) => machine.call("kernel_set_current_tid", machine.pid, tid) === 0;
+  const done = (tid: number, started: boolean) => computer.call("kernel_clone_done", computer.pid, computer.pid, tid, started ? 1 : 0);
+  const lives = (tid: number) => computer.call("kernel_set_current_tid", computer.pid, tid) === 0;
 
   it("returns when the host has started its thread", () => {
     const tid = make();
     expect(word()).toBe(tid);
-    expect(machine.look(), "the host may look twice").toBe(left.waits);
-    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    expect(computer.look(), "the host may look twice").toBe(left.waits);
+    expect(computer.answer.status).toBe(CHANNEL_STATUS_PENDING);
     expect(done(tid, true) & left.answered).toBe(left.answered);
-    expect(machine.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: tid, errno: 0 });
+    expect(computer.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: tid, errno: 0 });
     expect(lives(tid)).toBe(true);
     expect(done(tid, true) & left.answered, "only one answer").toBe(0);
-    expect(machine.published).toEqual([tid]);
+    expect(computer.published).toEqual([tid]);
   });
 
   it("fails without a trace of the thread if the host could not start it", () => {
     const tid = make();
     expect(done(tid, false) & left.answered).toBe(left.answered);
-    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.ENOMEM });
+    expect(computer.answer).toMatchObject({ value: -1, errno: ERRNO.ENOMEM });
     expect(word()).toBe(0);
     expect(lives(tid)).toBe(false);
   });
 
   it("is not answered again if its thread had to leave meanwhile, nor is a later one", () => {
     const first = make();
-    machine.retire(retire.process_ended);
-    expect(machine.published).toEqual([-1]);
+    computer.retire(retire.process_ended);
+    expect(computer.published).toEqual([-1]);
     const second = make();
     expect(done(first, false) & left.answered).toBe(0);
     expect(word(), "the word is the later one's").toBe(second);
-    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    expect(computer.answer.status).toBe(CHANNEL_STATUS_PENDING);
     expect(done(second, true) & left.answered).toBe(left.answered);
-    expect(machine.published).toEqual([-1, second]);
+    expect(computer.published).toEqual([-1, second]);
   });
 
   it("returns only when its stopped process goes on", () => {
     const tid = make();
-    machine.signal(SIGSTOP);
+    computer.signal(SIGSTOP);
     expect(done(tid, true) & left.answered).toBe(0);
-    expect(machine.published).toEqual([]);
-    machine.signal(SIGCONT);
-    machine.records();
-    expect(machine.published).toEqual([tid]);
+    expect(computer.published).toEqual([]);
+    computer.signal(SIGCONT);
+    computer.records();
+    expect(computer.published).toEqual([tid]);
   });
 
   it("says once why there are no more threads", () => {
     for (const _thread of [1, 2]) done(make(), true);
-    expect(machine.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.answered);
-    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.EAGAIN });
-    machine.ask(ABI_SYSCALLS.Clone);
-    expect(machine.log).toEqual([expect.stringContaining(`pid=${machine.pid} has as many threads as it may`)]);
+    expect(computer.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.answered);
+    expect(computer.answer).toMatchObject({ value: -1, errno: ERRNO.EAGAIN });
+    computer.ask(ABI_SYSCALLS.Clone);
+    expect(computer.log).toEqual([expect.stringContaining(`pid=${computer.pid} has as many threads as it may`)]);
   });
 });
 
 it("sets the flags with which a program interrupts itself", async () => {
-  const machine = await Machine.start(), WHY = 1_025, INTERRUPT = 1_027;
-  machine.runProgram(0);
+  const computer = await Computer.start(), WHY = 1_025, INTERRUPT = 1_027;
+  computer.runProgram(0);
   const start = (seconds: number) =>
-    machine.call("kernel_set_interrupt_timer", machine.pid, BigInt(WHY), BigInt(INTERRUPT), seconds);
-  const flags = () => [...new Uint8Array(machine.program.buffer, WHY - 1, 4)];
+    computer.call("kernel_set_interrupt_timer", computer.pid, BigInt(WHY), BigInt(INTERRUPT), seconds);
+  const flags = () => [...new Uint8Array(computer.program.buffer, WHY - 1, 4)];
   expect(start(3)).toBe(0);
-  expect(machine.call("kernel_wait_next_timeout_ns")).toBe(3_000_000_000n);
-  machine.seconds = 2;
-  machine.records();
+  expect(computer.call("kernel_wait_next_timeout_ns")).toBe(3_000_000_000n);
+  computer.seconds = 2;
+  computer.records();
   expect(flags()).toEqual([0, 0, 0, 0]);
-  machine.seconds = 3;
-  machine.records();
+  computer.seconds = 3;
+  computer.records();
   expect(flags()).toEqual([0, 1, 0, 1]);
-  while (machine.call("kernel_settle", 0) !== 0) machine.records();
-  expect(machine.call("kernel_wait_next_timeout_ns")).toBe(-1n);
+  while (computer.call("kernel_settle", 0) !== 0) computer.records();
+  expect(computer.call("kernel_wait_next_timeout_ns")).toBe(-1n);
 });

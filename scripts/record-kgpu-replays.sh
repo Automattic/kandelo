@@ -29,13 +29,13 @@ SCRATCH="${KANDELO_AGENT_SCRATCH_DIR:-$REPO_ROOT/.scratch}"
 RUN="$SCRATCH/kgpu-replays-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "${RUN:?}/captures" "${OUT:?}"
 
-# name | engine | spec | test title (grep) | program the machine runs
+# name | engine | spec | test title (grep) | program the computer runs
 # freeciv-early-map is captured on Chromium: every Freeciv case that
 # reaches a game is Chromium-only in its spec (plan J1), so no Firefox run
 # reaches the map. Its Firefox expected image still comes from a replay.
 REPLAYS=(
-  "cage-foot|firefox|test/kgpu-desktop.spec.ts|cage is a kgpu display machine|cage/cage-shared.zip"
-  "sway-two-foots|firefox|test/kgpu-desktop.spec.ts|sway is a kgpu display machine|sway/sway-shared.zip"
+  "cage-foot|firefox|test/kgpu-desktop.spec.ts|cage has a kgpu display|cage/cage-shared.zip"
+  "sway-two-foots|firefox|test/kgpu-desktop.spec.ts|sway has a kgpu display|sway/sway-shared.zip"
   "scummvm-launcher|firefox|test/kandelo-scummvm.spec.ts|the packaged GUI data reaches the guest|scummvm/scummvm-shared.zip"
   "freeciv-main-menu|firefox|test/kandelo-freeciv.spec.ts|SDL2 client renders its main menu|freeciv/freeciv-client-shared.zip"
   "freeciv-early-map|chromium|test/kandelo-freeciv.spec.ts|1x display density.*quit an active game|freeciv/freeciv-client-shared.zip"
@@ -64,7 +64,7 @@ PACK="$REPO_ROOT/target/$HOST/debug/kgpu-replay"
 PORT="${KANDELO_PLAYWRIGHT_PORT:-5519}"
 test -f "$REPO_ROOT/local-binaries/partial/partial.json" \
   || { echo "no partial image: run ./run.sh partial shell ... first (tests/graphics/replays/README.md)" >&2; exit 1; }
-node --input-type=module - "$REPO_ROOT/local-binaries/partial/partial.json" "$PORT" >"$RUN/machine-urls.json" <<'JS'
+node --input-type=module - "$REPO_ROOT/local-binaries/partial/partial.json" "$PORT" >"$RUN/computer-urls.json" <<'JS'
 import { readFileSync } from "node:fs";
 const [manifest, port] = process.argv.slice(2);
 const { activities } = JSON.parse(readFileSync(manifest, "utf8"));
@@ -73,7 +73,7 @@ console.log(JSON.stringify(Object.fromEntries(activities.map(p =>
 JS
 export KANDELO_PLAYWRIGHT_PORT="$PORT"
 export KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST="$REPO_ROOT/local-binaries/partial/partial.json"
-export KANDELO_TEST_MACHINE_URLS="$RUN/machine-urls.json"
+export KANDELO_TEST_COMPUTER_URLS="$RUN/computer-urls.json"
 export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
 export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
 export KANDELO_KGPU_CAPTURE_DIR="$RUN/captures"

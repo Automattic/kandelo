@@ -78,11 +78,11 @@ status=0
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --memory-pages 16 -- build-guest x \
     2> "$work/stderr" || status=$?
 if [ "$status" -ne 1 ] || ! grep -q 'no memory for the program (errno 12)' "$work/stderr"; then
-    echo "Wasmtime started a program that the machine has no memory for (status $status)" >&2
+    echo "Wasmtime started a program that the computer has no memory for (status $status)" >&2
     cat "$work/stderr" >&2
     exit 1
 fi
-echo "Wasmtime refused a program that the machine has no memory for"
+echo "Wasmtime refused a program that the computer has no memory for"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/mappings.wasm" -- mapping-memory > "$work/stdout"
 if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
     echo "Wasmtime guest found something wrong with the memory of its mappings" >&2
@@ -202,10 +202,10 @@ server_status=0
 wait "$server" || server_status=$?
 exec 3<&-
 if [ "$line" != listening ] || [ "$status" -ne 0 ] || [ "$server_status" -ne 0 ]; then
-    echo "Wasmtime machines could not talk to each other (server $server_status, client $status)" >&2
+    echo "Wasmtime computers could not talk to each other (server $server_status, client $status)" >&2
     exit 1
 fi
-echo "Wasmtime programs on two machines found each other by name and connected"
+echo "Wasmtime programs on two computers found each other by name and connected"
 digest="$(shasum -a 256 "$work/rootfs.kandelo-disk" | cut -d ' ' -f 1)"
 other="$(printf x | shasum -a 256 | cut -d ' ' -f 1)"
 status=0
@@ -252,7 +252,7 @@ if [ "$status" -ne 0 ] || [ "$(cat "$work/shared/from-host")" != $'host\nguest' 
     ls -lR "$work/shared" >&2
     exit 1
 fi
-echo "Wasmtime guest read and wrote a directory of this machine"
+echo "Wasmtime guest read and wrote a directory of the host system"
 mkdir "$work/special"
 mkfifo "$work/special/pipe"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/special-files.wasm" \
@@ -275,10 +275,10 @@ for directory in /shared/mapped /tmp; do
     fi
 done
 if [ "$(cat "$work/shared/mapped/"{kept,exited,execed})" != pPcCmaindonedone ]; then
-    echo "Wasmtime guest did not write what it shared to this machine's files" >&2
+    echo "Wasmtime guest did not write what it shared to the files of the host system" >&2
     exit 1
 fi
-echo "Wasmtime guest shared files with its children, also those of this machine"
+echo "Wasmtime guest shared files with its children, also those of the host system"
 mkdir "$work/saved"
 expected='kandelo'
 for round in one two three four; do

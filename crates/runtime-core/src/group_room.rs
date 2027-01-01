@@ -61,7 +61,7 @@ impl ProcessTable {
                 groups.find_by_name(name).is_some_and(|group| self.is_ending(group))
             }
             Errno::EBUSY => groups.gpu_group().is_some_and(|group| self.is_ending(group)),
-            Errno::ENOMEM if attributes.memory_bytes <= groups.machine().total_bytes => {
+            Errno::ENOMEM if attributes.memory_bytes <= groups.computer().total_bytes => {
                 let groups = self.memory_groups_ref();
                 let mut next = groups.next_group(0);
                 core::iter::from_fn(|| {

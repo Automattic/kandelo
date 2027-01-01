@@ -43,7 +43,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 // This file hands each guest a 10s budget via runCentralizedProgram's
 // `timeout`. Vitest's 5s default wall budget is smaller than that, so on any
-// machine slower than a quiet CI runner the wall clock fires first and reports
+// computer slower than a quiet CI runner the wall clock fires first and reports
 // "Test timed out in 5000ms" instead of the guest timeout the test declared.
 // Give the wall budget room to contain the guest budget; the guest timeout
 // still fails the test with its own stdout/stderr diagnostics.
@@ -509,7 +509,7 @@ describe("fork_instrument_coverage / P-* process & threading", () => {
   // parked in poll(). Waking those polls by walking the live registration
   // map never terminates — a poll that is still not ready re-registers as
   // it retries, and the iterator visits the entry it just added — so the
-  // kernel worker spins and every process on the machine stops. Waybar hit
+  // kernel worker spins and every process on the computer stops. Waybar hit
   // this through wordexp(), which forks /bin/sh while waybar's signal
   // thread sits in poll.
   it("P-12 fork + child exit while another thread is parked in poll", async () => {

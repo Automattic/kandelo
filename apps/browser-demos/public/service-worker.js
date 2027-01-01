@@ -192,9 +192,9 @@ if (typeof window !== "undefined") {
   var SESSION_ID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-  // --- SW-minted machine names ---
-  // The service worker owns machine naming. On init-bridge it mints a
-  // three-word name (adjective-color-noun), so every live machine has a
+  // --- SW-minted computer names ---
+  // The service worker owns computer naming. On init-bridge it mints a
+  // three-word name (adjective-color-noun), so every live computer has a
   // stable, shareable /computer/<name>/ URL. The word lists are embedded here as
   // static data (not build-injected): the classic worker cannot import a
   // module, minting must always work — including in the Playwright harness
@@ -377,7 +377,7 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // --- Bridge registry (per-machine, keyed by SW-minted name) ---
+  // --- Bridge registry (per-computer, keyed by SW-minted name) ---
   // Replaces the former single-instance globals. Each browser tab that boots a
   // kernel gets its own InstanceRecord keyed by a minted name; the fetch
   // handler picks the record per request so two tabs under one scope never
@@ -402,7 +402,7 @@ if (typeof window !== "undefined") {
       status: "live",
       // Task 2: per-record durable-write serialization and a single in-flight
       // need-bridge restore promise. Every authoritative Cache Storage write for
-      // this machine chains on stateMutationQueue so an obsolete cookie commit
+      // this computer chains on stateMutationQueue so an obsolete cookie commit
       // can never race a newer one; bridgeRestorePromise coalesces concurrent
       // fetches that all discover a null bridgePort after a worker restart.
       stateMutationQueue: Promise.resolve(),
@@ -411,17 +411,17 @@ if (typeof window !== "undefined") {
   }
 
   // Per-instance durable restore. A restarted worker re-evaluates this module
-  // with an empty registry, so before it can serve any named machine it scans
+  // with an empty registry, so before it can serve any named computer it scans
   // Cache Storage for every per-name durable-authority entry and pre-creates a
   // reconnecting InstanceRecord (bridgePort = null) for each. The live bridge
   // ports are re-supplied on demand by the need-bridge handshake; until then a
   // named fetch resolves to a reconnecting record that drives that handshake.
-  // The fetch handler awaits this promise before any per-machine dispatch so a
+  // The fetch handler awaits this promise before any per-computer dispatch so a
   // request that arrives during the scan sees the restored registry, not an
   // empty one, and lazy-VFS classification stays ordered behind it.
   var appPrefixReady = restoreInstancesFromDurableAuthority().catch(function () {
     // A failed scan leaves the registry empty rather than half-populated: a
-    // named machine then reports unavailable (truthful) instead of routing to a
+    // named computer then reports unavailable (truthful) instead of routing to a
     // record built from unread bytes.
   });
 
@@ -463,7 +463,7 @@ if (typeof window !== "undefined") {
   // (ADMIN_COOKIE_PATH) and /wp-content/plugins (PLUGINS_COOKIE_PATH); keying by
   // name alone would drop one, breaking auth for that subtree. Domain is always
   // this origin, so name + path is a sufficient key. Each InstanceRecord owns
-  // its own jar (record.cookieJar); jars are never shared between machines.
+  // its own jar (record.cookieJar); jars are never shared between computers.
 
   function cookieKey(cookie) {
     return cookie.name + "\n" + cookie.path;
@@ -575,8 +575,8 @@ if (typeof window !== "undefined") {
   }
 
   // --- Per-instance durable authority (survives SW termination/restart) ---
-  // Each machine persists a self-contained authority record under a name-keyed
-  // Cache Storage entry so a reincarnated worker can pre-create the machine and
+  // Each computer persists a self-contained authority record under a name-keyed
+  // Cache Storage entry so a reincarnated worker can pre-create the computer and
   // replay its cookie jar once the hosting tab re-supplies a bridge port.
   //
   // The key is BRIDGE_AUTHORITY_KEY + "/" + name, not the brief's
@@ -585,13 +585,13 @@ if (typeof window !== "undefined") {
   // parses as a "bridge-authority-v1:" scheme, which Cache.put rejects because
   // the scheme is neither http nor https. A "/" separator keeps the entry a
   // same-origin http(s) URL — the same reason the removed single-instance key
-  // avoided ":" — while still giving each machine its own name-keyed record.
+  // avoided ":" — while still giving each computer its own name-keyed record.
   function bridgeAuthorityKeyFor(name) {
     return BRIDGE_AUTHORITY_KEY + "/" + name;
   }
 
   // Resolve the "computer/"-style authority base once so restart scanning can map a
-  // cache entry URL back to the machine name it belongs to.
+  // cache entry URL back to the computer name it belongs to.
   var authorityBasePathname = new URL(
     BRIDGE_AUTHORITY_KEY + "/",
     self.location.href,
@@ -655,7 +655,7 @@ if (typeof window !== "undefined") {
   // Parse and fully validate a persisted authority for `name`. The prefix must
   // be well-formed AND equal the deterministic app prefix that this exact name
   // owns, so an entry whose name and prefix disagree can never restore a
-  // machine under a foreign prefix. Returns the in-memory authority (jar as a
+  // computer under a foreign prefix. Returns the in-memory authority (jar as a
   // Map) or null; a null result quarantines the bytes.
   function bridgeAuthorityFromJson(text, name) {
     if (!text || utf8ByteLength(text) > BRIDGE_AUTHORITY_MAX_BYTES) return null;
@@ -727,12 +727,12 @@ if (typeof window !== "undefined") {
     // Materialize and validate all bytes before Cache Storage is touched.
     var response = bridgeAuthorityResponse(record.name, authority);
     return caches.open(BRIDGE_CACHE).then(function (cache) {
-      // This put is the sole durable linearization point for the machine.
+      // This put is the sole durable linearization point for the computer.
       return cache.put(bridgeAuthorityKeyFor(record.name), response);
     });
   }
 
-  // Serialize every authoritative write for one machine so a slower obsolete
+  // Serialize every authoritative write for one computer so a slower obsolete
   // commit can never overwrite a newer one.
   function enqueueRecordMutation(record, operation) {
     var mutation = record.stateMutationQueue.then(function () {
@@ -742,7 +742,7 @@ if (typeof window !== "undefined") {
     return mutation;
   }
 
-  // Persist the machine's current in-memory jar as a new authority revision,
+  // Persist the computer's current in-memory jar as a new authority revision,
   // but only while the request's bridge epoch and session still match the live
   // record — an in-flight response from a superseded port must not repopulate
   // the successor's durable jar.
@@ -814,7 +814,7 @@ if (typeof window !== "undefined") {
   }
 
   // --- Offline lifecycle (Task 3) ---
-  // Push a machine-lifecycle signal to every tab that is viewing this machine.
+  // Push a computer-lifecycle signal to every tab that is viewing this computer.
   // A dead client id simply resolves to no client and is skipped.
   function notifyViewers(record, type) {
     record.viewerClientIds.forEach(function (id) {
@@ -825,9 +825,9 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Terminal offline: the owning tab is gone for good. Retire the machine from
+  // Terminal offline: the owning tab is gone for good. Retire the computer from
   // the live registry, tell viewers, and garbage-collect its per-name durable
-  // authority so a terminated machine does not leak a persisted entry across
+  // authority so a terminated computer does not leak a persisted entry across
   // reloads. Dropping durableAuthority first turns any in-flight persist for
   // this record into a no-op (persistBridgeAuthority requires a matching
   // durableAuthority), and the GC delete is serialized behind the record's
@@ -838,7 +838,7 @@ if (typeof window !== "undefined") {
     record.status = "offline";
     retireBridgePort(record);
     record.durableAuthority = null;
-    notifyViewers(record, "machine-offline");
+    notifyViewers(record, "computer-offline");
     instances.delete(record.name);
     clientToInstance.forEach(function (name, cid) {
       if (name === record.name) clientToInstance.delete(cid);
@@ -885,7 +885,7 @@ if (typeof window !== "undefined") {
   }
 
   // Classify a failed bridge restore: the need-bridge handshake produced no
-  // live port. If the machine's known owner is gone, the machine is terminally
+  // live port. If the computer's known owner is gone, the computer is terminally
   // offline; otherwise the owner (or an unknown durable-restored owner) may
   // still return, so keep it reconnecting and tell viewers it is reconnecting.
   function classifyFailedRestore(record) {
@@ -897,7 +897,7 @@ if (typeof window !== "undefined") {
         markInstanceOffline(record);
       } else {
         record.status = "reconnecting";
-        notifyViewers(record, "machine-reconnecting");
+        notifyViewers(record, "computer-reconnecting");
       }
     });
   }
@@ -998,8 +998,8 @@ if (typeof window !== "undefined") {
         return;
       }
       // Mint and persist behind the startup scan so a fresh name never
-      // collides with a machine the restart is still restoring, and so the
-      // initial durable write is the machine's first linearized mutation.
+      // collides with a computer the restart is still restoring, and so the
+      // initial durable write is the computer's first linearized mutation.
       var record = null;
       var persistent = msg.persistentComputerName !== undefined;
       var nonce;
@@ -1025,7 +1025,7 @@ if (typeof window !== "undefined") {
           // and reconcileOwners key off record.owningClientId, not the viewing
           // map, so owner attribution is unaffected.
           if (!persistent) instances.set(name, record);
-          // Persist the machine's initial authority before acknowledging so a
+          // Persist the computer's initial authority before acknowledging so a
           // fresh login survives a worker restart. The durable write is the
           // linearization point; the live bridge commits only after it lands.
           return enqueueRecordMutation(record, function () {
@@ -1066,10 +1066,10 @@ if (typeof window !== "undefined") {
       );
     } else if (msg && msg.type === "instance-closing") {
       // A host tab announces (via pagehide) that it is going away. Only the tab
-      // that owns a machine may retire it: postMessage is untrusted input, so a
+      // that owns a computer may retire it: postMessage is untrusted input, so a
       // viewer's forged instance-closing must not be able to take down another
-      // tab's machine. Validate the name shape, then require the sender to be
-      // the recorded owning client before marking the machine offline.
+      // tab's computer. Validate the name shape, then require the sender to be
+      // the recorded owning client before marking the computer offline.
       if (isValidInstanceName(msg.name)) {
         var closing = instances.get(msg.name);
         var senderId = event.source && event.source.id;
@@ -1153,7 +1153,7 @@ if (typeof window !== "undefined") {
     var scripts = BLOB_IFRAME_INTERCEPTOR_SRC;
     // [RUNTIME-WORKAROUND: FIREFOX-KEEPALIVE-SERVICE-WORKER] Firefox 155
     // sends a keepalive fetch to the static host instead of the controlling
-    // worker. Preserve ordinary fetch for this machine's own app routes.
+    // worker. Preserve ordinary fetch for this computer's own app routes.
     if (/\bFirefox\/\d/.test(self.navigator.userAgent)) {
       var prefix = JSON.stringify(appPrefix).replace(/</g, "\\u003c");
       scripts += "\n(" + installBridgedFetch + ")(" + prefix + ");";
@@ -1572,7 +1572,7 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Return the machine name if `pathname` addresses SCOPE_PATH + "computer/<name>"
+  // Return the computer name if `pathname` addresses SCOPE_PATH + "computer/<name>"
   // or "computer/<name>/..." with a validly-formatted (untrusted) name, else
   // null. The strict format check runs before any registry use.
   function instanceNameFromPath(pathname) {
@@ -1593,7 +1593,7 @@ if (typeof window !== "undefined") {
     return pathname.slice(root.length);
   }
 
-  // Record that `event`'s client(s) are viewing this machine, so nameless
+  // Record that `event`'s client(s) are viewing this computer, so nameless
   // root-relative subresources they emit can be attributed back to it. This
   // generalizes the former single-instance appClientIds set.
   //
@@ -1604,7 +1604,7 @@ if (typeof window !== "undefined") {
   // that do issue named fetches live in the iframe/viewer clients. Task 1
   // dropped the old shell readiness-probe guard on this assumption, so if a
   // future shell ever fetched a named URL from its own client it would be
-  // recorded as a viewer of that machine (and receive offline pushes for it).
+  // recorded as a viewer of that computer (and receive offline pushes for it).
   function isNavigationRequest(request) {
     return request.mode === "navigate" || request.destination === "document";
   }
@@ -1627,7 +1627,7 @@ if (typeof window !== "undefined") {
     }
   }
 
-  // True only when the request originates from within some machine's app
+  // True only when the request originates from within some computer's app
   // document (its referer is an /computer/<name>/ path).
   function requestIsFromAppDocument(request) {
     var path = sameOriginRefererPath(request);
@@ -1640,8 +1640,8 @@ if (typeof window !== "undefined") {
   // excludes host-page requests to /computer/<name>/ — the web-readiness probe and
   // the boot's kernel.wasm / VFS fetches all run on the host client, which lives
   // at "/" (or "/?demo="). Registering the host would put it in clientToInstance
-  // and then redirect its later nameless boot fetches into a machine's app
-  // prefix — fatally, into a PRIOR machine's now-dead prefix after an in-place
+  // and then redirect its later nameless boot fetches into a computer's app
+  // prefix — fatally, into a PRIOR computer's now-dead prefix after an in-place
   // switch — which deadlocks every host fetch. The host is never a viewer.
   function markViewer(record, event, request) {
     if (isNavigationRequest(request)) {
@@ -1657,9 +1657,9 @@ if (typeof window !== "undefined") {
     }
   }
 
-  // Resolve the machine a fetch belongs to: a name in the path addresses one
+  // Resolve the computer a fetch belongs to: a name in the path addresses one
   // directly (unknown but well-formed -> null, never a fallback to another
-  // machine); otherwise attribute by the client's viewing map.
+  // computer); otherwise attribute by the client's viewing map.
   function resolveInstanceForEvent(event, url) {
     var name = instanceNameFromPath(url.pathname);
     if (name) return instances.get(name) || null;
@@ -1667,7 +1667,7 @@ if (typeof window !== "undefined") {
     return viewed ? (instances.get(viewed) || null) : null;
   }
 
-  // Map a nameless root-relative path into a machine's app prefix. Strips the
+  // Map a nameless root-relative path into a computer's app prefix. Strips the
   // deployment scope prefix (if present) before composing the app root, so a
   // "/base/foo" request from a "/base/" deployment becomes
   // "/base/computer/<name>/foo".
@@ -1872,11 +1872,11 @@ if (typeof window !== "undefined") {
       .replace(/"/g, "&quot;");
   }
 
-  // A well-formed but unknown or offline machine resolves to no live instance.
-  // Both cases are the same real boundary to a viewer — the machine is not
-  // running here — so both get one 503 HTML page naming the machine. 503 (not
+  // A well-formed but unknown or offline computer resolves to no live instance.
+  // Both cases are the same real boundary to a viewer — the computer is not
+  // running here — so both get one 503 HTML page naming the computer. 503 (not
   // 404) keeps this consistent with the rest of the bridge: the name is a valid
-  // route, the machine behind it is just unavailable. The isolation headers let
+  // route, the computer behind it is just unavailable. The isolation headers let
   // the page render inside the cross-origin-isolated app frame. `name` is always
   // a validated instance name ([a-z-]), but it is escaped anyway so this stays
   // safe if a future caller passes untrusted text.
@@ -1920,10 +1920,10 @@ if (typeof window !== "undefined") {
   // --- Per-instance bridge restoration ---
   // When the browser terminates and restarts this worker, every record's live
   // MessagePort is lost. These functions ask the hosting tab to re-establish the
-  // bridge for one specific machine, matched strictly by its SW-minted name.
+  // bridge for one specific computer, matched strictly by its SW-minted name.
 
-  // Resolve true once the machine has a live bridge port. Concurrent fetches for
-  // the same machine share a single in-flight need-bridge attempt.
+  // Resolve true once the computer has a live bridge port. Concurrent fetches for
+  // the same computer share a single in-flight need-bridge attempt.
   function ensureBridge(record) {
     if (record.bridgePort) return Promise.resolve(true);
     if (record.bridgeRestorePromise) return record.bridgeRestorePromise;
@@ -1945,11 +1945,11 @@ if (typeof window !== "undefined") {
   }
 
   // This record's authority is whatever Cache Storage held when this worker
-  // started. A worker it replaced can still publish for the machine during
+  // started. A worker it replaced can still publish for the computer during
   // the handover, which happens when a page that loaded under one release
   // first starts a computer under the next. Cache Storage is the
   // linearization point, so restore against it whichever way it moved: a
-  // machine that went offline restarts at a low revision. Checking a session
+  // computer that went offline restarts at a low revision. Checking a session
   // against the stale copy would refuse the live page on every attempt.
   function refreshDurableAuthority(record) {
     if (record.name.indexOf("p-") !== 0) return Promise.resolve();
@@ -1964,8 +1964,8 @@ if (typeof window !== "undefined") {
   }
 
   // Broadcast need-bridge to every window client and accept the first
-  // bridge-restored whose name matches this machine and whose appPrefix and
-  // sessionId match its durable authority. Responses for other machines, or
+  // bridge-restored whose name matches this computer and whose appPrefix and
+  // sessionId match its durable authority. Responses for other computers, or
   // malformed responses, are dropped without touching this record.
   function requestBridgeFromClient(record) {
     return self.clients.matchAll({ type: "window" }).then(function (allClients) {
@@ -2018,7 +2018,7 @@ if (typeof window !== "undefined") {
             ) {
               // A same-name response whose prefix/session/port is wrong is a
               // real scope-config error for the answering tab; a different-name
-              // response simply belongs to another machine.
+              // response simply belongs to another computer.
               if (matchesName) postInvalidScopeConfig(event.source);
               if (candidatePort && typeof candidatePort.close === "function") {
                 candidatePort.close();
@@ -2043,14 +2043,14 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Install a restored port as the machine's live bridge, loading the jar from
+  // Install a restored port as the computer's live bridge, loading the jar from
   // its durable authority. The authority revision is unchanged: restoration
   // re-supplies a lost port, it does not create new durable state. clientId is
   // the window client that answered need-bridge; recording it as the record's
-  // owningClientId is what lets a restarted-then-closed machine ever go
+  // owningClientId is what lets a restarted-then-closed computer ever go
   // terminally offline (instance-closing, reconcileOwners, and
   // classifyFailedRestore all require a known owner). Without it a durable-
-  // restored machine (owningClientId null) is stuck reconnecting forever and
+  // restored computer (owningClientId null) is stuck reconnecting forever and
   // its durable authority never gets garbage-collected.
   function scheduleBridgeRestoration(record, port, clientId) {
     var expectedAuthority = record.durableAuthority;
@@ -2061,7 +2061,7 @@ if (typeof window !== "undefined") {
         return false;
       }
       if (record.bridgePort) {
-        // A concurrent candidate already restored this machine.
+        // A concurrent candidate already restored this computer.
         if (typeof port.close === "function") port.close();
         return true;
       }
@@ -2080,9 +2080,9 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // A restarted worker serves a named machine whose live port was lost by
+  // A restarted worker serves a named computer whose live port was lost by
   // driving the need-bridge handshake; on success the request is served over
-  // the restored bridge, otherwise the machine reports unavailable.
+  // the restored bridge, otherwise the computer reports unavailable.
   function fetchRestoredAppRequest(record, request, url) {
     return ensureBridge(record).then(function (restored) {
       if (restored && record.bridgePort) {
@@ -2097,7 +2097,7 @@ if (typeof window !== "undefined") {
     var url = new URL(event.request.url);
 
     // Host navigate-away is handled by the page's pagehide -> instance-closing
-    // message (see sw-bridge-fetch.ts), which offlines the machines the tab
+    // message (see sw-bridge-fetch.ts), which offlines the computers the tab
     // owns and notifies viewers. There is no navigation-branch teardown here:
     // event.clientId is the empty string for a navigation request, so keying a
     // teardown off it never matched an owning client.
@@ -2126,7 +2126,7 @@ if (typeof window !== "undefined") {
     }
 
     // Cross-origin requests — route through CORS proxy if available. This runs
-    // before the per-machine dispatch so a cross-origin fetch from an app
+    // before the per-computer dispatch so a cross-origin fetch from an app
     // viewer is never mistaken for a nameless in-app subresource.
     if (isCrossOrigin(url)) {
       event.respondWith(fetchCrossOrigin(event.request));
@@ -2142,21 +2142,21 @@ if (typeof window !== "undefined") {
       return;
     }
 
-    // Per-machine bridge dispatch. A name in the path addresses a machine
-    // directly; a nameless request from a client already viewing a machine is
+    // Per-computer bridge dispatch. A name in the path addresses a computer
+    // directly; a nameless request from a client already viewing a computer is
     // attributed to it so the generic bridge can serve it without
     // app-specific path allowlists.
-    // A name in the path addresses a machine directly. Await the startup scan
+    // A name in the path addresses a computer directly. Await the startup scan
     // so a request that arrives while a restarted worker is still repopulating
     // its registry sees the restored (reconnecting) record rather than an empty
-    // map. A well-formed but unknown machine never falls back to another.
+    // map. A well-formed but unknown computer never falls back to another.
     var namedInPath = instanceNameFromPath(url.pathname);
     if (namedInPath) {
       event.respondWith(dispatchAppRequest(event, namedInPath, url));
       return;
     }
 
-    // A nameless request from a client already viewing a machine is attributed
+    // A nameless request from a client already viewing a computer is attributed
     // to it. This fast path uses only this worker's in-memory viewing map.
     if (event.clientId && clientToInstance.has(event.clientId)) {
       var record = resolveInstanceForEvent(event, url);
@@ -2168,10 +2168,10 @@ if (typeof window !== "undefined") {
     }
 
     // Defense in depth: any /computer/-namespaced request that reached here
-    // resolved to no live machine — a bare /computer/, an invalid name, or a
+    // resolved to no live computer — a bare /computer/, an invalid name, or a
     // stale prefix from a superseded boot. The app shell never lives under
     // /computer/, so never serve it here: doing so mounts the whole Kandelo app
-    // inside a machine's web-preview iframe, which boots another machine and
+    // inside a computer's web-preview iframe, which boots another computer and
     // another /computer/ iframe, recursing the app into itself (stacked docks).
     // Return the truthful 503.
     var appNamespaceBase = SCOPE_PATH + "computer";
@@ -2186,7 +2186,7 @@ if (typeof window !== "undefined") {
 
     // Browser idle termination loses the viewing map while the document stays
     // open. Recover from the actual WindowClient URL, never a caller-supplied
-    // referrer. Host-page requests therefore cannot become machine viewers.
+    // referrer. Host-page requests therefore cannot become computer viewers.
     event.respondWith(serveUnmappedClientRequest(event, url));
   });
 
@@ -2232,7 +2232,7 @@ if (typeof window !== "undefined") {
       // Retire crashed owners before either named or client-attributed requests.
       return reconcileOwners();
     }).then(function () {
-      // The startup scan misses a machine a replaced worker published later.
+      // The startup scan misses a computer a replaced worker published later.
       return instances.get(name) || readCachedAuthority(name).then(function (authority) {
         return instances.get(name) || (authority ? adoptDurableInstance(name, authority) : null);
       });
@@ -2252,7 +2252,7 @@ if (typeof window !== "undefined") {
         // port), we must not inject or store this request's cookies.
         var reqSessionId = record.sessionId;
         var reqBridgeEpoch = record.liveBridgeEpoch;
-        // Strip the machine's app prefix so the app server sees the original
+        // Strip the computer's app prefix so the app server sees the original
         // path. handleAppRequest is only reached for named-in-path requests, so
         // the prefix is present, but keep the guard explicit.
         var hasAppPrefix = url.pathname === appRootPathFor(record) ||
@@ -2274,7 +2274,7 @@ if (typeof window !== "undefined") {
         headers["x-forwarded-proto"] = url.protocol.replace(":", "");
         headers["x-forwarded-uri"] = url.pathname + url.search;
 
-        // Inject cookies from this machine's jar. Skip if the record's live
+        // Inject cookies from this computer's jar. Skip if the record's live
         // bridge changed out from under this request.
         var cookiePath = hasAppPrefix
           ? url.pathname
@@ -2307,7 +2307,7 @@ if (typeof window !== "undefined") {
         });
 
 
-        // Store cookies from bridge response into this machine's jar. Only if
+        // Store cookies from bridge response into this computer's jar. Only if
         // the request still belongs to the record's live bridge — an in-flight
         // response from a superseded port must not pollute the new jar. When the
         // jar actually changes, persist a new durable authority revision so the
@@ -2346,7 +2346,7 @@ if (typeof window !== "undefined") {
             // replays cookies on outgoing requests. Forwarding Set-Cookie would
             // let the browser persist Kandelo cookies in its own cookie store,
             // where they would accumulate across sessions and outlive the
-            // machine instance they belong to.
+            // computer instance they belong to.
             lower === "set-cookie"
           ) {
             continue;
@@ -2464,7 +2464,7 @@ if (typeof window !== "undefined") {
     var publicBase = requestUrl.protocol + "//" + requestUrl.host + rootPath + "/";
     var hostPattern = escapeRegExp(requestUrl.host);
     var appPathPattern = "(?:[a-zA-Z0-9_.~-]+/)*computer/[a-zA-Z0-9_-]+";
-    // A URL is already under the machine prefix when the prefix is followed by
+    // A URL is already under the computer prefix when the prefix is followed by
     // more path (its slash form), a delimiter that ends the URL token, or end
     // of text. Matching only "/" or end-of-text re-prefixed a bare prefix like
     // ".../computer/<name>" (no trailing slash) followed by a quote — which is

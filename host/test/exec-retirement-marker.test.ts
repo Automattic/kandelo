@@ -88,7 +88,7 @@ describe("exec worker retirement marker", () => {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
     const channelOffset = 64;
     const view = new DataView(memory.buffer);
-    // Machine teardown may complete a PENDING request before dispatch has
+    // Computer teardown may complete a PENDING request before dispatch has
     // consumed its flags. The exit import must not inherit that record path.
     view.setUint32(channelOffset + CH_REQUEST_FLAGS, CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, true);
     const imports = buildKernelImportsForTest(memory, channelOffset, 4);

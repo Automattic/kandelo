@@ -16,7 +16,7 @@ export const test = base.extend<{ nativeDeviceScaleFactor: number | undefined }>
         ? [...(options.args ?? []), `--force-device-scale-factor=${nativeDeviceScaleFactor}`]
         : options.args;
       const context = await playwright[browserName].launchPersistentContext(directory, {
-        // Why: real machine boot opens its storage-backed computer library;
+        // Why: real computer boot opens its storage-backed computer library;
         // WebKit's ephemeral context rejects native OPFS getDirectory(). Keep
         // the resolved test.use emulation/options when using that real profile.
         ...options, channel, headless, args,

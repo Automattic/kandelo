@@ -1,6 +1,6 @@
 /**
  * The open files of host directories, in memory that every Worker of the
- * machine shares. A program's in-thread kernel uses it to read, write and
+ * computer shares. A program's in-thread kernel uses it to read, write and
  * close a file itself (direct/host-lookup-imports.ts).
  *
  * WHY it can: the descriptors of a Node process belong to the process, so any
@@ -30,7 +30,7 @@ const DESCRIPTOR_SHIFT = 2;
 
 export interface OpenHostFile {
   fd: number;
-  /** Index of its mount among the machine's host directories. */
+  /** Index of its mount among the computer's host directories. */
   mount: number;
 }
 

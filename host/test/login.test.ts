@@ -117,7 +117,7 @@ function bytes(path: string): Uint8Array {
  *
  * `/` is the kernel's, so login policy — the setuid `login` binary,
  * `/etc/shadow` at 0o640, a home directory that may or may not exist — is
- * exercised against the root filesystem a machine actually boots, in a kernel
+ * exercised against the root filesystem a computer actually boots, in a kernel
  * worker rather than main-thread mode.
  */
 function loginRootfsImage(

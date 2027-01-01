@@ -271,7 +271,7 @@ export function runWorkerSupervisor(
         create(message.id, message.port, message.direct);
         return;
       case "dispose":
-        // Destroy waits for this answer, so no spare outlives the machine.
+        // Destroy waits for this answer, so no spare outlives the computer.
         void Promise.resolve()
           .then(() => adapter.dispose?.())
           .catch((error: unknown) => console.error("[worker-supervisor] spare disposal failed", error))

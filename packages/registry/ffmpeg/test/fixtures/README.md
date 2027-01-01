@@ -35,7 +35,7 @@ checks it.
 | `fixture.video.framecrc` | per-frame CRCs of the decoded video |
 | `fixture.audio-fixed.s16le` | raw PCM from the fixed-point `aac_fixed` decoder |
 | `fixture.audio-float.s16le` | raw PCM from the default (float) `aac` decoder |
-| `fixture.browser-encode.framecrc` | packet CRCs of encoding the fixture's video from `testsrc` (the browser test re-encodes in-machine) |
+| `fixture.browser-encode.framecrc` | packet CRCs of encoding the fixture's video from `testsrc` (the browser test re-encodes in-computer) |
 | `bbb.video.streamhash` | SHA-256 of Big Buck Bunny's whole decoded video |
 | `bbb.audio-fixed.bytes` | length in bytes of its whole soundtrack decoded by `aac_fixed` to s16le |
 | `bbb.audio-fixed.10s-11s.s16le` | native `aac_fixed` PCM for 10–11 s, which contains the first samples that differ |

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { type Engine, type EngineName, settle, startEngine } from "./engines";
-import type { TimedRun } from "./machine";
+import type { TimedRun } from "./computer";
 
 type Variant = "shared" | "static";
 
@@ -74,7 +74,7 @@ async function measure(part: string, variant: Variant, engine: Engine): Promise<
 }
 
 const [engineName, sizesDir, resultsDir, ...sizes] = process.argv.slice(2);
-const { buildImage } = await import("../../host/test/support/shared-library-machine");
+const { buildImage } = await import("../../host/test/support/shared-library-computer");
 const results = resolve(resultsDir!);
 mkdirSync(results, { recursive: true });
 for (const spec of sizes) {

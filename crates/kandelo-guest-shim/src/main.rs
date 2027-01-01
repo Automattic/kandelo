@@ -5,7 +5,7 @@
 //! `docker exec`, a Dockerfile `RUN` or a native JavaScript action), it
 //! sends its argv, environment, working directory and standard streams to
 //! the guest daemon, which runs the guest program of the same path in its
-//! Kandelo machine, and exits as that program did. The first shim of a
+//! Kandelo computer, and exits as that program did. The first shim of a
 //! container starts the daemon. See `src/lib.rs` for the protocol.
 //!
 //! Configuration, for tests and for images that lay things out differently:
@@ -31,7 +31,7 @@ use kandelo_guest_shim::{resolve, signals};
 const DEFAULT_SOCKET: &str = "/run/kandelo/guest.sock";
 const DEFAULT_DAEMON: &str = "/opt/kandelo/bin/kandelo-guest-daemon";
 /// How long a shim waits for a daemon it started to answer. Booting the
-/// machine takes seconds; a first boot that seeds `/usr/local` takes longer.
+/// computer takes seconds; a first boot that seeds `/usr/local` takes longer.
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The exit status for a failure of the shim itself, not the guest program.

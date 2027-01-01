@@ -22,16 +22,16 @@ change the item's height.
 
 ## Why Kandelo is affected
 
-The computer view (`apps/browser-demos/pages/kandelo/views/MachineView.tsx`)
-places its primary surface, `.kmachine-primary` (`display: flex;
-position: relative`), in `.kmachine-workspace`. A KMS pane mounted while a
-machine boots is measured while hidden: its slot is absolutely positioned
-over the visible one (`.kmachine-primary-slot.is-hidden.is-measured`), so
-the pane reports its size to the kernel before the machine's command picks
+The computer view (`apps/browser-demos/pages/kandelo/views/ComputerView.tsx`)
+places its primary surface, `.kcomputer-view-primary` (`display: flex;
+position: relative`), in `.kcomputer-view-workspace`. A KMS pane mounted while a
+computer boots is measured while hidden: its slot is absolutely positioned
+over the visible one (`.kcomputer-view-primary-slot.is-hidden.is-measured`), so
+the pane reports its size to the kernel before the computer's command picks
 a video mode.
 
 While the workspace was a one-cell grid, adding that slot made WebKit
-shrink `.kmachine-primary` from the workspace's 786 px to 580.8 px (the
+shrink `.kcomputer-view-primary` from the workspace's 786 px to 580.8 px (the
 visible slot's content) in a 1280 x 900 page. The KMS pane's
 ResizeObserver reported the smaller size, and the kernel was first given a
 display size the pane never shows. `kandelo-kms-viewport.spec.ts` checks
@@ -40,7 +40,7 @@ failed on WebKit at both densities.
 
 ## Workaround and its cost
 
-`.kmachine-workspace` is a flex column rather than a one-cell grid
+`.kcomputer-view-workspace` is a flex column rather than a one-cell grid
 (`apps/browser-demos/pages/kandelo/styles.css`, tagged). The grid had
 held one column and one row since the demo guide column was removed, so
 nothing is given up.
@@ -48,12 +48,12 @@ nothing is given up.
 ## Evidence
 
 - Kandelo, Playwright WebKit 27.2 (`webkit-2405`), macOS: a diagnostic
-  observed `.kmachine-workspace`, `.kmachine-primary` and the KMS viewport
+  observed `.kcomputer-view-workspace`, `.kcomputer-view-primary` and the KMS viewport
   from the workspace's first layout. Both started at 1280 x 786. When the
-  KMS slot was inserted, `.kmachine-primary` became 1280 x 580.8 with the
+  KMS slot was inserted, `.kcomputer-view-primary` became 1280 x 580.8 with the
   workspace still 1280 x 786. Firefox 162 kept 786 throughout. Giving the
   grid an explicit `grid-template-rows: minmax(0, 1fr)` did not change the
-  WebKit result. With the workspace as a flex column, `.kmachine-primary`
+  WebKit result. With the workspace as a flex column, `.kcomputer-view-primary`
   stayed 786 when the slot was inserted, and the spec passed on WebKit at
   both densities.
 - `repro/repro.html`, 2026-12-19, macOS: reproduced on Playwright WebKit
@@ -104,5 +104,5 @@ macOS.
 Nothing has to be reverted: the flex workspace is the simpler layout and
 can stay. When released Safari versions Kandelo supports no longer
 reproduce, remove the tag and the constraint it states, and retire this
-entry. Until then, do not make `.kmachine-workspace` a grid with a column
+entry. Until then, do not make `.kcomputer-view-workspace` a grid with a column
 template again.

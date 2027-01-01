@@ -21,12 +21,12 @@ import {
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
 } from "../src/generated/abi";
-import { ForkCoreMachine } from "./support/fork-core-fixture";
+import { ForkCoreComputer } from "./support/fork-core-fixture";
 
 const PAGE = 65_536;
 /** Of the program's own memory. */
 const VALUES = 4096;
-const machine = new ForkCoreMachine();
+const computer = new ForkCoreComputer();
 const { exports: gc } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
   // (module (type $pair (struct (field (mut anyref)))) (type (func (result anyref)))
   //   (func (export "object") (result anyref) (struct.new_default $pair)))
@@ -61,7 +61,7 @@ interface Program {
 /** A thread with two modules: functions in both, and a static root and objects in module 7. */
 function program(memory = new WebAssembly.Memory({ initial: 4 }), root: object = Object.freeze({ root: true })): Program {
   const calls: string[] = [];
-  const core = machine.thread(memory, "test", {
+  const core = computer.thread(memory, "test", {
     mappings: {
       allocate: (bytes) => memory.grow(bytes / PAGE) * PAGE,
       deallocate: () => {},

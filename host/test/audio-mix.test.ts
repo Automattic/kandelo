@@ -176,7 +176,7 @@ describe("OSS virtual channels on Node", () => {
     expect(counts).toEqual([48_000, 48_000]);
     // That the other stream has no gap meanwhile is proven with a clock that
     // the test moves, in the kernel (`one_streams_underrun_does_not_silence_the_others`).
-    // Here it can have one of its own: on a busy machine it writes late.
+    // Here it can have one of its own: on a busy host system it writes late.
 
     // The paused stream's own gap is real: its frames span more than one
     // second of device time.

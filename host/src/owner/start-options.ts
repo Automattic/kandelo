@@ -33,7 +33,7 @@ export interface LazyFiles {
 }
 
 /** The same, with what only our own code uses. */
-export interface MachineLazyFiles extends Omit<LazyFileAddresses, "closedAssets"> {
+export interface InternalLazyFiles extends Omit<LazyFileAddresses, "closedAssets"> {
   /** All of these files, by their addresses. Nothing else is fetched. */
   closedAssets?: readonly ClosedLazyAsset[];
 }

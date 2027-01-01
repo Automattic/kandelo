@@ -38,7 +38,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_get_process_exit_status",
   "kernel_give_back_thread_slot",
   "kernel_handle_channel",
-  "kernel_machine_request_end",
+  "kernel_computer_request_end",
   "kernel_set_current_tid",
   "kernel_syscall_history",
   "kernel_process_detached",
@@ -102,7 +102,7 @@ function makeHarness(
     kernel_settle: () => 0,
     kernel_get_process_exit_signal: () => -1,
     kernel_handle_channel: () => 0,
-    kernel_machine_request_end: () => {},
+    kernel_computer_request_end: () => {},
     kernel_set_current_tid: () => 0,
     // The kernel records each syscall for its trace and history
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
@@ -319,7 +319,7 @@ describe("exit entry authority", () => {
             return 0;
           },
           kernel_get_process_exit_status: exitStatus,
-          kernel_machine_request_end: later,
+          kernel_computer_request_end: later,
         },
       );
       writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [7n]);

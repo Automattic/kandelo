@@ -25,7 +25,7 @@ test("deployment-base legacy partial route remains explicit", () => {
   assert.equal(partialLibrarySelection("omarchy", page, JSON.stringify(manifest), JSON.stringify({ omarchy: url.href }))?.imageUrl, vfs);
 });
 test("missing prepared URL opt-in cannot fall back", () => {
-  assert.throws(() => partialLibrarySelection("omarchy", page, JSON.stringify(manifest), undefined), /requires KANDELO_TEST_MACHINE_URLS/);
+  assert.throws(() => partialLibrarySelection("omarchy", page, JSON.stringify(manifest), undefined), /requires KANDELO_TEST_COMPUTER_URLS/);
 });
 test("missing profile mapping cannot fall back", () => assert.throws(() => select(undefined, "{}"), /lack profile/));
 test("wrong prepared profile cannot select the partial", () => assert.throws(() => select(undefined, urls(image, "sway")), /invalid prepared/));

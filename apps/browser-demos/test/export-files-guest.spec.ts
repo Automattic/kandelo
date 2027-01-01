@@ -3,14 +3,14 @@ import { fileURLToPath } from "node:url";
 import { unzipSync } from "fflate";
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test("exports files created by a running guest without a guest archiver", async ({ page }, testInfo) => {
   // This case boots the guest again and exports the whole shell image's changes.
   test.setTimeout(9 * 60_000);
   await page.addInitScript(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined, configurable: true }));
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect(page.locator(".kshell-host:visible .xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
   const result = await runTerminalCommand(page, "mkdir -p /home/projects/export-ui-check/empty; printf 'exported from the live guest\\n' > /home/projects/export-ui-check/hello.txt; printf '\\000\\377\\012\\200' > /home/projects/export-ui-check/.hidden; ln -s hello.txt /home/projects/export-ui-check/link; dd if=/dev/zero of=/home/projects/export-ui-check/large.bin bs=1024 count=600 2>/dev/null; sync; printf 'EXPORT_READY\\n'", "EXPORT_READY");

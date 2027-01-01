@@ -44,7 +44,7 @@ beforeAll(async () => {
 }, 240_000);
 afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
-async function machine(run: (host: NodeComputer, output: { stdout: string; stderr: string; diagnostics: unknown[] }) => Promise<void>) {
+async function computer(run: (host: NodeComputer, output: { stdout: string; stderr: string; diagnostics: unknown[] }) => Promise<void>) {
   const output = { stdout: '', stderr: '', diagnostics: [] as unknown[] };
   const host = new NodeComputer({
     maxProgramMemoryBytes: 128 * 1024 * 1024,
@@ -69,7 +69,7 @@ const launch = async (host: NodeComputer, ...argv: string[]) =>
 
 describe('exec into a memory group', () => {
   it('makes a group again as soon as its last program has ended', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       for (let round = 0; round < 6; round++) {
         expect(await launch(host, 'new', 'desktop', '/bin/member'), `round ${round}: ${output.stderr}`).toBe(0);
       }
@@ -77,7 +77,7 @@ describe('exec into a memory group', () => {
   }, 120_000);
 
   it('starts the exec\'d program in the group the caller created, in the same process', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await launch(host, 'new', 'desktop', '/bin/member'), output.stderr).toBe(0);
       const pid = /launcher pid=(\d+)/.exec(output.stdout)?.[1];
       expect(pid).toBeDefined();
@@ -93,7 +93,7 @@ describe('exec into a memory group', () => {
   }, 120_000);
 
   it('keeps the joined program\'s fork child in the group', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await launch(host, 'new', 'desktop', '/bin/member', 'fork'), output.stderr).toBe(0);
       expect(output.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
       expect(output.stdout).toContain('child exit 0\n');
@@ -102,7 +102,7 @@ describe('exec into a memory group', () => {
   }, 120_000);
 
   it('refuses a program with no grouped build and leaves the caller running', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await launch(host, 'new', 'desktop', '/bin/plain')).toBe(3);
       expect(output.stdout).toContain('exec errno=8\nstill-selected 1\n');
       expect(output.stdout).not.toContain('member pid=');
@@ -111,7 +111,7 @@ describe('exec into a memory group', () => {
   }, 120_000);
 
   it('creates a posix_spawn child in the caller\'s exec memory group', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await launch(host, 'spawn', 'desktop', '/bin/member'), output.stderr).toBe(0);
       expect(output.stdout).toContain('proc image=desktop\n');
       expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
@@ -123,7 +123,7 @@ describe('exec into a memory group', () => {
   }, 120_000);
 
   it('runs a member\'s program that has no grouped build as an ordinary process', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       // posix_spawn: the child is ordinary; the parent stays a member.
       expect(await launch(host, 'new', 'desktop', '/bin/member', 'spawn', '/bin/plain'), output.stdout + output.stderr).toBe(0);
       expect(output.stdout).toContain('proc image=desktop\n');
@@ -133,7 +133,7 @@ describe('exec into a memory group', () => {
       expect(output.stdout).toContain(`after-spawn group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
       expect(output.diagnostics).toEqual([]);
     });
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       // exec: the same process continues outside the group.
       expect(await launch(host, 'new', 'desktop', '/bin/member', 'exec', '/bin/plain'), output.stdout + output.stderr).toBe(0);
       const pid = /launcher pid=(\d+)/.exec(output.stdout)?.[1];
@@ -149,14 +149,14 @@ describe('exec into a memory group', () => {
   }, 180_000);
 
   it('reports a join of a group that does not exist', async () => {
-    await machine(async (host, output) => {
+    await computer(async (host, output) => {
       expect(await launch(host, 'join', 'absent', '/bin/member')).toBe(1);
       expect(output.stdout).toBe('group errno=2\n');
     });
   }, 120_000);
 
-  it('runs two groups on one machine with separate budgets', async () => {
-    await machine(async (host, output) => {
+  it('runs two groups on one computer with separate budgets', async () => {
+    await computer(async (host, output) => {
       const first = await host.spawn('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { stdin: 'open' });
       const second = await host.spawn('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { stdin: 'open' });
       await expect.poll(() => (output.stdout.match(/holding/g) ?? []).length, { timeout: 60_000 }).toBe(2);
@@ -169,7 +169,7 @@ describe('exec into a memory group', () => {
       }
       expect(output.stdout).toContain('proc image=one\n');
       expect(output.stdout).toContain('proc image=two\n');
-      // A third group of the same size does not fit the 128 MiB machine
+      // A third group of the same size does not fit the 128 MiB computer
       // budget only if it would exceed it: 3 x 32 MiB fits, 5 would not.
       host.appendStdinData(first.pid, new TextEncoder().encode('x'));
       host.appendStdinData(second.pid, new TextEncoder().encode('x'));

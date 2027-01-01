@@ -19,7 +19,7 @@ const host = {
   getStatus: () => "running",
   subscribeStatus: () => () => {},
   getWebPreview: () => null,
-  // Shell's drop target reads the machine's exchange while rendering. No
+  // Shell's drop target reads the computer's exchange while rendering. No
   // kernel backs this fixture, so give it an exchange attached to none (no
   // consumer) rather than omitting the method.
   getExchange: () => exchange,

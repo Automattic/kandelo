@@ -24,12 +24,12 @@ test("native connected-name files follow peer membership and boot lifetime", asy
     const host = new BrowserComputer({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
     const peer = new BrowserComputer({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
     const path = "/run/kandelo/hosts-connected";
-    const initialize = async (machine: InstanceType<typeof BrowserComputer>) => machine.start({
+    const initialize = async (computer: InstanceType<typeof BrowserComputer>) => computer.start({
       from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
       kernel: await (await fetch(kernelUrl)).arrayBuffer(),
     });
-    const read = async (machine: InstanceType<typeof BrowserComputer>) => {
-      const bytes = await machine.readFileFromVfs(path);
+    const read = async (computer: InstanceType<typeof BrowserComputer>) => {
+      const bytes = await computer.readFileFromVfs(path);
       if (bytes === null) throw new Error("Connected-name file was not published");
       return new TextDecoder().decode(bytes);
     };

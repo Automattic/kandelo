@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "../../apps/browser-demos/playwright-test";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
-import type { NodeMachineOptions } from "../../host/src/owner/node/computer";
+import type { AllNodeOptions } from "../../host/src/owner/node/computer";
 
 const currentDirectory = fileURLToPath(new URL(".", import.meta.url));
 const kernelPath = fileURLToPath(new URL("../../host/src/owner/browser/computer.ts", import.meta.url));
@@ -86,7 +86,7 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
           import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/src/owner/browser/computer")>,
           fetchBytes("image"), fetchBytes("kernel"),
         ]);
-        const createHost = (options: NodeMachineOptions) => {
+        const createHost = (options: AllNodeOptions) => {
           const host = new BrowserComputer({
             onHostDiagnostic: options.onHostDiagnostic,
           }, {

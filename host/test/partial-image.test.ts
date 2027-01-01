@@ -50,7 +50,7 @@ const PROBES: Record<string, string> = {
   // Reads the kernel's own message ring and writes to the system log. `-r`
   // keeps the <pri> prefix, which is the part only the kernel can supply: the
   // ring always holds the boot records written when / was loaded, so a
-  // machine that reaches this point has something to print. `dmesg -S` reads
+  // computer that reaches this point has something to print. `dmesg -S` reads
   // the same ring through klogctl(), which is the kandelo.klog.v1 program
   // extension, so it proves the import, the worker's forwarding and the
   // kernel request end to end. `logger -s` also writes to standard error,

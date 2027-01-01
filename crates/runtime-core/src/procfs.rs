@@ -14,7 +14,7 @@ use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::lock::{FileId, KernelFileKind};
 use crate::process::Process;
-use crate::procfs_machine::{MachineFile, ticks};
+use crate::procfs_computer::{ComputerFile, ticks};
 
 pub(crate) const PROCFS_DEV: u64 = 0x50;
 
@@ -53,7 +53,7 @@ pub fn procfs_buf_handle(idx: usize) -> i64 {
 pub enum ProcfsEntry {
     Root,                 // /proc
     Mounts,               // /proc/mounts
-    Machine(MachineFile), // /proc/stat, meminfo, loadavg, uptime, cpuinfo
+    Computer(ComputerFile), // /proc/stat, meminfo, loadavg, uptime, cpuinfo
     SelfLink,             // /proc/self (symlink → /proc/<pid>)
     ThreadSelfLink,       // /proc/thread-self (symlink)
     PidDir(u32),          // /proc/<pid>
@@ -85,7 +85,7 @@ pub enum ProcfsEntry {
     KandeloSharedMappingFailures, // /proc/kandelo/shared_mapping_failures
     // Memory groups, keyed by the kernel's group id (`crate::memgroup`).
     KandeloMemgroupsDir,          // /proc/kandelo/memgroups
-    KandeloMemgroupsMachine,      // /proc/kandelo/memgroups/machine
+    KandeloMemgroupsComputer,      // /proc/kandelo/memgroups/machine
     KandeloMemgroupDir(u32),      // /proc/kandelo/memgroups/<id>
     KandeloMemgroupStatus(u32),   // /proc/kandelo/memgroups/<id>/status
     KandeloMemgroupProcs(u32),    // /proc/kandelo/memgroups/<id>/procs
@@ -189,7 +189,7 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::NetIfInet6(pid) => *pid,
         ProcfsEntry::Root
         | ProcfsEntry::Mounts
-        | ProcfsEntry::Machine(_)
+        | ProcfsEntry::Computer(_)
         | ProcfsEntry::SelfLink
         | ProcfsEntry::ThreadSelfLink
         | ProcfsEntry::KandeloDir
@@ -197,7 +197,7 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::KandeloFilesystemMemory
         | ProcfsEntry::KandeloSharedMappingFailures
         | ProcfsEntry::KandeloMemgroupsDir
-        | ProcfsEntry::KandeloMemgroupsMachine
+        | ProcfsEntry::KandeloMemgroupsComputer
         | ProcfsEntry::KandeloMemgroupDir(_)
         | ProcfsEntry::KandeloMemgroupStatus(_)
         | ProcfsEntry::KandeloMemgroupProcs(_) => None,
@@ -260,8 +260,8 @@ pub fn match_procfs(path: &[u8], current_pid: u32) -> Option<ProcfsEntry> {
     if rest == b"mounts" {
         return Some(ProcfsEntry::Mounts);
     }
-    if let Some(file) = MachineFile::named(rest) {
-        return Some(ProcfsEntry::Machine(file));
+    if let Some(file) = ComputerFile::named(rest) {
+        return Some(ProcfsEntry::Computer(file));
     }
 
     if rest == b"kandelo" || rest == b"kandelo/" {
@@ -280,7 +280,7 @@ pub fn match_procfs(path: &[u8], current_pid: u32) -> Option<ProcfsEntry> {
         return Some(ProcfsEntry::KandeloMemgroupsDir);
     }
     if rest == b"kandelo/memgroups/machine" {
-        return Some(ProcfsEntry::KandeloMemgroupsMachine);
+        return Some(ProcfsEntry::KandeloMemgroupsComputer);
     }
     if let Some(under) = rest.strip_prefix(b"kandelo/memgroups/") {
         let end = under.iter().position(|&b| b == b'/').unwrap_or(under.len());
@@ -415,7 +415,7 @@ fn match_net_path(rest: &[u8], pid: Option<u32>) -> Option<ProcfsEntry> {
 
 // ── Content generators ──────────────────────────────────────────────────────
 
-/// The state of a process as `ps` shows it. The machine's own process 1 never
+/// The state of a process as `ps` shows it. The computer's own process 1 never
 /// runs.
 pub(crate) fn process_state(proc: &Process) -> (char, &'static str) {
     match proc.state {
@@ -960,7 +960,7 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
     match entry {
         ProcfsEntry::Root => (0, 0),
         ProcfsEntry::Mounts => (0, 1),
-        ProcfsEntry::Machine(file) => (0, 34 + *file as u8),
+        ProcfsEntry::Computer(file) => (0, 34 + *file as u8),
         ProcfsEntry::SelfLink => (0, 2),
         ProcfsEntry::ThreadSelfLink => (0, 3),
         ProcfsEntry::PidDir(pid) => (*pid, 4),
@@ -988,7 +988,7 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloSharedMappingFailures => (0, 25),
         ProcfsEntry::Comm(pid) => (*pid, 26),
         ProcfsEntry::KandeloMemgroupsDir => (0, 28),
-        ProcfsEntry::KandeloMemgroupsMachine => (0, 29),
+        ProcfsEntry::KandeloMemgroupsComputer => (0, 29),
         // A group id, not a pid: the type id keeps the two apart.
         ProcfsEntry::KandeloMemgroupDir(group) => (*group, 30),
         ProcfsEntry::KandeloMemgroupStatus(group) => (*group, 31),
@@ -1129,7 +1129,7 @@ pub(crate) fn generate_content(
             }
         }
         ProcfsEntry::Mounts => generate_mounts(false),
-        ProcfsEntry::Machine(file) => crate::procfs_machine::render(*file, proc, host),
+        ProcfsEntry::Computer(file) => crate::procfs_computer::render(*file, proc, host),
         // Kernel-wide state, not process-scoped: a shared-mapping writeback
         // loss is data corruption in one process that any operator or program
         // may need to see, so there is no pid to validate here.
@@ -1145,8 +1145,8 @@ pub(crate) fn generate_content(
         // Memory groups are kernel-wide state in the group ledger. Budgets
         // and counts are readable by any process, as /proc/<pid>/status is;
         // the member list needs the group's read right.
-        ProcfsEntry::KandeloMemgroupsMachine => {
-            crate::process_table::global_memory_groups().render_machine()
+        ProcfsEntry::KandeloMemgroupsComputer => {
+            crate::process_table::global_memory_groups().render_computer()
         }
         ProcfsEntry::KandeloMemgroupStatus(group) => {
             let groups = crate::process_table::global_memory_groups();
@@ -1480,10 +1480,10 @@ pub(crate) fn dir_entries(
 
     match entry {
         ProcfsEntry::Root => {
-            // /proc: self (symlink), numeric PIDs (dirs), mounts and the machine's files, net (dir)
+            // /proc: self (symlink), numeric PIDs (dirs), mounts and the computer's files, net (dir)
             entries.try_push((crate::IoBuffer::copy_from(b"mounts")?, DT_REG, procfs_ino(0, 1)))?;
-            for (name, file) in MachineFile::ALL {
-                let (_, kind) = entry_ids(&ProcfsEntry::Machine(file));
+            for (name, file) in ComputerFile::ALL {
+                let (_, kind) = entry_ids(&ProcfsEntry::Computer(file));
                 entries.try_push((crate::IoBuffer::copy_from(name)?, DT_REG, procfs_ino(0, kind)))?;
             }
             entries.try_push((crate::IoBuffer::copy_from(b"self")?, DT_LNK, procfs_ino(0, 2)))?;
@@ -1502,7 +1502,7 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"memgroups")?, DT_DIR, procfs_ino(0, 28)))?;
         }
         ProcfsEntry::KandeloMemgroupsDir => {
-            entries.try_push((crate::IoBuffer::copy_from(b"machine")?, DT_REG, procfs_ino(0, 29)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"computer")?, DT_REG, procfs_ino(0, 29)))?;
             let groups = crate::process_table::global_memory_groups();
             let mut cursor = 0;
             while let Some(group) = groups.next_group(cursor) {
@@ -2471,7 +2471,7 @@ mod tests {
     fn memory_group_paths_resolve_by_group_id() {
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups", 1), Some(ProcfsEntry::KandeloMemgroupsDir));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/", 1), Some(ProcfsEntry::KandeloMemgroupsDir));
-        assert_eq!(match_procfs(b"/proc/kandelo/memgroups/machine", 1), Some(ProcfsEntry::KandeloMemgroupsMachine));
+        assert_eq!(match_procfs(b"/proc/kandelo/memgroups/machine", 1), Some(ProcfsEntry::KandeloMemgroupsComputer));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3", 1), Some(ProcfsEntry::KandeloMemgroupDir(3)));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3/", 1), Some(ProcfsEntry::KandeloMemgroupDir(3)));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3/status", 1), Some(ProcfsEntry::KandeloMemgroupStatus(3)));
@@ -2501,7 +2501,7 @@ mod tests {
         let listed = dir_entries(&process, b"/proc/kandelo", &[]).unwrap();
         assert!(listed.iter().any(|(name, kind, _)| name.as_slice() == b"memgroups" && *kind == DT_DIR));
         let groups = dir_entries(&process, b"/proc/kandelo/memgroups", &[]).unwrap();
-        assert!(groups.iter().any(|(name, _, _)| name.as_slice() == b"machine"));
+        assert!(groups.iter().any(|(name, _, _)| name.as_slice() == b"computer"));
     }
 
     #[test]

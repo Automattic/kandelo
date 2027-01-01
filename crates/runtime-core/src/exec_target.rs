@@ -85,7 +85,7 @@ impl PreparedExecOwner {
 enum PreparedExecBacking {
     Source,
     /// Bytes that the host has, which nobody changes
-    /// (`machine_request_wire::run_program::FIRST_IMAGE_HANDLE`).
+    /// (`computer_request_wire::run_program::FIRST_IMAGE_HANDLE`).
     Supplied,
     Derived { source_generation: Option<u64> },
 }

@@ -4,7 +4,7 @@
 // example. Two upstream-style patches shape what is measured
 // (packages/registry/love/patches/snkrx/0003, 0004): its music streams
 // instead of decoding six tracks whole at start, and its fixed 60 Hz update
-// runs at most four steps per drawn frame, so a slow machine plays in slow
+// runs at most four steps per drawn frame, so on a slow host system it plays in slow
 // motion instead of drawing almost nothing. The draw floor alone would let
 // that slow motion pass, so the arena's fixed updates per second have their
 // own floor.
@@ -40,7 +40,7 @@ import { setInternalsOpen } from "./support/dock";
 import { kmsSurface } from "./support/kms-geometry";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../web-libs/kandelo-session/src/kernel-host";
@@ -137,7 +137,7 @@ for i in $(seq 1 300); do grep -q 'KSNKRX arena\\|rror' /tmp/snkrx.log && break;
 grep KSNKRX /tmp/snkrx.log; grep -i error /tmp/snkrx.log | head -5
 echo KSNKRX-$((40+2))-DONE
 `;
-  await gotoMachine(page, "love", { hash: await scriptFragment(script) });
+  await gotoComputer(page, "love", { hash: await scriptFragment(script) });
   await page.bringToFront();
   await setInternalsOpen(page, false);
   await page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true }).click();

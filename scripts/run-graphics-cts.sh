@@ -6,7 +6,7 @@
 #   scripts/run-graphics-cts.sh <gles2|gles3|egl> <chromium|firefox|webkit> --caselist [group]
 #
 # --caselist runs no cases: the executable writes the cases it registers
-# (--deqp-runmode=txt-caselist) on the same machine a run uses, and the
+# (--deqp-runmode=txt-caselist) on the same computer a run uses, and the
 # script turns that list into <out>/<suite>-cases.txt.gz and prints its
 # count and SHA256, the inventory tests/graphics/cts-plan.mjs pins. With a
 # group (functional.transform_feedback), only that subtree is listed, to
@@ -14,7 +14,7 @@
 #
 # The graphics-cts package links the Rust driver (crates/kandelo-gl)
 # through the SDK sysroot's libEGL and libGLESv2. Each chunk runs on a kgpu
-# display machine (apps/browser-demos/test/graphics-cts-suite.run.ts); Node
+# display computer (apps/browser-demos/test/graphics-cts-suite.run.ts); Node
 # has no WebGL 2 renderer for the driver, so it is not a host. The runner
 # launches each executable into a memory group that has the GPU, so the
 # kernel runs the package's grouped output (its -shared.zip), and fails a

@@ -1,4 +1,4 @@
-// raylib-gallery: lists the raylib examples installed in this machine and
+// raylib-gallery: lists the raylib examples installed in this computer and
 // runs the one the user picks.
 //
 //   raylib-gallery          a full-screen list; Enter or a click runs the

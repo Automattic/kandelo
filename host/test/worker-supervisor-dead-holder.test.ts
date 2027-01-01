@@ -12,7 +12,7 @@ import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 // holding the lock ends while the kernel Worker sleeps waiting for it, the
 // Worker supervisor (host/src/supervisor/supervisor.ts), which owns the Worker
 // and never takes the lock, sees the exit, poisons the lock for that
-// Worker, and the kernel Worker's wait ends in a trap: the machine fails
+// Worker, and the kernel Worker's wait ends in a trap: the computer fails
 // with a message naming the dead Worker's process instead of hanging
 // (docs/in-thread-kernel.md "The Worker supervisor").
 //
@@ -31,7 +31,7 @@ beforeAll(() => {
 afterAll(() => program?.cleanup());
 
 describe("a Worker that dies holding the kernel lock", () => {
-  it("fails the machine naming the process while the kernel Worker waits for the lock", async () => {
+  it("fails the computer naming the process while the kernel Worker waits for the lock", async () => {
     const previous = process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK;
     process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK = "1";
     let failure: unknown;
@@ -58,8 +58,8 @@ describe("a Worker that dies holding the kernel lock", () => {
 
   // A grouped Worker is created before its launch names its kernel lock
   // owner, which reaches the supervisor in a message of its own (`attach`).
-  // Without it this machine hangs, so the run is bounded here.
-  it("fails the machine for a program in a shared-memory group too", async () => {
+  // Without it this computer hangs, so the run is bounded here.
+  it("fails the computer for a program in a shared-memory group too", async () => {
     const grouped = compileSdkFixture(fixture, ["-pthread"], { forkInstrument: true });
     const previous = process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK;
     process.env.KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK = "1";
@@ -81,7 +81,7 @@ describe("a Worker that dies holding the kernel lock", () => {
           memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 1, maximumTasks: 4 }),
           stdin: new Uint8Array(),
         }).then(({ pid: started, exit }) => { pid = started; return exit; }).then((status) => `exited ${status}`, (error: Error) => error.message),
-        new Promise<string>((resolve) => { timer = setTimeout(() => resolve("the machine hung"), 60_000); }),
+        new Promise<string>((resolve) => { timer = setTimeout(() => resolve("the computer hung"), 60_000); }),
       ]);
       expect(pid).toBeDefined();
       expect(outcome).toContain(`process ${pid}'s Worker`);

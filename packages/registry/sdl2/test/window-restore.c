@@ -1,4 +1,4 @@
-/* A fresh machine has no scanout framebuffer. SDL's temporary preferred mode
+/* A fresh computer has no scanout framebuffer. SDL's temporary preferred mode
  * must not turn that saved disabled state into an invalid restore request. */
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengles2.h>

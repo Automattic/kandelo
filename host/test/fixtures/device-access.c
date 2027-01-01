@@ -1,6 +1,6 @@
 /*
  * device-access DEVICE -- what the user who runs this can do with a device
- * of the person at the machine.
+ * of the person at the computer.
  *
  * Prints the device's owner, group and mode, whether access() allows reading,
  * and whether it opens. If it opens, prints READY and then what a program gets

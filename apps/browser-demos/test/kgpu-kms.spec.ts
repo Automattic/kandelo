@@ -1,6 +1,6 @@
 // KMS scanout presented by the GPU worker, in each browser engine (Rust
 // GPU slice 5 Task 8b, rulings G2 and G13, review I7): on a kgpu display
-// machine (ruling G1), programs/kgpu-kms-dumb.c sets a mode on dumb (CPU)
+// computer (ruling G1), programs/kgpu-kms-dumb.c sets a mode on dumb (CPU)
 // buffers, a gamma ramp that halves every channel and a white cursor at
 // (10, 20), and page-flips. The executor's presenter composes each frame
 // in the GPU worker; `KgpuHost` relays it to the page's display port, and
@@ -51,7 +51,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-/** Run kgpu-kms-dumb with `args` on a display machine whose sink is the
+/** Run kgpu-kms-dumb with `args` on a display computer whose sink is the
  * page's canvas; on each stdout line matching `sampleOn`, read the sink's
  * pixels at `points` 150 ms later (several vblanks). */
 async function run(page: import('@playwright/test').Page, args: string[], sampleOn: string,
@@ -296,7 +296,7 @@ test('present_pacing_at_the_sink', async ({ page }, info) => {
     // `periodHz` is the clock's own period: the mean time per vblank over
     // the flip intervals shorter than 1.5 periods. Where the clock follows
     // display frames (Firefox), a frame the worker never received is no
-    // vblank, by VblankClock's design, so a busy machine lowers `hz`
+    // vblank, by VblankClock's design, so a busy host system lowers `hz`
     // without the clock running slow; `framesLost` counts those intervals.
     // The rate is judged by `periodHz`, not by the median interval: where
     // the clock runs on its timer (Chromium and WebKit; see the

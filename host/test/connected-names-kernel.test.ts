@@ -13,7 +13,7 @@ const CONNECTED_NAMES_PATH = "/run/kandelo/hosts-connected";
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 const kernel = () => Uint8Array.from(kernelBytes).buffer;
 
-async function machine() {
+async function computer() {
   const fs = KandeloImageFs.create();
   fs.mkdir("/etc", 0o755);
   fs.writeFile("/etc/hosts", new TextEncoder().encode("127.0.0.1 administrator.test\n"), 0o644);
@@ -30,7 +30,7 @@ async function contents(host: NodeComputer): Promise<string> {
 
 describe("connected names in the Node-host kernel VFS", () => {
   it("publishes before boot readiness and starts a new boot with empty membership", async () => {
-    const { host, start } = await machine();
+    const { host, start } = await computer();
     try {
       await start();
       expect(await contents(host)).toBe("");
@@ -53,8 +53,8 @@ describe("connected names in the Node-host kernel VFS", () => {
   }, 60_000);
 
   it("publishes actual peer membership and explicit departure before control replies", async () => {
-    const { host, start } = await machine();
-    const { host: peer, start: startPeer } = await machine();
+    const { host, start } = await computer();
+    const { host: peer, start: startPeer } = await computer();
     try {
       await start();
       await startPeer();
@@ -67,7 +67,7 @@ describe("connected names in the Node-host kernel VFS", () => {
       expect(await contents(host)).toBe(expected);
       expect(await contents(peer)).toBe(expected);
       // A member hears of everyone who joins or leaves.
-      const { host: other, start: startOther } = await machine();
+      const { host: other, start: startOther } = await computer();
       try {
         await startOther();
         expect(await link(host, other)).toBe("10.89.0.3");

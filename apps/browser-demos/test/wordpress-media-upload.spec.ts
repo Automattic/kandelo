@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "../playwright-test";
-import { gotoInPreview, machineAppPrefix, machineUrl, previewFrame } from "./support/kandelo-machine";
+import { gotoInPreview, computerAppPrefix, computerUrl, previewFrame } from "./support/kandelo-computer";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { loginToWordPress } from "./support/wordpress-login";
 
@@ -44,13 +44,13 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
       page.on("pageerror", error => {
         if (diagnostics.length < 200) diagnostics.push(error.message.slice(0, 1000));
       });
-      const targetUrl = new URL(await machineUrl(page, "wordpress-mariadb", {
+      const targetUrl = new URL(await computerUrl(page, "wordpress-mariadb", {
         search: {
           experimentalPersistence: `media-upload-${crypto.randomUUID()}`,
         },
       }), projectUse.baseURL);
       const originalImage = targetUrl.searchParams.get("vfs");
-      if (!originalImage) throw new Error("machine URL has no source image");
+      if (!originalImage) throw new Error("computer URL has no source image");
       // Serve the app and its image from a test-owned origin, so the refresh
       // below can refuse the image where every engine's request reaches it.
       // Playwright routing cannot do that: the service worker's image fetch
@@ -66,7 +66,7 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
       await page.goto(target.href, { waitUntil: "domcontentloaded" });
       const frame = previewFrame(page, "WordPress MariaDB");
       await expect(frame.locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
-      const prefix = await machineAppPrefix(page, "WordPress MariaDB");
+      const prefix = await computerAppPrefix(page, "WordPress MariaDB");
       await loginToWordPress(frame, prefix);
       await gotoInPreview(frame, prefix, "wp-admin/media-new.php");
       await expect(frame.getByRole("button", { name: "Select Files", exact: true })).toBeVisible({ timeout: 120_000 });
@@ -162,7 +162,7 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
       imageSource.disableImage();
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(previewFrame(page, "WordPress MariaDB").locator("body")).toContainText(/WordPress on Kandelo|Hello world/i, { timeout: 240_000 });
-      const restoredPrefix = await machineAppPrefix(page, "WordPress MariaDB");
+      const restoredPrefix = await computerAppPrefix(page, "WordPress MariaDB");
       for (const file of uploaded) {
         const actual = await page.evaluate(async url => {
           const response = await fetch(url, { cache: "no-store" });

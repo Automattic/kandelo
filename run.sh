@@ -2211,7 +2211,7 @@ cmd_browser() {
 
     if [ "${1:-}" = "--partial" ]; then
         # Serve what this worktree already built, starting from its partial
-        # image, without first building every package the canonical machines
+        # image, without first building every package the canonical computers
         # need. Images that are not built show as such in the gallery.
         shift
         if [ ! -f "$REPO_ROOT/local-binaries/partial/partial.json" ]; then
@@ -2413,7 +2413,7 @@ cmd_list() {
     echo "${BOLD}Partial image (fast iteration):${RESET}"
     echo "  ./run.sh partial shell [pkg...]     Compose the shell from the rootfs base"
     echo "                                        plus only the named packages; the"
-    echo "                                        browser lists it as its own machine"
+    echo "                                        browser lists it as its own computer"
     echo "  ./run.sh browser --partial          Serve it without the full local-build"
     echo "  ./run.sh partial shell pkg --with-tests"
     echo "                                        ...then run those packages' tests"

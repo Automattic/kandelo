@@ -57,11 +57,11 @@ test.beforeAll(async () => {
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
 type Run = { code: number; stdout: string; stderr: string };
-type Machine = { runs: Run[]; diagnostics: unknown[] };
+type Computer = { runs: Run[]; diagnostics: unknown[] };
 
 /** Boot one grouped BrowserComputer in the page and run the program `count`
  * times, in order, returning each run's output once its memory group has ended. */
-async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-triangle'): Promise<Machine> {
+async function computer(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-triangle'): Promise<Computer> {
     return await page.evaluate(async ({ root, out, count, path }) => {
         const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -113,7 +113,7 @@ test('egl_triangle_draws_on_the_engine_webgl2', async ({ page }, info) => {
     const consoleErrors: string[] = [];
     page.on('console', message => { if (message.type() === 'error') consoleErrors.push(`${message.text()} (${message.location().url})`); });
     const pageErrors = await open(page);
-    const result = await machine(page, 1);
+    const result = await computer(page, 1);
     const version = page.context().browser()?.version() ?? 'unknown';
     writeFileSync(info.outputPath('result.json'),
         JSON.stringify({ engine: info.project.name, version, result, pageErrors, consoleErrors }, null, 2) + '\n');

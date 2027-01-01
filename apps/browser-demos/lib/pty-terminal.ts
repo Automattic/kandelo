@@ -19,9 +19,9 @@ export interface PtyTerminalOptions extends ITerminalOptions {
   autoFit?: boolean;
   /**
    * Supplies the terminal link policy's view of the world, re-read on every
-   * hover. Defaults to "this page, no machine web bridge": same-origin URLs
+   * hover. Defaults to "this page, no computer web bridge": same-origin URLs
    * open with a referrer, everything else opens without one, and loopback URLs
-   * the machine prints stay unlinked because nothing forwards its ports.
+   * the computer prints stay unlinked because nothing forwards its ports.
    */
   linkContext?: () => TerminalLinkContext;
 }
@@ -63,7 +63,7 @@ export class PtyTerminal {
       this.fitAddon.fit();
       this.linksDisposable = registerTerminalLinks(
         this.terminal,
-        linkContext ?? (() => ({ pageUrl: window.location.href, machine: null })),
+        linkContext ?? (() => ({ pageUrl: window.location.href, computer: null })),
       );
       if (autoFit !== false) {
         this.resizeObserver = new ResizeObserver(() => this.fit());

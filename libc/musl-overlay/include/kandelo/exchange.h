@@ -1,7 +1,7 @@
-/* Kandelo exchange: moving files into and out of a running machine.
+/* Kandelo exchange: moving files into and out of a running computer.
  *
  * The exchange filesystem is mounted at /run/kandelo/exchange on every
- * machine (see docs/architecture.md, "Kandelo exchange"). Everything here is
+ * computer (see docs/architecture.md, "Kandelo exchange"). Everything here is
  * ordinary POSIX plus Linux-style user.* extended attributes; these helpers
  * only spell the conventions. Header-only: libc gains no symbols.
  *
@@ -24,7 +24,7 @@
 #define KX_CLONE KX_MOUNT "/work/clone"
 #define KX_OUTBOX KX_MOUNT "/outbox"
 /* The agent the kernel starts on demand; an executable here means the
- * machine accepts files. */
+ * computer accepts files. */
 #define KX_AGENT_PATH "/usr/libexec/kandelo/exchange-agent"
 /* statfs f_type of the exchange filesystem: ASCII "KXCH". */
 #define KX_FS_MAGIC 0x4B584348

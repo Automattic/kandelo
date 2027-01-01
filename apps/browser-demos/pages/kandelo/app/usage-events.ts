@@ -11,7 +11,7 @@
  * and the visitor has not opted out (see lib/usage-stats.ts).
  */
 import { bucket, usageStats, valueAllowed, viteEnv, type UsageEventName, type UsageProps } from "../../../lib/usage-stats";
-import type { ActiveComputer, MachineProgress, MountSource } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, ComputerProgress, MountSource } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { LOCAL_VFS_IMAGE_REF, type ComputerLibrarySnapshot, type ComputerRetention, type StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import type { SessionState } from "../../../lib/network-session";
 import type { ExchangeOfferItem, ExchangeOfferSource, ExchangeSession } from "../../../../../web-libs/kandelo-session/src/exchange-session";
@@ -304,7 +304,7 @@ interface ActiveBoot {
   startedAt: number;
   template?: string;
   stage?: BootStage;
-  progress?: MachineProgress;
+  progress?: ComputerProgress;
   imageOperation?: "download" | "mount";
   imageBytes?: number;
 }
@@ -360,7 +360,7 @@ export function trackBoots(host: ActiveComputer): () => void {
   };
   const offStatus = host.subscribeStatus(onStatus);
   onStatus(host.getStatus());
-  const offProgress = host.subscribeMachineProgress?.(progress => {
+  const offProgress = host.subscribeComputerProgress?.(progress => {
     // showBootError clears progress before reporting the error; keep the last.
     if (!activeBoot || !progress) return;
     activeBoot.progress = progress;

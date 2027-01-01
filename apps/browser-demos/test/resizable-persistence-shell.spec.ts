@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "../playwright-test";
 import { resolveBinary, tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { installPcmRetirementTrace } from "./support/pcm-retirement-trace";
@@ -22,7 +22,7 @@ const shellImageReady = [
 });
 
 test.beforeAll(() => {
-  expect(shellImageReady || process.env.KANDELO_TEST_MACHINE_URLS !== undefined,
+  expect(shellImageReady || process.env.KANDELO_TEST_COMPUTER_URLS !== undefined,
     "Build the canonical shell before running persistence and df coverage").toBe(true);
 });
 
@@ -111,13 +111,13 @@ test("Kandelo shell-created files survive repeated OPFS reloads", async ({ playw
       if (process.env.KANDELO_TRACE_PCM_RETIREMENT === "1") page.on("console", message => {
         if (message.text().startsWith("pcm-retirement-trace ")) console.log(browserName, message.text());
       });
-      const targetUrl = new URL(await machineUrl(page, "shell", {
+      const targetUrl = new URL(await computerUrl(page, "shell", {
         search: {
           experimentalPersistence: `shell-${crypto.randomUUID()}`,
         },
       }), projectUse.baseURL);
       const originalImage = targetUrl.searchParams.get("vfs");
-      if (originalImage === null) throw new Error("shell machine URL has no image");
+      if (originalImage === null) throw new Error("shell computer URL has no image");
       // Serve the app and its image from a test-owned origin, so the reloads
       // below can refuse the image where every engine's request reaches it.
       // Playwright routing cannot do that: the service worker's image fetch
@@ -198,7 +198,7 @@ test("Kandelo shell reopens synced files after a browser-process crash", async (
     try {
       await context.addInitScript(() => { window.confirm = () => true; });
       const page = context.pages()[0] ?? await context.newPage();
-      const target = await machineUrl(page, "shell", {
+      const target = await computerUrl(page, "shell", {
         search: {
           experimentalPersistence: `shell-crash-${crypto.randomUUID()}`,
         },
@@ -209,7 +209,7 @@ test("Kandelo shell reopens synced files after a browser-process crash", async (
         "set -eu; printf 'crash-safe\\n' > /home/projects/crash-proof; sync; printf 'PERSIST_SYNCED\\n'",
         "PERSIST_SYNCED");
       const imageUrl = new URL(target, page.url()).searchParams.get("vfs");
-      if (imageUrl === null) throw new Error("shell machine URL has no image");
+      if (imageUrl === null) throw new Error("shell computer URL has no image");
 
       const session = await context.newCDPSession(page);
       const closed = context.waitForEvent("close", { timeout: 15_000 });

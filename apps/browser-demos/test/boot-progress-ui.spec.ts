@@ -112,7 +112,7 @@ test("surfaces a failed image load", async ({ page }) => {
     .toBeVisible();
 });
 
-test("removes the bar once the machine is running", async ({ page }) => {
+test("removes the bar once the computer is running", async ({ page }) => {
   await setProgress(page, {
     phase: "image",
     label: "shell.kandelo-disk",
@@ -131,7 +131,7 @@ test("removes the bar once the machine is running", async ({ page }) => {
   await expect(page.locator(bar)).toHaveCount(0);
 });
 
-test("shows the machine being unloaded with a provisional count", async ({ page }) => {
+test("shows the computer being unloaded with a provisional count", async ({ page }) => {
   await setProgress(page, {
     phase: "destroying",
     label: "Bare shell",

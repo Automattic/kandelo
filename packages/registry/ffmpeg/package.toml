@@ -50,7 +50,7 @@ name = "ffplay"
 wasm = "ffplay.wasm"
 fork_instrumentation = "auto"
 
-# The grouped output a kgpu display machine launches (ruling J6). The
+# The grouped output a kgpu display computer launches (ruling J6). The
 # ordinary ffplay stays; outside a group its GL fails loudly (H2).
 [[outputs]]
 name = "ffplay-shared"

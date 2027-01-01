@@ -1,11 +1,11 @@
 //! `kandelo-cc delegate`: the build machine's half of SDK tool delegation.
 //!
-//! The machine's service (`service`) starts one supervisor per guest
+//! The computer's service (`service`) starts one supervisor per guest
 //! connection: the guest's connection is this program's standard input and
 //! output, the configuration (mounts, the native copy of the guest SDK, the
 //! operator's program list) arrives on file descriptor 3, and this program
 //! reports on file descriptor 4, one JSON object per line: `{"group":N}`
-//! once the tool runs (the service kills that process group if the machine
+//! once the tool runs (the service kills that process group if the computer
 //! goes away), and the decision for the request (`SdkToolDecision` in
 //! host/src/owner/sdk-tool-delegation.ts).
 //!
@@ -1157,7 +1157,7 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         }
     };
     let group = child.id() as i32;
-    // The host kills this group if the machine goes away while it runs.
+    // The host kills this group if the computer goes away while it runs.
     writeln!(report, "{{\"group\":{group}}}").map_err(|e| e.to_string())?;
 
     let state = Arc::new(Mutex::new(RunState::default()));

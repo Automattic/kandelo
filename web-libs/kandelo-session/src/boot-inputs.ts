@@ -276,7 +276,7 @@ async function materializeInlineBytes(
 /**
  * Decode an inline input's final bytes as UTF-8 text without touching any
  * filesystem. Authoring UI uses this to pre-fill an editor from a link the
- * machine was booted with. Returns null for resolver-backed sources, whose
+ * computer was booted with. Returns null for resolver-backed sources, whose
  * bytes are not carried by the descriptor.
  */
 export async function decodeInlineBootInputText(

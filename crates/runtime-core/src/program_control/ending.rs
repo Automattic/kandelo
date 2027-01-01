@@ -35,8 +35,8 @@ pub(super) enum Succession {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
-    /// The machine shuts down. The program may leave by itself.
-    LeavingWithMachine,
+    /// The computer shuts down. The program may leave by itself.
+    LeavingWithComputer,
     /// It ended. Nothing was done about it yet.
     Ended,
     Waking,
@@ -124,7 +124,7 @@ impl Program {
         Self {
             id,
             pid,
-            phase: Phase::LeavingWithMachine,
+            phase: Phase::LeavingWithComputer,
             replaced: false,
             in_group: false,
             unrecorded: false,
@@ -149,7 +149,7 @@ impl Program {
         // Only the first end counts. A Worker's last message often follows
         // the kernel's own record of the same exit. That an image was
         // replaced is not yet the end of its process.
-        let first = self.phase == Phase::LeavingWithMachine;
+        let first = self.phase == Phase::LeavingWithComputer;
         if !first && !(self.replaced && why != reason::REPLACED) {
             return;
         }
@@ -180,7 +180,7 @@ impl Program {
 
     /// It had its chance to leave by itself.
     pub(super) fn force(&mut self) {
-        if self.phase == Phase::LeavingWithMachine {
+        if self.phase == Phase::LeavingWithComputer {
             self.detach = detach::REMOVE_PROCESS;
             self.phase = Phase::EndingThreads;
         }
@@ -248,7 +248,7 @@ impl Program {
     /// Whether it will give up its memory without anything else happening
     /// first. Every wait on that way is bounded.
     pub(super) fn is_ending(&self) -> bool {
-        !matches!(self.phase, Phase::LeavingWithMachine | Phase::Retained)
+        !matches!(self.phase, Phase::LeavingWithComputer | Phase::Retained)
     }
 
     pub(super) fn succession(&self) -> Succession {
@@ -282,7 +282,7 @@ impl Program {
         self.record_end(out);
         loop {
             match self.phase {
-                Phase::LeavingWithMachine => {
+                Phase::LeavingWithComputer => {
                     if self.workers.is_empty() || !self.all_proven() {
                         return Step::Waiting;
                     }

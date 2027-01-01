@@ -19,7 +19,7 @@ import {
   type KernelLike,
   type KernelSyscallEvent,
   type LazyDownloadEvent,
-  type MachineStatus,
+  type ComputerStatus,
   type ProcessEvent,
   type TerminalSessionPolicy,
 } from "../src/kernel-host";
@@ -158,7 +158,7 @@ import {
   HARD_CAPS,
   validateBootDescriptor,
 } from "../src/boot-descriptor";
-import { webPreviewForMachineChromeMessage } from "../src/machine-chrome-message";
+import { webPreviewForComputerChromeMessage } from "../src/computer-chrome-message";
 import { followShellOutput } from "../src/demo-dock-action";
 import { hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input";
 
@@ -177,7 +177,7 @@ import { hostPointerLost, hostPointerRecord } from "../../../host/src/input/host
 const DUMMY_DESCRIPTOR: BootDescriptor = {
   version: 1,
   id: "test",
-  title: "Test machine",
+  title: "Test computer",
   base: "kandelo:shell@abi8",
   runtime: {
     arch: "wasm32",
@@ -430,7 +430,7 @@ describe("ActiveComputer: optional memory-group inspection", () => {
     expect(new Set(rows.map(row => row.k)).size).toBe(rows.length);
   });
 
-  it("adds no group rows when the attached machine has no live group", async () => {
+  it("adds no group rows when the attached computer has no live group", async () => {
     const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: async () => [] });
     expect((await host.getKernelState()).some(row => row.k.startsWith("kandelo.memory_group"))).toBe(false);
@@ -445,7 +445,7 @@ describe("ActiveComputer: optional memory-group inspection", () => {
     await expect(host.getKernelState()).rejects.toBe(error);
   });
 
-  it("rejects an old machine's late counters after kernel replacement", async () => {
+  it("rejects an old computer's late counters after kernel replacement", async () => {
     let finish!: (value: ReturnType<typeof snapshot>[]) => void;
     let start!: () => void;
     const started = new Promise<void>(resolve => { start = resolve; });
@@ -477,7 +477,7 @@ describe("ActiveComputer: mounted filesystem configuration", () => {
     expect((await host.getMounts())[1]).toMatchObject({ target: "/tmp", fs: "tmpfs", opts: "rw,ephemeral,tmpfs" });
   });
 
-  it("does not reuse a previous machine's storage details across reboot, replacement or errors", async () => {
+  it("does not reuse a previous computer's storage details across reboot, replacement or errors", async () => {
     const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
     expect(host.getFilesystemConfiguration()).toBeNull();
     host.setFilesystemConfiguration({ storage: "opfs", directory: "old" });
@@ -511,7 +511,7 @@ describe("ActiveComputer: status", () => {
 
   it("fires subscribers on setStatus and returns an unsubscribe", () => {
     const host = new ActiveComputer({ status: "idle" });
-    const seen: MachineStatus[] = [];
+    const seen: ComputerStatus[] = [];
     const off = host.subscribeStatus((s) => seen.push(s));
     host.setStatus("booting");
     host.setStatus("running");
@@ -678,7 +678,7 @@ describe("ActiveComputer: owned jobs", () => {
     expect(kernel.spawn).toHaveBeenCalledWith("/bin/sh", ["sh", "-c", "cat > /tmp/foo"], expect.objectContaining({ stdin }));
   });
 
-  it("consumes the root exit so a destroyed machine cannot reject unhandled", async () => {
+  it("consumes the root exit so a destroyed computer cannot reject unhandled", async () => {
     const kernel = ownedJobKernel(Promise.reject(new Error("computer destroyed")));
     const host = new ActiveComputer({ kernel: kernel as any });
 
@@ -1257,7 +1257,7 @@ describe("ActiveComputer: VFS reads go through the kernel worker", () => {
   });
 });
 
-describe("ActiveComputer: machine PCM lifecycle", () => {
+describe("ActiveComputer: computer PCM lifecycle", () => {
   it("forwards the mute and applies it to a kernel attached later", () => {
     const first = vi.fn();
     const host = new ActiveComputer({ kernel: { setAudioMuted: first } as never });
@@ -1270,8 +1270,8 @@ describe("ActiveComputer: machine PCM lifecycle", () => {
   });
 
   it("forwards explicit activation and state changes independently of framebuffer", async () => {
-    let state: import("../src/kernel-host").MachineAudioState = "suspended";
-    let emit: ((next: import("../src/kernel-host").MachineAudioState) => void) | null = null;
+    let state: import("../src/kernel-host").ComputerAudioState = "suspended";
+    let emit: ((next: import("../src/kernel-host").ComputerAudioState) => void) | null = null;
     const prepareAudio = vi.fn(async () => {});
     const resumeAudio = vi.fn(async () => {
       state = "running";
@@ -1312,8 +1312,8 @@ describe("ActiveComputer: machine PCM lifecycle", () => {
     off();
   });
 
-  it("retains framebuffer startAudio as a non-owning machine-audio adapter", async () => {
-    let state: import("../src/kernel-host").MachineAudioState = "suspended";
+  it("retains framebuffer startAudio as a non-owning computer-audio adapter", async () => {
+    let state: import("../src/kernel-host").ComputerAudioState = "suspended";
     const resumeAudio = vi.fn(async () => { state = "running"; });
     const suspendAudio = vi.fn(async () => { state = "suspended"; });
     const framebuffers = {
@@ -2431,7 +2431,7 @@ describe("ActiveComputer: descriptor", () => {
     const next: BootDescriptor = {
       ...DUMMY_DESCRIPTOR,
       id: "next",
-      title: "Next machine",
+      title: "Next computer",
     };
     host.setDescriptor(next);
     expect(host.getBootDescriptor().id).toBe("next");
@@ -2612,10 +2612,10 @@ describe("demo chrome offline/reconnecting message mapping", () => {
     return host;
   }
 
-  it("takes this machine's web preview offline on a matching SW push", () => {
+  it("takes this computer's web preview offline on a matching SW push", () => {
     const host = hostWithRunningPreview();
-    const next = webPreviewForMachineChromeMessage({
-      data: { type: "machine-offline", name: MINTED },
+    const next = webPreviewForComputerChromeMessage({
+      data: { type: "computer-offline", name: MINTED },
       mintedName: MINTED,
       current: host.getWebPreview(),
       isCurrent: running,
@@ -2635,8 +2635,8 @@ describe("demo chrome offline/reconnecting message mapping", () => {
 
   it("shows reconnecting on a transient service-worker-restart push", () => {
     const host = hostWithRunningPreview();
-    const next = webPreviewForMachineChromeMessage({
-      data: { type: "machine-reconnecting", name: MINTED },
+    const next = webPreviewForComputerChromeMessage({
+      data: { type: "computer-reconnecting", name: MINTED },
       mintedName: MINTED,
       current: host.getWebPreview(),
       isCurrent: running,
@@ -2649,10 +2649,10 @@ describe("demo chrome offline/reconnecting message mapping", () => {
     expect(host.getSurfaceAvailability().web).toBe(true);
   });
 
-  it("ignores a push addressed to a different machine", () => {
+  it("ignores a push addressed to a different computer", () => {
     const host = hostWithRunningPreview();
-    const next = webPreviewForMachineChromeMessage({
-      data: { type: "machine-offline", name: "eager-blue-fern" },
+    const next = webPreviewForComputerChromeMessage({
+      data: { type: "computer-offline", name: "eager-blue-fern" },
       mintedName: MINTED,
       current: host.getWebPreview(),
       isCurrent: running,
@@ -2663,8 +2663,8 @@ describe("demo chrome offline/reconnecting message mapping", () => {
 
   it("ignores pushes once the boot has been superseded", () => {
     const host = hostWithRunningPreview();
-    const next = webPreviewForMachineChromeMessage({
-      data: { type: "machine-offline", name: MINTED },
+    const next = webPreviewForComputerChromeMessage({
+      data: { type: "computer-offline", name: MINTED },
       mintedName: MINTED,
       current: host.getWebPreview(),
       isCurrent: () => false,
@@ -2678,13 +2678,13 @@ describe("demo chrome offline/reconnecting message mapping", () => {
     for (
       const data of [
         { type: "need-bridge", name: MINTED },
-        { type: "machine-offline" },
+        { type: "computer-offline" },
         null,
-        "machine-offline",
+        "computer-offline",
       ] as unknown[]
     ) {
       expect(
-        webPreviewForMachineChromeMessage({
+        webPreviewForComputerChromeMessage({
           data,
           mintedName: MINTED,
           current: host.getWebPreview(),
@@ -2695,10 +2695,10 @@ describe("demo chrome offline/reconnecting message mapping", () => {
     expect(host.getWebPreview()?.status).toBe("running");
   });
 
-  it("does nothing when the machine never exposed a web preview", () => {
+  it("does nothing when the computer never exposed a web preview", () => {
     const host = new ActiveComputer();
-    const next = webPreviewForMachineChromeMessage({
-      data: { type: "machine-offline", name: MINTED },
+    const next = webPreviewForComputerChromeMessage({
+      data: { type: "computer-offline", name: MINTED },
       mintedName: MINTED,
       current: host.getWebPreview(),
       isCurrent: running,
@@ -3329,7 +3329,7 @@ describe("ActiveComputer: KMS display size lifecycle", () => {
     kmsSetDisplaySize: vi.fn(async (_crtc: number, width: number, height: number, _mm?: unknown, grid?: unknown) =>
       ({ mode: grid ? { ...KERNEL_MODE } : { width: Math.round(width), height: Math.round(height) } })),
   });
-  // Every machine is a kgpu display machine: the session draws its KMS
+  // Every computer has a kgpu display: the session draws its KMS
   // display through the GPU worker's display sink (mocked above).
   const attachKgpu = (host: ActiveComputer, kernel: unknown) =>
     host.attachKernel(kernel as any, { displayPort: new MessageChannel().port2 });
@@ -3398,7 +3398,7 @@ describe("ActiveComputer: KMS display size lifecycle", () => {
     });
   });
 
-  it("exposes framebuffer and KMS owners without a graphics boot profile and clears old machine ownership", () => {
+  it("exposes framebuffer and KMS owners without a graphics boot profile and clears old computer ownership", () => {
     withFakeResizeObserver(() => {
       const host = new ActiveComputer();
       const kernel = makeKmsKernel();

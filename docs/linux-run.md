@@ -9,7 +9,7 @@ running instances. The first interactive invocation displays the selected
 image size and memory allocation and asks whether to enable Linux. Use
 `linux-run --enable` to save consent for scripts, or `linux-run --disable`
 to revoke it. Use `linux-run --shutdown` to stop your Alpine instance.
-Stopping the Kandelo machine stops all its Linux instances.
+Stopping the Kandelo computer stops all its Linux instances.
 
 `linux-run` is a Kandelo package. It supplies the command and the agent used
 to share files. The separate `linux-run-docs` package supplies its manual.
@@ -28,7 +28,7 @@ home.
 Linux programs use their own filesystem and home directory. They have
 loopback access inside the instance. For external hostnames, the Kandelo
 agent carries outgoing HTTP on port 80 and HTTPS on port 443. A browser
-uses the machine’s configured fetch and CORS proxy settings. Node hosts with an offline network
+uses the computer’s configured fetch and CORS proxy settings. Node hosts with an offline network
 link keep Linux offline. Raw TCP, external UDP, and inbound connections are
 unavailable.
 
@@ -76,7 +76,7 @@ as `/mnt/kandelo` continue to access Kandelo's filesystem as the Kandelo user.
 ## Working with Kandelo files
 
 Linux sees your Kandelo home at the same absolute path. `linux-run vi ~/notes.txt`
-can edit a Kandelo file, and `/mnt/kandelo` shows the machine's filesystem with
+can edit a Kandelo file, and `/mnt/kandelo` shows the computer's filesystem with
 your permissions. The command maps its working directory to the same path for
 a shared directory and otherwise to the corresponding path under `/mnt/kandelo`.
 The `share=/absolute/path` entries in `~/.config/linux-run/config` add same-path
@@ -140,9 +140,9 @@ files at their versioned URLs for the lifetime of the release.
 
 ## Guest protocol
 
-`linux-run` connects to a machine-local host service at `192.0.2.1:7022`.
+`linux-run` connects to a computer-local host service at `192.0.2.1:7022`.
 The Kandelo kernel provides the process ID and effective user and group IDs
-at connect time, outside the byte stream. Each machine keeps its own
+at connect time, outside the byte stream. Each computer keeps its own
 instances, keyed by effective user ID and distro name. Linux commands run
 as Linux UID 0 for Kandelo root and Linux UID 1000 for ordinary Kandelo
 users.

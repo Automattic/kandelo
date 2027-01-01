@@ -172,15 +172,15 @@ async function main() {
       for (let round = 0; round < rounds; round++) {
         for (const [index, variant] of programOrder([...variants.entries()], round)) {
           const sample = await measureProgram(round, variant.name, workload, (stdout, stderr) => {
-            const machine = new NodeComputer({
+            const computer = new NodeComputer({
               onStdout: (_pid, data) => stdout(data), onStderr: (_pid, data) => stderr(data),
             });
             return {
-              ready: machine.start({ from: staged[index], kernel: kernelBytes.slice().buffer }),
-              run: async () => (await machine.spawn(workload.argv[0], workload.argv, {
+              ready: computer.start({ from: staged[index], kernel: kernelBytes.slice().buffer }),
+              run: async () => (await computer.spawn(workload.argv[0], workload.argv, {
                 cwd: workload.cwd, env: ["PATH=/usr/bin:/bin", "HOME=/tmp", "LC_ALL=C"],
               })).exit,
-              destroy: () => machine.destroy(),
+              destroy: () => computer.destroy(),
             };
           });
           appendFileSync(samplesFile, JSON.stringify(sample) + "\n");

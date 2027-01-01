@@ -1321,7 +1321,7 @@ function checkedWasmMemoryRange(
   return { offset, length };
 }
 
-/** Worker-local clock reads use the same realtime origin as this machine. */
+/** Worker-local clock reads use the same realtime origin as this computer. */
 export function makeWorkerRealtimeClockImport(
   memory: ProcessMemorySource,
   ptrWidth: 4 | 8,

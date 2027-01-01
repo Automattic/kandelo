@@ -1,6 +1,6 @@
 #!/bin/sh
-# fbDOOM's machine command, /usr/bin/doom-launch: DOOM with the user's
-# WAD when one has been sent to the machine, else the shareware one, under
+# fbDOOM's computer command, /usr/bin/doom-launch: DOOM with the user's
+# WAD when one has been sent to the computer, else the shareware one, under
 # the supervisor below. The doom WAD handler writes the user's WAD and sends
 # SIGHUP, so the next DOOM plays it.
 #
@@ -12,9 +12,9 @@ case "${1:-}" in
         cat <<'EOF'
 Usage: doom-launch [DOOM-OPTION]...
 
-Run DOOM with the WAD sent to the machine, and restart it for a new one.
+Run DOOM with the WAD sent to the computer, and restart it for a new one.
 
-Play /var/games/doom/user.wad when a WAD has been sent to the machine, and
+Play /var/games/doom/user.wad when a WAD has been sent to the computer, and
 the shareware /usr/share/doom/doom1.wad otherwise. The game runs under a
 supervisor: SIGHUP to this process (sent when a new WAD is written) restarts
 DOOM with it, and SIGINT or SIGTERM stops it. Arguments are passed to

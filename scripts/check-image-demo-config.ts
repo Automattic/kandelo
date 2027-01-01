@@ -51,7 +51,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // The block keys a profile may declare. There is ONE shape to scan now:
 // KandeloDemoConfig keeps only `version`, `defaultProfile`, and `profiles`
-// at the top level, and `validateKandeloDemoConfig` rejects a machine block
+// at the top level, and `validateKandeloDemoConfig` rejects a computer block
 // there outright, so this checker no longer needs a second pass over the top
 // level for the same key set.
 //
@@ -107,7 +107,7 @@ export function nearMissKeys(
  * same way nearMissKeys() is exercised directly.
  *
  * Unknown block keys are tolerated inside a profile for forward
- * compatibility, so a typo'd block name would otherwise boot a machine
+ * compatibility, so a typo'd block name would otherwise boot a computer
  * missing that block with no diagnostic. That is what this catches.
  */
 export function assertValidDemoConfig(
@@ -122,7 +122,7 @@ export function assertValidDemoConfig(
       throw new Error(
         `${relPath} profiles.${profileId} has key "${found}" — did you mean `
           + `"${meant}"? Unknown keys are tolerated for forward compatibility, `
-          + `so a typo here would silently boot a machine without that block.`,
+          + `so a typo here would silently boot a computer without that block.`,
       );
     }
   }

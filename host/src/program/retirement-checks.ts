@@ -179,7 +179,7 @@ export class RetirementChecksRewriter {
 export function reportMissingRetirementChecks(what: string, why: unknown): void {
   console.warn(
     `[retirement-checks] ${what} runs without retirement checks; if it is killed while it computes, `
-    + `its Worker runs until the machine ends: ${why instanceof Error ? why.message : String(why)}`,
+    + `its Worker runs until the computer ends: ${why instanceof Error ? why.message : String(why)}`,
   );
 }
 

@@ -963,7 +963,7 @@ enum FdKind {
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
     /// A connected stream socket whose two directions are kernel pipes: an
-    /// `AF_UNIX` one, or TCP to a listener in this machine or accepted by
+    /// `AF_UNIX` one, or TCP to a listener in this computer or accepted by
     /// one. TCP the program opened to the outside is `Other`, as are
     /// datagram sockets: a datagram's arrival names no
     /// reader, so a reader parked on the channel would not learn
@@ -1039,7 +1039,7 @@ fn carries_rights(idx: Option<u32>) -> bool {
         .is_some_and(|pipe| pipe.has_ancillary())
 }
 
-/// Whether what is written to kernel pipe `idx` leaves the machine.
+/// Whether what is written to kernel pipe `idx` leaves the computer.
 fn leads_outside(idx: Option<u32>) -> bool {
     idx.and_then(|idx| unsafe { crate::pipe::global_pipe_table() }.get(idx as usize))
         .is_some_and(|pipe| pipe.tcp_connection_id() != 0)
@@ -1658,7 +1658,7 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_EPOLL_CTL => (!crate::syscalls::epoll_ctl_reads_event(args[1] as i32)
             || fd_ofd(proc, args[2] as i32).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
             .then_some(false),
-        // Only the kernel Worker can ask the host for the machine's address.
+        // Only the kernel Worker can ask the host for the computer's address.
         SYS_SETSOCKOPT if (args[1] as u32, args[2] as u32) == (IPPROTO_IP, IP_MULTICAST_IF) => None,
         SYS_SETSOCKOPT | SYS_GETSOCKOPT | SYS_GETSOCKNAME | SYS_GETPEERNAME => {
             kernel_socket(proc, args[0] as i32).then_some(false)
@@ -3021,7 +3021,7 @@ fn ensure_shared_stack() -> bool {
 //
 // A direct call runs on what the program left of its Worker's native stack,
 // and an overflow of that stack is a trap no Wasm code can catch. Inside the
-// kernel lock it would leave kernel state half-changed and stop the machine;
+// kernel lock it would leave kernel state half-changed and stop the computer;
 // before the lock it ends only the program, as any overflow does.
 //
 // So each entry first calls a function whose frame is as large as the kernel's

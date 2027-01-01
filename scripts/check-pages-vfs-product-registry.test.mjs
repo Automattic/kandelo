@@ -13,7 +13,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  assertNoAppMachineIdentityTables,
+  assertNoAppComputerIdentityTables,
   checkPagesVfsProductRegistry,
   isVfsSpecifier,
   readPagesRegistry,
@@ -256,7 +256,7 @@ test("enforces eager static imports and lazy glob-only imports", () => {
 test("keeps the canonical rootfs an on-demand dependency", () => {
   // WHY this guard exists: the rootfs is a supporting artifact — it seeds /etc
   // for demos that start from an empty filesystem, backs the network demo's
-  // machine, and serves `vfsImage: "default"` callers. A static
+  // computer, and serves `vfsImage: "default"` callers. A static
   // `@rootfs-vfs?url` import made it an eager dependency of every browser entry
   // point, so the registry had to publish it eagerly and every visitor fetched
   // an image they usually never mounted.
@@ -424,7 +424,7 @@ test("keeps canonical resolution ahead of legacy fallback for every Pages produc
   });
 });
 
-// Task B6: assert the app holds no built-in machine identities. These tests
+// Task B6: assert the app holds no built-in computer identities. These tests
 // scan an isolated temp directory tree (never the real apps/browser-demos or
 // web-libs/kandelo-session sources), so the "reintroduce a table, watch it
 // fail" case never mutates this repository's real files.
@@ -441,14 +441,14 @@ function writeFixture(root, relPath, contents) {
   return target;
 }
 
-test("the real browser app and web-libs hold no machine-identity tables", () => {
-  assert.doesNotThrow(() => assertNoAppMachineIdentityTables(realCatalog));
+test("the real browser app and web-libs hold no computer-identity tables", () => {
+  assert.doesNotThrow(() => assertNoAppComputerIdentityTables(realCatalog));
 });
 
 // THE TEST THAT MATTERS MOST: reintroduce a table shaped like the deleted
 // LIVE_DEMO_SPECS, keyed by profile id, and confirm the checker rejects it
 // by name. This never touches the real tree — the fixture lives in a temp
-// directory that assertNoAppMachineIdentityTables scans in place of the
+// directory that assertNoAppComputerIdentityTables scans in place of the
 // real apps/browser-demos.
 test("rejects a reintroduced LIVE_DEMO_SPECS-shaped table keyed by profile id", () => {
   withTempDir((directory) => {
@@ -463,8 +463,8 @@ test("rejects a reintroduced LIVE_DEMO_SPECS-shaped table keyed by profile id", 
       `,
     );
     assert.throws(
-      () => assertNoAppMachineIdentityTables(fakeCatalog, directory),
-      /machine-identity table[\s\S]*reintroduced-live-demo-specs\.ts.*object literal.*\[(doom, sdl2|sdl2, doom)\]/,
+      () => assertNoAppComputerIdentityTables(fakeCatalog, directory),
+      /computer-identity table[\s\S]*reintroduced-live-demo-specs\.ts.*object literal.*\[(doom, sdl2|sdl2, doom)\]/,
     );
   });
 });
@@ -477,7 +477,7 @@ test("rejects a reintroduced id union type keyed by profile id", () => {
       `export type LiveDemoId = "doom" | "sdl2" | "modeset";`,
     );
     assert.throws(
-      () => assertNoAppMachineIdentityTables(fakeCatalog, directory),
+      () => assertNoAppComputerIdentityTables(fakeCatalog, directory),
       /union type/,
     );
   });
@@ -499,7 +499,7 @@ test("rejects a reintroduced id-selection switch statement", () => {
       `,
     );
     assert.throws(
-      () => assertNoAppMachineIdentityTables(fakeCatalog, directory),
+      () => assertNoAppComputerIdentityTables(fakeCatalog, directory),
       /switch statement/,
     );
   });
@@ -512,11 +512,11 @@ test("does not flag a single incidental profile-id key (below the >=2 threshold)
       "apps/browser-demos/pages/kandelo/app/theme.ts",
       `type ThemeFamily = "ubuntu" | "wordpress" | "kandelo";`,
     );
-    assert.doesNotThrow(() => assertNoAppMachineIdentityTables(fakeCatalog, directory));
+    assert.doesNotThrow(() => assertNoAppComputerIdentityTables(fakeCatalog, directory));
   });
 });
 
-test("admits product-id-keyed plumbing (not a machine-identity table)", () => {
+test("admits product-id-keyed plumbing (not a computer-identity table)", () => {
   withTempDir((directory) => {
     writeFixture(
       directory,
@@ -530,7 +530,7 @@ test("admits product-id-keyed plumbing (not a machine-identity table)", () => {
     );
     // "browser-main-shell" and "browser-wordpress" ARE in realCatalog.productIds,
     // so this must pass against the real catalog admission rule too.
-    assert.doesNotThrow(() => assertNoAppMachineIdentityTables(realCatalog, directory));
+    assert.doesNotThrow(() => assertNoAppComputerIdentityTables(realCatalog, directory));
   });
 });
 
@@ -547,7 +547,7 @@ test("exempts OPTIONAL_DEMO_VFS_PATHS in optional-demo-vfs.ts by name", () => {
       };
       `,
     );
-    assert.doesNotThrow(() => assertNoAppMachineIdentityTables(fakeCatalog, directory));
+    assert.doesNotThrow(() => assertNoAppComputerIdentityTables(fakeCatalog, directory));
   });
 });
 
@@ -567,7 +567,7 @@ test("does NOT exempt a differently-named table in the same exempted file", () =
       `,
     );
     assert.throws(
-      () => assertNoAppMachineIdentityTables(fakeCatalog, directory),
+      () => assertNoAppComputerIdentityTables(fakeCatalog, directory),
       /SNUCK_IN_TABLE/,
     );
   });
@@ -589,6 +589,6 @@ test("exempts candidate-evidence-vfs.ts's protected ABI-staging admission tables
       };
       `,
     );
-    assert.doesNotThrow(() => assertNoAppMachineIdentityTables(fakeCatalog, directory));
+    assert.doesNotThrow(() => assertNoAppComputerIdentityTables(fakeCatalog, directory));
   });
 });

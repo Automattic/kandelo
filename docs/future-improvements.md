@@ -397,7 +397,7 @@ listed path or a claim that existing admission limits bound total memory.
   pending callbacks, timers, transport buffers and retained typed-array views.
   Tie release to the actual last owner and execution generation, including
   partial startup and failed shutdown. A view can retain an entire Wasm
-  backing after the nominal machine owner is gone; a missing detach
+  backing after the nominal computer owner is gone; a missing detach
   acknowledgement must not be mistaken for successful retirement.
   Audit suspended async activations too: clearing an owner's descriptor field
   does not establish release if a pending function still holds its argument
@@ -709,7 +709,7 @@ rather than a semantic gap, in order of expected value:
 
 - a process with any mapping of a file has all its system calls run by the
   kernel Worker, 20-35 µs each instead of under 1 µs, and a mapping of a file
-  in kernel memory does this to every process of the machine (`eligible` in
+  in kernel memory does this to every process of the computer (`eligible` in
   `crates/kernel/src/wasm_api/direct.rs`). The Go tools took two to four times
   as long, so the Go SDK patches them to read files instead. A read-only
   mapping of a file that nobody writes needs no work at a call at all;
@@ -772,10 +772,10 @@ network session. foot, which we ship, speaks it. The page's xterm.js 6.0.0 does
 not; its 6.1 beta does. When a stable version has it, turn it on in our terminals
 and check that Vim, tmux and foot still behave. tmux 3.8 does not pass releases on.
 
-### Refuse a loopback source that is routed off the machine
+### Refuse a loopback source that is routed off the computer
 
 A UDP socket bound to `127.0.0.1` (for example by an earlier
-`connect(127.0.0.1)`) can `connect()` to an address beyond the machine and keeps
+`connect(127.0.0.1)`) can `connect()` to an address beyond the computer and keeps
 its loopback source. Linux refuses that route with EINVAL once a route exists
 (`udp/connect-loopback-reconnect-wan-getsockname`, which prints
 `127.0.0.1:same port`). It is listed in `UDP_EXPECTED_FAIL`
@@ -789,7 +789,7 @@ its loopback source. Linux refuses that route with EINVAL once a route exists
 Since PR #1600 the Node and browser Sortix runners share their expected failures, so these gaps are listed once, with recorded reasons:
 
 - **`pathconf(_PC_FILESIZEBITS)` is indeterminate.** `filesystem_pathconf_value` returns -1 for it on every filesystem (`basic/unistd/pathconf`, `fpathconf`). Each filesystem should report the bit width it can actually address. Check that file offsets beyond that width fail with EFBIG rather than wrapping; a 64-bit offset narrowed to `usize` in the 32-bit kernel is a suspected case, not yet verified.
-- **`syslog()` has no receiver there.** A daemon can bind `/dev/log`, and the `sysklogd` package does, but the conformance machine runs none, so `openlog`/`syslog` find nothing to connect to (`basic/syslog/closelog`, `syslog`). Decide whether that machine should run the daemon or the two failures stay.
+- **`syslog()` has no receiver there.** A daemon can bind `/dev/log`, and the `sysklogd` package does, but the conformance computer runs none, so `openlog`/`syslog` find nothing to connect to (`basic/syslog/closelog`, `syslog`). Decide whether that computer should run the daemon or the two failures stay.
 
 Remove each entry from `scripts/sortix-expectations.sh` when its gap closes; a pass on an expected failure fails the run on both hosts.
 
@@ -840,7 +840,7 @@ deleted the bridge. The items below are what the switch left open.
 
 **Tags:** security
 
-**The problem.** Every GL program on a machine can read and write the
+**The problem.** Every GL program on a computer can read and write the
 memory of every other GL program there, and of the compositor, the
 terminals and whatever they start. kgpu serves only the members of the one
 memory group created with the GPU attribute, and they share one
@@ -853,7 +853,7 @@ A group has an owner and mode bits that decide who may join it, a set-user-ID
 bit has no effect on a member, and browser desktops run as the ordinary user
 `maker`. But only one live group can have the GPU, so whoever opens it to a
 second user gives that user the memory of all its members. Two users cannot
-both run GL programs on one machine and stay separate.
+both run GL programs on one computer and stay separate.
 
 **What to explore.** Find a way to make group membership grant no more
 than processes could already do to one another under POSIX credentials.
@@ -863,7 +863,7 @@ These are starting points, not a decision:
   kernel copying their submissions in, so only programs that need shared
   memory join a group.
 - **Narrow the GPU group.** Let several groups use the GPU, one per user or
-  per session instead of one per machine.
+  per session instead of one per computer.
 - **Device permissions.** A `render` or `video` group on `/dev/dri`, as
   Linux uses, decides who may use the GPU, not who may read whose
   memory, so on its own it would not close this gap.
@@ -882,7 +882,7 @@ On Firefox, `kandelo-sfwbar.spec.ts` ("native Start") fails often. On
 (dde2999672), and in 4 of 4 runs beside them with the host changes that were
 then in review. Either typed text did not arrive in one of the two terminals,
 or the Start menu was not painted within 60 seconds. It fails more often on a
-quick machine. Chromium and WebKit pass.
+quick host system. Chromium and WebKit pass.
 
 Earlier, text typed for the second Foot landed in the first. The lead from then
 is that Firefox reports canvas
@@ -910,9 +910,9 @@ Since the Rust GPU switch, changes ran only single reproductions of
 engines, record each new observation, and remove the workarounds that are no
 longer needed.
 
-### Soak the WebKit Service Worker with kgpu machines
+### Soak the WebKit Service Worker with kgpu computers
 
-A long WebKit soak of repeated machine switches lost its Service Worker
+A long WebKit soak of repeated computer switches lost its Service Worker
 context at cycle 77 (follow-up F3 of Rust GPU slice 7). It was not rerun.
 Repeat the soak, find whether WebKit ends the Service Worker or Kandelo
 loses its registration, and fix the owning layer.
@@ -923,12 +923,12 @@ A GL program typed by its name in an ordinary terminal fails
 `eglInitialize` with the driver's one `EOPNOTSUPP` line, because the
 driver serves only processes in the memory group that has the GPU and a
 plain exec stays outside every group. The old GL stack ran such programs
-on ordinary machines, so this is a loss users can see (maintainer
+on ordinary computers, so this is a loss users can see (maintainer
 decision M3). A user can start one with `kandelo-memgroup`: `-n display
 -- PROGRAM` joins the display group while it lives, and `--name display
 --create --memory 512M --gpu -- PROGRAM` creates it when it does not.
 What remains is starting it with no prefix: a decision in `runtime-core`
-that an exec of a program built for the GPU asks for the machine's GPU
+that an exec of a program built for the GPU asks for the computer's GPU
 group, with Node and browser tests.
 
 ### Revive labwc
@@ -937,7 +937,7 @@ labwc is excluded from the supported build and its specs are skipped
 (maintainer decision M4); its port's source stays in
 `packages/registry/labwc`. Reviving it means relinking it through the SDK
 sysroot's `-lEGL -lGLESv2`, adding a grouped output, and re-enabling its
-Node smoke and browser spec on a display machine.
+Node smoke and browser spec on a display computer.
 
 ### Use the non-blocking submit in the driver
 
@@ -964,7 +964,7 @@ assertions moved to the kernel's BO registry.
 Twenty-one Node smokes and `kandelo-wayland.spec.ts` are skipped: sixteen of
 the `wlcompositor` family, and those of mako, Waybar, Quickshell, qtgallery and
 kclipd. Their compositor and clients make dumb buffers, which a
-display machine gives only to memory-group processes, and `wayland-demo`
+display computer gives only to memory-group processes, and `wayland-demo`
 has no grouped output. Add grouped outputs to `wayland-demo` and the
 `scripts/build-programs.sh` fixtures they run, then convert the smokes to
 grouped launches as the Cage and Sway smokes were (`groupedProgram`, and a
@@ -1331,7 +1331,7 @@ package-source publication workflows, `docs/package-sources.md`
 ### MariaDB's bootstrap is not reproducible
 
 The `wordpress` image is byte-reproducible: its build-time installer runs
-in deterministic image-build mode and each machine rotates its secrets on
+in deterministic image-build mode and each computer rotates its secrets on
 first boot ("Reproducible VFS image packages" in
 `docs/package-management.md`, which describes this gap in full). The
 `lamp` image is not. Two builds under one key still differ in between 2
@@ -1419,7 +1419,7 @@ On 2026-10-30 a full setup in a second checkout of main (`e4bca8639e`) failed wi
 
 ### NetHack's in-Kandelo build is not reproducible
 
-`packages/registry/nethack` compiles NetHack inside a Kandelo machine
+`packages/registry/nethack` compiles NetHack inside a Kandelo computer
 booted from `kandelo-build-image` (`build-nethack-guest.sh`), then
 fork-instruments `nethack.wasm` on the build machine. Two builds with
 byte-identical `kandelo-build-image` artifacts produced different
@@ -1639,7 +1639,7 @@ A kgpu computer's footprint is close to develop's grouped one, but
 grouping itself costs memory, most of all on WebKit. Candidates: size
 WebKit's group backing (1 GiB on a Mac, 512 MiB on iPhone and iPad) to the
 workload, right-size the GPU
-worker and its executor, and defer the app page's own machine (about
+worker and its executor, and defer the app page's own computer (about
 180 MiB).
 
 ### Load a program without a copy of it in the kernel
@@ -1885,7 +1885,7 @@ needs an answer of its own. Then replace the case `saved-busy-guest` in
 child that computes is killed and the run ends at once; a program execs beside
 a thread that computes; the same with a thread in `memory.atomic.wait`.
 
-**Files:** `crates/host-native/src/machine.rs`, `crates/host-native/src/tasks.rs`
+**Files:** `crates/host-native/src/computer.rs`, `crates/host-native/src/tasks.rs`
 
 ### Let the Wasmtime host outlive a thread that fails to start or panics
 
@@ -1898,7 +1898,7 @@ a thread that computes; the same with a thread in `memory.atomic.wait`.
   waits for that thread. Report it from a guard. Test: a hook that panics in one
   import, and a parent that sees its child die.
 
-**Files:** `crates/host-native/src/tasks.rs`, `crates/host-native/src/machine.rs`
+**Files:** `crates/host-native/src/tasks.rs`, `crates/host-native/src/computer.rs`
 
 ### Give programs process-shared locks under Wasmtime
 

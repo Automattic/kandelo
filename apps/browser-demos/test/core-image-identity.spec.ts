@@ -1,13 +1,13 @@
 import { expect } from "../playwright-test";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runParentShellProbe, runTerminalCommand } from "./support/terminal-command";
 
 for (const profile of ["nginx", "wordpress-sqlite"]) {
   test(`${profile} inherits maker sudo access and the dynamic Bash prompt`, async ({ page }, testInfo) => {
     test.setTimeout(240_000);
-    await page.goto(await machineUrl(page, profile));
+    await page.goto(await computerUrl(page, profile));
     await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
     // Service readiness opens the initial web view. Let it finish before
     // selecting Terminal so that it cannot hide the terminal during a probe.

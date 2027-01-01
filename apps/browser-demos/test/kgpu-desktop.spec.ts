@@ -1,16 +1,16 @@
-// Cage, Sway and Sway with SFWBar as kgpu display machines (Rust GPU
+// Cage, Sway and Sway with SFWBar as kgpu display computers (Rust GPU
 // slice 7 Task 3, rulings J2, J5, J7 and J12). wlroots' GLES2 renderer
 // runs on kandelo-gl in the compositor's memory group; its frames are kgpu
 // BOs committed as display records, which the GPU worker's presenter
 // shows on the sink canvas. The retargeted desktop specs
 // (kandelo-cage, kandelo-sway, kandelo-sfwbar, kandelo-memory-switch) keep
-// their own behavior checks; this spec checks what the display machine
+// their own behavior checks; this spec checks what the display computer
 // adds: the presenter, aims through the published geometry, SFWBar's
-// absence of GL, and the GPU worker's retirement at a machine switch.
+// absence of GL, and the GPU worker's retirement at a computer switch.
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
-import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
+import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { kmsGeometry, kmsSurface, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
 import { typePhysicalText } from "./support/physical-typing";
@@ -49,7 +49,7 @@ async function syslog(page: Page): Promise<string> {
   // A click on the display captures the pointer; release it the way a
   // user does before using the page's controls.
   if (await page.evaluate(() => document.pointerLockElement !== null)) await page.keyboard.press("Escape");
-  await waitForMachineBootInput(page);
+  await waitForComputerBootInput(page);
   await setInternalsOpen(page, true);
   const text = (await page.locator(".ksys-line").allInnerTexts()).join("\n");
   await setInternalsOpen(page, false);
@@ -58,7 +58,7 @@ async function syslog(page: Page): Promise<string> {
   return text;
 }
 
-/** The desktop is up on the display machine: the presenter is kgpu (J12:
+/** The desktop is up on the display computer: the presenter is kgpu (J12:
  * it was the kernel worker's webgl2-gl), the compositor masters the
  * display, frames arrive, and the sink shows a picture. */
 async function presentsOnKgpu(page: Page): Promise<void> {
@@ -72,7 +72,7 @@ async function presentsOnKgpu(page: Page): Promise<void> {
   expect(g.mode.width).toBeGreaterThan(0);
 }
 
-/** Replace this computer with a new shell computer; the display machine's
+/** Replace this computer with a new shell computer; the display computer's
  * GPU worker retires with it. The GPU worker is nested in the kernel
  * worker, which Playwright lists on Chromium and Firefox but not on WebKit
  * (Task 3 review I4), so the retirement is read from the kernel realm's own
@@ -80,7 +80,7 @@ async function presentsOnKgpu(page: Page): Promise<void> {
  * kandelo-memory-switch.spec.ts does): the desktop's realm made one GPU
  * worker, terminated it, and then ended; where the engine lists nested
  * workers, that GPU worker is gone from the list too. Needs
- * installGpuWorkerProbe before the machine boots. */
+ * installGpuWorkerProbe before the computer boots. */
 async function switchToShellRetiresGpuWorker(page: Page, browserName: string): Promise<void> {
   const during = await gpuWorkerSnapshot(page);
   const desktopRealms = displayRealms(during);
@@ -101,12 +101,12 @@ async function switchToShellRetiresGpuWorker(page: Page, browserName: string): P
   test.info().annotations.push({ type: "gpu-worker-retirement", description: retirementEvidence(during, listing) });
 }
 
-test("cage is a kgpu display machine: Foot draws, takes keys, and the switch retires the GPU worker", async ({ page, browserName }) => {
+test("cage has a kgpu display: Foot draws, takes keys, and the switch retires the GPU worker", async ({ page, browserName }) => {
   test.setTimeout(600_000);
   const seen = watch(page);
   await installGpuWorkerProbe(page, browserName);
   await armReplayCapture(page);
-  await gotoMachine(page, "cage");
+  await gotoComputer(page, "cage");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
   const g = await kmsGeometry(page);
@@ -124,12 +124,12 @@ test("cage is a kgpu display machine: Foot draws, takes keys, and the switch ret
   expect(seen.errors).toEqual([]);
 });
 
-test("sway is a kgpu display machine: two Foots tile, and a click aimed through the geometry focuses one", async ({ page, browserName }) => {
+test("sway has a kgpu display: two Foots tile, and a click aimed through the geometry focuses one", async ({ page, browserName }) => {
   test.setTimeout(900_000);
   const seen = watch(page);
   await installGpuWorkerProbe(page, browserName);
   await armReplayCapture(page);
-  await gotoMachine(page, "sway");
+  await gotoComputer(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
@@ -191,7 +191,7 @@ test("desktop_recovers_after_gpu_reset: Sway draws again after its GPU worker lo
   }, LOSE_AFTER);
   const states = () => page.evaluate(() => [...((globalThis as { __gpuStates?: string[] }).__gpuStates ?? [])]);
   const seen = watch(page);
-  await gotoMachine(page, "sway");
+  await gotoComputer(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
@@ -224,7 +224,7 @@ test("desktop_recovers_after_gpu_reset: Sway draws again after its GPU worker lo
     await page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true }).click();
   }
   console.log(`KGPU_DESKTOP_REDRAWN_AFTER_RESET_MS ${Date.now() - upAt}`);
-  // wlroots' own report of the loss (WLR_ERROR, on the machine terminal).
+  // wlroots' own report of the loss (WLR_ERROR, on the computer terminal).
   await setInternalsOpen(page, false);
   await page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }).click();
   await expect.poll(async () => (await page.locator(".kshell-host:visible .xterm-rows").first().innerText()),
@@ -347,7 +347,7 @@ test("freeciv_in_sway: Freeciv floats in its 640x480 window inside Sway, renders
   // dock launch is, and renders on kandelo-gl.
   test.setTimeout(1_200_000);
   const seen = watch(page);
-  await gotoMachine(page, "sway");
+  await gotoComputer(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
@@ -407,7 +407,7 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
   // evidence for Open decision 4, not a reason to weaken the case.
   test.setTimeout(1_200_000);
   const seen = watch(page);
-  await gotoMachine(page, "sway");
+  await gotoComputer(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
@@ -482,12 +482,12 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
 test("sfwbar_makes_no_gl_call: Sway with SFWBar paints with no old-stack GL refusal", async ({ page }) => {
   // Slice 7 J6 and Task 0 correction 9 (the Task 2 review I4 deferral):
   // SFWBar uses GTK's wl_shm path, no GtkGLArea or GDK_GL, so on a kgpu
-  // display machine it never reaches GL. A GL call from it would be the
+  // display computer it never reaches GL. A GL call from it would be the
   // old stack's (it does not link kandelo-gl), which the kernel refuses
   // with the line below.
   test.setTimeout(600_000);
   const seen = watch(page);
-  await gotoMachine(page, "sway-sfwbar");
+  await gotoComputer(page, "sway-sfwbar");
   await presentsOnKgpu(page);
   const presented = await presents(page);
   await page.waitForTimeout(60_000);

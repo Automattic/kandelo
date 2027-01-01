@@ -9,7 +9,7 @@
 //!
 //! That a launch starts nothing in a process that has ended does not make these
 //! two answers unnecessary. Between the launch's `START` and this call another
-//! thread of the machine can enter the kernel and end the process, and its
+//! thread of the computer can enter the kernel and end the process, and its
 //! parent can wait for it. That holds for exec, `posix_spawn`, `fork` and the
 //! first program alike.
 

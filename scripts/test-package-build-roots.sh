@@ -1090,7 +1090,7 @@ if grep -F 'git clone' "$dinit_script" >/dev/null; then
     fail "dinit build still clones instead of consuming resolver-verified source"
 fi
 
-# NetHack compiles and runs its generators inside a Kandelo machine, so the
+# NetHack compiles and runs its generators inside a Kandelo computer, so the
 # build machine's recipe must not compile anything itself.
 nethack_script="$REPO_ROOT/packages/registry/nethack/build-nethack.sh"
 if grep -En '^[[:space:]]*(make|cc|clang|wasm32posix-cc)[[:space:]]' \
@@ -1098,7 +1098,7 @@ if grep -En '^[[:space:]]*(make|cc|clang|wasm32posix-cc)[[:space:]]' \
     fail "NetHack recipe compiles on the build machine"
 fi
 grep -F 'kandelo_guest_build --workspace "$SRC_DIR"' "$nethack_script" >/dev/null ||
-    fail "NetHack recipe does not build inside a Kandelo machine"
+    fail "NetHack recipe does not build inside a Kandelo computer"
 grep -F 'make -j"$JOBS" CC=cc LINK=cc -C src nethack' \
     "$REPO_ROOT/packages/registry/nethack/build-nethack-guest.sh" >/dev/null ||
     fail "NetHack guest build does not compile the game with the guest compiler"

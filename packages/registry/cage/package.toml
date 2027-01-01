@@ -82,14 +82,14 @@ name = "cage"
 wasm = "cage.wasm"
 
 # cage compiles its keymap from the xkeyboard-config rules, which
-# libxkbcommon reads from /usr/share/X11/xkb. A cage machine root unpacks
+# libxkbcommon reads from /usr/share/X11/xkb. A cage computer root unpacks
 # this zip there.
 [[runtime_files]]
 artifact = "xkeyboard-config.zip"
 guest_path = "/usr/share/cage/xkeyboard-config.zip"
 
 # wlroots links libinput statically, and libinput reads its device quirks
-# from /usr/share/libinput. A cage machine root unpacks this zip there.
+# from /usr/share/libinput. A cage computer root unpacks this zip there.
 [[runtime_files]]
 artifact = "libinput-quirks.zip"
 guest_path = "/usr/share/cage/libinput-quirks.zip"

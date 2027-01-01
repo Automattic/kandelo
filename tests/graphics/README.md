@@ -24,7 +24,7 @@ Selected groups are not full graphics conformance or formal certification.
 browser engine with one command. It only runs normally packaged artifacts
 (`graphics-cts` package outputs, `kernel.wasm` and the GPU executor);
 provision them first as for any suite. Each chunk boots a kgpu display
-machine with a memory group and launches the package's grouped outputs;
+computer with a memory group and launches the package's grouped outputs;
 Node has no WebGL 2 renderer for the driver, so it is not a CTS host.
 
 ```sh
@@ -236,7 +236,7 @@ storage and full graphics conformance remain separate requirements.
 The `gbm-rendered-ring` guest verifies produced-front state, retained
 pixels in locked red/green/blue buffers, bounded exhaustion, recovery to
 the yellow back, and window/device retirement. The browser test runs it
-grouped on a kgpu display machine (wasm32, the driver's only width) in all
+grouped on a kgpu display computer (wasm32, the driver's only width) in all
 three engines. The normal `gbm_surface_smoke`
 program now checks the valid pre-render contract: a window has available
 storage but no lockable produced front. Its previous count-valued two-BO

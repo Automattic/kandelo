@@ -35,19 +35,19 @@ up.
 
 Every program and thread runs in a Worker of its own, which receives the
 kernel's memory to run system calls itself. Its first system call allocates in
-that memory, with the kernel lock held. On a new machine the first program's
+that memory, with the kernel lock held. On a new computer the first program's
 call grows the memory, so a program that starts at the same moment could find
 its memory in the new part. The kernel's `memory.fill` then trapped, which
-poisons the lock and stops the whole machine ("the kernel lock is poisoned").
+poisons the lock and stops the whole computer ("the kernel lock is poisoned").
 
 A thread receives its program's memory, which other threads grow with `mmap`
 or `malloc`, and so does a `vfork` child. Threads had the workaround since
 #1188.
 
-Seen once in the test suite, then reproduced: 8 processes on a busy computer
-each started new machines with six programs at once.
+Seen once in the test suite, then reproduced: 8 processes on a busy host system
+each started new computers with six programs at once.
 
-| Kandelo | Machines that stopped |
+| Kandelo | Computers that stopped |
 |---|---|
 | without the workaround for the kernel's memory | 4 of 960 |
 | with it | 0 of about 4,300 |
@@ -68,7 +68,7 @@ A Worker in a memory group does the same in `GroupedWorkerRuntime`.
 
 ## Evidence
 
-`repro/repro.mjs` on Node 24.22.1, on a busy computer: three stale receivers
+`repro/repro.mjs` on Node 24.22.1, on a busy host system: three stale receivers
 within 300 to 2,100 deliveries in each of five runs. The largest gap seen was
 a receiver that kept 1 page of 128.
 

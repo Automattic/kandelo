@@ -10,7 +10,7 @@
 # which calls Wayland_DestroyWindow again, and 2.32.10 reads the NULL
 # window data. On Kandelo this is Freeciv (or any SDL2 Wayland client that
 # renders) when kandelo-gl's eglInitialize fails, for example under pixman
-# Sway on a display machine with no WebGL 2 (ENODEV): the program aborted
+# Sway on a display computer with no WebGL 2 (ENODEV): the program aborted
 # with libwayland's "data is non-NULL with zero alloc" (wl_array_add)
 # instead of reporting the failure.
 #

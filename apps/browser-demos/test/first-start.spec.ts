@@ -8,13 +8,13 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { imageActivationRecord } from "./support/image-activation-record";
-import { gotoMachineOrSkip, machineUrl } from "./support/kandelo-machine";
+import { gotoComputerOrSkip, computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 test.use({ actionTimeout: 30_000 });
 
 /** Open the shell image as a new computer. */
-const openImage = (page: Page) => gotoMachineOrSkip(page, "shell");
+const openImage = (page: Page) => gotoComputerOrSkip(page, "shell");
 
 async function running(page: Page) {
   const status = page.locator(".kdock-status-text");
@@ -85,8 +85,8 @@ async function inStorage<Argument>(
 
 /** Count what the page asks for the image's bytes, not for the `?url` module that names it. */
 async function countDownloads(page: Page) {
-  const machine = new URL(await machineUrl(page, "shell"), page.url());
-  const image = new URL(machine.searchParams.get("vfs")!, page.url()).href;
+  const computer = new URL(await computerUrl(page, "shell"), page.url());
+  const image = new URL(computer.searchParams.get("vfs")!, page.url()).href;
   let downloads = 0;
   page.context().on("request", request => { if (request.url() === image) downloads++; });
   return () => downloads;

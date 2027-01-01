@@ -7,8 +7,8 @@
 // audible, and the reverse.
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { expectRunningMachineAudio } from "./support/machine-audio";
-import { gotoMachine } from "./support/kandelo-machine";
+import { expectRunningComputerAudio } from "./support/computer-audio";
+import { gotoComputer } from "./support/kandelo-computer";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
 
 async function installAudioProbe(page: Page) {
@@ -39,7 +39,7 @@ async function installAudioProbe(page: Page) {
 
 /** Boot the plain shell computer and wait for its prompt. */
 async function bootShell(page: Page) {
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);
@@ -126,7 +126,7 @@ test("Freeciv and a LÖVE game play together in one computer", async ({ page }) 
   await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/freeciv >/tmp/freeciv.log 2>&1' &");
   await expectGraphicsView(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
-  await expectRunningMachineAudio(page);
+  await expectRunningComputerAudio(page);
   await expectAudible(page, "Freeciv menu music");
 
   // Freeciv owns the KMS display. A headless LÖVE program loops BYTEPATH's
@@ -161,7 +161,7 @@ test("ffplay plays alongside the SDL2 demo", async ({ page }) => {
   await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/sdl2 >/tmp/sdl2.log 2>&1' &");
   await expectGraphicsView(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
-  await expectRunningMachineAudio(page);
+  await expectRunningComputerAudio(page);
   await expectAudible(page, "SDL2 demo sound shader");
   await guestCommand(page,
     "(ffplay -hide_banner -loglevel error -nodisp -f lavfi -i sine=frequency=440 >/tmp/ffplay.log 2>&1 &)");

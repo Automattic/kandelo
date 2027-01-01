@@ -65,7 +65,7 @@ describe('root launches into kernel-created memory groups', () => {
     })).rejects.toThrow(/no build for a memory group/);
   }, 90_000);
 
-  it('reports the kernel\'s refusal of a group the machine cannot hold', async () => {
+  it('reports the kernel\'s refusal of a group the computer cannot hold', async () => {
     await expect(run(groupedPath, {
       memoryGroup: { create: { memoryBytes: 512 * MiB } },
     })).rejects.toThrow(/its memory group cannot be made/);

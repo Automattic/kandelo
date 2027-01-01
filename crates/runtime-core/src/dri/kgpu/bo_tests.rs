@@ -536,7 +536,7 @@ fn oversize_kgpu_bo_is_einval() {
 
 #[test]
 fn kgpu_bo_budget_is_enomem_until_storage_is_released() {
-    // Task 6 review C1: live kgpu BO storage is bounded machine-wide
+    // Task 6 review C1: live kgpu BO storage is bounded computer-wide
     // (`KGPU_BO_BUDGET_BYTES`); past it allocation is ENOMEM, and a
     // final release gives the bytes back.
     let _g = display();

@@ -144,7 +144,7 @@ pub fn push(idx: u32, wake_type: u8) {
     // change to one can let its request go on. One relaxed load when
     // no stream exists.
     crate::exchange::streams::on_wake(idx, wake_type);
-    // So may a change of any other pipe whose far end is outside the machine.
+    // So may a change of any other pipe whose far end is outside the computer.
     crate::outside_pipes::on_wake(idx, wake_type);
     #[cfg(test)]
     TEST_PUSHED.with(|pushed| pushed.borrow_mut().push((idx, wake_type)));

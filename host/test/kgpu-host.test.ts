@@ -179,7 +179,7 @@ describe('kgpu host', () => {
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
     // The renderer is gone until the host starts a new worker, and a
-    // create waits for it (slice 7 Task 3): ENODEV would say the machine
+    // create waits for it (slice 7 Task 3): ENODEV would say the computer
     // has no renderer.
     expect(r.createWaitedWhileRestarting).toBe(true);
     expect(r.createAfterReset).toBe(0);
@@ -247,7 +247,7 @@ describe('kgpu host', () => {
   }, 240_000);
 
   it('restart_replays_live_bos', async () => {
-    // Slice 5 Task 6 (ruling G6): on a kgpu display machine the restarted
+    // Slice 5 Task 6 (ruling G6): on a kgpu display computer the restarted
     // executor first receives a BoCreate for every live kgpu BO, so a
     // program that keeps listing its BO works again after a worker crash.
     // Without the replay the new executor would not know the BO, and the
@@ -552,7 +552,7 @@ describe('kandelo-gl on the kgpu host', () => {
   }, 240_000);
 
   it('egl_image_shares_a_kgpu_bo_between_processes', async () => {
-    // Slice 5 Task 7, on a kgpu display machine (ruling G1): the parent
+    // Slice 5 Task 7, on a kgpu display computer (ruling G1): the parent
     // clears a GBM BO red through an EGLImage renderbuffer sibling, after
     // destroying the image (the sibling's own handle reference keeps the
     // BO, review I4), and passes the dma-buf to a forked child, which
@@ -584,7 +584,7 @@ describe('kandelo-gl on the kgpu host', () => {
     // as EGL_NOT_INITIALIZED with one diagnostic naming the boundary (Rust
     // GPU slice 6, ruling H2).
     const r = await scenario('run', 'null', { program: '/bin/kgpu-egl-clear', stderr: 'any' });
-    expect(r.stderr).toBe('kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n');
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: this computer has no GPU renderer (ENODEV)\n');
     expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.workersStarted).toBe(0);

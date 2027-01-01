@@ -1,5 +1,5 @@
-// "Bring your own WAD" for the fbDOOM machine through Kandelo exchange: the
-// file reaches the machine's agent (kxchgd), whose doom rule stores it and
+// "Bring your own WAD" for the fbDOOM computer through Kandelo exchange: the
+// file reaches the computer's agent (kxchgd), whose doom rule stores it and
 // signals DOOM's launch wrapper, which restarts DOOM with it.
 //
 // The gate that matters is the /dev/fb0 handoff. fb0 is single-owner (EBUSY on
@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 const DOOM_WAD_URL = "https://cdn.jsdelivr.net/gh/gaborbata/vanilla-mocha-doom@15825a07a48806bcfb242a42afd5ee7cb3c9a3a4/wads/doom1.wad";
 
@@ -52,7 +52,7 @@ test.afterAll(() => {
 
 async function bootDoomOrSkip(page: Page): Promise<Locator> {
   test.skip(!existsSync(wadPath), "doom1.wad unavailable (offline) — demo can't run");
-  await gotoMachineOrSkip(page, "doom");
+  await gotoComputerOrSkip(page, "doom");
   const canvas = page.locator("canvas.kframebuffer-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   // Wait until fbDOOM has fetched its IWAD and painted the title screen.
@@ -103,7 +103,7 @@ async function awaitHandoffAndRender(page: Page, canvas: Locator, pidBefore: num
   }).toBeGreaterThan(4);
 }
 
-test("Load WAD sends the WAD to the machine, which restarts DOOM with it", async ({ page }) => {
+test("Load WAD sends the WAD to the computer, which restarts DOOM with it", async ({ page }) => {
   test.setTimeout(300_000);
   const canvas = await bootDoomOrSkip(page);
   const pidBefore = await boundPid(page);
@@ -193,7 +193,7 @@ test("dock buttons stay put when the game gains or loses focus", async ({ page }
   expect(opened?.x).toBe(focused?.x);
 });
 
-test("the Doom machine starts with the full-width view and its status bar", async ({ page }) => {
+test("the Doom computer starts with the full-width view and its status bar", async ({ page }) => {
   test.setTimeout(300_000);
   await bootDoomOrSkip(page);
   // Doom's own terminal is in raw mode while it plays; read the config it

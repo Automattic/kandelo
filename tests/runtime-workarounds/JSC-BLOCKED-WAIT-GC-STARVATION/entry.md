@@ -33,8 +33,8 @@ A Kandelo process makes each syscall by writing its channel and waiting in
 `memory.atomic.wait32` until the kernel answers, without returning to
 JavaScript. Idle processes (a shell at its prompt, a database waiting for a
 client, PHP-FPM waiting for requests) therefore stay blocked indefinitely.
-On the WordPress + MariaDB machine in Playwright WebKit this hung the
-machine within the first few terminal commands. The user-facing account is
+On the WordPress + MariaDB computer in Playwright WebKit this hung the
+computer within the first few terminal commands. The user-facing account is
 in `docs/browser-support.md`, "JavaScriptCore garbage collection and
 blocked workers".
 

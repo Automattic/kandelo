@@ -1,9 +1,9 @@
-//! The kernel message ring: a machine-global, fixed-size log of kernel events.
+//! The kernel message ring: a computer-global, fixed-size log of kernel events.
 //!
 //! One statically allocated byte ring holds header-plus-text records, so
 //! steady state allocates nothing. The kernel is a separate Wasm module with
 //! its own linear memory, so `fork` and `exec` never touch the ring; it is
-//! machine-lifetime state that dies at reboot.
+//! computer-lifetime state that dies at reboot.
 //!
 //! The record layout below is kernel-internal and deliberately not `repr(C)`
 //! or ABI surface. The committed external contract is the textual
@@ -275,7 +275,7 @@ pub struct KmsgRing {
     limiter: CallsiteLimiter,
     /// Keys [`first_time`](KmsgRing::first_time) has already answered `true`
     /// for, one bit per key. Like the records, it lives and dies with the
-    /// machine.
+    /// computer.
     first_seen: u64,
     /// The raw host clock reading that [`rebase`](KmsgRing::rebase) counts
     /// from, taken on the first reading. `None` until then.
@@ -410,7 +410,7 @@ impl KmsgRing {
     /// timestamp means.
     ///
     /// The host's clock cannot be used as it stands: its origin is not the
-    /// machine's. Node answers `process.hrtime.bigint()`, whose origin is
+    /// computer's. Node answers `process.hrtime.bigint()`, whose origin is
     /// arbitrary (typically host uptime), and a browser answers
     /// `performance.now()`, which counts from the worker's start. Rebasing the
     /// host clock instead would change what every guest `clock_gettime`
@@ -709,7 +709,7 @@ impl core::fmt::Write for EventText {
 }
 
 /// The host's `CLOCK_MONOTONIC` as raw nanoseconds, whose origin is the host's
-/// and not the machine's: callers rebase it with [`KmsgRing::rebase`]. `None`
+/// and not the computer's: callers rebase it with [`KmsgRing::rebase`]. `None`
 /// when the host cannot say, and a caller then writes no record: a made-up
 /// timestamp is indistinguishable from a real one.
 fn monotonic_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
@@ -717,22 +717,22 @@ fn monotonic_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
     u64::try_from(sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(nsec).ok()?)
 }
 
-/// Nanoseconds since the machine booted, on the clock `/dev/kmsg`
+/// Nanoseconds since the computer booted, on the clock `/dev/kmsg`
 /// timestamps use: the host's `CLOCK_MONOTONIC` rebased to the ring's first
 /// reading, which boot's identity record takes. `sysinfo` reports it as the
-/// machine's uptime, so it agrees with `dmesg`. `None` when the host cannot
+/// computer's uptime, so it agrees with `dmesg`. `None` when the host cannot
 /// read the clock.
-pub fn machine_uptime_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
+pub fn computer_uptime_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
     monotonic_nsec(host).map(uptime_at)
 }
 
-/// When the machine booted, on the host's `CLOCK_MONOTONIC`.
+/// When the computer booted, on the host's `CLOCK_MONOTONIC`.
 pub fn booted_at<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
     let now = monotonic_nsec(host)?;
     Some(now - uptime_at(now))
 }
 
-/// How long the machine had been up at `raw_nsec` on the host's
+/// How long the computer had been up at `raw_nsec` on the host's
 /// `CLOCK_MONOTONIC`.
 pub fn uptime_at(raw_nsec: u64) -> u64 {
     with_ring(|ring| ring.rebase(raw_nsec))
@@ -805,7 +805,7 @@ fn announce(seq: Option<u64>) -> Option<u64> {
 fn notify_readers() {
     use wasm_posix_shared::epoll::{EPOLLIN, EPOLLRDNORM};
     // Under test a writer that has not selected the global ring writes to its
-    // own thread's ring, which no `/dev/kmsg` reads. Waking the machine-global
+    // own thread's ring, which no `/dev/kmsg` reads. Waking the computer-global
     // epoll table for it would let one test's record disturb another test's
     // waiters.
     #[cfg(test)]
@@ -1516,10 +1516,10 @@ mod tests {
     }
 
     #[test]
-    fn machine_uptime_counts_from_the_boot_record_on_the_kmsg_clock() {
+    fn computer_uptime_counts_from_the_boot_record_on_the_kmsg_clock() {
         reset_test_ring();
         klog(&mut ClockHost::at(90, 0), KlogSite::BootIdentity, format_args!("boot"));
-        assert_eq!(machine_uptime_nsec(&mut ClockHost::at(125, 7)), Some(35_000_000_007));
+        assert_eq!(computer_uptime_nsec(&mut ClockHost::at(125, 7)), Some(35_000_000_007));
         // A later record lands at the same instant `sysinfo` would report.
         klog(&mut ClockHost::at(125, 7), KlogSite::BootIdentity, format_args!("later"));
         assert_eq!(logged().last().unwrap().1, 35_000_000_007);

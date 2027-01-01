@@ -1,6 +1,6 @@
 import type { Page, Worker } from "../../playwright-test";
 
-// Live kgpu GPU workers across a machine switch (Rust GPU slice 6 Task 8,
+// Live kgpu GPU workers across a computer switch (Rust GPU slice 6 Task 8,
 // ruling H12, Review focus 3).
 //
 // The GPU worker is a nested worker: the kernel worker creates it
@@ -11,7 +11,7 @@ import type { Page, Worker } from "../../playwright-test";
 //   WebKit, so the listed GPU workers are evidence only where the engine
 //   lists them (`nestedListed`). The probe names each listed worker, so a
 //   switch is checked against the GPU worker seen before it, not against
-//   one the next machine has already started.
+//   one the next computer has already started.
 // - The kernel worker is a top-level worker, which every engine lists.
 //   Where `realmsInstrumented`, the probe wraps that realm's `Worker`
 //   constructor when it appears. The wrapper reports each GPU worker the
@@ -19,7 +19,7 @@ import type { Page, Worker } from "../../playwright-test";
 //   the page listens to from its first script, so the reports survive the
 //   realm. Created == terminated for a realm shows that the host's own
 //   retirement path (KgpuHost.terminate) ran.
-// - A machine switch then terminates the kernel worker realm
+// - A computer switch then terminates the kernel worker realm
 //   (BrowserComputer.destroy), so the realm must leave the list.
 //
 // What no engine shows a test: the WebGL 2 context inside the GPU worker.
@@ -81,7 +81,7 @@ export function realmGpuWorkers(snapshot: GpuWorkerSnapshot): number {
   return Object.values(snapshot.realms).reduce((sum, realm) => sum + realm.created - realm.terminated, 0);
 }
 
-/** The live kernel realm of the display machine on screen: where realms are
+/** The live kernel realm of the display computer on screen: where realms are
  * instrumented, every live realm that has made a GPU worker; elsewhere the
  * newest live realm, since each boot starts its own. */
 export function displayRealms(snapshot: GpuWorkerSnapshot): string[] {
@@ -125,7 +125,7 @@ interface ProbeState { instrumented: boolean; ids: WeakMap<Worker, string>; next
 
 const probes = new WeakMap<Page, ProbeState>();
 
-/** Install before the first machine boots. */
+/** Install before the first computer boots. */
 export async function installGpuWorkerProbe(page: Page, browserName: string): Promise<void> {
   function listen(channelName: string): void {
     const probe = window.__kgpuProbe = { realms: {} as Record<string, RealmReport>, errors: [] as string[] };

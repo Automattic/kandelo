@@ -1,4 +1,4 @@
-// Shared helpers for booting BrowserComputer machines whose kernel worker
+// Shared helpers for booting BrowserComputer computers whose kernel worker
 // holds the VFS, so the main thread never holds a live VFS.
 //
 // Why this exists: on WebKit, a SharedArrayBuffer the persistent main thread

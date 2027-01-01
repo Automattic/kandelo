@@ -58,7 +58,7 @@ See [Package Management](docs/package-management.md) for cache details.
 Working on one or two packages? Start with a partial image instead of the
 full setup: `./run.sh partial shell <pkg>` builds the kernel, the SDK, the
 rootfs base and only those packages, and `./run.sh browser --partial` boots
-it as its own machine. Build the full set (`./run.sh setup`) before you open
+it as its own computer. Build the full set (`./run.sh setup`) before you open
 a pull request; a partial image is not evidence for the canonical images.
 
 After changing kernel code, run `./run.sh setup` before runtime tests. After
@@ -190,14 +190,14 @@ bash scripts/check-abi-version.sh
 ```
 
 For shared-memory ownership, audio, graphics lifecycle, image composition,
-or machine teardown, also run:
+or computer teardown, also run:
 
 ```bash
 ./run.sh test browser-memory
 ```
 
 That gate builds current browser products, checks host lifecycle behavior
-on Node.js and Bun, and runs repeated machine switches in Chromium, Firefox,
+on Node.js and Bun, and runs repeated computer switches in Chromium, Firefox,
 and Playwright WebKit. Playwright WebKit is not native iOS Safari evidence.
 See [browser memory validation](docs/agent-guidance/validation.md#browser-memory-regression-gate)
 for exact coverage and native-testing follow-up.

@@ -61,7 +61,7 @@ describe.skipIf(!available)("Meson and Ninja inside Kandelo (Node host, build im
     expect(read("meson-version.out")).toBe("1.12.1\n");
     expect(read("ninja-version.out")).toBe("1.13.2\n");
 
-    // A native build: Meson describes the machine it runs on from uname and
+    // A native build: Meson describes the computer it runs on from uname and
     // the guest compiler, and runs its sanity-check program there.
     const setup = read("setup.log");
     expect(setup).toMatch(/^Build type: native build$/m);

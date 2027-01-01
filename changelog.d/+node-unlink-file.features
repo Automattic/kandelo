@@ -1,1 +1,1 @@
-**Node.js embedders can remove a file of the machine** with `unlinkFileFromVfs`, as pages already can with `BrowserComputer`.
+**Node.js embedders can remove a file of the computer** with `unlinkFileFromVfs`, as pages already can with `BrowserComputer`.

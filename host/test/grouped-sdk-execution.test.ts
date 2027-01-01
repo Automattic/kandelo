@@ -1,4 +1,4 @@
-// The programs of support/grouped-programs.ts on a Node machine. The browser
+// The programs of support/grouped-programs.ts on a Node computer. The browser
 // runs them in apps/browser-demos/test/grouped-sdk-execution.spec.ts.
 import type { MemoryGroupUsage } from "../src/shared/memory-group-usage";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ afterAll(() => files.cleanup());
 const only = process.env.KANDELO_GROUPED_SDK_PROBE;
 const programs = only === undefined ? GROUPED_PROGRAMS : [groupedProgram(only)];
 
-async function onMachine<T>(
+async function onComputer<T>(
   program: GroupedProgram, others: readonly GroupedProgram[],
   use: (host: NodeComputer, console: GroupedConsole, diagnostics: string[]) => Promise<T>,
 ): Promise<T> {
@@ -42,7 +42,7 @@ async function onMachine<T>(
 
 describe("programs of a memory group on Node", () => {
   it.each(programs.map((program) => [program.name, program] as const))("runs %s and gets its group back", async (_name, program) => {
-    await onMachine(program, [], async (host, output, diagnostics) => {
+    await onComputer(program, [], async (host, output, diagnostics) => {
       const run = await output.run(internals(host), program, pathOf(program));
       expect(run, JSON.stringify(diagnostics)).toMatchObject({ status: program.status ?? 0, stderr: "" });
       for (const line of program.prints) expect(run.stdout).toContain(line);
@@ -54,7 +54,7 @@ describe("programs of a memory group on Node", () => {
   it.runIf(only === undefined).each(["pthread", "exit-busy-thread", "native-wait-exit", "anonymous-shared", "exec-with-threads"])(
     "runs %s again and again in the same pages", async (name) => {
       const program = groupedProgram(name);
-      await onMachine(program, [HOLDER], async (host, output, diagnostics) => {
+      await onComputer(program, [HOLDER], async (host, output, diagnostics) => {
         const memoryGroup = groupOf(program);
         const held = await output.hold(internals(host), memoryGroup);
         const alone = (groups: readonly MemoryGroupUsage[]) =>
@@ -82,7 +82,7 @@ describe("programs of a memory group on Node", () => {
 
   it.runIf(only === undefined)("ends a thread that computes as soon as its program exits", async () => {
     const program = groupedProgram("exit-busy-thread");
-    await onMachine(program, [], async (host, output, diagnostics) => {
+    await onComputer(program, [], async (host, output, diagnostics) => {
       expect(await output.run(internals(host), program, pathOf(program))).toMatchObject({ status: 0, stderr: "" });
       expect(await endsByItself(internals(host))).toBe(true);
       expect(diagnostics).toEqual([]);

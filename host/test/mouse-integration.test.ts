@@ -1,4 +1,4 @@
-import { reportInput } from "./support/machine-requests";
+import { reportInput } from "./support/computer-requests";
 import { describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { hostPointerRecord } from "../src/input/host-input";

@@ -16,7 +16,7 @@ enum {
 };
 
 static unsigned char large_mask[LARGE_MASK_SIZE];
-/* The machine's processors, from argv[1], and the raw mask naming them. */
+/* The computer's processors, from argv[1], and the raw mask naming them. */
 static long expected_cpus = 1;
 static unsigned char expected_mask[KERNEL_MASK_SIZE];
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;

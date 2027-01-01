@@ -1,8 +1,8 @@
 #!/bin/sh
-# The Kandelo exchange handler for a dropped ROM, on every shell machine: it
+# The Kandelo exchange handler for a dropped ROM, on every shell computer: it
 # keeps the drop in ~/roms and starts the emulator on its first ROM, so
-# dropping a game, or a folder of them, on the machine plays it. The
-# machine's view brings the display forward when the emulator binds /dev/fb0.
+# dropping a game, or a folder of them, on the computer plays it. The
+# computer's view brings the display forward when the emulator binds /dev/fb0.
 #
 # WHY it takes every drop and reads contents: ROM collections name files
 # .rom, .bin or nothing at all, and arrive as folders, so no extension rule
@@ -10,7 +10,7 @@
 # as the 99-save catch-all would have handled it.
 #
 # The emulator runs outside any terminal (kxchgd gives handlers /dev/null as
-# stdin), so it reads keys from the machine's keyboard device rather than
+# stdin), so it reads keys from the computer's keyboard device rather than
 # from a terminal (packages/registry/retro-emulators/frontend/main.c).
 #
 # A dropped ROM replaces the game that is playing: the handler stops the
@@ -61,7 +61,7 @@ name=${rom##*/}
 # The game runs as a command in a terminal of its own, typed at the prompt:
 # the user sees what the drop ran, and once the game exits, Up and Enter run
 # it again. kandelo-page-terminal asks the page for that terminal. Where nothing
-# outside the machine opens one (the Node host, or no page taking outputs),
+# outside the computer opens one (the Node host, or no page taking outputs),
 # the game starts in the background instead, as below.
 quoted=$(printf '%s' "$path" | sed "s/'/'\\\\''/g")
 if /usr/bin/kandelo-page-terminal --display --title "$name" "retro-run ~/roms/'$quoted'" 2>/dev/null; then

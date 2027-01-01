@@ -10,26 +10,26 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { resolvePackagePrefix } from "./package-prefix";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 
 const root = join(__dirname, "../..");
 const ready = existsSync(join(root, "sysroot/lib/libc.a")) && tryResolveBinary("kernel.wasm") !== null;
 
 describe.skipIf(!ready)("C++ programs linked against shared libraries", () => {
   const out = makeHostScratchTempRoot("shared-cxx-");
-  let machine: SharedLibraryMachine;
+  let computer: SharedLibraryComputer;
   beforeAll(() => {
     execFileSync("bash", [
       join(__dirname, "fixtures/shared-cxx/build.sh"), out, resolvePackagePrefix("libcxx"),
     ], { cwd: root, stdio: "pipe" });
   }, 1_800_000);
-  afterEach(() => machine.destroy());
+  afterEach(() => computer.destroy());
 
   it("share exceptions, types and virtual calls, in threads and fork children too", { timeout: 60_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({
+    computer = await SharedLibraryComputer.boot({
       "/bin/main": join(out, "main.wasm"), "/usr/lib/libshape.so.1": join(out, "libshape.so.1"),
     });
-    expect(await machine.run("/bin/main")).toEqual({ exitCode: 0, stdout: "library ready\npassed\n", stderr: "" });
-    expect(machine.diagnostics).toEqual([]);
+    expect(await computer.run("/bin/main")).toEqual({ exitCode: 0, stdout: "library ready\npassed\n", stderr: "" });
+    expect(computer.diagnostics).toEqual([]);
   });
 });

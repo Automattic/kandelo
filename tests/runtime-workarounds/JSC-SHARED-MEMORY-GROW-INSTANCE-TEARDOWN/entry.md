@@ -149,7 +149,7 @@ The in-thread kernel (`docs/in-thread-kernel.md`) widens the exposure to the
 kernel memory. Every process and thread worker that runs direct syscalls,
 and every spare worker that prepares for one, holds a kernel instance and a
 guest-memory bridge that import the kernel memory, and the kernel grows that
-memory for as long as the machine runs. Retention covers these instances too
+memory for as long as the computer runs. Retention covers these instances too
 (`noteKernelMemoryInstance`, recorded in
 `host/src/direct/direct-kernel-instance.ts`), so the collector never destroys
 an unused prepared instance or one whose attach was refused.

@@ -1,7 +1,7 @@
-//! Pipes whose other end is outside the machine.
+//! Pipes whose other end is outside the computer.
 //!
 //! The kernel itself reads and writes the far end of a host's request to a
-//! server ([`crate::host_request`]), of a connection to another machine
+//! server ([`crate::host_request`]), of a connection to another computer
 //! ([`crate::session`]) and of one that the host carries
 //! ([`crate::net_stream`]), and writes the owner's input to a program. It does so when a program has changed the pipe,
 //! which it learns here.
@@ -9,7 +9,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_MACHINE_REQUEST};
+use wasm_posix_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_COMPUTER_REQUEST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
@@ -32,7 +32,7 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 /// The connections with the host that have something to do.
 static HOST_DUE: spin::Mutex<BTreeSet<u32>> = spin::Mutex::new(BTreeSet::new());
 static SESSION_DUE: AtomicBool = AtomicBool::new(false);
-/// Whether this machine was ever in a session. Until then nothing is due.
+/// Whether this computer was ever in a session. Until then nothing is due.
 static SESSION_USED: AtomicBool = AtomicBool::new(false);
 
 pub fn watch(changes: [Change; 2], owner: Owner) {
@@ -60,7 +60,7 @@ pub fn on_wake(pipe: u32, change: u8) {
         Some(Owner::Request(id)) => crate::device_notice::push_once(KIND_HOST_REQUEST, id),
         Some(Owner::Session) => mark_session(),
         Some(Owner::Host(token)) => mark_host(token),
-        Some(Owner::Input(id)) => crate::device_notice::push_once(KIND_MACHINE_REQUEST, id),
+        Some(Owner::Input(id)) => crate::device_notice::push_once(KIND_COMPUTER_REQUEST, id),
         None => {}
     }
 }

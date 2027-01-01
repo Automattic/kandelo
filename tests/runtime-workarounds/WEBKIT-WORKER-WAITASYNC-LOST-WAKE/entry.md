@@ -52,7 +52,7 @@ The kernel Worker waits for each guest request with an unbounded
 `host/src/kernel/channel-listeners.ts`). A guest makes a syscall by storing `PENDING`,
 calling `memory.atomic.notify`, and blocking until the kernel answers. If
 that notify is the one WebKit loses, the syscall hangs for as long as
-nothing else happens in the kernel Worker. On a machine whose only activity
+nothing else happens in the kernel Worker. On a computer whose only activity
 is that guest, that is forever: the kernel is waiting for the guest's
 request and the guest is waiting for the kernel's answer.
 
@@ -87,19 +87,19 @@ guests make requests, it is 10 ms. With no new one it doubles each time up to
 500 ms, since losses follow activity. When no listener is armed the timer
 stops: a guest thread whose request the kernel holds cannot send another, so
 there is no wake to lose. An earlier version repeated every 10 ms for as long
-as a process existed, which kept an idle machine awake.
+as a process existed, which kept an idle computer awake.
 
 Costs:
 
-- Wakes of the kernel Worker from this timer on an idle machine, counted on
+- Wakes of the kernel Worker from this timer on an idle computer, counted on
   Playwright WebKit 27.2 on 2026-12-22 over 20 s:
 
-  | Idle machine | every 10 ms | now |
+  | Idle computer | every 10 ms | now |
   |---|---|---|
   | Bash at its prompt | 97 a second | none |
   | A program in `sleep`, which waits in its own Worker | not counted | 2 a second |
 
-  The kernel Worker has other timers that also run on an idle machine.
+  The kernel Worker has other timers that also run on an idle computer.
 - A lost wake in a Worker that had been quiet costs up to 500 ms. It needs a
   request in the same instant as one of the few turns the quiet Worker takes.
   It has not been observed.

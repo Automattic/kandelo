@@ -23,7 +23,7 @@ table("Start, ms (static / shared)", ["engine", "size", "first", "second program
 table("Fork, ms (static / shared)", ["engine", "size", "first", "child running"], engines.flatMap((e) => base.map((s) =>
   [e, s, both(e, s, "fork", (v) => v.first).join(" / "), both(e, s, "fork", (v) => v.childRuns).join(" / ")])));
 for (const [part, title] of [["memory", "different programs"], ["same", "copies of one program"]])
-  table(`Memory over an idle machine, MiB, ${title} (static / shared)`, ["engine", "size", "1", "2", "3", "4"], engines.flatMap((e) => base.filter((s) => cells.has(`${e}|${s}|${part}|shared`)).map((s) =>
+  table(`Memory over an idle computer, MiB, ${title} (static / shared)`, ["engine", "size", "1", "2", "3", "4"], engines.flatMap((e) => base.filter((s) => cells.has(`${e}|${s}|${part}|shared`)).map((s) =>
     [e, s, ...[0, 1, 2, 4].map((i) => both(e, s, part, (v) => v.held[i] / MB).join(" / "))])));
 table("Calls, ns (static / shared)", ["engine", "into library", "within program", "callback to program", "within library", "library data"], engines.map((e) =>
   [e, ...["intoLibrary", "withinProgram", "callback", "withinLibrary", "data"].map((k) => ["static", "shared"].map((v) => f(median(base.map((s) => pick(e, s, "call", v, (x) => x[k]))), 2)).join(" / "))]));

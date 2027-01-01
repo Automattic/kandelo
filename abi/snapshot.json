@@ -5,6 +5,7 @@
     ],
     "kernel_host": [
       "channel_request_wire",
+      "computer_request_wire",
       "computer_start_wire",
       "device_notice_wire",
       "export_deny",
@@ -17,7 +18,6 @@
       "kernel_imports",
       "kgpu_host_contract",
       "kifs_stat_certificate_wire",
-      "machine_request_wire",
       "memory_group_contract",
       "pcm_transport_abi",
       "process_layout_contract",
@@ -1403,6 +1403,120 @@
       "size": 16
     }
   },
+  "computer_request_wire": {
+    "changed": 1,
+    "description": {
+      "st_gid": 28,
+      "st_mode": 16,
+      "st_size": 32,
+      "st_uid": 24
+    },
+    "exchange": {
+      "consumers": {
+        "idle": 2,
+        "ready": 4,
+        "starting": 3,
+        "unavailable": 1
+      },
+      "ends": 1,
+      "entries": {
+        "directory": 2,
+        "file": 1,
+        "stream": 3
+      },
+      "events": {
+        "committed": 1,
+        "consumer": 7,
+        "outputPublished": 5,
+        "outputWithdrawn": 6,
+        "settled": 2,
+        "sourceReleased": 4,
+        "status": 3
+      },
+      "fails": 2,
+      "failures": {
+        "errno": 3,
+        "exit": 1,
+        "signal": 2
+      },
+      "goesOn": 0,
+      "settled": {
+        "cancelled": 3,
+        "discarded": 2,
+        "removed": 1
+      }
+    },
+    "firstHostRequest": 2147483648,
+    "headerBytes": 40,
+    "kind": 0,
+    "kinds": {
+      "acceptOutputs": 26,
+      "cancelOffer": 25,
+      "closeTerminal": 23,
+      "consumer": 31,
+      "describeFile": 1,
+      "feedStream": 30,
+      "forkCount": 11,
+      "giveInput": 16,
+      "kernelMemory": 13,
+      "listDirectory": 2,
+      "listDownloads": 34,
+      "listProcesses": 9,
+      "nextSelection": 22,
+      "offerFiles": 24,
+      "offerText": 21,
+      "outputEnd": 28,
+      "prepareDirectory": 6,
+      "processMaps": 10,
+      "readFile": 3,
+      "readOutput": 27,
+      "releaseOutput": 29,
+      "removeFile": 7,
+      "reportDisplay": 20,
+      "reportInput": 19,
+      "resizeTerminal": 18,
+      "retryDownloads": 4,
+      "runProgram": 33,
+      "signal": 12,
+      "soundEnd": 35,
+      "syscallCounts": 14,
+      "traceSyscalls": 15,
+      "type": 17,
+      "watch": 8,
+      "watchExchange": 32,
+      "writeFile": 5
+    },
+    "last": 1073741824,
+    "nameLength": 4,
+    "removed": 2,
+    "runProgram": {
+      "fields": {
+        "arguments": 28,
+        "columns": 22,
+        "group": 4,
+        "maximumPages": 8,
+        "memoryGroup": 24,
+        "rows": 20,
+        "streams": 16,
+        "texts": 36,
+        "threads": 12,
+        "user": 0,
+        "variables": 32
+      },
+      "firstImageHandle": 281474976710656,
+      "memoryGroups": {
+        "create": 2,
+        "join": 1,
+        "none": 0
+      },
+      "streams": {
+        "pipes": 0,
+        "terminal": 1
+      }
+    },
+    "valueCount": 4,
+    "values": 8
+  },
   "computer_start_wire": {
     "bytes": 160,
     "fields": {
@@ -1466,12 +1580,12 @@
     },
     "kinds": {
       "audioState": 3,
+      "computerRequest": 8,
       "displaySize": 9,
       "displayStatus": 11,
       "gpuState": 5,
       "gpuWorker": 4,
       "hostRequest": 6,
-      "machineRequest": 8,
       "session": 7,
       "terminal": 10
     },
@@ -2662,7 +2776,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 214,
+      "required_host_adapter_version": 215,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2847,6 +2961,8 @@
       "kernel_channel_retire",
       "kernel_clone_done",
       "kernel_commit_process_exit",
+      "kernel_computer_answer",
+      "kernel_computer_request",
       "kernel_create_process",
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
@@ -2892,8 +3008,6 @@
       "kernel_link_closed",
       "kernel_link_frame",
       "kernel_link_writable",
-      "kernel_machine_answer",
-      "kernel_machine_request",
       "kernel_mark_process_failed",
       "kernel_memory_group_next",
       "kernel_memory_group_snapshot",
@@ -2950,7 +3064,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 214,
+    "version": 215,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4360,6 +4474,21 @@
     },
     {
       "kind": "func",
+      "name": "kernel_computer_answer",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_computer_request",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_computer_request_end",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_create_process",
       "signature": "() -> (i32)"
     },
@@ -5075,21 +5204,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_machine_answer",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_machine_request",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_machine_request_end",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
       "name": "kernel_mark_process_failed",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5567,6 +5681,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_computer_usage",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_debug_log",
       "signature": "(i32,i32) -> ()"
     },
@@ -5863,12 +5983,6 @@
       "module": "env",
       "name": "host_lstat_components",
       "signature": "(i64,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_machine_usage",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6172,120 +6286,6 @@
     "STAT_OFFSET": 160,
     "SYSCALL_OFFSET": 52,
     "TID_OFFSET": 12
-  },
-  "machine_request_wire": {
-    "changed": 1,
-    "description": {
-      "st_gid": 28,
-      "st_mode": 16,
-      "st_size": 32,
-      "st_uid": 24
-    },
-    "exchange": {
-      "consumers": {
-        "idle": 2,
-        "ready": 4,
-        "starting": 3,
-        "unavailable": 1
-      },
-      "ends": 1,
-      "entries": {
-        "directory": 2,
-        "file": 1,
-        "stream": 3
-      },
-      "events": {
-        "committed": 1,
-        "consumer": 7,
-        "outputPublished": 5,
-        "outputWithdrawn": 6,
-        "settled": 2,
-        "sourceReleased": 4,
-        "status": 3
-      },
-      "fails": 2,
-      "failures": {
-        "errno": 3,
-        "exit": 1,
-        "signal": 2
-      },
-      "goesOn": 0,
-      "settled": {
-        "cancelled": 3,
-        "discarded": 2,
-        "removed": 1
-      }
-    },
-    "firstHostRequest": 2147483648,
-    "headerBytes": 40,
-    "kind": 0,
-    "kinds": {
-      "acceptOutputs": 26,
-      "cancelOffer": 25,
-      "closeTerminal": 23,
-      "consumer": 31,
-      "describeFile": 1,
-      "feedStream": 30,
-      "forkCount": 11,
-      "giveInput": 16,
-      "kernelMemory": 13,
-      "listDirectory": 2,
-      "listDownloads": 34,
-      "listProcesses": 9,
-      "nextSelection": 22,
-      "offerFiles": 24,
-      "offerText": 21,
-      "outputEnd": 28,
-      "prepareDirectory": 6,
-      "processMaps": 10,
-      "readFile": 3,
-      "readOutput": 27,
-      "releaseOutput": 29,
-      "removeFile": 7,
-      "reportDisplay": 20,
-      "reportInput": 19,
-      "resizeTerminal": 18,
-      "retryDownloads": 4,
-      "runProgram": 33,
-      "signal": 12,
-      "soundEnd": 35,
-      "syscallCounts": 14,
-      "traceSyscalls": 15,
-      "type": 17,
-      "watch": 8,
-      "watchExchange": 32,
-      "writeFile": 5
-    },
-    "last": 1073741824,
-    "nameLength": 4,
-    "removed": 2,
-    "runProgram": {
-      "fields": {
-        "arguments": 28,
-        "columns": 22,
-        "group": 4,
-        "maximumPages": 8,
-        "memoryGroup": 24,
-        "rows": 20,
-        "streams": 16,
-        "texts": 36,
-        "threads": 12,
-        "user": 0,
-        "variables": 32
-      },
-      "firstImageHandle": 281474976710656,
-      "memoryGroups": {
-        "create": 2,
-        "join": 1,
-        "none": 0
-      },
-      "streams": {
-        "pipes": 0,
-        "terminal": 1
-      }
-    },
-    "valueCount": 4,
-    "values": 8
   },
   "marshalled_structs": {
     "AudioBufInfo": {

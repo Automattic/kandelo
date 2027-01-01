@@ -158,7 +158,7 @@ guest_path = "/usr/share/scummvm/classicmacfonts.dat"
 
 # Engine plugins. Each engine is a side module the program dlopen()s from
 # /usr/lib/scummvm (ScummVM's PLUGIN_DIRECTORY for --prefix=/usr) only when
-# a game needs it, so each is its own lazy file: a machine downloads the
+# a game needs it, so each is its own lazy file: a computer downloads the
 # program plus the one engine of the game it plays.
 
 [[runtime_files]]

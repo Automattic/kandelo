@@ -21,7 +21,7 @@ stun='[{"urls":"stun:203.0.113.1:3478"}]'
 exec ../../scripts/dev-shell.sh bash -c '
   export KANDELO_NETWORK_LAB=1 KANDELO_DOCKER="$1" KANDELO_PLAYWRIGHT_PORT="$2" VITE_KANDELO_ICE_SERVERS="$3"
   shift 3
-  # One lab at a time: each runs two Chromiums and two Kandelo machines in
+  # One lab at a time: each runs two Chromiums and two Kandelo computers in
   # the Docker VM, and parallel labs exhaust its memory.
   exec npx playwright test test/kandelo-network-lab.spec.ts --project=chromium --workers=1 "$@"
 ' bash "$docker_cli" "$port" "$stun" "$@"

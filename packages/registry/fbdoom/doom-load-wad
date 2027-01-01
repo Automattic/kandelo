@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Kandelo exchange handlers for the game machines, run by kxchgd as the
+# The Kandelo exchange handlers for the game computers, run by kxchgd as the
 # handler account with the batch directory as $1. DOOM and Quake act only
 # while their wrapper runs. The shared importer inspects ZIPs, directories
 # and executable/ROM contents; unrecognized input goes to exchange-save.

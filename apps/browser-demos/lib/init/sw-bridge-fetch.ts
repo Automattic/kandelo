@@ -69,7 +69,7 @@ export function attachBridgeToKernel(
  * `HttpBridgeHost` already wired to `fetchInKernel` so the iframe keeps
  * working without a kernel restart.
  *
- * `sessionId` uniquely identifies this Kandelo machine instance and scopes the
+ * `sessionId` uniquely identifies this Kandelo computer instance and scopes the
  * SW cookie jar to it, so cookies are never shared between sessions. It is sent
  * on both the initial handshake and the restart handshake so the SW reloads the
  * same session's jar after it is terminated. This page keeps `sessionId` in
@@ -102,7 +102,7 @@ export async function setupServiceWorkerFetchBridge(
     const fresh = new HttpBridgeHost();
     bridges.add(fresh);
     attachBridgeToKernel(fresh, kernel, port, options);
-    // Re-assert this machine's SW-minted name so only its hosting tab answers
+    // Re-assert this computer's SW-minted name so only its hosting tab answers
     // the SW's restart handshake for that name.
     replyPort.postMessage(
       { type: "bridge-restored", name, appPrefix, sessionId },
@@ -111,14 +111,14 @@ export async function setupServiceWorkerFetchBridge(
     options?.debugLog?.("Bridge restored after service worker restart");
   };
 
-  // Announce this machine's departure when the hosting tab goes away, so the
-  // SW can immediately mark it offline and push machine-offline to any viewer
+  // Announce this computer's departure when the hosting tab goes away, so the
+  // SW can immediately mark it offline and push computer-offline to any viewer
   // tabs instead of waiting for lazy owner reconciliation on a later request.
   // pagehide (not unload) fires reliably on bfcache and mobile tab teardown.
   // Only announce when the page is truly being discarded: a bfcache
   // suspension fires pagehide with event.persisted === true and the tab is
-  // still alive (it can be restored), so offlining + GC'ing the machine then
-  // would kill a live tab's machine on every back/forward navigation.
+  // still alive (it can be restored), so offlining + GC'ing the computer then
+  // would kill a live tab's computer on every back/forward navigation.
   const pagehide = (event: PageTransitionEvent) => {
     if (event.persisted) return;
     navigator.serviceWorker.controller?.postMessage({

@@ -228,7 +228,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     fork: () => fork(PROCESS_FORK_MODE_FORK),
     vfork: () => fork(PROCESS_FORK_MODE_VFORK),
     exec: (pid = PARENT) => launch(pid),
-    /** Have the machine's file /bin/first launched for the embedder. The
+    /** Have the computer's file /bin/first launched for the embedder. The
      * kernel starts it, or refuses it with `errno` for `reason`. */
     async first(errno = 0, reason = "", stage: "find" | "commit" = "find"): Promise<Extract<ProgramMessage, { type: "response" }>> {
       const program = nextLaunch++;

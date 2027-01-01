@@ -11,7 +11,7 @@ import {
 import {
   DEVICE_NOTICE_WIRE,
   ABI_SYSCALLS,
-  MACHINE_REQUEST_WIRE,
+  COMPUTER_REQUEST_WIRE,
   SETTLED,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
@@ -367,7 +367,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         record.setUint32(offsets.id, 7, true);
         return notices--;
       };
-      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
+      harness.kernelExports.kernel_computer_request_end = vi.fn(() => { order.push("end"); });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
         _pid: number,
@@ -432,11 +432,11 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const harness = makeTransferHarness(pointerWidth, capacity);
       const order: string[] = [];
       const pieces: number[][] = [];
-      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
-      harness.kernelExports.kernel_machine_request = vi.fn((_id: number, length: number, pointer: number | bigint) => {
+      harness.kernelExports.kernel_computer_request_end = vi.fn(() => { order.push("end"); });
+      harness.kernelExports.kernel_computer_request = vi.fn((_id: number, length: number, pointer: number | bigint) => {
         order.push(`piece:${length}`);
         pieces.push(Array.from(harness.kernelBytes.slice(Number(pointer), Number(pointer) + length)));
-        return pieces.length === 1 ? 0 : MACHINE_REQUEST_WIRE.last;
+        return pieces.length === 1 ? 0 : COMPUTER_REQUEST_WIRE.last;
       });
       const request = Uint8Array.from({ length: capacity + 1 }, (_, index) => index + 1);
 
@@ -472,11 +472,11 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_machine_request_end = vi.fn(() => {
+      harness.kernelExports.kernel_computer_request_end = vi.fn(() => {
         order.push("end");
         heldDuring.push(held);
       });
-      harness.kernelExports.kernel_machine_request = vi.fn((
+      harness.kernelExports.kernel_computer_request = vi.fn((
         _id: number,
         length: number,
         pointer: number | bigint,
@@ -486,7 +486,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         requestBytes.push(Array.from(
           harness.kernelBytes.slice(Number(pointer), Number(pointer) + length),
         ));
-        return MACHINE_REQUEST_WIRE.last;
+        return COMPUTER_REQUEST_WIRE.last;
       });
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>
@@ -531,8 +531,8 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
-      harness.kernelExports.kernel_machine_request = vi.fn((
+      harness.kernelExports.kernel_computer_request_end = vi.fn(() => { order.push("end"); });
+      harness.kernelExports.kernel_computer_request = vi.fn((
         _id: number,
         length: number,
         pointer: number | bigint,
@@ -544,7 +544,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
             Number(pointer) + length,
           ),
         ));
-        return MACHINE_REQUEST_WIRE.last;
+        return COMPUTER_REQUEST_WIRE.last;
       });
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>

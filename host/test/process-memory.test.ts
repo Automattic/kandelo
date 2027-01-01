@@ -167,7 +167,7 @@ describe("running the engine's collector", () => {
       expect(collect).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(COLLECTION_DELAY_MS);
       expect(collect).toHaveBeenCalledTimes(2);
-      // An idle machine does not collect again.
+      // An idle computer does not collect again.
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

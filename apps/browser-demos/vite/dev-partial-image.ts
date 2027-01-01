@@ -1,5 +1,5 @@
 // Serve this worktree's partial image (`./run.sh partial <image> <pkg>...`)
-// from the dev server, as its own gallery machine.
+// from the dev server, as its own gallery computer.
 //
 // A partial image is composed from the rootfs base plus a few named packages
 // so a developer can try them without building the whole shell

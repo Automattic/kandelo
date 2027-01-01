@@ -25,7 +25,7 @@ test("primed audio clocks do not retain kernel transports before explicit demand
       },
     });
     try {
-      for (let machine = 0; machine < 3; machine += 1) {
+      for (let computer = 0; computer < 3; computer += 1) {
         const idle = makeDriver();
         idle.prepareContext();
         await idle.close();

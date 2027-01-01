@@ -1,6 +1,6 @@
 /**
- * Dropping and picking files onto a machine: collect what the browser hands
- * over and offer it to the machine through Kandelo exchange as one batch.
+ * Dropping and picking files onto a computer: collect what the browser hands
+ * over and offer it to the computer through Kandelo exchange as one batch.
  *
  * Folders are walked through `webkitGetAsEntry` (every browser that drags
  * folders implements it), keeping their structure. The walk stops at the
@@ -91,7 +91,7 @@ function carriesFiles(event: React.DragEvent): boolean {
 }
 
 /**
- * Drop handlers for a machine surface; `enabled` false (the machine is not
+ * Drop handlers for a computer surface; `enabled` false (the computer is not
  * running) leaves drops to the browser.
  */
 export function useExchangeDrop(enabled = true): {

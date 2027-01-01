@@ -1216,7 +1216,7 @@ fn kms_add_framebuffer_target(
         id
     };
     crate::dri::with_registry(|r| r.incref(bo_id));
-    // The host is never told of a framebuffer: a kgpu display machine scans
+    // The host is never told of a framebuffer: a kgpu display computer scans
     // it out through display records naming its BO (Rust GPU slice 5 Task
     // 8a), and the Rust GPU switch removed the host presenter.
     Ok(fb_id)

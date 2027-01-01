@@ -46,7 +46,7 @@ const UsageCounts: React.FC = () => {
   const signal = reason === "global-privacy-control" || reason === "do-not-track";
   return <>
     <h3>Anonymous usage counts</h3>
-    <p>This site counts how Kandelo is used, such as which built-in computers start and whether features work, to guide its development. It keeps only daily totals. Nothing identifies you or your computer, and nothing you type, run or store is sent. <a href={USAGE_STATS_DOCS} target="_blank" rel="noopener noreferrer">What is counted</a></p>
+    <p>This site counts how Kandelo is used, such as which built-in computers start and whether features work, to guide its development. It keeps only daily totals. Nothing identifies you or your device, and nothing you type, run or store is sent. <a href={USAGE_STATS_DOCS} target="_blank" rel="noopener noreferrer">What is counted</a></p>
     {signal
       ? <p>Your browser asks sites not to track it, so nothing is counted.</p>
       : <label className="kusage-toggle">

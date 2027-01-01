@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { NodeComputer, type NodeMachineStartOptions, internals } from "../src/owner/node/computer";
+import { NodeComputer, type InternalNodeStartOptions, internals } from "../src/owner/node/computer";
 import { imageActivationRecord } from "../../apps/browser-demos/test/support/image-activation-record";
 import {
   buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
@@ -74,9 +74,9 @@ describe("KIFS v3 images", () => {
     const file = (path: string, suffix = "") => join(directory, `${path}${suffix}`);
     // A function, because the image is built before the first test.
     const image = () => ({ from: { file: fixture.path }, kernel, lazyFiles: { closedAssets: fixture.assets } });
-    const computer = (path: string, mustExist = false): NodeMachineStartOptions =>
+    const computer = (path: string, mustExist = false): InternalNodeStartOptions =>
       ({ ...image(), savedComputer: { name: file(path), mustExist } });
-    const use = async (host: NodeComputer, start: NodeMachineStartOptions, run: () => Promise<void>) => {
+    const use = async (host: NodeComputer, start: InternalNodeStartOptions, run: () => Promise<void>) => {
       try {
         await internals(host).start(start);
         await run();

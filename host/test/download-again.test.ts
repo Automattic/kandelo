@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { ERRNO } from "../src/generated/abi";
-import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -45,7 +45,7 @@ async function site(files: Record<string, Uint8Array>, how: "breaks" | "is not f
   return state;
 }
 
-async function machine(image: KandeloImageFs, options: NodeMachineOptions = {}) {
+async function computer(image: KandeloImageFs, options: AllNodeOptions = {}) {
   const host = new NodeComputer(...nodeOptions({ ...options }));
   ends.push(() => host.destroy());
   await host.start({ from: await image.saveImage() });
@@ -65,7 +65,7 @@ describe.each([["breaks", 3], ["is not found", 1], ["is wrong", 2]] as const)("a
     image.registerLazyFile("/data", `${web.url}/data`, 4, 0o644, sha256(files["/data"]));
     image.registerLazyFile("/bin/late", `${web.url}/late`, late.length, 0o755, sha256(late));
     let out = "", round = Promise.withResolvers<void>();
-    const host = await machine(image, {
+    const host = await computer(image, {
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); if (out.includes("start: ")) round.resolve(); },
     });
     const { pid, exit } = await host.spawn("/bin/use", ["use"], { stdin: "open" });
@@ -91,7 +91,7 @@ it("a package that is gone is asked for once by an owner who reads many files", 
   image.registerLazyArchive({
     url: `${web.url}/pkg.zip`, entries: parseZipCentralDirectory(zip), mountPrefix: "/pkg/", integrity: { sha256: sha256(zip), bytes: zip.length },
   });
-  const host = await machine(image);
+  const host = await computer(image);
   const readAll = () => Promise.all(names.map((name) => internals(host).readFileRangeFromVfs(`/pkg/${name}`, 0, 4, { retryDownload: false })
     .then((bytes) => new TextDecoder().decode(bytes!), (error) => error.errno)));
   expect(await readAll()).toEqual([ERRNO.ENODATA, ERRNO.ENODATA, ERRNO.ENODATA]);
@@ -107,7 +107,7 @@ it("a read of the owner asks again by itself", async () => {
   const web = await site({ "/data": text("good") }, "breaks");
   const image = KandeloImageFs.create();
   image.registerLazyFile("/data", `${web.url}/data`, 4, 0o644, sha256(text("good")));
-  const host = await machine(image);
+  const host = await computer(image);
   await expect(host.readFileFromVfs("/data")).rejects.toMatchObject({ errno: ERRNO.ENODATA });
   web.works = true;
   expect(new TextDecoder().decode((await host.readFileFromVfs("/data"))!)).toBe("good");

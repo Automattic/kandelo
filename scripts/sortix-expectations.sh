@@ -56,18 +56,18 @@ SIGNAL_EXPECTED_FAIL=()
 PROCESS_EXPECTED_FAIL=()
 PATHS_EXPECTED_FAIL=()
 
-# Both runners boot a machine with the internet egress link
+# Both runners boot a computer with the internet egress link
 # (crates/runtime-core/src/netif.rs): eth0 is 10.0.2.15/24 behind a NAT
 # gateway that carries TCP only. The browser's carries it through fetch; the
 # Node runner's forwards nothing, so a conformance run never reaches the
 # host's network. Each entry below is either that boundary or a recorded
 # defect, with its reason in xfail_expected_reason.
 UDP_EXPECTED_FAIL=(
-    # Boundary: no UDP datagram leaves the machine; the gateway answers
+    # Boundary: no UDP datagram leaves the computer; the gateway answers
     # EHOSTUNREACH. Browsers expose no raw UDP.
     "connect-wan-send-reconnect-loopback-send"
     "shutdown-r-send"
-    # Defect: a socket bound to 127.0.0.1 connects to an off-machine address
+    # Defect: a socket bound to 127.0.0.1 connects to an off-computer address
     # and keeps its loopback source. Linux refuses that route with EINVAL.
     "connect-loopback-reconnect-wan-getsockname"
 )

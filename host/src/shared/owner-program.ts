@@ -1,13 +1,13 @@
 /**
- * How whoever owns a machine asks it to run a program: one request, which the
+ * How whoever owns a computer asks it to run a program: one request, which the
  * kernel reads (`runtime_core::owner_program`). Nothing here decides anything.
  */
-import { ERRNO, MACHINE_REQUEST_WIRE } from "../generated/abi";
-import { MachineRequestError } from "./request-record";
+import { ERRNO, COMPUTER_REQUEST_WIRE } from "../generated/abi";
+import { ComputerRequestError } from "./request-record";
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupLaunch } from "./memory-group-launch";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 
-const WIRE = MACHINE_REQUEST_WIRE.runProgram;
+const WIRE = COMPUTER_REQUEST_WIRE.runProgram;
 
 export interface OwnerProgram {
   readonly argv: readonly ProcessMetadataEntry[];
@@ -16,7 +16,7 @@ export interface OwnerProgram {
   readonly uid?: number;
   readonly gid?: number;
   readonly groups?: readonly number[];
-  /** Most pages of memory. Without it the program gets what the machine gives. */
+  /** Most pages of memory. Without it the program gets what the computer gives. */
   readonly maxPages?: number;
   /** Descriptors 0 to 2 are a terminal of this size, or of the usual one. */
   readonly terminal?: { readonly rows?: number; readonly columns?: number };
@@ -59,7 +59,7 @@ export function encodeOwnerProgram(program: OwnerProgram): Uint8Array<ArrayBuffe
 /** A user or group ID that the request can carry. WHY: `setUint32` makes 0, and
  * so root, of what is no number. The kernel decides which numbers are good. */
 function id(value: number): number {
-  if (value >>> 0 !== value) throw new MachineRequestError(`${value} is no user or group ID`, ERRNO.EINVAL);
+  if (value >>> 0 !== value) throw new ComputerRequestError(`${value} is no user or group ID`, ERRNO.EINVAL);
   return value;
 }
 
@@ -67,7 +67,7 @@ function groupBytes(launch: MemoryGroupLaunch | undefined): Uint8Array {
   if (launch === undefined) return new Uint8Array(0);
   const bytes = "create" in launch
     ? encodeMemoryGroupCreate(launch.create, launch.joinExisting) : encodeMemoryGroupName(launch.name);
-  if (bytes === null) throw new MachineRequestError("the memory group cannot be one", ERRNO.EINVAL);
+  if (bytes === null) throw new ComputerRequestError("the memory group cannot be one", ERRNO.EINVAL);
   return bytes;
 }
 

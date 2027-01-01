@@ -16,7 +16,7 @@
  *
  * It also pins the optionality contract. POSIX gives syslog(3) no way to
  * report failure -- it returns void -- and musl ignores the result of its
- * connect(), so on a machine with no daemon the message is dropped and the
+ * connect(), so on a computer with no daemon the message is dropped and the
  * program is told nothing. That is the specified behaviour, and `silent` mode
  * proves Kandelo does it rather than failing the caller.
  */

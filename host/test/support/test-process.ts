@@ -10,7 +10,7 @@ const EMPTY_PROGRAM = Uint8Array.of(
   0x02, 0x03, 0x12, 0x80, 0x08,
 );
 
-/** Order a program as a machine's owner does, and leave it at that: the test
+/** Order a program as a computer's owner does, and leave it at that: the test
  * itself decides what becomes of the process, which has what the order says. */
 export function orderTestProcess(worker: KernelDriver, order: Partial<OwnerProgram> = {}): number {
   let pid: number | undefined;

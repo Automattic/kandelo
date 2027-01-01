@@ -4,7 +4,7 @@
  * Chromium throws `DataCloneError: Data cannot be cloned, out of memory` from
  * a Worker's start message when it refuses resources. A posix_spawn child
  * whose Worker cannot start must die of SIGKILL, the signal the kernel
- * decides for a refused start, while the machine keeps running.
+ * decides for a refused start, while the computer keeps running.
  */
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
@@ -95,7 +95,7 @@ test("a posix_spawn child whose Worker cannot start dies of SIGKILL", async ({
   });
 
   // The parent reaped a SIGKILL death, then a later spawn on the same
-  // machine started and exited normally.
+  // computer started and exited normally.
   expect(result.stdout).toContain("REFUSED: signaled sig=9");
   expect(result.stdout).toContain("SECOND: exited status=7");
   expect(result.stdout).toContain("PASS: SPAWN_WORKER_START_REFUSAL");

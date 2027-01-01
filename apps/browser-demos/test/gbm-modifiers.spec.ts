@@ -17,7 +17,7 @@ test("grouped GBM guest rejects bad modifiers and reports its actual linear form
   expect(result.stdout.trim()).toBe("OK GBM modifier admission and public format queries");
   expect(result.stderr).toBe("");
   // Linear GBM admission works on the kernel's display path alone: this
-  // machine has no renderer, so its device is down and never had a worker,
+  // computer has no renderer, so its device is down and never had a worker,
   // though format queries may kick it.
   expect(result.gpu).toMatchObject({ state: "down", workersStarted: 0 });
 });

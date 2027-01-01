@@ -9,7 +9,7 @@
  * after it in a fresh kernel. Upstream outcomes are recorded verbatim; this
  * test fails only when its own evidence cannot be written.
  *
- * Each chunk (Rust GPU slice 6 ruling H8) boots a kgpu display machine
+ * Each chunk (Rust GPU slice 6 ruling H8) boots a kgpu display computer
  * (`displayPort`, as kgpu-egl-gbm.spec.ts boots) with the GPU worker's executor, so dEQP's GBM
  * windows are kgpu BOs; the page attaches the display sink to a canvas,
  * which shows nothing unless a case scans a buffer out. It launches the
@@ -62,7 +62,7 @@ async function openCtsPage(page: Page, guest: CtsGuest, baseURL: string) {
   return { urls: { moduleUrl, progressUrl, sinkUrl, kernelUrl, imageUrl, executorUrl }, pageErrors, consoleErrors };
 }
 
-/** Boot a kgpu display machine from the guest and launch `path` grouped,
+/** Boot a kgpu display computer from the guest and launch `path` grouped,
  * in the page. Returns the group's admission right after the launch,
  * while dEQP starts: copied scalars only. Leaves the kernel, display and
  * run state on the page's global scope for the waits and teardown. */
@@ -144,7 +144,7 @@ test.use({ headless: true, serviceWorkers: "block" });
 test.describe.configure({ mode: "default", retries: 0 });
 
 // A case-list plan (tests/graphics/cts-run.mjs caselist) has no chunks: it
-// asks the executable for the cases it registers, on the same machine a
+// asks the executable for the cases it registers, on the same computer a
 // run uses, and writes <engine>/caselist.txt for the inventory step.
 if (plan.mode === "caselist") {
   test("caselist", async ({ page, browser, browserName, baseURL }) => {

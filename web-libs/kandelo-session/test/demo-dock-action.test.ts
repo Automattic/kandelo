@@ -25,7 +25,7 @@ const ACTION: DemoDockCommandConfig = {
 function config(dockActions: unknown) {
   const parsed = parseKandeloDemoConfig(JSON.stringify({
     version: 1,
-    profiles: { machine: { dockActions } },
+    profiles: { computer: { dockActions } },
   }));
   if (parsed === null) throw new Error("fixture did not parse");
   return parsed;
@@ -37,15 +37,15 @@ describe("image-owned dock actions", () => {
       { ...ACTION, description: "Fetch it, then run it" },
       { id: "other", label: "Other", restart: "/usr/local/bin/other" },
     ];
-    expect(resolveDemoDockActions(config(actions), "machine")).toEqual(actions);
+    expect(resolveDemoDockActions(config(actions), "computer")).toEqual(actions);
   });
 
   it("resolves to no actions when a profile declares none", () => {
     const parsed = parseKandeloDemoConfig(JSON.stringify({
       version: 1,
-      profiles: { machine: {} },
+      profiles: { computer: {} },
     }));
-    expect(resolveDemoDockActions(parsed!, "machine")).toEqual([]);
+    expect(resolveDemoDockActions(parsed!, "computer")).toEqual([]);
   });
 
   it.each([
@@ -71,7 +71,7 @@ describe("image-owned dock actions", () => {
         { id: "b", label: "Game B", unavailable: "needs a codec this build leaves out" },
       ],
     };
-    expect(resolveDemoDockActions(config([ACTION, menu]), "machine")).toEqual([ACTION, menu]);
+    expect(resolveDemoDockActions(config([ACTION, menu]), "computer")).toEqual([ACTION, menu]);
   });
 
   it.each([
@@ -103,7 +103,7 @@ describe("image-owned dock actions", () => {
 describe("runDemoDockAction", () => {
   // These actions draw on the framebuffer (the default), so each restart is
   // an ordinary command at the terminal's shell (the KMS path, which runs
-  // it in the machine's memory group, is in machine-display.test.ts).
+  // it in the computer's memory group, is in computer-display.test.ts).
   const BASE_HOST = {};
   it("does not interrupt TTY1 for an activity without its own stop handler", async () => {
     const interruptShellForeground = vi.fn(async () => {});

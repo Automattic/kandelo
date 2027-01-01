@@ -6,7 +6,7 @@
 # absolute engine path avoids recursing back into this wrapper via PATH. The
 # step is idempotent and surfaces failure honestly; the engine then reports its
 # own missing-data error rather than faking success. The engine runs under
-# the supervisor, so a pak0.pak sent to the machine restarts it.
+# the supervisor, so a pak0.pak sent to the computer restarts it.
 #
 # The supervise function below is a copy of the shell's shared supervisor
 # (SUPERVISE_FUNCTION in images/vfs/scripts/build-source-rootfs-shell-image.ts,
@@ -16,7 +16,7 @@ case "${1:-}" in
         cat <<'EOF'
 Usage: quake [QUAKE-OPTION]...
 
-Run Quake with the machine's game data, and restart it for new data.
+Run Quake with the computer's game data, and restart it for new data.
 
 The game data is /var/games/quake/id1/pak0.pak. When it is missing and id's
 shareware archive /usr/share/quake/quake106.zip is installed, quake first
@@ -24,7 +24,7 @@ extracts it from that archive with quake-data(1); if the extraction fails,
 quake exits with an error instead of starting the game. The engine,
 /usr/libexec/quake, runs with -basedir /var/games/quake under a supervisor
 that records its process ID in /run/user/1000/quake-launch.pid: SIGHUP to
-this process (sent when a pak0.pak sent to the machine has replaced the
+this process (sent when a pak0.pak sent to the computer has replaced the
 game data) restarts the engine with it, and SIGINT or SIGTERM stops it.
 Arguments are passed to the engine, which takes Quake's own options, such
 as +map MAP.

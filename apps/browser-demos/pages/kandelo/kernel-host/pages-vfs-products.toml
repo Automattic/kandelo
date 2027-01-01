@@ -10,8 +10,8 @@ id = "browser-wordpress-family"
 load = "lazy"
 
 # WHY lazy: the canonical rootfs is a supporting artifact, not part of any
-# machine's boot path. It seeds `/etc` for demos that start from an empty
-# filesystem, backs the network demo's own machine, and serves callers that ask
+# computer's boot path. It seeds `/etc` for demos that start from an empty
+# filesystem, backs the network demo's own computer, and serves callers that ask
 # for `vfsImage: "default"`. Nothing statically imports it any more (see
 # host/src/owner/browser/kernel-default-artifacts.ts), so it is fetched only when one
 # of those paths runs instead of by every visitor.

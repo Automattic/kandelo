@@ -137,7 +137,7 @@ static int flip_guest(void)
     return 0;
 }
 
-/* `/shared` is a directory of the machine that runs the kernel. */
+/* `/shared` is a directory of the computer that runs the kernel. */
 static int use_shared_directory(void)
 {
     char text[32] = "";
@@ -208,7 +208,7 @@ static int await(int fd, unsigned events)
 
 enum { SESSION_BYTES = 300000 };
 
-/* Answers one client, on another machine of the session, with the sum of what it sends. */
+/* Answers one client, on another computer of the session, with the sum of what it sends. */
 static int session_server(void)
 {
     struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(7000) };
@@ -229,7 +229,7 @@ static int session_server(void)
             sum += data[at];
         total += count < 0 ? 0 : count;
     }
-    /* The machine goes with this program, and the answer still arrives. */
+    /* The computer goes with this program, and the answer still arrives. */
     return total != SESSION_BYTES || dprintf(fd, "%u", sum) < 0 ? 53 : 0;
 }
 

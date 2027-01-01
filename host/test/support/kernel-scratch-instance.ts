@@ -180,10 +180,10 @@ function signatures(
       parameters: [i32],
       result: i64,
     },
-    kernel_machine_request_end: {
+    kernel_computer_request_end: {
       parameters: [i32],
     },
-    kernel_machine_request: {
+    kernel_computer_request: {
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },

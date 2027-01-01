@@ -1,7 +1,7 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { readFileSync } from "node:fs";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 const declaredVersion = readFileSync(
@@ -17,7 +17,7 @@ test("base shell fetches PHP CLI only on first use", async ({ page }) => {
         !url.searchParams.has("import") && !url.searchParams.has("url") &&
         /\/php(?:-[^/]*)?\.wasm$/.test(url.pathname)) downloads.push(request.url());
   });
-  await gotoMachine(page, "shell");
+  await gotoComputer(page, "shell");
   await expect.poll(
     () => page.locator(".xterm-rows").first().textContent(),
     { timeout: 120_000 },

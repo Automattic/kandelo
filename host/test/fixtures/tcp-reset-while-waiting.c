@@ -1,4 +1,4 @@
-/* A connection to a peer outside the machine, with SO_LINGER and no time to
+/* A connection to a peer outside the computer, with SO_LINGER and no time to
  * linger, ends while a call waits on it.
  *
  * held ADDRESS PORT: another thread closes it; the waiting call keeps it open

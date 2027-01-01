@@ -15,7 +15,7 @@ import { formatHostErrorDiagnostic } from "../shared/host-diagnostic";
 import { retryKernelEntryResult } from "./entry-retry";
 import type { KernelDriver, CentralizedKernelCallbacks } from "./driver";
 import type { PtyOutputMessage, RunProgramMessage } from "../owner/messages";
-import { isGone, MACHINE_REQUEST } from "../shared/request-record";
+import { isGone, COMPUTER_REQUEST } from "../shared/request-record";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../shared/process-generation-observation";
 import {
@@ -47,7 +47,7 @@ export interface ProgramPlatform<Image extends LaunchedImage> {
   /** Read on every use: a host creates these after this record. */
   kernel(): KernelDriver;
   memories(): ProcessMemories;
-  /** Whether the machine has memory groups. */
+  /** Whether the computer has memory groups. */
   hasMemoryGroups(): boolean;
   createWorker(init: CentralizedWorkerInitMessage | CentralizedThreadInitMessage): WorkerHandle;
   post(message: ProgramMessage): void;
@@ -62,7 +62,7 @@ export interface ProgramPlatform<Image extends LaunchedImage> {
   failureContext?(pid: number): string;
   /** Whether to report on vfork's mechanism. */
   tracing(): boolean;
-  /** Whether a test set this variable to `once` for the whole machine. */
+  /** Whether a test set this variable to `once` for the whole computer. */
   wantsTestFault(variable: string): boolean;
   /** The kernel can no longer be trusted. */
   fatal(error: Error): void;
@@ -75,7 +75,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly intentionallyTerminated = new WeakSet<object>();
   /** Workers that were ended and may not have stopped yet. */
   readonly #endingWorkers = new Set<Promise<void>>();
-  /** Closes when the machine shuts down. */
+  /** Closes when the computer shuts down. */
   readonly creators = new ProcessMemoryCreatorGate();
   /** Keeps programs from starting while the filesystem is copied. */
   readonly snapshotGate = new RootfsSnapshotGate();
@@ -182,7 +182,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     this.jobs = new OwnedJobs((pid) => {
       // A committed child can still be awaiting its Worker; let launch settle first.
       if (images.has(pid)) {
-        void kernel().requests.ask(MACHINE_REQUEST.signal, "", [pid, 9]).catch((error: unknown) => {
+        void kernel().requests.ask(COMPUTER_REQUEST.signal, "", [pid, 9]).catch((error: unknown) => {
           // It has ended by itself.
           if (!isGone(error)) platform.fatal(error instanceof Error ? error : new Error(String(error)));
         });
@@ -254,7 +254,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     }
   }
 
-  /** What the memory groups of the machine use. */
+  /** What the memory groups of the computer use. */
   memoryGroupUsage(): Promise<MemoryGroupUsage[]> {
     return this.#platform.hasMemoryGroups() ? this.#platform.kernel().memoryGroups.usage() : Promise.resolve([]);
   }
@@ -315,7 +315,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
           if (!stdin) return;
           // The answer comes when the program has read enough. If it ends
           // before that, nobody misses the rest.
-          kernel.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, stdin.byteLength, 1], stdin).catch(() => {});
+          kernel.requests.ask(COMPUTER_REQUEST.giveInput, "", [pid, stdin.byteLength, 1], stdin).catch(() => {});
         },
       });
       lifecycle.respond(requestId, pid);

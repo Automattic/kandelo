@@ -26,7 +26,7 @@ activity set and needs its own integration build.
 
 ## Running content
 
-Inside a machine containing the executable, run:
+Inside a computer containing the executable, run:
 
 ```sh
 dosbox-pure --info
@@ -63,8 +63,8 @@ overlays go under `$XDG_DATA_HOME/dosbox-pure/saves`, or
 `$HOME/.local/share/dosbox-pure/saves`. Optional core system files go in
 the adjacent `system` directory. Directly loaded games write into their
 own content directory, which must be writable. These files persist only
-when the containing Kandelo machine is saved; a temporary machine's
-files disappear with the machine. A ZIP save overlay is distinct from a
+when the containing Kandelo computer is saved; a temporary computer's
+files disappear with the computer. A ZIP save overlay is distinct from a
 whole-emulator save state.
 
 ## Demo launcher
@@ -107,15 +107,15 @@ copies DOS Defender's matching Unlicense notice alongside its standalone
 binary. A ready marker is written last; incomplete downloads cannot become
 installed games. The next launch uses the installed copy. Catalog updates
 invalidate the marker. A concurrent download of the same game fails visibly;
-a machine terminated abruptly may leave a lock directory, whose path the
+a computer terminated abruptly may leave a lock directory, whose path the
 error reports and which can be removed after confirming no download runs.
 
 Installed games, notices and DOS writes live under
 `$XDG_DATA_HOME/dos-play`, defaulting to `$HOME/.local/share/dos-play`.
 Downloads require network access to image.dosgamesarchive.com, GitHub, victornils.net and GitLab
 (through the configured network proxy on browser hosts). The games are not
-bundled into the image. Like other guest files, these persist across machine
-restarts only if the machine is saved. The script does not delete game files
+bundled into the image. Like other guest files, these persist across computer
+restarts only if the computer is saved. The script does not delete game files
 on ordinary exit. No catalog-wide speed or audio-quality claim follows from
 an interpreter smoke test.
 

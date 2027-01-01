@@ -73,7 +73,7 @@ kandelo-memgroup --list
 kandelo-memgroup --kill desktop
 ```
 
-`--list` prints the machine's total and each group's id, name, state, size,
+`--list` prints the computer's total and each group's id, name, state, size,
 memory in use and member process IDs. `--kill` stops a group: it takes no new
 members and each member is sent `SIGKILL`. The same information is in
 `/proc/kandelo/memgroups/`, and `/proc/PID/memgroup` shows the group one
@@ -96,7 +96,7 @@ kandelo-memgroup --new --name shared --mode 770 -- sway
 | Message | Meaning |
 | --- | --- |
 | `this program has no build for memory groups` | The program's package provides no build for memory groups, so it cannot start in one. It runs normally outside a group. |
-| `the machine does not have that much group memory free` | The machine's group memory, or its number of groups, is used up. `--list` shows what is reserved. |
+| `the computer does not have that much group memory free` | The computer's group memory, or its number of groups, is used up. `--list` shows what is reserved. |
 | `another group already has the GPU` | A group created with `--gpu` is still running. |
 | `no such group` | No live group has that name or id. |
 
@@ -110,7 +110,7 @@ group.
   when it is started.
 - A group's size, name and GPU setting are fixed when it is created.
 - Programs in a group must be 32-bit builds.
-- The machine has a total amount of group memory and a largest number of
+- The computer has a total amount of group memory and a largest number of
   groups, set by the page that embeds Kandelo.
 
 The [memory groups reference](https://github.com/Automattic/kandelo/blob/main/docs/shared-memory-groups.md#creating-joining-and-ending-groups)

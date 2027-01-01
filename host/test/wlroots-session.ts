@@ -55,7 +55,7 @@ function unpackZip(fs: VfsImageFilesystem, root: string, zipPath: string): void 
   }
 }
 
-/** A machine root for a wlroots session: /tmp for the Wayland socket, the
+/** A computer root for a wlroots session: /tmp for the Wayland socket, the
  *  keymap rules and libinput quirks the compositor's libraries read, and
  *  `files`. */
 export function sessionRootfs(
@@ -83,7 +83,7 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 /** `ordinary` at `path`, and its grouped image where exec and
  *  `spawn(..., { memoryGroup: SESSION_MEMORY_GROUP })` find it.
  *
- *  WHY grouped: every machine is a kgpu display machine, which gives dumb
+ *  WHY grouped: every computer has a kgpu display, which gives dumb
  *  buffers only to memory-group processes (`refuse_ordinary_dumb`). The
  *  pixman renderer composites into dumb buffers, and libgbm and libkwl
  *  clients allocate them too. `grouped` is the package's own grouped

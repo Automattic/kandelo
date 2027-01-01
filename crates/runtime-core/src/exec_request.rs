@@ -1,5 +1,5 @@
 //! A program that is to be started: by `execve` or `execveat`, as the image of
-//! a `posix_spawn` child, or by the host as a machine's first program.
+//! a `posix_spawn` child, or by the host as a computer's first program.
 //!
 //! For an exec the kernel reads the pathname, `argv` and `envp` out of the
 //! caller's memory once, checks them against the limits process startup has,

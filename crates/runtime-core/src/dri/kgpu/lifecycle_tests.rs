@@ -340,7 +340,7 @@ fn a_record_without_a_group_parks_the_device() {
 #[test]
 fn a_device_that_is_down_keeps_the_displays_time() {
     const PERIOD: u64 = 1_000_000_000 / 60;
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (device, groups) = d.f.table.kgpu_parts();
     device.attach(groups, false, true);
     orders();
@@ -370,7 +370,7 @@ fn a_device_that_is_down_keeps_the_displays_time() {
 
 #[test]
 fn the_worker_keeps_the_time_once_it_serves() {
-    let (_g, mut d) = machine();
+    let (_g, mut d) = computer();
     let (device, groups) = d.f.table.kgpu_parts();
     device.attach(groups, true, true);
     let fb = d.dumb_fb();

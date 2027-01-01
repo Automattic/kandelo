@@ -27,7 +27,7 @@ cat >"$work/target-aware-exec.wat" <<'WAT'
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
   (func (export "kernel_launch_exec"))
-  (func (export "kernel_machine_request"))
+  (func (export "kernel_computer_request"))
   (func (export "kernel_launch_spawn")))
 WAT
 wat2wasm "$work/target-aware-exec.wat" -o "$work/target-aware-exec.wasm"
@@ -38,7 +38,7 @@ cat >"$work/hybrid-exec.wat" <<'WAT'
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
   (func (export "kernel_launch_exec"))
-  (func (export "kernel_machine_request"))
+  (func (export "kernel_computer_request"))
   (func (export "kernel_launch_spawn"))
   (func (export "kernel_exec_prepare"))
   (func (export "kernel_exec_setup"))

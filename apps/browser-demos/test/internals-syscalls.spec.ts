@@ -5,7 +5,7 @@ import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { bootStoredComputer, currentComputerMetadata } from "./support/computer-library";
 import { clickDockTool } from "./support/dock";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 
 const rows = (page: Page) => page.getByRole("dialog", { name: "Internals", exact: true }).locator(".ktable tbody tr");
@@ -27,10 +27,10 @@ test("the Syscalls tab shows the live calls of the computer that runs", async ({
   test.setTimeout(480_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await runTerminalCommand(page, "echo first");
   const first = await currentComputerMetadata(page);
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await runTerminalCommand(page, "echo second");
   expect((await currentComputerMetadata(page)).id).not.toBe(first.id);
 

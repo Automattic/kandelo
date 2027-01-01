@@ -1,19 +1,19 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { waitForMachineBootInput } from "./support/kandelo-machine";
+import { waitForComputerBootInput } from "./support/kandelo-computer";
 import { bootWaylandDesktop } from "./support/wayland-desktop";
 import { setInternalsOpen } from "./support/dock";
 
 
 /**
- * Show the Internals syslog, the demo canvas, or the machine's terminal.
- * This machine declares `internalsAccess: "drawer"`, so Internals is an
+ * Show the Internals syslog, the demo canvas, or the computer's terminal.
+ * This computer declares `internalsAccess: "drawer"`, so Internals is an
  * overlay toggle in the dock (aria-pressed), not a primary view: showing the
  * demo or the terminal means closing it — its popover would otherwise sit
  * over the pane and intercept pointer events — and selecting that view.
  */
 async function openSurface(page: Page, label: "Internals" | "Graphics" | "Terminal") {
-  if (label === "Internals") await waitForMachineBootInput(page);
+  if (label === "Internals") await waitForComputerBootInput(page);
   await setInternalsOpen(page, label === "Internals");
   if (label !== "Internals") {
     const view = page
@@ -30,7 +30,7 @@ async function syslogText(page: Page): Promise<string> {
 }
 
 /**
- * The desktop's own output. The image's command runs in the machine's login
+ * The desktop's own output. The image's command runs in the computer's login
  * shell, so wldesktop and every program it starts write to that terminal;
  * the markers the gates match (CLIENT_CONNECTED, MOVE_END, ...) are read
  * from its rows. Needs the Terminal view — the xterm is unmounted otherwise.
@@ -106,7 +106,7 @@ const wltermRegion = () => ({
 });
 
 const canvasLocator = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
 
 /** Full text of the Modeset status chip in the dock ("" while mounting). */
 async function chipText(page: Page): Promise<string> {
@@ -184,7 +184,7 @@ async function readDesktopDims(page: Page): Promise<void> {
  *
  * Gates:
  *   1. All three clients connected (CLIENT_CONNECTED count=3 — the
- *      command runs in the machine's login shell, so the compositor's
+ *      command runs in the computer's login shell, so the compositor's
  *      stdout lands in its terminal) and the composited
  *      desktop is on the canvas: wallpaper + three windows compress to a PNG
  *      far larger than a blank frame (v1's gate passed on an all-black
@@ -238,13 +238,13 @@ async function readDesktopDims(page: Page): Promise<void> {
  * Serve a test-owned image containing the packaged compositor, launcher
  * and clients. The corresponding gallery profile was retired.
  */
-// Every machine is a kgpu display machine, which starts a `kms` profile
+// Every computer has a kgpu display, which starts a `kms` profile
 // grouped and refuses an ordinary process's dumb buffer
 // (`refuse_ordinary_dumb`). The wayland-demo compositor and clients link
 // the SDK's Rust GL driver since the Rust GPU switch, but the package has no
 // grouped (memory-group) outputs and is not shipped, so this desktop cannot
 // start until the package declares them (plan K5 follow-up).
-test.skip(true, "wayland-demo has no grouped outputs yet, and a kgpu display machine refuses its ordinary dumb buffers (plan K5 follow-up)");
+test.skip(true, "wayland-demo has no grouped outputs yet, and a kgpu display computer refuses its ordinary dumb buffers (plan K5 follow-up)");
 
 test("Kandelo wayland desktop composites three clients, routes typing and window drags", async ({ page, baseURL }) => {
   test.setTimeout(300_000);

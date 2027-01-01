@@ -14,7 +14,7 @@ export const browserKernelDefaultArtifactUrls = {
  * WHY this is a dynamic import and not a static one: every browser visitor
  * loads this module for `kernel.wasm`, but the canonical rootfs is only wanted
  * by supporting paths — `/etc` seeding for demos that start from an empty
- * filesystem, the network demo's own machine, and callers that pass
+ * filesystem, the network demo's own computer, and callers that pass
  * `vfsImage: "default"`. A static `@rootfs-vfs?url` import made the rootfs a
  * declared eager dependency of the whole app, so the Pages registry had to
  * publish it eagerly and every boot fetched an image it usually never mounted.

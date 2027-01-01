@@ -7,7 +7,7 @@ import type { CursorPose, CursorSource } from './cursor-experiment.js';
 /** Passive browser event observation and ordinary pointer moves. This adapter
  * never paints a cursor, changes guest pixels or shortcuts guest input. */
 export async function desktopCursorSource(page: any, positions: CursorSource['positions'],
-  canvasSelector = '.kmachine-primary-slot:not(.is-hidden) canvas.kmodeset-canvas',
+  canvasSelector = '.kcomputer-view-primary-slot:not(.is-hidden) canvas.kmodeset-canvas',
   options: { requireRedCursor?: boolean } = {}): Promise<CursorSource> {
   positions = Object.fromEntries(Object.entries(positions).map(([id, p]) => [id, { x: Math.round(p.x), y: Math.round(p.y) }])) as CursorSource['positions'];
   const canvas = page.locator(canvasSelector).first();

@@ -9,12 +9,12 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // idle. On WebKit an idle Worker that gets one message can stop looking at
 // its messages for a second (WEBKIT-WORKER-OVERDUE-TIMER-STALL in
 // tests/runtime-workarounds), which made every fork, exec, posix_spawn and
-// pthread_create on an idle machine take one second longer
+// pthread_create on an idle computer take one second longer
 // (host/src/program/worker-event-loop-turns.ts).
 //
 // WHY 800 ms and the median of three: a stalled launch takes at least a
 // second, others tens of milliseconds. The first launch can escape the stall,
-// and a loaded machine can slow one launch that much, but not two of three.
+// and a busy host system can slow one launch that much, but not two of three.
 const STALL_FREE_MS = 800;
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -27,7 +27,7 @@ test.beforeAll(() => {
 test.afterAll(() => fixture?.cleanup());
 
 for (const directSyscalls of [true, false]) {
-  test(`an idle machine starts Workers promptly with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }) => {
+  test(`an idle computer starts Workers promptly with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);

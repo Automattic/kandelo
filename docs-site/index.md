@@ -31,7 +31,7 @@ Kandelo's browser host, disk image tooling, package-source workflow, and demo me
 
 Use these docs if you want to:
 
-- boot and share machines in the current Kandelo browser UI;
+- boot and share computers in the current Kandelo browser UI;
 - host a `.kandelo-disk` file and open it through Kandelo;
 - build a custom browser app that starts Kandelo directly;
 - create, inspect, modify, and publish disk images;

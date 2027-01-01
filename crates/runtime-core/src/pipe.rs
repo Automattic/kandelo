@@ -25,7 +25,7 @@ const INITIAL_GROWN_CAPACITY: usize = 4096;
 /// stream connection: the writing socket's `SO_SNDBUF` and the reading
 /// socket's `SO_RCVBUF`.
 ///
-/// WHY on the pipe: a connection's pipes are machine-wide and outlive fork,
+/// WHY on the pipe: a connection's pipes are computer-wide and outlive fork,
 /// so its two sockets can belong to different processes. Neither socket can
 /// reach the other's options, but each can reach the pipes it writes and
 /// reads. Each socket owns one component of each pipe it uses, and the pipe
@@ -119,7 +119,7 @@ pub struct InFlightFd {
     /// alive while in flight on Linux too); the receiver installs a clone.
     pub sync_state: Option<crate::ofd::DriOfdState>,
     retained_dri: Option<crate::IoBox<crate::ofd::DriOfdState>>,
-    /// True after this queued payload has acquired its one machine-wide
+    /// True after this queued payload has acquired its one computer-wide
     /// backing and OfdId reference. Ownership transfers to the receiver or is
     /// released through the deferred queue on drop.
     owns_reference: bool,
@@ -647,7 +647,7 @@ pub struct PipeBuffer {
     /// peer only that no more bytes will come, so the peer may still send:
     /// the first bytes it sends are accepted and answered with a reset
     /// (`PipeTable::reset_if_peer_closed`). When the peer is outside the
-    /// machine, the host's end of the connection decides that instead, and
+    /// computer, the host's end of the connection decides that instead, and
     /// bytes it writes here are dropped.
     orphaned_read: bool,
     /// Pending socket error shared by inherited pipe endpoints and cleared on observation.
@@ -661,7 +661,7 @@ pub struct PipeBuffer {
     /// On a receive pipe, the peer had already ended its sending when the
     /// connection was reset.
     reset_after_fin: bool,
-    /// The machine's end of this outgoing half of a host connection closed
+    /// The computer's end of this outgoing half of a host connection closed
     /// it with a reset.
     owner_reset: bool,
     /// A TCP endpoint shut its receive half with `shutdown(SHUT_RD)`. Its
@@ -861,7 +861,7 @@ impl PipeBuffer {
     pub fn tcp_connection_id(&self) -> u32 {
         self.tcp_connection_id
     }
-    /// Whether the machine's end closed this host connection with a reset.
+    /// Whether the computer's end closed this host connection with a reset.
     pub fn was_reset_by_owner(&self) -> bool {
         self.owner_reset
     }
@@ -926,7 +926,7 @@ impl PipeBuffer {
         pipe
     }
 
-    /// One direction of a stream socket connection within the machine. Its
+    /// One direction of a stream socket connection within the computer. Its
     /// capacity is the space of the two socket buffers behind it, and it is
     /// grown on demand: growth is charged to the I/O memory budget when bytes
     /// arrive, and a refused growth fails that write with `ENOMEM`.
@@ -1902,7 +1902,7 @@ impl PipeBuffer {
             .any(|fd| !fd.owns_reference)
         {
             // Local PipeTable unit fixtures exercise the lower-level reference
-            // counters without the machine-wide RAII owner. Their containing
+            // counters without the computer-wide RAII owner. Their containing
             // table releases the fixture records when the carrier is freed.
             return;
         }
@@ -2077,7 +2077,7 @@ impl PipeTable {
     /// other an RST. `outgoing` carries bytes from the end that resets to the
     /// one that survives, whose receive queue it already is: bytes there stay
     /// readable, and the error follows them. Returns false, changing nothing,
-    /// for a connection whose peer is outside the machine.
+    /// for a connection whose peer is outside the computer.
     pub(crate) fn reset_local_tcp(&mut self, outgoing: usize, incoming: usize) -> bool {
         let (Some(outgoing_pipe), Some(incoming_pipe)) = (self.get(outgoing), self.get(incoming))
         else {
@@ -2102,7 +2102,7 @@ impl PipeTable {
         true
     }
 
-    /// Reset a connection the host accepted for this machine: drop the bytes
+    /// Reset a connection the host accepted for this computer: drop the bytes
     /// the host hasn't taken from `outgoing`, and have it reset the outside
     /// peer. Changes nothing for a wholly kernel-backed connection, or once
     /// both ends have sent a FIN.
@@ -2119,7 +2119,7 @@ impl PipeTable {
     }
 
     /// Bytes are about to be sent on `send` by the socket receiving on
-    /// `recv`. If its peer within the machine has closed, no one can read
+    /// `recv`. If its peer within the computer has closed, no one can read
     /// them: like a real TCP, accept them once and reset the connection, so
     /// that the loss reaches the sender. Returns whether it did.
     pub(crate) fn reset_if_peer_closed(&mut self, send: usize, recv: Option<usize>) -> bool {
@@ -2146,7 +2146,7 @@ impl PipeTable {
     }
 
     /// Allocate both directions of a stream socket connection within the
-    /// machine, between sockets with the given buffer space. Returns
+    /// computer, between sockets with the given buffer space. Returns
     /// `(first_to_second, second_to_first)`: the first socket writes the
     /// former and reads the latter. For `connect`, the first socket is the
     /// connecting one and the second is the listener, whose buffer space the

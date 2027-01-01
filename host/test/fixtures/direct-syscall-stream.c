@@ -1,7 +1,7 @@
 /*
  * Data transfer on connected stream sockets through the in-thread kernel
  * (docs/in-thread-kernel.md). argv[2] picks the sockets: "unix" (default) or
- * "tcp", a connection to a listener in the same machine. argv[1] picks how
+ * "tcp", a connection to a listener in the same computer. argv[1] picks how
  * the second process of each exchange makes its calls:
  *
  * - "direct" (default): in its own Worker, like the first;
@@ -379,7 +379,7 @@ static void timeout(void)
         CHECK(s.n == 4 && memcmp(s.buf, "data", 4) == 0);
     }
 
-    /* Any signal in the machine wakes every sleeper: the wait keeps its
+    /* Any signal in the computer wakes every sleeper: the wait keeps its
      * deadline, and one ignored does not interrupt it. */
     limit(fds[0], SO_RCVTIMEO, 400);
     CHECK(signal(SIGURG, SIG_IGN) != SIG_ERR);

@@ -10,9 +10,9 @@ const fail = (errno: number, message = `network errno ${errno}`): never => {
 };
 
 /**
- * A machine's way out, with the embedder's own TCP services on it
+ * A computer's way out, with the embedder's own TCP services on it
  * (host-tcp-service.ts). They take precedence over `outside`, the way to the
- * internet, as a more specific route would. A machine without either still
+ * internet, as a more specific route would. A computer without either still
  * gets this, because a service can be added while programs run.
  */
 export class ServiceNetwork implements NetworkIO {
@@ -51,7 +51,7 @@ export class ServiceNetwork implements NetworkIO {
     }
   }
 
-  /** Close every service (the machine is going away). */
+  /** Close every service (the computer is going away). */
   dispose(): void {
     for (const link of [...this.#services.values()]) link.dispose();
     this.#services.clear();

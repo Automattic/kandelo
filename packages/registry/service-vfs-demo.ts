@@ -61,7 +61,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   const host = new NodeComputer({
     maxWorkers: options.maxWorkers ?? 12,
     maxProgramMemoryBytes: options.maxProgramMemoryBytes,
-    // The demos are servers to open from this computer.
+    // The demos are servers to open from the host system.
     publishTcpListeners: true,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),

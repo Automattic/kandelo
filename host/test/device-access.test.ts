@@ -1,5 +1,5 @@
 /**
- * Who may use the devices of the person at the machine. A program of another
+ * Who may use the devices of the person at the computer. A program of another
  * user must not read what is typed or pasted, take the screen, or play sound.
  */
 import { readFileSync } from "node:fs";

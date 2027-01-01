@@ -58,7 +58,7 @@ pub enum CommitKind {
 }
 
 /// Effects that legacy cursor ioctls request regardless of whether the
-/// presented cursor changed (a display machine notes a cursor record for
+/// presented cursor changed (a display computer notes a cursor record for
 /// each request).
 #[derive(Clone, Copy, Default)]
 pub struct CursorRequest {
@@ -113,11 +113,11 @@ pub(crate) struct HostEffects {
 }
 
 impl HostEffects {
-    /// On a display machine the scanout (or `Dark`), the cursor and the color
+    /// On a display computer the scanout (or `Dark`), the cursor and the color
     /// stage become display records in the kgpu ring, each noted for the
     /// device's next entry, which queues it behind every submission committed
     /// before it. Elsewhere nothing presents them, and the kernel's state is
-    /// all there is. The releases are the same on every machine.
+    /// all there is. The releases are the same on every computer.
     fn publish(self) {
         let shown = crate::dri::kgpu::display_attached();
         let presented = presented_primary();
@@ -207,20 +207,20 @@ pub(crate) fn note_display_state() {
 }
 
 /// The cursor plane was disabled outside a commit (its framebuffer was
-/// removed): on a kgpu display machine, a hidden-cursor record.
+/// removed): on a kgpu display computer, a hidden-cursor record.
 pub(crate) fn note_hidden_cursor() {
     note_cursor(presented_cursor());
 }
 
 /// The CRTC went dark outside a commit (its framebuffer was removed): on
-/// a kgpu display machine that is a `Dark` record.
+/// a kgpu display computer that is a `Dark` record.
 pub(crate) fn note_dark() {
     if crate::dri::kgpu::display_attached() {
         note_primary((0, [0; 4]));
     }
 }
 
-/// Whether `fence` keeps a commit from latching. On a kgpu display machine
+/// Whether `fence` keeps a commit from latching. On a kgpu display computer
 /// a fence of kgpu work queued before the commit's display records is
 /// satisfied by ring order (ruling G8): the executor applies the records
 /// after it.
@@ -236,7 +236,7 @@ pub(crate) struct PendingFences {
     pub(crate) in_fences: alloc::vec::Vec<Fence>,
     pub(crate) effects: Option<HostEffects>,
     pub(crate) out_fence: Option<Fence>,
-    /// On a kgpu display machine, the display sequence of the last record
+    /// On a kgpu display computer, the display sequence of the last record
     /// its effects queued (`kgpu::display_seq`): a kgpu vblank completes
     /// the commit only once it reports that record applied (Task 8a).
     pub(crate) display_seq: u64,
@@ -254,11 +254,11 @@ impl PendingFences {
 /// whether a commit completed, so the vblank sends its flip events and wakes
 /// callers parked on it.
 ///
-/// `applied` is a kgpu display machine's vblank (Task 8a): the highest
+/// `applied` has a kgpu display's vblank (Task 8a): the highest
 /// display record the GPU worker has applied. A commit completes only
 /// once its last record is among them; one whose effects latch at this
 /// vblank queues its records now and completes at a later one. `None` is
-/// the host timer's vblank (any machine, or a display machine whose
+/// the host timer's vblank (any computer, or a display computer whose
 /// device is down, when no executor exists to apply records): it
 /// completes the commit at once.
 pub fn retire_pending_commit(now_ns: i64, applied: Option<u64>) -> bool {
@@ -271,9 +271,9 @@ pub fn retire_pending_commit(now_ns: i64, applied: Option<u64>) -> bool {
     }
     // The effects are published while the commit is still pending (before
     // Task 8a they were published after `pending_commit` was cleared). A
-    // display machine needs that order: publishing notes the commit's
+    // display computer needs that order: publishing notes the commit's
     // display records, and the commit stays pending until the executor has
-    // applied them. It is safe on every machine because nothing on the
+    // applied them. It is safe on every computer because nothing on the
     // publish path reads `pending_commit` or `commit_fences`: the effects
     // are display notes, and `release_kms_fb` runs only for a closed
     // framebuffer that is not scanned out (Task 8a review M8).

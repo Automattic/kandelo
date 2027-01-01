@@ -1,1 +1,1 @@
-**Embedders: several machines no longer share a network inside one JavaScript program.** The host package loses `LocalVirtualNetwork`, `VirtualNetworkBackend`, `RemoteVirtualNetwork` and their types. Kandelo's own page still joins machines; an embedder has no replacement yet.
+**Embedders: several computers no longer share a network inside one JavaScript program.** The host package loses `LocalVirtualNetwork`, `VirtualNetworkBackend`, `RemoteVirtualNetwork` and their types. Kandelo's own page still joins computers; an embedder has no replacement yet.

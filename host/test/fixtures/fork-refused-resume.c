@@ -1,6 +1,6 @@
 /*
  * A fork the kernel refuses after the caller's frames were saved. Each
- * child is held alive, so the machine's process-memory budget fills; the
+ * child is held alive, so the computer's process-memory budget fills; the
  * fork that does not fit returns -1 with ENOMEM or EAGAIN. The parent must
  * resume with its locals intact, and once the children have exited a later
  * fork must succeed. 64 MiB of ballast makes each copy large, so a small

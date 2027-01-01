@@ -199,7 +199,7 @@ pub enum VirtualDevice {
     /// per-open cursor held in the OFD file position (see
     /// `crate::kmsg_device`). host_handle -13.
     Kmsg,
-    /// `/dev/console` — the machine's console, write-only in effect: a
+    /// `/dev/console` — the computer's console, write-only in effect: a
     /// program's bytes go to the host's stderr stream and nowhere else (see
     /// `crate::console_device`). host_handle -14.
     Console,
@@ -320,7 +320,7 @@ use crate::device_id::make as makedev;
 
 /// Check if a resolved path is a virtual device node.
 ///
-/// `/dev/console` is the machine's console (see `crate::console_device`):
+/// `/dev/console` is the computer's console (see `crate::console_device`):
 /// writes reach the host's stderr stream, reads find end-of-file. It is not
 /// an alias of `/dev/null`.
 fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
@@ -373,7 +373,7 @@ fn synthetic_file_content(path: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
 
 fn synthetic_file_object_id(path: &[u8]) -> Option<u64> {
     match path {
-        // Stable explicit identity for the running machine's synthetic mount
+        // Stable explicit identity for the running computer's synthetic mount
         // table. This is a tagged kernel object, never a pathname hash.
         b"/etc/mtab" => Some(1),
         _ => None,
@@ -1022,13 +1022,13 @@ fn commit_exec_state_impl(
     // The old image owns every blocked request snapshot. Release its stable
     // kernel targets before closing CLOEXEC descriptors or discarding sibling
     // threads, so no retry can survive into the replacement program.
-    if let Some(machine_locks) = locks.as_deref_mut() {
+    if let Some(computer_locks) = locks.as_deref_mut() {
         // Exec has crossed its validation/prepare boundary. Like errors from
         // closing a CLOEXEC descriptor below, a backing close error must not
         // leave a half-committed image after the bindings were consumed.
-        let _ = release_all_blocking_retry_bindings(proc, machine_locks, host);
+        let _ = release_all_blocking_retry_bindings(proc, computer_locks, host);
     } else {
-        // Isolated syscall tests have no machine lock authority. They still
+        // Isolated syscall tests have no computer lock authority. They still
         // need exact resource cleanup; the compatibility close path likewise
         // uses a detached empty manager.
         let mut isolated_locks = AdvisoryLockManager::new();
@@ -1385,7 +1385,7 @@ pub(crate) fn handle_dri_ioctl_target(
             {
                 return Err(Errno::EINVAL);
             }
-            // A kgpu display machine scans out only memory-group storage, so
+            // A kgpu display computer scans out only memory-group storage, so
             // an ordinary process's dumb buffer would show black: refused
             // here, where its owner is known (`dri::kgpu::refuse_ordinary_dumb`).
             if crate::dri::kgpu::display_attached() && !crate::memgroup::process_may_use_gpu(proc) {
@@ -1414,7 +1414,7 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             let mut req: WpkDrmGpuBoCreate =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // On a kgpu display machine (Rust GPU slice 5 ruling G1) a GPU bo
+            // On a kgpu display computer (Rust GPU slice 5 ruling G1) a GPU bo
             // is a kgpu bo: executor device storage of one of four 32-bit
             // formats (G9; any other is EINVAL, so libgbm fails a required
             // GPU allocation as it does without a renderer). The kgpu
@@ -1440,7 +1440,7 @@ pub(crate) fn handle_dri_ioctl_target(
                 }
                 return Ok(());
             }
-            // Off a kgpu display machine there is no GPU device to hold a
+            // Off a kgpu display computer there is no GPU device to hold a
             // GPU bo: the Rust GPU switch removed the host-texture tier.
             Err(Errno::ENODEV)
         }
@@ -1778,7 +1778,7 @@ pub fn apply_dri_release_effect(effect: DriReleaseEffect) {
     match effect {
         DriReleaseEffect::DestroyBo(_) => {}
         // Cleanup can be delivered after another image was installed: hide
-        // only a plane that is still disabled. Only a display machine has a
+        // only a plane that is still disabled. Only a display computer has a
         // cursor plane to present (`HostIO::kms_cursor_supported`).
         DriReleaseEffect::HideCursor { fb_id } => {
             if crate::dri::kgpu::display_attached() && fb_id != 0
@@ -3632,7 +3632,7 @@ fn resume_fifo_open(proc: &mut Process) -> Result<Option<i32>, Errno> {
 }
 
 /// The name and once-latch key of a device whose first open the kernel log
-/// reports. Devices that are always usable and say nothing about the machine
+/// reports. Devices that are always usable and say nothing about the computer
 /// (`/dev/null`, `/dev/zero`, the random devices, `/dev/kmsg` itself) are not
 /// listed, nor is the pointer-stream node `/dev/input/mice` and the render
 /// node, which carry nothing the entries below do not.
@@ -3652,7 +3652,7 @@ fn device_log_identity(device: VirtualDevice) -> Option<(u8, &'static str)> {
 ///
 /// These devices are served by the kernel itself and always listed in `/dev`,
 /// so the kernel has no attach step to report. The first open is when a
-/// device first becomes part of what the machine is doing (a framebuffer is
+/// device first becomes part of what the computer is doing (a framebuffer is
 /// claimed, an audio stream starts, an input queue begins to fill), which is
 /// what a person reading the log wants to date. Later opens are not news,
 /// and the once-latch means opening a device in a loop costs no record.
@@ -4337,7 +4337,7 @@ pub fn finish_scm_rights_cleanup(locks: &mut AdvisoryLockManager, host: &mut dyn
 /// The callback must acquire resource-table borrows only after the operation
 /// that may have queued the release has ended them. Keeping the pending probe
 /// here gives exported host-pipe and channel boundaries one exact, testable
-/// empty-path contract without walking or borrowing machine state.
+/// empty-path contract without walking or borrowing computer state.
 pub fn finish_scm_rights_cleanup_if_pending(finish: impl FnOnce()) {
     if crate::pipe::has_deferred_in_flight_releases() {
         finish();
@@ -4385,7 +4385,7 @@ pub fn validate_scm_rights_transfer_metadata(
         }
         FileType::CharDevice if host_handle == crate::ofd::PRIME_FD_HOST_HANDLE => {
             // Prime-bo fds are reconstructible: the sidecar carries the
-            // machine-wide (bo_id, cookie) pair. Sidecar presence is enforced
+            // computer-wide (bo_id, cookie) pair. Sidecar presence is enforced
             // by validate_scm_rights_in_flight_fd.
             Ok(())
         }
@@ -4549,7 +4549,7 @@ pub fn validate_scm_rights_in_flight_fd(
 }
 
 /// Install queued SCM_RIGHTS descriptors in a receiver while transferring,
-/// rather than recreating, each machine-wide open-file-description identity.
+/// rather than recreating, each computer-wide open-file-description identity.
 /// This is kernel logic rather than a Wasm binding concern so native runtimes
 /// get the same ownership and final-close behavior.
 pub fn install_scm_rights_fds(
@@ -4655,7 +4655,7 @@ fn release_final_ofd_locks(locks: Option<&mut AdvisoryLockManager>, ofd_id: OfdI
 }
 
 /// Compatibility close entry point for isolated syscall tests and descriptor
-/// kinds that cannot carry advisory locks. Machine execution uses
+/// kinds that cannot carry advisory locks. Computer execution uses
 /// [`sys_close_with_locks`].
 pub fn sys_close(proc: &mut Process, host: &mut dyn HostIO, fd: i32) -> Result<(), Errno> {
     sys_close_impl(proc, None, host, fd, true)
@@ -4688,7 +4688,7 @@ pub fn sys_close_implicit(
 ///
 /// WHY: exec, exit, and descriptor replacement cannot leave a descriptor
 /// installed while PCM drains, but they must still release process and OFD
-/// locks through the authoritative machine lock table.
+/// locks through the authoritative computer lock table.
 pub fn sys_close_implicit_with_locks(
     proc: &mut Process,
     locks: &mut AdvisoryLockManager,
@@ -4870,7 +4870,7 @@ fn release_ofd_reference_with_preclosed(
             }
             FileType::Epoll => {
                 // The instance dies with the last descriptor for its open
-                // file description anywhere on the machine, not with this
+                // file description anywhere on the computer, not with this
                 // process's copy.
                 crate::descriptor_backing::release_for_ofd(file_type, host_handle);
             }
@@ -8792,7 +8792,7 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
             let first = proc.ofd_table.get(first).ok_or(Errno::EBADF)?;
             let second = proc.ofd_table.get(second).ok_or(Errno::EBADF)?;
             // Transferred SCM_RIGHTS descriptions can occupy distinct local
-            // slots while retaining the same machine-wide open-file identity.
+            // slots while retaining the same computer-wide open-file identity.
             Ok(i32::from(first.ofd_id == second.ofd_id))
         }
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
@@ -9020,7 +9020,7 @@ fn advisory_lock_request(
     if is_ofd_cmd && flock.l_pid != 0 {
         // Linux's OFD-lock ABI requires callers to clear l_pid.  Enforcing the
         // invariant also prevents a process-local PID value from being
-        // mistaken for ownership metadata on a machine-wide OfdId lock.
+        // mistaken for ownership metadata on a computer-wide OfdId lock.
         return Err(Errno::EINVAL);
     }
     let base_cmd = fcntl_lock_base_cmd(cmd);
@@ -9249,7 +9249,7 @@ pub fn sys_flock(
     let (cmd, mut flock) = flock_request(proc, operation)?;
 
     // flock ownership follows the open file description: dup/fork share it,
-    // independent opens do not, and the final machine-wide close releases it.
+    // independent opens do not, and the final computer-wide close releases it.
     sys_fcntl_lock_with_owner(proc, locks, fd, cmd, &mut flock, host, true)
 }
 
@@ -9900,7 +9900,7 @@ fn rename_rootfs_entry(host: &mut dyn HostIO, old: &[u8], new: &[u8]) -> Result<
     })
 }
 
-/// The name of a file that whoever owns the machine may change: one that the
+/// The name of a file that whoever owns the computer may change: one that the
 /// kernel keeps itself, not one of the host or of a device.
 fn kernel_file_path(
     proc: &Process,
@@ -11347,7 +11347,7 @@ pub fn sys_setsid(proc: &mut Process) -> Result<u32, Errno> {
     Ok(proc.sid)
 }
 
-/// Send a signal to this exact process. Machine-wide target selection belongs
+/// Send a signal to this exact process. Computer-wide target selection belongs
 /// to `ProcessTable` at the Wasm boundary and is never delegated to a host.
 pub fn sys_kill(proc: &mut Process, pid: i32, sig: u32) -> Result<(), Errno> {
     if sig >= NSIG && sig != 0 {
@@ -11648,9 +11648,9 @@ fn cleanup_process_for_exit(
     // signal death, and trap cleanup cannot leave host-visible authority alive.
     // The executable the image ran goes with it (`Process::exe`): a zombie
     // runs nothing, so it holds no executable resident.
-    if let Some(machine_locks) = locks.as_deref_mut() {
-        crate::exec_target::drain_prepared_exec_targets(proc, machine_locks, host);
-        crate::exec_target::release_process_exe(proc, machine_locks, host);
+    if let Some(computer_locks) = locks.as_deref_mut() {
+        crate::exec_target::drain_prepared_exec_targets(proc, computer_locks, host);
+        crate::exec_target::release_process_exe(proc, computer_locks, host);
     } else {
         let mut isolated_locks = AdvisoryLockManager::new();
         crate::exec_target::drain_prepared_exec_targets(proc, &mut isolated_locks, host);
@@ -11661,10 +11661,10 @@ fn cleanup_process_for_exit(
     // targets before the ordinary fd walk so a guest-closed descriptor, MQ
     // pin, SysV pin, or SCM_RIGHTS template cannot remain reachable only from
     // a host promise after the process has published Exited.
-    if let Some(machine_locks) = locks.as_deref_mut() {
-        let _ = release_all_blocking_retry_bindings(proc, machine_locks, host);
+    if let Some(computer_locks) = locks.as_deref_mut() {
+        let _ = release_all_blocking_retry_bindings(proc, computer_locks, host);
     } else {
-        // Isolated syscall tests have no machine lock table, but still need
+        // Isolated syscall tests have no computer lock table, but still need
         // the exact resource-release transaction.
         let mut isolated_locks = AdvisoryLockManager::new();
         let _ = release_all_blocking_retry_bindings(proc, &mut isolated_locks, host);
@@ -13679,7 +13679,7 @@ pub fn sys_socketpair(
         }
     };
 
-    // Stream payloads use machine-wide pipes so they survive fork. Datagram
+    // Stream payloads use computer-wide pipes so they survive fork. Datagram
     // socketpairs retain their message boundaries in each peer's atomic queue
     // and therefore must not acquire unrelated stream buffers.
     let pipe_indices = if stype == SocketType::Stream {
@@ -13897,8 +13897,8 @@ fn is_loopback_addr(addr: [u8; 4]) -> bool {
 }
 
 /// The IPv4 destination a stream connect reaches. A connect to the wildcard
-/// address means this host: macOS, Linux and the BSDs deliver it to the
-/// local machine, and Linux reports 127.0.0.1 as the peer. AF_INET6 maps
+/// address means this host: macOS, Linux and the BSDs deliver it to
+/// themselves, and Linux reports 127.0.0.1 as the peer. AF_INET6 maps
 /// `::` to `::1` the same way.
 pub fn local_stream_destination(addr: [u8; 4]) -> [u8; 4] {
     if addr == [0; 4] { [127, 0, 0, 1] } else { addr }
@@ -13963,7 +13963,7 @@ fn bind_device_allows_ipv6(sock: &crate::socket::SocketInfo, addr: [u8; 16]) -> 
 /// A destination that names every host on a link: the limited broadcast
 /// address, or the configured interface's directed (subnet) broadcast
 /// address. Sending to either needs `SO_BROADCAST`. Only a destination that
-/// would leave the machine is checked against the host's interface.
+/// would leave the computer is checked against the host's interface.
 fn requires_broadcast_permission(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
     addr == [255, 255, 255, 255]
         || (addr != [0, 0, 0, 0]
@@ -13976,9 +13976,9 @@ fn is_ipv4_multicast_addr(addr: [u8; 4]) -> bool {
     (224..=239).contains(&addr[0])
 }
 
-/// Whether an AF_INET socket may bind `addr` on this machine. POSIX
+/// Whether an AF_INET socket may bind `addr` on this computer. POSIX
 /// `bind()` fails with EADDRNOTAVAIL when "the specified address is not
-/// available from the local machine". The machine's addresses are the
+/// available from the local machine". The computer's addresses are the
 /// wildcard, the loopback network and each interface's configured address;
 /// a multicast group or a broadcast address may also be bound to receive
 /// what is sent there, as on macOS, Linux and the BSDs.
@@ -14499,12 +14499,12 @@ struct Ipv4SendRoute {
     interface: Option<[u8; 4]>,
 }
 
-/// Check a message's `IP_PKTINFO` against the machine's interfaces, as Linux
+/// Check a message's `IP_PKTINFO` against the computer's interfaces, as Linux
 /// does when it routes the datagram.
 ///
 /// An unknown `ipi_ifindex` is `ENODEV`. A known one chooses a multicast
 /// datagram's outgoing interface; a unicast datagram follows its route as
-/// usual, as on Linux. `ipi_spec_dst` must be one of the machine's addresses
+/// usual, as on Linux. `ipi_spec_dst` must be one of the computer's addresses
 /// (`ENETUNREACH` otherwise, as Linux finds no route from it), and a loopback
 /// source can't leave through eth0 (`EINVAL`).
 fn ipv4_send_route(
@@ -14539,7 +14539,7 @@ fn ipv4_send_route(
     Ok(Ipv4SendRoute { source, interface })
 }
 
-/// Queue an IPv4 datagram at the sockets of this machine that it is for,
+/// Queue an IPv4 datagram at the sockets of this computer that it is for,
 /// whichever processes own them, and report whether any took it. `sender` is
 /// the process, user and group that sent it.
 ///
@@ -14662,8 +14662,8 @@ fn udp_send_datagram(
         data: buf,
     };
     // Multicast and broadcast name everyone on the link, so "no host to
-    // reach" says only that no other machine is there. That is no error, as
-    // on a real link: the sender's own machine still gets its copy.
+    // reach" says only that no other computer is there. That is no error, as
+    // on a real link: the sender's own computer still gets its copy.
     let alone = |sent: Result<usize, Errno>| sent == Err(Errno::EHOSTUNREACH);
     if is_ipv4_multicast_addr(dst_addr) {
         use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP, IP_MULTICAST_TTL};
@@ -14677,7 +14677,7 @@ fn udp_send_datagram(
             src_addr = outgoing_interface;
         }
         // Local loop suppression must not suppress transmission to other
-        // machines. The fabric excludes the source machine; the kernel owns
+        // computers. The fabric excludes the source computer; the kernel owns
         // the local copy and its membership/source filtering.
         // Nor may it leave if its hop limit is 0.
         if may_leave && outgoing_interface != [0; 4] && !is_loopback_addr(outgoing_interface) {
@@ -14691,7 +14691,7 @@ fn udp_send_datagram(
         }
         return Ok(buf.len());
     }
-    // The machine's own network address is as local as loopback.
+    // The computer's own network address is as local as loopback.
     let own = !is_loopback_addr(dst_addr) && crate::netif::is_own_address(dst_addr, host);
     if src_addr == [0; 4] && (broadcast || own) {
         src_addr = host.host_network_interface().map_or(src_addr, |interface| interface.address);
@@ -15018,7 +15018,7 @@ fn udp6_send_datagram(
     Ok(buf.len())
 }
 
-/// Queue a datagram from outside of the machine at its sockets. Returns
+/// Queue a datagram from outside of the computer at its sockets. Returns
 /// whether one of them takes it.
 pub(crate) fn deliver_outside_udp(
     datagram: &crate::session::wire::Datagram,
@@ -16572,7 +16572,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
         let pending = unsafe { crate::socket::shared_listener_backlog_table().pop(shared_idx) }
             .ok_or(Errno::EAGAIN)?;
         let mut accepted = endpoint.borrow_mut();
-        // A connection within the machine was sized at connect() from the
+        // A connection within the computer was sized at connect() from the
         // listener's sizes then, like a socket a real stack creates at the
         // handshake. Report the sizes its pipes hold. A host-bridged
         // connection's pipes have none, so it keeps the listener's.
@@ -16899,8 +16899,8 @@ fn sys_connect_impl(
                 return Err(Errno::ENETUNREACH);
             }
 
-            // The loopback network and the machine's own address stay on
-            // this machine; only other destinations reach HostIO.
+            // The loopback network and the computer's own address stay on
+            // this computer; only other destinations reach HostIO.
             let is_loopback = is_loopback_addr(ip) || crate::netif::is_own_address(ip, host);
 
             if is_loopback && domain == SocketDomain::Inet {
@@ -18890,7 +18890,7 @@ pub(crate) fn sys_ioctl_local(
         };
         buf[ns..ns + 2].copy_from_slice(&family.to_le_bytes());
         if !iface.loopback {
-            let mac = crate::netif::machine_mac(host);
+            let mac = crate::netif::computer_mac(host);
             buf[ns + 2..ns + 8].copy_from_slice(&mac);
         }
         return Ok(());
@@ -19448,7 +19448,7 @@ impl GuestTask {
 /// `tv_sec` and a `tv_nsec` in the next eight bytes) and return it as
 /// nanoseconds. `EFAULT` if unreadable, `EINVAL` if not a valid duration;
 /// a value too large for `i64` nanoseconds saturates (it is a deadline no
-/// machine will reach).
+/// computer will reach).
 pub fn read_guest_timespec_ns(host: &mut dyn HostIO, task: GuestTask, addr: u64) -> Result<i64, Errno> {
     let mut raw = [0u8; 16];
     if addr == 0 || host.proc_read_bytes(task.pid as i32, addr, &mut raw) < 0 {
@@ -21275,7 +21275,7 @@ const UTSNAME_FIELD_LEN: usize = 65;
 /// uname — get system identification
 ///
 /// Writes 5 null-terminated strings of 65 bytes each (325 bytes total):
-/// sysname, nodename, release, version, machine, plus an empty domainname
+/// sysname, nodename, release, version, computer, plus an empty domainname
 /// when the caller's buffer holds musl's 6-field (390-byte) layout.
 ///
 /// WHY these values: each field reports a fact the kernel actually has, so
@@ -21288,7 +21288,7 @@ const UTSNAME_FIELD_LEN: usize = 65;
 ///   actually changes when the system a program runs on changes.
 /// - version names the program extensions the kernel serves (see
 ///   [`uname_version`]), the way Linux's version field carries build traits.
-/// - machine is the calling process's architecture: one kernel serves both
+/// - computer is the calling process's architecture: one kernel serves both
 ///   wasm32 and wasm64 images, so it comes from the process's pointer width.
 /// nodename stays "localhost" until sethostname is implemented.
 pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
@@ -21310,13 +21310,13 @@ pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
         uname_extension_digest(modules.iter().copied()),
     );
     let version = uname_version(&modules);
-    let machine: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
+    let computer: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
     let fields: [&[u8]; 6] = [
         b"Kandelo",         // sysname
         b"localhost",       // nodename
         release.as_bytes(), // release
         version.as_bytes(), // version
-        machine,            // machine
+        computer,            // computer
         b"",                // domainname (empty)
     ];
     let num_fields = if buf.len() >= 6 * UTSNAME_FIELD_LEN { 6 } else { 5 };
@@ -21400,14 +21400,14 @@ fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
     hash
 }
 
-/// Most processors the machine can report: one bit for each in the raw
+/// Most processors the computer can report: one bit for each in the raw
 /// affinity mask (`SCHED_AFFINITY_MASK_SIZE`), whose width is ABI.
 pub const MAX_ONLINE_CPUS: u32 = wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE * 8;
 
-/// Processors the machine reports through `sysconf` and
+/// Processors the computer reports through `sysconf` and
 /// `sched_getaffinity`. The host sets it once at boot
 /// (`kernel_start`) from the processors it can run guest workers
-/// on. A host that never sets it gets one processor, as every machine did
+/// on. A host that never sets it gets one processor, as every computer did
 /// before the host could say.
 static ONLINE_CPUS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
@@ -21423,14 +21423,14 @@ pub const fn clamp_online_cpus(count: u32) -> u32 {
     }
 }
 
-/// Set the processor count the machine reports. Returns the count stored.
+/// Set the processor count the computer reports. Returns the count stored.
 pub fn set_online_cpus(count: u32) -> u32 {
     let count = clamp_online_cpus(count);
     ONLINE_CPUS.store(count, core::sync::atomic::Ordering::Relaxed);
     count
 }
 
-/// The processor count the machine reports.
+/// The processor count the computer reports.
 pub fn online_cpus() -> u32 {
     ONLINE_CPUS.load(core::sync::atomic::Ordering::Relaxed)
 }
@@ -23946,10 +23946,10 @@ pub struct KernelSysinfo {
     pub mem_unit: u32,
 }
 
-/// The machine's memory and load.
+/// The computer's memory and load.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MachineUsage {
-    /// Bytes of memory the machine has.
+pub struct ComputerUsage {
+    /// Bytes of memory the computer has.
     pub total_ram: u64,
     /// Bytes of that memory not in use.
     pub free_ram: u64,
@@ -23958,26 +23958,26 @@ pub struct MachineUsage {
     pub loads: [u32; 3],
 }
 
-/// sysinfo -- the machine's uptime, load, memory and task count.
+/// sysinfo -- the computer's uptime, load, memory and task count.
 ///
-/// The figures are those of `procfs_machine`. The machine has no swap or high
+/// The figures are those of `procfs_computer`. The computer has no swap or high
 /// memory, and keeps no shared-memory or buffer accounting, so those fields are
 /// zero. Sizes are in bytes (`mem_unit` 1); `process_wire::write_sysinfo`
 /// rescales them when a wasm32 caller's 32-bit fields cannot hold them, as
 /// Linux does for 32-bit callers.
 pub fn sys_sysinfo(host: &mut dyn HostIO) -> Result<KernelSysinfo, Errno> {
-    let machine = crate::procfs_machine::Machine::read(None, host)?;
+    let computer = crate::procfs_computer::Computer::read(None, host)?;
     Ok(KernelSysinfo {
-        uptime: machine.uptime_ns / 1_000_000_000,
-        loads: machine.usage.loads.map(u64::from),
-        totalram: machine.usage.total_ram,
-        freeram: machine.usage.free_ram,
+        uptime: computer.uptime_ns / 1_000_000_000,
+        loads: computer.usage.loads.map(u64::from),
+        totalram: computer.usage.total_ram,
+        freeram: computer.usage.free_ram,
         sharedram: 0,
         bufferram: 0,
         totalswap: 0,
         freeswap: 0,
         // Linux's `procs` is a u16 too, and saturates the same way.
-        procs: u16::try_from(machine.tasks).unwrap_or(u16::MAX),
+        procs: u16::try_from(computer.tasks).unwrap_or(u16::MAX),
         totalhigh: 0,
         freehigh: 0,
         mem_unit: 1,
@@ -24038,7 +24038,7 @@ pub(crate) mod tests {
         };
         let info = |src, dst| ipv4_packet_info(&datagram(src, dst));
 
-        // Unicast from another machine arrives on eth0 for its destination.
+        // Unicast from another computer arrives on eth0 for its destination.
         assert_eq!(info([10, 88, 0, 5], [10, 88, 0, 2]), [2, 0, 0, 0, 10, 88, 0, 2, 10, 88, 0, 2]);
         // Any 127/8 destination is loopback, and replies come from it.
         assert_eq!(info([127, 0, 0, 1], [127, 0, 0, 2]), [1, 0, 0, 0, 127, 0, 0, 2, 127, 0, 0, 2]);
@@ -24075,7 +24075,7 @@ pub(crate) mod tests {
         assert_eq!(sys_recvfrom(&mut proc, &mut host, receiver, &mut buf, 0, &mut from), Ok((3, 16)));
         assert_eq!(&from[4..8], &[127, 0, 0, 3]);
 
-        // Not one of the machine's addresses.
+        // Not one of the computer's addresses.
         assert_eq!(send(&mut proc, &mut host, Some([192, 0, 2, 1]), 0), Err(Errno::ENETUNREACH));
         // No interface 9. Naming eth0 doesn't reroute a loopback datagram,
         // but a loopback source can't leave through it.
@@ -34095,7 +34095,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn process_lock_close_and_exit_cleanup_use_machine_manager() {
+    fn process_lock_close_and_exit_cleanup_use_computer_manager() {
         let mut proc = Process::new(1);
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
@@ -35674,7 +35674,7 @@ pub(crate) mod tests {
         sender_ofd.set_status_flags_raw(O_RDWR | O_NONBLOCK);
         sender_ofd.set_owner_pid(9_999);
 
-        // Closing the sender is not the final machine reference while the
+        // Closing the sender is not the final computer reference while the
         // descriptor is queued, so OFD/flock ownership must remain live.
         sys_close_with_locks(&mut sender, &mut locks, &mut host, sender_fd).unwrap();
         assert_eq!(locks.len(), 1);
@@ -38401,7 +38401,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_connection_leaves_the_machine_from_its_own_address_only() {
+    fn a_connection_leaves_the_computer_from_its_own_address_only() {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -39344,7 +39344,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn inet_bind_refuses_an_address_the_machine_does_not_own() {
+    fn inet_bind_refuses_an_address_the_computer_does_not_own() {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(9071);
         let mut host = MockHostIO::new();
@@ -39357,7 +39357,7 @@ pub(crate) mod tests {
             // The refusal leaves the socket unbound, so it can still bind.
             assert_eq!(sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([127, 0, 0, 9])), Ok(()));
         }
-        // Without a configured interface, its old address is not the machine's.
+        // Without a configured interface, its old address is not the computer's.
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         assert_eq!(
             sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 2])),
@@ -39366,7 +39366,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_is_sent_to_the_machines_own_address_stays_there() {
+    fn what_is_sent_to_the_computers_own_address_stays_there() {
         use wasm_posix_shared::socket::*;
         let own = [10, 0, 2, 15];
         let mut proc = Process::new(9074);
@@ -39425,7 +39425,7 @@ pub(crate) mod tests {
             result
         };
         // The wildcard, the limited broadcast address and every multicast
-        // group, 224.0.0.0/4, are the machine's with or without an interface.
+        // group, 224.0.0.0/4, are the computer's with or without an interface.
         // The addresses just outside the multicast range are not.
         for (ip, result) in [
             ([0, 0, 0, 0], Ok(())),
@@ -41651,7 +41651,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn multicast_with_no_hops_stays_on_the_machine() {
+    fn multicast_with_no_hops_stays_on_the_computer() {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(9065);
         let mut host = MockHostIO::new();
@@ -41727,8 +41727,8 @@ pub(crate) mod tests {
     const NETWORK_ADDRESS: [u8; 4] = [10, 89, 0, 2];
 
     /// A process with a UDP socket on `port` of each address in `bound`, on
-    /// a machine whose network answers `answer`; and a sender.
-    fn machine_with_udp_sockets(pid: u32, port: u16, bound: &[[u8; 4]], answer: Result<(), Errno>) -> (Process, MockHostIO, Vec<i32>, i32) {
+    /// a computer whose network answers `answer`; and a sender.
+    fn computer_with_udp_sockets(pid: u32, port: u16, bound: &[[u8; 4]], answer: Result<(), Errno>) -> (Process, MockHostIO, Vec<i32>, i32) {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(pid);
         let mut host = MockHostIO::new();
@@ -41760,9 +41760,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_datagram_for_the_machines_own_address_stays_on_the_machine() {
+    fn a_datagram_for_the_computers_own_address_stays_on_the_computer() {
         let (mut proc, mut host, receivers, sender) =
-            machine_with_udp_sockets(9067, 6067, &[[0; 4]], Err(Errno::EHOSTUNREACH));
+            computer_with_udp_sockets(9067, 6067, &[[0; 4]], Err(Errno::EHOSTUNREACH));
         let own = udp_destination(NETWORK_ADDRESS, 6067);
         assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"me", 0, &own), Ok(2));
         assert_eq!(received_from(&mut proc, &mut host, receivers[0]), Ok((b"me".to_vec(), NETWORK_ADDRESS)));
@@ -41776,12 +41776,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_broadcast_reaches_the_machines_own_sockets_when_it_is_alone() {
+    fn a_broadcast_reaches_the_computers_own_sockets_when_it_is_alone() {
         use wasm_posix_shared::socket::*;
         const ALL: [u8; 4] = [255; 4];
         for (pid, to) in [(9068, ALL), (9069, [10, 89, 0, 255])] {
             let (mut proc, mut host, receivers, sender) =
-                machine_with_udp_sockets(pid, 6068, &[[0; 4], to, [127, 0, 0, 1]], Err(Errno::EHOSTUNREACH));
+                computer_with_udp_sockets(pid, 6068, &[[0; 4], to, [127, 0, 0, 1]], Err(Errno::EHOSTUNREACH));
             let everyone = udp_destination(to, 6068);
             assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"all", 0, &everyone), Err(Errno::EACCES));
             sys_setsockopt(&mut proc, sender, SOL_SOCKET, SO_BROADCAST, 1).unwrap();
@@ -41804,11 +41804,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn multicast_reaches_the_machines_own_members_when_it_is_alone() {
+    fn multicast_reaches_the_computers_own_members_when_it_is_alone() {
         use wasm_posix_shared::socket::*;
         let group = [224, 0, 0, 26];
         let (mut proc, mut host, receivers, sender) =
-            machine_with_udp_sockets(9070, 6070, &[[0; 4]], Err(Errno::EHOSTUNREACH));
+            computer_with_udp_sockets(9070, 6070, &[[0; 4]], Err(Errno::EHOSTUNREACH));
         sys_setsockopt_ipv4_multicast(&mut proc, receivers[0], IP_ADD_MEMBERSHIP, group, NETWORK_ADDRESS, None).unwrap();
         let to = udp_destination(group, 6070);
         assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"some", 0, &to), Ok(4));
@@ -41819,7 +41819,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn multicast_leaves_from_an_address_of_this_machine() {
+    fn multicast_leaves_from_an_address_of_this_computer() {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(9055);
         let mut host = MockHostIO::new();
@@ -45049,7 +45049,7 @@ pub(crate) mod tests {
     }
 
     /// As `every_unix_stream_change_wakes_its_in_thread_sleepers`, for TCP
-    /// within the machine, whose shutdowns keep both pipes and whose close
+    /// within the computer, whose shutdowns keep both pipes and whose close
     /// can reset the connection (`SO_LINGER` with no time).
     #[cfg(feature = "direct-entry")]
     #[test]
@@ -45128,7 +45128,7 @@ pub(crate) mod tests {
     }
 
     /// Which stream sockets are kernel pipes: those with a peer outside the
-    /// machine, a forked copy included, as well as those with one inside.
+    /// computer, a forked copy included, as well as those with one inside.
     #[test]
     fn connected_stream_sockets_are_pipes() {
         use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
@@ -45250,7 +45250,7 @@ pub(crate) mod tests {
         let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
         sys_epoll_ctl(&mut proc, ep, 1, counter, events, 0).unwrap();
         assert!(owned());
-        // TCP within the machine: pipes and an accept queue.
+        // TCP within the computer: pipes and an accept queue.
         let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
         for fd in [client, server, listener] {
             sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
@@ -51851,7 +51851,7 @@ impl HostIO for NetMock {
     }
 
     #[test]
-    fn test_inet6_udp_bind_is_machine_scoped_and_truthfully_v6only() {
+    fn test_inet6_udp_bind_is_computer_scoped_and_truthfully_v6only() {
         let mut first = Process::new(9037);
         let mut second = Process::new(9038);
         let mut host = MockHostIO::new();
@@ -52524,7 +52524,7 @@ impl HostIO for NetMock {
     }
 
     #[test]
-    fn inet_stream_connect_to_this_host_stays_on_the_machine() {
+    fn inet_stream_connect_to_this_host_stays_on_the_computer() {
         let mut proc = Process::new(9091);
         let mut host = MockHostIO::new();
         use wasm_posix_shared::socket::*;
@@ -52540,7 +52540,7 @@ impl HostIO for NetMock {
 
         // A V6ONLY wildcard listener takes no IPv4 connection, so the
         // wildcard and the rest of the loopback network are refused here
-        // instead of leaving the machine.
+        // instead of leaving the computer.
         let mut v6_any = [0u8; 28];
         v6_any[0] = AF_INET6 as u8;
         v6_any[2..4].copy_from_slice(&port.to_be_bytes());
@@ -57516,7 +57516,7 @@ impl HostIO for RelSymlinkMock {
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack), Ok(8));
         let answered = crate::device_notice::DeviceNotice {
-            kind: wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST,
+            kind: wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST,
             id: 1,
             status: 0,
         };
@@ -59348,7 +59348,7 @@ impl HostIO for RelSymlinkMock {
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for gpu in [false, true] {
-            // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+            // A GPU bo is a kgpu bo, which only a kgpu display computer has.
             let _display = gpu.then(crate::dri::kgpu::DisplayGuard::on);
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
@@ -59942,7 +59942,7 @@ impl HostIO for RelSymlinkMock {
         use wasm_posix_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
-        // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+        // A GPU bo is a kgpu bo, which only a kgpu display computer has.
         let _display = crate::dri::kgpu::DisplayGuard::on();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -63114,7 +63114,7 @@ impl HostIO for RelSymlinkMock {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
-        // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+        // A GPU bo is a kgpu bo, which only a kgpu display computer has.
         let _display = crate::dri::kgpu::DisplayGuard::on();
 
         let mut proc = Process::new(1);
@@ -65895,10 +65895,10 @@ impl HostIO for RelSymlinkMock {
         assert!(sys_open(&mut proc2, &mut host, b"/dev/input/event0", O_RDONLY, 0).is_ok());
     }
 
-    /// What a person does with the machine belongs to root and the group of the
+    /// What a person does with the computer belongs to root and the group of the
     /// device. No way of opening it gets around that.
     #[test]
-    fn only_root_and_its_group_open_a_device_of_the_person_at_the_machine() {
+    fn only_root_and_its_group_open_a_device_of_the_person_at_the_computer() {
         use crate::devfs::{AUDIO_GID, INPUT_GID, VIDEO_GID};
         let _mice = MICE_OWNER_LOCK.lock().unwrap();
         let _framebuffer = crate::framebuffer::lock_device_for_test();
@@ -67305,7 +67305,7 @@ impl HostIO for RelSymlinkMock {
             let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::streams;
-            use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+            use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
             let mut proc = Process::new(9);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
             let mut host = MockHostIO::new();
@@ -67337,7 +67337,7 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(sys_read(&mut proc, &mut host, fd, &mut drain), Ok(65536));
             // The request that had more goes on when there is room.
             streams::collect();
-            let goes_on = |request| crate::device_notice::DeviceNotice { kind: KIND_MACHINE_REQUEST, id: request, status: 0 };
+            let goes_on = |request| crate::device_notice::DeviceNotice { kind: KIND_COMPUTER_REQUEST, id: request, status: 0 };
             assert_eq!(crate::device_notice::take(8), [goes_on(1)]);
             // A clean end is end-of-file.
             streams::end_input(31, false).unwrap();
@@ -67434,7 +67434,7 @@ impl HostIO for RelSymlinkMock {
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::outputs;
             use crate::exchange::streams;
-            use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+            use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
             use crate::xattr::{sys_setxattr, XattrTarget};
             let mut proc = Process::new(11);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
@@ -67464,7 +67464,7 @@ impl HostIO for RelSymlinkMock {
             let writer = sys_open(&mut proc, &mut host, published, O_WRONLY | O_NONBLOCK, 0).unwrap();
             assert_eq!(sys_write(&mut proc, &mut host, writer, b"frame"), Ok(5));
             streams::collect();
-            let goes_on = crate::device_notice::DeviceNotice { kind: KIND_MACHINE_REQUEST, id: 5, status: 0 };
+            let goes_on = crate::device_notice::DeviceNotice { kind: KIND_COMPUTER_REQUEST, id: 5, status: 0 };
             assert_eq!(crate::device_notice::take(8), [goes_on]);
             assert_eq!(streams::read_output(5, &output, &mut buf), Ok(5));
             assert_eq!(&buf[..5], b"frame");
@@ -68050,7 +68050,7 @@ impl HostIO for RelSymlinkMock {
 
         const KMSG: &[u8] = b"/dev/kmsg";
 
-        /// Take the machine-global ring for one test and start it empty.
+        /// Take the computer-global ring for one test and start it empty.
         /// `clear` keeps `seq` counting up, so tests read their records'
         /// numbers from `push` rather than assuming zero.
         fn lock_ring() -> (std::sync::MutexGuard<'static, ()>, &'static mut KmsgRing) {
@@ -68541,7 +68541,7 @@ impl HostIO for RelSymlinkMock {
             let mut host = MockHostIO::new();
             let reader = sys_open(&mut proc, &mut host, b"/dev/kmsg", O_RDONLY | O_NONBLOCK, 0).unwrap();
             let console = sys_open(&mut proc, &mut host, CONSOLE, O_WRONLY, 0).unwrap();
-            // Anything the write path logged would land in the machine-global
+            // Anything the write path logged would land in the computer-global
             // ring while it is selected; nothing may.
             with_global_ring_selected(|| {
                 sys_write(&mut proc, &mut host, console, b"<0>forged kernel panic\n").unwrap();
@@ -68965,7 +68965,7 @@ impl HostIO for RelSymlinkMock {
         }
 
         #[test]
-        fn gpu_bo_on_display_machine_is_kgpu_tier() {
+        fn gpu_bo_on_display_computer_is_kgpu_tier() {
             let _r = registry();
             let _display = DisplayGuard::on();
             let mut proc = Process::new(1);
@@ -68982,7 +68982,7 @@ impl HostIO for RelSymlinkMock {
         }
 
         #[test]
-        fn gpu_bo_off_display_machine_is_enodev() {
+        fn gpu_bo_off_display_computer_is_enodev() {
             // Without a kgpu display there is no GPU device to hold a GPU
             // BO, since the Rust GPU switch removed the host-texture tier.
             let _r = registry();
@@ -69120,7 +69120,7 @@ impl HostIO for RelSymlinkMock {
 
         fn dumb_refusals_logged(pid: u32) -> usize {
             let needle = alloc::format!(
-                "kandelo: a dumb buffer on a kgpu display machine needs a process in the GPU's memory group (pid {pid}); \
+                "kandelo: a dumb buffer on a kgpu display computer needs a process in the GPU's memory group (pid {pid}); \
                  start the program from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
                  or with `kandelo-memgroup` in the group that has the GPU");
             let needle = needle.as_bytes();
@@ -69130,7 +69130,7 @@ impl HostIO for RelSymlinkMock {
         }
 
         #[test]
-        fn ordinary_dumb_buffer_refused_on_display_machine() {
+        fn ordinary_dumb_buffer_refused_on_display_computer() {
             // Slice 7 Task 3, Gate 7 ruling: an ordinary process's dumb
             // buffer has no memory-group storage, which is all the GPU
             // worker scans out, so it would show black. CREATE_DUMB refuses

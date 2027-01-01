@@ -144,7 +144,7 @@ helper from their own sources and run it to write headers or data files the
 program reads, so the helper's answers have to be the target's: type sizes,
 struct layouts, the OS name. Built for the build machine, it answers for the
 build machine instead. Do not patch the layouts to agree; build the whole
-project inside a Kandelo machine, where the helper is a wasm32 program like the
+project inside a Kandelo computer, where the helper is a wasm32 program like the
 one it serves (see [Building inside Kandelo](package-management.md#building-inside-kandelo)).
 NetHack's `makedefs`, `dgn_comp`, `lev_comp` and `dlb` run this way: see
 `packages/registry/nethack/`, whose build machine script only prepares the
@@ -315,7 +315,7 @@ the check and `abi/program-extensions.json` (which it reads) as build
 inputs, so a change to either re-keys the package. EGL and GLES are
 wasm32 only.
 
-A GL program runs in its machine's memory group, so it shares memory with
+A GL program runs in its computer's memory group, so it shares memory with
 every other program there, and they must trust one another
 ([kgpu security model](architecture.md#security-model)).
 
@@ -653,7 +653,7 @@ const host = new NodeComputer({
   onStderr: (_pid, data) => { process.stderr.write(data); },
 });
 // "default" is the image that comes with Kandelo. It can also be the bytes of
-// an image, { file: path }, or "host": then programs see this computer's files.
+// an image, { file: path }, or "host": then programs see the files of the host system.
 await host.start({ from: "default" });
 
 // A program is a path in the computer, or its bytes.
@@ -664,7 +664,7 @@ await host.destroy();
 
 `start` and `spawn` are the same as in the
 [browser](#browserkernel-api). The options of the constructor are about the
-machine: its memory, its network and the host directories that it mounts.
+computer: its memory, its network and the host directories that it mounts.
 
 ## What The Host Package Gives
 
@@ -738,10 +738,10 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `onHostDiagnostic` | both | Gets messages of Kandelo itself that are no output of a program |
 | `onStdout` | both | Gets what programs write to standard output |
 | `onStderr` | both | Gets what programs write to standard error |
-| `enableTcpNetwork` | Node.js | Programs reach the network of this computer over TCP |
+| `enableTcpNetwork` | Node.js | Programs reach the network of the host system over TCP |
 | `enableUdpNetwork` | Node.js | And over UDP |
-| `publishTcpListeners` | Node.js | Servers in the computer can be reached from this computer's network |
-| `extraMounts` | Node.js | Directories of this computer that programs see. Nobody is told when [other programs change them](architecture.md#changes-that-outside-programs-make-are-not-reported) |
+| `publishTcpListeners` | Node.js | Servers in the computer can be reached from the network of the host system |
+| `extraMounts` | Node.js | Directories of the host system that programs see. Nobody is told when [programs outside Kandelo change them](architecture.md#changes-that-outside-programs-make-are-not-reported) |
 | `sdkToolDelegation` | Node.js | [Compilers run natively](sdk-guide.md#turning-it-on) |
 | `corsProxy` | browser | A proxy through which programs reach other sites |
 
@@ -749,7 +749,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 
 | Option | Where | What it says |
 |---|---|---|
-| `from` | both | The image: `"default"`, bytes or a file; `"host"` on Node.js for the files of this computer; `"disk"` in a browser for a saved computer |
+| `from` | both | The image: `"default"`, bytes or a file; `"host"` on Node.js for the files of the host system; `"disk"` in a browser for a saved computer |
 | `kernel` | both | The kernel's file, if not the one of the package |
 | `nosuid` | both | Ignore set-user-ID and set-group-ID bits in the image |
 | `lazyFiles.urlBase` | both | Where relative addresses in the image begin |
@@ -783,9 +783,9 @@ computer.onPtyOutput(pid, () => {});
 
 ### What is not in the package
 
-Behind each computer is a machine with much more, such as displays, the
-Inspector's data, network sessions and counters for tests. Code in this
-repository gets it with `internals(computer)` (`host/src/owner/internals.ts`), and
+Behind each computer is much more, such as displays, the Inspector's data,
+network sessions and counters for tests. Code in this repository gets it with
+`internals(computer)` (`host/src/owner/internals.ts`), and
 gives internal options as the second argument of the constructor. Add a member
 to the classes, and to the lists above, only if somebody outside needs it: each
 is a promise.
@@ -934,11 +934,11 @@ kernel.ptyResize(pid, rows, cols)    // Resize PTY
 kernel.ptyClose(pid)                 // Close PTY: the program gets SIGHUP
 kernel.onPtyOutput(pid, callback)    // Receive PTY output, also what came before
 
-// Connect to a server in the machine, for clients on the page such as MySQL's
+// Connect to a server in the computer, for clients on the page such as MySQL's
 await kernel.whenListening(port)
 const { readable, writable, abort } = await kernel.connectToGuest(port)
 
-// Ask a web server in the machine, as the service worker's bridge does
+// Ask a web server in the computer, as the service worker's bridge does
 const { status, headers, body } = await kernel.fetchInKernel(port, { method, url, headers, body })
 
 // Cleanup
@@ -995,7 +995,7 @@ import { setupServiceWorkerFetchBridge } from "../../lib/init/sw-bridge-fetch";
 const SCOPE = import.meta.env.BASE_URL;
 
 // Registers the service worker, and answers the requests that it intercepts
-// from port 8080 of the machine.
+// from port 8080 of the computer.
 const web = await setupServiceWorkerFetchBridge(
   SCOPE + "service-worker.js", SCOPE, kernel, 8080, sessionId);
 
@@ -1014,7 +1014,7 @@ script-directory scope. Do not use `Service-Worker-Allowed` to broaden a
 worker to `/` or a sibling deployment. Bridge authority, cookies,
 cross-origin-isolation retry state, and the lazy VFS cache belong to that one
 scope. The origin-wide Kandelo theme preference is separate UI state and is
-not part of the bridge or machine. See
+not part of the bridge or computer. See
 [Directory-scoped production hosting](browser-support.md#directory-scoped-production-hosting)
 for the complete hosting and troubleshooting contract.
 
@@ -1196,7 +1196,7 @@ mkdir -p "$BUILD_DIR"
 
 ### 4. Verify locally
 
-Try the package in a machine first, without building the whole shell.
+Try the package in a computer first, without building the whole shell.
 Once the canonical shell declares its owned files and locks the dependency
 in `packages/registry/shell/package.toml`, compose a partial shell carrying
 the rootfs base and your selected package.
@@ -1204,7 +1204,7 @@ the rootfs base and your selected package.
 ```bash
 ./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
-./run.sh browser --partial                # boot it as its own gallery machine
+./run.sh browser --partial                # boot it as its own gallery computer
 ```
 
 Iterate there. The members come from the shared cache, so a fresh worktree
@@ -1407,7 +1407,7 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | libxkbregistry | `packages/registry/libxkbregistry/build-libxkbregistry.sh` | meson bypass | The `rxkb_*` half of libxkbcommon 1.7.0 (one TU against libxml2), split into its own package so adding it does not re-key libxkbcommon and cascade a rebuild through gtk3 and every compositor consumer. Waybar's `hyprland/language` module links it |
 | fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
 | waybar | `packages/registry/waybar/build-waybar.sh` | meson bypass | 0.14.0, the O2 gate's bar: core + the dependency-free compositor module families (hyprland, sway, river, dwl, niri, wayfire, wlr-taskbar) + `simpleclock`. The `is_linux` modules (battery, cpu, memory, systemd units) stay out — their headers are guarded on `__linux__`, which wasm32-unknown-unknown does not define, and nothing here serves `/proc`, `/sys` or logind. `src/glib-static-init.c` forces glib's initializer ahead of gobject's with a priority-101 constructor: upstream relies on shared-library load order for that, which a static link does not have |
-| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer on `kandelo-gl`, so it needs a kgpu display machine (the ffplay and FFmpeg video computers); on any other machine `eglInitialize` fails with one `kandelo-gl:` diagnostic |
+| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every computer. ffplay draws through SDL2's GLES2 renderer on `kandelo-gl`, so it needs a kgpu display computer (the ffplay and FFmpeg video computers); on any other computer `eglInitialize` fails with one `kandelo-gl:` diagnostic |
 
 ## Callback signatures across GLib and GTK dispatch
 
@@ -1713,7 +1713,7 @@ first diagnostic and a symbolized trace before changing resource limits.
   normal optimization on the main thread. Keep the full optimization and
   admission path; this is not a default requirement for all packages.
 - **Browser executable-memory allocation failure:** Record the engine
-  diagnostic and compare a fresh machine with repeated tool invocations.
+  diagnostic and compare a fresh computer with repeated tool invocations.
   Compiled code consumes an engine-managed arena separate from guest
   linear memory. See the documented
   [Firefox executable-code limit](browser-support.md#firefox-executable-code-limit).

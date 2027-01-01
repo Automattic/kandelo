@@ -34,8 +34,8 @@ import {
   readExchangeEvents,
   readOffered,
 } from "../shared/exchange-host";
-import { ERRNO, MACHINE_REQUEST_WIRE } from "../generated/abi";
-import { joinPieces, MACHINE_REQUEST, MachineRequestError } from "../shared/request-record";
+import { ERRNO, COMPUTER_REQUEST_WIRE } from "../generated/abi";
+import { joinPieces, COMPUTER_REQUEST, ComputerRequestError } from "../shared/request-record";
 
 /** One file or directory the host offers. */
 export interface ExchangeItem {
@@ -117,7 +117,7 @@ export interface ExchangeStats {
 
 /** How the controller talks to the kernel. */
 export interface ExchangeTransport {
-  /** Rejects with a `MachineRequestError` if the kernel refuses. */
+  /** Rejects with a `ComputerRequestError` if the kernel refuses. */
   ask(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]>;
   /** Gives `listener` each part of an answer that goes on, until the function it returns is called. */
   follow(kind: number, listener: (pieces: Uint8Array[]) => void): () => void;
@@ -125,7 +125,7 @@ export interface ExchangeTransport {
 }
 
 const READ_CHUNK_BYTES = 64 * 1024;
-const { goesOn: GOES_ON, ends: ENDS, fails: FAILS } = MACHINE_REQUEST_WIRE.exchange;
+const { goesOn: GOES_ON, ends: ENDS, fails: FAILS } = COMPUTER_REQUEST_WIRE.exchange;
 
 const DEFAULT_CONSUMER_TIMEOUT_MS = 30_000;
 
@@ -187,7 +187,7 @@ export class ExchangeController {
 
   /** Ask the kernel for its consumer state now. */
   async consumerState(): Promise<ExchangeConsumerState> {
-    const state = readConsumer(await this.#transport.ask(MACHINE_REQUEST.consumer, ""));
+    const state = readConsumer(await this.#transport.ask(COMPUTER_REQUEST.consumer, ""));
     this.#setConsumer(state);
     return state;
   }
@@ -206,7 +206,7 @@ export class ExchangeController {
     if (this.#interest++ > 0) return;
     try {
       this.#stopFollowing = this.#transport.follow(
-        MACHINE_REQUEST.watchExchange, (pieces) => { this.handleEvents(readExchangeEvents(pieces)); });
+        COMPUTER_REQUEST.watchExchange, (pieces) => { this.handleEvents(readExchangeEvents(pieces)); });
     } catch { /* The kernel is gone: nothing happens any more. */ }
   }
 
@@ -256,11 +256,11 @@ export class ExchangeController {
     try {
       const body = encodeOffer(entries);
       offered = readOffered(await this.#transport.ask(
-        MACHINE_REQUEST.offerFiles, options.source ?? "api", [0, body.byteLength], body));
+        COMPUTER_REQUEST.offerFiles, options.source ?? "api", [0, body.byteLength], body));
     } catch (error) {
       this.#dropSources(sources);
       this.#endInterest();
-      if (error instanceof MachineRequestError) throw offerFailure(error.errno);
+      if (error instanceof ComputerRequestError) throw offerFailure(error.errno);
       if (error instanceof RangeError) throw offerFailure(ERRNO.EINVAL);
       throw error;
     }
@@ -294,7 +294,7 @@ export class ExchangeController {
       settled,
       released,
       cancel: () => {
-        this.#tell(MACHINE_REQUEST.cancelOffer, id);
+        this.#tell(COMPUTER_REQUEST.cancelOffer, id);
       },
     };
     // It can be aborted at any time from here on, and may be already.
@@ -344,13 +344,13 @@ export class ExchangeController {
     if (options.signal.aborted) return;
     this.#listener = { callback, signal: options.signal };
     this.#beginInterest();
-    this.#tell(MACHINE_REQUEST.acceptOutputs, "", [1]);
+    this.#tell(COMPUTER_REQUEST.acceptOutputs, "", [1]);
     options.signal.addEventListener(
       "abort",
       () => {
         if (this.#listener?.signal === options.signal) this.#listener = null;
         for (const lease of this.#leases.values()) lease.abort.abort();
-        this.#tell(MACHINE_REQUEST.acceptOutputs, "", [0]);
+        this.#tell(COMPUTER_REQUEST.acceptOutputs, "", [0]);
         this.#endInterest();
       },
       { once: true },
@@ -463,7 +463,7 @@ export class ExchangeController {
     const reader = this.#streams.get(source);
     if (reader === undefined) return;
     const give = (bytes: Uint8Array, then: number) => this.#transport.ask(
-      MACHINE_REQUEST.feedStream, "", [Number(source), bytes.byteLength, then], bytes);
+      COMPUTER_REQUEST.feedStream, "", [Number(source), bytes.byteLength, then], bytes);
     try {
       while (this.#streams.get(source) === reader) {
         let next: ReadableStreamReadResult<Uint8Array>;
@@ -517,15 +517,15 @@ export class ExchangeController {
       async pull(controller) {
         try {
           // The answer comes when the guest has written something, or at the end.
-          const chunk = joinPieces(await transport.ask(MACHINE_REQUEST.readOutput, id, [0, READ_CHUNK_BYTES]));
+          const chunk = joinPieces(await transport.ask(COMPUTER_REQUEST.readOutput, id, [0, READ_CHUNK_BYTES]));
           if (chunk.byteLength > 0) {
             controller.enqueue(chunk);
             return;
           }
-          const end = await transport.ask(MACHINE_REQUEST.outputEnd, id).then(
+          const end = await transport.ask(COMPUTER_REQUEST.outputEnd, id).then(
             (pieces) => new TextDecoder().decode(joinPieces(pieces)),
             (error: unknown) => {
-              if (error instanceof MachineRequestError && error.errno === ERRNO.ENODATA) return null;
+              if (error instanceof ComputerRequestError && error.errno === ERRNO.ENODATA) return null;
               throw error;
             },
           );
@@ -558,7 +558,7 @@ export class ExchangeController {
       if (lease.released) return;
       lease.released = true;
       this.#leases.delete(id);
-      this.#tell(MACHINE_REQUEST.releaseOutput, id);
+      this.#tell(COMPUTER_REQUEST.releaseOutput, id);
     };
     const maybeRelease = () => {
       if (lease.scopeSettled && lease.openStreams === 0) release();
@@ -608,7 +608,7 @@ export class ExchangeController {
             const length = Math.min(READ_CHUNK_BYTES, end - position);
             let bytes: Uint8Array;
             try {
-              bytes = joinPieces(await transport.ask(MACHINE_REQUEST.readOutput, id, [position, length]));
+              bytes = joinPieces(await transport.ask(COMPUTER_REQUEST.readOutput, id, [position, length]));
             } catch (error) {
               controller.error(readFailure(error));
               close();
@@ -647,7 +647,7 @@ export class ExchangeController {
 }
 
 function readFailure(error: unknown): unknown {
-  if (!(error instanceof MachineRequestError)) return error;
+  if (!(error instanceof ComputerRequestError)) return error;
   return error.errno === ERRNO.ENOENT ? new Error("the exchange lease on this output has ended")
     : new Error(`exchange output read failed with errno ${error.errno}`);
 }
@@ -663,9 +663,9 @@ function streamEnd(text: string | null): Error | null {
 function offerFailure(errno: number): ExchangeOfferError {
   switch (errno) {
     case ERRNO.ENXIO:
-      return new ExchangeOfferError("unavailable", "this machine has no exchange agent and no consumer");
+      return new ExchangeOfferError("unavailable", "this computer has no exchange agent and no consumer");
     case ERRNO.ENOSPC:
-      return new ExchangeOfferError("quota", "the machine's exchange limits are reached");
+      return new ExchangeOfferError("quota", "the computer's exchange limits are reached");
     case ERRNO.EINVAL:
     case ERRNO.EEXIST:
       return new ExchangeOfferError("invalid-name", "the kernel refused a name or entry");

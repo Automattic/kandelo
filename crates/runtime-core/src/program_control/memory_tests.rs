@@ -65,7 +65,7 @@ const ENOMEM: u32 = Errno::ENOMEM as u32;
 const EAGAIN: u32 = Errno::EAGAIN as u32;
 
 #[test]
-fn programs_get_memory_until_the_machine_has_no_more() {
+fn programs_get_memory_until_the_computer_has_no_more() {
     let mut host = Host::new(3, 100);
     host.start(1, 40);
     host.start(2, 40);
@@ -269,7 +269,7 @@ fn a_timer_that_was_replaced_changes_nothing() {
 }
 
 #[test]
-fn a_machine_that_shuts_down_makes_nothing_more() {
+fn a_computer_that_shuts_down_makes_nothing_more() {
     let mut host = Host::new(1000, 100_000);
     host.start(1, 4096);
     host.end(1, 4096);

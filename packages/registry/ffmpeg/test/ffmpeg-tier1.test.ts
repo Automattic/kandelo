@@ -22,7 +22,7 @@ describe.skipIf(!ffmpeg || !ffprobe)("ffmpeg tier 1: bit-exact against native n9
 
   it("names no build-machine path in its configuration", async () => {
     // FFmpeg prints its configure arguments; they must not carry the
-    // builder's cache paths (the build would differ per machine).
+    // builder's cache paths (the build would differ per computer).
     const r = await run(ffmpeg!, ["ffmpeg", "-hide_banner", "-buildconf"]);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).toContain("--enable-libxml2");

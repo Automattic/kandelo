@@ -2,8 +2,8 @@ kind = "program"
 name = "nethack"
 version = "3.6.7"
 kernel_abi = 7
-# NetHack builds inside a Kandelo machine (build-nethack.sh): the kernel and
-# the build image are the machine it runs in.
+# NetHack builds inside a Kandelo computer (build-nethack.sh): the kernel and
+# the build image are the computer it runs in.
 depends_on = ["ncurses@6.5", "kernel@0.1.0", "kandelo-build-image@0.1.0"]
 
 [source]

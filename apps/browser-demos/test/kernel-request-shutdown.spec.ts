@@ -38,16 +38,16 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
           super(url, options);
           this.addEventListener("message", event => {
             const message = event.data;
-            if ((message?.type !== "response" && message?.type !== "machine_answer") || !this.blocked.has(message.requestId)) return;
+            if ((message?.type !== "response" && message?.type !== "computer_answer") || !this.blocked.has(message.requestId)) return;
             event.stopImmediatePropagation();
             this.blocked.delete(message.requestId);
-            if (message.type === "machine_answer") heldRead = Array.from(message.pieces.at(-1).slice(-3));
+            if (message.type === "computer_answer") heldRead = Array.from(message.pieces.at(-1).slice(-3));
             if (++heldCount === 2) allHeld();
           }, true);
         }
         override postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions): void {
           const request = message as { type?: string; requestId?: number; record?: Uint8Array; request?: { url?: string } };
-          if ((request.type === "machine_request" && new TextDecoder().decode(request.record).endsWith("/pending")) ||
+          if ((request.type === "computer_request" && new TextDecoder().decode(request.record).endsWith("/pending")) ||
             (request.type === "http_request" && request.request?.url === "/pending")) {
             if (typeof request.requestId !== "number" || this.blocked.size === 2) throw new Error("Invalid shutdown transport fixture request");
             this.blocked.add(request.requestId);

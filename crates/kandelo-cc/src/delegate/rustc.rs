@@ -154,7 +154,7 @@ const TEXT_OPTIONS: &[&str] = &[
 ];
 
 /// Code generation options that name no file the native rustc opens, and
-/// that mean the same on every machine. The linker and its arguments are for
+/// that mean the same on every computer. The linker and its arguments are for
 /// the guest, where it runs.
 const CODEGEN_OPTIONS: &[&str] = &[
     "code-model",

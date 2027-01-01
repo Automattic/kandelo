@@ -17,7 +17,7 @@ import { resolveRunExampleBuiltinPrograms } from "../../examples/run-example-bui
 
 // This file hands each guest a 45s budget via runCentralizedProgram's
 // `timeout`. Vitest's 5s default wall budget is smaller than that, so on any
-// machine slower than a quiet CI runner the wall clock fires first and reports
+// computer slower than a quiet CI runner the wall clock fires first and reports
 // "Test timed out in 5000ms" instead of the guest timeout the test declared.
 // Give the wall budget room to contain the guest budget; the guest timeout
 // still fails the test with its own stdout/stderr diagnostics.

@@ -1,5 +1,5 @@
 import { expect, type FrameLocator } from "../../playwright-test";
-import { gotoInPreview } from "./kandelo-machine";
+import { gotoInPreview } from "./kandelo-computer";
 
 export async function loginToWordPress(frame: FrameLocator, appPrefix: string): Promise<void> {
   await gotoInPreview(frame, appPrefix, "wp-login.php");

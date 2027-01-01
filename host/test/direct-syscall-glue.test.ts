@@ -437,7 +437,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   }
 
   // Transfers on connected stream sockets, Unix ones and TCP within the
-  // machine. In "mixed" the second
+  // computer. In "mixed" the second
   // process of every exchange is on the channel, so each wakeup crosses from
   // one path to the other; the exchanges are lockstep, so a lost one hangs
   // the program. The probe also covers signals, SO_RCVTIMEO, cancellation,
@@ -561,9 +561,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   }
 
   // A server that waits for connections, bytes and room from outside the
-  // machine: the host fills and drains the kernel pipes it waits on.
+  // computer: the host fills and drains the kernel pipes it waits on.
   for (const directSyscalls of [true, false]) {
-    it(`waits for a peer outside the machine with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
+    it(`waits for a peer outside the computer with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
       const program = compileSdkFixture(new URL("./fixtures/direct-syscall-outside.c", import.meta.url), [], { forkInstrument: true });
       let stdout = "", stderr = "";
       const host = new NodeComputer({
@@ -645,7 +645,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   }
 
   // poll, ppoll, epoll_wait and select on pipes, eventfds, Unix sockets and TCP
-  // within the machine, in the
+  // within the computer, in the
   // same three arrangements, with timeouts, signals, cancellation, stopped
   // processes, descriptors closed by another thread, and sets that hold a
   // UDP socket, whose every wait must take the channel.

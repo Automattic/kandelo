@@ -180,16 +180,16 @@ export async function ensureServiceWorkerReady(
  * 2. Registers the service worker at swUrl
  * 3. Verifies the returned registration and waits for its matching controller
  * 4. Sends "init-bridge" message with the bridge's SW port and sessionId
- * 5. Waits for the SW to mint and confirm a machine name + app prefix
+ * 5. Waits for the SW to mint and confirm a computer name + app prefix
  * 6. Returns the ready bridge and the SW-minted name/appPrefix
  *
- * The service worker owns machine naming: the page no longer chooses the app
+ * The service worker owns computer naming: the page no longer chooses the app
  * prefix. It sends only the sessionId and receives the minted `name` and
  * `appPrefix` in the bridge-ready reply.
  *
  * @param swUrl     — URL of the service worker script (e.g. "/demo/service-worker.js")
  * @param scopePath — normalized deployment scope owned by that script
- * @param sessionId — unique id for this Kandelo machine instance; scopes the
+ * @param sessionId — unique id for this Kandelo computer instance; scopes the
  *                    SW cookie jar so sessions never share cookies
  * @returns The initialized bridge with its SW-minted name and appPrefix, or
  *          null if service workers are unavailable
@@ -211,7 +211,7 @@ export async function initServiceWorkerBridge(
   let releaseProof: (() => void) | undefined;
   let holdingProof: Promise<unknown> | undefined;
 
-  // Send bridge port and wait for the SW to mint and confirm the machine name.
+  // Send bridge port and wait for the SW to mint and confirm the computer name.
   try {
     const minted = await new Promise<{ name: string; appPrefix: string }>(
     (resolve, reject) => {

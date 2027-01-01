@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ActiveComputer, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead, ComputerStatus } from "../kernel-host";
 import type { ShellTerminal } from "../panes/Shell";
 import { registerWebMcp, type AppBindings } from "./adapter.ts";
 import type { ModelContextTool } from "./model-context";
@@ -28,7 +28,7 @@ async function mounted() {
   });
   const attached: unknown[][] = [];
   const started: string[] = [];
-  let status: MachineStatus = "running";
+  let status: ComputerStatus = "running";
   const host = {
     getStatus: () => status,
     getProgramsOfOtherVersion: () => false,
@@ -61,7 +61,7 @@ async function mounted() {
   while (!tools.has("kandelo_run_command")) await new Promise(resolve => setTimeout(resolve, 0));
   const call = async (name: string, args: Record<string, unknown>) =>
     JSON.parse(await tools.get(`kandelo_${name}`)!.execute(args, { signal: new AbortController().signal }));
-  return { call, attached, started, dispose, setStatus: (next: MachineStatus) => { status = next; } };
+  return { call, attached, started, dispose, setStatus: (next: ComputerStatus) => { status = next; } };
 }
 
 test("disk image export delegates to Kandelo and returns the staged artifact", async () => {

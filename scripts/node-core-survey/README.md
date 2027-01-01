@@ -25,7 +25,7 @@ scripts/dev-shell.sh node_modules/.bin/tsx scripts/node-core-survey/node-host.ts
 ```
 
 The guest runs the ordinary installed `/usr/bin/node` symlink and CPython.
-The runner and test files live under `/tmp` in the test machine. The installed
+The runner and test files live under `/tmp` in the test computer. The installed
 Python runs Node's `tools/test.py`, including its PTY helper when applicable.
 The Node host captures the image, kernel, lazy asset hashes, actual guest
 profile, process generations, cleanup, and upstream outcomes. The built-in

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import { NodeComputer, type NodeMachine, internals } from '../src/owner/node/computer';
+import { NodeComputer, type NodeComputerInternals, internals } from '../src/owner/node/computer';
 import { resolveBinary } from '../src/shared/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
@@ -224,7 +224,7 @@ it('inspects independent group counters without allocation or double-counting sh
     // goes from write() to its next call, read(), and that can happen between our two
     // readings. In read() it blocks until we send it a byte, further down. So try
     // again until a pair is equal. If reading did change a counter, none ever would be.
-    let usage: Awaited<ReturnType<NodeMachine['getMemoryGroupUsage']>> = [];
+    let usage: Awaited<ReturnType<NodeComputerInternals['getMemoryGroupUsage']>> = [];
     await vi.waitFor(async () => {
       usage = await internals(host!).getMemoryGroupUsage();
       expect(await internals(host!).getMemoryGroupUsage()).toEqual(usage);
@@ -239,7 +239,7 @@ it('inspects independent group counters without allocation or double-counting sh
     expect(await child.exit, stderr).toBe(0);
     // The group ended with its last member: once its image, replica and
     // shared object are retired the kernel drops the backing and the
-    // machine lists no group.
+    // computer lists no group.
     await expect.poll(() => internals(host!).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
     expect(stdout).toContain('grouped-sdk-inspection PASS');
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });

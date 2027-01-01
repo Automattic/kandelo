@@ -18,7 +18,7 @@ use crate::prepared_map::{PreparedEntry, PreparedMap};
 
 // OFD table slots are process-local and reusable, so they cannot identify an
 // open file description across fork or over its lifetime. Keep a separate
-// machine-wide, monotonically increasing identity. Zero is reserved as an
+// computer-wide, monotonically increasing identity. Zero is reserved as an
 // invalid/uninitialized value in serialized process state.
 static LAST_OFD_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -104,7 +104,7 @@ fn release_queued_reference(refs: &mut IoBuffer<(OfdId, u32)>, id: OfdId) -> boo
 
 /// Set when a descriptor close freed a process's open file description but
 /// could not tell whether that was the description's last reference on the
-/// machine (see `note_possibly_orphaned_ofd_locks`).
+/// computer (see `note_possibly_orphaned_ofd_locks`).
 static ORPHANED_OFD_LOCK_CHECK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
@@ -878,7 +878,7 @@ impl SharedInputRing {
 
 #[cfg_attr(test, derive(Clone))]
 pub struct OpenFileDesc {
-    /// Machine-wide identity of this open file description. Independent
+    /// Computer-wide identity of this open file description. Independent
     /// opens receive distinct IDs; dup, fork, and exec preserve an ID.
     pub ofd_id: OfdId,
     /// Stable file-object identity used by advisory locks. Host-backed files
@@ -1538,7 +1538,7 @@ impl OfdTable {
     }
 
     /// Install an open description transferred through SCM_RIGHTS. The queued
-    /// descriptor already owns one machine-wide backing reference, so this
+    /// descriptor already owns one computer-wide backing reference, so this
     /// preserves its identity instead of allocating a new one.
     pub fn prepare_transferred(
         &mut self,
@@ -1634,7 +1634,7 @@ impl OfdTable {
             if count > 0 {
                 ofd.ref_count = count;
             } else {
-                // This clone has not acquired a machine-wide backing
+                // This clone has not acquired a computer-wide backing
                 // reference yet, so dropping an unreferenced local copy must
                 // not run ordinary final-close bookkeeping.
                 *slot = OfdSlot::Free;

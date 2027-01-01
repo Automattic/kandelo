@@ -1,6 +1,6 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachine, machineUrl } from "./support/kandelo-machine";
+import { gotoComputer, computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -16,7 +16,7 @@ async function terminalText(page: import("@playwright/test").Page) {
   return page.locator(".kshell-host:visible .xterm-rows").innerText();
 }
 async function setup(page: import("@playwright/test").Page) {
-  await gotoMachine(page, "shell"); await running(page);
+  await gotoComputer(page, "shell"); await running(page);
   await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
 }
 
@@ -165,7 +165,7 @@ test("invitation metadata is visible while the recipient's real computer is stil
     await context.route("**/pages/kandelo/kernel-host/live-setup.ts*", async route => { await importGate; await route.continue(); });
     await context.route(url => /\.(?:kandelo-disk|vfs(?:\.zst)?)(?:$|\?)/.test(url.href), async route => {
       // Vite's ?url module is JavaScript, needed to mount the UI itself.
-      // Delay only the actual machine image request, not its URL import.
+      // Delay only the actual computer image request, not its URL import.
       if (route.request().resourceType() !== "script") await gate;
       await route.continue();
     });
@@ -207,7 +207,7 @@ test("managed computer startup retains activity invitations and failed joins nev
   const offer: SessionOffer = { version: 1, package: manifest.package, packageVersion: manifest.packageVersion,
     manifestSha256: createHash("sha256").update(bytes).digest("hex"), offer: type.id, values: sessionDefaults(type.fields) };
   offer.presentation = sessionPresentation(manifest, type, offer);
-  const url = new URL(await machineUrl(page, "shell"), baseURL);
+  const url = new URL(await computerUrl(page, "shell"), baseURL);
   url.searchParams.set("network", "abcdefghijklmnopqrstuvwx");
   url.searchParams.set("networkName", "Retained Fireflies");
   url.hash = encodeSessionInvitation(offer);

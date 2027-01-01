@@ -57,7 +57,7 @@ struct Host {
     memory: Option<u64>,
     /// Memories the host was told to make.
     made: Vec<u64>,
-    /// How exec goes on in this machine, if it does.
+    /// How exec goes on in this computer, if it does.
     exec: Option<Exec>,
 }
 
@@ -211,7 +211,7 @@ impl Host {
 
     fn perform(&mut self, record: Record) {
         let Record { kind, task, program, a, b, c } = record;
-        assert!(self.done.is_none(), "{record:?} after the machine shut down");
+        assert!(self.done.is_none(), "{record:?} after the computer shut down");
         if program >= KERNEL_PROGRAMS {
             assert_eq!(task, PID);
             return self.go_on_with_exec(record);
@@ -473,17 +473,17 @@ fn only_the_first_of_two_ends_counts() {
 #[test]
 fn shutdown_ends_every_program_whatever_else_happens() {
     use Behavior::*;
-    let machines: &[&[&[Behavior]]] = &[&[], &[&[Leaves]], &[&[Stuck]], &[&[Leaves, Stuck]], &[&[Leaves], &[Stuck]]];
-    for machine in machines {
+    let computers: &[&[&[Behavior]]] = &[&[], &[&[Leaves]], &[&[Stuck]], &[&[Leaves, Stuck]], &[&[Leaves], &[Stuck]]];
+    for computer in computers {
         for own in [false, true] {
-            let mut host = Host::new(machine);
+            let mut host = Host::new(computer);
             host.pending.push(vec![fact(fact::SHUTDOWN, 0, 0, 0)]);
-            if own && !machine.is_empty() {
+            if own && !computer.is_empty() {
                 host.exits(1, 0);
             }
             explore(host, &|host| {
                 assert_eq!(host.done, Some(0));
-                assert_eq!(host.released.len(), machine.len());
+                assert_eq!(host.released.len(), computer.len());
             });
         }
     }

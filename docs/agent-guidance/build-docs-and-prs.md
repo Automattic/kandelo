@@ -409,6 +409,17 @@ message bodies are different: wrap their prose at 72 columns, leaving
 Markdown tables, code blocks, generated text, and indivisible URLs or
 identifiers intact.
 
+### Names For What Runs Where
+
+- A **computer** is what Kandelo runs: a kernel, its files and its programs.
+- The **host** is our program that runs the kernel, on Node.js, in a browser or
+  with Wasmtime.
+- The **host system** is what is under it: a phone, a laptop, a server. Always
+  use both words. In texts for users, such as the changelog, the page and
+  `docs-site/`, say "your device".
+- A **machine** is none of these. The word is for the build machine, a CPU and
+  the terms of other projects.
+
 ### Comment Decisions, Not Syntax
 
 Add a concise inline `WHY` comment when a reasonable reader can see what the

@@ -212,7 +212,7 @@ class ImportTests(unittest.TestCase):
                 self.assertEqual(request.call_args.args[1], 'framebuffer')
                 self.assertEqual(game.shlex.split(request.call_args.args[0]), ['dos-play', argv[1]])
             # ScummVM's terminal asks for the KMS display, which a display
-            # machine starts grouped.
+            # computer starts grouped.
             with patch.object(game, 'detect', return_value=[scumm]), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
                 self.assertEqual(request.call_args.args, ('scummvm x', 'kms'))
@@ -221,8 +221,8 @@ class ImportTests(unittest.TestCase):
         with patch.object(game.subprocess, 'run', side_effect=FileNotFoundError):
             self.assertFalse(game.request_terminal('dos-play /a', 'framebuffer'))
 
-    def test_scumm_drop_on_any_machine_starts_grouped(self):
-        # Every computer is a kgpu display machine (the Rust GPU switch): a
+    def test_scumm_drop_on_any_computer_starts_grouped(self):
+        # Every computer has a kgpu display (the Rust GPU switch): a
         # SCUMM game dropped anywhere asks the page for a KMS terminal,
         # which starts ScummVM in a memory group.
         root, metadata = self.root / 'files', self.root / 'metadata'
@@ -263,7 +263,7 @@ class ImportTests(unittest.TestCase):
             self.assertIsNone(request.call_args.args[1])
             self.assertTrue(request.call_args.args[0].startswith('game-play '))
 
-    def test_scumm_drop_on_display_machine_uses_plugin_engine(self):
+    def test_scumm_drop_on_display_computer_uses_plugin_engine(self):
         root, metadata = self.root / 'files', self.root / 'metadata'
         root.mkdir(); metadata.mkdir()
         def run(argv, **kwargs):

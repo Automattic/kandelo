@@ -77,7 +77,7 @@
       },
       "guide": {
         "title": "Freeciv",
-        "summary": "Use New Game for single player. For multiplayer, open the Network session panel and start the Freeciv game activity, then share its invite link. Friends open the link and join; the host starts play after everyone has joined. Automatic LAN discovery is unavailable; connections use host:5556. Save games in your home directory; download the save files to keep them beyond this running machine's lifetime.",
+        "summary": "Use New Game for single player. For multiplayer, open the Network session panel and start the Freeciv game activity, then share its invite link. Friends open the link and join; the host starts play after everyone has joined. Automatic LAN discovery is unavailable; connections use host:5556. Save games in your home directory; download the save files to keep them beyond this running computer's lifetime.",
         "groups": []
       },
       "activity": {
@@ -262,7 +262,7 @@
       "requires": ["scummvm", "curl", "unzip", "python-browser-bundle"],
       "identity": {
         "title": "ScummVM",
-        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped game, which ScummVM's detection identifies and starts.",
+        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the computer, and starts it; Load game data takes your own zipped game, which ScummVM's detection identifies and starts.",
         "accent": "#c46a3c",
         "glyph": "G",
         "packages": [
@@ -295,7 +295,7 @@
         {
           "id": "freeware",
           "label": "Play a freeware game",
-          "description": "Pick one of the freeware games the ScummVM project distributes; the machine quits ScummVM, downloads the game from downloads.scummvm.org, verifies it, and starts it",
+          "description": "Pick one of the freeware games the ScummVM project distributes; the computer quits ScummVM, downloads the game from downloads.scummvm.org, verifies it, and starts it",
           "menu": [
             {
               "id": "steel-sky",
@@ -456,7 +456,7 @@
             {
               "id": "broken-sword-25",
               "label": "Broken Sword 2.5: The Return of the Templars",
-              "unavailable": "needs Theora video and Lua, which this ScummVM build leaves out, and its 859 MB archive does not fit the machine's filesystem"
+              "unavailable": "needs Theora video and Lua, which this ScummVM build leaves out, and its 859 MB archive does not fit the computer's filesystem"
             },
             {
               "id": "helga-deep-in-trouble",

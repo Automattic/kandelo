@@ -10,7 +10,7 @@
 // worker's init message, so drained records wait in the ring, and may kill
 // the worker behind the GPU host's back, as a crash would.
 // Results are owned scalars and copied strings, never a guest Memory.
-import { giveInput, reportDisplay } from "../support/machine-requests.ts";
+import { giveInput, reportDisplay } from "../support/computer-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { KernelDriver } from '../../src/kernel/driver';
@@ -40,7 +40,7 @@ const workers: WorkerHandle[] = [];
  * G6), and the renderer is set only once that worker is ready, so holding
  * its init keeps the down state observable for as long as the case needs.
  * `zombie` holds it so that a completion in its window can only be the
- * zombie's: every machine is a display machine, and a restarted worker's
+ * zombie's: every computer is a display computer, and a restarted worker's
  * vblanks complete on their own. */
 const holdRestart = ['crash-exit', 'lose', 'restart-timeout', 'restart-signal', 'zombie'].includes(scenario);
 /** The `zombie` scenario's first GPU worker outlives `terminate()`, as a
@@ -106,7 +106,7 @@ async function execute() {
   // in for the embedder's and the GPU worker wrapped for holding.
   // `workerData.sink` (slice 5 Task 8b): the display port's far end
   // counts the frames relayed to it, and acknowledges each ('ack') or none
-  // ('never-ack'); without it the machine has no display port.
+  // ('never-ack'); without it the computer has no display port.
   const sinkFrames: { sequence: number; width: number; bitmap: boolean; height?: number; mode?: number[];
     viewport?: number[] }[] = [];
   let displayPort: MessagePort | undefined;

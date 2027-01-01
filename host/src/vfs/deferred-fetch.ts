@@ -203,7 +203,7 @@ export function deferredFetches(
     for (const request of [...tries.keys()]) {
       cancel(request);
       // WHY: a reader that waits for these bytes, such as an exec admitted
-      // before shutdown, must get its error for the machine to stop.
+      // before shutdown, must get its error for the computer to stop.
       void kernel().resolveEnd(request, -ERRNO.EIO).catch(() => {});
     }
   };

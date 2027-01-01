@@ -28,7 +28,7 @@ script_path = "packages/registry/love/build-love.sh"
 name = "love"
 wasm = "love.wasm"
 
-# The grouped output a kgpu display machine launches (ruling J6). The
+# The grouped output a kgpu display computer launches (ruling J6). The
 # ordinary executable stays; outside a group its GL fails loudly (H2).
 [[outputs]]
 name = "love-shared"

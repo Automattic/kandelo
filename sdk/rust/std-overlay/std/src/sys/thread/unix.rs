@@ -162,7 +162,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
             target_os = "emscripten",
             target_os = "fuchsia",
             target_os = "hurd",
-            // kandelo: the kernel reports the machine's CPU count.
+            // kandelo: the kernel reports the computer's CPU count.
             target_os = "kandelo",
             target_os = "linux",
             target_os = "aix",

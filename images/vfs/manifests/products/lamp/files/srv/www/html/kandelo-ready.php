@@ -1,5 +1,5 @@
 <?php
-// The machine's readiness probe (demo.json `probePath`): "ready" once PHP can
+// The computer's readiness probe (demo.json `probePath`): "ready" once PHP can
 // read the installed site from MariaDB.
 mysqli_report(MYSQLI_REPORT_OFF);
 

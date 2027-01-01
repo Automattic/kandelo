@@ -7,7 +7,7 @@ import type { PeerConnection } from "../../../web-libs/kandelo-session/src/peer-
 import * as realSignalling from "./peer-signalling.ts";
 import {
   NetworkSessionController, SESSION_MEMBER_CAP, sessionInvitation, sessionLink,
-  type SessionMachine, type SessionSignalling, type SessionTransport,
+  type SessionComputer, type SessionSignalling, type SessionTransport,
 } from "./network-session.ts";
 
 const SERVER = "https://signal.test/piplet.php";
@@ -104,33 +104,33 @@ function fakeTransport(pairs: Map<string, PeerConnection>): SessionTransport {
   };
 }
 
-function fakeMachine(): SessionMachine & { attached: number; joined: number; left: number; state: RemoteSessionSnapshot["state"]; lastDisconnect: string | null } {
-  const machine = {
+function fakeComputer(): SessionComputer & { attached: number; joined: number; left: number; state: RemoteSessionSnapshot["state"]; lastDisconnect: string | null } {
+  const computer = {
     attached: 0, joined: 0, left: 0, state: "offline" as RemoteSessionSnapshot["state"], lastDisconnect: null as string | null,
-    async hostRemoteNetwork() { machine.state = "hosting"; return "10.89.0.1"; },
-    async joinRemoteNetwork() { machine.joined++; machine.state = "joined"; return `10.89.0.${machine.joined + 1}`; },
-    async attachRemotePeer() { machine.attached++; return machine.attached; },
-    async leaveRemoteNetwork() { machine.left++; machine.state = "offline"; },
+    async hostRemoteNetwork() { computer.state = "hosting"; return "10.89.0.1"; },
+    async joinRemoteNetwork() { computer.joined++; computer.state = "joined"; return `10.89.0.${computer.joined + 1}`; },
+    async attachRemotePeer() { computer.attached++; return computer.attached; },
+    async leaveRemoteNetwork() { computer.left++; computer.state = "offline"; },
     async remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> {
-      const members = machine.state === "offline" ? [] : Array.from({ length: machine.attached + 1 }, (_, i) => ({ id: i, address: `10.89.0.${i + 1}`, hostname: i ? `peer-${i}` : "host" }));
-      return { state: machine.state, lastDisconnect: machine.lastDisconnect, members } as unknown as RemoteSessionSnapshot;
+      const members = computer.state === "offline" ? [] : Array.from({ length: computer.attached + 1 }, (_, i) => ({ id: i, address: `10.89.0.${i + 1}`, hostname: i ? `peer-${i}` : "host" }));
+      return { state: computer.state, lastDisconnect: computer.lastDisconnect, members } as unknown as RemoteSessionSnapshot;
     },
   };
-  return machine;
+  return computer;
 }
 
-function controller(machine: SessionMachine | null, api: SessionSignalling, pairs = new Map<string, PeerConnection>()) {
+function controller(computer: SessionComputer | null, api: SessionSignalling, pairs = new Map<string, PeerConnection>()) {
   return new NetworkSessionController({
-    machine: () => machine, server: () => SERVER, transport: fakeTransport(pairs),
+    computer: () => computer, server: () => SERVER, transport: fakeTransport(pairs),
     pageHref: () => "https://kandelo.test/app/?vfs=https://evil.test/x.vfs#boot", api,
     hostPollMs: 5, snapshotPollMs: 5,
   });
 }
 
-test("a shared link names the machine and the session, never scripts or other state", () => {
+test("a shared link names the computer and the session, never scripts or other state", () => {
   const link = sessionLink("https://kandelo.test/app/?vfs=https://images.test/doom.kandelo-disk&profile=doom&debug=1#k1=script", "abcdefghijklmnopqrstuvwxyz", "LAN party");
   assert.equal(link, "https://kandelo.test/app/?vfs=https%3A%2F%2Fimages.test%2Fdoom.kandelo-disk&profile=doom&network=abcdefghijklmnopqrstuvwxyz&networkName=LAN+party");
-  // A page that runs the default machine names none.
+  // A page that runs the default computer names none.
   assert.equal(sessionLink("https://kandelo.test/app/", "abcdefghijklmnopqrstuvwxyz", "LAN party"),
     "https://kandelo.test/app/?network=abcdefghijklmnopqrstuvwxyz&networkName=LAN+party");
   assert.deepEqual(sessionInvitation(link), { room: "abcdefghijklmnopqrstuvwxyz", name: "LAN party" });
@@ -140,8 +140,8 @@ test("a shared link names the machine and the session, never scripts or other st
 
 test("a host admits several joiners through one room", async () => {
   const { api, rooms } = fakeSignalling();
-  const hostMachine = fakeMachine();
-  const host = controller(hostMachine, api);
+  const hostComputer = fakeComputer();
+  const host = controller(hostComputer, api);
   await host.create("  LAN party  ");
   const state = host.getState();
   assert.equal(state.phase, "connected");
@@ -150,30 +150,30 @@ test("a host admits several joiners through one room", async () => {
   assert.equal(invitation.name, "LAN party");
   assert.ok(rooms.has(invitation.room));
 
-  const joiners = [fakeMachine(), fakeMachine(), fakeMachine()];
-  const controllers = joiners.map((machine) => controller(machine, api));
+  const joiners = [fakeComputer(), fakeComputer(), fakeComputer()];
+  const controllers = joiners.map((computer) => controller(computer, api));
   await Promise.all(controllers.map((joiner) => joiner.join(invitation.room, invitation.name)));
   for (const joiner of controllers) assert.equal(joiner.getState().phase, "connected", joiner.getState().error ?? "");
-  await until(() => hostMachine.attached === 3, "the host to attach three joiners");
+  await until(() => hostComputer.attached === 3, "the host to attach three joiners");
   await until(() => host.getState().snapshot?.members.length === 4, "the host snapshot");
 
   await host.leave();
   assert.equal(rooms.has(invitation.room), false, "leaving closes the room");
-  assert.equal(hostMachine.left, 1);
+  assert.equal(hostComputer.left, 1);
   assert.equal(host.getState().phase, "offline");
   for (const joiner of controllers) await joiner.leave();
 });
 
 test("a joiner reports the session ending under it", async () => {
   const { api } = fakeSignalling();
-  const host = controller(fakeMachine(), api);
+  const host = controller(fakeComputer(), api);
   await host.create("Quake");
   const { room, name } = sessionInvitation(host.getState().link!)!;
-  const joinerMachine = fakeMachine();
-  const joiner = controller(joinerMachine, api);
+  const joinerComputer = fakeComputer();
+  const joiner = controller(joinerComputer, api);
   await joiner.join(room, name);
-  joinerMachine.state = "offline";
-  joinerMachine.lastDisconnect = "the hosting computer closed the session";
+  joinerComputer.state = "offline";
+  joinerComputer.lastDisconnect = "the hosting computer closed the session";
   await until(() => joiner.getState().phase === "error", "the joiner to notice");
   // It cannot tell the host leaving from the link failing, and says so; the
   // worker's own reason stays available as detail.
@@ -187,13 +187,13 @@ test("a joiner reports the session ending under it", async () => {
 
 test("a full session refuses the next computer truthfully", async () => {
   const { api } = fakeSignalling();
-  const hostMachine = fakeMachine();
-  hostMachine.attached = SESSION_MEMBER_CAP - 1;
-  const host = controller(hostMachine, api);
+  const hostComputer = fakeComputer();
+  hostComputer.attached = SESSION_MEMBER_CAP - 1;
+  const host = controller(hostComputer, api);
   await host.create("Full");
   await until(() => host.getState().snapshot?.members.length === SESSION_MEMBER_CAP, "the full snapshot");
   const { room, name } = sessionInvitation(host.getState().link!)!;
-  const joiner = controller(fakeMachine(), api);
+  const joiner = controller(fakeComputer(), api);
   await joiner.join(room, name);
   assert.equal(joiner.getState().phase, "error");
   assert.match(joiner.getState().error!, /session is full/);
@@ -201,18 +201,18 @@ test("a full session refuses the next computer truthfully", async () => {
   await host.leave();
 });
 
-test("joining a room that does not exist fails without touching the machine", async () => {
+test("joining a room that does not exist fails without touching the computer", async () => {
   const { api } = fakeSignalling();
-  const machine = fakeMachine();
-  const joiner = controller(machine, api);
+  const computer = fakeComputer();
+  const joiner = controller(computer, api);
   await joiner.join("abcdefghijklmnopqrstuvwxyz", "Gone");
   assert.equal(joiner.getState().phase, "error");
   assert.match(joiner.getState().error!, /no such room/);
   assert.equal(joiner.getState().roomClosed, true, "a missing room's invitation is spent");
-  assert.equal(machine.joined, 0);
+  assert.equal(computer.joined, 0);
 });
 
-test("no machine means no session", async () => {
+test("no computer means no session", async () => {
   const { api } = fakeSignalling();
   const host = controller(null, api);
   await host.create("Nothing");

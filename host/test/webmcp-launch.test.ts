@@ -6,8 +6,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 type Tool = { execute(args: Record<string, unknown>, options: { signal: AbortSignal }): Promise<string> };
 
-const foo: GalleryItem = { id: 'foo', title: 'Foo', summary: 'Foo machine', vfsImageUrl: 'https://kandelo.local/foo.kandelo-disk' } as GalleryItem;
-const bar: GalleryItem = { id: 'bar', title: 'Bar', summary: 'Bar machine' } as GalleryItem;
+const foo: GalleryItem = { id: 'foo', title: 'Foo', summary: 'Foo computer', vfsImageUrl: 'https://kandelo.local/foo.kandelo-disk' } as GalleryItem;
+const bar: GalleryItem = { id: 'bar', title: 'Bar', summary: 'Bar computer' } as GalleryItem;
 
 function harness(href: string) {
   const tools = new Map<string, Tool>();
@@ -45,7 +45,7 @@ it('acknowledges a deferred launch with the destination URL and no rediscovery h
   }
 });
 
-it('reports the current machine as already current without booting it again', async () => {
+it('reports the current computer as already current without booting it again', async () => {
   const href = `https://kandelo.local/?vfs=${encodeURIComponent(foo.vfsImageUrl!)}&profile=foo`;
   const { tools, launch, dispose, call } = harness(href);
   try {
@@ -57,7 +57,7 @@ it('reports the current machine as already current without booting it again', as
   }
 });
 
-it('awaits a machine that carries no image URL and reports its status', async () => {
+it('awaits a computer that carries no image URL and reports its status', async () => {
   const { tools, launch, dispose, call } = harness('https://kandelo.local/');
   try {
     await vi.waitFor(() => expect(tools.has('kandelo_launch_computer')).toBe(true));

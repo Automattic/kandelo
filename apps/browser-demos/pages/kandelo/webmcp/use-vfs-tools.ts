@@ -5,7 +5,7 @@ import { registerVfsTools } from "./vfs-tool-registration";
 
 /**
  * Register the tools under /etc/mcp and /home/maker/mcp with the browser's
- * WebMCP API and follow both directories while the machine runs: a file
+ * WebMCP API and follow both directories while the computer runs: a file
  * written or deleted in the guest registers or unregisters its tool. A reboot
  * or replacement aborts everything and registers the next image's tools afresh.
  * `terminal` names the PTY a tool call is announced on.

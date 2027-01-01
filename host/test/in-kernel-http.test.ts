@@ -1,5 +1,5 @@
 /**
- * HTTP requests from the host to a server in the machine.
+ * HTTP requests from the host to a server in the computer.
  *
  * Boots NodeComputer with `tiny-http-server.wasm` (a single-shot HTTP/1.1
  * server in C) and uses `host.fetchInKernel(port, request)` to send a

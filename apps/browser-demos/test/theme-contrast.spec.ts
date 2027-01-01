@@ -45,7 +45,7 @@ const controls = `
     <button data-contrast="gallery primary" class="kgal-row-btn kgal-row-btn-primary">Launch</button>
     <button data-contrast="share primary" class="kshare-btn kshare-btn-primary">Copy link</button>
     <button data-contrast="empty primary" class="kempty-btn">Inspect and boot</button>
-    <span data-contrast="current machine" class="kgal-current-badge">Current</span>
+    <span data-contrast="current computer" class="kgal-current-badge">Current</span>
     <button data-contrast="audio enable" class="kpcm-audio-enable">Enable audio</button>
     <button data-contrast="new link" class="knew-link">Browse all</button>
     <button data-contrast="gallery description" class="kgal-description-toggle">Read more</button>
@@ -53,7 +53,7 @@ const controls = `
     <span data-contrast="URL running" class="kurl-state">Running</span>
     <span data-contrast="URL booting" class="kurl-state" data-status="booting">Booting</span>
     <span data-contrast="URL mode" class="kurl-mode">Live</span>
-    <button data-contrast="machine view" class="kmachine-switch-btn" aria-current="true">Demo</button>
+    <button data-contrast="computer view" class="kcomputer-view-switch-btn" aria-current="true">Demo</button>
     <button data-contrast="sidebar" class="ksb-item" aria-current="true">Gallery</button>
     <span data-contrast="syslog info" class="ksys-lvl ksys-lvl-info">Info</span>
     <span data-contrast="syslog warning" class="ksys-lvl ksys-lvl-warn">Warning</span>
@@ -76,8 +76,8 @@ const palette = surfaces.map((surface) => `<section style="background:var(--${su
 }</section>`).join("");
 const overlays = ["black", "white"].map((color) => `<section style="background:${color}">
   <button data-contrast="touch control over ${color}" class="ktouch-btn">Fire</button>
-  <div data-contrast="drop prompt over ${color}" class="kexchange-dropzone" data-refused="false" style="position:static">Drop to send to this machine</div>
-  <div data-contrast="refused drop prompt over ${color}" class="kexchange-dropzone" data-refused="true" style="position:static">This machine doesn't accept files</div>
+  <div data-contrast="drop prompt over ${color}" class="kexchange-dropzone" data-refused="false" style="position:static">Drop to send to this computer</div>
+  <div data-contrast="refused drop prompt over ${color}" class="kexchange-dropzone" data-refused="true" style="position:static">This computer doesn't accept files</div>
   <div class="kmodeset-waiting" style="position:static">
     <span data-contrast="waiting over ${color}">Waiting for display</span>
     <span data-contrast="waiting detail over ${color}" class="kmodeset-waiting-secondary">Run a program</span>

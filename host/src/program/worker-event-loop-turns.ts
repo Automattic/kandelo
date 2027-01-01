@@ -10,7 +10,7 @@
  * process or a thread does: the Worker supervisor hands a spare Worker its
  * channel from the kernel Worker, and the Worker reads its init from that
  * channel, so fork, exec, posix_spawn and pthread_create each took one extra
- * second on an idle machine. A standalone reproduction confirms the defect on
+ * second on an idle computer. A standalone reproduction confirms the defect on
  * WebKit; Chromium and Firefox do not show it (see the registry entry).
  *
  * A turn of the event loop runs the engine's overdue timers, so no-op timers
@@ -26,7 +26,7 @@
  *
  * Battery life is why the turns end. A repeating 250 ms timer is simpler and
  * also prevents the stall, but it would wake every Worker four times a second
- * for as long as the page is open, and a machine left at a shell prompt must
+ * for as long as the page is open, and a computer left at a shell prompt must
  * be able to go quiet. Accepted instead: up to eleven wakes per Worker after
  * an activity, never more than four a second however busy the Worker is, and
  * one slow launch if an engine timer falls due after the last turn. Keep that
@@ -51,7 +51,7 @@ import { isJavaScriptCoreUserAgent } from "../shared/user-agent.ts";
 /**
  * Delay from an activity to the first turn. It must stay well under the
  * second after which WebKit stalls, with room for a turn that runs late on a
- * busy machine.
+ * busy host system.
  */
 export const FIRST_TURN_DELAY_MS = 250;
 

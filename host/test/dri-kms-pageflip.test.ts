@@ -44,13 +44,13 @@ describe("dri kms page-flip → vblank event round-trip", () => {
   );
 });
 
-describe("KMS flips on a kgpu display machine with a live GPU worker (Rust GPU slice 6 Task 7)", () => {
+describe("KMS flips on a kgpu display computer with a live GPU worker (Rust GPU slice 6 Task 7)", () => {
   it(
     "vblanks_from_live_gpu_worker",
     async () => {
       // Ruling H10: the program runs grouped (the helper converts it with
       // the SDK translator, as a package's grouped output is made) in a
-      // memory group, so the display machine's GPU worker starts over the
+      // memory group, so the display computer's GPU worker starts over the
       // null backend and its vblank clock completes the flips. Before
       // slice 6 these programs ran ordinary, the device stayed down, and
       // the kernel worker's down-mode timer completed them.
@@ -63,7 +63,7 @@ describe("KMS flips on a kgpu display machine with a live GPU worker (Rust GPU s
         });
         expect(result.exitCode, result.stdout + result.stderr).toBe(0);
         expect(result.stdout).toContain("kms ok");
-        // The source the kernel latched. On a display machine the kernel
+        // The source the kernel latched. On a display computer the kernel
         // counts the kernel worker's timer vblanks only while the device
         // is down (runtime-core dri::retire_vblank), and the kernel worker
         // starts that timer only when the GPU host reports the device down

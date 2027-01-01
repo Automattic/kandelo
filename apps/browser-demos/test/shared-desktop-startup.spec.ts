@@ -1,6 +1,6 @@
 import { expect } from '../playwright-test';
 import { test } from './support/persistent-page';
-import { gotoMachine, waitForMachineBootInput, vfsImageUrlForProduct } from './support/kandelo-machine';
+import { gotoComputer, waitForComputerBootInput, vfsImageUrlForProduct } from './support/kandelo-computer';
 import { setInternalsOpen } from './support/dock';
 import { waitForSwayFootPrompt } from './support/sway-foot-prompt';
 import { typePhysicalText } from './support/physical-typing';
@@ -17,9 +17,9 @@ test('shared-desktop-browser-startup: the normal gallery runs a shared desktop f
     const path = new URL(request.url()).pathname;
     if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(path)) images.push(request.url());
   });
-  await gotoMachine(page, 'sway');
-  await waitForMachineBootInput(page);
-  const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
+  await gotoComputer(page, 'sway');
+  await waitForComputerBootInput(page);
+  const canvas = page.locator('.kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   // Initial boot includes cold lazy program delivery and worker module loading.
   // The rendered prompt, followed by real typing, is the readiness contract.

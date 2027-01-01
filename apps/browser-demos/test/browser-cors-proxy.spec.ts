@@ -929,7 +929,7 @@ test("guest HTTP uses the test runner's same-origin CORS proxy", async ({
     // server through a kernel DNS alias. The alias resolves to the server's
     // literal address, so the proxy's upstream fetch needs no name lookup:
     // the result cannot depend on the host's resolver, which can stall or
-    // fail while the machine's network configuration changes.
+    // fail while the computer's network configuration changes.
     const upstreamName = "cors-proxy-upstream.test";
     const wgetBytes = Array.from(await readFile(wgetPath));
 

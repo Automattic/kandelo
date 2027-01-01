@@ -1,7 +1,7 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { guestCompileCommand, guestCompilerCases } from "../../../host/test/fixtures/in-guest-compiler";
 
 async function terminalText(page: Page): Promise<string> {
@@ -9,8 +9,8 @@ async function terminalText(page: Page): Promise<string> {
 }
 
 async function openCompilerShell(page: Page): Promise<void> {
-  await gotoMachineOrSkip(page, "shell");
-  // The machine reports running before the terminal finishes logging in.
+  await gotoComputerOrSkip(page, "shell");
+  // The computer reports running before the terminal finishes logging in.
   await expect(page.locator(".kshell-host:visible .xterm-rows").first())
     .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
 }
@@ -100,7 +100,7 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
   }
 });
 
-// A fresh machine bounds this proof to one compiler invocation sequence;
+// A fresh computer bounds this proof to one compiler invocation sequence;
 // the test above records the persistent-session executable-code boundary.
 test("Firefox compiles template-heavy C++ in a fresh base shell", async ({ page, browserName }) => {
   test.skip(browserName !== "firefox", "Firefox executable-code boundary companion");

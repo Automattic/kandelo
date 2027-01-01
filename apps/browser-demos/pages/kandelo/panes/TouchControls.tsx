@@ -1,6 +1,6 @@
 // Touch control overlay for keyboard-driven framebuffer demos: arrow cluster
 // bottom-left, fire (LeftCtrl) bottom-right, Esc top-left. Each button is a key
-// of the machine's keyboard, named by its position (`KeyboardEvent.code`).
+// of the computer's keyboard, named by its position (`KeyboardEvent.code`).
 
 import * as React from "react";
 import { countUsageOnce } from "../app/usage-events";

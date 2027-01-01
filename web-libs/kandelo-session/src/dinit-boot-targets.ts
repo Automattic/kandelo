@@ -22,13 +22,13 @@ export interface DinitBootTargetsFileSystem {
  * `images/vfs/scripts/dinit-image-helpers.ts`'s `addDinitInit()` writes an
  * aggregator service (named `boot` by default) whose `depends-on` lines name
  * every service the demo's dinit tree ships. That file is the image's own
- * authoritative statement of "what must come up for this machine to be
+ * authoritative statement of "what must come up for this computer to be
  * ready" — reading it here means the browser's readiness watcher can stop
  * hand-maintaining a parallel, driftable copy of the same list.
  *
  * Throws, naming the missing service and its expected path, when
  * `/etc/dinit.d/<target>` does not exist. A demo.json `init.target` with no
- * matching service file is a platform defect (a machine that can never
+ * matching service file is a platform defect (a computer that can never
  * become ready), not something a readiness probe should wait out silently.
  */
 export function readDinitBootTargets(

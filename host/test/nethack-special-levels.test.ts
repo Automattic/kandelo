@@ -8,7 +8,7 @@ import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 // NetHack's special levels (the Oracle, Sokoban, Minetown, the quest...) are
 // compiled by lev_comp into nhdat. lev_comp writes each level's instruction
 // count and operands as `long`; the game reads them back as its own `long`,
-// 4 bytes on wasm32. Built on a 64-bit machine, lev_comp wrote 8-byte fields,
+// 4 bytes on wasm32. Built on a 64-bit computer, lev_comp wrote 8-byte fields,
 // and the game misread every level that holds a negative operand. Building
 // the package inside Kandelo writes them as the game reads them. This boots
 // the shell product, starts NetHack in wizard mode, and teleports to special

@@ -33,7 +33,7 @@ pub const SYNTHETIC_INIT_PID: u32 = 1;
 const FIRST_TASK_ID: u32 = 100;
 const MAX_TASK_ID: u32 = i32::MAX as u32;
 
-/// A fresh machine-wide task identity minted by [`ProcessTable`].
+/// A fresh computer-wide task identity minted by [`ProcessTable`].
 ///
 /// The private field and absence of `Copy`/`Clone` make this a linear safe-Rust
 /// capability: production process/thread constructors must consume it, while
@@ -88,7 +88,7 @@ pub struct ProcessTable {
     // code cannot bypass the guarded accessors below.
     #[cfg(test)]
     pub processes: PreparedMap<u32, Process>,
-    /// Sole machine-wide authority for POSIX, OFD, and flock advisory locks.
+    /// Sole computer-wide authority for POSIX, OFD, and flock advisory locks.
     advisory_locks: AdvisoryLockManager,
     /// Kernel authority for opt-in backing groups, separate from POSIX pgids.
     memory_groups: crate::memory_group::MemoryGroups,
@@ -100,7 +100,7 @@ pub struct ProcessTable {
     /// this table also owns.
     kgpu: crate::dri::kgpu::KgpuDevice,
     current_pid: u32,
-    /// Next machine-wide process or thread identity to consider.
+    /// Next computer-wide process or thread identity to consider.
     ///
     /// This cursor is monotonic and remains ahead of every identity ever
     /// allocated by this kernel instance. `MAX_TASK_ID + 1` is the exhausted
@@ -443,7 +443,7 @@ fn retain_inherited_resources(
     sockets: InheritedSockets,
 ) -> Result<(), Errno> {
     // Resolve and deduplicate every fallible socket root before the first
-    // machine-wide refcount mutation. An allocation or malformed handle must
+    // computer-wide refcount mutation. An allocation or malformed handle must
     // fail without requiring rollback of unrelated inherited resources.
     let owned_socket_indices = socket_indices_named_by_live_ofds(&child.ofd_table, &child.sockets)?;
     let host_handle_refs = crate::ofd::PreparedHostHandleRefs::prepare(&child.ofd_table)?;
@@ -1157,7 +1157,7 @@ impl ProcessTable {
     ///
     /// WHY: `allocate_task_id` only ever moves `next_task_id` forward, so a
     /// pid is reused in practice after the sequence wraps at `MAX_TASK_ID` --
-    /// reachable on a long-lived machine, but not constructible in a test.
+    /// reachable on a long-lived computer, but not constructible in a test.
     /// Nothing outside tests may rewind identity allocation.
     #[cfg(test)]
     pub fn force_next_task_id(&mut self, pid: u32) {
@@ -1206,7 +1206,7 @@ impl ProcessTable {
         // A waiter on this child may now have no matching child (ECHILD).
         crate::wait_park::note_children_changed();
         // Whole-process teardown consumes the OFD table itself, but retry
-        // bindings can also own machine-global MQ/IPC pins and SCM_RIGHTS
+        // bindings can also own computer-global MQ/IPC pins and SCM_RIGHTS
         // references. Drop those before the ordinary backing walk and its
         // deferred ancillary cleanup boundary.
         crate::syscalls::discard_blocking_retry_bindings_for_process_removal(&mut proc);
@@ -1308,7 +1308,7 @@ impl ProcessTable {
         pshared.cleanup_process(pid);
 
         // POSIX locks are process-owned and disappear on every exit/removal.
-        // OFD/flock locks disappear only when no other machine process still
+        // OFD/flock locks disappear only when no other computer process still
         // references that stable open-file-description identity, including a
         // descriptor currently queued in SCM_RIGHTS ancillary data.
         let mut lock_state_changed =
@@ -1657,7 +1657,7 @@ impl ProcessTable {
         }
     }
 
-    /// Borrow the current process and machine-wide lock manager together.
+    /// Borrow the current process and computer-wide lock manager together.
     /// These references are safe and disjoint because they originate from
     /// separate `ProcessTable` fields.
     pub fn current_process_and_advisory_locks(
@@ -1782,14 +1782,14 @@ impl ProcessTable {
         }
     }
 
-    /// Read the machine lock manager: the in-thread kernel asks whether a
+    /// Read the computer lock manager: the in-thread kernel asks whether a
     /// lock request would wait before running it (`direct.rs`).
     #[cfg(any(test, feature = "direct-entry"))]
     pub fn advisory_locks(&self) -> &AdvisoryLockManager {
         &self.advisory_locks
     }
 
-    /// Borrow the machine lock manager for resource cleanup that has no live
+    /// Borrow the computer lock manager for resource cleanup that has no live
     /// process owner, such as a direct host-pipe operation dropping queued
     /// SCM_RIGHTS. This is crate-private so callers cannot bypass the
     /// process-and-lock paired access used by ordinary syscalls.
@@ -2270,7 +2270,7 @@ impl ProcessTable {
         Ok(())
     }
 
-    /// Allocate the sole machine-wide POSIX task identity.
+    /// Allocate the sole computer-wide POSIX task identity.
     ///
     /// Process IDs and pthread thread IDs share this monotonically increasing
     /// namespace. IDs are never reused within a kernel instance, including
@@ -2409,7 +2409,7 @@ impl ProcessTable {
     ///
     /// Keeping lifecycle filtering here prevents kernel subsystems from
     /// treating the immutable synthetic init record or retained exited records
-    /// as runnable processes while scanning machine-wide state.
+    /// as runnable processes while scanning computer-wide state.
     pub fn live_processes_descending(&self) -> impl Iterator<Item = (u32, &Process)> {
         let mut upper: Option<u32> = None;
         core::iter::from_fn(move || {
@@ -4984,7 +4984,7 @@ mod tests {
         render.gem.borrow_mut().handles.insert(2, bos[1]);
         render.gem.borrow_mut().next_handle = 3;
         let kms = KmsFdState::default();
-        // Framebuffer names are machine-wide; this fixture owns the file's entry.
+        // Framebuffer names are computer-wide; this fixture owns the file's entry.
         kms.fbs.borrow_mut().insert(1, KmsFb { bo_id: bos[2], width: 32, height: 32, pixel_format: 0, stride: 128, offset: 0, flags: 0 });
         let mut graphics_indices = Vec::new();
         for state in [

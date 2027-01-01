@@ -1,4 +1,4 @@
-**Programs now learn when a TCP peer in the same machine has gone away.**
+**Programs now learn when a TCP peer in the same computer has gone away.**
 Everything sent to a closed peer used to succeed and was lost. Now, as on
 macOS, Linux and the BSDs, the first send after the close may succeed and later
 ones fail with `EPIPE` and `SIGPIPE`. `recv`, `poll`, `epoll` and `SO_ERROR`

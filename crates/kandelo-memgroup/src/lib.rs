@@ -2,7 +2,7 @@
 //! program in it.
 //!
 //! A memory group is one shared memory that its member processes run in.
-//! The kernel creates groups, charges each against the machine's budget and
+//! The kernel creates groups, charges each against the computer's budget and
 //! decides who is a member; this program only asks. It works the way
 //! `nsenter` and `jexec` do: it selects the group for its own next exec and
 //! then execs the program, so the program runs in the same process.
@@ -114,11 +114,11 @@ A new group (--new, or --create when the group does not exist) takes:
   --tasks N        most member threads at once (default: no quota)
   --mode MODE      who may join, read and stop the group, as octal
                    permission bits (default 700: the owner only)
-  --gpu            the machine's GPU serves this group (one group at a time)
+  --gpu            the computer's GPU serves this group (one group at a time)
 
 Without a program:
 
-  --list           list the machine's groups and their members
+  --list           list the computer's groups and their members
   --kill NAME|ID   stop a group: no new members, and SIGKILL to each member
   -h, --help       display this help and exit
   --version        output version information and exit
@@ -322,13 +322,13 @@ pub fn explain_group_error(operation: &str, errno: i32) -> String {
         1 => "permission denied",
         2 => "no such group",
         11 => "the group is at its process or task quota",
-        12 => "the machine does not have that much group memory free, or already has its limit of groups; see --list",
+        12 => "the computer does not have that much group memory free, or already has its limit of groups; see --list",
         13 => "permission denied: the group's mode does not let you do that",
         16 => "the group is stopping and takes no new members, or another group already has the GPU",
         17 => "a group with that name already exists; join it with --name, or choose another name",
         22 => "the kernel refused these attributes; a group needs at least 128K and at most 4G of memory",
         24 => "too many open files",
-        38 | 95 => "this machine has no memory groups",
+        38 | 95 => "this computer has no memory groups",
         _ => return format!("{operation}: error {errno}"),
     };
     format!("{operation}: {reason}")
@@ -343,7 +343,7 @@ pub fn explain_exec_error(program: &str, errno: i32) -> String {
              Its package must declare a shared_memory_from output."
         ),
         11 => format!("{program}: the group is at its process or task quota"),
-        12 => format!("{program}: not enough memory in the group or on the machine to start it"),
+        12 => format!("{program}: not enough memory in the group or on the computer to start it"),
         13 => format!("{program}: permission denied"),
         16 => format!("{program}: the group is stopping and takes no new members"),
         _ => format!("{program}: cannot start: error {errno}"),

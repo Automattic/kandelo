@@ -5,7 +5,7 @@
  * Each call creates a fresh BrowserComputer, runs the program, cleans up,
  * and returns { exitCode, stdout, stderr, hostDiagnostics }.
  */
-import { BrowserComputer, type BrowserMachine, internals } from "@host/owner/browser/computer";
+import { BrowserComputer, type BrowserComputerInternals, internals } from "@host/owner/browser/computer";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import type { HostDiagnostic } from "@host/shared/host-diagnostic";
 import type { WasmModuleCacheStats } from "@host/kernel/wasm-module-cache";
@@ -35,8 +35,8 @@ interface PtyInput {
 }
 
 interface AudioTestSnapshot {
-  audioState: ReturnType<BrowserMachine["getAudioState"]>;
-  audioStates: ReturnType<BrowserMachine["getAudioState"]>[];
+  audioState: ReturnType<BrowserComputerInternals["getAudioState"]>;
+  audioStates: ReturnType<BrowserComputerInternals["getAudioState"]>[];
   workletAssetUrl: string;
   workletPrepared: boolean;
   producerBytes: number;
@@ -63,7 +63,7 @@ interface AudioTestSession {
   stdout: string;
   stderr: string;
   hostDiagnostics: string[];
-  audioStates: ReturnType<BrowserMachine["getAudioState"]>[];
+  audioStates: ReturnType<BrowserComputerInternals["getAudioState"]>[];
   workletPrepared: boolean;
   settled: boolean;
   resumeAttempts: number;

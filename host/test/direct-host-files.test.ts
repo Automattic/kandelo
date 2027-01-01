@@ -66,7 +66,7 @@ async function run(directSyscalls: boolean, ...args: string[]) {
     return { status, output, held, counts: await internals(host).getDirectSyscallCounts(), files: paths.map((path) => readFileSync(path)) };
   } finally {
     await host.destroy();
-    // Whatever the program left open, nothing outlives the machine.
+    // Whatever the program left open, nothing outlives the computer.
     expect(descriptorsOf(...paths), "descriptors left open").toEqual([]);
     rmSync(hostPath, { recursive: true, force: true });
   }
@@ -90,7 +90,7 @@ it("uses host files in the program's thread as the channel does", async () => {
   expect(count("Open").direct + count("Openat").direct, context).toBeGreaterThanOrEqual(10);
 }, 120_000);
 
-it("closes the files of a program that the machine's end stopped", async () => {
+it("closes the files of a program that the computer's end stopped", async () => {
   const { held } = await run(true, "leave");
   expect(held.length).toBeGreaterThanOrEqual(1);
 }, 120_000);

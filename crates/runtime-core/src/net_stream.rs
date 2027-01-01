@@ -1,7 +1,7 @@
-//! TCP connections whose other end is outside the machine.
+//! TCP connections whose other end is outside the computer.
 //!
 //! A program holds one end of a pair of kernel pipes, as it does of a
-//! connection within the machine. The other end belongs to whoever carries the
+//! connection within the computer. The other end belongs to whoever carries the
 //! data on: the session, for one of its members (`crate::session`), or the
 //! host, for any other place and for a client that reached a server here.
 //!
@@ -55,12 +55,12 @@ impl Pipes {
         [(self.outgoing, WAKE_READABLE), (self.incoming, WAKE_WRITABLE)]
     }
 
-    /// Hold the end outside of the machine: `owner` hears what a program does.
+    /// Hold the end outside of the computer: `owner` hears what a program does.
     pub fn watch(&self, owner: Owner) {
         outside_pipes::watch(self.outside_changes(), owner);
     }
 
-    /// Give up the end outside of the machine.
+    /// Give up the end outside of the computer.
     pub fn release(self) {
         outside_pipes::unwatch(self.outside_changes());
         self.incoming().close_write_end();
@@ -138,7 +138,7 @@ pub fn connect(
 ) -> Result<Pipes, Errno> {
     let made = begin()?;
     let asked = if session::with(|session| session.reaches(to.address)) {
-        session::with_machine(host, |session, machine| session.connect(made, to, source, machine))
+        session::with_computer(host, |session, computer| session.connect(made, to, source, computer))
     } else {
         let asked = match source {
             Some(from) if from.address != [0; 4] && !can_leave_from(from.address, host) => {
@@ -214,7 +214,7 @@ pub fn accept(to: Endpoint, from: Endpoint) -> Result<u32, Errno> {
     Ok(made.token)
 }
 
-/// Whether a connection that leaves the machine can come from `address`. That
+/// Whether a connection that leaves the computer can come from `address`. That
 /// is what eth0 has. In a session that is the session's address, and a program
 /// may still have the one of the link that leads out.
 fn can_leave_from(address: [u8; 4], host: &mut dyn HostIO) -> bool {

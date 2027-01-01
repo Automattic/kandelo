@@ -1,15 +1,15 @@
 import { test } from './support/persistent-page';
 import { expect, type Page } from '../playwright-test';
-import { gotoMachine, waitForMachineBootInput } from './support/kandelo-machine';
+import { gotoComputer, waitForComputerBootInput } from './support/kandelo-computer';
 import { setInternalsOpen } from './support/dock';
 import { typePhysicalText } from './support/physical-typing';
 import { waitForSwayFootPrompt } from './support/sway-foot-prompt';
 
 // Exercise the same shell image and profile selection as the normal gallery.
 test.use({ headless: true, viewport: { width: 1499, height: 1000 }, deviceScaleFactor: 1 });
-const canvas = (page: Page) => page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
+const canvas = (page: Page) => page.locator('.kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
 async function surface(page: Page, internals: boolean) {
-  if (internals) await waitForMachineBootInput(page);
+  if (internals) await waitForComputerBootInput(page);
   await setInternalsOpen(page, internals);
   if (!internals) {
     const button = page.getByLabel('Computer views').getByRole('button', { name: 'Graphics', exact: true });
@@ -49,7 +49,7 @@ test('trusted desktop keeps twelve terminals usable and reuses closed capacity',
   page.on('pageerror', error => errors.push(error.stack ?? error.message));
   const samples: unknown[] = [];
   try {
-    await gotoMachine(page, 'sway');
+    await gotoComputer(page, 'sway');
     await surface(page, true);
     await expect.poll(async () => (await page.locator('.ksys-line').allInnerTexts()).join('\n'),
       { timeout: 180_000 }).toMatch(/running .*\/usr\/bin\/sway/);
@@ -77,7 +77,7 @@ test('trusted desktop keeps twelve terminals usable and reuses closed capacity',
     await waitForSwayFootPrompt(page, canvas(page), 12, undefined, { tile: 'any' });
     // A real guest IPC command must still be able to start at this occupancy.
     await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
-    await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface')
+    await expect.poll(async () => Number(await page.locator('.kcomputer-view-primary .kmodeset-surface')
       .getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
     await footPids(page, 0, samples);
     expect(errors).toEqual([]);
@@ -118,7 +118,7 @@ test.describe('high-resolution desktop', () => {
       await surface(page, false);
     };
     try {
-      await gotoMachine(page, 'sway');
+      await gotoComputer(page, 'sway');
       await surface(page, true);
       await expect.poll(async () => (await page.locator('.ksys-line').allInnerTexts()).join('\n'),
         { timeout: 180_000 }).toMatch(/running .*\/usr\/bin\/sway/);
@@ -129,7 +129,7 @@ test.describe('high-resolution desktop', () => {
       // width, and the height the page leaves above the dock, which differs
       // by a few pixels between engines (1728 on Firefox, 1722 on WebKit, slice
       // 7 round 12), so the height is compared with the slot, not a constant.
-      const slot = page.locator('.kmachine-primary-slot:not(.is-hidden)').first();
+      const slot = page.locator('.kcomputer-view-primary-slot:not(.is-hidden)').first();
       let mode: number[] = [];
       await expect.poll(async () => {
         const text = (await page.locator('.kdemo-surface-controls').filter({ hasText: 'flips' }).allInnerTexts()).join(' ');
@@ -160,14 +160,14 @@ test.describe('high-resolution desktop', () => {
         expect(await footPids(page, 2, samples)).toEqual(tiled);
       }
       await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
-      await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface')
+      await expect.poll(async () => Number(await page.locator('.kcomputer-view-primary .kmodeset-surface')
         .getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
       await footPids(page, 0, samples);
       expect(proofs).toHaveLength(12);
       expect(errors).toEqual([]);
     } finally {
       await info.attach('high-resolution-workspaces.json', {
-        body: JSON.stringify({ samples, proofs, errors, scope: 'Actual Sway exit and zero Foots; machine remains live. No OS footprint, latency or machine-collection claim.' }, null, 2),
+        body: JSON.stringify({ samples, proofs, errors, scope: 'Actual Sway exit and zero Foots; computer remains live. No OS footprint, latency or computer-collection claim.' }, null, 2),
         contentType: 'application/json',
       });
     }

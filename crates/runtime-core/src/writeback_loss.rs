@@ -248,7 +248,7 @@ fn mark_open_descriptions(
 ) {
     let pending = unsafe { &mut *GLOBAL_PENDING_WRITEBACK_ERRORS.0.get() };
     // Why: visit every retained process without allocating a PID snapshot.
-    // Shared descriptions still deduplicate by their exact machine-wide OfdId.
+    // Shared descriptions still deduplicate by their exact computer-wide OfdId.
     for proc in table.iter() {
         for (_, ofd) in proc.ofd_table.iter() {
             if matches(ofd) {

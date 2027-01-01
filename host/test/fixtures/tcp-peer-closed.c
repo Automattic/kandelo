@@ -1,5 +1,5 @@
 /*
- * What one end of a TCP connection within the machine sees after the other
+ * What one end of a TCP connection within the computer sees after the other
  * end closed. The closed end can read nothing more, so bytes sent to it are
  * answered with a reset; a half close, and a descriptor still open elsewhere,
  * are not.

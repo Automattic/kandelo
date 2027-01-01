@@ -5,7 +5,7 @@ import type {
 import { mountsWithRootImageUrl } from "./url-state";
 
 /**
- * Apply a gallery profile to the current machine descriptor.
+ * Apply a gallery profile to the current computer descriptor.
  */
 export function descriptorFromGalleryItem(
   item: GalleryItem,

@@ -11,7 +11,7 @@ const request = (initialPages: number, maximumPages = initialPages, ptrWidth: 4 
 const bytes = (memory: WebAssembly.Memory) => new Uint8Array(memory.buffer);
 const refusal = (errno: number) => ({ name: "ProcessMemoryRefusedError", errno });
 
-describe("the memories of a machine's programs", () => {
+describe("the memories of a computer's programs", () => {
   it.each([4, 8] as const)("makes a %i-byte memory and says so until its last user is gone", async (ptrWidth) => {
     const { memories, facts } = grantedMemories({ maxTotalBytes: 10 * WASM_PAGE_SIZE });
     const lease = await memories.fresh(request(2, 4, ptrWidth));
@@ -137,7 +137,7 @@ describe("the memories of a machine's programs", () => {
 });
 
 describe("the kernel's answers", () => {
-  it("refuses more than the machine has, and lets the next program have what one leaves", async () => {
+  it("refuses more than the computer has, and lets the next program have what one leaves", async () => {
     const { driver } = await programDriverFixture();
     const memories = driver.openMemories({ maxTotalBytes: 4 * WASM_PAGE_SIZE });
     const first = await memories.fresh(request(3));
@@ -145,7 +145,7 @@ describe("the kernel's answers", () => {
     first.release();
     (await memories.fresh(request(4))).release();
     driver.closeMemories();
-    await expect(memories.fresh(request(1))).rejects.toThrow("The machine is gone");
+    await expect(memories.fresh(request(1))).rejects.toThrow("The computer is gone");
   });
 
   // A parent learns of a child's end before the child's Worker has stopped,

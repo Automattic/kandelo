@@ -219,7 +219,7 @@ describe('Node TCP host shutdown',()=>{
   const backend=new TcpNetworkBackend();
   try {
    backend.connect(41,LOOPBACK,(server.address() as net.AddressInfo).port);await waitForConnected(backend,41);
-   // The kernel knows the machine's address. The computer's stays here.
+   // The kernel knows the computer's address. The host system's stays here.
    expect(Array.from(backend.localEndpoint(41).addr)).toEqual([0,0,0,0]);expect(backend.localEndpoint(41).port).toBeGreaterThan(0);
    backend.send(41,new TextEncoder().encode('request'));backend.shutdown(41,1);
    expect(await receive(backend,41)).toBe('reply');

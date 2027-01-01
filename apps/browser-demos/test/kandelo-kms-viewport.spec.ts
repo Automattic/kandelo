@@ -2,11 +2,11 @@ import { expect, test, type Page } from '../playwright-test';
 import { test as persistentTest } from './support/persistent-page';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { gotoMachine } from './support/kandelo-machine';
+import { gotoComputer } from './support/kandelo-computer';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
 import { kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient } from './support/kms-geometry';
 const hostModule = '/@fs' + fileURLToPath(new URL('../../../web-libs/kandelo-session/src/kernel-host.ts', import.meta.url));
-const canvas = (page: Page) => page.locator('.kmachine-primary-slot:not(.is-hidden) canvas.kmodeset-canvas').first();
+const canvas = (page: Page) => page.locator('.kcomputer-view-primary-slot:not(.is-hidden) canvas.kmodeset-canvas').first();
 test.use({ headless: true });
 for (const density of [1, 2])
     test.describe('KMS viewport authority at density' + density, () => {
@@ -86,14 +86,14 @@ for (const density of [1, 2])
                 mounted.observe(document, {childList:true,subtree:true});
             });
             try {
-                await gotoMachine(page, 'freeciv');
+                await gotoComputer(page, 'freeciv');
                 await expect(page.locator('.kdock-status-text')).toHaveAttribute('data-status', 'running', { timeout: 180000 });
                 const demo = page.getByLabel('Computer views').getByRole('button', { name: 'Graphics', exact: true });
                 if (await demo.getAttribute('aria-current') !== 'true')
                     await demo.click();
                 await expect(canvas(page)).toBeVisible();
                 await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 120000 });
-                // Freeciv is a kgpu display machine (slice 7): the sink canvas
+                // Freeciv has a kgpu display (slice 7): the sink canvas
                 // shows the mode letterboxed in a display-sized frame, and the
                 // cursor is composited into that frame, not drawn on a canvas of
                 // its own. Aims and samples go through the published geometry

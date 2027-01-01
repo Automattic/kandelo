@@ -4,7 +4,7 @@
 The disk image format, its metadata, and helper APIs are experimental. If you build disk images, declare the intended kernel ABI and plan to rebuild them after ABI or tooling changes.
 :::
 
-A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, `cargo xtask vfs-image` builds and edits it with the kernel's own image code, and JavaScript hosts reach the same code through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
+A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a computer boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, `cargo xtask vfs-image` builds and edits it with the kernel's own image code, and JavaScript hosts reach the same code through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
 
 ## Why `.kandelo-disk`?
 
@@ -77,8 +77,8 @@ For custom images, use your own source tree and manifest:
 
 ```bash
 abi=$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' crates/program-abi/src/lib.rs)
-scripts/dev-shell.sh cargo xtask vfs-image build ./my-machine.kandelo-manifest ./rootfs \
-  -o ./dist/my-machine.kandelo-disk \
+scripts/dev-shell.sh cargo xtask vfs-image build ./my-computer.kandelo-manifest ./rootfs \
+  -o ./dist/my-computer.kandelo-disk \
   --compress \
   --kernel-abi "$abi"
 ```
@@ -135,7 +135,7 @@ declarations as JSON. Field names are the manifest keys in camelCase, and
 modes are numbers.
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image entries ./my-machine.kandelo-manifest --json
+scripts/dev-shell.sh cargo xtask vfs-image entries ./my-computer.kandelo-manifest --json
 ```
 
 For a manifest split into `# @section` stages, add `--section <name>` for one
@@ -146,7 +146,7 @@ arguments; a path declared by any two of them is refused.
 ## Inspect An Image
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image describe ./dist/my-machine.kandelo-disk --format table
+scripts/dev-shell.sh cargo xtask vfs-image describe ./dist/my-computer.kandelo-disk --format table
 ```
 
 The table starts with the image metadata, then lists every path with its type,
@@ -166,7 +166,7 @@ before KIFS v3. Build such an image again.
 Extract a disk image to a host directory:
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image extract ./dist/my-machine.kandelo-disk ./out/rootfs \
+scripts/dev-shell.sh cargo xtask vfs-image extract ./dist/my-computer.kandelo-disk ./out/rootfs \
   --manifest
 ```
 
@@ -185,7 +185,7 @@ Use `vfs-image add` for a small ad-hoc edit. It rewrites the image in place,
 keeping its metadata and capacity, and keeps a compressed image compressed:
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /etc/motd \
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-computer.kandelo-disk /etc/motd \
   --file ./motd \
   --mode 0644 \
   --uid 0 \
@@ -196,8 +196,8 @@ scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /e
 Other forms:
 
 ```bash
-scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /opt --dir --mode 0755
-scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-machine.kandelo-disk /bin/sh --symlink /usr/bin/bash --force
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-computer.kandelo-disk /opt --dir --mode 0755
+scripts/dev-shell.sh cargo xtask vfs-image add ./dist/my-computer.kandelo-disk /bin/sh --symlink /usr/bin/bash --force
 ```
 
 The parent directory must already exist. `--force` replaces an entry of the
@@ -214,7 +214,7 @@ Images consumed by the Kandelo UI can include:
 ```
 
 This file lets the image declare presentation preferences, guide actions,
-companion HTML, assets, what the machine runs (`init`), optional hints for
+companion HTML, assets, what the computer runs (`init`), optional hints for
 the file picker (`exchange`), and whether the demo wants an on-screen touch
 control overlay on coarse-pointer devices (`presentation.touchControls`).
 
@@ -238,7 +238,7 @@ review are the bytes that ship. The tracked file looks like this:
     "my-demo": {
       "identity": {
         "title": "My demo",
-        "summary": "What this machine is, in one line.",
+        "summary": "What this computer is, in one line.",
         "accent": "#3858e9",
         "glyph": "my"
       },
@@ -271,7 +271,7 @@ review are the bytes that ship. The tracked file looks like this:
 ```
 
 Every block below belongs to a profile. Only `version`, `defaultProfile`,
-and `profiles` may appear at the top level; a machine block declared there
+and `profiles` may appear at the top level; a computer block declared there
 is rejected.
 
 A profile may also declare:
@@ -283,7 +283,7 @@ A profile may also declare:
   `maxWorkers`), which the host clamps to its own policy; and optionally `memoryGroup`, the
   [memory group](memory-groups.md)
   the profile's grouped launches start in: `name`, `memory` (a size such as
-  `512M`) and `gpu`. Every machine's KMS display is drawn by its GPU
+  `512M`) and `gpu`. Every computer's KMS display is drawn by its GPU
   worker, for programs linked with the kgpu GL driver, which serves only
   the members of the memory group that has the GPU. So `kms` requires a
   `memoryGroup` with `gpu: true`, and a `kms` profile boots only where the
@@ -291,13 +291,13 @@ A profile may also declare:
   retired two display features, `kgpu-display` and the earlier GL scanout
   feature; an image that still declares either is rejected, with a message
   that names the retired feature.
-- `init` — what this machine runs, in exactly one of three shapes:
+- `init` — what this computer runs, in exactly one of three shapes:
   `{ "target": "<dinit service>" }` for a bare service name matching
   `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid",
   "groups"? }` to exec a program in the image directly as pid 1 (`uid` and
   `gid` are required, so the privilege pid 1 gets is stated, not defaulted;
   `groups` lists its other group IDs); or
-  `{ "shellCommand": "..." }` for a command run in the machine's login
+  `{ "shellCommand": "..." }` for a command run in the computer's login
   shell after boot.
 - `web` — `requiredPorts`, `probeHttp` (defaults to true), and an optional
   plain absolute `probePath`.

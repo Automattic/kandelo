@@ -7,7 +7,7 @@ export function partialLibrarySelection(
   preparedUrlsText: string | undefined,
 ): { imageId: string; imageUrl: string; sha256: string; bytes: number } | null {
   if (manifestText === undefined) return null;
-  if (preparedUrlsText === undefined) throw new Error("partial Library opt-in requires KANDELO_TEST_MACHINE_URLS");
+  if (preparedUrlsText === undefined) throw new Error("partial Library opt-in requires KANDELO_TEST_COMPUTER_URLS");
   const manifest = parsePartialImageManifest(manifestText);
   if (!manifest.activities.includes(profileId)
       || manifest.excludedActivities.some(entry => entry.profile === profileId)) {
@@ -15,15 +15,15 @@ export function partialLibrarySelection(
   }
   const prepared: unknown = JSON.parse(preparedUrlsText);
   if (typeof prepared !== "object" || prepared === null || Array.isArray(prepared)
-      || !(profileId in prepared)) throw new Error(`prepared machine URLs lack profile ${profileId}`);
+      || !(profileId in prepared)) throw new Error(`prepared computer URLs lack profile ${profileId}`);
   const selected = Object.getOwnPropertyDescriptor(prepared, profileId)?.value;
-  if (typeof selected !== "string") throw new Error(`invalid prepared machine URL for ${profileId}`);
-  const machine = new URL(selected), page = new URL(pageUrl);
-  if (!/^https?:$/.test(machine.protocol) || machine.origin !== page.origin
-      || machine.searchParams.get("profile") !== profileId || !machine.searchParams.get("vfs")) {
-    throw new Error(`invalid prepared machine URL for ${profileId}`);
+  if (typeof selected !== "string") throw new Error(`invalid prepared computer URL for ${profileId}`);
+  const computer = new URL(selected), page = new URL(pageUrl);
+  if (!/^https?:$/.test(computer.protocol) || computer.origin !== page.origin
+      || computer.searchParams.get("profile") !== profileId || !computer.searchParams.get("vfs")) {
+    throw new Error(`invalid prepared computer URL for ${profileId}`);
   }
-  const image = new URL(machine.searchParams.get("vfs")!, machine);
+  const image = new URL(computer.searchParams.get("vfs")!, computer);
   // An opt-in may select only the actual dev-partial route. Otherwise an
   // absent partial row could silently turn this run into canonical evidence.
   const routeStart = image.pathname.lastIndexOf(`/${PARTIAL_IMAGE_ROUTE}`);

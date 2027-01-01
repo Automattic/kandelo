@@ -288,7 +288,7 @@ const VfsTab: React.FC = () => {
   const [path, setPath] = React.useState("/");
   const [selected, setSelected] = React.useState<{ path: string; entry: VfsDirent } | null>(null);
   const [refresh, setRefresh] = React.useState(0);
-  // Internals opens while the machine boots, before a kernel is attached to
+  // Internals opens while the computer boots, before a kernel is attached to
   // read from. Wait for it, and list again once it is running, instead of
   // showing a "cannot list" error that never clears.
   const running = useStatus() === "running";

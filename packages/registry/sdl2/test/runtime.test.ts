@@ -15,7 +15,7 @@ let temp = "";
 let udevLibrary = new Uint8Array();
 
 // Build and fork-instrument both guests before the tests. Linking the SDL2
-// dependency closure takes minutes on a loaded machine.
+// dependency closure takes minutes on a busy host system.
 beforeAll(() => {
   temp = mkdtempSync(join(tmpdir(), "kandelo-sdl-tests-"));
   // Enter through the resolver, including its active cache policy and

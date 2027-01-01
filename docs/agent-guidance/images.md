@@ -11,7 +11,7 @@ in the layout document rather than copying a neighboring recipe's accident.
   in `/bin`, other user commands in `/usr/bin`, boot/recovery administration
   in `/sbin`, other administration in `/usr/sbin`. Do not mirror command
   lists across these directories or merge `/bin` into `/usr/bin`.
-- Reserve `/usr/local` for the machine administrator. Kandelo's distribution
+- Reserve `/usr/local` for the computer administrator. Kandelo's distribution
   packages, wrappers and demo helpers are shipped software, even when small
   or written in shell; they must not install there.
 - Put private executable helpers in `/usr/libexec`, libraries in `/usr/lib`,

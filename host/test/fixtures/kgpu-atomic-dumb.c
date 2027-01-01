@@ -1,6 +1,6 @@
 /*
  * kgpu-atomic-dumb: blocking atomic KMS commits of dumb buffers on a kgpu
- * display machine, as wlroots' pixman renderer makes them (Rust GPU
+ * display computer, as wlroots' pixman renderer makes them (Rust GPU
  * slice 7 Task 2, blocker B1), for host/test/kgpu-display.test.ts.
  *
  * It masters card0, takes the atomic client cap, and lights the CRTC with
@@ -12,7 +12,7 @@
  * `atomic ok`.
  *
  * A blocking commit parks its caller until the vblank that completes its
- * flip. On a display machine that vblank is the GPU worker's, and only the
+ * flip. On a display computer that vblank is the GPU worker's, and only the
  * display records the commit queued start that worker; no other call of
  * this program touches the GPU. So a commit whose records wait for some
  * later kernel entry never completes, and the program hangs at

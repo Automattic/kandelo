@@ -1,5 +1,5 @@
 /*
- * pointer-devices COUNT -- what the machine's pointer sends to its two devices.
+ * pointer-devices COUNT -- what the computer's pointer sends to its two devices.
  *
  * Prints READY, then every key, wheel and position event of /dev/input/event1
  * and every packet of /dev/input/mice as they come, until COUNT button releases

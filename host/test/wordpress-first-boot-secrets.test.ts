@@ -3,10 +3,10 @@
  * (`images/vfs/scripts/wordpress-first-boot.ts`).
  *
  * The images are byte-reproducible, so they cannot carry WordPress's keys and
- * salts; each machine writes its own on first boot. The contract:
+ * salts; each computer writes its own on first boot. The contract:
  *
  * - two first boots of the same image produce different secrets;
- * - a later boot of the same machine (its filesystem kept) keeps them;
+ * - a later boot of the same computer (its filesystem kept) keeps them;
  * - the file is readable by PHP-FPM's `nobody` workers and writable by no one
  *   but root.
  *
@@ -42,21 +42,21 @@ async function imageWithService(): Promise<Uint8Array> {
   return fs.saveImage();
 }
 
-interface Machine {
+interface Computer {
   host: NodeComputer;
   run(argv: string[]): Promise<string>;
   runService(): Promise<string>;
   secrets(): Promise<string>;
 }
 
-async function boot(image: Uint8Array): Promise<Machine> {
+async function boot(image: Uint8Array): Promise<Computer> {
   let output = "";
   const host = new NodeComputer({
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });
   await host.start({ from: image });
-  const machine: Machine = {
+  const computer: Computer = {
     host,
     async run(argv) {
       output = "";
@@ -68,7 +68,7 @@ async function boot(image: Uint8Array): Promise<Machine> {
       return output;
     },
     runService() {
-      return machine.run(["/bin/bash", WORDPRESS_SECRETS_SCRIPT]);
+      return computer.run(["/bin/bash", WORDPRESS_SECRETS_SCRIPT]);
     },
     async secrets() {
       const bytes = await host.readFileFromVfs(WORDPRESS_SECRETS_PATH);
@@ -76,7 +76,7 @@ async function boot(image: Uint8Array): Promise<Machine> {
       return new TextDecoder().decode(bytes!);
     },
   };
-  return machine;
+  return computer;
 }
 
 function keyValues(file: string): string[] {
@@ -88,7 +88,7 @@ function keyValues(file: string): string[] {
 }
 
 describe.skipIf(!haveRootfs)("WordPress first-boot secrets", () => {
-  it("gives each machine its own secrets and keeps them on its later boots", async () => {
+  it("gives each computer its own secrets and keeps them on its later boots", async () => {
     const image = await imageWithService();
 
     const first = await boot(image);
@@ -97,17 +97,17 @@ describe.skipIf(!haveRootfs)("WordPress first-boot secrets", () => {
       // Until the service runs, the file is the image's placeholder, which
       // stops WordPress instead of letting it run without keys.
       expect(await first.secrets()).toContain("throw new RuntimeException");
-      expect(await first.runService()).toContain("generated this machine's secrets");
-      expect(await second.runService()).toContain("generated this machine's secrets");
+      expect(await first.runService()).toContain("generated this computer's secrets");
+      expect(await second.runService()).toContain("generated this computer's secrets");
       const a = keyValues(await first.secrets());
       const b = keyValues(await second.secrets());
-      // Eight distinct keys per machine, none shared between machines.
+      // Eight distinct keys per computer, none shared between computers.
       expect(new Set(a).size).toBe(8);
       for (const value of a) expect(b).not.toContain(value);
 
-      // A later boot of the same machine keeps what it generated.
+      // A later boot of the same computer keeps what it generated.
       const before = await first.secrets();
-      expect(await first.runService()).toContain("keeping this machine's secrets");
+      expect(await first.runService()).toContain("keeping this computer's secrets");
       expect(await first.secrets()).toBe(before);
 
       // Root writes it; PHP-FPM's nobody workers (gid 65534) may only read.

@@ -117,7 +117,7 @@ fn initialize_without_renderer_is_not_initialized() {
     // name their boundary in one diagnostic (Rust GPU slice 6, ruling H2);
     // -EINVAL is a driver defect, reported, with the same answer.
     for (errno, line) in [
-        (-19, Some("kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n")),
+        (-19, Some("kandelo-gl: eglInitialize: this computer has no GPU renderer (ENODEV)\n")),
         (-95, Some("kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it, and this process is not in that group (EOPNOTSUPP); \
                     on a kgpu display computer, start it from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
                     or with `kandelo-memgroup` in that group\n")),

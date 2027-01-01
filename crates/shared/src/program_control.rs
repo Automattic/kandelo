@@ -1,5 +1,5 @@
 //! What the kernel and a host tell each other about the programs of a
-//! machine and their memories.
+//! computer and their memories.
 //!
 //! The host reports facts: what it saw, never what should follow. The kernel
 //! answers with effects: what only the host can do, in the order to do it.
@@ -104,13 +104,13 @@ pub mod fact {
     pub const VIEWS_RELEASED: u32 = 8;
     /// The timer of `SET_TIMER` ran out. `a` is the number it carried.
     pub const TIMER: u32 = 9;
-    /// The machine is shutting down. No program can start any more.
+    /// The computer is shutting down. No program can start any more.
     pub const SHUTDOWN: u32 = 10;
     /// A program that is alive at `SHUTDOWN`. It follows in the same report.
     pub const LIVE: u32 = 11;
     /// The image that replaces this one took over its pid.
     pub const SUCCEEDED: u32 = 12;
-    /// What the machine has for programs: at most `a` memories with `b` pages
+    /// What the computer has for programs: at most `a` memories with `b` pages
     /// together. It comes before any `MEMORY_WANTED`.
     pub const MEMORY_LIMITS: u32 = 13;
     /// The host wants to make a memory of `a` pages. All memories in use have
@@ -156,7 +156,7 @@ pub mod effect {
     /// Stop the Worker from starting the program, if it has not begun.
     pub const CANCEL_STARTUP: u32 = 3;
     /// Get the program's threads out of the guest. Program 0 means every
-    /// program of the machine. Answer with `WOKEN`.
+    /// program of the computer. Answer with `WOKEN`.
     pub const WAKE: u32 = 4;
     /// Report `TIMER` after `b` milliseconds. It replaces the program's
     /// timer.

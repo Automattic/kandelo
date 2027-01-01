@@ -24,7 +24,7 @@ hashes, browser versions, display modes, process ownership, raw observations
 and failures. It preserves temporary browser profiles with the evidence.
 
 The recorder checks authorization and console-lock state without requesting
-permission or unlocking the machine. During a valid run, `caffeinate` keeps
+permission or unlocking the host system. During a valid run, `caffeinate` keeps
 the display awake for the lifetime of this command. Manual locking, display
 suspension or losing the test browser's foreground status invalidates the
 measurement. The command changes no persistent power setting.

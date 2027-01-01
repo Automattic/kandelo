@@ -4,7 +4,7 @@ import {
   resolveDemoRuntime, resolveDemoWeb, resolveDemoActivity, type KandeloDemoConfig, type ActivityCategory,
 } from "./demo-config";
 import type { SessionLaunch } from "./package-sessions";
-import { launchesInMemoryGroup } from "./machine-display";
+import { launchesInMemoryGroup } from "./computer-display";
 
 export interface ImageActivity {
   id: string;
@@ -24,8 +24,8 @@ export interface ImageActivityController {
 }
 
 /**
- * Every computer is a kgpu display machine, so an Activity runs on any of
- * them: every KMS launch starts in the machine's memory group, and a
+ * Every computer has a kgpu display, so an Activity runs on any of
+ * them: every KMS launch starts in the computer's memory group, and a
  * framebuffer launch stays ordinary (`launchesInMemoryGroup`).
  */
 export function imageActivity(config: KandeloDemoConfig, id: string, bootProfileId: string): ImageActivity {
@@ -55,7 +55,7 @@ export function imageActivity(config: KandeloDemoConfig, id: string, bootProfile
     if (id === bootProfileId && web?.requiredPorts.length) {
       activity.launch = { surface: "web", host: "localhost", port: web.requiredPorts[0], path: "/" };
     } else {
-      activity.unavailable = "This declaration starts machine init, not an application. It needs a supervised runtime service definition; launching it will not reboot the computer.";
+      activity.unavailable = "This declaration starts computer init, not an application. It needs a supervised runtime service definition; launching it will not reboot the computer.";
     }
   }
   return activity;

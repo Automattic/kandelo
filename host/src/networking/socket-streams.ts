@@ -30,7 +30,7 @@ interface Stream {
 }
 
 /**
- * The computer's sockets that carry a machine's connections, by the kernel's
+ * The host system's sockets that carry a computer's connections, by the kernel's
  * number for each. The kernel fetches and hands over the data
  * (`crates/runtime-core/src/net_stream.rs`); `changed` tells it when there is
  * something to do.

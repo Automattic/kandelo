@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/owner/process-answers";
-import { NodeComputer, type NodeMachineOptions, type NodeMachineStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, type InternalNodeStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
 } from "./fixtures/direct-file-reads";
@@ -49,7 +49,7 @@ afterAll(() => {
 });
 
 /** What a computer with this root starts from. */
-function start(root: Root, state: string): NodeMachineStartOptions {
+function start(root: Root, state: string): InternalNodeStartOptions {
   switch (root) {
     case "image": case "image beside a host mount": return { from: storage.image, kernel };
     case "image file": return { from: { file: join(directory, "image") }, kernel };
@@ -58,7 +58,7 @@ function start(root: Root, state: string): NodeMachineStartOptions {
   }
 }
 
-async function run(root: Root, mode: string, extra: NodeMachineOptions = {}, from?: Partial<NodeMachineStartOptions>) {
+async function run(root: Root, mode: string, extra: AllNodeOptions = {}, from?: Partial<InternalNodeStartOptions>) {
   const state = mkdtempSync(join(directory, "state-"));
   const output = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
   const host = new NodeComputer(...nodeOptions({

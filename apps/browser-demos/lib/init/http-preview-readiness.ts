@@ -1,4 +1,4 @@
-/** Probe ownership belongs to one machine activation, not the reused page. */
+/** Probe ownership belongs to one computer activation, not the reused page. */
 export async function waitForHttpPreview(
   url: string,
   timeoutMs: number,
@@ -20,7 +20,7 @@ export async function waitForHttpPreview(
     } catch (error) {
       // WHY: only this activation's explicit cancellation ends its loop.
       // Per-request timeout and real HTTP/transport failures keep the same
-      // retry/deadline behavior and remain visible to the current machine.
+      // retry/deadline behavior and remain visible to the current computer.
       signal.throwIfAborted();
       lastError = error instanceof Error ? error.message : String(error);
     }
@@ -62,7 +62,7 @@ function waitToRetry(ms: number, signal: AbortSignal): Promise<void> {
       reject(signal.reason);
     };
     // WHY: guarding only the eventual UI callback leaves both this timer and
-    // the next HTTP request alive after its machine's bridge was destroyed.
+    // the next HTTP request alive after its computer's bridge was destroyed.
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", cancel);
       resolve();

@@ -1,4 +1,4 @@
-//! The TCP and UDP ports that this machine's sockets hold.
+//! The TCP and UDP ports that this computer's sockets hold.
 //!
 //! A port belongs to its socket, not to a process or a descriptor. It stays
 //! taken while anything keeps the socket open: a descriptor in any process, or
@@ -199,7 +199,7 @@ const CANDIDATES: usize = EPHEMERAL_PORTS / 2;
 #[derive(Default)]
 struct Ephemeral {
     /// What to add to the first port: the line, as a ring that starts at `next`.
-    /// Empty until the machine's first Internet socket, which means numeric order.
+    /// Empty until the computer's first Internet socket, which means numeric order.
     line: alloc::vec::Vec<u16>,
     /// Where the port is that comes next. It is chosen already.
     next: usize,
@@ -279,7 +279,7 @@ fn with_ephemeral<R>(f: impl FnOnce(&mut Ephemeral) -> R) -> R {
     EPHEMERAL.with_borrow_mut(f)
 }
 
-/// Have [`take_ephemeral`] give out random ports, before the machine's first
+/// Have [`take_ephemeral`] give out random ports, before the computer's first
 /// Internet socket.
 pub(crate) fn start_ephemeral(host: &mut dyn HostIO) -> Result<(), Errno> {
     with_ephemeral(|ephemeral| {
@@ -344,7 +344,7 @@ pub(crate) fn listener<A: Address>(to: A, port: u16) -> Option<SocketEndpoint> {
 }
 
 /// The server for a connection that the host brings. The host opens a port of
-/// the computer, not an address of the machine, so a server on that port will
+/// the computer, not an address of the computer, so a server on that port will
 /// do if none listens at the address.
 pub(crate) fn listener_for_host(to: Endpoint) -> Option<SocketEndpoint> {
     fn on_port<A: Address>(port: u16) -> Option<SocketEndpoint> {
@@ -679,7 +679,7 @@ mod tests {
         };
         assert_eq!(chosen(LOCAL), Some(ids[0]));
         assert_eq!(chosen([10, 88, 0, 2]), Some(ids[1]));
-        // The computer's port has no address of the machine.
+        // The computer's port has no address of the computer.
         assert_eq!(chosen([192, 168, 1, 5]), Some(ids[0]));
         table.remove_process(pid).unwrap();
         assert_eq!(chosen(LOCAL), None);

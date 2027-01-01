@@ -13,7 +13,7 @@ afterEach(async () => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-async function machine(large = false, foreign = false): Promise<NodeComputer> {
+async function computer(large = false, foreign = false): Promise<NodeComputer> {
   let extraMounts: Array<{ mountPoint: string; hostPath: string }> | undefined;
   if (foreign) {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-inspection-foreign-"));
@@ -76,7 +76,7 @@ describe("worker-side VFS listing and stat", () => {
   }, 60_000);
 
   it("lists entries without following symlinks, and reports targets and real owners", async () => {
-    const host = await machine();
+    const host = await computer();
     const entries = await host.readDirFromVfs("/inspection");
     const byName = new Map(entries!.map((entry) => [entry.name, entry]));
     expect([...byName.keys()].sort()).toEqual(["current", "foreign", "index.html", "site"]);
@@ -87,20 +87,20 @@ describe("worker-side VFS listing and stat", () => {
   }, 60_000);
 
   it("stats through a symlink, unlike a listing entry", async () => {
-    const host = await machine();
+    const host = await computer();
     await expect(internals(host).statVfsPath("/inspection/current")).resolves.toMatchObject({ mode: 0o040750, uid: 12, gid: 34 });
     await expect(internals(host).statVfsPath("/inspection/index.html")).resolves.toMatchObject({ size: 5, uid: 0, gid: 0 });
   }, 60_000);
 
   it("answers a missing path with null instead of an empty listing or zero stat", async () => {
-    const host = await machine();
+    const host = await computer();
     await expect(host.readDirFromVfs("/absent")).resolves.toBeNull();
     await expect(internals(host).statVfsPath("/absent")).resolves.toBeNull();
     await expect(host.readDirFromVfs("/inspection/index.html/child")).resolves.toBeNull();
   }, 60_000);
 
   it("inspects guest writes through symlinks crossing into native scratch mounts", async () => {
-    const host = await machine();
+    const host = await computer();
     const { exit } = await host.spawn("/bin/bash", ["bash", "-c", INSPECTION_MUTATION], { env: ["PATH=/bin:/usr/bin"] });
     expect(await exit).toBe(0);
     await expect(internals(host).statVfsPath("/inspection/guest/data")).resolves.toMatchObject({ mode: 0o100640, uid: 123, gid: 456, size: 16 });
@@ -110,14 +110,14 @@ describe("worker-side VFS listing and stat", () => {
   }, 60_000);
 
   it("inspects a foreign mount through the kernel namespace, including a link into it", async () => {
-    const host = await machine(false, true);
+    const host = await computer(false, true);
     expect((await host.readDirFromVfs("/inspection/foreign"))?.map((entry) => entry.name)).toEqual(["data"]);
     await expect(internals(host).statVfsPath("/inspection/foreign/data")).resolves.toMatchObject({ size: 13 });
     expect(new TextDecoder().decode((await host.readFileFromVfs("/inspection/foreign/data"))!)).toBe("foreign bytes");
   }, 60_000);
 
   it("streams directory metadata larger than one kernel scratch lease", async () => {
-    const host = await machine(true);
+    const host = await computer(true);
     const entries = await host.readDirFromVfs("/large");
     expect(entries).toHaveLength(800);
     expect(entries![0].name).toBe(`0000-${"x".repeat(96)}`);

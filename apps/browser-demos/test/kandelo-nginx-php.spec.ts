@@ -3,13 +3,13 @@ import { test } from "./support/persistent-page";
 import { readFileSync } from "node:fs";
 import {
   gotoInPreview,
-  gotoMachineOrSkip,
-  machineAppPrefix,
+  gotoComputerOrSkip,
+  computerAppPrefix,
   previewFrame,
-} from "./support/kandelo-machine";
+} from "./support/kandelo-computer";
 
-// The machine's own identity.title from its image's /etc/kandelo/demo.json.
-const MACHINE_TITLE = "nginx + PHP";
+// The computer's own identity.title from its image's /etc/kandelo/demo.json.
+const COMPUTER_TITLE = "nginx + PHP";
 const declaredPhpVersion = readFileSync(
   new URL("../../../packages/registry/php/package.toml", import.meta.url), "utf8",
 ).match(/^version = "([^"]+)"/m)![1];
@@ -23,12 +23,12 @@ test("@slow Kandelo nginx+PHP demo auto-logs Adminer into the seeded SQLite data
 }) => {
   test.setTimeout(300_000);
 
-  await gotoMachineOrSkip(page, "nginx-php");
-  // The preview is served under a prefix the service worker mints per machine,
-  // so find the pane by the machine it shows and read the prefix from it.
-  const appPrefix = await machineAppPrefix(page, MACHINE_TITLE);
+  await gotoComputerOrSkip(page, "nginx-php");
+  // The preview is served under a prefix the service worker mints per computer,
+  // so find the pane by the computer it shows and read the prefix from it.
+  const appPrefix = await computerAppPrefix(page, COMPUTER_TITLE);
 
-  const frame = previewFrame(page, MACHINE_TITLE);
+  const frame = previewFrame(page, COMPUTER_TITLE);
 
   // Auto-login drops us straight onto the schema page for the seeded database:
   // the two seeded tables must be visible, and no Adminer login form remains.

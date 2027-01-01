@@ -39,7 +39,7 @@ globalThis.registerProcessor("kandelo-pcm-output", ObservedPcmProcessor);`;
 
 test("DOSBox delivers a continuous PC-speaker tone without recurring playback gaps", async ({ page, baseURL, browserName }) => {
   test.skip(browserName === "firefox" && process.platform === "darwin",
-    "this plain AudioContext fixture does not establish running playback on macOS Firefox; full-machine activation is covered by the memory gate");
+    "this plain AudioContext fixture does not establish running playback on macOS Firefox; full-computer activation is covered by the memory gate");
   test.setTimeout(120_000);
   await page.addInitScript(() => {
     const state = window as any;

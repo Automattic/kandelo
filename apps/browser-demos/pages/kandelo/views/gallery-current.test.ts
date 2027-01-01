@@ -29,17 +29,17 @@ function descriptor(id: string): BootDescriptor {
   return { id } as BootDescriptor;
 }
 
-test("the machine named by the booted descriptor is current", () => {
+test("the computer named by the booted descriptor is current", () => {
   assert.equal(
     galleryItemMatchesCurrent(item("doom", SHELL_IMAGE), descriptor("doom"), SHELL_IMAGE, null),
     true,
   );
 });
 
-test("other machines inside the same image are not current", () => {
-  // One VFS image declares several machines: browser-main-shell backs shell,
+test("other computers inside the same image are not current", () => {
+  // One VFS image declares several computers: browser-main-shell backs shell,
   // node, doom, quake, modeset, sdl2, wayland, omarchy and scummvm. Matching
-  // on the image URL alone marked every one of them as the current machine.
+  // on the image URL alone marked every one of them as the current computer.
   for (const other of [
     "shell", "node", "quake", "modeset", "sdl2", "wayland", "omarchy", "scummvm",
   ]) {
@@ -56,8 +56,8 @@ test("other machines inside the same image are not current", () => {
   }
 });
 
-test("a requested profile picks one machine out of a shared image", () => {
-  // Before the image is read the descriptor cannot name the machine yet, so
+test("a requested profile picks one computer out of a shared image", () => {
+  // Before the image is read the descriptor cannot name the computer yet, so
   // `&profile=` is the only identity available.
   assert.equal(
     galleryItemMatchesCurrent(
@@ -80,7 +80,7 @@ test("a requested profile picks one machine out of a shared image", () => {
 });
 
 test("a shared image with no requested profile marks nothing current", () => {
-  // Claiming a machine here would be a guess. The descriptor names the real
+  // Claiming a computer here would be a guess. The descriptor names the real
   // one as soon as the image's demo.json is parsed.
   assert.equal(
     galleryItemMatchesCurrent(
@@ -93,7 +93,7 @@ test("a shared image with no requested profile marks nothing current", () => {
   );
 });
 
-test("a machine from a different image is never current", () => {
+test("a computer from a different image is never current", () => {
   assert.equal(
     galleryItemMatchesCurrent(
       item("nginx", NGINX_IMAGE),

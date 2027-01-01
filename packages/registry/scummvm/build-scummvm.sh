@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build ScummVM against the Kandelo SDL2 stack, with every engine as a
-# dlopen()ed plugin (lib<engine>.so) so a machine downloads only the engine
+# dlopen()ed plugin (lib<engine>.so) so a computer downloads only the engine
 # of the game it runs. The engines are the SCUMM engine (with the
 # scumm-7-8 sub-engine for v7/v8 games — Full Throttle, The Dig, Curse of
 # Monkey Island) plus each engine of a freeware game the ScummVM demo can

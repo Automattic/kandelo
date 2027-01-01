@@ -1,1 +1,1 @@
-**A machine shuts down after a program was killed while it started.** If a signal ended a `vfork` child just before it began to run, shutting the machine down later waited forever. It now finishes.
+**A computer shuts down after a program was killed while it started.** If a signal ended a `vfork` child just before it began to run, shutting the computer down later waited forever. It now finishes.

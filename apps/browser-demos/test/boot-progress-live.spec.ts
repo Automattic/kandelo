@@ -1,5 +1,5 @@
-// The progress bar must appear on the surface a booting machine actually
-// shows. No component test can prove this: MachineView picks the mounted pane
+// The progress bar must appear on the surface a booting computer actually
+// shows. No component test can prove this: ComputerView picks the mounted pane
 // from `presentation.bootPrimary`, so a bar attached to a pane that boot does
 // not select passes every unit test and is never seen by a user.
 
@@ -51,7 +51,7 @@ test("the boot screen shows image progress during a real boot @slow", async ({
   expect(Number(percentage)).toBeGreaterThanOrEqual(0);
   expect(Number(percentage)).toBeLessThanOrEqual(100);
 
-  // And it clears once the machine is up.
+  // And it clears once the computer is up.
   await expect(page.locator(".xterm-rows").first()).toBeVisible({
     timeout: 240_000,
   });

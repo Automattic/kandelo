@@ -8,10 +8,10 @@
  * in. One file was therefore both the build-time source and the runtime
  * fallback for the same data, which is exactly the dual authority
  * `docs/superpowers/specs/2026-09-22-image-owned-machine-definitions-design.md`
- * removes: every machine is now declared by the image it lives in, and an
+ * removes: every computer is now declared by the image it lives in, and an
  * image that declares nothing gets nothing invented for it.
  *
- * These two constants survive because they are not machine metadata: they
+ * These two constants survive because they are not computer metadata: they
  * identify one external artifact, and
  * `tests/package-system/source-rootfs-shell-bridge.test.ts` asserts that the
  * shell image's deferred `/usr/share/doom/doom1.wad` has exactly this URL and
@@ -23,10 +23,10 @@ export const DOOM_WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e8597218
 /**
  * The Quake shareware archive's identity.
  *
- * Like the DOOM WAD above, this identifies one external artifact, not machine
+ * Like the DOOM WAD above, this identifies one external artifact, not computer
  * metadata: it is id Software's original, intact shareware distribution
  * (quake106.zip), pinned to a commit in the QuakeOfficialArchive mirror. The
- * shell image names this archive as a deferred file; the machine extracts
+ * shell image names this archive as a deferred file; the computer extracts
  * id1/pak0.pak from it in-place with real tools. Kandelo never fetches or
  * ships a standalone pak0.pak.
  * `tests/package-system/source-rootfs-shell-bridge.test.ts` asserts that the

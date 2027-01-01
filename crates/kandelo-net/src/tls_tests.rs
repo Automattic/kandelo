@@ -162,7 +162,7 @@ fn certificates_are_for_their_host_only() {
         let mut pair = Pair::new(client(authority.certificate(), asked, None), server, 1 << 20);
         assert_eq!(pair.exchange().is_ok(), right, "{served} {asked}");
     }
-    // Another machine's authority is a stranger.
+    // Another computer's authority is a stranger.
     let server = authority.serve("example.test").unwrap();
     let stranger = client(super::tests::authority().certificate(), "example.test", None);
     assert!(Pair::new(stranger, server, 1 << 20).exchange().is_err());

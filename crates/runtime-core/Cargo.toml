@@ -29,7 +29,7 @@ sha2 = { version = "0.10", default-features = false, features = ["compress"] }
 # reader rather than a second hand-rolled one.
 wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
 
-# HTTP for the requests that a host sends to a server in the machine.
+# HTTP for the requests that a host sends to a server in the computer.
 kandelo-net = { path = "../kandelo-net", default-features = false }
 
 # The control messages of a network session are JSON.

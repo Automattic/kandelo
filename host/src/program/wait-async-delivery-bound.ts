@@ -12,7 +12,7 @@
  * The kernel Worker waits for every guest request with an unbounded
  * `Atomics.waitAsync` on the channel status word, and the guest blocks until
  * the kernel answers. A stranded delivery therefore hangs that syscall for as
- * long as nothing else happens in the kernel Worker, which for a machine
+ * long as nothing else happens in the kernel Worker, which for a computer
  * whose only activity is that guest is forever.
  *
  * A no-op timer is the unrelated event. Each time it fires, the worker's
@@ -21,7 +21,7 @@
  * does not make the loss rarer.
  *
  * Battery life: a timer that repeated every 10 ms for as long as a process
- * existed would wake an idle machine 100 times a second. Two facts make most
+ * existed would wake an idle computer 100 times a second. Two facts make most
  * of those wakes useless:
  *
  *  - A wake is lost only if it arrives in the moment the worker goes back to
@@ -30,7 +30,7 @@
  *    `WAIT_ASYNC_DELIVERY_MAX_MS`. A lost wake is then late by no more than
  *    that, and not by more than about the quiet time before it.
  *  - Only an armed waiter can lose a wake. Once the owner reports none, the
- *    timer stops. That is the usual idle machine: a shell at its prompt has
+ *    timer stops. That is the usual idle computer: a shell at its prompt has
  *    its request parked in the kernel, and no guest can send another.
  *
  * The delays must not grow without end while a waiter is armed: this hangs a

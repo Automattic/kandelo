@@ -7,7 +7,7 @@ import { AUDIO_GROUP, DEVICE_GROUPS, INPUT_GROUP, VIDEO_GROUP } from "../../../h
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser half of host/test/device-access.test.ts: a program of another
-// user cannot open the devices of the person at the machine.
+// user cannot open the devices of the person at the computer.
 const DEVICES = [
   ["/dev/input/event0", INPUT_GROUP],
   ["/dev/input/event1", INPUT_GROUP],
@@ -26,7 +26,7 @@ test.beforeAll(() => {
 });
 test.afterAll(() => fixture?.cleanup());
 
-test("the devices of the person at the machine open for their groups only", async ({ page, baseURL }) => {
+test("the devices of the person at the computer open for their groups only", async ({ page, baseURL }) => {
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
   image.writeFile("/bin/device-access", readFileSync(fixture.programPath), 0o755);

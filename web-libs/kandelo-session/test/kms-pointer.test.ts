@@ -1,5 +1,5 @@
 // Pointer geometry on a KMS pane (Rust GPU slice 6 Task 4): the frame a
-// kgpu display machine shows is display-sized, with the program's mode
+// kgpu display computer shows is display-sized, with the program's mode
 // letterboxed in it at the rectangle Rust chose (stats slots 10-15). The
 // numbers below are crates/gpu-executor `letterbox` results for the
 // sizes named, so a page point maps to the mode pixel under it.

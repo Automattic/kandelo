@@ -1,14 +1,14 @@
 /**
  * The WordPress image re-salts the published demo admin password's hash on
- * each machine (`wordpressAdminRehashMuPlugin` in
+ * each computer (`wordpressAdminRehashMuPlugin` in
  * `images/vfs/scripts/wordpress-first-boot.ts`).
  *
  * The image is byte-reproducible, so it carries one admin hash for every
- * machine. The contract:
+ * computer. The contract:
  *
- * - two machines booted from the same image end up with different hashes
+ * - two computers booted from the same image end up with different hashes
  *   after their first request, and the published password logs in to both;
- * - a later boot of the same machine (its filesystem kept) keeps its hash.
+ * - a later boot of the same computer (its filesystem kept) keeps its hash.
  *
  * Runs the real `wordpress` image on the Node host through its dinit service
  * tree, the path `packages/registry/wordpress/demo/serve.ts` uses.
@@ -33,23 +33,23 @@ const imagePath = join(
 );
 const DATABASE = "/var/lib/wordpress/sqlite/wordpress.db";
 // WordPress hashes with PHP's default bcrypt cost: 10 before PHP 8.4, 12
-// since. The contract here is a per-machine salt, not the work factor.
+// since. The contract here is a per-computer salt, not the work factor.
 const ADMIN_HASH = /\$wp\$2y\$\d{2}\$[./A-Za-z0-9]{53}/;
 
-interface MachineState {
+interface ComputerState {
   database: Uint8Array;
   secrets: Uint8Array;
 }
 
 /**
- * Boot one machine from the image (plus `persisted`, the files a kept
+ * Boot one computer from the image (plus `persisted`, the files a kept
  * filesystem would carry), serve one request, log in, and return the admin
- * hash and the state a later boot of this machine would start from.
+ * hash and the state a later boot of this computer would start from.
  */
-async function bootMachine(
+async function bootComputer(
   port: number,
-  persisted?: MachineState,
-): Promise<{ hash: string; loggedIn: boolean; state: MachineState }> {
+  persisted?: ComputerState,
+): Promise<{ hash: string; loggedIn: boolean; state: ComputerState }> {
   const fs = createShellDerivedImageFilesystem();
   fs.loadImage(readFileSync(imagePath), { maxDecompressedBytes: 1024 ** 3 });
   configureWordPressRuntime(fs, { port, freshSqliteDatabase: false });
@@ -128,11 +128,11 @@ describe.skipIf(!existsSync(imagePath))("WordPress admin hash re-salting", () =>
       .toEqual({ uid: 65534, gid: 65534, mode: 0o775 });
   });
 
-  it("gives each machine its own hash of the demo password and keeps it on a later boot", async () => {
+  it("gives each computer its own hash of the demo password and keeps it on a later boot", async () => {
     const shipped = imageHash();
     const port = 39100 + (process.pid % 400);
-    const first = await bootMachine(port);
-    const second = await bootMachine(port + 1);
+    const first = await bootComputer(port);
+    const second = await bootComputer(port + 1);
 
     expect(first.hash).not.toBe(shipped);
     expect(second.hash).not.toBe(shipped);
@@ -141,7 +141,7 @@ describe.skipIf(!existsSync(imagePath))("WordPress admin hash re-salting", () =>
     expect(first.loggedIn).toBe(true);
     expect(second.loggedIn).toBe(true);
 
-    const later = await bootMachine(port + 2, first.state);
+    const later = await bootComputer(port + 2, first.state);
     expect(later.hash).toBe(first.hash);
     expect(later.loggedIn).toBe(true);
   }, 600_000);

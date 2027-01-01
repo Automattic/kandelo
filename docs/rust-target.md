@@ -148,7 +148,7 @@ cargo xtask build-deps output-path kandelo-rust-sdk kandelo-rust-sdk.zip
 ```
 
 Register that ZIP as a verified lazy archive at `/usr` on a persistent
-machine, preserving archive symlinks and executable modes. The archive
+computer, preserving archive symlinks and executable modes. The archive
 installs the public commands in `/usr/bin`; the raw compiler, rustdoc and
 Clippy driver live in `/usr/libexec` behind the SDK entry point. Cargo
 subcommand aliases include the target's `.wasm` executable suffix, so
@@ -184,7 +184,7 @@ invoking it directly bypasses the SDK compiler-cache selection.
 
 The identity describes the SDK actually installed in the guest. Replacing
 an image served by the browser does not replace files in an existing
-persistent machine. A complete SDK installation or a new machine is still
+persistent computer. A complete SDK installation or a new computer is still
 required before its new components can be used.
 
 A complete SDK replacement was validated on Node using the same project,
@@ -197,7 +197,7 @@ Chromium, Firefox and WebKit with ENOSPC. A Chromium diagnostic run also
 reported about 700 MiB origin usage against more than 10 GiB quota, so that
 failure is not established to be browser quota exhaustion. Its underlying
 persistence failure remains unresolved. Browser SDK replacement is not
-claimed as supported; an existing saved machine does not receive a new
+claimed as supported; an existing saved computer does not receive a new
 SDK merely because its boot image URL changes. Ordinary Cargo builds and
 same-SDK cache reuse are independently validated on all four hosts.
 

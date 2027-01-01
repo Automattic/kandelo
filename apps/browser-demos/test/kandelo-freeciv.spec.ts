@@ -1,6 +1,6 @@
 import { test } from "./support/persistent-page";
 import { expect, type Locator, type Page } from "../playwright-test";
-import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
+import { gotoComputer as gotoDefaultComputer } from "./support/kandelo-computer";
 import { writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
@@ -14,7 +14,7 @@ const running = (page: Page) => expect(page.locator(".kdock-status-text"))
 // Freeciv's mode letterboxed inside at the rectangle Rust publishes
 // (`data-kms-geometry`). Every aim, clip and offset below is measured from
 // that mode rectangle (`modeBox`), not from the canvas's box: on the old
-// stack the canvas was the mode; on a kgpu display machine it is the frame
+// stack the canvas was the mode; on a kgpu display computer it is the frame
 // (Rust GPU slice 7 Task 4, ruling J12).
 const canvas = (page: Page) => sinkCanvas(page);
 /** Click `position`, measured from the mode's top left in CSS pixels. */
@@ -59,7 +59,7 @@ async function showGame(page: Page, { pointerLock = false } = {}) {
 }
 async function terminalLines(page: Page) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  // The machine's own launcher runs in TTY1. A relaunch asks the page for a
+  // The computer's own launcher runs in TTY1. A relaunch asks the page for a
   // display terminal (kandelo-page-terminal), which runs the launcher in a
   // tab of its own named by its command line, so read the newest such tab
   // when there is one. A hidden xterm keeps parsing output but does not
@@ -104,8 +104,8 @@ async function guestCommand(page: Page, command: string) {
 // Keep native widget regressions at their explicit saved 960x540 mode.
 // The separate fresh-profile case below checks the product's 150% default.
 // Configure this through the real guest settings file and normal relaunch.
-async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
-  await gotoDefaultMachine(...args);
+async function gotoComputer(...args: Parameters<typeof gotoDefaultComputer>) {
+  await gotoDefaultComputer(...args);
   const [page, profile] = args;
   if (profile !== "freeciv") return;
   await running(page);
@@ -124,7 +124,7 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   // from the real shell rather than trying to open the old preview's controls.
   // This second terminal also verifies relaunches follow the actual display
   // owner instead of assuming the primary terminal owns every game. Every
-  // terminal is ordinary on a kgpu display machine (maintainer ruling
+  // terminal is ordinary on a kgpu display computer (maintainer ruling
   // 2026-12-02), where the client's GL needs a memory group, so it asks the
   // page for a grouped display terminal, the way the driver's diagnostic
   // tells a user to.
@@ -149,7 +149,7 @@ async function nativeAction(page: Page, action: () => Promise<unknown>) {
 }
 
 // The cursor plane (J12: composited, not a canvas). On a kgpu display
-// machine the GPU worker's presenter composites SDL's cursor plane into the
+// computer the GPU worker's presenter composites SDL's cursor plane into the
 // frames the sink canvas shows; there is no kernel-worker cursor canvas to
 // isolate or probe. These read it the way kandelo-sdl2's cursor case does:
 // the sink's pixels in a 32 x 32 square of mode pixels around a point,
@@ -399,7 +399,7 @@ async function relaunch(page: Page, mode: "host" | "join" | "local") {
   await expect.poll(() => slot.locator(".xterm-rows").innerText(), { timeout: 30_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
   await slot.locator(".xterm-screen").click();
-  // TTY1 is an ordinary shell on a kgpu display machine (maintainer ruling
+  // TTY1 is an ordinary shell on a kgpu display computer (maintainer ruling
   // 2026-12-02); the client starts grouped through a display terminal.
   // kandelo-page-terminal takes the command line as one argument.
   await page.keyboard.insertText(`kandelo-page-terminal --display=kms 'freeciv-play ${mode}'`);
@@ -427,9 +427,9 @@ test.afterEach(async ({ page }, info) => {
 test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
   // Why: this portable canvas render gate must cover every supported engine.
   test.setTimeout(240_000);
-  console.log("Resolving and booting the Freeciv machine");
+  console.log("Resolving and booting the Freeciv computer");
   await armReplayCapture(page);
-  await gotoDefaultMachine(page, "freeciv");
+  await gotoDefaultComputer(page, "freeciv");
   console.log(`Boot URL: ${page.url()}`);
   writeFileSync(test.info().outputPath("freeciv-current-demo-url.txt"), page.url());
   await expect(page.locator(".kdock-status-text"))
@@ -466,14 +466,14 @@ test("overlapping mouse buttons produce distinct kernel input records", async ({
   test.skip(browserName !== "chromium", "trusted mouse chord regression targets Chromium");
   test.setTimeout(120_000);
   await installGuestPointerTrace(page);
-  await gotoMachine(page, "freeciv");
+  await gotoComputer(page, "freeciv");
   await running(page);
   const pointer = await traceGuestPointer(page, command => guestCommand(page, command));
   await showGame(page);
   const box = await modeBox(page);
   const { mode } = await kmsGeometry(page);
   await waitForPanel(page, box.width - 60, box.height - 60);
-  /** The machine has read the pointer at `dx` CSS pixels from the mode's
+  /** The computer has read the pointer at `dx` CSS pixels from the mode's
    * left, and so everything the page sent before. */
   const pointerAt = (dx: number) => expect.poll(async () => {
     const x = (await pointer.position())[0];
@@ -632,7 +632,7 @@ test.describe("local Freeciv peer routing", () => {
     page.setDefaultTimeout(15_000);
     await recordPeerRoute(page);
     console.log("Booting the multiplayer host");
-    await gotoMachine(page, "freeciv");
+    await gotoComputer(page, "freeciv");
     await running(page);
     await showGame(page);
     console.log("Hosting the Freeciv activity from the dock's network session button");
@@ -646,7 +646,7 @@ test.describe("local Freeciv peer routing", () => {
     await page.locator(".knetwork .kshare-x").click();
     await expect.poll(() => activityTerminal(page), { timeout: 90_000 })
       .toMatch(/Alice has connected from (?:localhost|127\.0\.0\.1)/);
-    console.log("Host client connected; opening the invited machine");
+    console.log("Host client connected; opening the invited computer");
     const context = await browser.newContext({ permissions: ["microphone"] });
     const joiner = await context.newPage();
     joiner.setDefaultTimeout(15_000);
@@ -662,7 +662,7 @@ test.describe("local Freeciv peer routing", () => {
       await expect.poll(() => activityTerminal(page), { timeout: 180_000 })
         .toMatch(/Bob has connected from 10\.89\.0\.2/);
       // Chromium can select loopback or another address assigned to this
-      // machine. Require both nominated endpoints to be local host candidates
+      // computer. Require both nominated endpoints to be local host candidates
       // so the fixture proves a direct route without rewriting SDP.
       const hostAddresses = Object.values(networkInterfaces())
         .flatMap(addresses => (addresses ?? []).map(({ address }) => address));
@@ -738,7 +738,7 @@ test("New Game launches Freeciv's own local server child", async ({ page, browse
   test.skip(browserName !== "chromium", "graphical acceptance targets Chromium");
   test.setTimeout(240_000);
   page.setDefaultTimeout(15_000);
-  await gotoMachine(page, "freeciv");
+  await gotoComputer(page, "freeciv");
   await running(page);
   await showGame(page);
   const box = await modeBox(page);
@@ -791,7 +791,7 @@ for (const density of [1, 2]) {
     test("quitting returns focus to the terminal and a new client reopens the display", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "direct-display handoff targets Chromium");
       test.setTimeout(180_000);
-      await gotoDefaultMachine(page, "freeciv");
+      await gotoDefaultComputer(page, "freeciv");
       await running(page);
       await showGame(page, { pointerLock: true });
       const display = page.locator(".kmodeset-surface");
@@ -841,7 +841,7 @@ for (const density of [1, 2]) {
     test("cursor pixels and menu targets stay aligned as the viewport fits down and up", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "direct-display cursor acceptance targets Chromium");
       test.setTimeout(180_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       for (const viewport of [{ width: 1440, height: 1000 }, { width: 800, height: 700 },
@@ -854,7 +854,7 @@ for (const density of [1, 2]) {
         // shows the kernel's answer to the pane's last report.
         await kmsDisplaySettled(page);
         // J12: the canvas no longer fits the mode's 16:9 aspect. On a kgpu
-        // display machine it shows the display-sized frame, with the
+        // display computer it shows the display-sized frame, with the
         // 960 x 540 mode letterboxed inside at the published geometry, so
         // the former checks that its box is the viewport's width and 9/16 of
         // it are dropped. What stays: the display follows the pane at the
@@ -958,7 +958,7 @@ for (const density of [1, 2]) {
     test("fresh profile uses CSS resolution and quiet first-run sound", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "graphical acceptance targets Chromium");
       test.setTimeout(180_000);
-      await gotoDefaultMachine(page, "freeciv");
+      await gotoDefaultComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       writeFileSync(test.info().outputPath("freeciv-scaled-demo-url.txt"), page.url());
@@ -1002,7 +1002,7 @@ for (const density of [1, 2]) {
     test("pointer capture beyond display edges preserves cursor and menu clicks", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "direct-display input regression targets Chromium");
       test.setTimeout(150_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       const box = await modeBox(page);
@@ -1067,10 +1067,10 @@ for (const density of [1, 2]) {
       });
       // Start fresh: the saved-resolution fixture quits a previous client,
       // whose already-played audio must not satisfy this acceptance check.
-      await gotoDefaultMachine(page, "freeciv");
+      await gotoDefaultComputer(page, "freeciv");
       await running(page);
       await showGame(page);
-      // A trusted gesture activates the machine's real AudioContext.
+      // A trusted gesture activates the computer's real AudioContext.
       await clickMode(page, { position: { x: 60, y: 80 } });
       const audio = () => page.evaluate(() => {
         const probe = (globalThis as any).__freecivAudio;
@@ -1088,7 +1088,7 @@ for (const density of [1, 2]) {
     test("New Game shows filtered nations and readable leader controls", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "native dialog regression targets Chromium");
       test.setTimeout(150_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       const box = await modeBox(page);
@@ -1259,7 +1259,7 @@ for (const density of [1, 2]) {
     test("nation picker scrolling keeps accepting clicks", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "native dialog regression targets Chromium");
       test.setTimeout(120_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       await relaunch(page, "host");
@@ -1328,7 +1328,7 @@ for (const density of [1, 2]) {
     test("clicking the display captures the pointer with a visible Escape hint", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "trusted pointer lock regression targets Chromium");
       test.setTimeout(150_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page, { pointerLock: true });
       await expect(page.getByTestId("kms-pointer-lock")).toHaveCount(0);
@@ -1371,7 +1371,7 @@ for (const density of [1, 2]) {
       test.skip(browserName !== "chromium", "trusted pointer lock regression targets Chromium");
       test.setTimeout(240_000);
       await installGuestPointerTrace(page);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       await relaunch(page, "host");
@@ -1464,7 +1464,7 @@ for (const density of [1, 2]) {
       await waitForOptions(page, false);
       await capture();
       await expect.poll(captured).toBe("CANVAS");
-      // The machine has had each click above, and nothing else: the capture,
+      // The computer has had each click above, and nothing else: the capture,
       // the one while locked, the one on Options, and the second capture.
       const clicks = (count: number) => Array.from({ length: count }, () => [[272, 1], [272, 0]]).flat();
       await expect.poll(pointer.buttons).toEqual(clicks(4));
@@ -1497,7 +1497,7 @@ for (const density of [1, 2]) {
       test.skip(browserName !== "chromium", "native map regression targets Chromium");
       test.setTimeout(180_000);
       page.setDefaultTimeout(15_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       await relaunch(page, "host");
@@ -1648,7 +1648,7 @@ for (const density of [1, 2]) {
         test.skip(inGame && browserName !== "chromium", "graphical lifecycle targets Chromium");
         test.setTimeout(180_000);
         if (inGame && density === 1) await armReplayCapture(page);
-        await gotoMachine(page, "freeciv");
+        await gotoComputer(page, "freeciv");
         await running(page);
         await showGame(page);
         await waitForMainMenu(page);
@@ -1699,7 +1699,7 @@ for (const density of [1, 2]) {
     test("cursor rendering reuses the scene texture", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "graphical workload targets Chromium");
       test.setTimeout(240_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       const box = await modeBox(page);
@@ -1708,7 +1708,7 @@ for (const density of [1, 2]) {
       // Instrument the normal WebGL API in the GPU worker, without
       // replacing any guest or host rendering behavior. This probe counts
       // actual uploads and presentations, rather than inferring them from FPS.
-      // J12, the cursor plane: on a kgpu display machine the GPU worker's
+      // J12, the cursor plane: on a kgpu display computer the GPU worker's
       // presenter composites the cursor into each frame it takes with
       // transferToImageBitmap, and the guest's GL uploads reach WebGL there
       // too, so this probe instruments that worker, not the kernel worker's
@@ -1930,7 +1930,7 @@ for (const density of [1, 2]) {
     test("game cursor and unit panel remain readable", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "graphical acceptance targets Chromium");
       test.setTimeout(240_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       await relaunch(page, "host");
@@ -2107,7 +2107,7 @@ for (const density of [1, 2]) {
     test("screen resolution choices resize the game and retain working controls", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "graphical acceptance targets Chromium");
       test.setTimeout(240_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       await expect(page.getByText("960×540", { exact: false })).toBeVisible();
@@ -2235,7 +2235,7 @@ for (const density of [1, 2]) {
     test("font settings accept typed digits", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "graphical acceptance targets Chromium");
       test.setTimeout(240_000);
-      await gotoMachine(page, "freeciv");
+      await gotoComputer(page, "freeciv");
       await running(page);
       await showGame(page);
       const display = await modeBox(page);

@@ -1,9 +1,9 @@
-import type { NodeMachine } from "../../src/owner/node/computer";
+import type { NodeComputerInternals } from "../../src/owner/node/computer";
 import { rustCompilerEnv } from "./rust-guest-env";
 import { readRustCompilerJob } from "./rust-guest-job";
 
 type Host = Pick<
-  NodeMachine,
+  NodeComputerInternals,
   "spawn" | "readOwnedJob" | "releaseOwnedJob"
 >;
 export type UpgradeResult = {

@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TimedRun } from "./machine";
+import type { TimedRun } from "./computer";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 export const root = resolve(here, "../..");
@@ -50,7 +50,7 @@ function processes(): { pid: number; parent: number; command: string }[] {
 export const settle = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function nodeEngine(): Promise<Engine> {
-  const child = spawn(process.execPath, ["--expose-gc", "--import", "tsx", join(here, "node-machine.ts")],
+  const child = spawn(process.execPath, ["--expose-gc", "--import", "tsx", join(here, "node-computer.ts")],
     { cwd: join(root, "host"), stdio: ["ignore", "inherit", "inherit", "ipc"] });
   let next = 0;
   const waiting = new Map<number, { done(value: any): void; fail(error: Error): void }>();
@@ -103,7 +103,7 @@ async function browserEngine(name: "chromium" | "firefox" | "webkit", images: st
   page.on("crash", () => console.error("page crashed"));
   await page.goto(url);
   await page.waitForFunction(() => document.title === "ready");
-  // Other Playwright browsers may run on this machine. Chromium and Firefox
+  // Other Playwright browsers may be running. Chromium and Firefox
   // keep their processes below the one started here. WebKit's belong to
   // launchd, so take those that appeared while this page opened.
   const appeared = new Set(processes()

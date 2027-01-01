@@ -1,7 +1,7 @@
 import type { ActivityCategory } from "./demo-config";
 import { validateDependencies, validateOfferedDependencies, resolveDependencies, type SessionDependency, type OfferedDependency } from "./session-dependencies";
 import { validLevel, levelArguments, type LevelFormat } from "./game-levels";
-import { shellSingleQuote } from "./machine-display";
+import { shellSingleQuote } from "./computer-display";
 /** Package-owned session procedures. URL offers carry values, never commands. */
 export const PACKAGE_SESSIONS_DIR = "/usr/share/kandelo/sessions";
 export const PACKAGE_SESSION_CLIENTS_DIR = "/usr/share/kandelo/session-clients";
@@ -26,7 +26,7 @@ export interface SessionWebLaunch {
   path: string;
 }
 export interface SessionProgramLaunch {
-  /** Start the program in the machine's memory group. */
+  /** Start the program in the computer's memory group. */
   memoryGroup?: boolean;
   executable: string;
   args: SessionArgument[];

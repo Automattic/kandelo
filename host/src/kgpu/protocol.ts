@@ -69,7 +69,7 @@ export interface GpuWorkerInit {
    * is named on the console. Which context faults, and with
    * which errno, does not change. */
   checkEachCall?: boolean;
-  /** A kgpu display machine (Rust GPU slice 5 ruling G1, Task 8a): the
+  /** A kgpu display computer (Rust GPU slice 5 ruling G1, Task 8a): the
    * worker runs the display's vblank clock and answers each vblank with
    * the executor's `Vblank` completion, with or without a renderer
    * (`renderer: "null"` on a host with no WebGL 2, ruling G13). */

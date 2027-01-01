@@ -21,9 +21,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { type Engine, type EngineName, root, settle, startEngine } from "./engines";
-import type { TimedRun } from "./machine";
+import type { TimedRun } from "./computer";
 
-const { buildImage } = await import("../../host/test/support/shared-library-machine");
+const { buildImage } = await import("../../host/test/support/shared-library-computer");
 const { buildSharedGlFixture, SHARED_GL_PROGRAM } = await import("../../host/test/support/shared-gl-fixture");
 const { sharedMemoryProgramPath } = await import("../../host/src/program/shared-memory-program");
 const { resolveBinary } = await import("../../host/src/shared/binary-resolver");

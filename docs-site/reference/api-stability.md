@@ -31,7 +31,7 @@ These ideas are core to Kandelo, but individual APIs may still change:
 
 - browser execution requires cross-origin isolation;
 - the kernel runs in a dedicated worker;
-- browser machines boot from VFS images;
+- browser computers boot from VFS images;
 - package-source repositories publish ABI-scoped artifacts;
 - the demo app's gallery contains only repository-defined entries.
 

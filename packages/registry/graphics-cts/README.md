@@ -116,12 +116,12 @@ The runner builds a guest image the way the shell composer does
 (`tests/graphics/cts-guest.ts`): each ordinary executable at `/bin`, and
 its packaged grouped output at
 `/usr/libexec/kandelo/memory-group/<sha256 of the ordinary>/program.wasm`.
-It boots `BrowserComputer` as a kgpu display machine (`displayPort`, with
+It boots `BrowserComputer` as a kgpu display computer (`displayPort`, with
 the page's display sink attached) with the GPU worker's executor, and
 launches the ordinary path into a memory group created with the GPU
 attribute (`memoryGroup: { create: { memoryBytes, gpu: true } }`), so the
 kernel runs the grouped output. Only on a display
-machine are a GBM surface's frames kgpu BOs the driver can render into
+computer are a GBM surface's frames kgpu BOs the driver can render into
 (slice 5 rulings G1 and G9). A launched process that is not a group
 participant (`getMemoryGroupUsage()`) fails the run as an infrastructure
 error; no case verdict comes from it.

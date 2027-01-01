@@ -7,7 +7,7 @@ interface Mapping {
   readonly target: UdpReceiveTarget;
   /** Addresses this guest socket has sent to; only they may answer. */
   readonly contacted: Set<string>;
-  /** Opened by the first datagram for beyond the machine. */
+  /** Opened by the first datagram for beyond the computer. */
   socket: dgram.Socket | null;
   pendingSends: number;
   released: boolean;
@@ -15,7 +15,7 @@ interface Mapping {
 
 /**
  * The UDP half of the Node host's NAT gateway: each guest
- * socket that sends beyond the machine gets a host socket of its own, on a
+ * socket that sends beyond the computer gets a host socket of its own, on a
  * port the host chooses, for as long as the guest socket is bound.
  * The kernel says which datagrams a gateway can pass on (`netif.rs`).
  *

@@ -1,5 +1,5 @@
 /**
- * Minimal MySQL wire protocol client for a server in a Kandelo machine.
+ * Minimal MySQL wire protocol client for a server in a Kandelo computer.
  *
  * Speaks just enough MySQL/MariaDB protocol to:
  *   1. Read server greeting (Initial Handshake)
@@ -8,8 +8,8 @@
  */
 import type { GuestTcpConnection } from "../../../host/src/networking/host-tcp-service";
 
-/** A machine, as `BrowserComputer` and `NodeComputer` implement it. */
-interface Machine {
+/** A computer, as `BrowserComputer` and `NodeComputer` implement it. */
+interface Computer {
   connectToGuest(port: number): Promise<GuestTcpConnection>;
 }
 
@@ -44,8 +44,8 @@ export class MySqlBrowserClient {
   /**
    * Connect to MariaDB on the given port. Performs the initial handshake.
    */
-  static async connect(machine: Machine, port: number): Promise<MySqlBrowserClient> {
-    const client = new MySqlBrowserClient(await machine.connectToGuest(port));
+  static async connect(computer: Computer, port: number): Promise<MySqlBrowserClient> {
+    const client = new MySqlBrowserClient(await computer.connectToGuest(port));
     try {
       await client.handshake();
     } catch (e) {

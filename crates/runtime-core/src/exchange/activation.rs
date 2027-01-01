@@ -23,7 +23,7 @@ use super::batches::{self, Notification};
 use crate::process::{HostIO, Process};
 use crate::wait_queue::MonotonicNs;
 
-/// The platform–image contract: an executable here means the machine accepts
+/// The platform–image contract: an executable here means the computer accepts
 /// files.
 pub const AGENT_PATH: &[u8] = b"/usr/libexec/kandelo/exchange-agent";
 /// What the agent finds in its environment.

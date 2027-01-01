@@ -25,7 +25,7 @@ interface Account {
 const FALLBACK_ACCOUNT: Account = { name: "", home: "/", shell: "/bin/sh" };
 
 // Identity and the job records this session holds. The identity exists so a
-// machine that changed under an in-flight operation is reported rather than
+// computer that changed under an in-flight operation is reported rather than
 // silently retried.
 type Session = {
   unsubscribe: () => void;

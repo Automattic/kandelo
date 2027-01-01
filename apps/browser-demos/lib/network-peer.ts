@@ -3,7 +3,7 @@ import { ACTIVITY_CHANNEL } from "../../../web-libs/kandelo-session/src/session-
 import { createPeerConnectionInvite, answerPeerConnectionInvite, parseIceServers, type PeerConnectionDeclaration, type PeerConnection } from "../../../web-libs/kandelo-session/src/peer-connection";
 import { bridgeRemoteSegmentChannels } from "@host/networking/remote-segment-browser";
 
-/** Independent machines use ordinary UDP and TCP; sharing keeps its migration declaration. */
+/** Independent computers use ordinary UDP and TCP; sharing keeps its migration declaration. */
 const declaration: PeerConnectionDeclaration = {
   purpose: "network-activities-v2",
   channels: [

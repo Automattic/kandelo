@@ -23,7 +23,7 @@ export const FORK_RESUME_GENERATOR_BASE_BYTES = WPK_FORK_RESUME_MODULE_BASE_BYTE
  * Worker first needs it (a forking parent sealing its capture, or a resume
  * that misses its Worker's cache) and kept for the kernel's life. The memory is private, but its maximum is still a declared
  * ceiling, so `shared/runtime-memory-profile.ts` budgets it
- * (`declaredMachineReservationBytes`).
+ * (`declaredComputerReservationBytes`).
  *
  * The generator keeps the encoded map, a small index of it and each
  * function's type: up to 4 bytes per map byte. The rest covers generating, whose working set grows

@@ -29,7 +29,7 @@ const qs = new URLSearchParams(location.search);
 const bootQuery = readKandeloBootQuery(location.search);
 // `?fb=test` is an app-level dev toggle for the framebuffer probe. It is
 // deliberately NOT part of any image's demo.json: it belongs to whoever is
-// debugging the host, not to the machine.
+// debugging the host, not to the computer.
 const fbDemo = qs.get("fb"); // "test" | null
 const experimentalPersistenceName = qs.get("experimentalPersistence");
 const requestedPersistenceMode = qs.get("experimentalPersistenceMode");

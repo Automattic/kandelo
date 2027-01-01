@@ -635,8 +635,8 @@ mod fake {
         /// it cannot finish yet; the next release completes it.
         pub stall_retirements: u32,
         /// The errno every window acquire fails with, as libgbm's does
-        /// when it cannot allocate a GPU frame (a machine that is not a
-        /// kgpu display machine).
+        /// when it cannot allocate a GPU frame (a computer that is not a
+        /// kgpu display computer).
         pub acquire_errno: Option<i32>,
         pub devices: alloc::collections::BTreeMap<usize, (i32, u64)>,
         pub surfaces: alloc::collections::BTreeMap<usize, FakeGbmSurface>,

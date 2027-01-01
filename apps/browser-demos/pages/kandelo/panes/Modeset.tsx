@@ -55,7 +55,7 @@ interface KmsStats {
   width: number;
   height: number;
   /** The program's mode when the frame is not it (a kgpu display
-   *  machine's display-sized frame), else 0 (stats slots 10/11). */
+   *  computer's display-sized frame), else 0 (stats slots 10/11). */
   modeWidth: number;
   modeHeight: number;
   commitCount: number;
@@ -64,7 +64,7 @@ interface KmsStats {
   /** Presenter id from stats slot 7: 1 = legacy 2d blit, 2 = WebGL2
    *  scanout presenter, 3 = program-owned WebGL2 (the app — e.g. a GPU
    *  compositor — renders the canvas itself; pump stood down), 4 = the
-   *  kgpu GPU worker's presenter (a kgpu display machine), 0 = nothing
+   *  kgpu GPU worker's presenter (a kgpu display computer), 0 = nothing
    *  painting this canvas. See kms-status.ts. */
   renderer: number;
 }
@@ -85,11 +85,11 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   const host = useActiveComputer();
   const status = useStatus();
   // Dropping files on the display (KMS, or a Wayland desktop drawn on it)
-  // offers them to the machine through Kandelo exchange.
+  // offers them to the computer through Kandelo exchange.
   const exchangeDrop = useExchangeDrop(status === "running");
   const presentation = usePresentation();
   const exchangeHints = useDemoExchange();
-  // A paste gesture over the machine that never reached the guest (the
+  // A paste gesture over the computer that never reached the guest (the
   // `clipboard` runtime feature). Shown until dismissed or replaced.
   const [pasteError, setPasteError] = React.useState<string | null>(null);
   const [pointerLocked, setPointerLocked] = React.useState(false);
@@ -166,8 +166,8 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   }, [host, status, crtcId]);
 
   // Attach the canvas as soon as we have one and the kernel is up. The pane
-  // mounts during boot (MachineView) — hidden, but laid out — so attaching
-  // then lets the display report its size before the machine's command
+  // mounts during boot (ComputerView) — hidden, but laid out — so attaching
+  // then lets the display report its size before the computer's command
   // starts a mode-picking client.
   React.useEffect(() => {
     if (status !== "booting" && status !== "running") return;
@@ -199,7 +199,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     };
   }, [host, status, crtcId, canvas]);
 
-  // Report the pointer to the machine. Pointer events cover mouse, touch and
+  // Report the pointer to the computer. Pointer events cover mouse, touch and
   // pen with one listener set; a touch acts as a left-button mouse. The pane
   // decides which pointer owns a gesture and maps page points to pixels of the
   // mode. What they mean to each mouse device, the kernel decides.
@@ -211,12 +211,12 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     let lastPointerType = "";
     let activePointerId: number | null = null;
     // The mode the pointer math must map into (`pointerGeometry`): on a
-    // kgpu display machine the shown frame's own geometry, elsewhere the
+    // kgpu display computer the shown frame's own geometry, elsewhere the
     // stats slots'. Do NOT read `canvas.width` here: after
     // `transferControlToOffscreen()` the placeholder's width/height
     // reflect whatever bitmap the worker last committed — under the
     // webgl2-scanout presenter that's the DISPLAY size, not the
-    // framebuffer. On a kgpu display machine the frame is display-sized
+    // framebuffer. On a kgpu display computer the frame is display-sized
     // with the mode letterboxed in it, at the rectangle Rust published.
     // Before the first frame there is no valid input coordinate space,
     // even if layout emits pointerenter.
@@ -450,7 +450,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   }, [onOwnerChange, stats.ownerPid]);
 
   // Laid out whenever it is attached (booting too): its ResizeObserver is how
-  // the display reports its size before the machine's command picks a video
+  // the display reports its size before the computer's command picks a video
   // mode. While booting the pane's slot is hidden, so nothing shows early.
   const showCanvas = (status === "booting" || status === "running") && !error;
   const hasFrame = stats.width > 0 && stats.height > 0;

@@ -1,4 +1,4 @@
-//! Decides how a machine's programs start, when they get memory, and how they
+//! Decides how a computer's programs start, when they get memory, and how they
 //! end.
 //!
 //! A host owns what only an engine can own: Workers, memories, timers. It
@@ -36,7 +36,7 @@ use wasm_posix_shared::program_control::{
     KERNEL_PROGRAMS, RECORD_BYTES, Record, detach, detached, effect, fact, fence, reason,
 };
 
-/// How long the programs of a machine that shuts down get to leave by
+/// How long the programs of a computer that shuts down get to leave by
 /// themselves before the kernel ends them by force.
 ///
 /// [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] Where the defect is
@@ -62,7 +62,7 @@ pub struct ProgramControl {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Shutdown {
     woken: bool,
-    /// The `WAKE` for the whole machine, then the timer for leaving.
+    /// The `WAKE` for the whole computer, then the timer for leaving.
     awaited: u32,
     forced: bool,
     total: u32,
@@ -222,7 +222,7 @@ impl ProgramControl {
         self.advance_shutdown(kernel, out);
     }
 
-    /// Whether the machine as a whole ends.
+    /// Whether the computer as a whole ends.
     pub fn is_shutting_down(&self) -> bool {
         self.shutdown.is_some()
     }
@@ -326,11 +326,11 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::MEMORY_RELEASED => true,
             _ => false,
         };
-        let about_machine = matches!(
+        let about_computer = matches!(
             fact.kind,
             fact::SHUTDOWN | fact::WOKEN | fact::TIMER | fact::MEMORY_LIMITS
         );
-        if !valid || (fact.program == 0 && !about_machine) {
+        if !valid || (fact.program == 0 && !about_computer) {
             return Err(Errno::EINVAL);
         }
         if matches!(fact.kind, fact::ENDED | fact::LIVE) {

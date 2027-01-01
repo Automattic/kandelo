@@ -1,4 +1,4 @@
-//! What the machines of a session send each other.
+//! What the computers of a session send each other.
 //!
 //! The formats are version 1, which every member speaks, whatever its age:
 //! change no byte of them. Numbers are big-endian.
@@ -113,7 +113,7 @@ pub enum TcpKind {
     Close = 9,
 }
 
-/// The machine that opened a connection, and its number there. Numbers only
+/// The computer that opened a connection, and its number there. Numbers only
 /// grow, so that a late frame never meets another connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StreamId {

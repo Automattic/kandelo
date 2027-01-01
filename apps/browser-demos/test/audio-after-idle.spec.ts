@@ -21,7 +21,7 @@ test.beforeAll(() => {
 });
 test.afterAll(() => fixture?.cleanup());
 
-test("sounds play at their real length after a machine has been silent", async ({ page, baseURL }) => {
+test("sounds play at their real length after a computer has been silent", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
@@ -33,7 +33,7 @@ test("sounds play at their real length after a machine has been silent", async (
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
 
-  // Only a real click may start audio, so the machine boots first.
+  // Only a real click may start audio, so the computer boots first.
   await page.evaluate(async ({ url }) => {
     const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
     const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[], internals } as any;
@@ -83,7 +83,7 @@ test("sounds play at their real length after a machine has been silent", async (
     // The audio clock paces playback, less the little it starts with queued.
     expect(ms, `elapsed (ms): ${elapsed.join(" ")}`).toBeGreaterThan(TONE_MS * 0.9);
     // A lost wake never ends. The limit is wide because Firefox's audio clock
-    // falls behind on a loaded machine: one-second sounds have taken 2.6 s.
+    // falls behind on a busy host system: one-second sounds have taken 2.6 s.
     expect(ms, `elapsed (ms): ${elapsed.join(" ")}`).toBeLessThan(TONE_MS * 10);
   }
 });

@@ -42,7 +42,7 @@ export interface KernelConfig {
   directSyscalls?: boolean;
   /**
    * Publish guest TCP listeners as native ports where the host can: those on
-   * the guest's loopback address on this computer's 127.0.0.1, others on all
+   * the guest's loopback address on the host system's 127.0.0.1, others on all
    * its addresses. Off unless set.
    */
   publishTcpListeners?: boolean;
@@ -63,7 +63,7 @@ export interface KernelConfig {
    * Absent, an eighth of its memory, up to 64 MiB. */
   rootfsMetadataBytes?: number;
   /** The memory for all memory groups. Absent, there are none. */
-  memoryGroups?: import("./memory-group-launch").MemoryGroupMachineOptions & {
+  memoryGroups?: import("./memory-group-launch").MemoryGroupComputerOptions & {
     /** Whether a group's memory has its full size from the start. */
     readonly provisionAtConstruction?: boolean;
   };
@@ -77,30 +77,30 @@ export interface KernelConfig {
    * building a VFS image: `CLOCK_REALTIME` counts up from `epochSeconds` and
    * all entropy comes from a stream seeded by `seed`, so the software the
    * build runs writes the same bytes every time. Seeded entropy is public;
-   * never set this for a machine a person uses. Only the Node host's image
+   * never set this for a computer a person uses. Only the Node host's image
    * builders set it (`NodeComputer`'s `imageBuildDeterminism`); the browser
    * host has no way to. See `crates/runtime-core/src/image_build_determinism.rs`.
    */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /**
-   * Processors the machine reports to its programs through `sysconf` and
+   * Processors the computer reports to its programs through `sysconf` and
    * `sched_getaffinity`, so `nproc` and `make -j$(nproc)` see them: the
    * processors the host can run guest workers on. The kernel clamps it to
-   * 1..32. Absent, the machine has one processor.
+   * 1..32. Absent, the computer has one processor.
    */
   cpuCount?: number;
   /**
-   * The host machine's memory and load as of now, for `sysinfo` and `/proc`.
+   * The host system's memory and load as of now, for `sysinfo` and `/proc`.
    * Absent, the kernel reports the memory that programs may have together and
    * works out the load from their CPU time. Image builders leave it absent:
    * what they report must not depend on the building machine.
    */
-  machineUsage?: () => MachineUsage | undefined;
+  computerUsage?: () => ComputerUsage | undefined;
 }
 
-/** The host machine's memory and load. See {@link KernelConfig.machineUsage}. */
-export interface MachineUsage {
-  /** Bytes of memory the host has. */
+/** The host system's memory and load. See {@link KernelConfig.computerUsage}. */
+export interface ComputerUsage {
+  /** Bytes of memory the host system has. */
   totalRam: number;
   /** Bytes of that memory not in use. */
   freeRam: number;
@@ -313,20 +313,20 @@ export interface NetworkAddress {
 export interface UdpDatagram {
   srcAddr: Uint8Array;
   srcPort: number;
-  /** 0.0.0.0 for one that arrives stands for the machine's own address. */
+  /** 0.0.0.0 for one that arrives stands for the computer's own address. */
   dstAddr: Uint8Array;
   dstPort: number;
   data: Uint8Array;
 }
 
 export interface UdpReceiveTarget {
-  /** Give the machine a datagram. The kernel finds every socket it is for, so
+  /** Give the computer a datagram. The kernel finds every socket it is for, so
    * a group packet comes here once, however many sockets share the port. */
   receive(datagram: UdpDatagram): number;
 }
 
 /**
- * The connections that a host carries for a machine. The kernel gives each a
+ * The connections that a host carries for a computer. The kernel gives each a
  * number and moves its data. A call that has nothing to give or no room throws
  * an `EagainError`; `NetworkIO.changed` then says when to ask again.
  */
@@ -338,7 +338,7 @@ export interface NetworkStreams {
   /** Give data that arrived; nothing is the end of it. */
   recv(handle: number, maxLen: number): Uint8Array;
   /** Where a connection comes from. An address of 0.0.0.0 stands for the
-   * machine's own, and without this the kernel chooses a port, too. */
+   * computer's own, and without this the kernel chooses a port, too. */
   localEndpoint?(handle: number): NetworkAddress;
   /** Disable stream directions while preserving the connection handle. */
   shutdown?(handle: number, how: number): void;

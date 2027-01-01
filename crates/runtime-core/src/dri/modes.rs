@@ -2,7 +2,7 @@
 //! timing: the host fits whichever framebuffer the guest selects.
 //!
 //! The preferred mode is derived here from the display the host reports
-//! (`machine_request_wire::KIND_REPORT_DISPLAY`): the host states the size of the pane it
+//! (`computer_request_wire::KIND_REPORT_DISPLAY`): the host states the size of the pane it
 //! shows the display in and the image's declared maximum, and Rust decides
 //! which mode the connector advertises (`preferred_mode_size`).
 
@@ -25,7 +25,7 @@ pub const REPORT_SUBPIXELS: u32 = 256;
 pub const REFERENCE_PIXELS_PER_INCH: u32 = 96;
 
 /// What the owner of the computer last reported about the display
-/// (`machine_request_wire::KIND_REPORT_DISPLAY`).
+/// (`computer_request_wire::KIND_REPORT_DISPLAY`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DisplayReport {
     /// The pane's size in 1/256 pixel: device pixels for a native display,

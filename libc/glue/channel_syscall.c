@@ -851,7 +851,7 @@ static int __deliver_pending_signal(uintptr_t base, int *delivered,
      * the _Noreturn import is followed by an `unreachable` trap that worker-main
      * catches as a clean exit, unwinding the wasm and idling the worker so the
      * host terminate() can reclaim its thread + memory. Without this, on an
-     * affected runtime each image switch leaks a machine's worth of
+     * affected runtime each image switch leaks a computer's worth of
      * un-killable worker threads; that is how Safari ran out of memory in
      * July 2026 (PR #863). */
     if (signum == SIGKILL) {

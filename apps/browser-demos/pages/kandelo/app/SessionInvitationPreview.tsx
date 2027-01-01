@@ -5,7 +5,7 @@ import { InvitationMetadata, JoinActivityForm } from "./ActivityForms";
 import { SessionNotice } from "./SessionNotice";
 import { NetworkDialog } from "./NetworkDialog";
 
-/** A URL preview needs no machine; it grants no authority to join or execute. */
+/** A URL preview needs no computer; it grants no authority to join or execute. */
 export function SessionInvitationPreview({ invitation, close, dismiss, error }: {
   invitation: NonNullable<ReturnType<typeof sessionInvitation>>; close: () => void; dismiss: () => void; error?: string;
 }) {

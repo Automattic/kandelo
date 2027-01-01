@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
-import { machineAppPrefix, previewFrame } from "./support/kandelo-machine";
+import { computerAppPrefix, previewFrame } from "./support/kandelo-computer";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
 import { loginToWordPress } from "./support/wordpress-login";
@@ -46,7 +46,7 @@ for (const site of SITES) {
     test.setTimeout(600_000);
     await page.goto(`/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=${site.profile}`);
     await running(page);
-    const prefix = await machineAppPrefix(page, site.title);
+    const prefix = await computerAppPrefix(page, site.title);
     const frame = previewFrame(page, site.title);
     await expect(frame.locator("body")).toContainText(site.page, { timeout: 240_000 });
     if (site.wordpress) {

@@ -135,7 +135,7 @@ export interface GpuDeviceState {
 
 export interface KgpuHostStatus {
   /** The kernel's view (`shared::kgpu_host::GpuWorkerState`), or `closed` once
-   * the machine is torn down. */
+   * the computer is torn down. */
   state: keyof typeof KGPU_HOST_CONTRACT.workerStates | "closed";
   workersStarted: number;
   resets: number;
@@ -481,7 +481,7 @@ export class KgpuHost {
   }
 
   /** The display's size changed (`kmsSetDisplaySize` on a display
-   * machine, Task 8b): the presenter draws at it from the next frame. */
+   * computer, Task 8b): the presenter draws at it from the next frame. */
   setDisplaySize(width: number, height: number): void {
     this.#displaySize = { width, height };
     this.#session?.port.postMessage({ type: KGPU_DISPLAY_SIZE, width, height });

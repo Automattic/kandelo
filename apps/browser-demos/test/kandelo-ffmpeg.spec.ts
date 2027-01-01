@@ -7,16 +7,16 @@ import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  gotoMachine,
-  gotoMachineOrSkip,
-  machineUrl,
+  gotoComputer,
+  gotoComputerOrSkip,
+  computerUrl,
   VfsProductImageMissing,
-} from "./support/kandelo-machine";
+} from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 /**
- * FFmpeg in browser machines: the shell image carries ffmpeg, ffprobe and
+ * FFmpeg in browser computers: the shell image carries ffmpeg, ffprobe and
  * ffplay as lazy files, and two presentation profiles (not in the gallery)
  * open the panes they draw into.
  */
@@ -25,19 +25,19 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(__dirname, "../../../packages/registry/ffmpeg/test/fixtures");
 const ACCEPTANCE = process.env.KANDELO_FFMPEG_ACCEPTANCE === "1";
 
-/** In acceptance runs an unavailable machine is a failure, not a skip. */
+/** In acceptance runs an unavailable computer is a failure, not a skip. */
 function open(page: Page, profile: string): Promise<void> {
-  return ACCEPTANCE ? gotoMachine(page, profile) : gotoMachineOrSkip(page, profile);
+  return ACCEPTANCE ? gotoComputer(page, profile) : gotoComputerOrSkip(page, profile);
 }
 
 /**
  * Boot a profile of the shell image that the gallery does not list. The
- * image URL comes from the gallery's shell machine, the same image.
+ * image URL comes from the gallery's shell computer, the same image.
  */
 async function openShellImageProfile(page: Page, profile: string): Promise<void> {
   let shellUrl: string;
   try {
-    shellUrl = await machineUrl(page, "shell");
+    shellUrl = await computerUrl(page, "shell");
   } catch (error) {
     if (!ACCEPTANCE && error instanceof VfsProductImageMissing) {
       test.skip(true, `shell image: ${error.message}`);
@@ -165,20 +165,20 @@ async function terminalText(page: Page): Promise<string> {
 }
 
 const displayCanvas = (page: Page) =>
-  page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+  page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
 
-/** sha256 of a fixture, the digest the machine's sha256sum must print. */
+/** sha256 of a fixture, the digest the computer's sha256sum must print. */
 function fixtureSha256(name: string): string {
   return createHash("sha256").update(readFileSync(join(FIXTURES, name))).digest("hex");
 }
 
-test("ffmpeg encodes and decodes bit-exactly in a browser machine", async ({ page }) => {
+test("ffmpeg encodes and decodes bit-exactly in a browser computer", async ({ page }) => {
   test.setTimeout(600_000);
   await open(page, "shell");
   await expect(page.locator(".kshell-host:visible .xterm-rows").first())
     .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
   // The terminal shows rows, not bytes, so compare digests computed in the
-  // machine: the framecrc text must equal the committed fixture exactly.
+  // computer: the framecrc text must equal the committed fixture exactly.
   const enc = await runTerminalCommand(page,
     "ffmpeg -nostdin -v error -f lavfi -i testsrc=duration=2:size=176x144:rate=10 " +
     "-threads 1 -c:v mpeg4 -q:v 5 -g 5 -bf 1 -flags +bitexact -fflags +bitexact " +
@@ -216,7 +216,7 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   // SDL's GLES2 renderer draws through WebGL. A failed renderer leaves the
   // pane on its placeholder, and a renderer whose draws WebGL rejects leaves
   // it black; only drawn video shows testsrc's colour bars.
-  // J12: on a kgpu display machine (slice 7 Task 8) the canvas shows the
+  // J12: on a kgpu display computer (slice 7 Task 8) the canvas shows the
   // display-sized frame with ffplay's mode letterboxed in it, so the
   // checks read the mode's box at the published geometry, where they read
   // the canvas when it was the mode.
@@ -245,7 +245,7 @@ type PlaybackProbe = { now: number; frames: number[]; shows: number[]; sound: nu
  * answer, and the presenter re-presents an unchanged frame for a visible
  * cursor. The picture is hashed from a 64x36 reduction of the canvas, read
  * in the task that showed the frame. `sound` is stamped every 50 ms while an
- * analyser on the machine's PCM output carries a non-silent sample; the
+ * analyser on the computer's PCM output carries a non-silent sample; the
  * shared fixture keeps the speakers silent.
  */
 async function installPlaybackProbe(page: Page): Promise<() => Promise<PlaybackProbe>> {
@@ -269,7 +269,7 @@ async function installPlaybackProbe(page: Page): Promise<() => Promise<PlaybackP
         lastPicture = hash;
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-kms-geometry"] });
-    // The machine's PCM node reaches the output through a volume node, so
+    // The computer's PCM node reaches the output through a volume node, so
     // listen to whichever node is connected to the output.
     const connect = AudioNode.prototype.connect;
     Object.defineProperty(AudioNode.prototype, "connect", {
@@ -303,7 +303,7 @@ const stampsIn = (list: number[], from: number, to: number) => list.filter(at =>
  * after 60 s) on its kgpu display, playing with sound: the display shows
  * new pictures and the PCM output carries sound. Returns the probe reader
  * and the display canvas, focused, so keys reach ffplay through the
- * machine's evdev keyboard (slice 7 rounds 5-5b: SDL finds it through
+ * computer's evdev keyboard (slice 7 rounds 5-5b: SDL finds it through
  * libudev).
  */
 async function openPlayingFfplay(page: Page) {
@@ -383,7 +383,7 @@ test("ffplay quits on q from the kgpu display", async ({ page }) => {
 });
 
 // Rust GPU slice 7 Task 8: a person plays the Big Buck Bunny clip. The
-// ffmpeg-video computer is a kgpu display machine; ffplay decodes the MP4,
+// ffmpeg-video computer has a kgpu display; ffplay decodes the MP4,
 // draws each frame with SDL's GLES2 renderer on kandelo-gl and plays its
 // sound through /dev/dsp. For 60 s (6b-8 review I6): every 2 s window shows
 // at least 40 new frames (the clip is 24 fps, 48 per window), no two new
@@ -405,7 +405,7 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
   await canvas.click(); // the audio-autoplay gesture
   await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
     .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
-  const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const surface = page.locator(".kcomputer-view-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const presents = async () => Number(await surface.getAttribute("data-kms-present-count"));
   await expect.poll(presents, { timeout: 300_000 }).toBeGreaterThan(30);
   await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
@@ -455,7 +455,7 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
   });
   const gaps = shown.slice(1).map((at, index) => at - shown[index]!);
   const largestGap = Math.max(0, ...gaps);
-  // The machine's load at both ends, so a red run can be told apart from a
+  // The computer's load at both ends, so a red run can be told apart from a
   // defect without a rerun (9c review M8): another agent may be building.
   const record = { windows, largestGap: Math.round(largestGap),
     gapsOver100: gaps.filter(gap => gap > 100).map(Math.round),
@@ -470,7 +470,7 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
 
 test.describe("in the Omarchy desktop", () => {
   test.skip(true, "Omarchy is explicitly retired; mixed graphical FFplay clients in the shared desktop remain a follow-up");
-  // The desktop machine declares a 1920x1080 minimum display.
+  // The desktop computer declares a 1920x1080 minimum display.
   test.use({ viewport: { width: 1920, height: 1200 } });
 
 test("ffplay runs as a Wayland client in the Omarchy desktop", async ({ page }) => {

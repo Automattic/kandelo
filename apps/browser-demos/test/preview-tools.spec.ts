@@ -2,7 +2,7 @@ import { expect, type Page } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
-import { machineUrl } from "./support/kandelo-machine";
+import { computerUrl } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
 import { clickDockTool, setInternalsOpen } from "./support/dock";
 import { confirmKeepComputer, currentComputerMetadata, configureNewComputer, keepComputerDialog } from "./support/computer-library";
@@ -19,7 +19,7 @@ async function waitForShell(page: Page): Promise<void> {
 }
 
 async function shell(page: Page): Promise<void> {
-  await page.goto(await machineUrl(page, "shell"));
+  await page.goto(await computerUrl(page, "shell"));
   await waitForShell(page);
 }
 

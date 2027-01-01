@@ -1,7 +1,7 @@
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoApp } from "./support/kandelo-machine";
+import { gotoApp } from "./support/kandelo-computer";
 
 
 async function openInternals(page: Page) {

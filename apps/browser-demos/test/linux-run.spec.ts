@@ -25,12 +25,12 @@ test("the installed linux-run package boots on first use and runs the shell demo
     if (request.url().includes("__kandelo_linux_run/")) sdkRequests.push(request.url());
   });
 
-  const machineStatus = page.locator(".kdock-status-text");
+  const computerStatus = page.locator(".kdock-status-text");
   if (production) {
     await page.goto("/");
     // The landing page starts a computer of its own. Switching during its
     // source staging can cancel the codec before its OPFS close is confirmed.
-    await expect(machineStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+    await expect(computerStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
     const initial = new URL(page.url()).searchParams.get("computer");
     expect(initial).toBeTruthy();
     await configureNewComputer(page, "shell");
@@ -39,7 +39,7 @@ test("the installed linux-run package boots on first use and runs the shell demo
   } else {
     await page.goto("/?vfs=" + partialUrl + "&profile=shell&linuxRun=1");
   }
-  await expect(machineStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await expect(computerStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   const rows = page.locator(".kshell-host:visible .xterm-rows").first();
   await expect.poll(() => rows.textContent(), { timeout: 120_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);
 
@@ -167,7 +167,7 @@ test("the installed linux-run package boots on first use and runs the shell demo
     await bootStoredComputer(page, computer);
     await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
     await expect(page.locator(".kmprogress-card")).toHaveCount(0, { timeout: 180_000 });
-    await expect(machineStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+    await expect(computerStatus).toHaveAttribute("data-status", "running", { timeout: 180_000 });
     expect(new URL(page.url()).searchParams.get("computer")).toBe(computer);
     await expect.poll(() => rows.textContent(), { timeout: 120_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);
     await runTerminalCommand(page,

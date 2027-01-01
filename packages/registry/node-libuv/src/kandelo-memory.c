@@ -6,7 +6,7 @@
  * residency. Grouped memory reports N kB. Peak RSS stays on uv_getrusage
  * and is not read here. Total and free memory are sysinfo's: the
  * computer's where the host knows it, and otherwise the memory that the
- * machine's programs may have together.
+ * computer's programs may have together.
  */
 #include "uv.h"
 #include "internal.h"

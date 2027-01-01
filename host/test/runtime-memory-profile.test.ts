@@ -3,7 +3,7 @@ import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_PAGE_BYTES } from "../src/gene
 import {
   CONSTRAINED_MEMORY_PROFILE,
   clampProgramMemory,
-  declaredMachineReservationBytes,
+  declaredComputerReservationBytes,
   DESKTOP_MEMORY_PROFILE,
   FORK_RESUME_GENERATOR_BASE_BYTES,
   forkResumeGeneratorMaxPages,
@@ -21,8 +21,8 @@ describe("the memory that is declared", () => {
   it("leaves kernel/process constructor reservation ceilings unchanged", () => {
     expect(DESKTOP_MEMORY_PROFILE.kernelMaxPages * WASM_PAGE_SIZE).toBe(1024 * 1024 * 1024);
     expect(CONSTRAINED_MEMORY_PROFILE.kernelMaxPages * WASM_PAGE_SIZE).toBe(768 * 1024 * 1024);
-    expect(declaredMachineReservationBytes(DESKTOP_MEMORY_PROFILE, 2)).toBe(3 * 1024 * 1024 * 1024);
-    expect(declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2)).toBe(1280 * 1024 * 1024);
+    expect(declaredComputerReservationBytes(DESKTOP_MEMORY_PROFILE, 2)).toBe(3 * 1024 * 1024 * 1024);
+    expect(declaredComputerReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2)).toBe(1280 * 1024 * 1024);
   });
 });
 
@@ -231,53 +231,53 @@ describe("kernel memory holds the filesystem", () => {
   });
 });
 
-describe("declaredMachineReservationBytes", () => {
+describe("declaredComputerReservationBytes", () => {
   const MiB = 1024 * 1024;
 
-  it("shows the constrained budget fits several machines in WebKit's pool", () => {
+  it("shows the constrained budget fits several computers in WebKit's pool", () => {
     // Measured on iOS 27 Safari: once any shared wasm memory exists, declared
-    // ceilings share a ~6 GiB pool. A two-process machine must leave room for
+    // ceilings share a ~6 GiB pool. A two-process computer must leave room for
     // at least one more generation during a boot/destroy/boot cycle.
-    const perMachine = declaredMachineReservationBytes(
+    const perComputer = declaredComputerReservationBytes(
       CONSTRAINED_MEMORY_PROFILE,
       2,
     );
-    expect(perMachine).toBeLessThan(1.5 * 1024 * MiB);
-    expect(perMachine * 3).toBeLessThan(6 * 1024 * MiB);
+    expect(perComputer).toBeLessThan(1.5 * 1024 * MiB);
+    expect(perComputer * 3).toBeLessThan(6 * 1024 * MiB);
   });
 
   it("shows why the desktop budget exhausts that pool in one boot", () => {
-    const perMachine = declaredMachineReservationBytes(
+    const perComputer = declaredComputerReservationBytes(
       DESKTOP_MEMORY_PROFILE,
       2,
     );
     // 1 GiB kernel (heap and filesystem) + 2 x 1 GiB process = 3 GiB, so a
     // second generation alongside the first fills a ~6 GiB pool completely.
-    expect(perMachine).toBe(3 * 1024 * MiB);
-    expect(perMachine * 2).toBeGreaterThanOrEqual(6 * 1024 * MiB);
+    expect(perComputer).toBe(3 * 1024 * MiB);
+    expect(perComputer * 2).toBeGreaterThanOrEqual(6 * 1024 * MiB);
   });
 
-  it("keeps a constrained machine's pre-forked pool inside the pool", () => {
+  it("keeps a constrained computer's pre-forked pool inside the pool", () => {
     // nginx-php on iOS: dinit + php-fpm master + nginx master + 2 nginx
     // workers, plus the pre-forked php children. Six children reproducibly
     // killed php-fpm on the iOS Simulator; the budgeted count must leave the
-    // whole machine inside the measured ~6 GiB reservation pool.
+    // whole computer inside the measured ~6 GiB reservation pool.
     const live = 5 + CONSTRAINED_MEMORY_PROFILE.preforkServiceProcesses;
-    const perMachine = declaredMachineReservationBytes(
+    const perComputer = declaredComputerReservationBytes(
       CONSTRAINED_MEMORY_PROFILE,
       live,
     );
-    expect(perMachine).toBeLessThan(4 * 1024 * MiB);
+    expect(perComputer).toBeLessThan(4 * 1024 * MiB);
   });
 
   it("charges a running kgpu GPU worker's executor ceiling", () => {
     // The executor's private memory still declares a maximum, which
     // JavaScriptCore charges at construction.
     expect(GPU_EXECUTOR_RESERVATION_BYTES).toBe(16 * MiB);
-    const withGpu = declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2, 1);
-    expect(withGpu - declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2)).toBe(16 * MiB);
+    const withGpu = declaredComputerReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2, 1);
+    expect(withGpu - declaredComputerReservationBytes(CONSTRAINED_MEMORY_PROFILE, 2)).toBe(16 * MiB);
     expect(withGpu * 3).toBeLessThan(6 * 1024 * MiB);
-    expect(() => declaredMachineReservationBytes(DESKTOP_MEMORY_PROFILE, 1, 2)).toThrow(/invalid GPU worker count/);
+    expect(() => declaredComputerReservationBytes(DESKTOP_MEMORY_PROFILE, 1, 2)).toThrow(/invalid GPU worker count/);
   });
 
   it("charges the kernel's one fork-resume generator ceiling", () => {
@@ -288,18 +288,18 @@ describe("declaredMachineReservationBytes", () => {
     expect(FORK_RESUME_GENERATOR_BASE_BYTES).toBe(64 * MiB);
     expect(bash).toBe(Math.ceil((64 * MiB + 4 * 166_033) / 65536));
     expect(python * 65536).toBeLessThan(68 * MiB);
-    // The nginx-php machine above with the kernel's one generator holding
+    // The nginx-php computer above with the kernel's one generator holding
     // both programs still leaves room in WebKit's ~6 GiB pool.
     const live = 5 + CONSTRAINED_MEMORY_PROFILE.preforkServiceProcesses;
-    const base = declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, live);
+    const base = declaredComputerReservationBytes(CONSTRAINED_MEMORY_PROFILE, live);
     const both = forkResumeGeneratorMaxPages(166_033 + 894_036);
-    const withGenerator = declaredMachineReservationBytes(
+    const withGenerator = declaredComputerReservationBytes(
       CONSTRAINED_MEMORY_PROFILE, live, 0, 0, both,
     );
     expect(withGenerator - base).toBe(both * 65536);
     expect(withGenerator).toBeLessThan(4 * 1024 * MiB);
     // One generator per kernel: no more than its module's maximum.
-    expect(() => declaredMachineReservationBytes(CONSTRAINED_MEMORY_PROFILE, 4, 0, 0, 8193))
+    expect(() => declaredComputerReservationBytes(CONSTRAINED_MEMORY_PROFILE, 4, 0, 0, 8193))
       .toThrow(/invalid fork-resume generator reservation/);
   });
 
@@ -312,7 +312,7 @@ describe("declaredMachineReservationBytes", () => {
   });
 
   it("gives one display group all a constrained host has, and half of a desktop's total", () => {
-    // Every KMS program of a machine shares one group. On a small
+    // Every KMS program of a computer shares one group. On a small
     // reservation pool nothing may exceed the total; elsewhere a user's own
     // groups must still fit beside a full-size display group.
     expect(CONSTRAINED_MEMORY_PROFILE.memoryGroupMaximumBytes).toBe(CONSTRAINED_MEMORY_PROFILE.memoryGroupTotalBytes);
@@ -322,7 +322,7 @@ describe("declaredMachineReservationBytes", () => {
 
   it("rejects a nonsense process count", () => {
     expect(() =>
-      declaredMachineReservationBytes(DESKTOP_MEMORY_PROFILE, -1),
+      declaredComputerReservationBytes(DESKTOP_MEMORY_PROFILE, -1),
     ).toThrow(/invalid live process count/);
   });
 });

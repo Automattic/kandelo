@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeMachine } from "../src/owner/node/computer";
+import { NodeComputerInternals } from "../src/owner/node/computer";
 
 let parent: string;
 beforeEach(() => {
@@ -26,24 +26,24 @@ const folders = () => readdirSync(join(parent, "tmp")).filter((name) => name.sta
 
 // What a killed process leaves behind is what is there while it runs.
 it.each([["an unsaved", false], ["a saved", true]])("%s computer that runs has no folder of its own", async (_kind, saved) => {
-  const machine = new NodeMachine({});
-  await machine.start({ from: image(), savedComputer: saved ? { name: join(parent, "disk") } : undefined });
+  const computer = new NodeComputerInternals({});
+  await computer.start({ from: image(), savedComputer: saved ? { name: join(parent, "disk") } : undefined });
   try {
     expect(folders()).toEqual([]);
   } finally {
-    await machine.destroy();
+    await computer.destroy();
   }
 });
 
 it("copies of seed trees have one, until the computer is destroyed", async () => {
   mkdirSync(join(parent, "tree"));
   writeFileSync(join(parent, "tree", "file"), "text");
-  const machine = new NodeMachine({ sessionSeedTrees: [{ sourcePath: join(parent, "tree"), destinationPath: "/seed" }] });
-  await machine.start({ from: image() });
+  const computer = new NodeComputerInternals({ sessionSeedTrees: [{ sourcePath: join(parent, "tree"), destinationPath: "/seed" }] });
+  await computer.start({ from: image() });
   try {
     expect(folders()).toHaveLength(1);
   } finally {
-    await machine.destroy();
+    await computer.destroy();
   }
   expect(folders()).toEqual([]);
 });

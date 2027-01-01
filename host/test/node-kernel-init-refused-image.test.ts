@@ -13,7 +13,7 @@ vi.mock("../src/vfs/vfs-image-transport", { spy: true });
 
 /**
  * An image the kernel refuses fails init rather than booting a half-usable
- * machine.
+ * computer.
  *
  * The kernel authenticates the image itself (`rootfs::load_image`), so a real
  * kernel must be present to refuse one. The Rust loader is the first parser to

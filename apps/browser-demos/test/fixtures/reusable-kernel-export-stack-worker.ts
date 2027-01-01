@@ -108,7 +108,7 @@ async function runProbe({
       throw new Error(`bind process ${iteration} failed: ${bindResult}`);
     }
 
-    // A kernel instance is reusable for the lifetime of the machine. The
+    // A kernel instance is reusable for the lifetime of the computer. The
     // host adapter must commit process exit through Rust's returning Wasm
     // epilogue so repeated short-lived children cannot consume its shadow
     // stack. The separate guest kernel_exit boundary intentionally traps to

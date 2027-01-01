@@ -41,9 +41,9 @@ where the defect was first seen.
 Every Kandelo process and thread runs in a worker, and that worker spends
 almost all its life blocked in `memory.atomic.wait32` (in the musl syscall
 glue) or `Atomics.wait` (in `host/src/program/main.ts`), waiting for the
-kernel to answer a syscall on its channel. Tearing a machine down by
+kernel to answer a syscall on its channel. Tearing a computer down by
 terminating those workers leaked all of them on Safari in July 2026:
-repeatedly booting or switching machines in one tab grew memory until
+repeatedly booting or switching computers in one tab grew memory until
 Safari threw "Out of memory" (PR #863). The Node.js host entry is affected
 when it runs on Bun versions that reproduce the leak, including Bun 1.3.3.
 
@@ -54,7 +54,7 @@ its own exit path, so it returns to an idle JavaScript event loop that
 `terminate()` can reclaim. The kernel completes each blocked syscall with
 `EINTR` and queues `SIGKILL` in the channel; the syscall glue treats that
 as "exit now" and calls the `kernel_exit` import directly; the worker posts
-its exit and is then terminated. Whole-machine destroy wakes every process
+its exit and is then terminated. Whole-computer destroy wakes every process
 (`beginKernelTeardown`); `terminate_process` wakes one
 (`killBlockedProcessForTeardown`). The kernel decides when to wake and how
 long to wait (`crates/runtime-core/src/program_control/`). The mechanism, the participating code
@@ -62,7 +62,7 @@ and its interaction with exec retirement are described in
 [`docs/jsc-terminate-atomics-wait-workaround.md`](../../../docs/jsc-terminate-atomics-wait-workaround.md).
 Every site carries the tag (`git grep -n "RUNTIME-WORKAROUND: JSC-TERMINATE"`).
 
-Cost: whole-machine destroy waits up to `COOPERATIVE_EXIT_MS` (1.5 s) for
+Cost: whole-computer destroy waits up to `COOPERATIVE_EXIT_MS` (1.5 s) for
 workers to exit, and `terminate_process` 100 ms; the glue has a
 special case for `SIGKILL`; teardown has more states to get right. It runs
 on every engine (on V8 it is a small no-op cost) because that is cheaper and
@@ -125,7 +125,7 @@ History from the maintainer's notes:
 - 2026-09-24: on webkit-2336, infinite JS `Atomics.wait` (100 MiB
   committed) and Wasm `memory.atomic.wait32` variants terminated while
   parked were both flat. In the same investigation the Kandelo app still
-  leaked one `WebCore: Worker` thread per machine switch, whose sampled
+  leaked one `WebCore: Worker` thread per computer switch, whose sampled
   stack was in `operationMemoryAtomicWait32`, until `terminate_process`
   gained the per-process wake. So on recent WebKit builds the trigger may be
   narrower than this reduction, or that leak had another cause; it is
@@ -205,7 +205,7 @@ dev shell pins. Check with this entry's reproduction first; a
 `not-reproduced` on a Playwright build alone is not enough. Then:
 
 1. Decide whether shutdown still gives programs time to leave. If not, remove
-   the `LeavingWithMachine` phase and `COOPERATIVE_EXIT_MS` from
+   the `LeavingWithComputer` phase and `COOPERATIVE_EXIT_MS` from
    `crates/runtime-core/src/program_control/`.
 2. Remove the guest-channel wake helpers (`beginKernelTeardown`,
    `killBlockedProcessForTeardown`, `HOST_STOPS` in `kernel_channel_retire`) only

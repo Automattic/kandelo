@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { bashForkExpected, bashForkScript } from "../../../host/test/fixtures/bash-fork-resume";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -12,7 +12,7 @@ import { runTerminalCommand } from "./support/terminal-command";
 
 test("bash forks subshells and substitutions from its login terminal", async ({ page }) => {
   test.setTimeout(300_000);
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);

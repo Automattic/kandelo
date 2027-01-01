@@ -1,6 +1,6 @@
 // GBM fronts produced by EGL keep their rendered pixels across swaps,
 // ring exhaustion and retirement. The fixture links the SDK sysroot's Rust
-// driver (wasm32 only) and runs grouped on a kgpu display machine, where
+// driver (wasm32 only) and runs grouped on a kgpu display computer, where
 // its GBM surface's frames are kgpu BOs (Rust GPU slice 8, plan K5).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -48,7 +48,7 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
     const result = await page.evaluate(async url => {
       const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-      // A kgpu display machine with a memory group and the GPU worker's
+      // A kgpu display computer with a memory group and the GPU worker's
       // executor; the sink end of the display stays idle.
       const display = new MessageChannel();
       const kernel = new BrowserComputer({

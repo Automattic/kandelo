@@ -6,10 +6,10 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { DEVICE_GROUPS } from "./support/device-groups";
 
-// Every machine is a kgpu display machine, and there a dumb buffer belongs
+// Every computer has a kgpu display, and there a dumb buffer belongs
 // to a memory-group process (`refuse_ordinary_dumb`). Each case runs its
 // fixture grouped, as a KMS launch is.
-const displayMachine = { memoryGroups: TEST_MEMORY_GROUPS };
+const displayComputer = { memoryGroups: TEST_MEMORY_GROUPS };
 const grouped = (path: string) => Uint8Array.from(groupedFixture(new Uint8Array(readFileSync(path)))).buffer;
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -59,7 +59,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
       },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     }, {
-      ...displayMachine,
+      ...displayComputer,
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -101,7 +101,7 @@ it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", as
   const host = new NodeComputer({
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   }, {
-    ...displayMachine,
+    ...displayComputer,
   });
   try {
     await host.start({ from: "host" });
@@ -134,7 +134,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   const host = new NodeComputer({
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   }, {
-    ...displayMachine,
+    ...displayComputer,
     onProcessEvent: event => {
       if (event.kind === "exit" && event.pid === childPid) resolveChildExit(event.exitStatus);
     },

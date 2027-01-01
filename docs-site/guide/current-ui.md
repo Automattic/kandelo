@@ -138,7 +138,7 @@ shell script. It shares starting inputs, not the current filesystem or a
 network invitation. The script travels in the URL's `#k1=` fragment as a
 size-capped, checksum-verified payload.
 
-When someone opens the link, the machine boots, the script's full contents are printed in the terminal, and it then runs in the initial shell — bash on images that ship it. The script file is left in place at `/run/kandelo/inputs/script/kandelo-link.sh`, writable, so the visitor can inspect, edit, and re-run it. Opening the Share dialog on a machine booted from such a link pre-fills the editor with the inherited script, so a received link can be tweaked and re-shared.
+When someone opens the link, the computer boots, the script's full contents are printed in the terminal, and it then runs in the initial shell — bash on images that ship it. The script file is left in place at `/run/kandelo/inputs/script/kandelo-link.sh`, writable, so the visitor can inspect, edit, and re-run it. Opening the Share dialog on a computer booted from such a link pre-fills the editor with the inherited script, so a received link can be tweaked and re-shared.
 
 Scripts currently run without a confirmation step. A malformed or oversized
 fragment fails with a visible error. Selecting a different computer drops
@@ -152,7 +152,7 @@ image, use a [direct disk image link](#direct-vfs-links).
 
 ## Network Behavior
 
-Browser Kandelo supports local loopback sockets, virtual machine-to-machine
+Browser Kandelo supports local loopback sockets, virtual computer-to-computer
 networks inside one browser session, and WebRTC network sessions between
 computers. Internet egress uses fetch/TLS bridges, exposed to guests as a
 TCP-only link; external UDP fails with `EHOSTUNREACH`. Browser sandboxing

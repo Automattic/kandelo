@@ -277,7 +277,7 @@ describe("shutdown", () => {
     expect(image.released).toBeUndefined();
   });
 
-  it("has nothing to do for an empty machine", async () => {
+  it("has nothing to do for an empty computer", async () => {
     const f = await programDriverFixture();
     expect(await f.driver.shutdown([])).toBe(0);
     expect(f.kernel.beginKernelTeardown).not.toHaveBeenCalled();

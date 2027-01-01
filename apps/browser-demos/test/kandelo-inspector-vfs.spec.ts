@@ -1,16 +1,16 @@
 import { clickDockTool } from "./support/dock";
-// The inspector's file browser reads the machine's filesystem through the
+// The inspector's file browser reads the computer's filesystem through the
 // kernel worker: the main thread holds no filesystem handle of its own, so a
 // listing or a file preview only appears if the worker answered the request.
 // This is the browser half of the read path that host/test covers for Node.
 
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { gotoMachineOrSkip } from "./support/kandelo-machine";
+import { gotoComputerOrSkip } from "./support/kandelo-computer";
 
 test("the inspector lists directories and previews files from the kernel-owned VFS", async ({ page }) => {
   test.setTimeout(240_000);
-  await gotoMachineOrSkip(page, "shell");
+  await gotoComputerOrSkip(page, "shell");
   await clickDockTool(page, "Internals", { timeout: 120_000 });
   await page.getByRole("tab", { name: "VFS", exact: true }).click();
 

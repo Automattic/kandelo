@@ -1,6 +1,6 @@
 /*
  * Times each way a program starts another Worker (fork, exec, posix_spawn and
- * pthread_create) after the machine has been idle for a while. WHY C: the
+ * pthread_create) after the computer has been idle for a while. WHY C: the
  * program must reach the calls the way a libc program does.
  *
  * Prints one line per operation: its name and three times in milliseconds.

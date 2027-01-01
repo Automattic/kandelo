@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
-// What one end of a TCP connection within the machine sees after the other
+// What one end of a TCP connection within the computer sees after the other
 // closed, with its calls run in its own Worker and in the kernel Worker.
 let fixture: ReturnType<typeof compileSdkFixture>;
 beforeAll(() => {

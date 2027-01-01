@@ -33,7 +33,7 @@ describe("image activities", () => {
   it("keeps workspace presentation separate from its launch command", () => {
     expect(imageActivityPresentation(config, "shell").presentation.runningPrimary).toContain("terminal");
   });
-  it("uses explicit service activity commands independently from machine init", () => {
+  it("uses explicit service activity commands independently from computer init", () => {
     const declared: KandeloDemoConfig = { version: 1, image: { title: "Web Stack" }, profiles: { web: {
       init: { program: "/sbin/kandelo-init", args: ["web-php"], uid: 0, gid: 0 },
       activity: { shellCommand: "/usr/bin/kandelo-service start web-php" },

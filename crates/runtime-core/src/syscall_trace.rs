@@ -12,7 +12,7 @@
 //!   read on the syscall path; [`history`] decodes it when a report asks, so
 //!   a string or buffer argument shows what guest memory holds then;
 //! - a live trace ring of up to [`RING_LEN`] calls, kept only while a
-//!   the computer's owner wants it (`machine_request_wire::KIND_TRACE_SYSCALLS`).
+//!   the computer's owner wants it (`computer_request_wire::KIND_TRACE_SYSCALLS`).
 //!   These are
 //!   timestamped and decoded at the call, while guest memory holds what the
 //!   call saw.
@@ -160,7 +160,7 @@ impl SyscallTrace {
     }
 
     /// Move the oldest calls to `out`, as many as it has room for, in the form
-    /// of `machine_request_wire::KIND_TRACE_SYSCALLS`. Returns how many bytes.
+    /// of `computer_request_wire::KIND_TRACE_SYSCALLS`. Returns how many bytes.
     pub fn take(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
         let mut used = 0;
         while let Some(entry) = self.ring.front() {

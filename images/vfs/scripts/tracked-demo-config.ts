@@ -3,7 +3,7 @@
  *
  * The tracked file IS the artifact: each image's manifest installs it as
  * `/etc/kandelo/demo.json`, a byte-for-byte copy, never a re-serialization.
- * That is what lets the gallery aggregate machine metadata from tracked
+ * That is what lets the gallery aggregate computer metadata from tracked
  * sources without any image having been built, and what lets a check assert
  * the baked bytes match the reviewed ones.
  */
@@ -43,7 +43,7 @@ export function loadTrackedDemoConfig(
 }
 
 /**
- * Every tracked demo-config source, one per image that ships machine
+ * Every tracked demo-config source, one per image that ships computer
  * metadata. The gallery aggregates these without building any image, and the
  * baked-equals-tracked check walks this list.
  */

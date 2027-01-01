@@ -5,7 +5,7 @@
  * WHY the executor URL comes from the embedder: the executor module is a
  * build artifact (`kandelo_gpu_executor32.wasm`) the deployment serves, like
  * the kernel. Without its URL, or without OffscreenCanvas in this realm,
- * the machine has no renderer and kgpu context creation answers ENODEV. A
+ * the computer has no renderer and kgpu context creation answers ENODEV. A
  * realm that has OffscreenCanvas but cannot create WebGL 2 learns so when
  * the worker starts; its failure resets the device.
  */
@@ -18,7 +18,7 @@ export function browserKgpuConfig(executorUrl: string | undefined,
   // Module Workers, like every Kandelo Worker (see BrowserWorkerAdapter).
   const createWorker = () => wrapBrowserWorker(new Worker(gpuWorkerUrl, { type: "module" }));
   const shown = displayPort ? { displayPort } : {};
-  // Every machine is a kgpu display machine. A deployment that serves no
+  // Every computer has a kgpu display. A deployment that serves no
   // executor has no GPU worker at all: the device is down from the start, and
   // the kernel's own vblanks keep KMS flips completing while GL answers
   // ENODEV.

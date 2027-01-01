@@ -4,7 +4,7 @@
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { CREDITS, CREDITS_DEVELOPER } from "../../../web-libs/kandelo-session/src/credits";
-import { gotoApp } from "./support/kandelo-machine";
+import { gotoApp } from "./support/kandelo-computer";
 
 test("the More menu opens and closes the credits dialog", async ({ page }) => {
   await gotoApp(page, "/");

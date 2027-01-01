@@ -171,7 +171,7 @@ fn main() -> ExitCode {
 
     if name == "kandelo-cc" {
         match args.first().map(String::as_str) {
-            // The build machine's half of SDK tool delegation: the machine's
+            // The build machine's half of SDK tool delegation: the computer's
             // service, which the Node host starts, and the supervisor it
             // starts for each guest connection.
             #[cfg(not(target_os = "kandelo"))]

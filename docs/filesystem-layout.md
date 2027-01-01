@@ -28,8 +28,8 @@ use. The general-purpose layout and known gaps are documented below.
 | `/usr/share/kandelo/rust-sdk` | The experimental Rust SDK's static build-component identity manifest |
 | `/usr/share` | Architecture-independent application data, manuals, terminfo, licenses and demo catalogs |
 | `/usr/local` | Local administrator additions; shipped images may create empty directories but install no files here |
-| `/etc` | Machine configuration, accounts, service definitions and Kandelo demo metadata. The shell installs `/etc/man.conf` for system and local manuals. |
-| `/srv/www` | Site content served by the machine, including its editable demo sites |
+| `/etc` | Computer configuration, accounts, service definitions and Kandelo demo metadata. The shell installs `/etc/man.conf` for system and local manuals. |
+| `/srv/www` | Site content served by the computer, including its editable demo sites |
 | `/var/lib` | Persistent application state, including `/var/lib/mysql` and `/var/lib/redis` |
 | `/var/lib/kandelo-tests` | Writable upstream test work trees for SQLite, PHP and MariaDB, plus conformance runner fixtures |
 | `/var/games` | Mutable game data: NetHack state, imported DOOM WADs, extracted Quake data and downloaded or uploaded ScummVM games |
@@ -81,7 +81,7 @@ them; omission does not justify a second location in images that provide them.
 The general-purpose images provide the standard directory skeleton, including
 `/etc/opt`, the administrator's `/usr/local` directories, and the standard
 `/var` directories. Known essential command gaps include `su`, `mount`,
-`umount` and `shutdown`. Guest mount management and machine shutdown
+`umount` and `shutdown`. Guest mount management and computer shutdown
 depend on [platform capabilities](posix-status.md). The image checker treats
 kernel-mounted `/dev` as a runtime path.
 
@@ -106,7 +106,7 @@ Public game launchers live in `/usr/bin`; their private engines live in
 or `quake` relying on PATH precedence between `/usr/local/bin` and `/usr/bin`.
 
 The shell's `/usr/bin/kandelo-page-terminal` publishes a terminal request to
-the machine's page. SFWBar's `/usr/bin/kandelo-terminal` launches native Foot
+the computer's page. SFWBar's `/usr/bin/kandelo-terminal` launches native Foot
 in its Wayland session. Their distinct names preserve package ownership:
 the base page publisher must not overwrite an optional desktop helper.
 
@@ -169,7 +169,7 @@ Guest-build input mounts must use canonical paths outside scratch filesystems.
 The build runner rejects `/tmp`, `/run`, and the standard `/var/run` and
 `/var/lock` aliases, including their descendants, because guest path resolution
 would hide those host-backed inputs beneath scratch storage, or, for an input
-at exactly `/tmp`, give the machine a read-only `/tmp`. This validation
+at exactly `/tmp`, give the computer a read-only `/tmp`. This validation
 does not resolve arbitrary symlinks in custom images.
 
 SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.

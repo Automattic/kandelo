@@ -154,23 +154,23 @@ test("failed asset snapshots remain visible ahead of newer successful or active 
 });
 
 
-test("replacing a machine clears its unresolved asset errors and acknowledgement state", async ({ page }) => {
+test("replacing a computer clears its unresolved asset errors and acknowledgement state", async ({ page }) => {
   await page.goto("/terminate-atomics-test.html");
   await page.evaluate(async (moduleUrl) => {
     const { ActiveComputer, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
     const host = new ActiveComputer();
     (window as any).__lazyReplacement = { host, unmount: mountLazyDownloadToasts(host) };
     host.emitLazyDownloadEvent({ id: "font", kind: "file", status: "error", t: 1,
-      url: "https://example.test/font.bin", loadedBytes: 0, error: "old machine asset failed" });
+      url: "https://example.test/font.bin", loadedBytes: 0, error: "old computer asset failed" });
   }, kernelHostModuleUrl);
-  await expect(page.getByRole("alert")).toContainText("old machine asset failed");
+  await expect(page.getByRole("alert")).toContainText("old computer asset failed");
   await page.evaluate(() => (window as any).__lazyReplacement.host.attachKernel({ fs: {} }));
   await expect(page.getByLabel("Download status")).toHaveCount(0);
   await page.evaluate(() => (window as any).__lazyReplacement.host.emitLazyDownloadEvent({
     id: "font", kind: "file", status: "error", t: 1,
-    url: "https://example.test/font.bin", loadedBytes: 0, error: "replacement machine asset failed",
+    url: "https://example.test/font.bin", loadedBytes: 0, error: "replacement computer asset failed",
   }));
-  await expect(page.getByRole("alert")).toContainText("replacement machine asset failed");
+  await expect(page.getByRole("alert")).toContainText("replacement computer asset failed");
   await page.getByRole("button", { name: "Dismiss font.bin download status" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
   // React may batch the reset and the new failure into one render: there is
@@ -179,7 +179,7 @@ test("replacing a machine clears its unresolved asset errors and acknowledgement
     const host = (window as any).__lazyReplacement.host;
     host.attachKernel({ fs: {} });
     host.emitLazyDownloadEvent({ id: "font", kind: "file", status: "error", t: 1,
-      url: "https://example.test/font.bin", loadedBytes: 0, error: "next machine asset failed" });
+      url: "https://example.test/font.bin", loadedBytes: 0, error: "next computer asset failed" });
   });
-  await expect(page.getByRole("alert")).toContainText("next machine asset failed");
+  await expect(page.getByRole("alert")).toContainText("next computer asset failed");
 });

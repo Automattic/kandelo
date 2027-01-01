@@ -25,7 +25,7 @@ enum Asked {
     },
     /// By `execve` or `execveat`, for the caller's own process.
     Exec { request: u32 },
-    /// By the owner of the machine, whose request `id` ends with it
+    /// By the owner of the computer, whose request `id` ends with it
     /// (`runtime_core::owner_program`).
     Owner { id: u32, request: u32 },
     /// The exchange agent, which has its process and its request already.
@@ -41,7 +41,7 @@ struct AskedFor(UnsafeCell<BTreeMap<u64, Asked>>);
 unsafe impl Sync for AskedFor {}
 static ASKED: AskedFor = AskedFor(UnsafeCell::new(BTreeMap::new()));
 
-/// Run `operation` on the machine's program control. It is out of the process
+/// Run `operation` on the computer's program control. It is out of the process
 /// table meanwhile, because a launch uses all of the table.
 fn with_program_control<R>(operation: impl FnOnce(&mut ProgramControl, &mut Launches) -> R) -> R {
     let _gkl = GklGuard::acquire();
@@ -514,7 +514,7 @@ pub extern "C" fn kernel_program_take_memory(
 }
 
 /// Launch `request` in process `pid`, which has no program yet, for request
-/// `id` of the machine's owner.
+/// `id` of the computer's owner.
 pub(super) fn launch_for_owner(id: u32, pid: u32, request: u32) {
     with_program_control(|control, launches| {
         control.launch(launches, Place::Empty, pid, pid, |order| launches_ask(order, Asked::Owner { id, request }));

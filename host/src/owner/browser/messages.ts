@@ -31,7 +31,7 @@ export interface BrowserPlatform {
    */
   image: { bytes: Uint8Array } | { file: OpfsFileReference; integrity?: ImageIntegrity } | null;
   /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
-   * GPU worker's executor. Absent, the machine has no renderer and kgpu
+   * GPU worker's executor. Absent, the computer has no renderer and kgpu
    * context creation answers ENODEV. */
   gpuExecutorUrl?: string;
   /** Specs only: `BrowserComputerOptions.gpuTestHooks`. */
@@ -53,7 +53,7 @@ export interface BrowserPlatform {
 }
 
 /**
- * Set the limits that the machine's image asks for, before the first process.
+ * Set the limits that the computer's image asks for, before the first process.
  * They are in `init` when the page has read the image. A saved computer's page
  * learns them from the disk, which the kernel worker mounts first.
  */

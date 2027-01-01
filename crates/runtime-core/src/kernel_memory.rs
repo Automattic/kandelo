@@ -1,7 +1,7 @@
 //! What is left of the kernel's memory, for the files that live in it.
 //!
 //! WHY files must leave some: most of the kernel's own allocations cannot
-//! fail, and one that does ends every program in the machine. Without a limit
+//! fail, and one that does ends every program in the computer. Without a limit
 //! a program that filled `/tmp` did that. Files stop earlier, and the write
 //! fails with `ENOSPC` as on any full disk.
 

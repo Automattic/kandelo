@@ -17,7 +17,7 @@ import {
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
 import { createKernelDriverTestDouble } from "../src/kernel/driver";
-import { NodeComputer, type NodeMachineOptions, type NodeStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
+import { NodeComputer, type AllNodeOptions, type NodeStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { configureRootfsOverlayFromImage } from "../src/kernel/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
@@ -57,19 +57,19 @@ function makeImage(state = "abcdefgh", largeFileBytes = 0, options: { capacity?:
   return filesystem.exportImage();
 }
 
-type Use = Omit<NodeStartOptions, "kernel"> & { machine?: NodeMachineOptions };
+type Use = Omit<NodeStartOptions, "kernel"> & { options?: AllNodeOptions };
 
 /** Use a computer, and close it whatever happens. */
-async function use<T>({ machine, ...start }: Use, run: (host: NodeComputer) => Promise<T>): Promise<T> {
-  const host = new NodeComputer(...nodeOptions(machine));
+async function use<T>({ options, ...start }: Use, run: (host: NodeComputer) => Promise<T>): Promise<T> {
+  const host = new NodeComputer(...nodeOptions(options));
   try {
     await host.start({ ...start, kernel });
     return await run(host);
   } finally { await host.destroy(); }
 }
 
-const computer = (image: Uint8Array, { mustExist, ...machine }: NodeMachineOptions & { mustExist?: boolean } = {}, at = path): Use =>
-  ({ from: image, savedComputer: { name: at, mustExist }, machine });
+const computer = (image: Uint8Array, { mustExist, ...options }: AllNodeOptions & { mustExist?: boolean } = {}, at = path): Use =>
+  ({ from: image, savedComputer: { name: at, mustExist }, options });
 const existing = { mustExist: true };
 
 async function guest(host: NodeComputer, ...modes: string[]): Promise<void> {
@@ -369,7 +369,7 @@ describe("a program's writes on a disk that fails", () => {
   }
 
   /** A kernel with the disk open and one process, whose system calls the test makes. */
-  async function machine(image: Uint8Array, disk: DiskDirectory, onStorage?: (left: DiskStorage) => void) {
+  async function driven(image: Uint8Array, disk: DiskDirectory, onStorage?: (left: DiskStorage) => void) {
     const worker = createKernelDriverTestDouble({
       config: {}, io: new NodePlatformIO(),
     });
@@ -414,7 +414,7 @@ describe("a program's writes on a disk that fails", () => {
     "report a mapped page that a %s fault kept from %s, and keep it", async (fault, _name, sync) => {
       const image = makeImage();
       const disk = faultingDirectory(path);
-      const { bytes, call } = await machine(image, disk);
+      const { bytes, call } = await driven(image, disk);
       bytes().set(encoder.encode("/state\0"), 1024);
       const file = call(ABI_SYSCALLS.Open, 1024, 2);
       expect(file.errno).toBe(0);
@@ -435,7 +435,7 @@ describe("a program's writes on a disk that fails", () => {
     "leave a whole old or new state when %s meets a %s fault", async (operation, fault) => {
       const image = makeImage();
       const disk = faultingDirectory(path);
-      const { bytes, call } = await machine(image, disk);
+      const { bytes, call } = await driven(image, disk);
       bytes().set(encoder.encode("/state\0"), 1024);
       bytes().set(encoder.encode("/target\0"), 2048);
       bytes().set(encoder.encode("/\0"), 3072);
@@ -460,7 +460,7 @@ describe("a program's writes on a disk that fails", () => {
     const heard: DiskStorage[] = [];
     let hear = () => {};
     disk.hasRoom = () => false;
-    const { bytes, call } = await machine(makeImage(), disk, left => { heard.push(left); hear(); });
+    const { bytes, call } = await driven(makeImage(), disk, left => { heard.push(left); hear(); });
     const next = () => new Promise<void>(resolve => { hear = resolve; });
     const low = next();
     await low;
@@ -480,7 +480,7 @@ describe("a program's writes on a disk that fails", () => {
     await use(computer(image), async () => {});
     const failure = Object.assign(new Error("injected read failure"), { code: "EIO" });
     const files = nodeDiskDirectory(path);
-    const refusal = await machine(image, { ...files, async open(name, create) {
+    const refusal = await driven(image, { ...files, async open(name, create) {
       const file = await files.open(name, create);
       return file && Object.assign(Object.create(file), { readExactAt: () => { throw failure; }, len: () => file.len(), close: () => file.close() });
     } }).catch((error: unknown) => error);
@@ -518,13 +518,13 @@ describe("a small memory budget", () => {
       expect(await internals(host).getKernelMemoryPages()).toBeLessThanOrEqual(1024);
     });
     await use(computer(image, { ...limits, ...existing }), host => internals(host).exportRootfsImageToFile(snapshot));
-    await use({ from: { file: snapshot }, machine: limits }, host => guest(host, `verify-${mode}`));
+    await use({ from: { file: snapshot }, options: limits }, host => guest(host, `verify-${mode}`));
   }, 180_000);
 
   it("is enough for an image of any number of files", async () => {
     const filesystem = KandeloImageFs.create();
     for (let index = 0; index < 2000; index++) filesystem.writeFile(`/image-entry-${index}`, new Uint8Array([index]), 0o644);
-    const byte = await use({ from: filesystem.exportImage(), machine: { rootfsMetadataBytes: 4096 } },
+    const byte = await use({ from: filesystem.exportImage(), options: { rootfsMetadataBytes: 4096 } },
       host => host.readFileFromVfs("/image-entry-1999"));
     expect([...byte!]).toEqual([1999 % 256]);
   });
@@ -533,7 +533,7 @@ describe("a small memory budget", () => {
     const filesystem = KandeloImageFs.create();
     const diagnostics: string[] = [];
     const image = await filesystem.saveImage({ metadata: { version: 1, createdBy: "a".repeat(5000) } });
-    const failure = await use({ from: image, machine: { rootfsMetadataBytes: 4096,
+    const failure = await use({ from: image, options: { rootfsMetadataBytes: 4096,
       onHostDiagnostic: diagnostic => { diagnostics.push(diagnostic.message); } } }, async () => null).catch((error: Error) => error);
     expect(failure?.message).toContain("kernel refused the `/` VFS image (errno 12)");
     expect(failure?.message).toContain("metadata budget");

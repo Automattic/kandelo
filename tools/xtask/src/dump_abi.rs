@@ -2889,7 +2889,7 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
     out.push_str(&format!("export const COMPUTER_START_WIRE = {} as const;\n\n", computer_start_wire()));
-    out.push_str(&format!("export const MACHINE_REQUEST_WIRE = {} as const;\n\n", machine_request_wire()));
+    out.push_str(&format!("export const COMPUTER_REQUEST_WIRE = {} as const;\n\n", computer_request_wire()));
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
     out.push_str(&render_ts_wait_completion_wire());
@@ -4720,7 +4720,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
     s.add(KernelHost, "computer_start_wire", computer_start_wire());
-    s.add(KernelHost, "machine_request_wire", machine_request_wire());
+    s.add(KernelHost, "computer_request_wire", computer_request_wire());
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
@@ -5425,7 +5425,7 @@ fn device_notice_wire() -> Value {
             "gpuState": wire::KIND_GPU_STATE,
             "hostRequest": wire::KIND_HOST_REQUEST,
             "session": wire::KIND_SESSION,
-            "machineRequest": wire::KIND_MACHINE_REQUEST,
+            "computerRequest": wire::KIND_COMPUTER_REQUEST,
             "displaySize": wire::KIND_DISPLAY_SIZE,
             "terminal": wire::KIND_TERMINAL,
             "displayStatus": wire::KIND_DISPLAY_STATUS,
@@ -5491,8 +5491,8 @@ fn computer_start_wire() -> Value {
     })
 }
 
-fn machine_request_wire() -> Value {
-    use shared::machine_request_wire::{self as wire, exchange, run_program};
+fn computer_request_wire() -> Value {
+    use shared::computer_request_wire::{self as wire, exchange, run_program};
     let kinds = json!({
         "describeFile": wire::KIND_DESCRIBE_FILE,
         "listDirectory": wire::KIND_LIST_DIRECTORY,
@@ -6965,7 +6965,7 @@ fn render_ts_memgroup() -> String {
     out.push_str("});\n\n");
     // The record a host stages to relay a root's own CREATE
     // (`kernel_memory_group_launch_create`), and the platform fact an
-    // adapter reports when it configures the machine.
+    // adapter reports when it configures the computer.
     out.push_str(&format!(
         "/* shared::memgroup::MemgroupCreate, staged by a host that relays a\n\
          * root launch's group request. Offsets in bytes. */\n\

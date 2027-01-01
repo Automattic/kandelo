@@ -7,7 +7,7 @@ import { endComputer, type EndPlatform } from "./end-computer";
 import { formatHostErrorDiagnostic } from "../shared/host-diagnostic";
 import type { InitErrorMessage, SharedToOwner, StderrMessage, StdoutMessage } from "../owner/messages";
 import type { KernelDriver } from "./driver";
-import { machineRequests, type MachineRequestPlatform, type ServedRequest } from "./serve-requests";
+import { computerRequests, type ComputerRequestPlatform, type ServedRequest } from "./serve-requests";
 import type { ServiceNetwork } from "../networking/service-network";
 import type { ProcessMemories } from "./process-memories";
 import type { LaunchedImage } from "./program-launcher";
@@ -26,7 +26,7 @@ export type ComputerParts = Omit<ComputerPlatform, "made" | "openedMemories" | "
 
 export interface WorkerPlatform<Image extends LaunchedImage, Start, Own extends { type: string }>
   extends Pick<EndPlatform, "cancel" | "beforeWorkers" | "close">,
-  Pick<MachineRequestPlatform<Image>, "openTemporary" | "writeFile"> {
+  Pick<ComputerRequestPlatform<Image>, "openTemporary" | "writeFile"> {
   /** Send a message to the owner. `Own` are those that only this host has. */
   send(message: ToOwner | Own, transfer: Transferable[]): void;
   /** What of the storage is open. */
@@ -84,7 +84,7 @@ export class ComputerWorker<Image extends LaunchedImage, Start extends StartMess
       post,
       fatal: (error) => this.#fail(error),
     });
-    this.#serve = machineRequests({
+    this.#serve = computerRequests({
       kernel: () => this.kernel,
       services: () => this.#services!,
       ready: () => this.#ready,

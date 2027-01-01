@@ -61,7 +61,7 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/dos-play",
     command: "/usr/bin/dos-play keen1",
   },
-  // The four standalone GL computers are grouped kgpu display machines
+  // The four standalone GL computers are grouped kgpu display computers
   // (Rust GPU slice 6 rulings H3 and H6): their programs link kandelo-gl.
   freeciv: {
     executable: "/usr/bin/freeciv-play",
@@ -202,11 +202,11 @@ export function checkShellDemoConfig(
 
 /**
  * The one memory group the shell image's KMS computers declare: the group
- * the machine's GPU serves. Every KMS profile declares the same group, so a
+ * the computer's GPU serves. Every KMS profile declares the same group, so a
  * computer booted from any profile of the image starts its KMS Activities
- * in it (`machineMemoryGroup`, machine-display.ts). 1G is the size
+ * in it (`computerMemoryGroup`, computer-display.ts). 1G is the size
  * the image's desktops want, with room for several games at once; a host
- * with less gives less (`limitMemoryGroup`, machine-display.ts).
+ * with less gives less (`limitMemoryGroup`, computer-display.ts).
  */
 export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "1G", gpu: true } as const;
 
@@ -215,7 +215,7 @@ export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "1G
  * J2 and J6): their programs link the kgpu driver, which serves only the
  * members of the memory group the GPU serves, so composition refuses a
  * profile here that does not draw on the KMS display or does not declare
- * the image's display group. Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
+ * the image's display group. Every computer has a kgpu display (the Rust GPU switch). sdl2's
  * profile is in the package-owned base, the others in the image overlay;
  * both are checked.
  *
@@ -225,7 +225,7 @@ export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "1G
  * list, so a new KMS computer cannot skip the pin. Nor can it come from the
  * packages: the ffmpeg-fbdev profile requires the ffmpeg package, which
  * links the kgpu driver for ffplay, yet runs ffmpeg on /dev/fb0 as an
- * ordinary machine.
+ * ordinary computer.
  */
 export const SOURCE_ROOTFS_KMS_PROFILES = [
   "freeciv", "modeset", "scummvm", "sdl2", "love", "raylib", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",

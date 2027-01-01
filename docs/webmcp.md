@@ -1,7 +1,7 @@
 # Kandelo WebMCP
 
 Kandelo provides a browser-hosted computer where agents can run code, work with
-files and use applications without executing commands on the host machine. Use
+files and use applications without executing commands on the host system. Use
 it as a sandbox for development, experimentation, testing or any task suited to
 its available environments. The agent and user share the same computer,
 terminals and previews.
@@ -107,7 +107,7 @@ per image.
 
 One JSON file per tool, named after the tool, in either of two directories.
 `/etc/mcp` holds the tools an image ships. `/home/maker/mcp` holds tools the
-maker writes while the machine runs; it is a scratch mount, so a guest creates
+maker writes while the computer runs; it is a scratch mount, so a guest creates
 it with `mkdir -p` first. On a name clash the maker's file wins, and deleting
 that file falls back to the shipped one. Both directories are watched: writing,
 replacing or deleting a file registers or unregisters its tool without a reload.
@@ -131,7 +131,7 @@ The kernel allows 16 watched absolute directory prefixes and retains at most
 256 distinct pending paths for each. A burst beyond that limit becomes a
 refresh of that directory. These hints are not a complete history of edits.
 Changes through memory mappings do not produce these notifications, and neither
-does what [programs outside the machine](architecture.md#changes-that-outside-programs-make-are-not-reported)
+does what [programs outside the computer](architecture.md#changes-that-outside-programs-make-are-not-reported)
 change in a mounted host directory. A watched directory is identified by its
 canonical guest path; changes through another hard-link name are not reported
 under every alias.
@@ -236,7 +236,7 @@ Two rules separate the two sources.
   `untrustedContentHint` is always `true`.
 
 A file that is not valid JSON, or that is missing `description`, `inputSchema` or
-`command`, unregisters its tool and logs the parse error. A reboot or a machine
+`command`, unregisters its tool and logs the parse error. A reboot or a computer
 replacement unregisters everything and registers the next image's tools afresh.
 
 ## Limits and lifecycle
@@ -403,9 +403,9 @@ replaced file keeps its owner and mode. Every script the agent runs is announced
 on the active terminal as a dim `[agent] <first line>` output line.
 
 The owned family is a host primitive, not a WebMCP feature. The Node and browser
-kernel workers both implement it, and `NodeMachine` has the same
+kernel workers both implement it, and `NodeComputerInternals` has the same
 `spawn(..., { ownedJob })`, `readOwnedJob()` and `releaseOwnedJob()` calls
-as `BrowserMachine`.
+as `BrowserComputerInternals`.
 `docs/architecture.md` describes the primitive under "Owned command families
 (jobs)".
 

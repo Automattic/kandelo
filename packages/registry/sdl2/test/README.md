@@ -31,7 +31,7 @@ Node/browser tests, three-engine Freeciv/ScummVM rendering checks or native-feel
 measurements. Upstream submission should include a native KMS reproduction;
 no native-hardware validation is claimed here.
 
-`window-restore.c` is the target-side companion: on a fresh Kandelo machine,
+`window-restore.c` is the target-side companion: on a fresh Kandelo computer,
 it observes the initially disabled CRTC, creates an ordinary SDL2 GLES2 window,
 checks a rendered pixel, swaps, destroys the window and verifies disabled
 scanout again. Its log callback forwards every diagnostic and counts genuine

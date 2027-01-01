@@ -1,7 +1,7 @@
 # termchat
 
 termchat 1.3.1 is a serverless terminal chat room for connected Kandelo
-machines. It discovers other instances using IPv4 multicast, then uses TCP
+computers. It discovers other instances using IPv4 multicast, then uses TCP
 for messages and file transfer. Everyone in the room receives messages and
 sent files; this version does not provide separate private conversations.
 
@@ -15,9 +15,9 @@ name, and choose **Join and open chat**. New instances open in a fresh
 terminal after the network is connected. The manual commands below remain
 available.
 
-Boot a shell machine on each participant's computer and join them to the same
+Boot a shell computer on each participant's device and join them to the same
 Kandelo network session using the dock's network button and invitation link.
-Then run a different name on each machine:
+Then run a different name on each computer:
 
 ```sh
 termchat -u alice
@@ -32,7 +32,7 @@ Send a guest file to everyone with:
 ```
 
 Received files are stored under `/tmp/termchat/<sender>/<filename>` on each
-receiving machine. Escape or Ctrl-C exits and restores the terminal. The
+receiving computer. Escape or Ctrl-C exits and restores the terminal. The
 optional Linux V4L webcam feature is disabled; the shipped feature set is
 text chat and file transfer. Chat and file persistence follows the guest
 filesystem's existing lifetime; the package adds no independent storage.
@@ -42,9 +42,9 @@ and discovery port; `-t` selects the TCP listening port. `--help` lists the
 upstream options. Participants must use distinct usernames: upstream ignores
 a discovery message with its own username.
 
-The peers are Kandelo machines attached to a virtual network/session. Browser
-sandboxing still prevents discovery of arbitrary native computers on the
-physical home or office LAN. No central chat server is needed, but creation
+The peers are Kandelo computers attached to a virtual network/session. Browser
+sandboxing still prevents discovery of other devices on the home or
+office LAN. No central chat server is needed, but creation
 of Kandelo network sessions still uses the existing signalling service.
 
 ## Build and dependency portability

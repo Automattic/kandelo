@@ -1,7 +1,7 @@
 // Recursion that ends the engine's stack, with system calls on the way.
 //
 // Each case runs in a child, which must die with SIGSEGV like any program that
-// runs out of stack. The machine must go on, so the parent reports each death
+// runs out of stack. The computer must go on, so the parent reports each death
 // and makes calls of its own between them.
 //
 // A child calls from its first level on, or from a level near the last one that

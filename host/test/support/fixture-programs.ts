@@ -5,7 +5,7 @@ import type { ProcessMemories } from "../../src/kernel/process-memories";
 import { ProgramRuntime } from "../../src/kernel/program-runtime";
 import type { WorkerAdapter } from "../../src/shared/worker-adapter";
 
-/** A program for `launch`: a file of the machine. */
+/** A program for `launch`: a file of the computer. */
 export interface FixtureProgram {
   readonly path: string;
   readonly argv?: string[];
@@ -15,7 +15,7 @@ export interface FixtureProgram {
 
 /**
  * Runs programs for a fixture that owns its kernel worker, as a kernel worker
- * entry does for a machine. The fixture passes `callbacks` to the kernel and
+ * entry does for a computer. The fixture passes `callbacks` to the kernel and
  * calls `open` once that is initialized.
  */
 export function fixturePrograms(kernel: () => KernelDriver, options: {

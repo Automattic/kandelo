@@ -33,7 +33,7 @@ also checked when anything of that sort changes
 (`WakeSource::Readiness`): a timer, a signal, a datagram queue, a device. A
 timerfd expiry is accounted before the kernel rechecks ready events. An empty
 set can sleep and observe a concurrent registration. No timer looks again, so
-an idle machine stays idle while a program waits on an epoll. A descriptor
+an idle computer stays idle while a program waits on an epoll. A descriptor
 whose changes nobody reports is therefore a fault of whoever owns it.
 
 ## Behavior matrix
@@ -179,7 +179,7 @@ host realms.
 | Pipes and pipe-backed streams | Read/write/close/shutdown mutations notify directional kernel pipe sources; current backing state is rechecked. The standard output streams a host captures are always ready, so nothing has to report them. |
 | Listeners | Accept-queue mutations notify the shared accept token; connection/source changes also refresh description subscriptions. |
 | Datagrams | Arrival/association/shutdown notify description state; receiver dequeue and final close notify capacity subscribers. These sockets are still sampled, too. |
-| Connections outside the machine | Each is a pair of kernel pipes, which notify as others do. The host says when a connection has changed, and the kernel then moves its data and settles a pending connect (`net_stream`). |
+| Connections outside the computer | Each is a pair of kernel pipes, which notify as others do. The host says when a connection has changed, and the kernel then moves its data and settles a pending connect (`net_stream`). |
 | PTYs | Translated input, output and hangup notify the correct master/slave source. Existing coalesced PTY wakes also remain. |
 | Eventfd | Successful writes notify readable subscribers; successful reads notify writable subscribers. Counter state remains shared. |
 | Timerfd | Kernel deadline expiry notifies backing subscribers; timer clock/error sampling and exact absolute host-wait deadlines remain. |
@@ -201,7 +201,7 @@ interfaces must not be inferred from the existence of epoll.
 
 Existing socket limitations still apply: `SCM_RIGHTS` carries Unix sockets,
 but not INET or netlink sockets or epoll instances, and networking beyond the
-machine depends on the host. `/dev/random` aliases `/dev/urandom`; it does not
+computer depends on the host. `/dev/random` aliases `/dev/urandom`; it does not
 expose Linux's entropy-pool polling behavior. These are visible limitations,
 not evidence of Linux equivalence.
 

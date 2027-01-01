@@ -117,7 +117,7 @@ describe("parseGalleryRoster", () => {
 
   // The roster is now the ONLY authority for gallery membership and display
   // order — the app's PRESET_LIBRARY it was seeded from is deleted. Pin the
-  // order here so a reordering or a dropped machine is a reviewed change.
+  // order here so a reordering or a dropped computer is a reviewed change.
   it("parses the tracked gallery-roster.json in its curated order", () => {
     const roster = parseGalleryRoster(readTrackedRoster());
     expect(roster.entries.map((e) => e.profile)).toEqual([

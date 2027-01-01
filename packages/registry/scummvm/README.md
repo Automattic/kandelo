@@ -3,9 +3,9 @@
 ScummVM 2026.3.0 with the SCUMM engine (including SCUMM v7/v8) and the
 engine of every freeware game the ScummVM computer can fetch, each built as
 a plugin (`/usr/lib/scummvm/lib<engine>.so`) that ScummVM `dlopen`s only
-when a game needs it (upstream's `UNCACHED_PLUGINS` mode), so a machine
+when a game needs it (upstream's `UNCACHED_PLUGINS` mode), so a computer
 downloads the program plus the one engine of the game it plays. See
-`docs/browser-support.md`, "ScummVM demo", for the machine.
+`docs/browser-support.md`, "ScummVM demo", for the computer.
 
 ## GL driver and grouped execution
 
@@ -15,7 +15,7 @@ installs as `libEGL.a` and `libGLESv2.a` (slice 8, ruling F16).
 `build-scummvm.sh` links it by name and checks that the
 program's one GPU import is `kandelo.kgpu.v2`
 (`scripts/check-kgpu-gl-imports.py`). The program therefore draws only as a
-memory-group member on a kgpu display machine, through its grouped output
+memory-group member on a kgpu display computer, through its grouped output
 `scummvm-shared`; the ordinary output fails `eglInitialize` with the
 driver's diagnostic.
 

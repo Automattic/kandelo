@@ -1,7 +1,7 @@
 import { totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/shared/binary-resolver";
-import type { MachineUsage } from "../src/shared/types";
+import type { ComputerUsage } from "../src/shared/types";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const PROGRAMS = [
@@ -10,11 +10,11 @@ const PROGRAMS = [
 ] as const;
 const PAGE = 65536;
 
-async function run(path: string, machineUsage?: MachineUsage, imageBuild = false) {
+async function run(path: string, computerUsage?: ComputerUsage, imageBuild = false) {
   const result = await runCentralizedProgram({
     programPath: resolveBinary(path),
     argv: ["sysinfo"],
-    machineUsage,
+    computerUsage,
     ...(imageBuild ? { imageBuildDeterminism: { seed: 1, epochSeconds: 1_700_000_000 } } : {}),
     timeout: 10_000,
     useDefaultRootfs: false,
@@ -34,7 +34,7 @@ describe("sysinfo", () => {
   it.each(PROGRAMS)(
     "reports the host's memory and load to %s programs",
     async (arch, path) => {
-      const usage: MachineUsage = {
+      const usage: ComputerUsage = {
         totalRam: 32 * 2 ** 30,
         freeRam: 3 * 2 ** 30 + 7 * PAGE,
         loads: [1.5, 0.25, 2],
@@ -84,7 +84,7 @@ describe("sysinfo", () => {
     30_000,
   );
 
-  // The browser host does not know the machine under it, and an image builder
+  // The browser host does not know the computer under it, and an image builder
   // must not say. Both leave the figures to the kernel.
   it("reports the memory that programs may have when the host reports none", async () => {
     const { fields, stdout } = await run("programs/sysinfo.wasm", undefined, true);

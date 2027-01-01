@@ -3,7 +3,7 @@
  * interruptible (Rust GPU slice 5 ruling F18, Task 6 review I2; Task 7
  * review M6), for host/test/kgpu-display.test.ts.
  *
- * On a kgpu display machine whose GPU worker sends no vblanks (the
+ * On a kgpu display computer whose GPU worker sends no vblanks (the
  * `stopVblanks` test hook), an atomic flip of a kgpu BO stays pending, and
  * so does its out-fence. The program imports that out-fence into the BO's
  * dma-buf as its writer, so a kgpu submission that lists the BO parks on

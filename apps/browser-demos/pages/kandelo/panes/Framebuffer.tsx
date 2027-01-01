@@ -1,12 +1,12 @@
 // Framebuffer pane — paints whatever process is bound to /dev/fb0 and forwards
-// pointer-lock mouse input. PCM output is machine-level.
+// pointer-lock mouse input. PCM output is computer-level.
 //
 // Painting: host.attachFramebuffer(canvas) returns a FramebufferHandle; the
 // host owns the requestAnimationFrame loop and BGRA→RGBA swizzle (see
 // host/src/framebuffer/canvas-renderer.ts).
 //
 // Keys: the canvas is tabindex=0 + click-to-focus. While it is focused, the
-// machine's input source (live-setup.ts) reports its keys to the kernel, which
+// computer's input source (live-setup.ts) reports its keys to the kernel, which
 // passes them to the keyboard device and to the terminal of the program that
 // owns the framebuffer. Click another pane or press Ctrl+Shift+Esc to move
 // focus back to the UI.
@@ -274,7 +274,7 @@ export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onD
   }, [dockControls, onDockControlsChange]);
 
 
-  // A drop offers the files to the machine through Kandelo exchange.
+  // A drop offers the files to the computer through Kandelo exchange.
   const exchangeDrop = useExchangeDrop(status === "running");
 
   return (

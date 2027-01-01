@@ -3,23 +3,23 @@ import { test as persistentTest } from "./support/persistent-page";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../web-libs/kandelo-session/src/kernel-host";
-import { gotoMachine } from "./support/kandelo-machine";
+import { gotoComputer } from "./support/kandelo-computer";
 
 /**
  * Links printed into the Shell pane's terminal must open in a new tab, and
- * must not hand this page's URL to anything that is not the current machine.
- * A Kandelo page URL can carry machine state (`#k1=` boot descriptors, share
- * links), so a leaked `Referer` is a leaked machine.
+ * must not hand this page's URL to anything that is not the current computer.
+ * A Kandelo page URL can carry computer state (`#k1=` boot descriptors, share
+ * links), so a leaked `Referer` is a leaked computer.
  *
  * All but the last test mount the shipped Shell pane over a fake PTY: real
  * xterm.js, real link wiring, real anchor navigation, so the `Referer` they
- * read is the one a browser actually sent. The last one boots a real machine
+ * read is the one a browser actually sent. The last one boots a real computer
  * and clicks a URL a real process printed.
  *
  * One case is deliberately absent: a link to the hosting site's own origin.
  * The dev server this suite runs against is itself on loopback, and a loopback
- * URL printed by a program inside the machine names the machine's port, not
- * the developer's web server — so the policy reads it as the machine, exactly
+ * URL printed by a program inside the computer names the computer's port, not
+ * the developer's web server — so the policy reads it as the computer, exactly
  * as intended. Origin classification is covered by the unit tests in
  * `web-libs/kandelo-session/test/terminal-links.test.ts`, which can name a
  * non-loopback page origin.
@@ -31,11 +31,11 @@ const fixturePageUrl = "/test/fixtures/terminal-links-fixture.html";
 const EXTERNAL_URL = "https://link-probe.example/external";
 const BRIDGED_PORT = 8080;
 /**
- * The shape the service worker mints for a machine's web surface:
- * `<scope>computer/<name>/`. The exact name is per-machine, so the
+ * The shape the service worker mints for a computer's web surface:
+ * `<scope>computer/<name>/`. The exact name is per-computer, so the
  * fixture names one rather than guessing what a live boot would pick.
  */
-const MACHINE_PREFIX = "/computer/test-machine/";
+const COMPUTER_PREFIX = "/computer/test-computer/";
 
 interface RowRect {
   x: number;
@@ -68,7 +68,7 @@ async function installRefererProbe(context: BrowserContext, origin: string): Pro
  */
 async function printLines(page: Page, lines: string[]): Promise<(RowRect | null)[]> {
   return page.evaluate(
-    async ({ moduleUrl, lines, bridgedPort, machinePrefix }) => {
+    async ({ moduleUrl, lines, bridgedPort, computerPrefix }) => {
       const { mountLinkShell } = await import(/* @vite-ignore */ moduleUrl);
       const root = document.createElement("div");
       root.style.width = "900px";
@@ -76,7 +76,7 @@ async function printLines(page: Page, lines: string[]): Promise<(RowRect | null)
       document.body.append(root);
       const fixture = mountLinkShell(root, {
         label: "Web",
-        url: machinePrefix,
+        url: computerPrefix,
         status: "running",
         port: bridgedPort,
       });
@@ -87,7 +87,7 @@ async function printLines(page: Page, lines: string[]): Promise<(RowRect | null)
       moduleUrl: fixtureModuleUrl,
       lines,
       bridgedPort: BRIDGED_PORT,
-      machinePrefix: MACHINE_PREFIX,
+      computerPrefix: COMPUTER_PREFIX,
     },
   );
 }
@@ -195,7 +195,7 @@ test.describe("terminal links", () => {
     await external.close();
   });
 
-  test("route a loopback URL on the bridged port to the machine, with a referrer", async ({
+  test("route a loopback URL on the bridged port to the computer, with a referrer", async ({
     context,
     page,
   }) => {
@@ -209,10 +209,10 @@ test.describe("terminal links", () => {
     expect(rects[0]).not.toBeNull();
 
     const opened = await openedBy(context, page, rects[0]!);
-    // The machine's port 8080 is reachable only through the service worker's
+    // The computer's port 8080 is reachable only through the service worker's
     // app prefix, so that is where the link goes.
-    expect(opened.url()).toBe(`${origin}${MACHINE_PREFIX}wp-admin/?x=1`);
-    // Same-origin destination: this is the machine, so it may see the
+    expect(opened.url()).toBe(`${origin}${COMPUTER_PREFIX}wp-admin/?x=1`);
+    // Same-origin destination: this is the computer, so it may see the
     // referrer. That is the half of the policy the third-party test cannot
     // prove — a handler that always set rel="noreferrer" would pass that one.
     await expect(opened.locator("#referer")).toHaveText(page.url());
@@ -234,8 +234,8 @@ test.describe("terminal links", () => {
       opened = candidate;
     });
     await clickLine(page, rects[0]!);
-    // Nothing forwards port 3000, so offering a click that lands on the user's
-    // own computer would be worse than no link at all.
+    // Nothing forwards port 3000, so offering a click that lands on the
+    // user's host system would be worse than no link at all.
     await page.waitForTimeout(1_500);
     expect(opened).toBeNull();
   });
@@ -275,7 +275,7 @@ test.describe("terminal links", () => {
     await external.close();
   });
 
-  persistentTest("a URL printed by a real process in a booted machine is clickable @slow", async ({
+  persistentTest("a URL printed by a real process in a booted computer is clickable @slow", async ({
     context,
     page,
   }) => {
@@ -284,7 +284,7 @@ test.describe("terminal links", () => {
     await installRefererProbe(context, "http://boot-probe.invalid");
 
     const fragment = await bootScriptFragment(`printf '%s\\n' '${probe}'\n`);
-    await gotoMachine(page, "shell", { hash: fragment });
+    await gotoComputer(page, "shell", { hash: fragment });
     await expect(page.locator(".xterm-rows").first()).toBeVisible({
       timeout: 240_000,
     });

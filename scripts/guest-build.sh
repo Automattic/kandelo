@@ -1,12 +1,12 @@
 # shellcheck shell=bash
-# Run a package build command inside a Kandelo machine.
+# Run a package build command inside a Kandelo computer.
 #
 # Source this from a recipe, then call:
 #
 #   kandelo_guest_build --workspace <dir> [--input <guest>=<host>]...
 #       [--env K=V]... [--timeout-ms <n>] [--delegate-sdk-tools] -- <argv...>
 #
-# The machine boots the declared kernel and an image dependency, so the
+# The computer boots the declared kernel and an image dependency, so the
 # recipe's package.toml must list the kernel and one image:
 #
 #   depends_on = ["kernel@0.1.0", "kandelo-build-image@0.1.0", ...]

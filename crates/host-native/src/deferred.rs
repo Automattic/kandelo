@@ -1,4 +1,4 @@
-//! Files the image only names, read from a directory of this machine.
+//! Files the image only names, read from a directory of the host system.
 //!
 //! As in the other hosts, one request is one try: this hands over the bytes and
 //! says how the try ended. `runtime_core::resolved` decides the rest.

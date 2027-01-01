@@ -69,7 +69,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
     [script],
   );
 
-  // When this machine was booted from a script-carrying link, pre-fill the
+  // When this computer was booted from a script-carrying link, pre-fill the
   // editor with that script so it can be tweaked and re-shared. Only an
   // untouched (empty) editor is filled — never clobber the user's typing.
   React.useEffect(() => {
@@ -105,7 +105,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
           ...baseDescriptor,
           boot: {
             // BOOT IDENTITY COMES FROM THE IMAGE: argv/cwd/env carried here
-            // would just be the CURRENT machine's, which the opener's boot
+            // would just be the CURRENT computer's, which the opener's boot
             // ignores (with a visible log line) in favour of its own image's
             // init. This placeholder only satisfies validateBootDescriptor's
             // non-empty-argv/cwd/env schema requirement; every Kandelo
@@ -121,7 +121,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
               compression: "gzip",
             })],
             // Record the shell that should run the script so the opener's
-            // machine executes it directly (`<shell> script`) with no visible
+            // computer executes it directly (`<shell> script`) with no visible
             // `command -v bash` probe. Every Kandelo browser image provides
             // bash as its default shell, and the opener boots the same image
             // this link carries, so the choice is a property of the link.
@@ -204,7 +204,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
             />
             <div className="kshare-script-meta">
               {scriptBytes} B / {HARD_CAPS.maxInlineInflatedInputBytes} B
-              {" · runs in the machine's default shell, visible in the terminal"}
+              {" · runs in the computer's default shell, visible in the terminal"}
             </div>
             {error && <div className="kshare-script-err">{error}</div>}
           </div>
@@ -260,7 +260,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
 /**
  * Links must open in THIS app. The codec's buildShareUrl() path modes
  * (/c/<id>, /m/…, /p/…) have no routes here, so the working link is the
- * current page URL (which already carries ?vfs=<image>&profile=<id> machine
+ * current page URL (which already carries ?vfs=<image>&profile=<id> computer
  * identity) plus the descriptor fragment.
  */
 function workingShareUrl(fragment: string | null, descriptor: BootDescriptor): string {

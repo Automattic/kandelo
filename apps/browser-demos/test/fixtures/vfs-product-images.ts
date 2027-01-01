@@ -1,9 +1,9 @@
 // Resolve a gallery PRODUCT's VFS image URL inside the running app.
 //
-// WHY THIS EXISTS: the app holds no machine table any more. `?demo=<id>` was
-// removed precisely because nothing in the app maps a machine name to an
-// image, so a spec that wants one specific machine has to spell the `?vfs=`
-// URL itself (see docs/browser-support.md, "Selecting a machine").
+// WHY THIS EXISTS: the app holds no computer table any more. `?demo=<id>` was
+// removed precisely because nothing in the app maps a computer name to an
+// image, so a spec that wants one specific computer has to spell the `?vfs=`
+// URL itself (see docs/browser-support.md, "Selecting a computer").
 //
 // Only Vite knows where a product's bytes live in a given deployment: a
 // SourceOnly content-addressed snapshot, the `local-binaries/` mirror, or the
@@ -11,7 +11,7 @@
 // same module specifiers `live-setup.ts` uses, so the URL it returns is
 // byte-identical to the one the app's gallery resolves. That matters: the
 // loader matches a `?vfs=` URL against the products it ships to decide the
-// machine's resource ceiling, and a merely equivalent URL would boot the same
+// computer's resource ceiling, and a merely equivalent URL would boot the same
 // bytes under the bounded custom-image policy instead of the product's own.
 //
 // Like the app, missing artifacts are tolerated rather than fatal: an

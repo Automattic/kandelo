@@ -1853,7 +1853,7 @@
   padding: 12px 24px;
 }
 
-/* ── New machine pane ──────────────────────────────────────────────────── */
+/* ── New computer pane ──────────────────────────────────────────────────── */
 
 .knew {
   flex: 1;
@@ -2275,7 +2275,7 @@
 
 /* ── Tile area & splitters ──────────────────────────────────────────────── */
 
-.kmachine {
+.kcomputer-view {
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -2284,7 +2284,7 @@
   gap: 0;
 }
 
-.kmachine-toolbar {
+.kcomputer-view-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2292,7 +2292,7 @@
   flex-shrink: 0;
 }
 
-.kmachine-switch {
+.kcomputer-view-switch {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -2302,7 +2302,7 @@
   background: var(--k-surface);
 }
 
-.kmachine-switch-btn {
+.kcomputer-view-switch-btn {
   height: 24px;
   padding: 0 10px;
   border: 0;
@@ -2319,19 +2319,19 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.kmachine-switch-btn:hover:not(:disabled) {
+.kcomputer-view-switch-btn:hover:not(:disabled) {
   background: color-mix(in oklch, var(--k-text) 7%, transparent);
   color: var(--k-text);
 }
-.kmachine-switch-btn[aria-current="true"] {
+.kcomputer-view-switch-btn[aria-current="true"] {
   background: color-mix(in oklch, var(--k-accent) 16%, transparent);
   color: var(--k-accent-ink);
 }
-.kmachine-switch-btn:disabled {
+.kcomputer-view-switch-btn:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
-.kmachine-switch-label {
+.kcomputer-view-switch-label {
   min-width: 0;
 }
 
@@ -2346,7 +2346,7 @@
    absolutely positioned child (the KMS slot measured while hidden) shrank
    to its content height inside the grid, and the KMS pane reported that
    size to the kernel during boot. */
-.kmachine-workspace {
+.kcomputer-view-workspace {
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -2354,28 +2354,28 @@
   flex-direction: column;
 }
 
-.kmachine-primary {
+.kcomputer-view-primary {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
   position: relative;
 }
-.kmachine-primary-slot {
+.kcomputer-view-primary-slot {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
 }
-.kmachine-primary-slot.is-hidden {
+.kcomputer-view-primary-slot.is-hidden {
   display: none;
 }
 /* Hidden but still laid out over the visible slot, so the surface keeps its
    real size: a KMS pane mounted during boot reports that size to the kernel
-   before the machine's command picks a video mode. Scoped to that pane
-   (MachineView's measureWhileHidden); other hidden surfaces leave layout and
+   before the computer's command picks a video mode. Scoped to that pane
+   (ComputerView's measureWhileHidden); other hidden surfaces leave layout and
    paint entirely. */
-.kmachine-primary-slot.is-hidden.is-measured {
+.kcomputer-view-primary-slot.is-hidden.is-measured {
   display: flex;
   position: absolute;
   inset: 0;
@@ -2386,10 +2386,10 @@
    terminal, while the demo view keeps it out of the surface. Keep it out
    here too, so the size reported while the terminal shows is the size the
    demo view shows. */
-.kdocked-app.is-terminal-view.is-dock-full-width .kmachine-primary-slot.is-hidden.is-measured {
+.kdocked-app.is-terminal-view.is-dock-full-width .kcomputer-view-primary-slot.is-hidden.is-measured {
   bottom: var(--kdock-height, 0px);
 }
-.kmachine-primary-slot > * {
+.kcomputer-view-primary-slot > * {
   flex: 1;
 }
 
@@ -3716,7 +3716,7 @@
     inset 0 1px 0 var(--k-accent),
     inset 0 -1px 0 var(--k-accent);
 }
-.kgal-machine {
+.kgal-computer {
   min-width: 0;
   display: flex;
   align-items: center;
@@ -3738,17 +3738,17 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
-.kgal-machine-copy {
+.kgal-computer-copy {
   min-width: 0;
   display: block;
 }
-.kgal-machine-title-row {
+.kgal-computer-title-row {
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
 }
-.kgal-machine-title {
+.kgal-computer-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4931,25 +4931,25 @@
   to { transform: rotate(360deg); }
 }
 
-/* The modal wrapper exists only to carry `inert` during a machine switch; it
+/* The modal wrapper exists only to carry `inert` during a computer switch; it
    must not participate in layout. `.kapp` is a flex container and `.kmain`
    relies on being its direct flex child (`flex: 1`) to fill the space above
    the dock. A plain block wrapper made `.kmain` size to content instead,
    shrinking the terminal and preview panes. `display: contents` removes the
    wrapper's own box so its children stay direct flex children of `.kapp`,
    while the element — and therefore `inert` — still applies to the subtree. */
-[data-machine-content] {
+[data-computer-content] {
   display: contents;
 }
 
-/* Machine switch progress: one centred, full-page overlay covering teardown
+/* Computer switch progress: one centred, full-page overlay covering teardown
    and image load. Centred rather than pinned to a pane — a switch is a
    whole-page event.
    z-index must clear the dock layer, which stays mounted (and can stay open,
    e.g. the gallery pane) for the whole switch: .kdock-shell 1000,
    .kdock-popover 1010, .kdownload-toasts 1100. 1200 is above all of those.
    Covering the dock is correct here — the overlay is modal by design, and
-   the machine the dock was controlling is gone. */
+   the computer the dock was controlling is gone. */
 .kmprogress-overlay {
   position: fixed;
   inset: 0;

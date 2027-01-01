@@ -10,7 +10,7 @@
 //!
 //! A host whose engine frees memory at once says so, and none of this waits.
 //!
-//! What the machine's programs may have together is a limit of its own. A
+//! What the computer's programs may have together is a limit of its own. A
 //! request over it fails only when nothing is on its way out any more. Until
 //! then it waits for the programs that are ending: a parent has often been
 //! told of a child's end, and starts the next, while the first still has its

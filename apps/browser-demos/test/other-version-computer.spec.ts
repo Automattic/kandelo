@@ -7,7 +7,7 @@ import { confirmKeepComputer } from "./support/computer-library";
 import { test } from "./support/persistent-page";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { programOfAbi } from "../../../host/test/support/program-of-abi";
-import { buildImage } from "../../../host/test/support/shared-library-machine";
+import { buildImage } from "../../../host/test/support/shared-library-computer";
 
 // A computer whose programs were built for another version of Kandelo: a saved
 // one after an update. The kernel refuses its first program. The page then says

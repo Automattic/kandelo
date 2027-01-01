@@ -59,7 +59,7 @@ test('gl_object_images_alias_across_contexts', async ({ page }, info) => {
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
-        // A kgpu display machine (ruling G1): GPU BOs are kgpu BOs. Nothing
+        // A kgpu display computer (ruling G1): GPU BOs are kgpu BOs. Nothing
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
         const host = new BrowserComputer({

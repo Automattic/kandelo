@@ -1,5 +1,5 @@
 /**
- * Where a machine's input comes from. `BrowserInputSource` listens to a page.
+ * Where a computer's input comes from. `BrowserInputSource` listens to a page.
  * Node has none.
  */
 export interface InputSource {

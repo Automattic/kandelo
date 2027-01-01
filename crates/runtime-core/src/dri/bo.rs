@@ -32,7 +32,7 @@ pub type PrimeCookie = u64;
 /// Storage tier of a bo. `CpuShared` bos (`MODE_CREATE_DUMB`) are backed
 /// by a host SAB, LINEAR and CPU-mmap'able.
 ///
-/// `Kgpu` bos (`WPK_CREATE_GPU_BO` on a kgpu display machine, Rust GPU
+/// `Kgpu` bos (`WPK_CREATE_GPU_BO` on a kgpu display computer, Rust GPU
 /// slice 5 ruling G9) are device storage the kgpu executor allocates from
 /// the kernel's `BoCreate` record; the kernel worker holds nothing of them,
 /// so the CPU cannot reach their contents.

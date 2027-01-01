@@ -14,7 +14,7 @@
  * waits, so idle processes (a shell at its prompt, a database waiting for a
  * client) would pin all helpers. Other workers' collections then stall: the
  * kernel's, and those of exiting process workers, whose memory is never
- * released. The machine deadlocks once the kernel needs a collection to
+ * released. The computer deadlocks once the kernel needs a collection to
  * create a process's memory. The deadlock and the safepoint's effect are
  * measured; the helper pinning is shown only by a manual stack sample, so
  * the cause stays suspected until a standalone repro judges itself.

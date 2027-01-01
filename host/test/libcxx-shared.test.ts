@@ -11,7 +11,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { resolvePackagePrefix } from "./package-prefix";
-import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { SharedLibraryComputer } from "./support/shared-library-computer";
 
 const root = resolve(__dirname, "../..");
 const fixtures = join(__dirname, "fixtures/libcxx-shared");
@@ -43,7 +43,7 @@ function build(name: string, source: string, ...flags: string[]): string {
 describe("a C++ library that a C program loads", () => {
   let files: Record<string, string | Uint8Array>;
   let runtime: Record<string, Uint8Array>;
-  let machine: SharedLibraryMachine | undefined;
+  let computer: SharedLibraryComputer | undefined;
 
   beforeAll(() => {
     runtime = { [libcxxPath]: output("libcxx-shared", "libcxx-shared.so") };
@@ -58,46 +58,46 @@ describe("a C++ library that a C program loads", () => {
       "/usr/lib/catcher.so": build("catcher.so", "catcher.cpp", "-shared", "-fPIC"),
     };
   }, 120_000);
-  afterEach(() => machine?.destroy());
+  afterEach(() => computer?.destroy());
 
   it("takes the C++ runtime from libc++.so", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, ...runtime });
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toEqual({
+    computer = await SharedLibraryComputer.boot({ ...files, ...runtime });
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toEqual({
       exitCode: 0, stdout: "constructed\n42 1.25 St12out_of_range\ndestroyed\n", stderr: "",
     });
   });
 
   it("shares it with the other libraries", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, ...runtime });
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/catcher.so"])).toEqual({
+    computer = await SharedLibraryComputer.boot({ ...files, ...runtime });
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/catcher.so"])).toEqual({
       exitCode: 0, stdout: "constructed\ncaught: thrown by a library\ndestroyed\n", stderr: "",
     });
   });
 
   it("works in a C++ program that keeps its own runtime to itself", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, ...runtime });
-    expect(await machine.run("/usr/bin/host-cxx", ["host", "/usr/lib/library.so"])).toEqual({
+    computer = await SharedLibraryComputer.boot({ ...files, ...runtime });
+    expect(await computer.run("/usr/bin/host-cxx", ["host", "/usr/lib/library.so"])).toEqual({
       exitCode: 0, stdout: "constructed\n42 1.25 St12out_of_range\nthrown by the program\ndestroyed\n", stderr: "",
     });
   });
 
   it("stays out of a program that offers a part of its own runtime", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, ...runtime });
-    expect(await machine.run("/usr/bin/host-rdynamic", ["host", "/usr/lib/library.so"])).toMatchObject({
+    computer = await SharedLibraryComputer.boot({ ...files, ...runtime });
+    expect(await computer.run("/usr/bin/host-rdynamic", ["host", "/usr/lib/library.so"])).toMatchObject({
       exitCode: 1, stderr: expect.stringContaining("unresolved side module binding"),
     });
   });
 
   it("can start threads in a program linked with -ldl", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot({ ...files, ...runtime });
-    expect(await machine.run("/usr/bin/host-ldl", ["host", "/usr/lib/library-threads.so"])).toEqual({
+    computer = await SharedLibraryComputer.boot({ ...files, ...runtime });
+    expect(await computer.run("/usr/bin/host-ldl", ["host", "/usr/lib/library-threads.so"])).toEqual({
       exitCode: 0, stdout: "constructed\n42 1.25 St12out_of_range thread 1 5\ndestroyed\n", stderr: "",
     });
   });
 
   it("fails to load where libc++.so is missing", { timeout: 30_000 }, async () => {
-    machine = await SharedLibraryMachine.boot(files);
-    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
+    computer = await SharedLibraryComputer.boot(files);
+    expect(await computer.run("/usr/bin/host", ["host", "/usr/lib/library.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: expect.stringContaining("unresolved side module binding"),
     });
   });

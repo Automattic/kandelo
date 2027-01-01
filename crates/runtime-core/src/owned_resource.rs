@@ -875,7 +875,7 @@ pub(crate) fn ioctl(
 }
 
 /// Staging owns only the additional independent BO/name references. OFDs have
-/// not acquired machine backings yet; dropping the unpublished child table
+/// not acquired computer backings yet; dropping the unpublished child table
 /// simply drops its cloned sidecars, while the live parent retains originals.
 pub(crate) struct ForkInheritance {
     resources: Vec<Resource>,

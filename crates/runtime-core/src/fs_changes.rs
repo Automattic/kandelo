@@ -1,5 +1,5 @@
 //! Changes of files, for whoever watches a directory
-//! (`machine_request_wire::KIND_WATCH`).
+//! (`computer_request_wire::KIND_WATCH`).
 //!
 //! These are hints to look again, not a record of what happened. If there are
 //! too many to keep, the watched directory itself has changed.
@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 #[cfg(not(test))]
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
-use wasm_posix_shared::machine_request_wire::{CHANGED, REMOVED};
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use wasm_posix_shared::computer_request_wire::{CHANGED, REMOVED};
 use wasm_posix_shared::platform_limits::PATH_MAX_BYTES;
 use wasm_posix_shared::{Errno, WasmStat};
 
@@ -139,7 +139,7 @@ fn tell(concerns: impl Fn(&Watch) -> bool, add: impl Fn(&mut Watch)) {
         for (id, watch) in watches.iter_mut().filter(|(_, watch)| concerns(watch)) {
             add(watch);
             if core::mem::take(&mut watch.waits) {
-                crate::device_notice::push_once(KIND_MACHINE_REQUEST, *id);
+                crate::device_notice::push_once(KIND_COMPUTER_REQUEST, *id);
             }
         }
     });

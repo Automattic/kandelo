@@ -1,8 +1,8 @@
-import type { NodeMachine, NodeMachineOptions } from "../../host/src/owner/node/computer";
+import type { NodeComputerInternals, AllNodeOptions } from "../../host/src/owner/node/computer";
 import type { ProcessGenerationEvent } from "../../host/src/shared/process-generation-observation";
 import { before, type Startable } from "./guest-shard";
 
-export type PeerHost = Pick<NodeMachine,
+export type PeerHost = Pick<NodeComputerInternals,
   "destroy" | "spawn" | "enumProcs" | "writeFileToVfs" |
   "hostRemoteNetwork" | "joinRemoteNetwork" | "attachRemotePeer" | "remoteNetworkSnapshot" |
   "readOwnedJob" | "releaseOwnedJob"
@@ -27,7 +27,7 @@ async function until<T>(deadline: number, phase: string, observe: () => Promise<
 }
 
 export async function runPeerHttps(
-  createHost: (options: NodeMachineOptions) => PeerHost,
+  createHost: (options: AllNodeOptions) => PeerHost,
   image: Uint8Array,
   kernel: Uint8Array,
   fixtures: PeerFixtures,
@@ -35,7 +35,7 @@ export async function runPeerHttps(
 ) {
   const diagnostics: unknown[] = [];
   const receipts: Record<string, unknown> = {};
-  function machine(role: string) {
+  function computer(role: string) {
     const events: Event[] = [];
     const host = createHost({
       onHostDiagnostic: diagnostic => diagnostics.push({ role, diagnostic }),
@@ -44,7 +44,7 @@ export async function runPeerHttps(
     receipts[role + "Generations"] = events;
     return { role, host, events };
   }
-  const server = machine("server"), client = machine("client");
+  const server = computer("server"), client = computer("client");
   const peers = [server, client];
   let failure: string | null = null;
   let teardown: PromiseSettledResult<void>[] = [];

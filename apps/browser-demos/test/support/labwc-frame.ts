@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-const canvas = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+const canvas = (page: Page) => page.locator(".kcomputer-view-primary-slot:not(.is-hidden) canvas").first();
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Frame {

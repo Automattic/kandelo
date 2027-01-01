@@ -70,7 +70,7 @@ use alloc::vec::Vec;
 use wasm_posix_shared::flags::{
     O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY,
 };
-use wasm_posix_shared::machine_request_wire::{CHANGED, REMOVED};
+use wasm_posix_shared::computer_request_wire::{CHANGED, REMOVED};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use wasm_posix_shared::{Errno, WasmStat};
 

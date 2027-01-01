@@ -3,7 +3,7 @@
  *
  * Events go to the kernel as they happened (`host-input.ts`), and Rust decides
  * what they mean. This class keeps what the browser wants answered inside the
- * event: whether the machine's screen owns it, and whether it may be the
+ * event: whether the computer's screen owns it, and whether it may be the
  * browser's paste or copy chord.
  */
 import type { InputSource } from "./input-source.js";
@@ -199,7 +199,7 @@ export class BrowserInputSource implements InputSource {
     }
     // `wheel` listeners default to passive on window/document, which makes
     // onWheel's e.preventDefault() a silent no-op (the page scrolls while the
-    // machine's screen scrolls too). Register it non-passive so preventDefault works.
+    // computer's screen scrolls too). Register it non-passive so preventDefault works.
     if (this.opts.wheel ?? this.opts.pointer !== false) {
       this.bind("wheel", this.onWheel, { passive: false });
     }

@@ -1,5 +1,5 @@
 //! An offer of files while its bytes arrive
-//! (`machine_request_wire::KIND_OFFER_FILES`).
+//! (`computer_request_wire::KIND_OFFER_FILES`).
 
 use alloc::vec::Vec;
 
@@ -9,7 +9,7 @@ use super::batches::{self, Committed};
 use super::ids::{self, ExchangeId};
 use super::{activation, device, wire};
 use crate::IoBuffer;
-use crate::machine_request::append_blob;
+use crate::computer_request::append_blob;
 use crate::process::{HostIO, Process};
 
 pub struct Offer {

@@ -1,1 +1,1 @@
-Networking: a program can reach a server on the same machine under the address of `eth0`, over TCP and UDP. Before, such a connection left the machine and failed.
+Networking: a program can reach a server on the same computer under the address of `eth0`, over TCP and UDP. Before, such a connection left the computer and failed.

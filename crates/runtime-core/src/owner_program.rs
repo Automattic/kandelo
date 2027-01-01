@@ -1,7 +1,7 @@
-//! A program that the owner of the machine starts, and not another program.
+//! A program that the owner of the computer starts, and not another program.
 //!
 //! The owner says all of it in one request
-//! ([`wasm_posix_shared::machine_request_wire::KIND_RUN_PROGRAM`]). The kernel
+//! ([`wasm_posix_shared::computer_request_wire::KIND_RUN_PROGRAM`]). The kernel
 //! makes a process of its own for it, with nothing inherited, and launches the
 //! program in it as it launches any other (`crate::program_control`).
 
@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
-use wasm_posix_shared::machine_request_wire::run_program as wire;
+use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use wasm_posix_shared::computer_request_wire::run_program as wire;
 use wasm_posix_shared::memgroup::{MEMGROUP_CREATE_OPTIONS, MEMGROUP_JOIN_EXISTING, MEMGROUP_NAME_BYTES, MemgroupCreate};
 use wasm_posix_shared::platform_limits::{
     ARG_MAX_BYTES, PATH_MAX_BYTES, PROCESS_STARTUP_MAX_ARGV_COUNT, PROCESS_STARTUP_MAX_ENVP_COUNT,
@@ -73,7 +73,7 @@ fn shown(name: &[u8]) -> String {
 /// How a program is to run.
 pub struct Order {
     credentials: Credentials,
-    /// The most pages and threads, each 0 for what the machine gives.
+    /// The most pages and threads, each 0 for what the computer gives.
     limits: [u32; 2],
     pub streams: Streams,
     memory_group: Group,
@@ -368,7 +368,7 @@ impl OwnerPrograms {
     fn look_again(&self, but: Option<u32>) {
         for (&id, run) in &self.runs {
             if matches!(run.outcome, Outcome::Ordered { .. }) && Some(id) != but {
-                push_once(KIND_MACHINE_REQUEST, id);
+                push_once(KIND_COMPUTER_REQUEST, id);
             }
         }
     }
@@ -384,7 +384,7 @@ impl OwnerPrograms {
     fn settle(&mut self, id: u32, outcome: Outcome) {
         if let Some(run) = self.runs.get_mut(&id) {
             run.outcome = outcome;
-            push_once(KIND_MACHINE_REQUEST, id);
+            push_once(KIND_COMPUTER_REQUEST, id);
         }
     }
 

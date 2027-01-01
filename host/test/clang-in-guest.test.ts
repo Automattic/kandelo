@@ -5,7 +5,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/shared/binary-resolver";
-import { NodeComputer, internals, type NodeMachineOptions, type NodeMachineStartOptions } from "../src/owner/node/computer";
+import { NodeComputer, internals, type AllNodeOptions, type InternalNodeStartOptions } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { guestCompileCommand, guestCompilerCases } from "./fixtures/in-guest-compiler";
@@ -46,8 +46,8 @@ type GuestRun = (command: string) => Promise<{ exitCode: number; stdout: string;
 type CompilerCase = typeof guestCompilerCases[number];
 
 async function withGuest(
-  start: Omit<NodeMachineStartOptions, "kernel">,
-  onLazyDownload: NodeMachineOptions["onLazyDownload"],
+  start: Omit<InternalNodeStartOptions, "kernel">,
+  onLazyDownload: AllNodeOptions["onLazyDownload"],
   check: (host: NodeComputer, run: GuestRun) => Promise<void>,
 ): Promise<void> {
   let stdout = "";
@@ -182,7 +182,7 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
     });
   // Each link runs the build machine's SDK jobs inside Kandelo: about eight
   // clang processes (traces, the glue compile, the link) at several seconds
-  // of startup each, about 70 s per program on a loaded machine.
+  // of startup each, about 70 s per program on a busy host system.
   }, 1_800_000);
 });
 

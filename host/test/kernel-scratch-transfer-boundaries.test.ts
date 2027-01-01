@@ -17,7 +17,7 @@ import { createKernelScratchTestInstance } from "./support/kernel-scratch-instan
 import { playGuestsOf } from "./support/mock-channels";
 import {
   ABI_SYSCALLS,
-  MACHINE_REQUEST_WIRE,
+  COMPUTER_REQUEST_WIRE,
   CH_ARGS,
   CH_ARG_SIZE,
   CH_ERRNO,
@@ -318,9 +318,9 @@ describe("kernel scratch transfer capacity regressions", () => {
       let left = length;
       const take = vi.fn((_id: number, chunkLength: number) => {
         left -= chunkLength;
-        return left === 0 ? MACHINE_REQUEST_WIRE.last : 0;
+        return left === 0 ? COMPUTER_REQUEST_WIRE.last : 0;
       });
-      harness.kernelExports.kernel_machine_request = take;
+      harness.kernelExports.kernel_computer_request = take;
       harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
       });
 

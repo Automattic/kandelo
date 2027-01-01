@@ -10,14 +10,14 @@ SDL2 supplies the actual drawable size, including output scale, to LÖVE.
 GL and EGL come from the Rust driver, the SDK sysroot's `libEGL.a` and
 `libGLESv2.a` (`crates/kandelo-gl`); the build fails unless
 `love.wasm` reaches the GPU only through `kandelo.kgpu.v2`. The shell
-image runs the grouped output (`love-shared`) on a kgpu display machine.
+image runs the grouped output (`love-shared`) on a kgpu display computer.
 Outside a memory group the ordinary `love.wasm` has no GPU and says so at
 `eglInitialize`.
 Lua 5.2 is a separate registry library; FreeType and zlib use main's recipes.
 Audio uses SDL2's OSS driver on `/dev/dsp`, with a checksum-pinned stb_vorbis
 source dependency for Ogg decoding. No browser audio API is called by the game.
 
-The browser gallery's **LÖVE games** machine starts Pong. Its **Games** menu
+The browser gallery's **LÖVE games** computer starts Pong. Its **Games** menu
 launches Pong, Snake, Breakout, Asteroids, BYTEPATH or SNKRX.
 The executable and game archive are lazy package files: other shell profiles
 do not download them at boot. The game archive mounts at `/usr/` and supplies
@@ -136,7 +136,7 @@ An upstream BYTEPATH intro defect is patched: delayed glitch callbacks ignore
 character arrays replaced by animated status text, avoiding an invalid index.
 SNKRX carries two more upstream-style patches that name no platform:
 `0003-bound-fixed-step-catch-up.patch` runs at most four fixed updates per
-drawn frame, so a machine that cannot keep up plays in slow motion instead of
+drawn frame, so a computer that cannot keep up plays in slow motion instead of
 drawing almost nothing; `0004-stream-music.patch` loads the six music tracks
 as `stream` sources, decoded while they play, instead of decoding 1911 s of
 audio before the first frame. Each patch's header gives its measurements and
@@ -144,7 +144,7 @@ exit condition.
 
 ## Startup
 
-On a kgpu display machine LÖVE runs grouped (memory-group translated code).
+On a kgpu display computer LÖVE runs grouped (memory-group translated code).
 Measured in December 2026 (round 13c; Apple M-series, browsers under
 Playwright), from SNKRX's exec to its first present:
 
@@ -157,7 +157,7 @@ Playwright), from SNKRX's exec to its first present:
 | of which the six music tracks | 16.0-16.2 s | 18.0-18.3 s | 15.3-15.6 s |
 | Exec to first present, total | 19.6-19.8 s | 23.1-23.4 s | 19.0-19.3 s |
 
-The lazy files were already fetched by the machine's first LÖVE game (love.wasm
+The lazy files were already fetched by the computer's first LÖVE game (love.wasm
 9.7 MB, the 2.3 MB grouped archive inflating to 11.1 MB, the 112.6 MB game
 archive), each in under 0.25 s from the local server. BYTEPATH, the control,
 reaches its first present 1.5 s (Chromium), 2.3 s (Firefox) and 1.7 s (WebKit)

@@ -104,8 +104,8 @@ pub fn failing_documentation_control() {}
   require(pids.length === 2 && new Set(pids).size === 2, `both timeout processes must start: ${timed.stdout}`);
   const reaped = await run("timeout-family-reaped", executable, ["--check-pids", ...pids], 30_000);
   require(reaped.stdout.includes("timed-out family reaped"), "timeout family was not reaped");
-  const healthy = await run("machine-healthy-after-timeout", executable, [], 30_000);
-  require(healthy.stdout.includes("C/C++=42/7; generated=17"), "machine failed after timeout");
+  const healthy = await run("computer-healthy-after-timeout", executable, [], 30_000);
+  require(healthy.stdout.includes("C/C++=42/7; generated=17"), "computer failed after timeout");
 
   // This is a known unsupported target boundary, not successful expansion.
   const macros = await cargo("external-procedural-macro-boundary", ["run", "--offline", "-j1", "-p", "macro-consumer"],

@@ -20,7 +20,7 @@ export function computerUrl(id: string, href = currentHref()): string {
 }
 
 /**
- * `&profile=<id>` — which machine inside the image to boot.
+ * `&profile=<id>` — which computer inside the image to boot.
  *
  * This replaced `?demo=<id>` outright. The old parameter named one of a dozen
  * ids the APP held; this one names a profile the IMAGE declares, so the app
@@ -41,9 +41,9 @@ const VFS_IMAGE_QUERY_ALIASES = [
 
 export interface KandeloBootQuery {
   vfsImageUrl: string | null;
-  /** `&profile=` — the only channel that selects which machine inside the
+  /** `&profile=` — the only channel that selects which computer inside the
    *  image to boot. A `?vfs=` URL's own `#fragment` is not read as a profile
-   *  id; it plays no role in machine selection. */
+   *  id; it plays no role in computer selection. */
   profileId: string | null;
 }
 
@@ -86,12 +86,12 @@ export function galleryItemUrl(
   url.searchParams.delete("idle");
   url.searchParams.delete(PROFILE_QUERY_PARAM);
   clearVfsImageQueryParams(url.searchParams);
-  // A #k1= boot-link fragment belongs to the linked machine only. Launching
-  // a different machine from the gallery must not carry its script along.
+  // A #k1= boot-link fragment belongs to the linked computer only. Launching
+  // a different computer from the gallery must not carry its script along.
   url.hash = "";
   if (item.vfsImageUrl) {
     // WHY: the exact image URL identifies the bytes and their resource limit,
-    // while `&profile=` selects which machine inside them to boot. This is
+    // while `&profile=` selects which computer inside them to boot. This is
     // the ONLY channel that carries the profile id — the image URL itself
     // never gets a fragment appended.
     url.searchParams.set(VFS_IMAGE_QUERY_PARAM, item.vfsImageUrl);
