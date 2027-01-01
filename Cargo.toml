@@ -11,7 +11,7 @@ members = [
     "crates/kandelo-image-module",
     "crates/kandelo-net",
     "crates/kernel",
-    "crates/host-native",
+    "crates/host-wasmtime",
     "crates/fork-instrument",
     "crates/fork-instrument-capi",
     "crates/fork-resume",

@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     static atomic_int word, other;
     /* "nosignal" skips the two cases that need a caught signal handler, for a
-     * host that does not deliver them (the native host). */
+     * host that does not deliver them (the Wasmtime host). */
     int with_signals = !(argc > 1 && strcmp(argv[1], "nosignal") == 0);
 
     /* 1. A mismatched value answers EAGAIN without parking. */

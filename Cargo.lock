@@ -1137,7 +1137,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "host-native"
+name = "host-wasmtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",

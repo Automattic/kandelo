@@ -27,7 +27,7 @@ kandelo-program-abi = { path = "../program-abi" }
 
 # The container walk itself. `default-features = false` keeps wasmparser in its
 # `no_std + alloc` configuration, which is what lets one walker serve the
-# wasm32 kernel, the native host, and the build tooling.
+# wasm32 kernel, the Wasmtime host, and the build tooling.
 #
 # WHY a spec parser rather than a hand-rolled one: this crate replaced a
 # hand-rolled TypeScript reader whose LEB128 accumulator was 32-bit (so a

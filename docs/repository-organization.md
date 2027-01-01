@@ -10,7 +10,7 @@ Kandelo is organized as a kernel-first monorepo. The kernel and host runtimes ar
 |------|------|--------------|
 | `crates/runtime-core/` | Engine-independent POSIX subsystems: syscalls, process table, fd tables, filesystems, signals, sockets, PTY, devices | Worker lifecycle, browser APIs, package builds |
 | `crates/kernel/` | Wasm exports and host-import adapter around runtime-core | Independent POSIX implementations, package builds |
-| `crates/host-native/` | Wasmtime runner for kernel smoke tests and short single-process build commands | General-purpose native hosting |
+| `crates/host-wasmtime/` | Wasmtime runner for kernel smoke tests and short single-process build commands | General-purpose native hosting |
 | `crates/process-runtime/` | State and steps of `fork` on the side of one guest thread: saved frames, their order, records of globals and tables | Calls into the engine, making the child process |
 | `crates/program-abi/` | Program ABI version and artifact declarations consumed by the fork instrumenter | Kernel-host-only metadata |
 | `crates/shared/` | Platform contracts and re-exports of program ABI declarations | Fork instrumentation implementation |

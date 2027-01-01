@@ -84,7 +84,7 @@ fn errno(error: io::Error) -> i32 {
         io::ErrorKind::ReadOnlyFilesystem => Errno::EROFS,
         _ => Errno::EIO,
     };
-    eprintln!("host-native: disk: {error}");
+    eprintln!("host-wasmtime: disk: {error}");
     -(known as i32)
 }
 
@@ -235,14 +235,14 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
         "env",
         "host_disk_note",
         |kernel: Kernel<'_>, at: u32, length: u32| -> wasmtime::Result<()> {
-            eprintln!("host-native: {}", text(&kernel, at, length)?);
+            eprintln!("host-wasmtime: {}", text(&kernel, at, length)?);
             Ok(())
         },
     )?;
     linker.func_wrap("env", "host_disk_storage", |left: u32| match left {
-        STORAGE_ENOUGH => eprintln!("host-native: the saved computer has enough storage again"),
-        STORAGE_LOW => eprintln!("host-native: storage for the saved computer is running low"),
-        _ => eprintln!("host-native: storage for the saved computer is full"),
+        STORAGE_ENOUGH => eprintln!("host-wasmtime: the saved computer has enough storage again"),
+        STORAGE_LOW => eprintln!("host-wasmtime: storage for the saved computer is running low"),
+        _ => eprintln!("host-wasmtime: storage for the saved computer is full"),
     })?;
     linker.func_wrap(
         "env",

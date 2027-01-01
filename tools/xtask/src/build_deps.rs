@@ -14848,7 +14848,7 @@ fn prepare_native_help_runner(
     let build = BuildToml::load(&target.dir)?;
     if !build.inputs.iter().any(|input| {
         input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX)
-            .is_some_and(|name| name.trim() == "host-native")
+            .is_some_and(|name| name.trim() == "host-wasmtime")
     }) {
         return Ok(None);
     }
@@ -14891,7 +14891,7 @@ fn prepare_native_help_runner(
         .current_dir(repo_root)
         .env("CARGO_PROFILE_INSTRUMENTER_LTO", "false")
         .args([
-            "build", "--locked", "--profile", "instrumenter", "--target", host, "-p", "host-native",
+            "build", "--locked", "--profile", "instrumenter", "--target", host, "-p", "host-wasmtime",
         ])
         .arg("--target-dir")
         .arg(&target_dir)
@@ -14904,7 +14904,7 @@ fn prepare_native_help_runner(
     let runner = target_dir
         .join(host)
         .join("instrumenter")
-        .join(format!("host-native{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("host-wasmtime{}", std::env::consts::EXE_SUFFIX));
     if !runner.is_file() {
         return Err(format!("native help runner was not produced at {}", runner.display()));
     }

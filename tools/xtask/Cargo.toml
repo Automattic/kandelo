@@ -85,7 +85,7 @@ tempfile = "3"
 # Assembles the small fixture modules the `kernel_imports` generator
 # tests parse, so the import-section round-trip is checked against
 # known bytes rather than whatever the current kernel artifact holds.
-# `wat = "1"` matches fork-instrument, host-native, fork-codec and
+# `wat = "1"` matches fork-instrument, host-wasmtime, fork-codec and
 # wasm-local-root-spill.
 wat = "1"
 # `side_module_imports` tests guard a side module with the SDK's own pass to

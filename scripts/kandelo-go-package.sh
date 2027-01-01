@@ -129,7 +129,7 @@ kandelo_go_substitute_module() {
 # Generate the SDK's golang.org/x/sys port for kandelo/wasm32 and
 # substitute it into SRC. The recipe declares the `x_sys` Git input at
 # the commit in sdk/go/x-sys/upstream.env, depends on the kernel, and
-# lists cargo:host-native among its inputs: mkerrors.sh runs a C program
+# lists cargo:host-wasmtime among its inputs: mkerrors.sh runs a C program
 # for its error and signal strings, and it runs in a Kandelo kernel.
 kandelo_go_port_x_sys() {
     local src="$1" repo work xsys patch runner kernel image
@@ -156,9 +156,9 @@ kandelo_go_port_x_sys() {
     done
 
     kernel="${KANDELO_DEP_KERNEL_DIR:?declare the kernel dependency}/kandelo-kernel.wasm"
-    runner="${KANDELO_NATIVE_HELP_RUNNER:?declare cargo:host-native in build.toml inputs}"
+    runner="${KANDELO_NATIVE_HELP_RUNNER:?declare cargo:host-wasmtime in build.toml inputs}"
     [ -f "$kernel" ] || { echo "ERROR: missing kernel $kernel" >&2; return 2; }
-    [ -x "$runner" ] || { echo "ERROR: host-native runner is not executable: $runner" >&2; return 2; }
+    [ -x "$runner" ] || { echo "ERROR: host-wasmtime runner is not executable: $runner" >&2; return 2; }
     image="$work/x-sys-gorun.kandelo-disk"
     "$runner" image "$image" >/dev/null || return
     # mkerrors.sh runs "$GORUN ./_errors": run that program in Kandelo.

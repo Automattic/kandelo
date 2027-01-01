@@ -13,7 +13,7 @@ inputs = [
   "sdk/go/patches",
   "sdk/go/x-sys",
   "sdk/go/x-term",
-  "cargo:host-native",
+  "cargo:host-wasmtime",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"

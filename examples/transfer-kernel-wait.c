@@ -629,7 +629,7 @@ static void case_signal_retargeted_to_parked_thread(void) {
 }
 
 /* Threads trading bytes over two pipes: the same parked-transfer path with
- * no fork (the native host runs this one). Every value is checked. */
+ * no fork (the Wasmtime host runs this one). Every value is checked. */
 struct pp_thread { int in, out; int ok; };
 static void *pp_echo(void *arg) {
     struct pp_thread *t = arg;
@@ -909,10 +909,10 @@ static void case_late_signal(void) {
 
 int main(int argc, char **argv) {
     /* "nosignal": skip the cases that need a caught signal handler, for a
-     * host that does not deliver them (the native host). "nofork": skip the
+     * host that does not deliver them (the Wasmtime host). "nofork": skip the
      * cases that fork, for a fixture built without fork instrumentation.
      * "nosocket": skip the socket timeout case, for a host whose pump cannot
-     * yet marshal recvfrom's address-length pointer (the native host). */
+     * yet marshal recvfrom's address-length pointer (the Wasmtime host). */
     int with_signals = 1, with_fork = 1, with_socket = 1;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "nosignal") == 0)

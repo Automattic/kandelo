@@ -2,7 +2,7 @@
 //!
 //! This crate holds every POSIX subsystem module and the `HostIO` capability
 //! trait (re-exported as `HostCapabilities`). `crates/kernel` is the thin Wasm
-//! FFI shell that depends on this crate; `crates/host-native` (a later phase)
+//! FFI shell that depends on this crate; `crates/host-wasmtime` (a later phase)
 //! will depend on it directly.
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]

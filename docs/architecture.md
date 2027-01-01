@@ -304,7 +304,7 @@ requests of programs, and gives access to files, network, screen, sound and
 input of the host system. Rust owns guest state and portable
 decisions: a host tells the kernel what it saw, and performs what the kernel
 answers. A native engine can run the same kernel; the smoke test of
-`crates/host-native` does so with Wasmtime.
+`crates/host-wasmtime` does so with Wasmtime.
 
 An application talks to a computer through one class: `NodeComputer` on
 Node.js, `BrowserComputer` in a page. Both extend `Computer`, and the
@@ -5214,7 +5214,7 @@ A **network session** puts up to 32 Kandelo computers on one link, `10.89.0.0/24
 
 Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one computer, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between computers of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another computer of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
 
-In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins computers in one process, and `crates/host-native/src/links.rs` joins two processes over a socket.
+In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins computers in one process, and `crates/host-wasmtime/src/links.rs` joins two processes over a socket.
 
 ### Node.js
 

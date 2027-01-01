@@ -13,8 +13,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
  * `pthread_cancel`, and the clear-TID wake `pthread_join` waits for -- is a
  * kernel decision the host only publishes. The guest program drives each case
  * through the raw syscall, so libc's own retry loops cannot hide a wrong
- * answer. The native host runs the signal-free cases from the same source
- * (`crates/host-native/fixtures/native_futex.c`).
+ * answer.
  */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const binary = join(__dirname, "../../examples/futex-kernel-wait.wasm");

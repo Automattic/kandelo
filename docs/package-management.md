@@ -1888,7 +1888,7 @@ macOS even with nothing to rebuild.)
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
-Recipes that declare `cargo:host-native` in their build inputs receive
+Recipes that declare `cargo:host-wasmtime` in their build inputs receive
 `KANDELO_NATIVE_HELP_RUNNER`. The resolver builds that native executable
 in a checkout-local Cargo target directory before starting the recipe, so
 manual-page packages share the tool while keeping their guest captures and

@@ -428,7 +428,7 @@ pub trait HostIO {
     /// subnet-broadcast permission check on the one non-loopback virtual
     /// interface. `None` means the host has no address configured (yet) or
     /// does not model one at all — hosts that don't track network
-    /// configuration (e.g. `host-native`'s headless conformance target) keep
+    /// configuration (e.g. `host-wasmtime`'s headless conformance target) keep
     /// this default.
     fn host_network_interface(&mut self) -> Option<crate::netif::InterfaceConfig> {
         None
@@ -475,7 +475,7 @@ pub trait HostIO {
     /// # The copy is not atomic
     ///
     /// A guest process's linear memory is a `SharedArrayBuffer` (browser and
-    /// Node hosts) or a wasmtime `SharedMemory` (native host). Another thread
+    /// Node hosts) or a Wasmtime `SharedMemory`. Another thread
     /// of that process — a pthread, or the process's own main thread when the
     /// copy happens outside a channel round-trip — may write those bytes
     /// *during* the copy, and no host can serialize against it: there is no

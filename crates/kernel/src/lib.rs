@@ -552,7 +552,7 @@ mod wasm_api_source_guards {
     /// Until 2026-09-26 the dispatcher's `SYS_EXIT`/`SYS_EXIT_GROUP` arms
     /// called `-> !` wrappers ending in `unreachable_unchecked()`. Every
     /// `exit_group` a host forwarded to `kernel_handle_channel` therefore
-    /// trapped the kernel mid-dispatch (host-native forwarded every one, and
+    /// trapped the kernel mid-dispatch (host-wasmtime forwarded every one, and
     /// a pthread's made its pump fail). Two properties pin the fix, because
     /// either alone can be regained silently:
     ///
