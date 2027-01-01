@@ -10800,6 +10800,16 @@ through `waitpid`, only once no thread computes any more
 `/proc` shows the process as running. A signal that ends the process does not
 wait for that, and a SIGCONT that comes first leaves nothing to report.
 
+A program can ask to be told while it computes
+([`kandelo.signal-poll.v1`](program-extensions.md#signal-poll-version-1)). The
+kernel then clears a word beside the thread's channel when a signal targets the
+thread or its process is to stop (`runtime_core::signal_polls`). The program's
+loops look at the word, and make a system call when it is clear
+(`crates/signal-polls` adds this to a linked program). Everything after that is
+the same as for any system call: the kernel chooses the signal and libc runs
+the handler, or the call waits until SIGCONT. For a signal to the process, all
+threads that compute and could take it are told, and the first to call gets it.
+
 ## Browser-Specific Architecture
 
 In the browser, an additional layer wraps the kernel:

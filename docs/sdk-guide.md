@@ -1260,6 +1260,40 @@ function shows up: at build time, in the package's build log, instead of as an
 (`-shared`) keep `--allow-undefined`, because their undefined symbols are
 resolved against the main program at `dlopen` time.
 
+### Signals in programs that compute
+
+A program runs a signal handler when it makes a system call. In
+`alarm(1); while (!done) compute();` the handler never runs, and Ctrl-Z does
+not stop the program. Link with `-fkandelo-signal-polls` to change that:
+
+```bash
+wasm32posix-cc -O2 -fkandelo-signal-polls solver.c -o solver
+```
+
+The link then adds a check to every loop, and to calls that recursion could
+repeat. The check loads a word that the kernel clears when it has something for
+the thread ([`kandelo.signal-poll.v1`](program-extensions.md#signal-poll-version-1)).
+If it is clear, the program makes a system call, which runs the handler or
+waits while the process is stopped. Handlers may do there what they may do
+elsewhere, `fork` and `siglongjmp` included.
+
+The flag goes on the link, and needs no recompiled objects. It works for
+memory32 and memory64 programs and in memory groups.
+
+- **Cost.** Code grows and loops get slower. Lua 5.2.4 became 8% larger and ran
+  four small benchmarks 15% slower on Node.js 24 (from 9% for sorting to 21%
+  for a matrix product). Programs linked without the flag do not change.
+- **Loops beside a `sigsetjmp`.** A handler can leave with `siglongjmp` to a
+  `sigsetjmp` in the function that was interrupted only where the compiler
+  made the code around a call ready for it. The link adds no check to a loop
+  in such a function outside that code, and warns with the function's name.
+  Move the loop to a function of its own to have it checked.
+- **Libraries.** The flag is an error for `-shared` and `-r` links and for
+  programs with guest-local continuations. A loop in a library opened with
+  `dlopen` gets no checks.
+- **libc's system-call code** and what it calls directly get no checks, nor does
+  the code that runs before libc is ready.
+
 ### Opt-in libraries for unsupported APIs
 
 Some software references an unsupported API on a path it never takes. The SDK

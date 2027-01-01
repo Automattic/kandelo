@@ -1,0 +1,1 @@
+**Programs that only compute can receive signals.** Link with `-fkandelo-signal-polls`, and `alarm()`, interval timers, Ctrl-C handlers and Ctrl-Z work in loops that make no system calls. The checks cost speed: Lua ran about 15% slower.
