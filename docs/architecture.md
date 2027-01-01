@@ -10855,7 +10855,7 @@ The user-space libraries are sysroot libraries, not kernel build outputs:
 `libGLESv2.a` (wasm32 only); through `scripts/build-dri-stubs.sh` it
 resolves the `libdrm` package into
 `sysroot/lib/libdrm.a` and builds `libgbm.a` from `libc/glue/`, plus
-matching pkg-config files. `libdrm` is upstream 2.4.120, KMS subset only —
+matching pkg-config files. `libdrm` is upstream 2.4.134, KMS subset only —
 the kernel implements enough of the `DRM_IOCTL_MODE_*` surface for
 unmodified upstream sources to drive it. Packages that depend on these APIs
 link through `wasm32posix-pkg-config` and declare their resulting program
