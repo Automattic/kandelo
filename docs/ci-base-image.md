@@ -132,6 +132,11 @@ the user can write it and `/tmp` otherwise, so both are shared. Elsewhere,
 such as in `/home/maker`, they run in the guest, which is much slower. The
 daemon's log records each decision.
 
+`kandelo-rustc-wrapper` is delegated too, to `/opt/kandelo/rust/bin/rustc`.
+This image does not include that compiler; an image built on it that installs
+a guest Rust can add the matching native one there. Without it, rustc runs in
+the guest. See [Running rustc natively](sdk-guide.md#running-rustc-natively).
+
 Each guest process and thread runs in its own Node Worker, so a script
 that starts thousands of programs starts thousands of Workers. The daemon
 gives each one's heap room to start in (`--min-semi-space-size=16`) and has

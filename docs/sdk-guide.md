@@ -2695,7 +2695,9 @@ Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
 SDK. Every delegable tool in `/usr/bin` may run natively:
 `cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`. `programs` narrows that to the guest
+`wasm32posix-{cc,c++,ar,ranlib,nm}`, and `kandelo-rustc-wrapper`, for which
+the operator also names a compiler (see
+[Running rustc natively](#running-rustc-natively)). `programs` narrows that to the guest
 paths it lists. The native driver checks the list when the machine boots,
 and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
@@ -2979,6 +2981,59 @@ The targeted PR checks run it, with the supervisor's unit tests, on Linux
 (`bash scripts/ci-pr-check.sh sdk-sandbox-linux` or `sdk-sandbox-macos`
 runs the same check locally).
 
+### Running rustc natively
+
+Cargo can have a guest's Rust crates compiled by the build machine's own
+rustc. Two things turn it on:
+
+- The operator names the native compiler in the driver's environment:
+  `WASM_POSIX_GUEST_RUSTC=/opt/kandelo/rust/bin/rustc`. It must be an absolute
+  path. Without it, every rustc runs in the guest.
+- The build sets `RUSTC_WRAPPER=/usr/bin/kandelo-rustc-wrapper`. Cargo then
+  starts each rustc through that program, which asks the host to run it and
+  runs the guest's rustc when the host refuses.
+
+The native compiler must be built from the same source as the guest's, and
+patched to compile in its place. A stock rustc won't do. The patch makes it
+answer as a compiler that runs on `wasm32-unknown-kandelo`, and sends back to
+the guest the two kinds of build programs a compiler runs itself:
+
+- **Procedural macros.** In the guest these are Kandelo shared libraries.
+  `kandelo-rustc-wrapper` loads and runs them, and passes their calls to the
+  compiler.
+- **The linker.** `kandelo-rustc-wrapper` starts whatever `cc` the guest has on
+  its `PATH`. That `cc` may be delegated in turn, as in any other build.
+
+So no code from the build runs outside the guest. The messages are defined in
+`crates/kandelo-cc/src/delegate/rustc.rs`.
+
+rustc writes the paths it reads into crate metadata, panic messages and debug
+info, and macros can read any of them, so the driver does not translate paths
+for it. In addition to the rules in
+[What decides each run](#what-decides-each-run), a run stays in the guest
+unless all of these hold:
+
+- Every path in the command, the working directory, `TMPDIR` and the guest's
+  Rust installation is on a host-backed mount whose host directory has the
+  same path. In the [CI base image](ci-base-image.md) the shared directories
+  do. With `NodeComputer`, give `extraMounts` entries an equal `mountPoint` and
+  `hostPath`.
+- The guest's standard library was made by the release that the native
+  compiler reports (`rustc --version`, including the text in parentheses).
+- The command compiles one source file for `wasm32-unknown-kandelo`, with
+  options the driver knows. Incremental compilation stays in the guest.
+  Questions about the compiler (`-vV`, `--print`) do too: they take little
+  time, and Cargo remembers the answers.
+
+The native compiler gets the guest's whole environment, because `env!` and
+macros may read any of it. Only variables that would change how the native
+program itself loads or takes jobs are left out (`LD_*`, `DYLD_*`, `GLIBC_*`,
+`MALLOC_*`, `MAKEFLAGS`, `MFLAGS`, `CARGO_MAKEFLAGS`).
+
+`host/test/rustc-wrapper.test.ts` runs the wrapper in a guest against a program
+that plays the native compiler, and `host/test/sdk-delegation-service.test.ts`
+tests the service's side. Neither needs a Rust compiler.
+
 ### Trust boundary
 
 A delegated tool runs as the host user, in a sandbox the supervisor builds
@@ -2991,6 +3046,7 @@ for each run. The sandbox lets it:
   libraries a native program needs (`/usr/lib` and `/System` on macOS;
   `/usr`, `/lib` and the dynamic loader's files on Linux; the Nix store
   where it exists);
+- for rustc, read its own installation, and neither the SDK copy nor LLVM;
 - write the service's private temporary directory and glue cache, and
   `/dev/null`;
 - look up the metadata of any host path. Neither sandbox confines `stat`
@@ -3013,7 +3069,7 @@ The program list decides which runs are eligible for delegation, not who
 may ask. A listed program's guest process names its program when it asks,
 and any guest process can send the same request; what it can obtain is a
 run of one of the native driver's compile, link, archive and
-symbol-listing modes, confined as above. A defect in clang, lld or the
+symbol-listing modes, or of the rustc the operator named, confined as above. A defect in clang, lld or the
 driver reached through crafted input runs with those same limits. Enable
 delegation for builds whose mounts you would let the host user's compiler
 read.

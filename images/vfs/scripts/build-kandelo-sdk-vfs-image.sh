@@ -6,6 +6,7 @@
 #                           checkout's shared sysroot/ is refused)
 #   KANDELO_SDK_LIBCXX_DIR  the libcxx package output
 #   KANDELO_SDK_DRIVER      kandelo-cc.wasm
+#   KANDELO_SDK_RUSTC_WRAPPER  kandelo-rustc-wrapper.wasm
 #   KANDELO_SDK_WASM_OPT    wasm-opt.wasm
 # and KANDELO_SDK_VFS_OUT, the output path.
 set -euo pipefail
@@ -25,6 +26,7 @@ require_input() {
 : "${WASM_POSIX_SYSROOT:?WASM_POSIX_SYSROOT is required (use stage-sdk-sysroot.sh)}"
 : "${KANDELO_SDK_LIBCXX_DIR:?KANDELO_SDK_LIBCXX_DIR is required}"
 : "${KANDELO_SDK_DRIVER:?KANDELO_SDK_DRIVER is required}"
+: "${KANDELO_SDK_RUSTC_WRAPPER:?KANDELO_SDK_RUSTC_WRAPPER is required}"
 : "${KANDELO_SDK_WASM_OPT:?KANDELO_SDK_WASM_OPT is required}"
 sysroot="$WASM_POSIX_SYSROOT"
 libcxx="$KANDELO_SDK_LIBCXX_DIR"
@@ -43,6 +45,7 @@ for path in lib/libc++.a lib/libc++abi.a lib/libunwind-module.a include/c++/v1; 
   require_input "$libcxx/$path" "libc++ runtime"
 done
 require_input "$KANDELO_SDK_DRIVER" "driver"
+require_input "$KANDELO_SDK_RUSTC_WRAPPER" "rustc wrapper"
 require_input "$KANDELO_SDK_WASM_OPT" "wasm-opt"
 require_input "$REPO_ROOT/sdk/config.site" "config.site"
 require_input "$glue/kandelo-link-imports.txt" "link allowance"
@@ -91,6 +94,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --standalone-product --max-size "$((10#$maximum_mb * 1024 * 1024))" --compress \
   --artifact "sysroot=$(realpath -- "$sysroot")" --artifact "libcxx=$(realpath -- "$libcxx")" \
   --artifact "glue=$(realpath -- "$glue")" --artifact "driver=$(realpath -- "$KANDELO_SDK_DRIVER")" \
+  --artifact "rustc-wrapper=$(realpath -- "$KANDELO_SDK_RUSTC_WRAPPER")" \
   --artifact "wasm-opt=$(realpath -- "$KANDELO_SDK_WASM_OPT")" --artifact "config-site=$REPO_ROOT/sdk/config.site" \
   --artifact "resource-headers=$(realpath -- "$stage/resources")" --artifact "musl-copyright=$musl_license" \
   -o "$stage/kandelo-sdk.kandelo-disk"

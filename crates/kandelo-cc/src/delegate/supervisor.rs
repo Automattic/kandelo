@@ -26,6 +26,7 @@
 //! guest process is gone and the tool is killed.
 
 use super::mapping::{self, Access, PathMap, Plan, Root, StdoutMode};
+use super::rustc;
 use super::sandbox::{self, Policy};
 use super::translate::{Translation, is_plain_path};
 use super::{MAX_FRAME_PAYLOAD, Tool, decode_fields, encode_fields, encode_frame, frame};
@@ -33,6 +34,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
@@ -179,6 +181,16 @@ struct Config {
     programs: Vec<(String, String)>,
     /// Why no run can be delegated, when the host could not prepare.
     unavailable: Option<String>,
+    /// The build machine's rustc, its installation and its release, or why
+    /// it has none to offer.
+    rustc: Option<Rustc>,
+    rustc_unavailable: Option<String>,
+}
+
+#[derive(Clone)]
+struct Rustc {
+    program: String,
+    release: String,
 }
 
 /// What the guest asked, from its OPEN frame.
@@ -203,6 +215,9 @@ struct Request {
     /// The guest's local directories its driver searches that hold files
     /// (`toolchain::LocalDirs`).
     searched_dirs: Vec<String>,
+    /// The guest's rustc that `kandelo-rustc-wrapper` was to run, by its
+    /// resolved path.
+    rustc: String,
 }
 
 fn pair(text: &str) -> Result<(String, String), String> {
@@ -258,6 +273,11 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
             "tmpdir" => config.tmpdir = Some(value),
             "glue-cache" => config.glue_cache = Some(value),
             "unavailable" => config.unavailable = Some(value),
+            "rustc" => {
+                let (program, release) = value.split_once('\n').ok_or("malformed rustc field")?;
+                config.rustc = Some(Rustc { program: program.into(), release: release.into() });
+            }
+            "rustc-unavailable" => config.rustc_unavailable = Some(value),
             other => return Err(format!("unknown configuration field {other:?}")),
         }
     }
@@ -306,6 +326,7 @@ fn parse_request(fields: &[(String, String)], request: &mut Request) -> Result<(
                 }
                 request.searched_dirs.push(value.clone());
             }
+            "rustc" => request.rustc = value.clone(),
             // Everything else is the host's to say: a guest naming a mount
             // or an SDK root is refused, not merged.
             other => return Err(format!("unknown request field {other}")),
@@ -465,6 +486,25 @@ fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Pol
     Ok((policy, plugin))
 }
 
+/// What the native rustc may read and write: the guest's shared
+/// directories, and its own installation.
+fn rustc_policy(map: &PathMap, rustc: &Rustc) -> Policy {
+    let mut policy = Policy::default();
+    policy.allow_system();
+    for root in map.roots() {
+        if root.writable {
+            policy.allow_write(&root.host);
+        } else {
+            policy.allow_read(&root.host);
+        }
+    }
+    let real = std::fs::canonicalize(&rustc.program).unwrap_or_else(|_| rustc.program.clone().into());
+    if let Some(prefix) = real.parent().and_then(Path::parent) {
+        policy.allow_read(&prefix.to_string_lossy());
+    }
+    policy
+}
+
 /// The tool's environment: the operator's, without anything a guest tool
 /// would not have seen, plus what the guest gave its tool.
 fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathMap) -> Vec<(String, String)> {
@@ -562,6 +602,9 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
     }
     let tool = Tool::from_driver_name(&request.name)
         .ok_or_else(|| format!("{} is not a delegated SDK tool", request.name))?;
+    if tool == Tool::Rustc {
+        return decide_rustc(config, request);
+    }
     if let Some(reason) = mapping::environment_refusal(&request.env) {
         return Err(reason);
     }
@@ -577,6 +620,19 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
         plan.library_path = mapping::library_path(&map, &request.cwd, &request.env)?;
     }
     Ok((tool, map, plan))
+}
+
+/// The same for the Rust compiler (`delegate::rustc`).
+fn decide_rustc(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), String> {
+    let Some(native) = &config.rustc else {
+        return Err(config.rustc_unavailable.clone().unwrap_or_else(|| "this build machine has no rustc for guests".into()));
+    };
+    let map = PathMap::new(config.roots.clone())?;
+    let tmpdir = request.env.iter().find(|(key, _)| key == "TMPDIR").map_or("/tmp", |(_, value)| value);
+    let mapper = mapping::Mapper::new(&map, &request.cwd)?;
+    let plan = rustc::plan(&mapper, &request.rustc, &request.args, &request.cwd, tmpdir)?;
+    rustc::check_release(rustc::sysroot(&request.rustc)?, &native.release)?;
+    Ok((Tool::Rustc, map, plan))
 }
 
 /// One frame from the guest; `None` at the end of its connection.
@@ -815,6 +871,7 @@ fn serve_guest(
     group: i32,
     state: Arc<Mutex<RunState>>,
     closed: [Arc<AtomicBool>; 2],
+    mut answers: Option<UnixStream>,
 ) {
     loop {
         let frame = read_frame(&mut input).ok().flatten();
@@ -836,6 +893,12 @@ fn serve_guest(
                 }
             }
             frame::STDIN_EOF => stdin = None,
+            frame::ANSWER => {
+                // A compiler that has ended needs no answer.
+                if let Some(answers) = answers.as_mut() {
+                    let _ = answers.write_all(&payload);
+                }
+            }
             frame::CLOSED if matches!(payload.as_slice(), [1] | [2]) => {
                 closed[payload[0] as usize - 1].store(true, Ordering::SeqCst);
             }
@@ -884,11 +947,14 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         .and_then(|fields| parse_request(&fields, &mut request))
         .and_then(|()| decide(config, &request))
         .and_then(|(tool, map, plan)| {
-            let (policy, plugin) = sandbox_policy(config, &map, &program)?;
+            let (policy, plugin) = match &config.rustc {
+                Some(rustc) if tool == Tool::Rustc => (rustc_policy(&map, rustc), None),
+                _ => sandbox_policy(config, &map, &program)?,
+            };
             let confinement = sandbox::prepare(&policy)?;
             Ok((tool, map, plan, confinement, plugin))
         });
-    let (_tool, map, plan, confinement, plugin) = match decided {
+    let (tool, map, plan, confinement, plugin) = match decided {
         Ok(decided) => decided,
         Err(reason) => {
             let reason = reason.replace('\n', " ");
@@ -897,7 +963,11 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             return Ok(());
         }
     };
-    let mut env = tool_environment(config, &request, &plan, &map);
+    let rustc = config.rustc.as_ref().filter(|_| tool == Tool::Rustc);
+    let mut env = match rustc {
+        Some(_) => rustc::environment(&request.env),
+        None => tool_environment(config, &request, &plan, &map),
+    };
     if let Some(plugin) = plugin {
         env.retain(|(key, _)| key != crate::plugin::CALLTYPES_PLUGIN_ENV);
         env.push((crate::plugin::CALLTYPES_PLUGIN_ENV.into(), plugin));
@@ -920,13 +990,27 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
                 .unwrap_or("/tmp");
             (private, guest.to_string())
         });
-    let translation = Translation::new(
-        map.roots()
-            .iter()
-            .map(|root| (root.host.clone(), root.guest.clone()))
-            .chain(config.translations.iter().cloned())
-            .chain(private_tmp),
-    );
+    let translation = if rustc.is_some() {
+        // Its paths are the guest's own.
+        Translation::new([])
+    } else {
+        Translation::new(
+            map.roots()
+                .iter()
+                .map(|root| (root.host.clone(), root.guest.clone()))
+                .chain(config.translations.iter().cloned())
+                .chain(private_tmp),
+        )
+    };
+    // The native rustc's stream to the guest: this process's end and its.
+    let channel = match rustc.map(|_| UnixStream::pair()).transpose() {
+        Ok(channel) => channel,
+        Err(error) => return Err(format!("cannot open a stream for rustc: {error}")),
+    };
+    let (requests, compiler_end) = channel.unzip();
+    if let Some(end) = &compiler_end {
+        env.push((rustc::GUEST_FD_ENV.into(), std::os::fd::AsRawFd::as_raw_fd(end).to_string()));
+    }
     let consume = if plan.reads_stdin { "consume" } else { "none" };
     send(&out, frame::ACCEPT, &encode_fields([("stdin", consume)])).map_err(|e| e.to_string())?;
     let closed = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
@@ -982,15 +1066,32 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         None if plan.reads_stdin => (None, Stdio::piped()),
         None => (None, Stdio::null()),
     };
-    let (args, _response_file) = match native_args(config, &plan.args) {
+    let arguments = match rustc {
+        // rustc's own argument files have another form.
+        Some(_) => Ok((plan.args.clone(), None)),
+        None => native_args(config, &plan.args),
+    };
+    let (args, _response_file) = match arguments {
         Ok(args) => args,
         Err(error) => {
             let _ = writeln!(stderr, "{}: cannot run the SDK driver: {error}", request.name);
             return finish(report, &out, &request, Outcome::Status(127));
         }
     };
-    let mut command = sandbox::command(&confinement, &program);
+    let program = rustc.map_or(program.as_path(), |rustc| Path::new(&rustc.program));
+    let mut command = sandbox::command(&confinement, program);
     apply_limits(&mut command, &request);
+    if let Some(end) = &compiler_end {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(end);
+        // SAFETY: fcntl is async-signal-safe; `end` is open until the
+        // command has started.
+        unsafe {
+            command.pre_exec(move || match fcntl(fd, F_SETFD, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+    }
     start_session(&mut command, controlling_terminal);
     command
         .args(&args)
@@ -1004,6 +1105,7 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
     // The command holds the terminal's tool end; closing it here leaves the
     // tool's processes as its only writers, so reading it ends with them.
     drop(command);
+    drop(compiler_end);
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -1016,11 +1118,22 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
     writeln!(report, "{{\"group\":{group}}}").map_err(|e| e.to_string())?;
 
     let state = Arc::new(Mutex::new(RunState::default()));
+    if let Some(mut requests) = requests.as_ref().and_then(|stream| stream.try_clone().ok()) {
+        let out = out.clone();
+        std::thread::spawn(move || {
+            let mut bytes = vec![0; OUTPUT_FRAME_BYTES];
+            while let Ok(n @ 1..) = requests.read(&mut bytes) {
+                if send(&out, frame::REQUEST, &bytes[..n]).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     {
         let stdin = child.stdin.take();
         let state = state.clone();
         let closed = closed.clone();
-        std::thread::spawn(move || serve_guest(input, stdin, group, state, closed));
+        std::thread::spawn(move || serve_guest(input, stdin, group, state, closed, requests));
     }
     let stderr_source: Option<Box<dyn Read + Send>> = match stderr_reader {
         Some(reader) => Some(Box::new(reader)),

@@ -15,6 +15,13 @@ publish = false
 name = "kandelo-cc"
 path = "src/main.rs"
 
+# Cargo's compiler wrapper inside Kandelo (src/delegate/rustc.rs). A program
+# of its own: it loads macro libraries, and `cc`, which a build starts
+# thousands of times, should not carry the dynamic loader.
+[[bin]]
+name = "kandelo-rustc-wrapper"
+path = "src/bin/kandelo-rustc-wrapper/main.rs"
+
 [lib]
 name = "kandelo_cc"
 path = "src/lib.rs"

@@ -36,7 +36,7 @@ materialization = "embedded"
 
 [[software.package]]
 name = "kandelo-cc"
-outputs = ["kandelo-cc"]
+outputs = ["kandelo-cc", "kandelo-rustc-wrapper"]
 source_roles = []
 role = "runtime"
 materialization = "embedded"

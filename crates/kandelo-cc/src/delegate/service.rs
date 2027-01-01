@@ -381,6 +381,12 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
     ));
     fields.push(("tmpdir".into(), text(&tmp)?.into()));
     fields.push(("glue-cache".into(), text(&glue_cache)?.into()));
+    if let Some(rustc) = std::env::var_os(RUSTC_ENV).filter(|path| !path.is_empty()) {
+        fields.push(match rustc_release(Path::new(&rustc)) {
+            Ok(release) => ("rustc".into(), format!("{}\n{release}", text(Path::new(&rustc))?)),
+            Err(reason) => ("rustc-unavailable".into(), reason),
+        });
+    }
     for (key, value) in std::env::vars_os() {
         if let (Some(key), Some(value)) = (key.to_str(), value.to_str())
             && !key.contains('=')
@@ -389,6 +395,28 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
         }
     }
     Ok(fields)
+}
+
+/// Names the build machine's rustc for guests (`delegate::rustc`), in the
+/// operator's environment. Absent, every rustc runs in the guest.
+const RUSTC_ENV: &str = "WASM_POSIX_GUEST_RUSTC";
+
+/// The line `rustc --version` prints.
+fn rustc_release(rustc: &Path) -> Result<String, String> {
+    let failed = |detail: String| format!("cannot run {RUSTC_ENV}, {}: {detail}", rustc.display());
+    if !rustc.is_absolute() {
+        return Err(failed("it is not an absolute path".into()));
+    }
+    let output = Command::new(rustc)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| failed(error.to_string()))?;
+    let release = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || !release.starts_with("rustc ") || release.contains('\n') {
+        return Err(failed(format!("{} {}", output.status, String::from_utf8_lossy(&output.stderr).trim())));
+    }
+    Ok(release)
 }
 
 fn driver() -> Result<Command, String> {

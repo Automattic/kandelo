@@ -28,3 +28,10 @@ script_path = "packages/registry/kandelo-cc/build-kandelo-cc.sh"
 name = "kandelo-cc"
 wasm = "kandelo-cc.wasm"
 fork_instrumentation = "auto"
+
+# Cargo's compiler wrapper, which runs rustc natively on a host that offers
+# it (docs/sdk-guide.md, "Running rustc natively").
+[[outputs]]
+name = "kandelo-rustc-wrapper"
+wasm = "kandelo-rustc-wrapper.wasm"
+fork_instrumentation = "auto"

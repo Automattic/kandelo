@@ -27,7 +27,7 @@
 # llvm-nm.wasm). <libcxx-dir> is the resolved `libcxx` package output
 # directory (lib/libc++.a, lib/libc++abi.a, lib/libunwind-module.a,
 # include/c++/v1). <kandelo-cc-dir>
-# holds kandelo-cc.wasm and <binaryen-dir> wasm-opt.wasm. <continuation-dir>
+# holds kandelo-cc.wasm and kandelo-rustc-wrapper.wasm, and <binaryen-dir> wasm-opt.wasm. <continuation-dir>
 # is the resolved `kandelo-continuation` package and <profile-runtime-dir>
 # the resolved `clang-profile-runtime` package. This script does
 # not resolve packages itself — canonical package builds pass their direct
@@ -83,6 +83,7 @@ require_file "libc++abi.a" "$LIBCXX_DIR/lib/libc++abi.a"
 require_file "libunwind-module.a" "$LIBCXX_DIR/lib/libunwind-module.a"
 require_dir "libc++ headers" "$LIBCXX_DIR/include/c++/v1"
 require_file "kandelo-cc.wasm" "$KANDELO_CC_DIR/kandelo-cc.wasm"
+require_file "kandelo-rustc-wrapper.wasm" "$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm"
 require_file "wasm-opt.wasm" "$BINARYEN_DIR/wasm-opt.wasm"
 require_file "libkandelo-continuation.a" "$CONTINUATION_DIR/lib/libkandelo-continuation.a"
 require_file "kandelo-continuation.h" "$CONTINUATION_DIR/include/kandelo-continuation.h"
@@ -200,8 +201,9 @@ cp -RL "$REPO_ROOT/libc/glue/." "$STAGING/lib/kandelo/wasm32posix/glue/"
 # driver program; the name it runs as selects the tool.
 mkdir -p "$STAGING/bin"
 cp -L "$KANDELO_CC_DIR/kandelo-cc.wasm" "$STAGING/bin/kandelo-cc"
+cp -L "$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm" "$STAGING/bin/kandelo-rustc-wrapper"
 cp -L "$BINARYEN_DIR/wasm-opt.wasm" "$STAGING/bin/wasm-opt"
-chmod 755 "$STAGING/bin/kandelo-cc" "$STAGING/bin/wasm-opt"
+chmod 755 "$STAGING/bin/kandelo-cc" "$STAGING/bin/kandelo-rustc-wrapper" "$STAGING/bin/wasm-opt"
 for tool in cc c++ ar ranlib nm strip configure pkg-config; do
     ln -s kandelo-cc "$STAGING/bin/wasm32posix-$tool"
 done

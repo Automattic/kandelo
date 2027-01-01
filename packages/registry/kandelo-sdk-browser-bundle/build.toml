@@ -34,4 +34,5 @@ commit      = "UNPUBLISHED"
 # Revision 17 links files with names the driver does not know.
 # Revision 18 accepts -Werror in commands that link nothing.
 # Revision 19 ships the runtime of -fprofile-instr-generate.
-revision    = 19
+# Revision 20 ships kandelo-rustc-wrapper.
+revision    = 20

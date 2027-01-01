@@ -112,16 +112,21 @@ fn install_forwarding() -> Option<i32> {
         }
     }
     SIGNAL_PIPE.store(fds[1], Ordering::SeqCst);
+    set_forwarding(on_signal as extern "C" fn(i32) as usize);
+    Some(fds[0])
+}
+
+/// Give each forwarded signal this action, unless the process ignores it.
+fn set_forwarding(action: usize) {
     for &signum in FORWARDED {
         // SAFETY: plain disposition changes; `on_signal` only touches an atomic.
         unsafe {
             let previous = signal(signum, SIG_IGN);
             if previous != SIG_IGN {
-                signal(signum, on_signal as extern "C" fn(i32) as usize);
+                signal(signum, action);
             }
         }
     }
-    Some(fds[0])
 }
 
 /// The window size of descriptor `fd`, when it is a terminal.
@@ -161,7 +166,7 @@ fn limit(resource: i32) -> String {
     format!("{} {}", text(value.cur), text(value.max))
 }
 
-fn request(name: &str, args: &[String]) -> Option<Vec<u8>> {
+fn request(name: &str, args: &[String], more: &[(&str, &str)]) -> Option<Vec<u8>> {
     let cwd = std::env::current_dir().ok()?.into_os_string().into_string().ok()?;
     let program = std::fs::read_link("/proc/self/exe").ok()?.into_os_string().into_string().ok()?;
     let mut env = Vec::new();
@@ -202,6 +207,7 @@ fn request(name: &str, args: &[String]) -> Option<Vec<u8>> {
             }
         }
     }
+    fields.extend(more);
     fields.extend(args.iter().map(|arg| ("arg", arg.as_str())));
     fields.extend(env.iter().map(|entry| ("env", entry.as_str())));
     if fields.iter().any(|(_, value)| value.contains('\0')) {
@@ -255,113 +261,163 @@ fn raw_fd(fd: i32) -> ManuallyDrop<std::fs::File> {
     ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
+/// A native tool this process stands for.
+pub struct Session {
+    name: String,
+    stream: TcpStream,
+    frames: Frames,
+    signals: Option<i32>,
+    reading_stdin: bool,
+    /// Whether standard output and error can still be written.
+    open: [bool; 2],
+}
+
+/// What a native tool needs its guest process for.
+pub enum Event {
+    /// It ended, and this process is to exit with this status.
+    Exit(i32),
+    /// Bytes of the native rustc's stream to the guest (`super::rustc`).
+    Request(Vec<u8>),
+}
+
 /// Ask the host to run this tool natively. `None`: run it here, as before.
 /// Otherwise the process ends here with the native tool's status, and this
 /// returns that exit status for the caller to exit with.
 pub fn run(name: &str, args: &[String]) -> Option<i32> {
-    let address = SocketAddrV4::new(Ipv4Addr::from(SERVICE_ADDRESS), SERVICE_PORT);
-    let open = request(name, args)?;
-    let mut stream = TcpStream::connect(address).ok()?;
-    stream.write_all(&encode_frame(frame::OPEN, &open)).ok()?;
+    let mut session = Session::start(name, args, &[])?;
+    match session.next() {
+        Event::Exit(status) => Some(status),
+        Event::Request(_) => Some(session.malformed()),
+    }
+}
 
-    let mut frames = Frames { buffer: Vec::new() };
-    let accepted = loop {
-        if let Some((kind, payload)) = frames.next() {
-            break match kind {
-                frame::ACCEPT => payload,
-                // The host records why; the guest only runs the tool here.
-                _ => return None,
-            };
-        }
-        match read_some(&mut stream, &mut frames) {
-            Ok(0) | Err(_) => return None,
-            Ok(_) => {}
-        }
-    };
-    let mut reading_stdin = super::decode_fields(&accepted)
-        .ok()?
-        .iter()
-        .any(|(key, value)| key == "stdin" && value == "consume");
+impl Session {
+    /// Ask the host to run this tool natively. `None`: run it here. `more`
+    /// are fields of the request only some tools have.
+    pub fn start(name: &str, args: &[String], more: &[(&str, &str)]) -> Option<Session> {
+        let address = SocketAddrV4::new(Ipv4Addr::from(SERVICE_ADDRESS), SERVICE_PORT);
+        let open = request(name, args, more)?;
+        let mut stream = TcpStream::connect(address).ok()?;
+        stream.write_all(&encode_frame(frame::OPEN, &open)).ok()?;
 
-    // From here on this process is the native tool's guest process.
-    let signals = install_forwarding();
-    let mut stdout = raw_fd(1);
-    let mut stderr = raw_fd(2);
-    let mut stdin = raw_fd(0);
-    let (mut stdout_open, mut stderr_open) = (true, true);
-    loop {
-        while let Some((kind, payload)) = frames.next() {
-            match kind {
-                frame::STDOUT | frame::STDERR => {
-                    let (open, out, number) = if kind == frame::STDOUT {
-                        (&mut stdout_open, &mut stdout, 1u8)
-                    } else {
-                        (&mut stderr_open, &mut stderr, 2u8)
-                    };
-                    if *open && out.write_all(&payload).is_err() {
-                        // The stream's reader is gone. The tool learns it
-                        // when it next writes, as the guest tool would.
-                        *open = false;
-                        let _ = stream.write_all(&encode_frame(frame::CLOSED, &[number]));
-                    }
-                }
-                frame::EXIT if payload.len() == 5 => {
-                    let value = u32::from_le_bytes(payload[1..5].try_into().unwrap());
-                    if payload[0] == 1 {
-                        die_by_signal(value as i32);
-                    }
-                    return Some(value as i32);
-                }
-                _ => {
-                    let _ = stderr.write_all(format!("{name}: malformed reply from the native SDK tool\n").as_bytes());
-                    return Some(1);
-                }
+        let mut frames = Frames { buffer: Vec::new() };
+        let accepted = loop {
+            if let Some((kind, payload)) = frames.next() {
+                break match kind {
+                    frame::ACCEPT => payload,
+                    // The host records why; the guest only runs the tool here.
+                    _ => return None,
+                };
             }
-        }
-        let mut fds = [
-            PollFd { fd: stream.as_raw_fd(), events: POLLIN, revents: 0 },
-            PollFd { fd: signals.unwrap_or(-1), events: POLLIN, revents: 0 },
-            PollFd { fd: if reading_stdin { 0 } else { -1 }, events: POLLIN, revents: 0 },
-        ];
-        // SAFETY: `fds` holds three entries; poll ignores negative ones.
-        let ready = unsafe { poll(fds.as_mut_ptr(), 3, -1) };
-        if ready < 0 {
-            continue; // EINTR: the handler has written to the signal pipe.
-        }
-        if fds[1].revents != 0 {
-            let mut received = [0u8; 64];
-            // SAFETY: reads into `received`; the pipe does not block.
-            let n = unsafe { read(fds[1].fd, received.as_mut_ptr(), received.len()) };
-            for &signum in &received[..n.max(0) as usize] {
-                if guest_signal_number_known(signum as i32) {
-                    let _ = stream.write_all(&encode_frame(frame::SIGNAL, &(signum as u32).to_le_bytes()));
-                }
-            }
-        }
-        if fds[0].revents != 0 {
             match read_some(&mut stream, &mut frames) {
-                Ok(0) | Err(_) => {
-                    let _ = stderr.write_all(
-                        format!("{name}: the native SDK tool ended without reporting a status\n").as_bytes(),
-                    );
-                    return Some(1);
-                }
+                Ok(0) | Err(_) => return None,
                 Ok(_) => {}
             }
-        }
-        if reading_stdin && fds[2].revents != 0 {
-            let mut chunk = [0u8; 64 * 1024];
-            match stdin.read(&mut chunk) {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Ok(0) | Err(_) => {
-                    reading_stdin = false;
-                    let _ = stream.write_all(&encode_frame(frame::STDIN_EOF, &[]));
+        };
+        let reading_stdin = super::decode_fields(&accepted)
+            .ok()?
+            .iter()
+            .any(|(key, value)| key == "stdin" && value == "consume");
+
+        // From here on this process is the native tool's guest process.
+        let signals = install_forwarding();
+        Some(Session { name: name.into(), stream, frames, signals, reading_stdin, open: [true, true] })
+    }
+
+    /// Send bytes of the guest's half of the native rustc's stream.
+    pub fn answer(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        bytes.chunks(MAX_FRAME_PAYLOAD).try_for_each(|part| self.stream.write_all(&encode_frame(frame::ANSWER, part)))
+    }
+
+    fn complain(&self, problem: &str) -> i32 {
+        let _ = raw_fd(2).write_all(format!("{}: {problem}\n", self.name).as_bytes());
+        1
+    }
+
+    fn malformed(&self) -> i32 {
+        self.complain("malformed reply from the native SDK tool")
+    }
+
+    /// Relay the tool's streams and this process's signals until the tool
+    /// needs more of this process.
+    pub fn next(&mut self) -> Event {
+        loop {
+            while let Some((kind, payload)) = self.frames.next() {
+                match kind {
+                    frame::STDOUT | frame::STDERR => {
+                        let fd = if kind == frame::STDOUT { 1 } else { 2 };
+                        let open = &mut self.open[fd as usize - 1];
+                        if *open && raw_fd(fd).write_all(&payload).is_err() {
+                            // The stream's reader is gone. The tool learns it
+                            // when it next writes, as the guest tool would.
+                            *open = false;
+                            let _ = self.stream.write_all(&encode_frame(frame::CLOSED, &[fd as u8]));
+                        }
+                    }
+                    frame::EXIT if payload.len() == 5 => {
+                        let value = u32::from_le_bytes(payload[1..5].try_into().unwrap());
+                        if payload[0] == 1 {
+                            die_by_signal(value as i32);
+                        }
+                        return Event::Exit(value as i32);
+                    }
+                    frame::REQUEST => return Event::Request(payload),
+                    _ => return Event::Exit(self.malformed()),
                 }
-                Ok(n) => {
-                    let _ = stream.write_all(&encode_frame(frame::STDIN, &chunk[..n]));
+            }
+            let mut fds = [
+                PollFd { fd: self.stream.as_raw_fd(), events: POLLIN, revents: 0 },
+                PollFd { fd: self.signals.unwrap_or(-1), events: POLLIN, revents: 0 },
+                PollFd { fd: if self.reading_stdin { 0 } else { -1 }, events: POLLIN, revents: 0 },
+            ];
+            // SAFETY: `fds` holds three entries; poll ignores negative ones.
+            let ready = unsafe { poll(fds.as_mut_ptr(), 3, -1) };
+            if ready < 0 {
+                continue; // EINTR: the handler has written to the signal pipe.
+            }
+            if fds[1].revents != 0 {
+                let mut received = [0u8; 64];
+                // SAFETY: reads into `received`; the pipe does not block.
+                let n = unsafe { read(fds[1].fd, received.as_mut_ptr(), received.len()) };
+                for &signum in &received[..n.max(0) as usize] {
+                    if guest_signal_number_known(signum as i32) {
+                        let _ = self.stream.write_all(&encode_frame(frame::SIGNAL, &(signum as u32).to_le_bytes()));
+                    }
+                }
+            }
+            if fds[0].revents != 0 {
+                match read_some(&mut self.stream, &mut self.frames) {
+                    Ok(0) | Err(_) => {
+                        return Event::Exit(self.complain("the native SDK tool ended without reporting a status"));
+                    }
+                    Ok(_) => {}
+                }
+            }
+            if self.reading_stdin && fds[2].revents != 0 {
+                let mut chunk = [0u8; 64 * 1024];
+                match raw_fd(0).read(&mut chunk) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Ok(0) | Err(_) => {
+                        self.reading_stdin = false;
+                        let _ = self.stream.write_all(&encode_frame(frame::STDIN_EOF, &[]));
+                    }
+                    Ok(n) => {
+                        let _ = self.stream.write_all(&encode_frame(frame::STDIN, &chunk[..n]));
+                    }
                 }
             }
         }
+    }
+
+    /// Run `work`, during which this process waits for another program. The
+    /// signals a build sends end this process then, as they end a guest
+    /// rustc that waits for its linker; the host sees its connection end and
+    /// stops the native tool.
+    pub fn without_forwarding<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        set_forwarding(SIG_DFL);
+        let done = work();
+        set_forwarding(on_signal as extern "C" fn(i32) as usize);
+        done
     }
 }
 

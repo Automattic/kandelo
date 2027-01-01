@@ -25,7 +25,8 @@
 //!   forwards the guest's signals, and rewrites the host paths a tool
 //!   prints (diagnostics, preprocessor line markers, dependency files) back
 //!   to the guest paths the guest tool would have printed.
-//!
+//! - `rustc`: the same for the Rust compiler, which runs macros and the
+//!   linker in the guest.
 //! - `service` (on the build machine): runs for as long as the machine does.
 //!   It copies the guest's SDK out of the guest filesystem, starts a
 //!   supervisor for each connection, and cleans up.
@@ -35,6 +36,7 @@
 //! the guest's files, and the operator's configuration.
 
 pub mod mapping;
+pub mod rustc;
 pub mod translate;
 
 #[cfg(target_os = "kandelo")]
@@ -72,6 +74,8 @@ pub mod frame {
     /// Client: the guest's standard output (1) or error (2), one byte, can
     /// no longer be written: its reader is gone.
     pub const CLOSED: u8 = 5;
+    /// Client: bytes for the native rustc's stream to the guest (`rustc`).
+    pub const ANSWER: u8 = 6;
     /// Server: the tool runs natively; payload fields (`stdin=consume|none`).
     pub const ACCEPT: u8 = 16;
     /// Server: run in the guest; payload is the reason, for diagnostics.
@@ -83,6 +87,8 @@ pub mod frame {
     /// Server: how the tool ended: a mode byte (0 exit, 1 signal) and a
     /// u32 LE exit status or guest signal number.
     pub const EXIT: u8 = 20;
+    /// Server: bytes from the native rustc's stream to the guest (`rustc`).
+    pub const REQUEST: u8 = 21;
 }
 
 /// Largest payload either side sends or accepts in one frame.
@@ -90,8 +96,8 @@ pub const MAX_FRAME_PAYLOAD: usize = 4 * 1024 * 1024;
 
 /// The tools the native SDK may run for a guest.
 ///
-/// Only the SDK driver's compile, link and archive tools: their native and
-/// guest builds are shown to produce the same bytes. `configure` and
+/// Only the SDK driver's compile, link and archive tools, and rustc: their
+/// native and guest builds are shown to produce the same bytes. `configure` and
 /// `pkg-config` are SDK tools too, but they run or read the system the build
 /// is for, so they always run in the guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,13 +107,14 @@ pub enum Tool {
     Ar,
     Ranlib,
     Nm,
+    Rustc,
 }
 
 /// The driver names a Kandelo SDK image installs in /usr/bin that select a
 /// delegable tool.
 pub const SERVICE_PROGRAMS: &[&str] = &[
     "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32posix-cc", "wasm32posix-c++",
-    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm",
+    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm", rustc::WRAPPER,
 ];
 
 impl Tool {
@@ -120,6 +127,7 @@ impl Tool {
             "wasm32posix-ar" => Some(Tool::Ar),
             "wasm32posix-ranlib" => Some(Tool::Ranlib),
             "wasm32posix-nm" => Some(Tool::Nm),
+            rustc::WRAPPER => Some(Tool::Rustc),
             _ => None,
         }
     }
@@ -131,6 +139,7 @@ impl Tool {
             Tool::Ar => "ar",
             Tool::Ranlib => "ranlib",
             Tool::Nm => "nm",
+            Tool::Rustc => "rustc",
         }
     }
 }
@@ -225,18 +234,20 @@ mod tests {
     }
 
     #[test]
-    fn only_wasm32_compile_and_archive_tools_are_delegable() {
+    fn only_compilers_and_wasm32_archive_tools_are_delegable() {
         assert_eq!(Tool::from_driver_name("clang"), Some(Tool::Cc));
         assert_eq!(Tool::from_driver_name("clang++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("gcc"), Some(Tool::Cc));
         assert_eq!(Tool::from_driver_name("g++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("wasm32posix-ar"), Some(Tool::Ar));
+        assert_eq!(Tool::from_driver_name("kandelo-rustc-wrapper"), Some(Tool::Rustc));
         for name in [
             "wasm32posix-configure",
             "wasm32posix-pkg-config",
             "wasm32posix-strip",
             "wasm64posix-cc",
             "kandelo-cc",
+            "rustc",
         ] {
             assert_eq!(Tool::from_driver_name(name), None, "{name}");
         }
