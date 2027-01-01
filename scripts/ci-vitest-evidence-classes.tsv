@@ -65,6 +65,7 @@ host/test/clone-launch.test.ts	source-only
 host/test/clone-retirement.test.ts	prepared-product
 host/test/close-terminal.test.ts	prepared-product
 host/test/closed-lazy-assets.test.ts	source-only
+host/test/command-names.test.ts	prepared-product
 host/test/common-symbols.test.ts	prepared-product
 host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product

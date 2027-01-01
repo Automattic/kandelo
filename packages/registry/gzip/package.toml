@@ -19,3 +19,15 @@ script_path = "packages/registry/gzip/build-gzip.sh"
 [[outputs]]
 name = "gzip"
 wasm = "gzip.wasm"
+
+# Upstream's own scripts. gzip ignores the name it is started under, so a
+# link to it would compress.
+[[runtime_files]]
+artifact = "gunzip"
+guest_path = "/bin/gunzip"
+mode = 493
+
+[[runtime_files]]
+artifact = "zcat"
+guest_path = "/bin/zcat"
+mode = 493

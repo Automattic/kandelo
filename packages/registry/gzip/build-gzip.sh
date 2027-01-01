@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
 # gzip has its own deflate implementation (does NOT link zlib).
-# Output: bin/gzip.wasm under the resolver work root (beside this
-# script when run standalone).
+# Output: bin/gzip.wasm and upstream's gunzip and zcat scripts under the
+# resolver work root (beside this script when run standalone).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -140,6 +140,21 @@ else
     exit 1
 fi
 
+# WHY scripts and not links to gzip: gzip.c defaults GNU_STANDARD to 1, so
+# gzip ignores the name it is started under and would compress as "gunzip".
+# Upstream installs these scripts, which run `gzip -d` and `gzip -cd`.
+# The Makefile writes configure's $(SHELL) into their first line. That shell
+# belongs to the build machine, so write them again for the guest's /bin/sh.
+rm -f gunzip zcat
+make SHELL=/bin/sh gunzip zcat
+for script in gunzip zcat; do
+    if [ "$(head -n 1 "$script")" != "#!/bin/sh" ]; then
+        echo "ERROR: $script does not start with #!/bin/sh" >&2
+        exit 1
+    fi
+    cp "$script" "$BIN_DIR/$script"
+done
+
 echo ""
 echo "==> gzip built successfully!"
 echo "Binary: $BIN_DIR/gzip.wasm"
@@ -148,3 +163,5 @@ echo "Binary: $BIN_DIR/gzip.wasm"
 # binary over the fetched release.
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary gzip "$BIN_DIR/gzip.wasm"
+install_local_runtime_file gzip "$BIN_DIR/gunzip" gunzip
+install_local_runtime_file gzip "$BIN_DIR/zcat" zcat

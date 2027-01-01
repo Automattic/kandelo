@@ -14,7 +14,7 @@
  */
 
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
-import { resolve, dirname, isAbsolute } from "path";
+import { resolve, basename, dirname, isAbsolute } from "path";
 import { NodeComputer, internals } from "../host/src/owner/node/computer";
 import { resolveBinary, tryResolveBinaries } from "../host/src/shared/binary-resolver";
 import { writeAllSync } from "./run-example-output";
@@ -88,12 +88,13 @@ const makeWasm = optionalBinary("programs/make.wasm");
 const tarWasm = optionalBinary("programs/tar.wasm");
 const curlWasm = optionalBinary("programs/curl/curl.wasm");
 const wgetWasm = optionalBinary("programs/wget.wasm");
-const gzipWasm = optionalBinary("programs/gzip.wasm");
+const gzipWasm = optionalBinary("programs/gzip/gzip.wasm");
 const bzip2Wasm = optionalBinary("programs/bzip2.wasm");
 const xzWasm = optionalBinary("programs/xz.wasm");
 const zstdWasm = optionalBinary("programs/zstd.wasm");
 const zipWasm = optionalBinary("programs/zip.wasm");
 const unzipWasm = optionalBinary("programs/unzip/unzip.wasm");
+const funzipWasm = optionalBinary("programs/unzip/funzip.wasm");
 // The node package forwards the canonical SpiderMonkey runtime without a
 // second build; the installed named command is supplied by node-browser-bundle.
 const nodeWasm = optionalBinary("programs/node.wasm");
@@ -133,6 +134,9 @@ const coreutilsNames = [
 
 // Static paths and optional package references share this command map. The
 // package references become concrete paths or null after the batch lookup.
+// WHY no egrep, fgrep, gunzip or zcat: they are shell scripts in the images.
+// GNU grep and gzip ignore the name they are started under, so mapping the
+// names to those programs would run plain grep and gzip.
 const builtinProgramSources: Record<string, string | OptionalBinary | null> = {
     "echo": echoWasm,
     "/bin/echo": echoWasm,
@@ -144,12 +148,6 @@ const builtinProgramSources: Record<string, string | OptionalBinary | null> = {
     "grep": grepWasm,
     "/bin/grep": grepWasm,
     "/usr/bin/grep": grepWasm,
-    "egrep": grepWasm,
-    "/bin/egrep": grepWasm,
-    "/usr/bin/egrep": grepWasm,
-    "fgrep": grepWasm,
-    "/bin/fgrep": grepWasm,
-    "/usr/bin/fgrep": grepWasm,
     "sed": sedWasm,
     "/bin/sed": sedWasm,
     "/usr/bin/sed": sedWasm,
@@ -186,12 +184,6 @@ const builtinProgramSources: Record<string, string | OptionalBinary | null> = {
     "gzip": gzipWasm,
     "/usr/bin/gzip": gzipWasm,
     "/bin/gzip": gzipWasm,
-    "gunzip": gzipWasm,
-    "/usr/bin/gunzip": gzipWasm,
-    "/bin/gunzip": gzipWasm,
-    "zcat": gzipWasm,
-    "/usr/bin/zcat": gzipWasm,
-    "/bin/zcat": gzipWasm,
     "bzip2": bzip2Wasm,
     "/usr/bin/bzip2": bzip2Wasm,
     "/bin/bzip2": bzip2Wasm,
@@ -237,9 +229,9 @@ const builtinProgramSources: Record<string, string | OptionalBinary | null> = {
     "zipinfo": unzipWasm,
     "/usr/bin/zipinfo": unzipWasm,
     "/bin/zipinfo": unzipWasm,
-    "funzip": unzipWasm,
-    "/usr/bin/funzip": unzipWasm,
-    "/bin/funzip": unzipWasm,
+    "funzip": funzipWasm,
+    "/usr/bin/funzip": funzipWasm,
+    "/bin/funzip": funzipWasm,
     // Node.js-compatible runtime backed by SpiderMonkey.
     "node": nodeWasm,
     "/usr/bin/node": nodeWasm,
@@ -486,8 +478,13 @@ async function main() {
             savedComputer: saved === undefined ? undefined : { name: saved },
         });
 
+        // WHY: xz, coreutils and others act on the name they are started
+        // under, so a command that is another name of its program needs that
+        // name. The rest keep the path, which they can use to start themselves.
+        const startedByAlias = programPath === builtinPrograms[name]
+            && basename(name) !== basename(programPath, ".wasm");
         const processArgv = [
-            runnerFilesystem.guestProgram ?? programPath,
+            runnerFilesystem.guestProgram ?? (startedByAlias ? name : programPath),
             ...process.argv.slice(3),
         ];
         const timeoutMs = parseInt(process.env.TIMEOUT || "30000", 10);

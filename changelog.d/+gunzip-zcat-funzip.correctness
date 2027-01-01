@@ -1,0 +1,1 @@
+**`gunzip`, `zcat` and `funzip` decompress.** `gunzip` and `zcat` were links to GNU `gzip`, which ignores the name it is started under, so `gzip < notes | gunzip` compressed twice. They are now the scripts GNU installs, which run `gzip -d` and `gzip -cd`. `funzip`, which extracts the first member of an archive from a pipe, was a link to `unzip` and is now Info-ZIP's own program.

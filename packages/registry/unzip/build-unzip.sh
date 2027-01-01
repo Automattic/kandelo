@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # Plain Makefile build with CC override.
 # Info-ZIP handles Deflate. Link libzstd to decode Zstandard members.
-# Output: bin/unzip.wasm under the resolver work root (beside this
-# script when run standalone).
+# Output: bin/unzip.wasm and bin/funzip.wasm under the resolver work root
+# (beside this script when run standalone).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -70,14 +70,17 @@ make -f unix/Makefile unzips \
 echo "==> Collecting binary..."
 mkdir -p "$BIN_DIR"
 
-if [ -f "$SRC_DIR/unzip" ]; then
-    cp "$SRC_DIR/unzip" "$BIN_DIR/unzip.wasm"
-    echo "==> Built unzip"
-    ls -lh "$BIN_DIR/unzip.wasm"
-else
-    echo "ERROR: unzip binary not found after build" >&2
-    exit 1
-fi
+# zipinfo is unzip under another name. funzip is not: upstream builds it as
+# a program of its own, and unzip started as "funzip" is plain unzip.
+for program in unzip funzip; do
+    if [ ! -f "$SRC_DIR/$program" ]; then
+        echo "ERROR: $program binary not found after build" >&2
+        exit 1
+    fi
+    cp "$SRC_DIR/$program" "$BIN_DIR/$program.wasm"
+    echo "==> Built $program"
+    ls -lh "$BIN_DIR/$program.wasm"
+done
 
 echo ""
 echo "==> unzip built successfully!"
@@ -87,3 +90,4 @@ echo "Binary: $BIN_DIR/unzip.wasm"
 # binary over the fetched release.
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary unzip "$BIN_DIR/unzip.wasm"
+install_local_binary unzip "$BIN_DIR/funzip.wasm"

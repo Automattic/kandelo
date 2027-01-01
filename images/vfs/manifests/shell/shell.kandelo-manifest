@@ -118,9 +118,10 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/git-remote-https l 0777 target=/usr/bin/git-remote-http package=git
 /usr/bin/git-remote-ftp l 0777 target=/usr/bin/git-remote-http package=git
 /usr/bin/git-remote-ftps l 0777 target=/usr/bin/git-remote-http package=git
-/bin/gzip f 0755 artifact=programs/gzip.wasm lazy_url=kandelo-lazy:programs/gzip.wasm package=gzip id=gzip
-/bin/gunzip l 0777 target=/bin/gzip package=gzip
-/bin/zcat l 0777 target=/bin/gzip package=gzip
+/bin/gzip f 0755 artifact=programs/gzip/gzip.wasm lazy_url=kandelo-lazy:programs/gzip/gzip.wasm package=gzip id=gzip
+# Upstream's scripts: gzip ignores the name it is started under.
+/bin/gunzip f 0755 artifact=programs/gzip/gunzip lazy_url=kandelo-lazy:programs/gzip/gunzip package=gzip id=gunzip
+/bin/zcat f 0755 artifact=programs/gzip/zcat lazy_url=kandelo-lazy:programs/gzip/zcat package=gzip id=zcat
 /usr/bin/bzip2 f 0755 artifact=programs/bzip2.wasm lazy_url=kandelo-lazy:programs/bzip2.wasm package=bzip2 id=bzip2
 /usr/bin/bunzip2 l 0777 target=/usr/bin/bzip2 package=bzip2
 /usr/bin/bzcat l 0777 target=/usr/bin/bzip2 package=bzip2
@@ -137,7 +138,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/zip f 0755 artifact=programs/zip.wasm lazy_url=kandelo-lazy:programs/zip.wasm package=zip id=zip
 /usr/bin/unzip f 0755 artifact=programs/unzip/unzip.wasm lazy_url=kandelo-lazy:programs/unzip/unzip.wasm package=unzip id=unzip
 /usr/bin/zipinfo l 0777 target=/usr/bin/unzip package=unzip
-/usr/bin/funzip l 0777 target=/usr/bin/unzip package=unzip
+/usr/bin/funzip f 0755 artifact=programs/unzip/funzip.wasm lazy_url=kandelo-lazy:programs/unzip/funzip.wasm package=unzip id=funzip
 /usr/bin/lsof f 0755 artifact=programs/lsof.wasm lazy_url=kandelo-lazy:programs/lsof.wasm package=lsof id=lsof
 /usr/bin/nano f 0755 artifact=programs/nano.wasm lazy_url=kandelo-lazy:programs/nano.wasm package=nano id=nano
 /usr/bin/tmux f 0755 artifact=programs/tmux.wasm lazy_url=kandelo-lazy:programs/tmux.wasm package=tmux id=tmux

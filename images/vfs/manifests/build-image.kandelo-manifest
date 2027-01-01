@@ -10,8 +10,9 @@ archive url=programs/wasm32/python-browser-bundle/python.zip base=/usr fmode_pol
 # Resident source-unpacking tools used by package builds and gettext's autopoint.
 /bin/tar f 0755 artifact=tar.wasm package=tar
 /bin/gzip f 0755 artifact=gzip.wasm package=gzip
-/bin/gunzip l 0777 target=/bin/gzip package=gzip
-/bin/zcat l 0777 target=/bin/gzip package=gzip
+# Upstream's scripts: gzip ignores the name it is started under.
+/bin/gunzip f 0755 artifact=gunzip package=gzip
+/bin/zcat f 0755 artifact=zcat package=gzip
 /usr/bin/bzip2 f 0755 artifact=bzip2.wasm package=bzip2
 /usr/bin/bunzip2 l 0777 target=/usr/bin/bzip2 package=bzip2
 /usr/bin/bzcat l 0777 target=/usr/bin/bzip2 package=bzip2

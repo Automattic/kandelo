@@ -52,7 +52,7 @@ describe("Kandelo FHS image layout", () => {
     }
     for (const [id, paths] of [
       ["dmesg", ["/bin/dmesg"]], ["hostname", ["/bin/hostname"]], ["kill", ["/bin/kill"]],
-      ["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip", "/bin/gunzip", "/bin/zcat"]],
+      ["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip"]], ["gunzip", ["/bin/gunzip"]], ["zcat", ["/bin/zcat"]],
     ] as const) {
       const specs = SHELL_LAZY_BINARY_SPECS.filter(spec => spec.id === id);
       expect(specs).toHaveLength(1);
