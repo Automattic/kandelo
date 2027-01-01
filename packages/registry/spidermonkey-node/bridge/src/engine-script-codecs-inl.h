@@ -287,8 +287,7 @@ std::string NodeReportArgument(const JSErrorReport& report) {
 // same source; {0} stands for NodeReportArgument. Where V8 decides by a fact
 // that the report does not have, the engine's words stay: which operator an
 // increment or decrement is, a label's name, the token after a missing ':' or
-// name, the kind of a method called constructor, and whether a function in a
-// statement's place, or a binding called yield, is in strict mode code.
+// name, and the kind of a method called constructor.
 const char* NodeParserMessage(const JSErrorReport& report) {
   const auto& diagnostic = report.parserDiagnostic;
   switch (report.errorNumber) {
@@ -304,7 +303,9 @@ const char* NodeParserMessage(const JSErrorReport& report) {
       return nullptr;
     case JSMSG_RESERVED_ID: {
       const auto word = NodeReportArgument(report);
-      if (word == "yield") return nullptr;
+      // Sloppy mode code refuses yield only in a generator.
+      if (word == "yield" && !diagnostic.strict)
+        return node_diagnostics::UnexpectedTokenMessage(UnexpectedToken::Identifier, false);
       return node_diagnostics::UnexpectedTokenMessage(
           word == "await" || word == "enum" ? UnexpectedToken::Reserved
                                             : UnexpectedToken::StrictReserved, true);
@@ -314,6 +315,9 @@ const char* NodeParserMessage(const JSErrorReport& report) {
     case JSMSG_FORBIDDEN_AS_STATEMENT: {
       const auto what = NodeReportArgument(report);
       if (what == "lexical declarations") return node_diagnostics::kUnexpectedLexicalDeclaration;
+      if (what == "function declarations")
+        return diagnostic.strict ? node_diagnostics::kStrictFunction
+                                 : node_diagnostics::kSloppyFunction;
       if (what == "generator declarations")
         return node_diagnostics::kGeneratorInSingleStatementContext;
       if (what == "async function declarations")
@@ -336,7 +340,13 @@ const char* NodeParserMessage(const JSErrorReport& report) {
     case JSMSG_BAD_DESTRUCT_TARGET: return node_diagnostics::kInvalidDestructuringTarget;
     case JSMSG_OF_AFTER_FOR_LOOP_DECL: return node_diagnostics::kForOfLoopInitializer;
     case JSMSG_LEXICAL_DECL_DEFINES_LET: return node_diagnostics::kLetInLexicalBinding;
-    case JSMSG_GENERATOR_LABEL: return node_diagnostics::kGeneratorInSingleStatementContext;
+    // V8 refuses every labelled function in strict mode code alike.
+    case JSMSG_GENERATOR_LABEL:
+      return diagnostic.strict ? node_diagnostics::kStrictFunction
+                               : node_diagnostics::kGeneratorInSingleStatementContext;
+    case JSMSG_FUNCTION_LABEL: return node_diagnostics::kStrictFunction;
+    case JSMSG_SLOPPY_FUNCTION_LABEL: return node_diagnostics::kSloppyFunction;
+    case JSMSG_STRICT_NON_SIMPLE_PARAMS: return node_diagnostics::kIllegalUseStrict;
     case JSMSG_DUPLICATE_FORMAL:
     case JSMSG_BAD_DUP_ARGS: return node_diagnostics::kParamDupe;
     case JSMSG_PARAMETER_AFTER_REST: return node_diagnostics::kParamAfterRest;
@@ -465,6 +475,47 @@ const char* NodeOctalMessage(JSErrorReport* report) {
   diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
   return message;
 }
+// V8's extent for an error that the parser reports once it is past the token.
+// The report then has the token's start, and its line has the text.
+void SetNodeEarlierTokenExtent(JSErrorReport* report) {
+  auto& diagnostic = report->parserDiagnostic;
+  if (!report->linebuf()) return;
+  const std::u16string_view line(report->linebuf(), report->linebufLength());
+  const size_t offset = report->tokenOffset();
+  size_t start = offset, end = offset;
+  const auto isWord = [](char16_t unit) {
+    return (unit >= u'0' && unit <= u'9') || ((unit | 0x20) >= u'a' && (unit | 0x20) <= u'z') ||
+           unit == u'_' || unit == u'$';
+  };
+  switch (report->errorNumber) {
+    case JSMSG_BAD_STRICT_ASSIGN:
+    case JSMSG_BAD_STRICT_ASSIGN_EVAL:
+    case JSMSG_BAD_STRICT_ASSIGN_ARGUMENTS:
+    case JSMSG_LEXICAL_DECL_DEFINES_LET: {
+      if (diagnostic.tokenLine) return;
+      // A name spelled with escapes keeps the engine's report.
+      while (end < line.size() && isWord(line[end])) ++end;
+      const auto name = line.substr(start, end - start);
+      if (name != u"eval" && name != u"arguments" && name != u"let") return;
+      break;
+    }
+    case JSMSG_GENERATOR_LABEL:
+    case JSMSG_FORBIDDEN_AS_STATEMENT: {
+      // The engine reports a generator at `function`, and V8 at its star.
+      constexpr std::u16string_view keyword = u"function";
+      if (diagnostic.strict || line.substr(std::min(offset, line.size())).substr(0, keyword.size()) != keyword) return;
+      start = offset + keyword.size();
+      while (start < line.size() && (line[start] == u' ' || line[start] == u'\t')) ++start;
+      if (start == line.size() || line[start] != u'*') return;
+      end = start + 1;
+      break;
+    }
+    default: return;
+  }
+  diagnostic.tokenLine = diagnostic.tokenEndLine = report->lineno;
+  diagnostic.tokenColumn = uint32_t(report->column.oneOriginValue() + start - offset);
+  diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
@@ -513,6 +564,8 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
       message = scanner;
     } else if (const char* parser = NodeParserMessage(*report)) {
       message = fill(parser, NodeReportArgument(*report).c_str());
+      // V8 reports this one at `function`, whether or not a star follows.
+      if (parser != node_diagnostics::kSloppyFunction) SetNodeEarlierTokenExtent(report);
     } else {
       return true;
     }

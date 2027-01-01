@@ -1860,6 +1860,51 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     expect(reported).toHaveLength(cases.length);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 has its own text for what strict mode refuses, and marks the name or
+  // the function in the source line. Host Node 26.5 prints the expected values:
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/common/message-template.h
+  it("reports what strict mode refuses in V8's words", async () => {
+    // Each source, its error, and the text that the carets mark.
+    const strict = "Unexpected eval or arguments in strict mode";
+    const reserved = "Unexpected strict mode reserved word";
+    const strictFunction = "In strict mode code, functions can only be declared at top level or inside a block.";
+    const sloppyFunction = "In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement.";
+    const generator = "Generators can only be declared at the top level or inside a block.";
+    const directive = "Illegal 'use strict' directive in function with non-simple parameter list";
+    const cases: [source: string, message: string, marked: string][] = [
+      ["'use strict'; eval = 17", strict, "eval"],
+      ["(() => { 'use strict'; arguments += 1; })()", strict, "arguments"],
+      ["'use strict'; eval--", strict, "eval"],
+      ["'use strict'; for (arguments of []);", strict, "arguments"],
+      ["'use strict'; ({ eval } = {})", strict, "eval"],
+      ["let let = 1", "let is disallowed as a lexically bound name", "let"],
+      ["'use strict'; yield = 1", reserved, "yield"],
+      ["class A { m(yield) {} }", reserved, "yield"],
+      ["function* g() { var yield }", "Unexpected identifier 'yield'", "yield"],
+      ["'use strict'; if (1) function f() {}", strictFunction, "function"],
+      ["'use strict'; a: function f() {}", strictFunction, "function"],
+      ["'use strict'; a: function* f() {}", strictFunction, "function"],
+      ["while (1) function f() {}", sloppyFunction, "function"],
+      ["while (1) function* f() {}", sloppyFunction, "function"],
+      ["while (1) a: function f() {}", sloppyFunction, "function"],
+      ["if (1) function* f() {}", generator, "*"],
+      ["a: function * f() {}", generator, "*"],
+      ["function f(a = 1) { 'use strict' }", directive, "'use strict'"],
+      ["({ a }) => { 'use strict' }", directive, "'use strict'"],
+    ];
+    const result = await runNode(
+      `const vm = require("node:vm");
+      for (const source of ${JSON.stringify(cases.map(([source]) => source))}) {
+        try { new vm.Script(source); console.log("[]"); } catch (error) {
+          const [, line, carets = ""] = error.stack.split("\\n");
+          console.log(JSON.stringify([line, error.message, line.slice(carets.indexOf("^"), carets.lastIndexOf("^") + 1)]));
+        }
+      }`,
+    );
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual(cases);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8's scanner words source it cannot read as a token: most of it is an
   // invalid or unexpected token, and some has its own text. Tests such as
   // test-watch-mode-restart-esm-loading-error.mjs match these words:
