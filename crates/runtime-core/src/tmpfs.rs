@@ -35,6 +35,8 @@ use wasm_posix_shared::Errno;
 use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
 
+use crate::kernel_memory::with_spare_memory;
+
 mod file;
 use file::FileBytes;
 
@@ -961,7 +963,7 @@ pub fn lstat(path: &[u8]) -> Result<WasmStat, Errno> {
 /// via [`release_handle`].
 pub fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
     let path_entry = if flags & (O_CREAT | O_TRUNC) != 0 { crate::vfs_events::Entry::capture(path, lstat) } else { None };
-    let result = open_mutation(path, flags, mode, uid, gid)?;
+    let result = with_spare_memory(|| open_mutation(path, flags, mode, uid, gid))?;
     if let Some(entry) = path_entry { entry.committed(flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY); }
     Ok(result)
 }
@@ -1409,7 +1411,7 @@ pub(crate) fn write_with_host(handle: i64, offset: i64, buf: &[u8], host: &mut d
 
 /// Write `buf` at `offset`, growing (and zero-filling any gap) as needed.
 pub fn write(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> {
-    let result = crate::kernel_memory::with_spare_memory(|| write_mutation(handle, offset, buf))?;
+    let result = with_spare_memory(|| write_mutation(handle, offset, buf))?;
     if result > 0 { publish_handle_change(handle); }
     Ok(result)
 }
@@ -1607,6 +1609,18 @@ pub fn release_handle(handle: i64) -> bool {
     })
 }
 
+/// Give up the room that open files have taken to grow into. False if none had
+/// any.
+pub(crate) fn give_up_spare_room() -> bool {
+    TMPFS.with(|state| {
+        let files = state.inodes.iter_mut().flatten().filter_map(|inode| match &mut inode.kind {
+            InodeKind::Regular(data) => Some(data),
+            _ => None,
+        });
+        files.fold(false, |gave, data| data.trim() | gave)
+    })
+}
+
 /// Take a shared-mapping reference on the file behind `handle`.
 ///
 /// POSIX: `mmap` adds a reference to the file that a later `close` of the
@@ -1684,7 +1698,7 @@ pub fn handle_is_live(handle: i64) -> bool {
 /// mkdir a tmpfs directory.
 pub fn mkdir(path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
     let path_entry = crate::vfs_events::Entry::capture(path, lstat);
-    let result = mkdir_mutation(path, mode, uid, gid)?;
+    let result = with_spare_memory(|| mkdir_mutation(path, mode, uid, gid))?;
     if let Some(entry) = path_entry { entry.committed(false); }
     Ok(result)
 }
@@ -1893,7 +1907,7 @@ pub fn mknod_special(
     if comps.is_empty() {
         return Err(Errno::EEXIST);
     }
-    TMPFS.with(|state| {
+    with_spare_memory(|| TMPFS.with(|state| {
         let (parent, last, existing) = state.resolve(mount_idx, &comps)?;
         if existing.is_some() {
             return Err(Errno::EEXIST);
@@ -1917,7 +1931,7 @@ pub fn mknod_special(
             _ => return Err(Errno::ENOTDIR),
         }
         Ok(())
-    })
+    }))
 }
 
 /// statfs for a tmpfs scratch mount: a memory-backed, nosuid filesystem.
@@ -2391,7 +2405,7 @@ fn set_inode_times(
 /// Create a symbolic link at a tmpfs path pointing at `target`.
 pub fn symlink(target: &[u8], linkpath: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
     let linkpath_entry = crate::vfs_events::Entry::capture(linkpath, lstat);
-    let result = symlink_mutation(target, linkpath, uid, gid)?;
+    let result = with_spare_memory(|| symlink_mutation(target, linkpath, uid, gid))?;
     if let Some(entry) = linkpath_entry { entry.committed(false); }
     Ok(result)
 }
@@ -2981,6 +2995,28 @@ mod tests {
         assert_eq!(lst.st_ino, st.st_ino);
         assert_eq!(lst.st_size, 11);
         assert!(release_handle(h));
+    }
+
+    #[test]
+    fn a_full_disk_takes_back_the_room_files_were_to_grow_into() {
+        let growing = open(b"/tmp/growing_h", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+        let grow = |blocks: core::ops::Range<i64>| {
+            for at in blocks {
+                write(growing, at * 5000, &[1; 5000]).unwrap();
+            }
+        };
+        grow(0..3);
+        assert!(give_up_spare_room(), "a growing file has some");
+        grow(3..5);
+        let other = open(b"/tmp/other_h", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+        crate::kernel_memory::with_test_room(100, || {
+            assert_eq!(write(other, 0, &[2; 1000]), Err(Errno::ENOSPC));
+        });
+        assert!(!give_up_spare_room(), "the refused write took it back");
+        grow(5..11);
+        assert!(read_all(growing) == [1; 55_000]);
+        release_handle(growing);
+        release_handle(other);
     }
 
     #[test]

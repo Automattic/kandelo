@@ -3405,8 +3405,10 @@ or growing a file with `ftruncate` leaves a hole that reads back as zero;
 it occupies no kernel memory. The rest is in pieces of up to 64 KiB
 (`crates/runtime-core/src/tmpfs/file.rs`): one buffer for the whole file would
 double its capacity as the file grows, and hold the old and the new buffer at
-once while it moves. Mount byte limits continue to account for the logical size
-of the files they bound.
+once while it moves. A piece that grows takes some room ahead of its contents;
+a write that no longer fits takes that room back from every file before it fails.
+Mount byte limits continue to account for the logical size of the files they
+bound.
 
 Because every authority is in the kernel or reached through it, permission
 checks, `nosuid`, sticky directories, `O_EXCL`, FIFOs and AF_UNIX socket nodes

@@ -1,0 +1,1 @@
+**Files on `/tmp` can use the last of the memory.** A file that grows takes some room ahead of its contents. A write that no longer fits now takes that room back from every open file before it fails with "No space left on device", and then needs no more than its own bytes.

@@ -66,7 +66,8 @@ pub(crate) fn reserve(bytes: &mut alloc::vec::Vec<u8>, capacity: usize) -> Resul
 /// kernel can spare. A refused edit changes nothing.
 pub(crate) fn with_spare_memory<R>(mut edit: impl FnMut() -> Result<R, Errno>) -> Result<R, Errno> {
     match edit() {
-        Err(Errno::ENOSPC) if crate::rootfs::drop_unpacked() => edit(),
+        // `|`: each gives up what it has.
+        Err(Errno::ENOSPC) if crate::tmpfs::give_up_spare_room() | crate::rootfs::drop_unpacked() => edit(),
         result => result,
     }
 }
