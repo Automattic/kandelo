@@ -7,31 +7,16 @@ import { lazyDownloadAssetLabel } from "../../../../../web-libs/kandelo-session/
  * whole page. */
 export const LazyDownloadToasts: React.FC = () => {
   const downloads = useLazyDownloads();
-  const [dismissed, setDismissed] = React.useState<Map<string, string>>(() => new Map());
+  const [acknowledged, setDismissed] = React.useState<Map<string, string>>(() => new Map());
+  // WHY: changed while drawing, and only when a dismissal ends. An effect that
+  // set the state after each report made React count a burst of reports as
+  // updates that cause each other ("Maximum update depth exceeded").
+  const dismissed = currentDismissals(acknowledged, downloads);
+  if (dismissed !== acknowledged) setDismissed(dismissed);
   const visibleDownloads = React.useMemo(
-    () => downloads.filter((download) => !dismissed.has(download.id) ||
-      ((download.status === "error" || download.status === "started") &&
-        dismissed.get(download.id) !== downloadIdentity(download))),
+    () => downloads.filter((download) => !dismissed.has(download.id)),
     [dismissed, downloads],
   );
-
-  React.useEffect(() => {
-    setDismissed((current) => {
-      if (current.size === 0) return current;
-      const latest = new Map(downloads.map((download) => [download.id, download]));
-      let changed = false;
-      const next = new Map<string, string>();
-      for (const [id, acknowledged] of current) {
-        const download = latest.get(id);
-        // WHY: dismissal acknowledges one observed failure/attempt. A new
-        // attempt or later rejection must not inherit that acknowledgement.
-        if (download && !((download.status === "started" || download.status === "error") &&
-          acknowledged !== downloadIdentity(download))) next.set(id, acknowledged);
-        else changed = true;
-      }
-      return changed ? next : current;
-    });
-  }, [downloads]);
 
   const dismiss = React.useCallback((id: string) => {
     const download = downloads.find((item) => item.id === id);
@@ -106,6 +91,20 @@ const LazyDownloadToast: React.FC<{
     </div>
   );
 };
+
+/** The dismissals that still hold, as the same map when none has ended. */
+function currentDismissals(dismissed: Map<string, string>, downloads: LazyDownloadEvent[]): Map<string, string> {
+  if (dismissed.size === 0) return dismissed;
+  const latest = new Map(downloads.map((download) => [download.id, download]));
+  const holding = [...dismissed].filter(([id, acknowledged]) => {
+    const download = latest.get(id);
+    // WHY: dismissal acknowledges one observed failure/attempt. A new
+    // attempt or later rejection must not inherit that acknowledgement.
+    return download && !((download.status === "started" || download.status === "error") &&
+      acknowledged !== downloadIdentity(download));
+  });
+  return holding.length === dismissed.size ? dismissed : new Map(holding);
+}
 
 function downloadStatusVerb(event: LazyDownloadEvent): string {
   switch (event.status) {
