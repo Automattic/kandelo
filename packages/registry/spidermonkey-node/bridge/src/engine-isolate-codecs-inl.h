@@ -187,6 +187,23 @@ struct NativeIsolateData {
 // The bridge supplies only balanced native credits and marks all zones when
 // these Isolate-wide credits cause a collection request.
 const JSClass nativeExternalPressureClass={"NodeExternalMemory",JSCLASS_GLOBAL_FLAGS,&JS::DefaultGlobalClassOps};
+
+// How far external memory may grow after a full collection before the bridge
+// asks for another. This is V8's rule and V8's number:
+// https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/heap/heap.cc#L1528-L1531
+//
+// WHAT IT IS FOR: a small JS object can own a large native allocation, such as
+// a histogram or a compression stream. SpiderMonkey counts those bytes too,
+// but it raises its threshold in proportion to the bytes that survive, so
+// dropped native memory could keep growing until the address space ran out.
+//
+// REVISIT THIS IF IT HURTS PERFORMANCE. The number is a choice, not a
+// requirement. Each request is a full collection, so a program that keeps a
+// lot of external memory alive pays for one with every 64 MiB it adds. If that
+// shows up in a profile, raise the number, scale it with the live balance, or
+// remove the rule: SpiderMonkey's own threshold still applies without it.
+constexpr size_t kExternalGrowthBeforeCollection = size_t(64) << 20;
+
 void SyncNativeExternalPressure(State& state){
   state.AssertForeground();if(!state.externalPressureOwner||JS::RuntimeHeapIsBusy())return;
   const size_t target=size_t(std::min(state.nativeExternalCredits.load(),uint64_t(SIZE_MAX)));
@@ -194,9 +211,15 @@ void SyncNativeExternalPressure(State& state){
   state.externalPressureBytes=target;
   if(target>previous){
     JS::AddAssociatedMemory(state.externalPressureOwner->get(),target-previous,JS::MemoryUse::Embedding1);
-    if(state.cx->runtime()->gc.majorGCRequested())JS::PrepareForFullGC(state.cx);
-  }else if(target<previous)
+    auto& gc=state.cx->runtime()->gc;
+    if(gc.majorGCRequested())JS::PrepareForFullGC(state.cx);
+    else if(target>state.externalLowSinceGc&&
+            target-state.externalLowSinceGc>kExternalGrowthBeforeCollection)
+      gc.triggerGC(JS::GCReason::TOO_MUCH_MALLOC);
+  }else if(target<previous){
     JS::RemoveAssociatedMemory(state.externalPressureOwner->get(),previous-target,JS::MemoryUse::Embedding1);
+    state.externalLowSinceGc=std::min(state.externalLowSinceGc,target);
+  }
 }
 int64_t AdjustNativeExternalCredit(State& state,int64_t delta){
   uint64_t previous=state.nativeExternalCredits.load(),next;

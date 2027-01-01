@@ -15,5 +15,14 @@ accounting, callback retirement and native-resource lifetimes remain production
 behavior. `contracts.json` records source roles and consumer contracts; the
 inventory helper records actual inputs without certifying their behavior.
 
+Node reports native memory that JavaScript objects own, such as histograms,
+compression streams and large external strings. As in V8, the bridge asks for a full collection when that
+memory has grown 64 MiB past its lowest value since the last one. **We chose
+this rule for its bound on memory and are willing to revisit it if it harms
+performance.** `kExternalGrowthBeforeCollection` in
+`src/engine-isolate-codecs-inl.h` says what to try. Buffers that JavaScript
+creates are not part of this count; SpiderMonkey schedules collections for those
+itself.
+
 The package consolidation is unbuilt and untested for source review. See
 [maintenance](../MAINTENANCE.md) for qualification and native-helper migration.

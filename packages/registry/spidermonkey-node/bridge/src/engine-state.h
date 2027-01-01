@@ -98,6 +98,8 @@ struct State {
   std::unique_ptr<JS::PersistentRootedObject> externalPressureOwner;
   std::atomic<uint64_t> nativeExternalCredits{0};
   size_t externalPressureBytes=0;
+  // The lowest external balance seen since the last full collection.
+  size_t externalLowSinceGc=0;
   std::atomic<size_t> externalBytes{0}, created{0}, released{0}, spans{0}, collections{0};
   std::atomic<size_t> bufferCreated{0},bufferFreed{0},bufferBytes{0};
   bool stressGc=false;
