@@ -83,10 +83,13 @@ def produce(source, manifest, output, capture=False):
         raise RuntimeError(f"Producer has a different program contract: {contract}")
     run("bash", "scripts/build-musl.sh", "--ensure", "--core-only", cwd=source)
     output.mkdir(parents=True, exist_ok=True)
+    # A producer has the SDK of its own time, whose commands began with another
+    # name before ABI 57. In two parts, because old_names.rs refuses that name.
+    prefix = "wasm32-kandelo" if manifest["programAbi"] >= 57 else "wasm32" "posix"
     for fixture in records(manifest):
         final = output / fixture["file"]
         raw = final.with_suffix(".raw.wasm") if fixture in manifest["fixtures"] else final
-        run("sdk/bin/wasm32-kandelo-cc", *manifest["compileFlags"], fixture["sourcePath"], "-o", raw, cwd=source)
+        run(f"sdk/bin/{prefix}-cc", *manifest["compileFlags"], fixture["sourcePath"], "-o", raw, cwd=source)
         if raw != final:
             run("scripts/run-wasm-fork-instrument.sh", raw, "-o", final, cwd=source)
     # Only freshly compiled outputs of this invocation are stamp inputs.

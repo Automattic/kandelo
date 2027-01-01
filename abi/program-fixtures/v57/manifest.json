@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "programAbi": 57,
+  "fixtures": [
+    {
+      "name": "echo",
+      "file": "echo.wasm",
+      "sourcePath": "examples/echo.c",
+      "sourceSha256": "d153f64dceca0b2253d922f2ff49e5a0dc96c18df130b276bee342d61866880e",
+      "size": 18841,
+      "sha256": "b8ab5fbfb9d713b906011a0900f187629699d41bec6d5bc4281fd573fbd96743"
+    },
+    {
+      "name": "spawn-smoke",
+      "file": "spawn-smoke.wasm",
+      "sourcePath": "examples/spawn-smoke.c",
+      "sourceSha256": "dcc36dfd9c37da7bede8d8033ba355e0ff059cc0ac3c48f1676053d5643649eb",
+      "size": 50313,
+      "sha256": "da169b66bd7bd6384940f338993b4114eeba5f95db5c23ac8ba67c3c9269bbb0"
+    },
+    {
+      "name": "fstatat-empty-path",
+      "file": "fstatat-empty-path.wasm",
+      "sourcePath": "examples/fstatat_empty_path_test.c",
+      "sourceSha256": "ad26b806d74b17cf55b787617fe648a6912e5c85d61ccfb4579c921dd4117ee5",
+      "size": 41181,
+      "sha256": "938d67c9c406f792388ca00ef603da7efe36f01fa0332aafde90eb1f9d8329cc"
+    },
+    {
+      "name": "mmap-file",
+      "file": "mmap-file.wasm",
+      "sourcePath": "examples/mmap_file_test.c",
+      "sourceSha256": "f12c9871dc3c2f0c2b36880d3074a37acd8cdc0a1d4aa55559c45d40f9348d22",
+      "size": 40133,
+      "sha256": "53c7d78930854ecf112787a9c19fddc401f69046d7c0177bafa1bb867a56a89a"
+    },
+    {
+      "name": "pthread",
+      "file": "pthread.wasm",
+      "sourcePath": "examples/test-pthread.c",
+      "sourceSha256": "36da50f098f47c56b4d56b0657663ad5a76c89df3f29b6927c87f2e882ce1f0e",
+      "size": 45146,
+      "sha256": "718fdd90cd6ef0157399fc5bab1716e2cbeb0720d8ac6383bf648f0e712632fa"
+    },
+    {
+      "name": "environment-lifecycle",
+      "file": "environment-lifecycle.wasm",
+      "sourcePath": "examples/environment_lifecycle_test.c",
+      "sourceSha256": "81ac86976b2c489139f357fd19ae04d46ff4979836afed8c2e160f15b98432e2",
+      "size": 66944,
+      "sha256": "2ca8a3055a38e33e6deebb2907687deb542be2421f94b530c1bc8cb959a9129b"
+    }
+  ],
+  "preparationSource": {
+    "file": "raw-fork.wasm",
+    "sourcePath": "examples/mmap_shared_anonymous_fork.c",
+    "sourceSha256": "d1d419f72194ca573ef9803a41635b7a0b736cc74feba14cdf3d04ea1d331edc",
+    "size": 185405,
+    "sha256": "7d63e0daf4e7908c6fd74199f8507db6fb26ca8e1d7259e84872cc766dc9f636"
+  },
+  "compileFlags": [
+    "-O2",
+    "-Isysroot/include/libdrm",
+    "-Isysroot/include/drm"
+  ],
+  "programContractDigest": "e3f4a22f609ccc9219b5040e13f78ec42e86692d27c1d420543a5a639bcea18f",
+  "sourceRevision": "bf933ee654da978962fc7cc2fd4671fdb1cee220",
+  "producer": "scripts/build-program-baseline.py --create-current with the sourceRevision normal SDK, musl, instrumenter and ABI stamp tool"
+}
