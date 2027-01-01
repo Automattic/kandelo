@@ -170,6 +170,9 @@ test.describe.serial("real scoped production deployments", () => {
     await expect(cacheNames(pageA)).resolves.toEqual(expect.arrayContaining([
       CACHE_A, CACHE_B, lazyCacheA, lazyCacheB, "unrelated-site-cache",
     ]));
+    // A program can start before the browser has stored its archive.
+    await cachedVimEntry(pageA, lazyCacheA);
+    await cachedVimEntry(pageB, lazyCacheB);
     expect(await cachePaths(pageA, lazyCacheA)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/a\/vfs-groups\//)]));
     expect(await cachePaths(pageA, lazyCacheA)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\//)]));
     expect(await cachePaths(pageB, lazyCacheB)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\/vfs-groups\//)]));
@@ -180,7 +183,7 @@ test.describe.serial("real scoped production deployments", () => {
     expect(corrupted.corrupt.sha256).not.toBe(vimArchiveIdentity.sha256);
     await pageA.reload({ waitUntil: "domcontentloaded" });
     await waitForShell(pageA);
-    expect((await cachedVimEntry(pageA)).response.body).toEqual(corrupted.corrupt);
+    expect((await cachedVimEntry(pageA, lazyCacheA)).response.body).toEqual(corrupted.corrupt);
     // Rust must reject the corrupt response before the guest can use it.
     server.clearRequests();
     const firstCorruptAttempt = await runCorruptVimProbe(pageA);
@@ -193,7 +196,7 @@ test.describe.serial("real scoped production deployments", () => {
 
     // Later reads can repair this scope's cache from the real static server.
     await runVimVersion(pageA);
-    expect((await cachedVimEntry(pageA)).response.body).toEqual(vimArchiveIdentity);
+    expect((await cachedVimEntry(pageA, lazyCacheA)).response.body).toEqual(vimArchiveIdentity);
     expect(server.requests().some(request => request.pathname.endsWith("/vim.zip"))).toBe(true);
     assertOnlyGroupRequests(server, "/a/");
 
@@ -417,13 +420,14 @@ async function corruptCachedVimArchive(page: Page): Promise<{
   }, lazyCacheA);
 }
 
-async function cachedVimEntry(page: Page): Promise<CacheEntrySnapshot> {
-  const matches = (await readCacheSnapshot(page, lazyCacheA, false)).entries.filter(
-    (entry) => new URL(entry.request.url).pathname.endsWith("/vim.zip"),
-  );
-  if (matches.length !== 1) {
-    throw new Error(`expected one cached Vim archive, found ${matches.length}`);
-  }
+async function cachedVimEntry(page: Page, cache: string): Promise<CacheEntrySnapshot> {
+  let matches: CacheEntrySnapshot[] = [];
+  await expect.poll(async () => {
+    matches = (await readCacheSnapshot(page, cache, false)).entries.filter(
+      (entry) => new URL(entry.request.url).pathname.endsWith("/vim.zip"),
+    );
+    return matches.length;
+  }, { message: "cached Vim archives" }).toBe(1);
   return matches[0]!;
 }
 

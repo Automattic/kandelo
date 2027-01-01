@@ -1516,37 +1516,51 @@ if (typeof window !== "undefined") {
       url.pathname.startsWith(SCOPE_PATH + "vfs-groups/");
   }
 
-  function cacheCompleteLazyVfsResponse(request, response) {
+  // How often an address was asked for anew, because its bytes were refused.
+  var lazyVfsReloads = new Map();
+
+  // Answer at once and store a copy beside it. WHY: the kernel gives up on a
+  // source that is silent for 30 seconds, so an answer that waits for the
+  // whole body fails on a slow line. The native response stays intact:
+  // rebuilding it would remove the Content-Length the lazy VFS integrity
+  // check consumes.
+  function storeLazyVfsResponse(event, response) {
     if (response.status !== 200 || response.type !== "basic" || response.body === null) {
-      return Promise.resolve(response);
-    }
-    // Keep the native response intact: rebuilding it would remove the
-    // authenticated Content-Length the lazy VFS integrity check consumes.
-    return response.clone().arrayBuffer().then(function () {
-      return caches.open(LAZY_ASSET_CACHE).then(function (cache) {
-        return cache.put(request, response.clone());
-      }).catch(function (error) {
-        // Cache storage is optional reuse of a completed network body. Keep
-        // this catch inside that boundary: truncated network bodies must fail.
-        console.warn("Unable to cache lazy VFS response; serving network bytes", request.url, String(error));
-      });
-    }).then(function () {
       return response;
-    });
+    }
+    var request = event.request;
+    var reloads = lazyVfsReloads.get(request.url);
+    // Cache storage is optional reuse: no failure here may reach the reader.
+    function notStored(error) {
+      console.warn("Unable to cache lazy VFS response; serving network bytes", request.url, String(error));
+      return response;
+    }
+    return caches.open(LAZY_ASSET_CACHE).then(function (cache) {
+      // `put` refuses a body that breaks off.
+      event.waitUntil(cache.put(request, response.clone()).then(function () {
+        // WHY: this body can be the one that was refused, stored only after
+        // the reload removed the entry.
+        if (lazyVfsReloads.get(request.url) !== reloads) return cache.delete(request);
+      }).catch(notStored));
+      return response;
+    }).catch(notStored);
   }
 
-  function fetchScopedLazyVfsRequest(request) {
+  function fetchScopedLazyVfsRequest(event) {
+    var request = event.request;
+    function fetchAndStore() {
+      return fetch(request).then(function (response) {
+        return storeLazyVfsResponse(event, response);
+      });
+    }
     // Native integrity rejection evicts the transport body and a later
     // explicit read asks to reload it. CacheStorage must honor that request;
     // otherwise every read receives the same rejected bytes forever.
     if (request.cache === "reload") {
+      lazyVfsReloads.set(request.url, (lazyVfsReloads.get(request.url) || 0) + 1);
       return caches.open(LAZY_ASSET_CACHE).then(function (cache) {
         return cache.delete(request);
-      }).then(function () {
-        return fetch(request);
-      }).then(function (response) {
-        return cacheCompleteLazyVfsResponse(request, response);
-      });
+      }).then(fetchAndStore);
     }
     return caches.keys().then(function (cacheNames) {
       if (cacheNames.indexOf(LAZY_ASSET_CACHE) === -1) return null;
@@ -1554,10 +1568,7 @@ if (typeof window !== "undefined") {
         return cache.match(request);
       });
     }).then(function (cached) {
-      if (cached) return cached;
-      return fetch(request).then(function (response) {
-        return cacheCompleteLazyVfsResponse(request, response);
-      });
+      return cached || fetchAndStore();
     });
   }
 
@@ -2107,7 +2118,7 @@ if (typeof window !== "undefined") {
       // Task 2 durable restore will reinstate.
       event.respondWith(appPrefixReady.then(function () {
         if (isScopedLazyVfsRequest(event.request, url)) {
-          return fetchScopedLazyVfsRequest(event.request);
+          return fetchScopedLazyVfsRequest(event);
         }
         return fetchWithCoiHeaders(event.request);
       }));
