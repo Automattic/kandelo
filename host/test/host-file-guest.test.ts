@@ -125,6 +125,29 @@ static int renamed(void) {
     return 0;
 }
 
+/* An empty path names nothing, and with AT_EMPTY_PATH the descriptor itself. */
+static int empty_path(void) {
+    struct stat st;
+    struct timespec times[2] = { { 1000, 0 }, { 2000, 0 } };
+    for (int i = 0; i < 2; i++) {
+        const char *name = i ? "/tmp/empty" : "/work/empty";
+        close(open(name, O_WRONLY | O_CREAT, 0640));
+        int fd = open(name, O_PATH);
+        for (int flags = 0; flags <= AT_EMPTY_PATH; flags += AT_EMPTY_PATH) {
+            errno = 0;
+            printf("%d%d", utimensat(fd, "", times, flags), errno == ENOENT);
+            printf(" %d%d", fchmodat(fd, "", 0600, flags), errno == ENOENT);
+            printf(" %d%d", fchownat(fd, "", 5, 6, flags), errno == ENOENT);
+            printf(" %d%d, ", faccessat(fd, "", R_OK, flags), errno == ENOENT);
+            fstat(fd, &st);
+            printf("%d ", st.st_mtime == 2000);
+            show("is", &st);
+        }
+        printf("without a path %d\n", utimensat(fd, 0, times, 0) == -1 && errno == EBADF);
+    }
+    return 0;
+}
+
 /* A path tells the host only through the kernel which mapped file it names. */
 static int mapped(void) {
     chdir("/work");
@@ -148,6 +171,7 @@ static int position(int fd) { return (int)lseek(fd, 0, SEEK_CUR); }
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "metadata") == 0) return metadata();
+    if (argc > 1 && strcmp(argv[1], "empty") == 0) return empty_path();
     if (argc > 1 && strcmp(argv[1], "renamed") == 0) return renamed();
     if (argc > 1 && strcmp(argv[1], "mapped") == 0) return mapped();
     if (argc > 1) {
@@ -298,6 +322,17 @@ describe.skipIf(!ready)("a host file", () => {
       "directory 0 3000",
     ]);
     expect(statSync(join(work, "old")).mtimeMs).not.toBe(2_000_000);
+  }, 60_000);
+
+  it("is what an empty path names with AT_EMPTY_PATH only, as in the kernel's own file systems", async () => {
+    const { lines, work } = await run(["empty"]);
+    works.push(work);
+    const each = [
+      "-11 -11 -11 -11, 0 is 640 0:0",
+      "00 00 00 00, 1 is 600 5:6",
+      "without a path 1",
+    ];
+    expect(lines).toEqual([...each, ...each]);
   }, 60_000);
 
   it("keeps the length a path gave it while it is mapped", async () => {
