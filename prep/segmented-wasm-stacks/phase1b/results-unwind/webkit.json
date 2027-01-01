@@ -1,0 +1,32 @@
+{
+  "host": "webkit",
+  "wasmSha256": "9f1e180487844c7c91173bdef79e0a2e31c2c6ac638e6afc236269f2838dfe3b",
+  "coreSha256": "ba8646deca24d55a0e5fc2a71394968ed49bac94954f374594a5dfb351b375a4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.3.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "webkit",
+    "playwright": "1.65.2",
+    "version": "27.2",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "raw": {
+      "unwind_ex@10": 9.053009053009053,
+      "unwind_rt@10": 0.011000011000011,
+      "unwind_one@10": 1.1715011715011716,
+      "unwind_ex@210": 1257.4382781177464,
+      "unwind_rt@210": 0.21101498206372651,
+      "unwind_one@210": 14.138003798269677
+    },
+    "lines": [
+      "unwind_ex: 9.05 µs @10, 1257.44 µs @210, per frame 6241.9 ns",
+      "unwind_rt: 0.01 µs @10, 0.21 µs @210, per frame 1.0 ns",
+      "unwind_one: 1.17 µs @10, 14.14 µs @210, per frame 64.8 ns"
+    ]
+  },
+  "wallSeconds": 126.064
+}

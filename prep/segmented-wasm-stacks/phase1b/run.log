@@ -1,0 +1,76 @@
+overflow {"uncaught":"RangeError: Maximum call stack size exceeded","uncaughtDepth":520610,"catchAll":"propagated to JS: RangeError: Maximum call stack size exceeded","catchDepth":520611,"usableAfter":true}
+frame dead0 warm=false depth=520610 RangeError: Maximum call stack size exceeded
+frame dead8 warm=false depth=260304 RangeError: Maximum call stack size exceeded
+frame dead32 warm=false depth=104121 RangeError: Maximum call stack size exceeded
+frame dead128 warm=false depth=30623 RangeError: Maximum call stack size exceeded
+frame live0 warm=false depth=520610 RangeError: Maximum call stack size exceeded
+frame live8 warm=false depth=260304 RangeError: Maximum call stack size exceeded
+frame live32 warm=false depth=104121 RangeError: Maximum call stack size exceeded
+frame live128 warm=false depth=30623 RangeError: Maximum call stack size exceeded
+frame dead0 warm=true depth=1389735 RangeError: Maximum call stack size exceeded
+frame dead8 warm=true depth=1389735 RangeError: Maximum call stack size exceeded
+frame dead32 warm=true depth=1389735 RangeError: Maximum call stack size exceeded
+frame dead128 warm=true depth=1389735 RangeError: Maximum call stack size exceeded
+frame live0 warm=true depth=1389735 RangeError: Maximum call stack size exceeded
+frame live8 warm=true depth=416919 RangeError: Maximum call stack size exceeded
+frame live32 warm=true depth=122621 RangeError: Maximum call stack size exceeded
+frame live128 warm=true depth=31583 RangeError: Maximum call stack size exceeded
+bench {"plain":0,"post":10.369349467243726,"full":11.231840328064413,"full_out":4.53566173793194,"pad8":10.27824182711452,"pad16":7.972170973902681,"pad32":7.762372239070725,"pad32_out":7.666480808553988} same=true
+node done v24.22.1
+[chrome page] overflow {"uncaught":"RangeError: Maximum call stack size exceeded","uncaughtDepth":7965,"catchAll":"propagated to JS: RangeError: Maximum call stack size exceeded","catchDepth":7965,"usableAfter":true}
+[chrome page] frame dead0 warm=false depth=7965 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead8 warm=false depth=3982 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead32 warm=false depth=1592 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead128 warm=false depth=467 RangeError: Maximum call stack size exceeded
+[chrome page] frame live0 warm=false depth=7965 RangeError: Maximum call stack size exceeded
+[chrome page] frame live8 warm=false depth=3982 RangeError: Maximum call stack size exceeded
+[chrome page] frame live32 warm=false depth=1592 RangeError: Maximum call stack size exceeded
+[chrome page] frame live128 warm=false depth=467 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead0 warm=true depth=21213 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead8 warm=true depth=21213 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead32 warm=true depth=21213 RangeError: Maximum call stack size exceeded
+[chrome page] frame dead128 warm=true depth=21213 RangeError: Maximum call stack size exceeded
+[chrome page] frame live0 warm=true depth=21213 RangeError: Maximum call stack size exceeded
+[chrome page] frame live8 warm=true depth=6363 RangeError: Maximum call stack size exceeded
+[chrome page] frame live32 warm=true depth=1869 RangeError: Maximum call stack size exceeded
+[chrome page] frame live128 warm=true depth=481 RangeError: Maximum call stack size exceeded
+[chrome page] bench {"plain":0,"post":10.678875212280525,"full":13.225334576134795,"full_out":3.619223063017518,"pad8":10.348377290446663,"pad16":7.991547922507225,"pad32":7.807335984604458,"pad32_out":8.11616190044644} same=true
+chrome done 158.0.8127.108
+[webkit page] overflow {"uncaught":"RangeError: Maximum call stack size exceeded.","uncaughtDepth":2509,"catchAll":"propagated to JS: RangeError: Maximum call stack size exceeded.","catchDepth":954,"usableAfter":true}
+[webkit page] frame dead0 warm=false depth=1314 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead8 warm=false depth=812 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead32 warm=false depth=515 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead128 warm=false depth=180 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live0 warm=false depth=1164 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live8 warm=false depth=692 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live32 warm=false depth=408 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live128 warm=false depth=169 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead0 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead8 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead32 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame dead128 warm=true depth=141 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live0 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live8 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live32 warm=true depth=12475 RangeError: Maximum call stack size exceeded.
+[webkit page] frame live128 warm=true depth=140 RangeError: Maximum call stack size exceeded.
+[webkit page] bench {"plain":0,"post":15.384615384615374,"full":16.66666666666665,"full_out":21.794871794871785,"pad8":10.256410256410264,"pad16":25.64102564102564,"pad32":25.64102564102564,"pad32_out":11.538461538461542} same=true
+webkit done 27.2
+[firefox page] overflow {"uncaught":"InternalError: too much recursion","uncaughtDepth":9305,"catchAll":"propagated to JS: InternalError: too much recursion","catchDepth":9305,"usableAfter":true}
+[firefox page] frame dead0 warm=false depth=9305 InternalError: too much recursion
+[firefox page] frame dead8 warm=false depth=7237 InternalError: too much recursion
+[firefox page] frame dead32 warm=false depth=4342 InternalError: too much recursion
+[firefox page] frame dead128 warm=false depth=1669 InternalError: too much recursion
+[firefox page] frame live0 warm=false depth=9305 InternalError: too much recursion
+[firefox page] frame live8 warm=false depth=7237 InternalError: too much recursion
+[firefox page] frame live32 warm=false depth=4342 InternalError: too much recursion
+[firefox page] frame live128 warm=false depth=1669 InternalError: too much recursion
+[firefox page] frame dead0 warm=true depth=81228 InternalError: too much recursion
+[firefox page] frame dead8 warm=true depth=81228 InternalError: too much recursion
+[firefox page] frame dead32 warm=true depth=81228 InternalError: too much recursion
+[firefox page] frame dead128 warm=true depth=81228 InternalError: too much recursion
+[firefox page] frame live0 warm=true depth=162458 InternalError: too much recursion
+[firefox page] frame live8 warm=true depth=21660 InternalError: too much recursion
+[firefox page] frame live32 warm=true depth=6497 InternalError: too much recursion
+[firefox page] frame live128 warm=true depth=1910 InternalError: too much recursion
+[firefox page] bench {"plain":0,"post":24.277168494518243,"full":154.78564307078898,"full_out":44.915254237289346,"pad8":19.641076769691267,"pad16":125.52342971086921,"pad32":292.5722831505494,"pad32_out":25.024925224326978} same=true
+firefox done 159.0

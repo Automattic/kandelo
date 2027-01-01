@@ -1,0 +1,32 @@
+{
+  "host": "firefox",
+  "wasmSha256": "9f1e180487844c7c91173bdef79e0a2e31c2c6ac638e6afc236269f2838dfe3b",
+  "coreSha256": "ba8646deca24d55a0e5fc2a71394968ed49bac94954f374594a5dfb351b375a4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.3.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "firefox",
+    "playwright": "1.65.2",
+    "version": "159.0",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:159.0) Gecko/20100101 Firefox/159.0",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "raw": {
+      "unwind_ex@10": 22.752862752862754,
+      "unwind_rt@10": 0.011660011660026066,
+      "unwind_one@10": 9.27729927729927,
+      "unwind_ex@210": 601.2829710909482,
+      "unwind_rt@210": 0.3840472673559209,
+      "unwind_one@210": 11.291411690230436
+    },
+    "lines": [
+      "unwind_ex: 22.75 µs @10, 601.28 µs @210, per frame 2892.7 ns",
+      "unwind_rt: 0.01 µs @10, 0.38 µs @210, per frame 1.9 ns",
+      "unwind_one: 9.28 µs @10, 11.29 µs @210, per frame 10.1 ns"
+    ]
+  },
+  "wallSeconds": 106.279
+}
