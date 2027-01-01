@@ -502,6 +502,9 @@ static void sound(void) {
     CHECK(fd >= 0 && ioctl(fd, SNDCTL_DSP_NONBLOCK, 0) == 0);
     while ((count = write(fd, silence, sizeof silence)) > 0) {}
     CHECK(count == -1 && errno == EAGAIN);
+    /* WHY: close waits until the sound has been played. WebKit can take the
+     * audio clock away from a page, and this case is not about the end. */
+    CHECK(ioctl(fd, SNDCTL_DSP_RESET, 0) == 0);
     close(fd);
 }
 

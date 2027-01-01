@@ -53,11 +53,15 @@ test("trusted Cage accepts physical Foot input and retires its graphical process
     session.record({ memoryGroupBefore: before });
     await session.graphics();
     await session.typeProofAndExitFoot();
-    const after = await inspectGroup(page);
-    session.record({ memoryGroupAfter: after });
-    expect(after["admission.group"]).toBe(before["admission.group"]);
-    expect(Number(after["admission.processes"])).toBeLessThan(Number(before["admission.processes"]));
-    expect(Number(after["admission.tasks"])).toBeLessThan(Number(before["admission.tasks"]));
+    // The group ends with its last program. What init started at boot, such as
+    // syslogd, is an ordinary program.
+    await setInternalsOpen(page, true);
+    await expect.poll(async () => {
+      await page.getByRole("tab", { name: "Procs", exact: true }).click();
+      await page.getByRole("tab", { name: "Config", exact: true }).click();
+      await expect(page.locator(".ktable tbody tr").filter({ hasText: "kandelo.kernel" }).first()).toBeVisible();
+      return page.locator(".ktable tbody tr").filter({ hasText: "kandelo.memory_group." }).count();
+    }, { timeout: 60_000 }).toBe(0);
     const names = session.preparedProgramRequests.map(url => new URL(url).pathname.split("/").at(-1));
     expect(names).toContain("bash-shared.zip"); expect(names).toContain("cage-shared.zip"); expect(names).toContain("foot-shared.zip");
     expect(names).not.toContain("freeciv-client-shared.zip"); expect(names).not.toContain("freeciv-server-shared.zip");
