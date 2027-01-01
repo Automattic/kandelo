@@ -1,7 +1,7 @@
 /*
  * Exercise datagram flag semantics through the guest syscall ABI:
  * IPv4 limited-broadcast permission, Linux MSG_TRUNC length reporting for
- * IPv4/IPv6/Unix datagrams, and Kandelo's documented fixed buffer readback.
+ * IPv4/IPv6/Unix datagrams, and socket buffer sizes that read back as set.
  */
 
 #include "udp.h"
@@ -10,46 +10,25 @@
 #include <stdint.h>
 #include <sys/un.h>
 
-static void check_fixed_buffer_readback(int fd)
+static void check_buffer_sizes(int fd)
 {
-	int recv_capacity = 0;
-	int send_capacity = 0;
-	socklen_t value_len = sizeof(int);
-	if ( getsockopt(fd,
-	                SOL_SOCKET,
-	                SO_RCVBUF,
-	                &recv_capacity,
-	                &value_len) < 0 )
-		err(1, "initial SO_RCVBUF");
-	if ( value_len != sizeof(int) )
-		errx(1, "initial SO_RCVBUF returned length %u", value_len);
-	value_len = sizeof(int);
-	if ( getsockopt(fd,
-	                SOL_SOCKET,
-	                SO_SNDBUF,
-	                &send_capacity,
-	                &value_len) < 0 )
-		err(1, "initial SO_SNDBUF");
-	if ( value_len != sizeof(int) )
-		errx(1, "initial SO_SNDBUF returned length %u", value_len);
-
-	int requested_recv = 1;
-	int requested_send = 1;
+	int requested_recv = 4096;
+	int requested_send = 10000;
 	if ( setsockopt(fd,
 	                SOL_SOCKET,
 	                SO_RCVBUF,
 	                &requested_recv,
 	                sizeof(requested_recv)) < 0 )
-		err(1, "advisory SO_RCVBUF request");
+		err(1, "SO_RCVBUF request");
 	if ( setsockopt(fd,
 	                SOL_SOCKET,
 	                SO_SNDBUF,
 	                &requested_send,
 	                sizeof(requested_send)) < 0 )
-		err(1, "advisory SO_SNDBUF request");
+		err(1, "SO_SNDBUF request");
 
 	int readback = 0;
-	value_len = sizeof(int);
+	socklen_t value_len = sizeof(int);
 	if ( getsockopt(fd,
 	                SOL_SOCKET,
 	                SO_RCVBUF,
@@ -58,10 +37,10 @@ static void check_fixed_buffer_readback(int fd)
 		err(1, "SO_RCVBUF readback");
 	if ( value_len != sizeof(int) )
 		errx(1, "SO_RCVBUF readback returned length %u", value_len);
-	if ( readback != recv_capacity )
+	if ( readback != requested_recv )
 		errx(1,
-		     "SO_RCVBUF fabricated requested capacity: initial=%d readback=%d",
-		     recv_capacity,
+		     "SO_RCVBUF requested=%d readback=%d",
+		     requested_recv,
 		     readback);
 	value_len = sizeof(int);
 	if ( getsockopt(fd,
@@ -72,10 +51,10 @@ static void check_fixed_buffer_readback(int fd)
 		err(1, "SO_SNDBUF readback");
 	if ( value_len != sizeof(int) )
 		errx(1, "SO_SNDBUF readback returned length %u", value_len);
-	if ( readback != send_capacity )
+	if ( readback != requested_send )
 		errx(1,
-		     "SO_SNDBUF fabricated requested capacity: initial=%d readback=%d",
-		     send_capacity,
+		     "SO_SNDBUF requested=%d readback=%d",
+		     requested_send,
 		     readback);
 }
 
@@ -130,7 +109,7 @@ static void check_ipv4_msg_trunc(void)
 	int send_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if ( recv_fd < 0 || send_fd < 0 )
 		err(1, "IPv4 sockets");
-	check_fixed_buffer_readback(recv_fd);
+	check_buffer_sizes(recv_fd);
 
 	struct sockaddr_in recv_addr;
 	memset(&recv_addr, 0, sizeof(recv_addr));
@@ -380,7 +359,7 @@ static void check_unix_msg_trunc(void)
 	int send_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
 	if ( recv_fd < 0 || send_fd < 0 )
 		err(1, "Unix sockets");
-	check_fixed_buffer_readback(recv_fd);
+	check_buffer_sizes(recv_fd);
 	struct sockaddr_un recv_addr;
 	memset(&recv_addr, 0, sizeof(recv_addr));
 	recv_addr.sun_family = AF_UNIX;
