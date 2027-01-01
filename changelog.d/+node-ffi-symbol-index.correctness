@@ -1,0 +1,1 @@
+**`node:ffi` can call functions again.** Every call and callback failed with `ffi_prep_cif failed: unknown error`, because the loader refused the code that Node generates for each signature.
