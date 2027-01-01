@@ -455,6 +455,99 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Packages such as depd, which Express loads, ask a CallSite for its
+  // receiver and for what compiled it. The expected values are those host Node
+  // 26.5 prints for the same program.
+  it("describes the code of each frame on CallSites as V8 does", async () => {
+    const source = String.raw`const name = (v) => v === globalThis ? 'global' : typeof v === 'function' ? 'function ' + v.name : v === null || typeof v !== 'object' ? String(v) : v.constructor.name;
+globalThis.site = (n = 1) => { const p = Error.prepareStackTrace; Error.prepareStackTrace = (e, s) => s; const s = new Error().stack[n]; Error.prepareStackTrace = p; return s; };
+globalThis.show = (s) => console.log(String(s), '|', name(s.getThis()), '|', name(s.getFunction()), '|', s.isToplevel(), s.isEval(), s.isNative(), '|', s.getFileName(), '|', s.getEvalOrigin());
+function sloppy() { show(site()); } sloppy(); sloppy.call(5);
+function strict() { 'use strict'; show(site()); } strict.call({});
+const o = { m() { show(site()); } }; o.m();
+class C { constructor() { show(site()); } } new C();
+eval('show(site())'); (0, eval)('show(site())');
+(function f() { eval('(() => show(site()))()'); eval('(function q() { show(site()); })()'); eval('eval("show(site())")'); })();
+o.k = function () { eval('show(site())'); }; o.k();
+new Function('show(site())')(); new Function('a', 'return function r() { show(site()); }')()();
+eval('show(site())\n//# sourceURL=webpack://x/y.js');`;
+    const result = await runNode(
+      `require('node:vm').runInThisContext(${JSON.stringify(source)}, { filename: '/app.js' })`,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "sloppy (/app.js:4:26) | global | function sloppy | true false false | /app.js | undefined",
+      "Number.sloppy (/app.js:4:26) | Number | function sloppy | false false false | /app.js | undefined",
+      "Object.strict (/app.js:5:40) | undefined | undefined | false false false | /app.js | undefined",
+      "Object.m (/app.js:6:24) | Object | function m | false false false | /app.js | undefined",
+      "new C (/app.js:7:32) | undefined | undefined | false false false | /app.js | undefined",
+      "eval (eval at <anonymous> (/app.js:8:1), <anonymous>:1:6) | global | undefined | true true false | undefined | eval at <anonymous> (/app.js:8:1)",
+      "eval (eval at <anonymous> (/app.js:8:32), <anonymous>:1:6) | global | undefined | true true false | undefined | eval at <anonymous> (/app.js:8:32)",
+      "eval (eval at f (/app.js:9:17), <anonymous>:1:13) | global | function  | true true false | undefined | eval at f (/app.js:9:17)",
+      "q (eval at f (/app.js:9:49), <anonymous>:1:22) | global | function q | true true false | undefined | eval at f (/app.js:9:49)",
+      "eval (eval at <anonymous> (eval at f (/app.js:9:93)), <anonymous>:1:6) | global | undefined | true true false | undefined | eval at <anonymous> (eval at f (/app.js:9:93))",
+      "eval (eval at o.k (/app.js:10:21), <anonymous>:1:6) | global | undefined | true true false | undefined | eval at o.k (/app.js:10:21)",
+      "eval (eval at <anonymous> (/app.js:11:1), <anonymous>:3:6) | global | function anonymous | true true false | undefined | eval at <anonymous> (/app.js:11:1)",
+      "r (eval at <anonymous> (/app.js:11:33), <anonymous>:3:28) | global | function r | true true false | undefined | eval at <anonymous> (/app.js:11:33)",
+      "eval (webpack://x/y.js:1:6) | global | undefined | true true false | undefined | webpack://x/y.js",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // Stack traces name a function without a name of its own after what it is
+  // assigned to. The expected names are those host Node 26.5 prints for the
+  // same program.
+  it("names functions after their assignment as V8 does", async () => {
+    const source = String.raw`const names = [];
+const name = () => { const p = Error.prepareStackTrace; Error.prepareStackTrace = (e, s) => s[1].getFunctionName(); names.push(new Error().stack); Error.prepareStackTrace = p; };
+function Router() { this.use = function () { name(); }; const local = {}; local.f = function () { name(); }; this.use(); local.f(); }
+function lower() { this.use = function () { name(); }; this.use(); }
+Router.prototype.handle = function () { name(); }; Router.create = function () { name(); };
+new Router().handle(); new lower(); Router.create();
+const key = 'k', o = { a: {} };
+o['x-y'] = function () { name(); }; o['x-y'](); o[key] = function () { name(); }; o.k(); o.a.b = () => { name(); }; o.a.b();
+o.async = async function () { await null; name(); };
+[1].forEach(function () { name(); }); (function () { name(); })();
+o.async().then(() => console.log(names.map(String).join('\n')));`;
+    const result = await runNode(
+      `require('node:vm').runInThisContext(${JSON.stringify(source)}, { filename: '/app.js' })`,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "Router.use",
+      "Router.local.f",
+      "Router.handle",
+      "use",
+      "Router.create",
+      "o.x-y",
+      "o.<computed>",
+      "o.a.b",
+      "null",
+      "null",
+      "o.async",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // V8 places an async caller at its `await`, wherever the operand ended. The
+  // expected frames are those host Node 26.5 prints for the same program.
+  it("places awaiting callers at their await expression", async () => {
+    const source = String.raw`const o = { async leaf() { await 0; return new Error('x').stack; } };
+async function direct() { return await o.leaf(1); }
+async function nested() { return [1, (await
+  o.leaf(await 2))][1]; }
+Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('\n')[2].trim()).join('\n')));`;
+    const result = await runNode(
+      `require('node:vm').runInThisContext(${JSON.stringify(source)}, { filename: '/app.js' })`,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "at async direct (/app.js:2:34)",
+      "at async nested (/app.js:3:39)",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 captures a new Error's stack as Error.captureStackTrace(error, new.target)
   // would: frames through the newest new.target frame are left out, so Error
   // subclass constructors never appear, and no frames remain when new.target
