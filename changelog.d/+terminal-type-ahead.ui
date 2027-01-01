@@ -1,0 +1,1 @@
+**You can type into a new terminal at once.** What you typed in the first moment after a start, before the terminal had its shell, was lost. It now waits for the shell, as in other terminals.

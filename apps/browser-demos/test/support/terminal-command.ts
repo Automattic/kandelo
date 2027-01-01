@@ -194,12 +194,9 @@ async function runTerminalProtocol(
   expected: string | RegExp | undefined,
   timeout: number,
 ): Promise<TerminalCommandResult> {
-  const input = page.getByRole("textbox", { name: "Terminal input" }).first();
-  if (await input.count()) {
-    await input.focus();
-  } else {
-    await page.locator(".kshell-host:visible").first().click();
-  }
+  // Waits for the terminal. It is drawn a moment after the computer runs, and
+  // text that is typed before goes nowhere.
+  await page.getByRole("textbox", { name: "Terminal input" }).first().focus();
   await page.keyboard.insertText(protocol.command);
   await page.waitForTimeout(250);
   await page.keyboard.press("Enter");
