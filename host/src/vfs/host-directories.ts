@@ -13,7 +13,7 @@ import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../pr
 import { decodeName, nativePath } from "../program/file-name";
 import { DIRENT_TYPES, OPEN_FLAGS, ST_RDONLY, STATFS_FLAGS } from "../generated/abi";
 import { backendPathconf } from "../kernel/pathconf";
-import { nativeEntryInode } from "../platform/native-metadata";
+import { nativeEntryInode, setNativeTimes } from "../platform/native-metadata";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../kernel/statfs";
 import type {
   HostFileOffset,
@@ -290,6 +290,13 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
       return this.changeMode(entry.mount, this.verified(entry), mode, (native) => fs.chmodSync(nativePath(entry.path), native));
     }
     return this.changeFileMode(entry.mount, entry.fd, mode);
+  }
+
+  futimens(handle: number, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number): void {
+    const entry = this.entry(handle);
+    if (entry.kind === "directory") this.verified(entry);
+    const file = entry.kind === "directory" ? nativePath(entry.path) : entry.fd;
+    setNativeTimes(file, atimeSec, atimeNsec, mtimeSec, mtimeNsec);
   }
 
   readdir(handle: number): { name: string; type: number; ino: bigint } | null {

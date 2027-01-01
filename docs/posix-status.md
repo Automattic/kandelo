@@ -391,7 +391,7 @@ proves and reserves only the 128-byte prefix the kernel can write.
 | `adjtimex()` / `clock_adjtime()` | Stub | Returns EPERM. Cannot adjust system clock from Wasm. |
 | `utimes()` | Full | Converts timeval to timespec, delegates to utimensat. |
 | `futimesat()` | Full | Like utimes but relative to dirfd. Delegates to utimensat. |
-| `utimensat()` / `futimens()` | Partial | Updates access and modification times for host-backed files and named FIFOs. Setting both timestamps to the current time accepts either ownership or write permission; explicit timestamps require ownership, while two `UTIME_OMIT` values are an authorization-free no-op after path/fd validation. Direct descriptor mutation through futimens rejects O_PATH/O_SEARCH descriptors with EBADF. `futimens(AT_FDCWD, ...)`, which musl sends as `utimensat(AT_FDCWD, NULL, ...)`, is EBADF as POSIX requires for a value that is not an open descriptor; `utimensat(AT_FDCWD, "", ...)` is ENOENT. |
+| `utimensat()` / `futimens()` | Partial | Updates access and modification times for host-backed files and named FIFOs. Setting both timestamps to the current time accepts either ownership or write permission; explicit timestamps require ownership, while two `UTIME_OMIT` values are an authorization-free no-op after path/fd validation. `futimens()` changes the open file itself, also after it was renamed or its last name was removed. Direct descriptor mutation through futimens rejects O_PATH/O_SEARCH descriptors with EBADF. `futimens(AT_FDCWD, ...)`, which musl sends as `utimensat(AT_FDCWD, NULL, ...)`, is EBADF as POSIX requires for a value that is not an open descriptor; `utimensat(AT_FDCWD, "", ...)` is ENOENT. |
 
 ## Scheduler
 

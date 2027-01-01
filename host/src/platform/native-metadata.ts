@@ -1,4 +1,5 @@
 import {
+  futimesSync,
   lstatSync,
   lutimesSync,
   type BigIntStats,
@@ -163,7 +164,8 @@ export function nativeStat(s: BigIntStats): StatResult {
 
 /** Set both times of the entry at `nativePath` itself, as exactly as Node can. */
 export function setNativeTimes(
-  nativePath: string | Buffer,
+  /** A path, or the descriptor of an open file. */
+  file: string | Buffer | number,
   atimeSec: number,
   atimeNsec: number,
   mtimeSec: number,
@@ -175,5 +177,7 @@ export function setNativeTimes(
     const time = seconds + Math.floor(nanoseconds / 1_000_000) / 1000;
     return time < 0 ? String(time) : time;
   };
-  lutimesSync(nativePath, native(atimeSec, atimeNsec), native(mtimeSec, mtimeNsec));
+  const accessed = native(atimeSec, atimeNsec), modified = native(mtimeSec, mtimeNsec);
+  if (typeof file === "number") futimesSync(file, accessed, modified);
+  else lutimesSync(file, accessed, modified);
 }

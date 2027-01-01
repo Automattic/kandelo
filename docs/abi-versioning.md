@@ -1646,7 +1646,7 @@ ABI 43 artifacts.
 producer contract is now atomic and capacity-derived. Rust computes the
 complete snapshot with checked arithmetic using the packed 36-byte
 per-process header defined by
-`wasm_posix_shared::process_snapshot_wire`, returns `ENOSPC` before any write
+`kandelo_shared::process_snapshot_wire`, returns `ENOSPC` before any write
 when the supplied allocation is short, and constructs only the exact required
 output slice on success. Generated TypeScript constants and the ABI snapshot
 pin the same count/header sizes and every field offset; the host fails closed
@@ -2239,7 +2239,7 @@ Structural changes (recorded in the snapshot):
     - `kernel_shared_mapping_sysv_track`, `_sysv_sync_segment`,
       `_sysv_publish_mapping`, `_sysv_drop_mapping`: `shmat` and `shmdt`.
 - **New errno values** `EDOM` (33), `EPROTO` (71), and `ENOEXEC` (8) join
-  `wasm_posix_shared::Errno`, and `host/src/generated/abi.ts` gains a
+  `kandelo_shared::Errno`, and `host/src/generated/abi.ts` gains a
   generated `ERRNO` table and `KANDELO_REFERENCE_EPOCH_SECONDS`.
 
 Host imports (not in the structural snapshot, so listed here): the kernel
@@ -3356,7 +3356,7 @@ return `i32`: `host_gbm_bo_unbind`, `host_gbm_bo_destroy`,
 `host_gl_unbind`, `host_kms_rmfb` and `host_kms_drop_master`. They were
 void, so a host that failed to release a buffer, framebuffer, grant or GL
 session was indistinguishable from one that succeeded. The only value a
-host may return is `wasm_posix_shared::dri_cleanup_status::COMPLETE`
+host may return is `kandelo_shared::dri_cleanup_status::COMPLETE`
 (`0`). A host that cannot finish reports a fatal host fault by throwing
 out of the import, which stops the kernel instance; the kernel traps on
 any other returned value. An earlier revision of this unpublished contract
@@ -3802,7 +3802,7 @@ and does not itself change the ABI.
   filter lists in `shared::abi::EXPORT_DENY_*` are themselves in the
   snapshot, so at least those are self-tracking.)
 - **Host-side assumptions not reflected in Rust-owned ABI metadata.**
-  Process memory layout constants should live in `wasm-posix-shared`,
+  Process memory layout constants should live in `kandelo-shared`,
   flow through generated TypeScript, and appear in
   `process_memory_layout`. Host-only constants outside that path are not
   protected by the ABI check.
@@ -4273,7 +4273,7 @@ built by `crates/kernel/build/private_module.rs`) and exports its location
 through the required exports `kernel_retirement_checks_module32_ptr` and
 `kernel_retirement_checks_module32_len`. The host keeps
 a **retirement word** in the eight bytes after each thread's channel
-(`wasm_posix_shared::retirement`), in the channel's last page, which nothing
+(`kandelo_shared::retirement`), in the channel's last page, which nothing
 used. It stores the channel's address there when it prepares the channel. When
 it retires a thread that runs guest code, it stores the reason in the four
 bytes after the word and then clears the word. A JavaScriptCore host runs the
@@ -4990,7 +4990,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 A program's Worker runs its side of `fork` in its own instance of the kernel:
 the `kernel_fork_core_*` exports, whose operations and steps are in
-`wasm_posix_shared::fork_core`. So far that is the list of changed table pages
+`kandelo_shared::fork_core`. So far that is the list of changed table pages
 and the copying of tables to a program's other threads. The kernel imports
 `host_proc_map` and `host_proc_unmap`, which map memory in the calling program;
 the kernel Worker answers them with `-ENOSYS`.
@@ -5013,7 +5013,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 A call that transfers data waits in the kernel, whatever it transfers to and
 whichever thread makes it. `kernel_handle_guest_call(scratch, capacity, pid)`
 replaces `kernel_handle_guest_io`. It serves the calls that
-`wasm_posix_shared::host_abi::GUEST_CALLS` lists, takes their argument words as
+`kandelo_shared::host_abi::GUEST_CALLS` lists, takes their argument words as
 the program wrote them, and has no retry token: a call that has to wait is
 answered with `PARKED_ERRNO` and later through `kernel_drain_wait_completions`,
 and `EAGAIN` is always the program's answer.
@@ -5102,7 +5102,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 program in one entry: it binds the task, notes the call in the trace, runs it
 with its arguments from the program or from a record, prepares the delivery
 record of a caught signal, and settles what the call changed for others. Its
-options and answers are in `wasm_posix_shared::abi::serve_call`.
+options and answers are in `kandelo_shared::abi::serve_call`.
 
 It replaces `kernel_handle_guest_call`, `kernel_handle_channel_record`,
 `kernel_handle_channel_record_complete` and `kernel_wait_park_followup`.
@@ -5129,7 +5129,7 @@ The kernel carries a third module for its hosts, the network gateway
 (`crates/kandelo-net`), at `kernel_net_gateway_module32_ptr` and `_len`. It
 speaks HTTP with a guest program and asks its host to make the web requests. A
 browser machine's kernel Worker instantiates it on a private memory; its
-interface is `wasm_posix_shared::net_gateway`. Hosts that open real connections
+interface is `kandelo_shared::net_gateway`. Hosts that open real connections
 do not need it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
@@ -5149,7 +5149,7 @@ The kernel sends the host's HTTP requests to servers in the machine:
 `kernel_host_request_write` takes the request, `kernel_host_request_read` hands
 out the response, and `kernel_host_request_close` ends it. A device notice of
 kind `KIND_HOST_REQUEST` says when to go on. The layouts are in
-`wasm_posix_shared::host_request_wire`.
+`kandelo_shared::host_request_wire`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
 
@@ -5263,7 +5263,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 The kernel carries the module that makes the calls of WASI Preview 1 programs
 (`crates/wasi`), at `kernel_wasi_module32_ptr` and `_len`. A host instantiates
 it on the memory of a program that imports `wasi_snapshot_preview1`, with the
-imports that `wasm_posix_shared::wasi` names, calls its `kandelo_wasi_start`,
+imports that `kandelo_shared::wasi` names, calls its `kandelo_wasi_start`,
 and gives the program its other exports. The JavaScript hosts did this
 translation themselves before; a host without one could not run such programs.
 
@@ -5339,7 +5339,7 @@ The kernel carries the reader of Wasm files (`crates/wasm-artifact`), at
 `kernel_wasm_reader_module32_ptr` and `_len`. The JavaScript hosts ask it once
 for each program what it imports, with which types, and whether it may run, and
 give the answer to every Worker that runs the program. Its interface is
-`wasm_posix_shared::wasm_reader`.
+`kandelo_shared::wasm_reader`.
 
 `kernel_set_program_contract(first, second, third, fourth)` tells the kernel the
 32 bytes of its own `kandelo.abi.contract` stamp, before the first program.
@@ -5453,7 +5453,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 ### Host adapter 169
 
-The answers of the reader of Wasm files changed (`wasm_posix_shared::wasm_reader`,
+The answers of the reader of Wasm files changed (`kandelo_shared::wasm_reader`,
 version 4). A program's facts say which rules hold for the libraries that it loads,
 and a library's facts say why each kind of program refuses it. The rules are in
 `crates/wasm-artifact/src/loading.rs`; the JavaScript dynamic linker had them before.
@@ -5557,7 +5557,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 The reader of Wasm files also reads a program's function names and debug map
 (`wr_debug`), and makes the packet of `kandelo.stack.v1` and `.v2` from an engine's
-text of the stack (`wr_text`, `wr_stack`; `wasm_posix_shared::wasm_reader`,
+text of the stack (`wr_text`, `wr_stack`; `kandelo_shared::wasm_reader`,
 version 6). An instance for the whole computer does this in the generator Worker.
 The packets are as before.
 
@@ -5604,7 +5604,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 ### Host adapter 180
 
 The kernel keeps the list of the shared libraries that a process has loaded, and
-the changes of its function table (`wasm_posix_shared::libraries`). Workers read and
+the changes of its function table (`kandelo_shared::libraries`). Workers read and
 change it with request 608, `extension_requests::LIBRARIES`, with the first 32 KiB of
 their channel's data area as the buffer. Before, the host kept the list as records
 in the program's memory. `DLOPEN_HEAD_OFFSET_*`, the word that pointed at them, is
@@ -5757,7 +5757,7 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 
 `kernel_settle(completing)` replaces `kernel_settle_wakeup_events` and
 `kernel_drain_wakeup_events`. It settles every wait in the kernel and returns
-what is left for the host (`wasm_posix_shared::settled`): `COMPLETIONS`, to
+what is left for the host (`kandelo_shared::settled`): `COMPLETIONS`, to
 collect wait completions and arm the kernel's timer anew, `NOTICES`, to take
 device notices, and `NOT_SHARED`, as before. The host does that and calls it
 again, until it returns 0. The records about what became ready are gone, because
@@ -6211,3 +6211,13 @@ Every program, library and disk image must be built again. Kandelo refuses
 older programs before they run, and says so. This includes programs that were
 built while ABI 57 was in development: they have the number 57, but another
 digest.
+
+### The times of an open file and host adapter 217
+
+`host_futimens(handle, atime_sec, atime_nsec, mtime_sec, mtime_nsec)` sets both
+times of an open host file or directory, as `host_utimensat` does for a name.
+The kernel used `host_utimensat` with the name the file had when it was opened,
+which failed once the file had no such name, and changed another file that had
+taken it.
+
+Programs keep ABI 57. Rebuild the kernel and host together.

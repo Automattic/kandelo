@@ -741,8 +741,9 @@ them what guests set, by device and inode, so every name and open handle of a
 file agrees. The host's file keeps its mode unless the mount asks for guest
 modes (`nativePermissions`), but its change time moves, so that it comes from
 the clock that stamps the file's other times. Times a guest set hold until the
-host's own times show that the file was used or changed. What guests set is
-gone when the computer stops.
+host's own times show that the file was used or changed. An open file keeps
+what guests set on it when its last name is removed. What guests set is gone
+when the computer stops.
 
 For `sendfile`, `copy_file_range`, and `splice` into such an append
 destination, the source is staged without publishing its cursor or consuming

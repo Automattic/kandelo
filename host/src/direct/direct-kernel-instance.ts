@@ -248,6 +248,7 @@ export interface HostLookupImports extends ReturnType<typeof directoryImports<nu
   host_pwrite(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
   host_fstat(handle: bigint, stat: number): number;
   host_fchmod(handle: bigint, mode: number): number;
+  host_futimens(handle: bigint, atimeSec: bigint, atimeNsec: bigint, mtimeSec: bigint, mtimeNsec: bigint): number;
   host_ftruncate(handle: bigint, length: bigint): number;
 }
 type HostLookupImportsFactory = (
@@ -653,6 +654,8 @@ function instantiateKernel(source: DirectKernelPreparation): ThreadKernelInstanc
       lookUp(-ENOSYS, (host) => host.host_fchmodat(...call)),
     host_fchmod: (...call: Parameters<HostLookupImports["host_fchmod"]>) =>
       lookUp(-ENOSYS, (host) => host.host_fchmod(...call)),
+    host_futimens: (...call: Parameters<HostLookupImports["host_futimens"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_futimens(...call)),
     host_utimensat: (...call: Parameters<HostLookupImports["host_utimensat"]>) =>
       lookUp(-ENOSYS, (host) => host.host_utimensat(...call)),
     host_ftruncate: (...call: Parameters<HostLookupImports["host_ftruncate"]>) =>

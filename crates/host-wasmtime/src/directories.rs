@@ -682,16 +682,20 @@ pub fn link(linker: &mut Linker<KernelHost>) -> anyhow::Result<()> {
          -> i32 {
             done32((|| {
                 let name = name(&kernel, at, len)?;
-                let time = |tv_sec, tv_nsec: i64| Timespec {
-                    tv_sec,
-                    tv_nsec: tv_nsec as _,
-                };
-                let times = Timestamps {
-                    last_access: time(atime, atime_ns),
-                    last_modification: time(mtime, mtime_ns),
-                };
+                let times = timestamps(atime, atime_ns, mtime, mtime_ns);
                 let dir = kernel.data().directories.fd(dir)?;
                 native::utimensat(dir, &*name, &times, AtFlags::SYMLINK_NOFOLLOW).map_err(errno)?;
+                Ok(0)
+            })())
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_futimens",
+        |kernel: Kernel<'_>, handle: i64, atime: i64, atime_ns: i64, mtime: i64, mtime_ns: i64| -> i32 {
+            done32((|| {
+                let file = kernel.data().directories.fd(handle)?;
+                native::futimens(file, &timestamps(atime, atime_ns, mtime, mtime_ns)).map_err(errno)?;
                 Ok(0)
             })())
         },
@@ -749,6 +753,11 @@ pub fn link(linker: &mut Linker<KernelHost>) -> anyhow::Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn timestamps(atime: i64, atime_ns: i64, mtime: i64, mtime_ns: i64) -> Timestamps {
+    let time = |tv_sec, tv_nsec: i64| Timespec { tv_sec, tv_nsec: tv_nsec as _ };
+    Timestamps { last_access: time(atime, atime_ns), last_modification: time(mtime, mtime_ns) }
 }
 
 pub fn fstat(kernel: &Kernel<'_>, handle: i64, out: u32) -> i32 {

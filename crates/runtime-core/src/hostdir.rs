@@ -397,7 +397,12 @@ pub fn lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
 
 /// `fstat(2)` on a handle of a host file or directory.
 pub fn fstat(host: &mut dyn HostIO, handle: i64) -> Result<WasmStat, Errno> {
-    host.host_fstat(handle).map(metadata::present)
+    host.host_fstat(handle).map(|native| metadata::present_open(handle, native))
+}
+
+/// The host closed `handle`. Every close of a host handle reports it here.
+pub fn closed(handle: i64) {
+    metadata::closed(handle);
 }
 
 /// `fstat(2)` on the handle of a file just created for a guest with this mode
@@ -411,7 +416,7 @@ pub fn fstat_created(
 ) -> Result<WasmStat, Errno> {
     let native = host.host_fstat(handle)?;
     metadata::created(&native, mode, uid, gid);
-    Ok(metadata::present(native))
+    Ok(metadata::present_open(handle, native))
 }
 
 /// Where a path walk stands on a foreign mount after it looked up a
@@ -852,7 +857,7 @@ fn remove(host: &mut dyn HostIO, dir: i64, name: &[u8], flags: u32) -> Result<()
     };
     host.host_unlinkat(dir, name, flags)?;
     if let Some(entry) = entry.filter(|entry| is_directory(entry) || entry.st_nlink <= 1) {
-        metadata::forget(&entry);
+        metadata::forget_name(&entry);
     }
     Ok(())
 }
@@ -889,7 +894,7 @@ pub fn rename(host: &mut dyn HostIO, old_path: &[u8], new_path: &[u8]) -> Result
         });
         host.host_renameat(od, on, nd, nn)?;
         if let Some(replaced) = replaced.filter(|entry| is_directory(entry) || entry.st_nlink <= 1) {
-            metadata::forget(&replaced);
+            metadata::forget_name(&replaced);
         }
         Ok(())
     })?;
@@ -1032,6 +1037,22 @@ pub fn set_times(
         metadata::set_times(&native, accessed, modified);
         Ok(())
     })
+}
+
+/// `futimens(2)`. `path` is a name the file had when it was opened. It only
+/// says which mount the file is on.
+pub fn futimens(
+    host: &mut dyn HostIO,
+    handle: i64,
+    path: &[u8],
+    accessed: (i64, u32),
+    modified: (i64, u32),
+) -> Result<(), Errno> {
+    check_writable(path)?;
+    host.host_futimens(handle, accessed.0, accessed.1.into(), modified.0, modified.1.into())?;
+    let native = host.host_fstat(handle)?;
+    metadata::set_times(&native, accessed, modified);
+    Ok(())
 }
 
 /// `ftruncate(2)`.

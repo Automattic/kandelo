@@ -475,6 +475,19 @@ describe.skipIf(process.platform === "win32")("modes", () => {
     expect(permissions("file")).toBe(mode);
   });
 
+  it("sets the times of an open file that was renamed", () => {
+    const { io, dir } = mounted();
+    const handle = io.openat(dir, "before", O_WRONLY | CREATE, 0o644);
+    io.renameat(dir, "before", dir, "after");
+    writeFileSync(join(root, "before"), "another file");
+    io.futimens(handle, -5, 0, 1000, 500_000_000);
+    expect(native("after").atimeMs).toBe(-5000n);
+    expect(native("after").mtimeMs).toBe(1_000_500n);
+    expect(native("before").mtimeMs).not.toBe(1_000_500n);
+    io.futimens(dir, 7, 0, 8, 0);
+    expect(native(".").mtimeMs).toBe(8000n);
+  });
+
   it("says when it could not, so that the kernel stamps the change", () => {
     const { io, dir } = mounted();
     writeFileSync(join(root, "setuid"), "");
