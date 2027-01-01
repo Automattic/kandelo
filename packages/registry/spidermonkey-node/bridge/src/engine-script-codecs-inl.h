@@ -1170,11 +1170,27 @@ Local<UnboundScript> Script::GetUnboundScript(){
 int Script::ScriptId()const{return int(StencilSource(ScriptRecord(*this))->id());}
 Local<Value> Script::GetResourceName(){return NativeScriptValue(ScriptRecord(*this),ScriptResource);}
 
+namespace {
+// V8 throws when a buffer's bytes cannot be allocated, and ends the process
+// only when its own heap is full. SpiderMonkey reports both as out of memory,
+// which the bridge treats as fatal.
+void ReportNodeBufferAllocationFailure(JSContext* cx) {
+  const auto format = [](void*, unsigned) -> const JSErrorFormatString* {
+    static constexpr auto error = NodeDiagnosticFormat(
+        "NodeArrayBufferAllocationFailed",
+        node_diagnostics::kArrayBufferAllocationFailed);
+    return &error;
+  };
+  JS_ReportErrorNumberUTF8(cx, format, nullptr, 0);
+}
+}  // namespace
+
 void bridge::InitializeNativeDiagnosticFormats(JSContext* cx) {
   JS::ContextOptionsRef(cx)
       .setDynamicScriptErrorFormat(NodeParserErrorFormat<false>)
       .setModuleResolutionErrorFormatter(FormatNodeModuleResolutionDiagnostic)
-      .setCompileErrorFormatter(FormatNodeCompileError);
+      .setCompileErrorFormatter(FormatNodeCompileError)
+      .setBufferAllocationFailureReporter(ReportNodeBufferAllocationFailure);
 }
 
 }

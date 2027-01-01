@@ -103,6 +103,17 @@ struct NativeMemoryServices {
     JS::PrepareForFullGC(data.cx);JS::NonIncrementalGC(data.cx,options,reason);
     if(data.state->cppHeap)data.state->cppHeap->DrainRetired();
   }
+  // V8 collects all available garbage before it reports that a buffer does not
+  // fit. The engine asks its embedding to do that for large allocations. The
+  // request comes from inside an allocation, so retired native records wait
+  // for the next safe point, as they do after NearLimit.
+  static void CollectForLargeAllocation(Isolate* isolate){
+    auto& data=Data(isolate);
+    if(!data.memoryServicesInstalled||data.gcCallbackDepth||JS::RuntimeHeapIsBusy())return;
+    PreserveNativeFailure failure(data.cx);NativeCallbackEntry callback(*data.state);
+    Isolate::DisallowJavascriptExecutionScope noJavascript(isolate,Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+    JS::PrepareForFullGC(data.cx);JS::NonIncrementalGC(data.cx,JS::GCOptions::Shrink,JS::GCReason::MEM_PRESSURE);
+  }
   static void LowMemory(Isolate* isolate){
     Collect(isolate,GCCallbackFlags(kGCCallbackFlagCollectAllAvailableGarbage|kGCCallbackFlagCollectAllExternalMemory),
             JS::GCOptions::Shrink,JS::GCReason::MEM_PRESSURE);
@@ -164,6 +175,19 @@ struct NativeMemoryServices {
     CHECK(row!=list.end());(*row)->active=false;list.erase(row);
   }
 };
+void bridge::CollectForLargeAllocation(){
+  // Threads with no Isolate, such as the engine's helpers, collect nothing.
+  if(auto* isolate=Isolate::TryGetCurrent())NativeMemoryServices::CollectForLargeAllocation(isolate);
+}
+bool bridge::CollectForSharedBuffer(JSContext* cx,size_t bytes){
+  // The same steps and threshold as JSRuntime::onOutOfMemoryCanGC, which the
+  // engine uses for an ArrayBuffer but not for a shared one.
+  if(bytes<JSRuntime::LARGE_ALLOCATION||JS::RuntimeHeapIsBusy())return false;
+  CollectForLargeAllocation();
+  // Dropped buffers may still be waiting for the background sweeper.
+  cx->runtime()->gc.onOutOfMallocMemory();
+  return true;
+}
 void Isolate::AddGCPrologueCallback(GCCallback callback,GCType filter){NativeMemoryServices::Add(this,true,callback,nullptr,nullptr,filter);}
 void Isolate::AddGCPrologueCallback(GCCallbackWithData callback,void* data,GCType filter){NativeMemoryServices::Add(this,true,nullptr,callback,data,filter);}
 void Isolate::AddGCEpilogueCallback(GCCallback callback,GCType filter){NativeMemoryServices::Add(this,false,callback,nullptr,nullptr,filter);}

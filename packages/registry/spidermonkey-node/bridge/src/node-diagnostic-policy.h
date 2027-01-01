@@ -144,6 +144,8 @@ inline constexpr Format kStrictReadOnlyProperty{
     ErrorKind::Type};
 inline constexpr Format kInvalidArrayBufferLength{
     "Invalid array buffer length", 0, ErrorKind::Range};
+inline constexpr Format kArrayBufferAllocationFailed{
+    "Array buffer allocation failed", 0, ErrorKind::Range};
 inline constexpr Format kInvalidArrayBufferMaxLength{
     "Invalid array buffer max length", 0, ErrorKind::Range};
 

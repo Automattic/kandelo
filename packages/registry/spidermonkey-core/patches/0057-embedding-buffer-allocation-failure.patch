@@ -1,0 +1,211 @@
+# Kandelo patch rationale (embedding buffer allocation failure)
+#
+# Purpose: two optional JS::ContextOptions hooks for a buffer whose bytes
+# cannot be allocated. With neither installed, the engine behaves as upstream.
+#   - setBufferAllocationFailureReporter chooses the exception for an
+#     ArrayBuffer or SharedArrayBuffer. Without it the engine reports out of
+#     memory.
+#   - setSharedBufferAllocationRetry lets the embedding release memory, and
+#     then ask the engine to try a SharedArrayBuffer's bytes once more.
+#     Without it the first failure is final.
+#
+# Reason: the engine reports such a failure as out of memory, the same as
+# when it cannot allocate its own cells. An embedding that ends the process
+# when the JavaScript heap is exhausted, as Node does, then also ended it for
+# one large buffer, although the heap was sound. The report reaches the
+# embedding's out-of-memory callback without saying which allocation failed.
+#
+# An ArrayBuffer already gets a second try after the embedding's
+# large-allocation callback. A SharedArrayBuffer does not, so a program that
+# had dropped its large shared buffers could be told that a new one does not
+# fit.
+#
+# Justification: only the functions that allocate the contents know that the
+# failure was a buffer's bytes, and only they can try again. Failures to
+# allocate the object or its metadata stay out of memory. The engine keeps no
+# policy: the wording, which sizes deserve a second try and how to release
+# memory all belong to the embedding. The Node compatibility test "throws a
+# RangeError for a buffer that does not fit in memory" covers both hooks.
+#
+# Exit condition: remove when upstream separates failed buffer contents from
+# engine memory exhaustion, and gives shared buffers the ArrayBuffer path's
+# second try.
+#
+--- a/js/public/ContextOptions.h
++++ b/js/public/ContextOptions.h
+@@ -28,6 +28,16 @@ using ModuleResolutionErrorFormatter = bool (*)(
+ // exception. It may replace the report's message, position and line of context.
+ using CompileErrorFormatter = bool (*)(JSContext* cx, JSErrorReport* report);
+ 
++// Called when the bytes of an ArrayBuffer or SharedArrayBuffer cannot be
++// allocated, in place of the context's out-of-memory report. It must leave an
++// exception pending.
++using BufferAllocationFailureReporter = void (*)(JSContext* cx);
++
++// Called when the nbytes of a SharedArrayBuffer cannot be allocated. It may
++// collect garbage. It returns whether it released memory, so that the engine
++// should try the allocation once more. It must not leave an exception pending.
++using SharedBufferAllocationRetry = bool (*)(JSContext* cx, size_t nbytes);
++
+ class JS_PUBLIC_API ContextOptions {
+  public:
+   // clang-format off
+@@ -219,6 +229,27 @@ class JS_PUBLIC_API ContextOptions {
+     return *this;
+   }
+ 
++  // Optional report for a buffer whose bytes cannot be allocated.
++  BufferAllocationFailureReporter bufferAllocationFailureReporter() const {
++    return bufferAllocationFailureReporter_;
++  }
++  ContextOptions& setBufferAllocationFailureReporter(
++      BufferAllocationFailureReporter reporter) {
++    bufferAllocationFailureReporter_ = reporter;
++    return *this;
++  }
++
++  // Optional second try for a SharedArrayBuffer whose bytes cannot be
++  // allocated. Without one, the first failure is final.
++  SharedBufferAllocationRetry sharedBufferAllocationRetry() const {
++    return sharedBufferAllocationRetry_;
++  }
++  ContextOptions& setSharedBufferAllocationRetry(
++      SharedBufferAllocationRetry retry) {
++    sharedBufferAllocationRetry_ = retry;
++    return *this;
++  }
++
+   PrefableCompileOptions& compileOptions() { return compileOptions_; }
+   const PrefableCompileOptions& compileOptions() const {
+     return compileOptions_;
+@@ -250,6 +281,8 @@ class JS_PUBLIC_API ContextOptions {
+   JSErrorCallback dynamicScriptErrorFormat_ = nullptr;
+   ModuleResolutionErrorFormatter moduleResolutionErrorFormatter_ = nullptr;
+   CompileErrorFormatter compileErrorFormatter_ = nullptr;
++  BufferAllocationFailureReporter bufferAllocationFailureReporter_ = nullptr;
++  SharedBufferAllocationRetry sharedBufferAllocationRetry_ = nullptr;
+ };
+ 
+ JS_PUBLIC_API ContextOptions& ContextOptionsRef(JSContext* cx);
+--- a/js/src/vm/ArrayBufferObject.cpp
++++ b/js/src/vm/ArrayBufferObject.cpp
+@@ -32,6 +32,7 @@
+ #include "gc/Memory.h"
+ #include "jit/InlinableNatives.h"
+ #include "js/ArrayBuffer.h"
++#include "js/ContextOptions.h"  // JS::ContextOptionsRef
+ #include "js/Conversions.h"
+ #include "js/experimental/TypedData.h"  // JS_IsArrayBufferViewObject
+ #include "js/friend/ErrorMessages.h"    // js::GetErrorMessage, JSMSG_*
+@@ -1253,6 +1254,15 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+ 
+ using ArrayBufferContents = UniquePtr<uint8_t[], JS::FreePolicy>;
+ 
++void js::ReportBufferAllocationFailure(JSContext* cx) {
++  if (JS::BufferAllocationFailureReporter reporter =
++          JS::ContextOptionsRef(cx).bufferAllocationFailureReporter()) {
++    reporter(cx);
++    return;
++  }
++  ReportOutOfMemory(cx);
++}
++
+ static ArrayBufferContents AllocateUninitializedArrayBufferContents(
+     JSContext* cx, size_t nbytes) {
+   // First attempt a normal allocation.
+@@ -1266,7 +1276,7 @@ static ArrayBufferContents AllocateUninitializedArrayBufferContents(
+     if (!p) {
+       MOZ_DIAGNOSTIC_ASSERT(!cx->brittleMode,
+                             "OOM in AllocateUninitializedArrayBufferContents");
+-      ReportOutOfMemory(cx);
++      ReportBufferAllocationFailure(cx);
+     }
+   }
+ 
+@@ -1284,7 +1294,7 @@ static ArrayBufferContents AllocateArrayBufferContents(JSContext* cx,
+     p = static_cast<uint8_t*>(cx->runtime()->onOutOfMemoryCanGC(
+         js::AllocFunction::Calloc, js::ArrayBufferContentsArena, nbytes));
+     if (!p) {
+-      ReportOutOfMemory(cx);
++      ReportBufferAllocationFailure(cx);
+     }
+   }
+ 
+@@ -1305,7 +1315,7 @@ static ArrayBufferContents ReallocateArrayBufferContents(JSContext* cx,
+         js::AllocFunction::Realloc, js::ArrayBufferContentsArena, newSize,
+         old));
+     if (!p) {
+-      ReportOutOfMemory(cx);
++      ReportBufferAllocationFailure(cx);
+     }
+   }
+ 
+--- a/js/src/vm/ArrayBufferObject.h
++++ b/js/src/vm/ArrayBufferObject.h
+@@ -37,6 +37,10 @@ namespace wasm {
+ struct MemoryDesc;
+ }  // namespace wasm
+ 
++// Report that the bytes of an ArrayBuffer or SharedArrayBuffer could not be
++// allocated: as the embedding asked, or as out of memory.
++void ReportBufferAllocationFailure(JSContext* cx);
++
+ // Create a new mapping of size `mappedSize` with an initially committed prefix
+ // of size `initialCommittedSize`.  Both arguments denote bytes and must be
+ // multiples of the page size, with `initialCommittedSize` <= `mappedSize`.
+--- a/js/src/vm/SharedArrayObject.cpp
++++ b/js/src/vm/SharedArrayObject.cpp
+@@ -13,6 +13,7 @@
+ #include "gc/Memory.h"
+ #include "jit/AtomicOperations.h"
+ #include "jit/InlinableNatives.h"
++#include "js/ContextOptions.h"        // JS::ContextOptionsRef
+ #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+ #include "js/Prefs.h"
+ #include "js/PropertySpec.h"
+@@ -691,13 +692,32 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+   return true;
+ }
+ 
++// Allocate the shared bytes. An embedding may release memory and ask for a
++// second try before the failure is reported.
++static SharedArrayRawBuffer* AllocateBufferContents(JSContext* cx,
++                                                    bool isGrowable,
++                                                    size_t length,
++                                                    size_t maxLength) {
++  auto* buffer = SharedArrayRawBuffer::Allocate(isGrowable, length, maxLength);
++  if (!buffer) {
++    JS::SharedBufferAllocationRetry retry =
++        JS::ContextOptionsRef(cx).sharedBufferAllocationRetry();
++    if (retry && retry(cx, maxLength)) {
++      buffer = SharedArrayRawBuffer::Allocate(isGrowable, length, maxLength);
++    }
++  }
++  if (!buffer) {
++    ReportBufferAllocationFailure(cx);
++  }
++  return buffer;
++}
++
+ FixedLengthSharedArrayBufferObject* SharedArrayBufferObject::New(
+     JSContext* cx, size_t length, HandleObject proto) {
+   bool isGrowable = false;
+   size_t maxLength = length;
+-  auto* buffer = SharedArrayRawBuffer::Allocate(isGrowable, length, maxLength);
++  auto* buffer = AllocateBufferContents(cx, isGrowable, length, maxLength);
+   if (!buffer) {
+-    js::ReportOutOfMemory(cx);
+     return nullptr;
+   }
+ 
+@@ -719,9 +739,8 @@ FixedLengthSharedArrayBufferObject* SharedArrayBufferObject::New(
+ GrowableSharedArrayBufferObject* SharedArrayBufferObject::NewGrowable(
+     JSContext* cx, size_t length, size_t maxLength, HandleObject proto) {
+   bool isGrowable = true;
+-  auto* buffer = SharedArrayRawBuffer::Allocate(isGrowable, length, maxLength);
++  auto* buffer = AllocateBufferContents(cx, isGrowable, length, maxLength);
+   if (!buffer) {
+-    js::ReportOutOfMemory(cx);
+     return nullptr;
+   }
+ 
