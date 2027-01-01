@@ -14151,10 +14151,15 @@ fn ipv4_multicast_interface_matches(interface_addr: [u8; 4], ingress_interface: 
     }
 }
 
-fn udp_reuse_addr(sock: &crate::socket::SocketInfo) -> bool {
-    use wasm_posix_shared::socket::{SOL_SOCKET, SO_REUSEADDR};
+fn udp_port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sharing, Errno> {
+    use wasm_posix_shared::socket::{SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT};
 
-    sock.get_option(SOL_SOCKET, SO_REUSEADDR).unwrap_or(0) != 0
+    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+    let is_set = |option| sock.get_option(SOL_SOCKET, option).unwrap_or(0) != 0;
+    Ok(crate::ports::Sharing {
+        address: is_set(SO_REUSEADDR),
+        port_of_user: is_set(SO_REUSEPORT).then(|| proc.effective_uid()),
+    })
 }
 
 fn bump_ephemeral_port(proc: &mut Process) {
@@ -14198,17 +14203,14 @@ fn udp_bind_socket(
         return Err(Errno::EADDRNOTAVAIL);
     }
 
-    let reuse_addr = {
-        let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        udp_reuse_addr(&sock)
-    };
+    let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, reuse_addr))?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
     } else {
         port
     };
     let endpoint = proc.sockets.endpoint(sock_idx)?;
-    hold(Transport::Udp, endpoint, addr, assigned_port, reuse_addr)?;
+    hold(Transport::Udp, endpoint, addr, assigned_port, sharing)?;
     if !is_loopback_addr(addr) {
         if let Err(e) = crate::ports::host_udp(host, endpoint, addr, assigned_port) {
             crate::ports::give_up(endpoint);
@@ -14826,23 +14828,13 @@ fn udp6_bind_socket(
         return Err(Errno::EADDRNOTAVAIL);
     }
 
-    let reuse_addr = proc
-        .sockets
-        .get(sock_idx)
-        .and_then(|sock| {
-            sock.get_option(
-                wasm_posix_shared::socket::SOL_SOCKET,
-                wasm_posix_shared::socket::SO_REUSEADDR,
-            )
-        })
-        .unwrap_or(0)
-        != 0;
+    let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, reuse_addr))?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
     } else {
         port
     };
-    hold(Transport::Udp, proc.sockets.endpoint(sock_idx)?, addr, assigned_port, reuse_addr)?;
+    hold(Transport::Udp, proc.sockets.endpoint(sock_idx)?, addr, assigned_port, sharing)?;
 
     let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.bind_addr6 = addr;
@@ -16191,11 +16183,11 @@ pub fn sys_bind(
             }
 
             let assigned_port = if port == 0 {
-                allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Tcp, ip, candidate, false))?
+                allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Tcp, ip, candidate, Default::default()))?
             } else {
                 port
             };
-            hold(Transport::Tcp, proc.sockets.endpoint(sock_idx)?, ip, assigned_port, false)?;
+            hold(Transport::Tcp, proc.sockets.endpoint(sock_idx)?, ip, assigned_port, Default::default())?;
             let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.bind_addr = ip;
             sock.bind_port = assigned_port;
@@ -16219,8 +16211,8 @@ pub fn sys_bind(
             drop(sock);
             let assigned_port = if port == 0 {
                 allocate_ephemeral_bind_port(proc, |candidate| {
-                    is_free(Transport::Tcp, ip, candidate, false)
-                        && (!dual_stack || is_free(Transport::Tcp, [0; 4], candidate, false))
+                    is_free(Transport::Tcp, ip, candidate, Default::default())
+                        && (!dual_stack || is_free(Transport::Tcp, [0; 4], candidate, Default::default()))
                 })?
             } else {
                 port
@@ -16232,9 +16224,9 @@ pub fn sys_bind(
             // AF_INET bind to the same port. Specific ::1 binds stay IPv6-only
             // and can coexist with 127.0.0.1.
             let endpoint = proc.sockets.endpoint(sock_idx)?;
-            hold(Transport::Tcp, endpoint, ip, assigned_port, false)?;
+            hold(Transport::Tcp, endpoint, ip, assigned_port, Default::default())?;
             if dual_stack {
-                if let Err(err) = hold(Transport::Tcp, endpoint, [0; 4], assigned_port, false) {
+                if let Err(err) = hold(Transport::Tcp, endpoint, [0; 4], assigned_port, Default::default()) {
                     crate::ports::give_up(endpoint);
                     return Err(err);
                 }
@@ -34167,7 +34159,7 @@ pub(crate) mod tests {
 
         // Only the message has the server now. Its port is taken, and it
         // still takes connections.
-        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, Default::default()));
         let Passing { sender, host, .. } = &mut passing;
         let late = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
         sys_connect(sender, host, late, &loopback(PORT)).unwrap();
@@ -34183,7 +34175,7 @@ pub(crate) mod tests {
             passing.close_received(connection);
         }
         passing.close_received(received);
-        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, Default::default()));
     }
 
     #[test]
@@ -34239,7 +34231,7 @@ pub(crate) mod tests {
             assert_eq!(&data, expected);
         }
         passing.close_received(received);
-        assert!(is_free(Transport::Udp, [127, 0, 0, 1], PORT, false));
+        assert!(is_free(Transport::Udp, [127, 0, 0, 1], PORT, Default::default()));
     }
 
     #[test]
@@ -34254,10 +34246,10 @@ pub(crate) mod tests {
         sys_bind(sender, host, listener, &loopback(PORT)).unwrap();
         sys_listen(sender, host, listener, 1).unwrap();
         passing.send_away(listener);
-        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, Default::default()));
         let receive = passing.receive;
         passing.close_received(receive);
-        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, Default::default()));
     }
 
     #[test]

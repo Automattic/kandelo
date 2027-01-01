@@ -26,8 +26,23 @@ pub(crate) struct Held<A> {
     socket: SocketTransfer,
     address: A,
     port: u16,
-    /// Other sockets that also set this may hold the same port.
-    shared: bool,
+    sharing: Sharing,
+}
+
+/// With which other sockets a socket shares its port. Both have to agree.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sharing {
+    /// `SO_REUSEADDR`: with any other that set it.
+    pub address: bool,
+    /// `SO_REUSEPORT`: with any other that set it and is of the same effective
+    /// user, so that nobody can take a part of another user's datagrams.
+    pub port_of_user: Option<u32>,
+}
+
+impl Sharing {
+    fn agrees(self, other: Self) -> bool {
+        (self.address && other.address) || (self.port_of_user.is_some() && self.port_of_user == other.port_of_user)
+    }
 }
 
 pub(crate) type Table<A> = IoBuffer<Held<A>>;
@@ -94,10 +109,10 @@ impl Drop for Holder {
     }
 }
 
-pub(crate) fn is_free<A: Address>(transport: Transport, address: A, port: u16, shared: bool) -> bool {
+pub(crate) fn is_free<A: Address>(transport: Transport, address: A, port: u16, sharing: Sharing) -> bool {
     A::table(transport).iter().all(|held| {
         held.port != port
-            || (held.shared && shared)
+            || held.sharing.agrees(sharing)
             || (held.address != A::ANY && address != A::ANY && held.address != address)
     })
 }
@@ -107,17 +122,17 @@ pub(crate) fn hold<A: Address>(
     socket: &SocketEndpoint,
     address: A,
     port: u16,
-    shared: bool,
+    sharing: Sharing,
 ) -> Result<(), Errno> {
     if port == 0 {
         return Err(Errno::EINVAL);
     }
-    if !is_free(transport, address, port, shared) {
+    if !is_free(transport, address, port, sharing) {
         return Err(Errno::EADDRINUSE);
     }
     let owner = socket.borrow().endpoint_id;
     A::table(transport).try_reserve(1)?;
-    A::table(transport).push(Held { owner, socket: socket.downgrade(), address, port, shared });
+    A::table(transport).push(Held { owner, socket: socket.downgrade(), address, port, sharing });
     socket.port_holder().0.set(Some(owner));
     if transport == Transport::Udp {
         crate::outside_pipes::mark_session();
@@ -234,6 +249,8 @@ mod tests {
     use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_connect, sys_getsockname, sys_listen, sys_socket};
     use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
 
+    const ALONE: Sharing = Sharing { address: false, port_of_user: None };
+    const REUSE_ADDRESS: Sharing = Sharing { address: true, port_of_user: None };
     const LOCAL: [u8; 4] = [127, 0, 0, 1];
     const LOCAL6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
@@ -266,47 +283,68 @@ mod tests {
         const PORT: u16 = 64_901;
         let mut parent = sockets_of(SocketDomain::Inet6, SocketType::Stream, 1);
         // A server for IPv4 and IPv6 holds the port in both.
-        hold(Transport::Tcp, parent.endpoint(0).unwrap(), [0; 16], PORT, false).unwrap();
-        hold(Transport::Tcp, parent.endpoint(0).unwrap(), [0; 4], PORT, false).unwrap();
+        hold(Transport::Tcp, parent.endpoint(0).unwrap(), [0; 16], PORT, ALONE).unwrap();
+        hold(Transport::Tcp, parent.endpoint(0).unwrap(), [0; 4], PORT, ALONE).unwrap();
         let mut child = parent.share_roots(&[0]).unwrap();
         // A decoded copy of the state is no reference.
         drop(parent.try_clone().unwrap());
         parent.retire(0);
-        assert!(!is_free(Transport::Tcp, LOCAL6, PORT, false));
-        assert!(!is_free(Transport::Tcp, LOCAL, PORT, false));
-        assert!(is_free(Transport::Udp, LOCAL, PORT, false));
+        assert!(!is_free(Transport::Tcp, LOCAL6, PORT, ALONE));
+        assert!(!is_free(Transport::Tcp, LOCAL, PORT, ALONE));
+        assert!(is_free(Transport::Udp, LOCAL, PORT, ALONE));
         child.retire(0);
-        assert!(is_free(Transport::Tcp, LOCAL6, PORT, false));
-        assert!(is_free(Transport::Tcp, LOCAL, PORT, false));
+        assert!(is_free(Transport::Tcp, LOCAL6, PORT, ALONE));
+        assert!(is_free(Transport::Tcp, LOCAL, PORT, ALONE));
     }
 
     #[test]
     fn sockets_that_share_a_port_hold_it_separately() {
         const PORT: u16 = 64_904;
         let mut table = sockets_of(SocketDomain::Inet, SocketType::Dgram, 2);
-        hold(Transport::Udp, table.endpoint(0).unwrap(), [0; 4], PORT, true).unwrap();
-        hold(Transport::Udp, table.endpoint(1).unwrap(), LOCAL, PORT, true).unwrap();
+        hold(Transport::Udp, table.endpoint(0).unwrap(), [0; 4], PORT, REUSE_ADDRESS).unwrap();
+        hold(Transport::Udp, table.endpoint(1).unwrap(), LOCAL, PORT, REUSE_ADDRESS).unwrap();
         assert_eq!(sockets(Transport::Udp, LOCAL, PORT).count(), 2);
         assert_eq!(sockets(Transport::Udp, [10, 0, 0, 1], PORT).count(), 1);
         table.retire(0);
         assert_eq!(sockets(Transport::Udp, LOCAL, PORT).count(), 1);
-        assert!(!is_free(Transport::Udp, LOCAL, PORT, false));
+        assert!(!is_free(Transport::Udp, LOCAL, PORT, ALONE));
         table.retire(1);
+    }
+
+    #[test]
+    fn sockets_share_a_port_if_both_asked_in_the_same_way() {
+        const PORT: u16 = 64_905;
+        let reuse_port = |uid| Sharing { address: false, port_of_user: Some(uid) };
+        let both = Sharing { address: true, port_of_user: Some(1000) };
+        let mut table = sockets_of(SocketDomain::Inet, SocketType::Dgram, 1);
+        for (held, wanted, shares) in [
+            (reuse_port(1000), reuse_port(1000), true),
+            (reuse_port(1000), reuse_port(1001), false),
+            (reuse_port(1000), ALONE, false),
+            (reuse_port(1000), REUSE_ADDRESS, false),
+            (both, reuse_port(1000), true),
+            (both, REUSE_ADDRESS, true),
+        ] {
+            hold(Transport::Udp, table.endpoint(0).unwrap(), LOCAL, PORT, held).unwrap();
+            assert_eq!(is_free(Transport::Udp, [0; 4], PORT, wanted), shares);
+            give_up(table.endpoint(0).unwrap());
+        }
+        table.retire(0);
     }
 
     #[test]
     fn a_refused_hold_changes_nothing() {
         const PORT: u16 = 59_001;
         let mut table = sockets_of(SocketDomain::Inet, SocketType::Dgram, 2);
-        hold(Transport::Udp, table.endpoint(0).unwrap(), LOCAL, PORT, false).unwrap();
-        assert_eq!(hold(Transport::Udp, table.endpoint(1).unwrap(), [0; 4], PORT, true), Err(Errno::EADDRINUSE));
+        hold(Transport::Udp, table.endpoint(0).unwrap(), LOCAL, PORT, ALONE).unwrap();
+        assert_eq!(hold(Transport::Udp, table.endpoint(1).unwrap(), [0; 4], PORT, REUSE_ADDRESS), Err(Errno::EADDRINUSE));
         let udp = <[u8; 4]>::table(Transport::Udp);
         while udp.capacity() > udp.len() {
-            udp.push(Held { owner: 0, socket: table.endpoint(0).unwrap().downgrade(), address: LOCAL, port: 0, shared: false });
+            udp.push(Held { owner: 0, socket: table.endpoint(0).unwrap().downgrade(), address: LOCAL, port: 0, sharing: ALONE });
         }
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            assert_eq!(hold(Transport::Udp, table.endpoint(1).unwrap(), LOCAL, PORT + 1, false), Err(Errno::ENOMEM));
+            assert_eq!(hold(Transport::Udp, table.endpoint(1).unwrap(), LOCAL, PORT + 1, ALONE), Err(Errno::ENOMEM));
         }
         release(0);
         assert_eq!(sockets(Transport::Udp, LOCAL, PORT).count(), 1);
