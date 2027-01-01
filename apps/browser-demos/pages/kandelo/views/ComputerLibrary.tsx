@@ -108,6 +108,12 @@ export const ComputerLibraryView: React.FC<{
   const [renameId, setRenameId] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState<{ id: string; title: string; requireName: boolean } | null>(null);
   const [name, setName] = React.useState("");
+  // WHY: the library closes as soon as a computer begins to start, and a start
+  // ends a moment after that computer runs. Whoever opened the library again in
+  // between must keep it, so only the one that asked for the start closes.
+  const shown = React.useRef(false);
+  React.useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+  const opened = () => { if (shown.current) onOpened(); };
   const run = async (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -172,7 +178,7 @@ export const ComputerLibraryView: React.FC<{
       {screen === "create" && template && <form className="kcomputer-configure" aria-label="New computer" onSubmit={event => {
         event.preventDefault();
         const profile = template.profiles.find(candidate => candidate.id === profileId);
-        if (profile) void run(async () => { await onCreate(profile, retention, name.trim()); onOpened(); });
+        if (profile) void run(async () => { await onCreate(profile, retention, name.trim()); opened(); });
       }}>
         <ComputerArtwork item={template.representative} />
         <div className="kcomputer-name">
@@ -213,7 +219,7 @@ export const ComputerLibraryView: React.FC<{
             <small>Last opened {new Date(computer.lastOpenedAt).toLocaleString()}{computer.expiresAt === null ? "" : ` · Cleanup eligible ${new Date(computer.expiresAt).toLocaleString()}`}</small>
           </div>
           <div className="kcomputer-actions">
-            <button type="button" className="kgal-row-btn kgal-row-btn-primary" disabled={busy || !library} onClick={() => void run(async () => { await library!.open(computer.id); onOpened(); })}>{running && snapshot.current?.id === computer.id ? "Restart" : "Open"}</button>
+            <button type="button" className="kgal-row-btn kgal-row-btn-primary" disabled={busy || !library} onClick={() => void run(async () => { await library!.open(computer.id); opened(); })}>{running && snapshot.current?.id === computer.id ? "Restart" : "Open"}</button>
             <button type="button" className="kgal-row-btn" disabled={busy || !library} onClick={() => chooseBoot(computer)}>Options</button>
             <button type="button" className="kgal-row-btn" disabled={busy} onClick={() => { setRenameId(computer.id); setName(computer.title); }}>Rename</button>
             <button type="button" className="kgal-row-btn" disabled={busy || !library || snapshot.current?.id === computer.id} title={snapshot.current?.id === computer.id ? "Open another computer before deleting this one" : "Delete this computer and its local data"} onClick={() => {
@@ -241,7 +247,7 @@ export const ComputerLibraryView: React.FC<{
     {bootComputer && library && <BootOptionsDialog computer={bootComputer} profiles={profiles} profileId={profileId} onProfileChange={setProfileId} busy={busy} error={error}
       onClose={() => { if (!busy) { setBootComputer(null); setError(null); } }}
       onSave={() => void run(async () => { await library.saveBootProfile(bootComputer.id, profileId); setBootComputer(null); })}
-      onBoot={() => void run(async () => { await library.open(bootComputer.id, profileId); setBootComputer(null); onOpened(); })} />}
+      onBoot={() => void run(async () => { await library.open(bootComputer.id, profileId); setBootComputer(null); opened(); })} />}
   {keeping && <PersistenceWarningDialog title={keeping.title} onKeep={() => void run(() => library!.keep(keeping.id))} onClose={() => setKeeping(null)} />}
     {warningFor !== null && <PersistenceWarningDialog title={warningFor} onClose={() => setWarningFor(null)} />}
   </section>;

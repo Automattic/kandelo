@@ -356,13 +356,13 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
         window.history.pushState(null, "", url);
       }
     }
-    closeDockPane();
-  }, [host, closeDockPane]);
+  }, [host]);
 
   const onLaunchGalleryItem = React.useCallback((item: GalleryItem) => {
     setComputerError(null);
+    closeDockPane();
     void launchGalleryItem(item).catch((err) => setComputerError(err instanceof Error ? err.message : String(err)));
-  }, [launchGalleryItem]);
+  }, [launchGalleryItem, closeDockPane]);
 
   const createTerminal = React.useCallback((activate: boolean) => {
     const terminal = createShellTerminal(nextTerminalIndex.current++);
@@ -528,6 +528,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     launch: (item) => {
       // The library creation that follows is counted with this source.
       markNextCreationSource("webmcp");
+      closeDockPane();
       return launchGalleryItem(item);
     },
     exportBootableImage: imageExport.start,
