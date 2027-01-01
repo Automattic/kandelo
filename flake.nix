@@ -582,7 +582,7 @@
             # binary ahead of the flake-pinned version.
             export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath devShellPackages}"
             export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
-            ${pkgs.lib.optionalString (system == "aarch64-linux") ''
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               # mkShell repeats store include and prefix-map flags across
               # dependency roles. The compiler wrapper combines those roles
               # into one environment value, which can exceed Linux's per-value
