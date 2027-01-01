@@ -1,0 +1,1 @@
+**Node's `v8` trace category records garbage collections.** `node --trace-events-enabled` and `trace_events` wrote nothing for it; they now write the events that Node does, with the heap's size before and after each collection.

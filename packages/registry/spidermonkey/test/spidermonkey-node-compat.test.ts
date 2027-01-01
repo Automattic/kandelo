@@ -2504,6 +2504,30 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     expect(result.stdout.trim().split("\n")).toEqual(["42 2.25 -9007199254740993n", "1 3 5 9 true"]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("writes a trace event for each garbage collection as V8 does", async () => {
+    const result = await runNode(
+      "globalThis.gc(); globalThis.gc({ type: 'minor' });",
+      DEFAULT_TIMEOUT,
+      ["--expose-gc", "--trace-event-categories", "v8", "--trace-event-file-pattern=/dev/stdout"],
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    const events = JSON.parse(result.stdout).traceEvents as
+      { cat: string; name: string; ph: string; dur: number; args: Record<string, unknown> }[];
+    for (const [name, timed] of [["MajorGC", "V8.GCCompactor"], ["MinorGC", "V8.GCScavenger"]]) {
+      const timeline = events.filter((event) => event.name === name);
+      expect(timeline.length).toBeGreaterThan(0);
+      expect(timeline.map(({ cat, ph }) => [cat, ph])).toEqual(
+        timeline.map((_, index) => ["devtools.timeline,v8", index % 2 ? "E" : "B"]));
+      expect(timeline.every(({ args, ph }) =>
+        Number(args[ph === "B" ? "usedHeapSizeBefore" : "usedHeapSizeAfter"]) > 0)).toBe(true);
+      const durations = events.filter((event) => event.name === timed);
+      expect(durations.map(({ cat, ph }) => [cat, ph])).toEqual(
+        Array(timeline.length / 2).fill(["v8", "X"]));
+      expect(durations.some(({ dur }) => dur > 0)).toBe(true);
+    }
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
