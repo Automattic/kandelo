@@ -1,0 +1,21 @@
+cmd/dist: Recognize wasm32 from uname -m
+
+make.bash builds cmd/dist and runs it on the host, where it takes the
+architecture from "uname -m". Kandelo reports wasm32, so building Go on
+Kandelo itself stopped with "unknown architecture: wasm32". Setting
+GOHOSTARCH does not help, because cmd/dist reads it only afterwards.
+
+Drop this patch if Go gains upstream Kandelo support.
+
+diff --git a/src/cmd/dist/main.go b/src/cmd/dist/main.go
+--- a/src/cmd/dist/main.go
++++ b/src/cmd/dist/main.go
+@@ -128,6 +128,8 @@
+ 			gohostarch = "riscv64"
+ 		case strings.Contains(out, "s390x"):
+ 			gohostarch = "s390x"
++		case strings.Contains(out, "wasm32"):
++			gohostarch = "wasm32"
+ 		case gohostos == "darwin", gohostos == "ios":
+ 			if strings.Contains(run("", CheckExit, "uname", "-v"), "RELEASE_ARM64_") {
+ 				gohostarch = "arm64"
