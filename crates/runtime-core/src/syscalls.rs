@@ -14673,9 +14673,10 @@ fn udp_send_datagram(
         src_addr
     };
     if is_ipv4_multicast_addr(dst_addr) {
-        use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP};
+        use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP, IP_MULTICAST_TTL};
 
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+        let may_leave = sock.get_option(IPPROTO_IP, IP_MULTICAST_TTL).unwrap_or(1) != 0;
         let loop_enabled = sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) != 0;
         let outgoing_interface = route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host));
         drop(sock);
@@ -14685,7 +14686,8 @@ fn udp_send_datagram(
         // Local loop suppression must not suppress transmission to other
         // machines. The fabric excludes the source machine; the kernel owns
         // the local copy and its membership/source filtering.
-        if outgoing_interface != [0; 4] && !is_loopback_addr(outgoing_interface) {
+        // Nor may it leave if its hop limit is 0.
+        if may_leave && outgoing_interface != [0; 4] && !is_loopback_addr(outgoing_interface) {
             host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf)?;
         }
         if !loop_enabled {
@@ -15621,6 +15623,7 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             _ => Err(Errno::ENOPROTOOPT),
         },
         IPPROTO_IP => match optname {
+            IP_TTL => Ok(sock.get_option(level, optname).unwrap_or(crate::socket::DEFAULT_HOP_LIMIT)),
             IP_TOS
             | IP_PKTINFO
             | IP_MTU_DISCOVER
@@ -15646,7 +15649,11 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
         },
         IPPROTO_IPV6 => match optname {
             IPV6_V6ONLY => Ok(u32::from(ipv6_v6only(&sock))),
-            IPV6_MULTICAST_IF | IPV6_MULTICAST_HOPS | IPV6_MULTICAST_LOOP | IPV6_RECVPKTINFO
+            IPV6_UNICAST_HOPS => {
+                Ok(sock.get_option(level, optname).unwrap_or(crate::socket::DEFAULT_HOP_LIMIT))
+            }
+            IPV6_MULTICAST_HOPS | IPV6_MULTICAST_LOOP => Ok(sock.get_option(level, optname).unwrap_or(1)),
+            IPV6_MULTICAST_IF | IPV6_RECVPKTINFO
             | IPV6_RECVTCLASS | IPV6_DONTFRAG | IPV6_TCLASS => {
                 Ok(sock.get_option(level, optname).unwrap_or(0))
             }
@@ -16044,6 +16051,12 @@ pub fn sys_setsockopt(
             _ => Err(Errno::ENOPROTOOPT),
         },
         IPPROTO_IP => match optname {
+            IP_TTL => {
+                if !(1..=255).contains(&value) {
+                    return Err(Errno::EINVAL);
+                }
+                sock.set_option(level, optname, value)
+            }
             IP_MULTICAST_TTL => {
                 if value > u8::MAX as u32 {
                     return Err(Errno::EINVAL);
@@ -16085,6 +16098,16 @@ pub fn sys_setsockopt(
                 sock.set_option(level, optname, if value != 0 { 1 } else { 0 })?;
                 Ok(())
             }
+            // RFC 3493: -1 asks for the default again.
+            IPV6_UNICAST_HOPS | IPV6_MULTICAST_HOPS => {
+                let hops = match value as i32 {
+                    -1 if optname == IPV6_UNICAST_HOPS => crate::socket::DEFAULT_HOP_LIMIT,
+                    -1 => 1,
+                    0..=255 => value,
+                    _ => return Err(Errno::EINVAL),
+                };
+                sock.set_option(level, optname, hops)
+            }
             IPV6_TCLASS => {
                 let traffic_class = match value as i32 {
                     -1 => 0,
@@ -16094,7 +16117,7 @@ pub fn sys_setsockopt(
                 sock.set_option(level, optname, traffic_class)?;
                 Ok(())
             }
-            IPV6_MULTICAST_IF | IPV6_MULTICAST_HOPS | IPV6_MULTICAST_LOOP | IPV6_PKTINFO
+            IPV6_MULTICAST_IF | IPV6_MULTICAST_LOOP | IPV6_PKTINFO
             | IPV6_RECVPKTINFO | IPV6_RECVTCLASS | IPV6_DONTFRAG => {
                 sock.set_option(level, optname, value)?;
                 Ok(())
@@ -16518,7 +16541,9 @@ fn sys_listen_impl(
 /// for the accepted socket, and returns the new fd.
 pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result<i32, Errno> {
     use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
-    use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+    use wasm_posix_shared::socket::{
+        IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_HOPS, IP_TTL, SOL_SOCKET, SO_RCVBUF, SO_SNDBUF,
+    };
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
@@ -16546,7 +16571,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
     drop(sock);
 
     proc.open_descriptor(FileType::Socket, accepted_status_flags, b"/dev/socket", 0, |proc, _| {
-        let (shared_idx, domain, bind_addr, bind_addr6, bind_path, bind_port, linger, listener_space) = {
+        let (shared_idx, domain, bind_addr, bind_addr6, bind_path, bind_port, linger, listener_space, hop_limits) = {
             let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
             let shared_idx = sock.shared_backlog_idx.ok_or(Errno::EAGAIN)?;
             if unsafe { crate::socket::shared_listener_backlog_table().len(shared_idx) } == 0 {
@@ -16561,6 +16586,8 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
                 sock.bind_port,
                 (sock.linger_onoff, sock.linger_seconds),
                 sock.buffer_space(),
+                [(IPPROTO_IP, IP_TTL), (IPPROTO_IPV6, IPV6_UNICAST_HOPS)]
+                    .map(|(level, option)| (level, option, sock.get_option(level, option))),
             )
         };
         // Reserve a descriptor and the accepted endpoint before consuming
@@ -16571,6 +16598,12 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
         let mut info = SocketInfo::try_new(domain, SocketType::Stream, 0)?;
         info.set_option(SOL_SOCKET, SO_SNDBUF, listener_space.send as u32)?;
         info.set_option(SOL_SOCKET, SO_RCVBUF, listener_space.receive as u32)?;
+        // So does its hop limit, on the same systems.
+        for (level, option, limit) in hop_limits {
+            if let Some(limit) = limit {
+                info.set_option(level, option, limit)?;
+            }
+        }
         let endpoint = crate::socket::PreparedSocketEndpoint::new(info)?;
         proc.sockets.prepare_additional(1)?;
         let pending = unsafe { crate::socket::shared_listener_backlog_table().pop(shared_idx) }
@@ -25638,6 +25671,9 @@ pub(crate) mod tests {
         net_sent: Vec<u8>,
         net_connect_calls: Vec<(i32, Vec<u8>, u16)>,
         udp_source_result: Result<[u8; 4], Errno>,
+        /// What the network answers to a datagram, and the destinations asked.
+        udp_send_result: Result<(), Errno>,
+        udp_sent_to: Vec<[u8; 4]>,
         getaddrinfo_bytes: Option<Vec<u8>>,
         getaddrinfo_reported: usize,
         pub(crate) closed_handles: Vec<i64>,
@@ -25773,6 +25809,8 @@ pub(crate) mod tests {
                 net_sent: Vec::new(),
                 net_connect_calls: Vec::new(),
                 udp_source_result: Err(Errno::ENETUNREACH),
+                udp_send_result: Err(Errno::ENETUNREACH),
+                udp_sent_to: Vec::new(),
                 getaddrinfo_bytes: None,
                 getaddrinfo_reported: 0,
                 closed_handles: Vec::new(),
@@ -26195,6 +26233,12 @@ pub(crate) mod tests {
 
         fn host_udp_source_address(&mut self, _dst: &[u8; 4]) -> Result<[u8; 4], Errno> {
             self.udp_source_result
+        }
+        fn host_udp_send(
+            &mut self, _: &[u8; 4], _: u16, dst_addr: &[u8; 4], _: u16, data: &[u8],
+        ) -> Result<usize, Errno> {
+            self.udp_sent_to.push(*dst_addr);
+            self.udp_send_result.map(|()| data.len())
         }
         fn host_network_interface(&mut self) -> Option<crate::netif::InterfaceConfig> {
             self.network_interface
@@ -41229,6 +41273,76 @@ pub(crate) mod tests {
         assert_eq!(before, after);
         sys_getpeername(&proc, fd, &mut after).unwrap();
         assert_eq!(&after[4..8], &[127, 0, 0, 1]);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn hop_limits_have_defaults_and_bounds() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9064);
+        let mut host = MockHostIO::new();
+        const RESET: u32 = u32::MAX;
+        for (domain, level, optname, default, accepted, refused) in [
+            (AF_INET, IPPROTO_IP, IP_TTL, 64, [1, 255], [0, 256, RESET]),
+            (AF_INET6, IPPROTO_IPV6, IPV6_UNICAST_HOPS, 64, [0, 255], [256, 1000, RESET - 1]),
+            (AF_INET6, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, 1, [0, 255], [256, 1000, RESET - 1]),
+        ] {
+            for sock_type in [SOCK_DGRAM, SOCK_STREAM] {
+                let fd = sys_socket(&mut proc, &mut host, domain, sock_type, 0).unwrap();
+                assert_eq!(sys_getsockopt(&mut proc, fd, level, optname), Ok(default));
+                for value in accepted {
+                    assert_eq!(sys_setsockopt(&mut proc, fd, level, optname, value), Ok(()));
+                    assert_eq!(sys_getsockopt(&mut proc, fd, level, optname), Ok(value));
+                }
+                for value in refused {
+                    assert_eq!(sys_setsockopt(&mut proc, fd, level, optname, value), Err(Errno::EINVAL));
+                }
+                if domain == AF_INET6 {
+                    sys_setsockopt(&mut proc, fd, level, optname, RESET).unwrap();
+                    assert_eq!(sys_getsockopt(&mut proc, fd, level, optname), Ok(default));
+                }
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn accepted_stream_socket_inherits_the_listeners_hop_limit() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9310);
+        let mut host = MockHostIO::new();
+        let limit = |proc: &mut Process, fd| sys_getsockopt(proc, fd, IPPROTO_IP, IP_TTL).unwrap();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9310, |proc, fd| {
+            sys_setsockopt(proc, fd, IPPROTO_IP, IP_TTL, 5).unwrap();
+        });
+        let (client, accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9310, |_, _| {});
+        assert_eq!((limit(&mut proc, client), limit(&mut proc, accepted)), (64, 5));
+        sys_setsockopt(&mut proc, listener, IPPROTO_IP, IP_TTL, 6).unwrap();
+        assert_eq!(limit(&mut proc, accepted), 5);
+    }
+
+    #[test]
+    fn multicast_with_no_hops_stays_on_the_machine() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9065);
+        let mut host = MockHostIO::new();
+        host.network_interface =
+            crate::netif::InterfaceConfig::validated([10, 89, 0, 2], [255, 255, 255, 0]);
+        host.udp_send_result = Ok(());
+        let group = [224, 0, 0, 24];
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([0; 4])).unwrap();
+        let mut to = [0u8; 16];
+        sys_getsockname(&proc, fd, &mut to).unwrap();
+        to[4..8].copy_from_slice(&group);
+        sys_setsockopt_ipv4_multicast(&mut proc, fd, IP_ADD_MEMBERSHIP, group, [0; 4], None).unwrap();
+
+        for (hops, sent) in [(0, 0), (1, 1)] {
+            sys_setsockopt(&mut proc, fd, IPPROTO_IP, IP_MULTICAST_TTL, hops).unwrap();
+            assert_eq!(sys_sendto(&mut proc, &mut host, fd, b"hi", 0, &to), Ok(2));
+            assert_eq!(host.udp_sent_to, vec![group; sent]);
+            assert_eq!(sys_recv(&mut proc, &mut host, fd, &mut [0; 8], 0), Ok(2));
+        }
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
 

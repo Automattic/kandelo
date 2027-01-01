@@ -1,0 +1,1 @@
+**Programs can set the hop limit of a socket with `IP_TTL` and `IPV6_UNICAST_HOPS`.** Node's `socket.setTTL()`, for example, failed with `ENOPROTOOPT`. Multicast with a limit of 0 now stays on the machine.

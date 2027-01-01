@@ -2429,6 +2429,7 @@ pub mod socket {
     pub const IPPROTO_UDP: u32 = 17;
     pub const IPPROTO_IPV6: u32 = 41;
     pub const IP_TOS: u32 = 1;
+    pub const IP_TTL: u32 = 2;
     pub const IP_PKTINFO: u32 = 8;
     pub const IP_MTU_DISCOVER: u32 = 10;
     pub const IP_MTU: u32 = 14;
@@ -2460,6 +2461,7 @@ pub mod socket {
     pub const TCP_QUICKACK: u32 = 12;
     pub const TCP_CONGESTION: u32 = 13;
     pub const TCP_USER_TIMEOUT: u32 = 18;
+    pub const IPV6_UNICAST_HOPS: u32 = 16;
     pub const IPV6_MULTICAST_IF: u32 = 17;
     pub const IPV6_MULTICAST_HOPS: u32 = 18;
     pub const IPV6_MULTICAST_LOOP: u32 = 19;
