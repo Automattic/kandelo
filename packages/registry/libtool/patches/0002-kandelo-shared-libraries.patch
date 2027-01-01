@@ -10,10 +10,12 @@
 # Exit: Drop once upstream Libtool supports Kandelo.
 --- a/m4/libtool.m4
 +++ b/m4/libtool.m4
-@@ -3342,6 +3342,39 @@
+@@ -3340,6 +3340,28 @@
+ 
+ *)
    dynamic_linker=no
-   ;;
- esac
++  ;;
++esac
 +case $host_cpu-$host_os in
 +wasm32-kandelo* | wasm64-kandelo* | wasm32-linux-musl* | wasm64-linux-musl*)
 +  # Kandelo's libc loads WebAssembly shared libraries, for programs linked
@@ -31,6 +33,30 @@
 +  shlibpath_overrides_runpath=yes
 +  hardcode_into_libs=yes
 +  sys_lib_dlsearch_path_spec='/lib /usr/local/lib /usr/lib'
++  # C++'s linker check has no case for Kandelo and turned this off.
++  can_build_shared=yes
++  dynamic_linker='Kandelo libc'
+   ;;
+ esac
+ AC_MSG_RESULT([$dynamic_linker])
+@@ -3806,6 +3828,10 @@
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
++kandelo*)
++  lt_cv_deplibs_check_method=pass_all
++  ;;
++
+ netbsd* | netbsdelf*-gnu)
+   if echo __ELF__ | $CC -E - | $GREP __ELF__ > /dev/null; then
+     lt_cv_deplibs_check_method='match_pattern /lib[[^/]]+(\.so\.[[0-9]]+\.[[0-9]]+|_pic\.a)$'
+@@ -6359,6 +6385,23 @@
+     fi
+   fi
+ ])
++case $host_cpu-$host_os in
++wasm32-kandelo* | wasm64-kandelo* | wasm32-linux-musl* | wasm64-linux-musl*)
++  # Every language builds shared libraries the same way.
 +  _LT_TAGVAR(ld_shlibs, $1)=yes
 +  _LT_TAGVAR(archive_cmds, $1)='$CC -shared $pic_flag $libobjs $deplibs $compiler_flags $wl-soname $wl$soname -o $lib'
 +  _LT_TAGVAR(archive_expsym_cmds, $1)=
@@ -43,21 +69,8 @@
 +  _LT_TAGVAR(hardcode_direct, $1)=no
 +  _LT_TAGVAR(hardcode_shlibpath_var, $1)=unsupported
 +  _LT_TAGVAR(runpath_var, $1)=
-+  can_build_shared=yes
-+  dynamic_linker='Kandelo libc'
 +  ;;
 +esac
- AC_MSG_RESULT([$dynamic_linker])
- test no = "$dynamic_linker" && can_build_shared=no
- 
-@@ -3803,6 +3836,10 @@
- 
- # This must be glibc/ELF.
- linux* | ironclad*-gnu | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
-+  lt_cv_deplibs_check_method=pass_all
-+  ;;
-+
-+kandelo*)
-   lt_cv_deplibs_check_method=pass_all
-   ;;
+ AC_MSG_RESULT([$_LT_TAGVAR(ld_shlibs, $1)])
+ test no = "$_LT_TAGVAR(ld_shlibs, $1)" && can_build_shared=no
  
