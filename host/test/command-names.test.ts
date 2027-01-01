@@ -15,6 +15,10 @@ const partialManifest = join(partialDir, "partial.json");
 const images = [
   { name: "shell", complete: true, file: tryResolveBinary("programs/wasm32/shell.kandelo-disk") },
   {
+    name: "build image", complete: false,
+    file: tryResolveBinary("programs/wasm32/kandelo-build-image.kandelo-disk"),
+  },
+  {
     name: "partial image", complete: false,
     file: existsSync(partialManifest)
       ? join(partialDir, (JSON.parse(readFileSync(partialManifest, "utf8")) as { file: string }).file)
@@ -69,7 +73,7 @@ describe.skipIf(images.length === 0)("commands that are another name of a progra
     const line = async (command: string, stdin?: Uint8Array) =>
       Buffer.from(await bytes(command, stdin)).toString();
 
-    /** The complete shell must have every command; a partial one may lack a package. */
+    /** The complete shell must have every command; the others may lack a package. */
     async function installed(...commands: string[]): Promise<boolean> {
       for (const command of commands) {
         const found = (await run(`command -v ${command}`)).status === 0;
@@ -149,8 +153,9 @@ describe.skipIf(images.length === 0)("commands that are another name of a progra
       // test answers --version only as `[`; POSIX makes it an operand there.
       const names = COREUTILS_ALIASES.filter(path => path !== "/usr/bin/test");
       const script = names.map(path => `'${path}' --version | head -n 1`).join("\n");
-      const expected = names.map(path => `${path.slice(path.lastIndexOf("/") + 1)} (GNU coreutils) 9.6\n`).join("");
-      expect(await line(script)).toBe(expected);
+      const expected = names.map(path => `${path.slice(path.lastIndexOf("/") + 1)} (coreutils) 9.6\n`).join("");
+      // Upstream's dd leaves out "GNU".
+      expect((await line(script)).replaceAll("(GNU coreutils)", "(coreutils)")).toBe(expected);
       expect(await line("test a = a && ! test a = b && echo test")).toBe("test\n");
     }, 120_000);
   });

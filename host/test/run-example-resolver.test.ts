@@ -11,8 +11,10 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { isWithinRealDirectory } from "../../examples/run-example-paths";
 import { resolveRunExampleBuiltinPrograms } from "../../examples/run-example-builtins";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 
 // This file hands each guest a 45s budget via runCentralizedProgram's
@@ -54,6 +56,26 @@ describe("run-example exec resolver", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  const payload = Buffer.from("one\ntwo\nthree\n");
+  it.for([
+    // xz decides by the name it is started under; funzip is its own program.
+    { name: "xzcat", program: "programs/xz.wasm", input: () => run(["xz"], payload) },
+    { name: "funzip", program: "programs/unzip/funzip.wasm", input: () => gzipSync(payload) },
+  ])("$name does what its own name says", ({ name, program, input }, context) => {
+    if (!tryResolveBinary(program)) return context.skip();
+    expect(run([name], input())).toEqual(payload);
+  });
+
+  function run(args: string[], input: Buffer): Buffer {
+    const result = spawnSync(
+      process.execPath,
+      ["--experimental-wasm-exnref", "--import", "tsx/esm", runExample, ...args],
+      { cwd: repoRoot, timeout: 60_000, input },
+    );
+    expect(result.status, result.stderr.toString()).toBe(0);
+    return result.stdout;
+  }
 
   it("skips generic built-in package resolution for explicit-only consumers", () => {
     const resolved = resolveRunExampleBuiltinPrograms(
