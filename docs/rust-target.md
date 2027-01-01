@@ -121,6 +121,9 @@ its persistent root filesystem. The browser fixture uses an OPFS disk.
 
 ## Cargo inside Kandelo
 
+The largest thing built this way so far is
+[Kandelo's own kernel](building-the-kernel-inside-kandelo.md).
+
 To try the toolchain in the browser app, build a partial shell from
 `scripts/dev-shell.sh` and serve it:
 
