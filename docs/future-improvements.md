@@ -854,6 +854,28 @@ A host could watch the native directory and tell the kernel, which would pass it
 to those who watch. Native watching differs between systems and may lose events,
 so it can only be a hint to look again, as `subscribeVfsChanges` is today.
 
+### Find reads of freed memory in ported programs
+
+**Tags:** developer experience
+
+In a program with threads, libc hands a freed block out again at once
+(`thread_cache.h`). A program that reads memory after freeing it can then
+misbehave where it seemed to work before, as Freeciv's "Quit" did. Nothing
+looks for such errors now.
+
+A build of libc that fills each block in `free()` would show many of them.
+Two patterns are needed. `0xa5` turns a stale pointer into an address that
+most programs do not have, so they trap there. Zero shows a stale number or
+flag, which `0xa5` can hide: Freeciv's client ends with any id except 0. The
+first 8 bytes of a block in a thread's cache hold its link and cannot keep
+the pattern. Programs contain libc, so each program to be checked has to be
+built again. In a separate worktree, `./run.sh partial shell PACKAGE...`
+with such a libc and the package's own browser tests would do that for a few
+games or a desktop at a time, without a change to normal builds.
+
+**Files:** `libc/musl-overlay/src/malloc/mallocng/thread_cache.h`,
+`scripts/build-musl.sh`
+
 ## Graphics
 
 Graphics run on the Rust GPU stack
