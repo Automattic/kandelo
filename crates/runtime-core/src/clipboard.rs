@@ -165,6 +165,11 @@ pub fn await_selection(request: u32, deadline: MonotonicNs) {
     state().waiters.push(Waiter { request, wanted: Wanted::Selection, deadline });
 }
 
+/// Whether an agent shares the host's clipboard with the desktop.
+pub fn has_agent() -> bool {
+    CLIPBOARD_OWNER.load(Ordering::SeqCst) != -1
+}
+
 /// Claim the device for `pid`. Re-opens by the owner are allowed.
 pub fn acquire_or_busy(pid: u32) -> Result<(), Errno> {
     let pid = pid as i32;
@@ -198,7 +203,7 @@ pub fn release(pid: u32) {
 /// agent holds the device, `EMSGSIZE` over [`MAX_TEXT_BYTES`], and `EINVAL`
 /// for text that is not UTF-8.
 pub fn offer(text: &[u8], request: u32, deadline: MonotonicNs) -> Result<u32, Errno> {
-    if CLIPBOARD_OWNER.load(Ordering::SeqCst) == -1 {
+    if !has_agent() {
         return Err(Errno::ENXIO);
     }
     if text.len() > MAX_TEXT_BYTES as usize {

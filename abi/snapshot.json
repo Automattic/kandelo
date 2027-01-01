@@ -1819,7 +1819,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 221,
+      "required_host_adapter_version": 222,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2105,7 +2105,7 @@
       "offset": 65608,
       "rewriter_version": 2
     },
-    "version": 221,
+    "version": 222,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -2180,6 +2180,7 @@
     "keyFlags": {
       "alt": 16,
       "capsLockOff": 128,
+      "clipboardChord": 1024,
       "ctrl": 4,
       "down": 1,
       "meta": 32,
