@@ -5278,8 +5278,7 @@ guest internet interface as the browser while refusing external traffic.
 It also owns all guest TCP listener addresses, so the Node host does not
 publish them as physical host ports even with `publishTcpListeners`. Guest
 loopback stays in the kernel. Separate offline machines may therefore listen
-on the same guest port, including the allocator's initial ephemeral port
-49152, without opening `0.0.0.0:49152` on the developer's computer.
+on the same guest port without opening it on the developer's computer.
 
 ### Browser
 

@@ -5,8 +5,9 @@
 //! a message that still carries one. Its last reference releases it.
 
 use core::cell::{Cell, UnsafeCell};
-use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
 use crate::process::HostIO;
@@ -144,10 +145,16 @@ pub(crate) fn hold<A: Address>(
 fn release(owner: u64) {
     let ports = ports();
     let datagram_ports = ports.udp4.len();
-    ports.tcp4.retain(|held| held.owner != owner);
-    ports.tcp6.retain(|held| held.owner != owner);
-    ports.udp4.retain(|held| held.owner != owner);
-    ports.udp6.retain(|held| held.owner != owner);
+    fn keep<A>(held: &Held<A>, owner: u64) -> bool {
+        if held.owner == owner {
+            with_ephemeral(|ephemeral| ephemeral.closed(held.port));
+        }
+        held.owner != owner
+    }
+    ports.tcp4.retain(|held| keep(held, owner));
+    ports.tcp6.retain(|held| keep(held, owner));
+    ports.udp4.retain(|held| keep(held, owner));
+    ports.udp6.retain(|held| keep(held, owner));
     if ports.udp4.len() != datagram_ports {
         crate::outside_pipes::mark_session();
     }
@@ -166,46 +173,161 @@ pub(crate) fn give_up(socket: &SocketEndpoint) {
 /// The first of the ports a socket gets when it asks for any: the dynamic ports
 /// of RFC 6335, which end at 65535.
 const FIRST_EPHEMERAL: u16 = 49152;
+const EPHEMERAL_PORTS: usize = u16::MAX as usize + 1 - FIRST_EPHEMERAL as usize;
+
+/// How many of the ports that have gone unused longest may come next.
+const CANDIDATES: usize = EPHEMERAL_PORTS / 2;
+
+/// The line in which ports wait to be given out to sockets that ask for any.
+///
+/// One line serves every process. The next port is a random one of the first
+/// [`CANDIDATES`]. A port goes to the end when it is given out, and again when
+/// the socket that held it closes. This does two things:
+///
+/// - Nobody can tell the next port from the last (RFC 6056), not even a program
+///   that has watched every port so far. Whoever can guess a port can send to it,
+///   or take it first.
+/// - A closed socket's port waits until at least as many others have been used,
+///   however long the socket was open. A datagram still on its way to that
+///   socket, or a retransmission of one, then finds no unrelated new socket in
+///   its place. Picking from all ports could give one out again at once. Other
+///   systems also keep a closed TCP connection's ports for a while (TIME-WAIT);
+///   Kandelo doesn't.
+///
+/// A connection's own end may have a port that no socket holds here. It waits
+/// from when it was given out, because nothing finds such a connection by port.
+#[derive(Default)]
+struct Ephemeral {
+    /// What to add to the first port: the line, as a ring that starts at `next`.
+    /// Empty until the machine's first Internet socket, which means numeric order.
+    line: alloc::vec::Vec<u16>,
+    /// Where the port is that comes next. It is chosen already.
+    next: usize,
+    /// The host's random numbers, from which every choice follows. A port can be
+    /// needed where the host can't be asked, and nobody can work out the secret
+    /// from the ports. None: always the first in line.
+    secret: Option<[u8; 32]>,
+    choices: u64,
+}
+
+impl Ephemeral {
+    const fn new() -> Self {
+        Self { line: alloc::vec::Vec::new(), next: 0, secret: None, choices: 0 }
+    }
+
+    fn port(&self) -> u16 {
+        FIRST_EPHEMERAL + self.line.get(self.next).copied().unwrap_or(self.next as u16)
+    }
+
+    fn start(&mut self, secret: Option<[u8; 32]>) -> Result<(), Errno> {
+        self.line.try_reserve_exact(EPHEMERAL_PORTS).map_err(|_| Errno::ENOMEM)?;
+        self.line.extend(0..EPHEMERAL_PORTS as u16);
+        self.secret = secret;
+        self.choose();
+        Ok(())
+    }
+
+    /// Choose the port that comes next.
+    fn choose(&mut self) {
+        let Some(secret) = self.secret else { return };
+        let digest = Sha256::new().chain_update(secret).chain_update(self.choices.to_le_bytes()).finalize();
+        self.choices += 1;
+        let ahead = usize::from(u16::from_le_bytes([digest[0], digest[1]])) % CANDIDATES;
+        self.line.swap(self.next, (self.next + ahead) % EPHEMERAL_PORTS);
+    }
+
+    /// Send the port that comes next to the end of the line, and choose another.
+    fn advance(&mut self) {
+        self.next = (self.next + 1) % EPHEMERAL_PORTS;
+        self.choose();
+    }
+
+    /// Send a port to the end of the line. Searches from the end, where the port
+    /// of a socket that was open only briefly still is.
+    fn closed(&mut self, port: u16) {
+        let Some(port) = port.checked_sub(FIRST_EPHEMERAL).filter(|_| !self.line.is_empty()) else { return };
+        let was_next = self.line[self.next] == port;
+        let mut moved = port;
+        for back in 1..=EPHEMERAL_PORTS {
+            core::mem::swap(&mut self.line[(self.next + EPHEMERAL_PORTS - back) % EPHEMERAL_PORTS], &mut moved);
+            if moved == port {
+                break;
+            }
+        }
+        if was_next {
+            self.choose();
+        }
+    }
+}
 
 #[cfg(not(test))]
-fn with_next_ephemeral<R>(f: impl FnOnce(&AtomicU16) -> R) -> R {
-    static NEXT: AtomicU16 = AtomicU16::new(FIRST_EPHEMERAL);
-    f(&NEXT)
+fn with_ephemeral<R>(f: impl FnOnce(&mut Ephemeral) -> R) -> R {
+    struct Global(UnsafeCell<Ephemeral>);
+    // SAFETY: the caller holds the kernel lock.
+    unsafe impl Sync for Global {}
+    static EPHEMERAL: Global = Global(UnsafeCell::new(Ephemeral::new()));
+    // SAFETY: as above. No `f` comes back here.
+    f(unsafe { &mut *EPHEMERAL.0.get() })
 }
 
 /// Tests run at the same time, each on a thread of its own.
 #[cfg(test)]
-fn with_next_ephemeral<R>(f: impl FnOnce(&AtomicU16) -> R) -> R {
+fn with_ephemeral<R>(f: impl FnOnce(&mut Ephemeral) -> R) -> R {
     std::thread_local! {
-        static NEXT: AtomicU16 = const { AtomicU16::new(FIRST_EPHEMERAL) };
+        static EPHEMERAL: core::cell::RefCell<Ephemeral> = const { core::cell::RefCell::new(Ephemeral::new()) };
     }
-    NEXT.with(f)
+    EPHEMERAL.with_borrow_mut(f)
+}
+
+/// Have [`take_ephemeral`] give out random ports, before the machine's first
+/// Internet socket.
+pub(crate) fn start_ephemeral(host: &mut dyn HostIO) -> Result<(), Errno> {
+    with_ephemeral(|ephemeral| {
+        if !ephemeral.line.is_empty() {
+            return Ok(());
+        }
+        // An image build has to do the same each time.
+        let secret = (!crate::image_build_determinism::is_enabled()).then(|| {
+            let mut secret = [0; 32];
+            // Without random numbers anyone can tell the next port, but it works.
+            let _ = host.host_getrandom(&mut secret);
+            secret
+        });
+        ephemeral.start(secret)
+    })
 }
 
 /// The port that [`take_ephemeral`] gives out next.
 pub(crate) fn peek_ephemeral() -> u16 {
-    with_next_ephemeral(|next| next.load(Ordering::Relaxed))
+    with_ephemeral(|ephemeral| ephemeral.port())
 }
 
 /// Give out a port for a socket that asked for any, whether or not one holds it.
 ///
-/// One counter serves every process, so a closed socket's port comes round
-/// again only after all the others. A datagram still on its way to that socket,
-/// or a retransmission of one, then finds no unrelated new socket in its place.
-/// Linux, FreeBSD and macOS pick at random for the same effect.
-///
 /// The caller holds the kernel lock, so peeking and taking agree.
 pub(crate) fn take_ephemeral() -> u16 {
-    with_next_ephemeral(|next| {
-        let port = next.load(Ordering::Relaxed);
-        next.store(port.checked_add(1).unwrap_or(FIRST_EPHEMERAL), Ordering::Relaxed);
+    with_ephemeral(|ephemeral| {
+        let port = ephemeral.port();
+        ephemeral.advance();
         port
     })
 }
 
+/// Give out a port that `is_free` accepts.
+pub(crate) fn find_ephemeral(is_free: impl Fn(u16) -> bool) -> Option<u16> {
+    (0..EPHEMERAL_PORTS).map(|_| take_ephemeral()).find(|&port| is_free(port))
+        // Random turns can miss a port. This matters only when almost none is free.
+        .or_else(|| (FIRST_EPHEMERAL..=u16::MAX).find(|&port| is_free(port)))
+}
+
+/// Give out this port next, and then the others in numeric order.
 #[cfg(test)]
 pub(crate) fn set_next_ephemeral(port: u16) {
-    with_next_ephemeral(|next| next.store(port, Ordering::Relaxed));
+    with_ephemeral(|ephemeral| {
+        *ephemeral = Ephemeral::new();
+        ephemeral.start(None).unwrap();
+        ephemeral.next = usize::from(port - FIRST_EPHEMERAL);
+    });
 }
 
 /// The sockets that take what goes to this address and port, in any process.
@@ -293,6 +415,114 @@ mod tests {
     use crate::socket::{SocketInfo, SocketTable, SocketType};
     use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_connect, sys_getsockname, sys_listen, sys_socket};
     use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
+
+    fn automatic_ports(secret: u8, count: usize) -> Vec<u16> {
+        let mut ephemeral = Ephemeral::new();
+        ephemeral.start(Some([secret; 32])).unwrap();
+        (0..count).map(|_| (ephemeral.port(), ephemeral.advance()).0).collect()
+    }
+
+    #[test]
+    fn automatic_ports_are_random() {
+        const ROUNDS: usize = 8;
+        let ports = automatic_ports(1, ROUNDS * EPHEMERAL_PORTS);
+        assert_eq!(ports, automatic_ports(1, ports.len()));
+        assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), EPHEMERAL_PORTS);
+
+        // Having seen one round doesn't tell the next, nor one port the next one.
+        let rounds: Vec<_> = ports.chunks(EPHEMERAL_PORTS).collect();
+        for pair in rounds.windows(2) {
+            assert!(pair[0].iter().zip(pair[1]).filter(|(one, next)| one == next).count() < 20);
+            let follows = |round: &[u16]| round.windows(2).map(|pair| (pair[0], pair[1])).collect::<std::collections::BTreeSet<_>>();
+            assert!(follows(pair[0]).intersection(&follows(pair[1])).count() < 20);
+        }
+        assert!(ports.windows(2).filter(|pair| pair[0].wrapping_add(1) == pair[1]).count() < 20 * ROUNDS);
+        let other = automatic_ports(2, EPHEMERAL_PORTS);
+        assert!(ports.iter().zip(&other).filter(|(one, other)| one == other).count() < 20);
+    }
+
+    /// However long their sockets were open, and in whatever order they close.
+    #[test]
+    fn a_closed_port_waits_until_half_of_the_others_were_used() {
+        for secret in [Some([1; 32]), None] {
+            let mut ephemeral = Ephemeral::new();
+            ephemeral.start(secret).unwrap();
+            // The model: when each port was last given out or closed.
+            let mut used = vec![0usize; EPHEMERAL_PORTS];
+            let mut open = Vec::new();
+            let mut random = 1usize;
+            for now in 1..60_000 {
+                random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let number = random >> 33;
+                // Up to 1,000 sockets are open. Some stay so for a long time,
+                // and some close just when their port would come next.
+                if open.len() == 1000 || (!open.is_empty() && number % 2 == 0) {
+                    let at = open.iter().position(|port| *port == ephemeral.port()).unwrap_or(number / 2 % open.len().min(50));
+                    let port: u16 = open.remove(open.len() - 1 - at);
+                    ephemeral.closed(port);
+                    used[usize::from(port - FIRST_EPHEMERAL)] = now;
+                }
+                let port = ephemeral.port();
+                ephemeral.advance();
+                let last = std::mem::replace(&mut used[usize::from(port - FIRST_EPHEMERAL)], now);
+                if open.contains(&port) {
+                    continue;
+                }
+                if last != 0 && now % 16 == 0 {
+                    let since = used.iter().filter(|other| **other > last).count();
+                    assert!(since >= CANDIDATES, "port {port} came back after {since} others");
+                }
+                open.push(port);
+            }
+            let mut line = ephemeral.line.clone();
+            line.sort_unstable();
+            assert!(line.into_iter().eq(0..EPHEMERAL_PORTS as u16));
+        }
+    }
+
+    #[test]
+    fn the_port_of_a_socket_that_was_open_long_does_not_come_back_at_once() {
+        let mut host = NoopHost;
+        let mut process = crate::process::Process::new(9062);
+        let fd = sys_socket(&mut process, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_bind(&mut process, &mut host, fd, &sockaddr(LOCAL, 0)).unwrap();
+        let mut name = [0; 16];
+        sys_getsockname(&process, fd, &mut name).unwrap();
+        let port = u16::from_be_bytes([name[2], name[3]]);
+        // Until it would be the next to come, were it free.
+        while peek_ephemeral() != port {
+            take_ephemeral();
+        }
+        sys_close(&mut process, &mut host, fd).unwrap();
+        assert!((0..CANDIDATES).all(|_| take_ephemeral() != port));
+    }
+
+    #[test]
+    fn only_the_first_internet_socket_starts_the_line() {
+        let mut host = NoopHost;
+        let mut process = crate::process::Process::new(9061);
+        let fd = sys_socket(&mut process, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let taken: Vec<u16> = (0..100).map(|_| take_ephemeral()).collect();
+        assert!(!taken.is_sorted());
+        let next = peek_ephemeral();
+        let other = sys_socket(&mut process, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
+        assert_eq!(peek_ephemeral(), next);
+        assert_eq!(take_ephemeral(), next);
+        sys_close(&mut process, &mut host, fd).unwrap();
+        sys_close(&mut process, &mut host, other).unwrap();
+    }
+
+    #[test]
+    fn the_last_free_automatic_port_is_found() {
+        let mut host = NoopHost;
+        start_ephemeral(&mut host).unwrap();
+        for free in [FIRST_EPHEMERAL, 60_000, u16::MAX] {
+            for _ in 0..20 {
+                assert_eq!(find_ephemeral(|port| port == free), Some(free));
+            }
+        }
+        assert_eq!(find_ephemeral(|_| false), None);
+    }
 
     const ALONE: Sharing = Sharing { address: false, port_of_user: None };
     const REUSE_ADDRESS: Sharing = Sharing { address: true, port_of_user: None };

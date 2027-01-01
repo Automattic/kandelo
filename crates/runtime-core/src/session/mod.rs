@@ -119,7 +119,6 @@ pub struct Session {
 
     streams: BTreeMap<StreamId, Stream>,
     serial: u32,
-    next_port: u16,
     /// The last connection number of each member.
     last_serials: BTreeMap<u8, u32>,
 
@@ -188,7 +187,6 @@ impl Session {
             announced_tcp: Vec::new(),
             streams: BTreeMap::new(),
             serial: 0,
-            next_port: 49152,
             last_serials: BTreeMap::new(),
             budgets: BTreeMap::new(),
             dropped_broadcasts: 0,
@@ -291,7 +289,7 @@ impl Session {
     fn begin(&mut self, role: Role) {
         // A number is never used again, so that a late frame of an earlier
         // session cannot meet a connection of this one.
-        *self = Self { role, serial: self.serial, next_port: self.next_port, ..Self::new() };
+        *self = Self { role, serial: self.serial, ..Self::new() };
         crate::outside_pipes::begin_session();
     }
 

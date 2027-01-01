@@ -13596,7 +13596,7 @@ fn is_netlink_socket(proc: &Process, fd: i32) -> bool {
 /// Create a socket, returning the new fd.
 pub fn sys_socket(
     proc: &mut Process,
-    _host: &mut dyn HostIO,
+    host: &mut dyn HostIO,
     domain: u32,
     sock_type: u32,
     protocol: u32,
@@ -13625,6 +13625,9 @@ pub fn sys_socket(
         return Err(Errno::EPROTONOSUPPORT);
     }
 
+    if matches!(dom, SocketDomain::Inet | SocketDomain::Inet6) {
+        crate::ports::start_ephemeral(host)?;
+    }
     let status_flags = O_RDWR | if sock_type & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
     let fd_flags = if sock_type & SOCK_CLOEXEC != 0 { FD_CLOEXEC } else { 0 };
     proc.open_descriptor(FileType::Socket, status_flags, b"/dev/socket", fd_flags, |proc, _| {
@@ -14188,18 +14191,7 @@ fn udp_port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sha
 /// share with SO_REUSEADDR or SO_REUSEPORT: the caller asked for a port of its
 /// own, and a datagram to a shared one reaches only one of its sockets.
 fn allocate_ephemeral_bind_port(is_free: impl Fn(u16) -> bool) -> Result<u16, Errno> {
-    use crate::ports::{peek_ephemeral, take_ephemeral};
-
-    let start = peek_ephemeral();
-    loop {
-        let port = take_ephemeral();
-        if is_free(port) {
-            return Ok(port);
-        }
-        if peek_ephemeral() == start {
-            return Err(Errno::EADDRINUSE);
-        }
-    }
+    crate::ports::find_ephemeral(is_free).ok_or(Errno::EADDRINUSE)
 }
 
 fn udp_bind_socket(

@@ -22,7 +22,6 @@ use crate::outside_pipes::Owner;
 const MAX_STREAMS: usize = 64;
 /// How long a member may take to answer a connection.
 const CONNECT_TIME_NS: i64 = 10_000_000_000;
-const FIRST_EPHEMERAL_PORT: u16 = 49152;
 
 /// A connection to another member, until both sides are done with it.
 #[derive(Debug)]
@@ -98,14 +97,7 @@ impl Session {
         if asked != 0 {
             return if taken(self, asked) { Err(Errno::EADDRINUSE) } else { Ok(asked) };
         }
-        for _ in FIRST_EPHEMERAL_PORT..=u16::MAX {
-            let port = self.next_port;
-            self.next_port = port.checked_add(1).unwrap_or(FIRST_EPHEMERAL_PORT);
-            if !taken(self, port) {
-                return Ok(port);
-            }
-        }
-        Err(Errno::EADDRNOTAVAIL)
+        crate::ports::find_ephemeral(|port| !taken(self, port)).ok_or(Errno::EADDRNOTAVAIL)
     }
 
     /// Take a frame for this machine. The caller has checked where it is from.
