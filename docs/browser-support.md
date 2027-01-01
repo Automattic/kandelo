@@ -1698,6 +1698,20 @@ for never maps. This is an engine limit, not a memory shortage — the
 process RSS stays far below the machine's capacity when it hits. Chromium
 and WebKit have no fixed per-process code cap.
 
+A thread slows down before that limit. SpiderMonkey collects garbage when the
+compiled code that one thread's modules hold passes 80% of it, 1,635 MiB.
+A collection cannot free code that is in use, so above the threshold it
+collects again before nearly every step the thread takes. Fortran's `flang`
+does this when it links: it waits for `cc` with LLVM's, MLIR's and Clang's
+shared libraries loaded, 670 MB of Wasm that becomes 1,770 MiB of compiled
+code. The kernel worker holds those modules too, so every process waits for
+it. The link did not finish in 200 seconds on Playwright's Firefox, while the
+same `cc` command started from the shell, once `flang` had ended, linked the
+program. `MOZ_GCTIMER=<file>` shows it as collections with the reason
+`TOO_MUCH_JIT_CODE`. Keeping library modules out of the kernel worker, and
+giving a new process only the libraries it links, would remove most of the
+load; neither is done.
+
 The thread cuts above are what make the desktop fit. The shell process
 creates no thread, so the region holds one copy of it, and the Omarchy
 spec runs every gate — bar, launcher, Qt gallery, theme switch,
