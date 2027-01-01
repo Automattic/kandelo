@@ -1,0 +1,36 @@
+# wasm-ld: let strings share their ends only with -O2
+#
+# Purpose:
+# - InputChunks.cpp: at the default optimization level, give each different
+#   string of a program bytes of its own. Equal strings still share theirs.
+#   With -O2, a string can also be the end of a longer one, as before.
+# Reason: with "/usr/local/Cellar/python@3.15/3.15.3" and "3.15.3" in one
+#   program, wasm-ld wrote only the first and let the second point into it.
+#   Tools that change a path in a linked program, as `xtask vfs-image
+#   lay-out-kegs` does, then changed the second string too: Python showed
+#   its version as "//////".
+# Justification: LLD's ELF linker does this only with -O2 too, so the two
+#   linkers should agree, and this belongs in LLVM. A tool can't tell from a
+#   linked program which of its strings share bytes. The case in
+#   sdk/test/integration.test.ts covers both levels.
+# Exit: drop it once wasm-ld does this itself.
+#
+# @suggest-upstream
+--- a/lld/wasm/InputChunks.cpp
++++ b/lld/wasm/InputChunks.cpp
+@@ -652,9 +652,13 @@ void SyntheticMergedChunk::finalizeContents() {
+         builder.add(sec->getData(i));
+ 
+   // Fix the string table content. After this, the contents will never change.
+-  builder.finalize();
++  // As the ELF linker does, let strings share their ends only with -O2.
++  if (ctx.arg.optimize >= 2)
++    builder.finalize();
++  else
++    builder.finalizeInOrder();
+ 
+-  // finalize() fixed tail-optimized strings, so we can now get
++  // Both fixed the strings' places, so we can now get
+   // offsets of strings. Get an offset for each string and save it
+   // to a corresponding SectionPiece for easy access.
+   for (MergeInputChunk *sec : chunks)

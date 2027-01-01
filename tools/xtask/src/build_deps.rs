@@ -7616,6 +7616,7 @@ pub(crate) const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "sdk/bin",
     "sdk/config.site",
     "sdk/lld/0001-kandelo-dynamic-symbol-index.patch",
+    "sdk/lld/0002-wasm-ld-string-tails.patch",
     "sdk/package.json",
     "sdk/package-lock.json",
     "sdk/src",

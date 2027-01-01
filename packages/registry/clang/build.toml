@@ -10,10 +10,11 @@ inputs = [
   "scripts/install-local-binary.sh",
   "sdk/activate.sh",
   "sdk/lld/0001-kandelo-dynamic-symbol-index.patch",
+  "sdk/lld/0002-wasm-ld-string-tails.patch",
   "sdk/cmake/Platform/Kandelo.cmake",
   "sdk/src/plugin/KandeloCallTypes.cpp",
   "sdk/src/plugin/KandeloFnCasts.cpp",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 9
+revision    = 10

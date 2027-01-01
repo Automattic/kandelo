@@ -1,7 +1,8 @@
 # Kandelo dynamic symbol index
 
-The dev shell and the in-guest Clang package apply the same wasm-ld 23.1.3
-patch. The SDK links the libc loader on demand and asks wasm-ld to emit
+The dev shell and the in-guest Clang package apply the same two wasm-ld 23.1.3
+patches. `0002-wasm-ld-string-tails.patch` is a small general fix that its header
+describes. The rest of this page is about the first. The SDK links the libc loader on demand and asks wasm-ld to emit
 the side module index for shared builds. The linker uses the final
 export set to assign canonical slots and write the executable's index
 in one pass. Raw side-module links can request the format with
