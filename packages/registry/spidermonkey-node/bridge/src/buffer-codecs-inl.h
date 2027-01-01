@@ -18,7 +18,12 @@ bool SameLocal(Data* left,Data* right) {
   JSAutoRealm home(frame.cx,global);bool same;
   CHECK(JS_WrapValue(frame.cx,&a)&&JS_WrapValue(frame.cx,&b)&&JS::SameValue(frame.cx,a,b,&same));return same;
 }
-bool Value::IsObject() const { return cell().value.isObject()&&!IsExternal(); }
+// An External is an object, as in V8, where JSExternalObject is a JSObject and
+// Value::IsObject tests IsJSReceiver. Node checks IsExternal before IsObject
+// wherever it tells them apart, and holds only objects and symbols weakly
+// (CanBeHeldWeakly in js_native_api_v8.cc): an External that is not an object
+// gets no weak reference, so its Node-API finalizer never runs.
+bool Value::IsObject() const { return cell().value.isObject(); }
 bool Value::IsFalse()const{return cell().value.isBoolean()&&!cell().value.toBoolean();}
 bool Value::BooleanValue(Isolate* isolate)const {
   auto& frame=Current(isolate);CHECK(cell().context==frame.cx);
