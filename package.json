@@ -18,18 +18,18 @@
     "pack:packages": "npm run pack:host && npm run pack:sdk"
   },
   "devDependencies": {
-    "@babel/parser": "^8.1.0",
-    "@playwright/test": "^1.66.0",
+    "@babel/parser": "^8.1.9",
+    "@playwright/test": "^1.66.1",
     "esbuild": "^0.28.2",
     "playwright": "^1.66.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "vitepress": "^1.6.4"
   },
   "dependencies": {
-    "@noble/hashes": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "fflate": "^0.8.4",
     "fzstd": "^0.1.1",
     "unkernel": "0.3.0-261130-3ef745b",
-    "vite": "^8.4.1"
+    "vite": "^8.4.6"
   }
 }

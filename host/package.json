@@ -53,7 +53,7 @@
     "prepack": "npm run build && bash ../scripts/prepare-host-package.sh"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.11",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",
@@ -61,11 +61,11 @@
     "tsx": "^4.23.15",
     "typedoc": "^0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@noble/hashes": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "fflate": "^0.8.4",
     "fzstd": "^0.1.1",
     "unkernel": "0.3.0-261130-3ef745b"
