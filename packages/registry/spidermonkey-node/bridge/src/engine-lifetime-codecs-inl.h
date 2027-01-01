@@ -48,28 +48,61 @@ struct GlobalRoot {
   // PersistentRootedValue registration changes, so borrowing the native Local
   // never exposes a moving JS pointer or accidentally keeps a weak target alive.
   std::unique_ptr<Data> strong;
-  JS::Heap<JSObject*> weak{nullptr};
+  // A weak target is what V8 lets a Global hold weakly: an object or a
+  // symbol. A tenured object or a symbol (never a nursery cell) sits in this
+  // edge, which the major collector's weak-pointer phase updates; undefined
+  // means the target is gone or was never set. A unique symbol is held by its
+  // runtime-wide shared symbol, not by one zone's local wrapper: the wrapper
+  // in the Global's zone can die while script in another zone still holds the
+  // symbol, and only the shared symbol lives exactly as long as any holder.
+  // Readers turn it back into a local symbol with WrapWeakTarget.
+  JS::Heap<JS::Value> weak;
   // A nursery post-barrier would make this edge strong during minor GC.
   // The nursery weak observer updates this pointer before nursery storage is
   // reclaimed. Tenured targets stay in the major collector's weak-edge table.
   JSObject* nurseryWeak = nullptr;
   bool weakMode=false;
 
-  bool HasWeakTarget() const { return nurseryWeak || weak.unbarrieredGet(); }
-
-  JSObject* ReadWeakTarget() const {
-    return nurseryWeak ? nurseryWeak : weak.get();
+  // V8 holds symbols weakly, but the symbol registry and the well-known
+  // symbols keep theirs alive for the life of the isolate, so a weak Global
+  // to one never empties. SpiderMonkey's registry is itself weak, so only a
+  // strong edge gives the same lifetime. ECMAScript agrees that neither kind
+  // can be held weakly (CanBeHeldWeakly). Such a Global is weak in mode, with
+  // its target still in the strong cell and no entry in weakGlobals.
+  static bool OutlivesWeakEdges(JS::Value target) {
+    return target.isSymbol() &&
+           (target.toSymbol()->code() == JS::SymbolCode::InSymbolRegistry ||
+            target.toSymbol()->isWellKnownSymbol());
+  }
+  bool HoldsPinnedTarget() const {
+    return weakMode && strong && strong->cell().value.initialized();
   }
 
-  void SetWeakTarget(JSObject* target) {
+  bool HasWeakTarget() const {
+    return nurseryWeak || weak.unbarrieredGet().isGCThing() ||
+           HoldsPinnedTarget();
+  }
+
+  // Undefined when there is no live target.
+  JS::Value ReadWeakTarget() const {
+    if (nurseryWeak) return JS::ObjectValue(*nurseryWeak);
+    if (HoldsPinnedTarget()) return strong->cell().value.get();
+    return weak.get();
+  }
+
+  void SetWeakTarget(JS::Value target) {
+    CHECK(target.isUndefined() || target.isObject() || target.isSymbol());
     nurseryWeak = nullptr;
-    if (target && js::gc::IsInsideNursery(target)) {
-      weak = nullptr;
-      nurseryWeak = target;
+    if (target.isSymbol()) {
+      weak = JS::SymbolValue(js::UnwrapSymbol(target.toSymbol()));
+    } else if (target.isObject() && js::gc::IsInsideNursery(&target.toObject())) {
+      weak = JS::UndefinedValue();
+      nurseryWeak = &target.toObject();
     } else {
       weak = target;
     }
   }
+  void ClearWeakTarget() { SetWeakTarget(JS::UndefinedValue()); }
   std::shared_ptr<WeakGlobalCallback> weakCallback;
   GlobalRoot* inventoryPrevious=nullptr;
   GlobalRoot* inventoryNext=nullptr;
@@ -84,6 +117,18 @@ struct GlobalRoot {
     }
   }
 };
+// Wrap a value read from a weak Global into cx's current realm. A unique
+// symbol comes back as its shared symbol (see GlobalRoot::weak), which script
+// never sees: give it this zone's local wrapper first, as a cross-zone symbol
+// wrap does, then wrap as for any other value.
+bool WrapWeakTarget(JSContext* cx,JS::MutableHandleValue value){
+  if(value.isSymbol()&&value.toSymbol()->isUnique()&&value.toSymbol()->isShared()){
+    JS::Rooted<JS::Symbol*> symbol(cx,value.toSymbol());
+    if(!cx->wrapOrRecordRef(&symbol))return false;
+    value.setSymbol(symbol);
+  }
+  return JS_WrapValue(cx,value);
+}
 std::pair<size_t,size_t> NativeGlobalHandleBytes(State& state){
   std::lock_guard lock(state.globalRootsMutex);size_t capacity=0,used=0;
   for(auto* root=state.globalRootsHead;root;root=root->inventoryNext){
@@ -113,12 +158,11 @@ Local<Data> ReadGlobalRoot(Isolate* isolate,const std::shared_ptr<GlobalRoot>& r
   CHECK(root->state.lock()==frame.state);frame.state->AssertForeground();
   JS::RootedValue value(frame.cx);
   if (root->weakMode) {
-    JSObject* target = root->ReadWeakTarget();
-    if (!target) return {};
-    value.setObject(*target);
+    value = root->ReadWeakTarget();
+    if (value.isUndefined()) return {};
   }
   else {if(!root->strong||!root->strong->cell().value.initialized())return {};value=root->strong->cell().value;}
-  if(root->strong->IsValue()&&!JS_WrapValue(frame.cx,&value))return {};return frame.OwnClone(*root->strong,value);
+  if(root->strong->IsValue()&&!WrapWeakTarget(frame.cx,&value))return {};return frame.OwnClone(*root->strong,value);
 }
 bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>& root) {
   if(!root)return true;
@@ -128,12 +172,21 @@ bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>& root) {
 void MakeGlobalWeak(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root) {
   auto& frame=Current(isolate);CHECK(root&&root->state.lock()==frame.state&&!root->weakMode&&root->strong);
   frame.state->AssertForeground();
-  // Contexts and templates are Data rather than public JavaScript Values,
-  // but their actual collector backing is still an object. Preserve the typed
-  // native wrapper/factory while weakening that real object edge.
-  CHECK(root->strong->cell().value.isObject());JS::RootedObject object(frame.cx,UnwrapObject(frame.cx,root->strong->cell().value));CHECK(object);
+  JS::RootedValue target(frame.cx,root->strong->cell().value);
+  if (GlobalRoot::OutlivesWeakEdges(target)) {
+    root->weakMode = true;
+    return;
+  }
+  if (!target.isSymbol()) {
+    // Contexts and templates are Data rather than public JavaScript Values,
+    // but their actual collector backing is still an object. Preserve the
+    // typed native wrapper/factory while weakening that real object edge.
+    CHECK(target.isObject());
+    JSObject* object=UnwrapObject(frame.cx,target);CHECK(object);
+    target.setObject(*object);
+  }
   frame.state->weakGlobals.push_back(root);
-  root->SetWeakTarget(object);
+  root->SetWeakTarget(target);
   root->weakMode = true;
   root->strong->cell().value.reset();
 }
@@ -143,8 +196,12 @@ void UpdateEngineWeakEdges(JSTracer* tracer,void* raw) {
   UpdateNativeHeapWeakEdges(*state,tracer);
   for(auto it=state->weakGlobals.begin();it!=state->weakGlobals.end();){
     auto& root=*it;
-    if(root.use_count()==1){root->SetWeakTarget(nullptr);it=state->weakGlobals.erase(it);}
-    else {if(root->weak)JS_UpdateWeakPointerAfterGC(tracer,&root->weak);++it;}
+    if(root.use_count()==1){root->ClearWeakTarget();it=state->weakGlobals.erase(it);}
+    else {
+      if(root->weak.unbarrieredGet().isGCThing()&&!js::gc::TraceWeakEdge(tracer,&root->weak))
+        root->weak.unbarrieredSet(JS::UndefinedValue());
+      ++it;
+    }
   }
 }
 // Clear all edges for the collecting phase before delivering callbacks.
@@ -176,7 +233,8 @@ void UpdateEngineNurseryWeakEdges(JSContext* cx, void* profiler) {
   for (const auto& root : state->weakGlobals) {
     if (js::gc::Cell* target = root->nurseryWeak) {
       const bool survives = js::Nursery::getForwardedPointer(&target);
-      root->SetWeakTarget(survives ? static_cast<JSObject*>(target) : nullptr);
+      root->SetWeakTarget(survives ? JS::ObjectValue(*static_cast<JSObject*>(target))
+                                   : JS::UndefinedValue());
     }
   }
   if (profiler) UpdateNativeHeapNurseryEdges(cx, profiler);
@@ -380,7 +438,7 @@ static void RetireNativeEngineState(JSContext* cx){
   // Retire only orphaned bookkeeping, never live native objects or callbacks.
   for(auto& root:state->weakGlobals){
     CHECK_EQ(root.use_count(),1);CHECK(root->strong&&!root->strong->cell().value.initialized());
-    CHECK(!root->weakCallback||!root->weakCallback->registered);root->SetWeakTarget(nullptr);
+    CHECK(!root->weakCallback||!root->weakCallback->registered);root->ClearWeakTarget();
   }
   state->weakGlobals.clear();
   CHECK(cx->nativeNurseryWeakObserver == UpdateEngineNurseryWeakEdges);

@@ -21,20 +21,33 @@ void MakeGlobalStrong(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root){
   CancelGlobalCallback(root);
   if(!root->weakMode)return;
   JSContext* cx=state->cx;CHECK(cx);
-  JS::RootedValue value(cx,JS::ObjectOrNullValue(root->ReadWeakTarget()));
+  if(root->HoldsPinnedTarget()){root->weakMode=false;return;}
+  JS::RootedValue value(cx,root->ReadWeakTarget());
+  if(value.isSymbol()){
+    // The strong cell must hold a symbol script can see, not the shared one
+    // the weak edge keeps. Wrapping can allocate the local wrapper, which a
+    // collection's callbacks must never do. Use the current realm or, before
+    // an application Context exists, the private template realm.
+    CHECK(!JS::RuntimeHeapIsCollecting());
+    JS::RootedObject global(cx,JS::CurrentGlobalOrNull(cx));
+    if(!global&&state->templateRealm)global=state->templateRealm->get();
+    CHECK(global);JSAutoRealm realm(cx,global);
+    if(!WrapWeakTarget(cx,&value))bridge::FatalOutOfMemory(isolate,"Native strong Global symbol wrapper",false);
+  }
   // Remove weak tracking before publishing a strong edge. Otherwise stale
   // tracking records can become an unintended strong owner after retirement.
   std::erase(state->weakGlobals,root);
   CHECK(root->strong&&!root->strong->cell().value.initialized());
-  if(value.isObject())root->strong->cell().value.init(cx,value);
-  root->SetWeakTarget(nullptr);root->weakMode=false;
+  if(!value.isUndefined())root->strong->cell().value.init(cx,value);
+  root->ClearWeakTarget();root->weakMode=false;
 }
 void MakeGlobalWeakTenured(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root){
   if(!root||root->weakMode||!root->strong||!root->strong->cell().value.initialized())return;
   auto state=root->state.lock();CHECK(state && &state->isolate==isolate);state->AssertForeground();
-  auto value=root->strong->cell().value.get();CHECK(value.isObject());
-  JSObject* object=&value.toObject();CHECK(!js::gc::IsInsideNursery(object));
-  state->weakGlobals.push_back(root);root->weak=object;root->weakMode=true;root->strong->cell().value.reset();
+  auto value=root->strong->cell().value.get();
+  if(GlobalRoot::OutlivesWeakEdges(value)){root->weakMode=true;return;}
+  CHECK(value.isSymbol()||(value.isObject()&&!js::gc::IsInsideNursery(&value.toObject())));
+  state->weakGlobals.push_back(root);root->SetWeakTarget(value);root->weakMode=true;root->strong->cell().value.reset();
 }
 struct PersistentCell {
   Isolate* isolate;
@@ -70,9 +83,8 @@ void ReadPersistentComparisonValue(const PersistentCell* cell, Frame& frame,
   // stable for type/layout, but equality must read the actual live weak edge.
   // Stack roots protect the comparison without changing persistent liveness.
   if (root->weakMode) {
-    JSObject* target = root->ReadWeakTarget();
-    CHECK(target);
-    output.setObject(*target);
+    output.set(root->ReadWeakTarget());
+    CHECK(!output.isUndefined());
   } else {
     CHECK(root->strong->cell().value.initialized());
     output.set(root->strong->cell().value);
@@ -88,7 +100,7 @@ bool SamePersistentComparisonValues(Frame& frame, JS::HandleValue left,
   JS::RootedValue a(frame.cx,left),b(frame.cx,right);
   JS::RootedObject global(frame.cx,NativePrimitiveRealm(frame));CHECK(global);
   JSAutoRealm home(frame.cx,global);bool same;
-  CHECK(JS_WrapValue(frame.cx,&a)&&JS_WrapValue(frame.cx,&b)&&JS::SameValue(frame.cx,a,b,&same));
+  CHECK(WrapWeakTarget(frame.cx,&a)&&WrapWeakTarget(frame.cx,&b)&&JS::SameValue(frame.cx,a,b,&same));
   return same;
 }
 }
