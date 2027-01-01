@@ -1,0 +1,1 @@
+**64-bit programs can use `SA_RESETHAND`.** `sigaction` failed with `EINVAL` when a memory64 program set it.

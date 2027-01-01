@@ -1761,6 +1761,9 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                 (const void *)(act + 16),
                 sizeof(sigaction_in_wire.mask)
             );
+            /* musl widens the int sa_flags, and SA_RESETHAND is its top bit. */
+            if (flags == (uint64_t)(int64_t)(int32_t)flags)
+                flags = (uint32_t)flags;
             if (handler > UINT32_MAX || flags > UINT32_MAX)
                 return -EINVAL;
             sigaction_in_wire.handler = (uint32_t)handler;
