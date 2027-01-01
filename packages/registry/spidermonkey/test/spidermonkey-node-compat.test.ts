@@ -123,6 +123,30 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(fatal.stderr.trim()).toMatch(new RegExp(`: ${deferred}$`));
   }, DEFAULT_TEST_TIMEOUT);
 
+  // SpiderMonkey cannot serialize a startup heap, so building a snapshot is
+  // refused before the script runs. Node still reports a missing entry point
+  // first: https://github.com/nodejs/node/blob/v26.13.0/src/node.cc#L1710-L1720
+  it("refuses --build-snapshot at startup", async () => {
+    const run = (...args: string[]) =>
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        argv: ["node", "--build-snapshot", ...args],
+      });
+
+    const misused = await run();
+    expect(misused.exitCode).toBe(9);
+    expect(misused.stderr).toContain(
+      "--build-snapshot must be used with an entry point script.",
+    );
+
+    const valid = await run("/entry.js");
+    expect(valid.exitCode).toBe(9);
+    expect(valid.stdout).toBe("");
+    expect(valid.stderr).toBe(
+      "node: --build-snapshot is not available: startup snapshots are deferred in this runtime\n",
+    );
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("carries the complete fork instrumentation required by package policy", async () => {
     const exportNames = new Set(
       WebAssembly.Module.exports(await WebAssembly.compile(loadWasm(nodeWasm!))).map((entry) => entry.name),

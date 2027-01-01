@@ -1,0 +1,47 @@
+# Purpose: refuse to build a startup snapshot.
+#
+# Reason: a startup snapshot is V8's serialized heap, and SpiderMonkey has
+# no equivalent. --build-snapshot aborted the process in the bridge's
+# SnapshotCreator.
+#
+# Justification: saying so before any script runs is better than failing at
+# run time, as patch 0012 does for diagnostic reports. Node's own checks of
+# the command line and of the single-executable configuration still come
+# first, so a misused option gets Node's message.
+#
+# Exit: drop when the engine can serialize and restore a startup heap
+# (docs/future-improvements.md, "Build Node.js startup snapshots").
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -1716,6 +1716,13 @@
+               "Usage: node --build-snapshot /path/to/entry.js\n");
+       return ExitCode::kInvalidCommandLineArgument;
+     }
++#if defined(KANDELO_NODE_ENGINE_NO_STARTUP_SNAPSHOT)
++    fprintf(stderr,
++            "%s: --build-snapshot is not available: startup snapshots are "
++            "deferred in this runtime\n",
++            result->args()[0].c_str());
++    return ExitCode::kInvalidCommandLineArgument;
++#endif
+     return GenerateAndWriteSnapshotData(&snapshot_data, result.get());
+   }
+ 
+--- a/src/node_sea.cc
++++ b/src/node_sea.cc
+@@ -607,6 +607,15 @@
+     return std::nullopt;
+   }
+ 
++#if defined(KANDELO_NODE_ENGINE_NO_STARTUP_SNAPSHOT)
++  if (static_cast<bool>(result.flags & SeaFlags::kUseSnapshot)) {
++    FPrintF(stderr,
++            "\"useSnapshot\" is not available: startup snapshots are "
++            "deferred in this runtime\n");
++    return std::nullopt;
++  }
++#endif
++
+   if (static_cast<bool>(result.flags & SeaFlags::kEnableVfs)) {
+     if (static_cast<bool>(result.flags & SeaFlags::kUseSnapshot)) {
+       FPrintF(stderr,
