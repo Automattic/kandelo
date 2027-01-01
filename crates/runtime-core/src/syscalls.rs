@@ -33968,7 +33968,9 @@ pub(crate) mod tests {
     #[test]
     fn scm_rights_snapshot_rejects_lossy_descriptions_before_retain() {
         use crate::ofd::{DriFdState, DriOfdState};
-        use wasm_posix_shared::socket::{AF_INET, AF_INET6, AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+        use wasm_posix_shared::socket::{
+            AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, SOCK_DGRAM, SOCK_STREAM,
+        };
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -33982,12 +33984,13 @@ pub(crate) mod tests {
         let unix_dgram = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let inet_dgram = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let inet6_stream = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_STREAM, 0).unwrap();
+        let netlink = sys_socket(&mut proc, &mut host, AF_NETLINK, SOCK_DGRAM, crate::netlink::NETLINK_KOBJECT_UEVENT).unwrap();
         let epoll = sys_epoll_create1(&mut proc, 0).unwrap();
 
-        for fd in [inet_dgram, inet6_stream, epoll] {
+        for fd in [netlink, epoll] {
             assert_scm_rights_snapshot_rejected_without_retain(&proc, fd);
         }
-        for fd in [unix_stream_a, unix_stream_b, unix_dgram] {
+        for fd in [unix_stream_a, unix_stream_b, unix_dgram, inet_dgram, inet6_stream] {
             let snapshot = snapshot_scm_rights_fd(&proc, fd).unwrap();
             assert!(!snapshot.owns_reference());
             assert!(!crate::ofd::has_in_flight_ofd(snapshot.ofd_id));
@@ -34026,6 +34029,7 @@ pub(crate) mod tests {
             unix_dgram,
             inet_dgram,
             inet6_stream,
+            netlink,
             epoll,
         ] {
             sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
@@ -34089,6 +34093,171 @@ pub(crate) mod tests {
         for fd in [rejected_fd, sender, receiver] {
             sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
         }
+    }
+
+    /// Two processes with a socket between them that carries descriptors.
+    struct Passing {
+        sender: Process,
+        receiver: Process,
+        host: MockHostIO,
+        locks: AdvisoryLockManager,
+        send: i32,
+        receive: i32,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Passing {
+        fn new(name: &[u8]) -> Self {
+            use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+            let guard = SCM_RIGHTS_LIFETIME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut sender, mut receiver) = (Process::new(70_901), Process::new(70_902));
+            let mut host = MockHostIO::new();
+            let address = [b"\x01\0\0", name].concat();
+            let receive = sys_socket(&mut receiver, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
+            sys_bind(&mut receiver, &mut host, receive, &address).unwrap();
+            let send = sys_socket(&mut sender, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
+            sys_connect(&mut sender, &mut host, send, &address).unwrap();
+            Self { sender, receiver, host, locks: AdvisoryLockManager::new(), send, receive, _guard: guard }
+        }
+
+        /// Send `fd` and close it, so that only the message has the socket.
+        fn send_away(&mut self, fd: i32) {
+            let right = snapshot_scm_rights_fd(&self.sender, fd).unwrap();
+            let sent = sys_sendmsg(&mut self.sender, &mut self.host, self.send, b"x", 0, None, vec![right]);
+            assert_eq!(sent, Ok(1));
+            sys_close_with_locks(&mut self.sender, &mut self.locks, &mut self.host, fd).unwrap();
+        }
+
+        fn take(&mut self) -> i32 {
+            use wasm_posix_shared::socket::MSG_DONTWAIT;
+            let message = sys_recvmsg(&mut self.receiver, &mut self.host, self.receive, &mut [0], MSG_DONTWAIT, &mut []);
+            let fds = install_scm_rights_fds(&mut self.receiver, message.unwrap().ancillary_fds);
+            assert_eq!(fds.len(), 1);
+            fds[0]
+        }
+
+        fn close_received(&mut self, fd: i32) {
+            sys_close_with_locks(&mut self.receiver, &mut self.locks, &mut self.host, fd).unwrap();
+        }
+    }
+
+    fn loopback(port: u16) -> [u8; 16] {
+        let mut address = [0; 16];
+        address[0] = 2;
+        address[2..4].copy_from_slice(&port.to_be_bytes());
+        address[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        address
+    }
+
+    #[test]
+    fn a_passed_server_keeps_its_port_and_its_waiting_clients() {
+        use crate::ports::{is_free, Transport};
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        const PORT: u16 = 64_921;
+
+        let mut passing = Passing::new(b"passed-server");
+        let Passing { sender, host, .. } = &mut passing;
+        let listener = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(sender, host, listener, &loopback(PORT)).unwrap();
+        sys_listen(sender, host, listener, 4).unwrap();
+        let early = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(sender, host, early, &loopback(PORT)).unwrap();
+        sys_write(sender, host, early, b"early").unwrap();
+        passing.send_away(listener);
+
+        // Only the message has the server now. Its port is taken, and it
+        // still takes connections.
+        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        let Passing { sender, host, .. } = &mut passing;
+        let late = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(sender, host, late, &loopback(PORT)).unwrap();
+        sys_write(sender, host, late, b"later").unwrap();
+
+        let received = passing.take();
+        for expected in [b"early", b"later"] {
+            let Passing { receiver, host, .. } = &mut passing;
+            let connection = sys_accept(receiver, host, received).unwrap();
+            let mut data = [0; 5];
+            assert_eq!(sys_read(receiver, host, connection, &mut data), Ok(5));
+            assert_eq!(&data, expected);
+            passing.close_received(connection);
+        }
+        passing.close_received(received);
+        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+    }
+
+    #[test]
+    fn a_passed_connection_stays_open_until_its_receiver_closes_it() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        const PORT: u16 = 64_922;
+
+        let mut passing = Passing::new(b"passed-connection");
+        let Passing { sender, host, .. } = &mut passing;
+        let listener = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(sender, host, listener, &loopback(PORT)).unwrap();
+        sys_listen(sender, host, listener, 1).unwrap();
+        let client = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(sender, host, client, &loopback(PORT)).unwrap();
+        let connection = sys_accept(sender, host, listener).unwrap();
+        sys_fcntl(sender, client, F_SETFL, O_NONBLOCK).unwrap();
+        passing.send_away(connection);
+
+        let Passing { sender, host, .. } = &mut passing;
+        assert_eq!(sys_read(sender, host, client, &mut [0; 2]), Err(Errno::EAGAIN), "in flight, it is still open");
+        let received = passing.take();
+        let Passing { sender, receiver, host, .. } = &mut passing;
+        sys_write(receiver, host, received, b"hi").unwrap();
+        let mut data = [0; 2];
+        assert_eq!(sys_read(sender, host, client, &mut data), Ok(2));
+        assert_eq!(&data, b"hi");
+        passing.close_received(received);
+        let Passing { sender, host, .. } = &mut passing;
+        assert_eq!(sys_read(sender, host, client, &mut data), Ok(0));
+    }
+
+    #[test]
+    fn a_passed_udp_socket_keeps_its_port_and_its_queue() {
+        use crate::ports::{is_free, Transport};
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        const PORT: u16 = 64_923;
+
+        let mut passing = Passing::new(b"passed-udp");
+        let Passing { sender, host, .. } = &mut passing;
+        let bound = sys_socket(sender, host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_bind(sender, host, bound, &loopback(PORT)).unwrap();
+        let client = sys_socket(sender, host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        sys_sendto(sender, host, client, b"early", 0, &loopback(PORT)).unwrap();
+        passing.send_away(bound);
+        let Passing { sender, host, .. } = &mut passing;
+        sys_sendto(sender, host, client, b"later", 0, &loopback(PORT)).unwrap();
+
+        let received = passing.take();
+        for expected in [b"early", b"later"] {
+            let Passing { receiver, host, .. } = &mut passing;
+            let mut data = [0; 5];
+            assert_eq!(sys_read(receiver, host, received, &mut data), Ok(5));
+            assert_eq!(&data, expected);
+        }
+        passing.close_received(received);
+        assert!(is_free(Transport::Udp, [127, 0, 0, 1], PORT, false));
+    }
+
+    #[test]
+    fn a_server_whose_message_is_never_read_gives_its_port_back() {
+        use crate::ports::{is_free, Transport};
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        const PORT: u16 = 64_924;
+
+        let mut passing = Passing::new(b"unread-server");
+        let Passing { sender, host, .. } = &mut passing;
+        let listener = sys_socket(sender, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(sender, host, listener, &loopback(PORT)).unwrap();
+        sys_listen(sender, host, listener, 1).unwrap();
+        passing.send_away(listener);
+        assert!(!is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
+        let receive = passing.receive;
+        passing.close_received(receive);
+        assert!(is_free(Transport::Tcp, [127, 0, 0, 1], PORT, false));
     }
 
     #[test]

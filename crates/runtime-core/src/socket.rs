@@ -628,7 +628,7 @@ struct SocketEndpointState {
 pub(crate) struct SocketEndpoint(crate::io_owner::IoRc<SocketEndpointState>);
 
 /// A reference that names a socket without keeping it open: a queued
-/// SCM_RIGHTS message before it is admitted, or a UDP port's binding.
+/// SCM_RIGHTS message before it is admitted, or a port that it holds.
 #[derive(Clone)]
 pub(crate) struct SocketTransfer(crate::io_owner::IoWeak<SocketEndpointState>);
 
@@ -989,10 +989,8 @@ impl SocketTable {
 
     pub(crate) fn transfer_at(&self, index: usize) -> Result<SocketTransfer, Errno> {
         let endpoint = self.entries.get(index).and_then(Option::as_ref).ok_or(Errno::EOPNOTSUPP)?;
-        // INET bindings and host datagram routes still depend on a
-        // process-local slot. Only the Unix registry provides a route that
-        // survives both an absent sender and a different receiver slot.
-        if endpoint.0.unix_registration.endpoint_id.get().is_none() {
+        // A netlink socket's port id names the process that bound it.
+        if endpoint.borrow().domain == SocketDomain::Netlink {
             return Err(Errno::EOPNOTSUPP);
         }
         Ok(SocketTransfer(endpoint.0.downgrade()))

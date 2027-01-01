@@ -867,11 +867,13 @@ static int test_unrepresentable_descriptor_rejection(void)
 	int data_pipe[2] = { -1, -1 };
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, carrier) < 0 || pipe(data_pipe) < 0)
 		return fail(test, "carrier and pipe setup");
-	int invalid[] = { socket(AF_INET, SOCK_DGRAM, 0), socket(AF_INET6, SOCK_STREAM, 0) };
+	/* A netlink socket stays with its process, whose id is its address. */
+	const int uevents = 15; /* NETLINK_KOBJECT_UEVENT */
+	int invalid[] = { socket(AF_NETLINK, SOCK_RAW, uevents), socket(AF_NETLINK, SOCK_DGRAM, uevents) };
 
 	for (size_t i = 0; i < ARRAY_LENGTH(invalid); ++i) {
 		if (invalid[i] < 0)
-			return fail(test, "INET descriptor setup");
+			return fail(test, "netlink descriptor setup");
 		// Reject the whole batch before retaining the supported pipe.
 		const int rights[] = { data_pipe[0], invalid[i] };
 		char byte = (char) ('a' + i);
