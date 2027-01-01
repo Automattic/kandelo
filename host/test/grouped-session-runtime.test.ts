@@ -115,13 +115,15 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
       }).then(({ pid, exit }) => { rootPid = pid; return exit; })).toBe(0); // The C fixture verifies its child's exact wait status 23.
       expect(rootPid).toBeDefined();
       expect(await reaped(host, rootPid!)).toBe(true);
+      // The group gives its memory back after its last program has ended.
+      await expect.poll(() => internals(host!).getMemoryGroupUsage(), { timeout: 10_000, interval: 50 }).toEqual([]);
       const report = await host.readFileFromVfs('/proc/kandelo/fs_memory');
       expect(report).not.toBeNull();
       const io = /^io live=(\d+) /m.exec(new TextDecoder().decode(report!));
       expect(io).not.toBeNull();
       if (cycle >= 4) tail.push(Number(io![1]));
     }
-    expect(Math.max(...tail) - Math.min(...tail)).toBeLessThanOrEqual(4096);
+    expect(Math.max(...tail) - Math.min(...tail), `after each round: ${tail.join(' ')}`).toBeLessThanOrEqual(4096);
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });
   } finally { await host?.destroy(); fixture.cleanup(); }
 }, 90_000);

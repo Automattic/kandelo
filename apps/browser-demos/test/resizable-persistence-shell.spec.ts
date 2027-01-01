@@ -44,13 +44,14 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
   for (const directory of ["/bin", "/etc", "/home", "/home/maker", "/usr", "/usr/libexec", "/usr/libexec/kandelo"]) {
     filesystem.mkdir(directory, 0o755);
   }
+  filesystem.chown("/home/maker", 1000, 1000);
   // The kernel mounts /run/kandelo/exchange when the image has its agent.
   filesystem.writeFile("/usr/libexec/kandelo/exchange-agent", new Uint8Array(), 0o755);
   for (const program of ["bash", "coreutils"]) {
     filesystem.writeFile("/bin/" + program,
       readFileSync(resolveBinary(`programs/wasm32/${program}/${program}.wasm`)), 0o755);
   }
-  for (const command of ["df", "stat", "cat", "tail"]) filesystem.symlink("/bin/coreutils", "/bin/" + command);
+  for (const command of ["df", "stat", "cat", "tail", "head", "rm"]) filesystem.symlink("/bin/coreutils", "/bin/" + command);
   const image = await filesystem.saveImage();
   const imageUrl = new URL("/__df_image.vfs", baseURL).href;
   const kernelUrl = new URL("/__df_kernel.wasm", baseURL).href;
