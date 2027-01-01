@@ -36,6 +36,13 @@ inline constexpr char kRedefineDisallowed[] = "Cannot redefine property: {0}";
 // {0} is the key as V8 prints keys, {1} is "undefined" or "null".
 inline constexpr char kNullishPropertyRead[] = "Cannot read properties of {1} (reading '{0}')";
 inline constexpr char kNullishPropertyWrite[] = "Cannot set properties of {1} (setting '{0}')";
+// V8 refuses a new property on a non-extensible object by the operation: an
+// assignment adds it, a class field defines it. {0} is the key.
+inline constexpr char kAddPropertyNonExtensible[] = "Cannot add property {0}, object is not extensible";
+inline constexpr char kDefinePropertyNonExtensible[] =
+    "Cannot define property {0}, object is not extensible";
+// V8's text for a BigInt past its size limit, a RangeError.
+inline constexpr char kBigIntTooBig[] = "Maximum BigInt size exceeded";
 inline constexpr char kProxyDefinePropertyNonConfigurable[] =
     "'defineProperty' on proxy: trap returned truish for defining non-configurable "
     "property '{0}' which is either non-existent or configurable in the proxy target";

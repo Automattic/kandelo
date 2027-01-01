@@ -992,10 +992,12 @@ constexpr char kDefineConfigurableAsNonConfigurable[] =
 constexpr char kDefineWritableAsNonWritable[] =
     "proxy can't define an existing non-configurable writable property as non-writable";
 
-// Object-model refusals that SpiderMonkey and V8 word differently, Node code
-// and tests observing V8's text. Each SpiderMonkey error number here comes
-// from exactly one operation (for proxies, one trap), so the number and the
-// key are all V8's text needs; rules are tried in order. Kept in the engine's
+// Object-model refusals and engine limits that SpiderMonkey and V8 word
+// differently, Node code and tests observing V8's text. Each SpiderMonkey
+// error number here comes from exactly one operation (for proxies, one trap)
+// or one limit, so the number and the key are all V8's text needs; rules are
+// tried in order. A rule keeps the error's type, which the engine's message
+// table gives for its number. Kept in the engine's
 // words: JSMSG_CANT_REPORT_E_AS_NE and JSMSG_CANT_REPORT_NC_AS_NE (raised by
 // the getOwnPropertyDescriptor, has and ownKeys traps alike),
 // JSMSG_PROXY_REVOKED (V8 names the operation), JSMSG_MUST_REPORT_SAME_VALUE,
@@ -1035,6 +1037,9 @@ constexpr EngineMessageRule kEngineMessageRules[] = {
     {JSMSG_CANT_SET_WO_SETTER, nullptr, diagnostics::kProxySetFrozenAccessor},
     {JSMSG_PROXY_SET_RETURNED_FALSE, nullptr, diagnostics::kProxySetFalsish},
     {JSMSG_INCONSISTENT_SETPROTOTYPEOF_TRAP, nullptr, diagnostics::kProxySetPrototypeOfNonExtensible},
+    // A RangeError: a BigInt past the engine's size limit. The limits differ
+    // (V8 allows 2^30 bits, SpiderMonkey 2^20); the text names the condition.
+    {JSMSG_BIGINT_TOO_LARGE, nullptr, diagnostics::kBigIntTooBig},
 };
 
 // Splits an engine message into its {0} and {1} fields by matching it against
@@ -1069,19 +1074,21 @@ bool SplitEngineMessage(std::u16string_view text, std::string_view format,
   return false;
 }
 
-// Rewrites an engine TypeError listed in kEngineMessageRules in V8's words.
-// An error keeps only its number, so the key comes from the engine's own
+// Rewrites an engine error listed in kEngineMessageRules in V8's words. An
+// error keeps only its number, so the key comes from the engine's own
 // message; a message that does not parse keeps the engine's text.
-bool NormalizeObjectModelMessage(JSContext* cx, JS::HandleObject target,
-                                 JS::HandleObject captureMap) {
+bool NormalizeEngineMessage(JSContext* cx, JS::HandleObject target,
+                            JS::HandleObject captureMap) {
   if (!target->is<js::ErrorObject>()) return true;
   auto& error = target->as<js::ErrorObject>();
-  if (error.type() != JSEXN_TYPEERR) return true;
   const auto* report = error.getErrorReport();
   if (!report) return true;
   bool listed = false;
   for (const auto& rule : kEngineMessageRules) listed |= rule.errorNumber == report->errorNumber;
   if (!listed) return true;
+  // An error the engine reported has the type its message table gives.
+  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, report->errorNumber);
+  if (error.type() != JSExnType(format->exnType)) return true;
   JS::RootedValue key(cx, JS::ObjectValue(*target));
   JS::RootedValue existing(cx);
   if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
@@ -1093,7 +1100,6 @@ bool NormalizeObjectModelMessage(JSContext* cx, JS::HandleObject target,
   if (!linear) return false;
   std::u16string text(JS::GetLinearStringLength(linear), u'\0');
   JS::CopyLinearStringChars(text.data(), linear, text.size());
-  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, report->errorNumber);
   std::u16string_view source, details;
   if (!SplitEngineMessage(text, format->format, &source, &details)) return true;
   for (const auto& rule : kEngineMessageRules) {
@@ -1160,6 +1166,93 @@ bool StartsWithAscii(std::u16string_view text, std::string_view ascii) {
   return true;
 }
 
+// The property operation of the bytecode being executed, for engine errors
+// whose report does not say which operation failed but whose V8 text does.
+// A native caller (Object.defineProperty, Reflect.set, an addon) is at its
+// call instruction, so its errors are Other.
+enum class PropertyOperation { Other, Read, Write, Define };
+PropertyOperation CurrentPropertyOperation(JSContext* cx) {
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
+  if (!script || !pc) return PropertyOperation::Other;
+  switch (JSOp(*pc)) {
+    case JSOp::GetProp: case JSOp::GetElem: case JSOp::GetPropSuper: case JSOp::GetElemSuper:
+      return PropertyOperation::Read;
+    case JSOp::SetProp: case JSOp::StrictSetProp: case JSOp::SetElem: case JSOp::StrictSetElem:
+    case JSOp::SetPropSuper: case JSOp::StrictSetPropSuper: case JSOp::SetElemSuper:
+    case JSOp::StrictSetElemSuper:
+      return PropertyOperation::Write;
+    // Class fields are defined with these, so they reach existing objects.
+    case JSOp::InitProp: case JSOp::InitHiddenProp: case JSOp::InitLockedProp:
+    case JSOp::InitElem: case JSOp::InitHiddenElem: case JSOp::InitLockedElem:
+      return PropertyOperation::Define;
+    default:
+      return PropertyOperation::Other;
+  }
+}
+
+// Builds V8's text from a template whose {0} is the key, from a key's
+// SpiderMonkey source form. False when the key does not parse.
+bool KeyMessage(std::string_view templ, std::u16string_view source, std::u16string* out) {
+  std::u16string name;
+  if (!PropertyKeyFromSource(source, &name)) return false;
+  const size_t field = templ.find("{0}");
+  for (char c : templ.substr(0, field)) out->push_back(char16_t(c));
+  if (field == std::string_view::npos) return true;
+  out->append(name);
+  for (char c : templ.substr(field + 3)) out->push_back(char16_t(c));
+  return true;
+}
+
+// SpiderMonkey refuses a new property on a non-extensible object as "can't
+// define property <key>: <class> is not extensible"
+// (JSMSG_CANT_DEFINE_PROP_OBJECT_NOT_EXTENSIBLE), whether an assignment or a
+// definition added it. V8, whose text Node's code and tests observe, names
+// the operation: "Cannot add property x, object is not extensible" for an
+// assignment, "Cannot define property x, ..." for a definition. Read the
+// operation from the bytecode being executed, as the nullish rewrite does;
+// a native caller keeps the engine's text.
+bool NormalizeNonExtensibleMessage(JSContext* cx, JS::HandleObject target,
+                                   JS::HandleObject captureMap) {
+  if (!target->is<js::ErrorObject>()) return true;
+  auto& error = target->as<js::ErrorObject>();
+  if (error.type() != JSEXN_TYPEERR) return true;
+  const auto* report = error.getErrorReport();
+  if (!report || report->errorNumber != JSMSG_CANT_DEFINE_PROP_OBJECT_NOT_EXTENSIBLE) return true;
+  JS::RootedValue key(cx, JS::ObjectValue(*target));
+  JS::RootedValue existing(cx);
+  if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
+  if (!existing.isUndefined()) return true;
+
+  const char* templ = nullptr;
+  switch (CurrentPropertyOperation(cx)) {
+    case PropertyOperation::Write: templ = diagnostics::kAddPropertyNonExtensible; break;
+    case PropertyOperation::Define: templ = diagnostics::kDefinePropertyNonExtensible; break;
+    default: return true;
+  }
+
+  JS::RootedString message(cx, error.getMessage());
+  if (!message) return true;
+  JSLinearString* linear = JS_EnsureLinearString(cx, message);
+  if (!linear) return false;
+  std::u16string text(JS::GetLinearStringLength(linear), u'\0');
+  JS::CopyLinearStringChars(text.data(), linear, text.size());
+  // The format puts the key ({1}) first, after "can't define property ";
+  // parse its source form there, since a key may contain the separator.
+  const std::string_view format(js::GetErrorMessage(nullptr, report->errorNumber)->format);
+  const std::string_view prefix = format.substr(0, format.find("{1}"));
+  std::u16string_view rest(text);
+  if (!StartsWithAscii(rest, prefix)) return true;
+  rest.remove_prefix(prefix.size());
+  const size_t keyLength = KeySourceLength(rest);
+  if (!keyLength || !StartsWithAscii(rest.substr(keyLength), ": ")) return true;
+  std::u16string rewritten;
+  if (!KeyMessage(templ, rest.substr(0, keyLength), &rewritten)) return true;
+  JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
+  if (!replacement) return false;
+  return JS_DefineProperty(cx, target, "message", replacement, 0);
+}
+
 // SpiderMonkey reports a property access on undefined or null as "can't
 // access property <key> of <value>" (JSMSG_PROPERTY_FAIL) or "can't access
 // property <key>, <expression> is <value>" (JSMSG_PROPERTY_FAIL_EXPR), the
@@ -1183,21 +1276,11 @@ bool NormalizeNullishPropertyMessage(JSContext* cx, JS::HandleObject target,
   if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
   if (!existing.isUndefined()) return true;
 
-  jsbytecode* pc = nullptr;
-  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
-  if (!script || !pc) return true;
   const char* templ = nullptr;
-  switch (JSOp(*pc)) {
-    case JSOp::GetProp: case JSOp::GetElem: case JSOp::GetPropSuper: case JSOp::GetElemSuper:
-      templ = diagnostics::kNullishPropertyRead;
-      break;
-    case JSOp::SetProp: case JSOp::StrictSetProp: case JSOp::SetElem: case JSOp::StrictSetElem:
-    case JSOp::SetPropSuper: case JSOp::StrictSetPropSuper: case JSOp::SetElemSuper:
-    case JSOp::StrictSetElemSuper:
-      templ = diagnostics::kNullishPropertyWrite;
-      break;
-    default:
-      return true;
+  switch (CurrentPropertyOperation(cx)) {
+    case PropertyOperation::Read: templ = diagnostics::kNullishPropertyRead; break;
+    case PropertyOperation::Write: templ = diagnostics::kNullishPropertyWrite; break;
+    default: return true;
   }
 
   JS::RootedString message(cx, error.getMessage());
@@ -1263,8 +1346,9 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   }
   JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
   if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
-  if (!NormalizeObjectModelMessage(cx, target, map)) return false;
+  if (!NormalizeEngineMessage(cx, target, map)) return false;
   if (!NormalizeNullishPropertyMessage(cx, target, map)) return false;
+  if (!NormalizeNonExtensibleMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;
   JS::RootedObject capture(cx, JS_NewObject(cx, &kCapture));
