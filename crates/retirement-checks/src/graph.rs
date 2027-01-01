@@ -5,9 +5,9 @@ use alloc::{vec, vec::Vec};
 /// those, that are outside every loop. The calls of function `f` are
 /// `calls[ends[f - 1]..ends[f]]`.
 #[derive(Default)]
-pub(crate) struct Calls {
-    pub(crate) calls: Vec<u32>,
-    pub(crate) ends: Vec<u32>,
+pub struct Calls {
+    pub calls: Vec<u32>,
+    pub ends: Vec<u32>,
 }
 
 impl Calls {
@@ -33,7 +33,7 @@ impl Calls {
 /// and going round it the functions' indices cannot always increase, so it
 /// passes a call from a function to one of its own component with an index
 /// no higher than its own.
-pub(crate) fn checked(graph: &Calls) -> Vec<bool> {
+pub fn checked(graph: &Calls) -> Vec<bool> {
     let component = components(graph);
     let mut checked = Vec::new();
     for function in 0..graph.ends.len() {
@@ -49,7 +49,7 @@ pub(crate) fn checked(graph: &Calls) -> Vec<bool> {
 
 /// Whether the call goes to an index no higher than its function's: the
 /// others need no check, whatever the rest of the program does.
-pub(crate) fn may_close_a_cycle(function: usize, callee: usize) -> bool {
+pub fn may_close_a_cycle(function: usize, callee: usize) -> bool {
     callee <= function
 }
 

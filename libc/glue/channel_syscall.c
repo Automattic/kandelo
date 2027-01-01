@@ -563,6 +563,37 @@ void __wasm_posix_signal_checkpoint(void)
     (void)__do_syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0);
 }
 
+#ifdef KANDELO_SIGNAL_POLLS
+#include "kandelo-signal-poll.h"
+
+__attribute__((import_module(KANDELO_SIGNAL_POLL_MODULE),
+               import_name(KANDELO_SIGNAL_POLL_DECLARATION)))
+extern void __kandelo_polls_signals(void);
+
+/*
+ * What the polls that `-fkandelo-signal-polls` adds to a program call when the
+ * kernel cleared this thread's poll word (`kandelo.signal-poll.v1`,
+ * docs/program-extensions.md): an ordinary system call, which delivers a
+ * signal, waits while the process is stopped, and does not return when the
+ * thread is to leave.
+ *
+ * The word is set before the call. If the kernel clears it meanwhile, the next
+ * poll calls again.
+ */
+__attribute__((used))
+__attribute__((export_name(KANDELO_SIGNAL_POLL_FUNCTION)))
+void __kandelo_signal_poll(void)
+{
+    uintptr_t base = get_channel_base();
+    __atomic_store_n((uintptr_t *)(base + KANDELO_SIGNAL_POLL_WORD_OFFSET), base,
+                     __ATOMIC_SEQ_CST);
+    /* Never true. The import says that the program polls, and has to stay. */
+    if (!base)
+        __kandelo_polls_signals();
+    __wasm_posix_signal_checkpoint();
+}
+#endif
+
 /* Direct fork/vfork/_Fork — call kernel_fork without going through the
  * general syscall dispatcher.  This ensures fork instrumentation only covers
  * fork callers, not every function that makes any syscall. */

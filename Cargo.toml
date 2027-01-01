@@ -19,6 +19,7 @@ members = [
     "crates/retirement-checks",
     "crates/kandelo-ffi-adapter",
     "crates/shared-memory-instrument",
+    "crates/signal-polls",
     "crates/stack-check",
     "crates/kandelo-cc",
     "crates/kandelo-guest-shim",

@@ -1,0 +1,19 @@
+[package]
+name = "signal-polls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Adds signal polls to a program's loops and recursion, so that it receives signals while it computes"
+
+[dependencies]
+retirement-checks = { path = "../retirement-checks" }
+stack-check = { path = "../stack-check" }
+wasm-encoder = { version = "0.247", features = ["wasmparser"] }
+wasm-posix-program-abi = { path = "../program-abi" }
+wasmparser = "0.247"
+
+[dev-dependencies]
+wasmprinter = "0.247"
+wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "gc", "gc-drc", "threads"] }
+wat = "1"

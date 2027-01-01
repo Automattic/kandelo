@@ -106,7 +106,9 @@ impl OffsetMap {
         }
     }
 
-    fn push(&mut self, old: u64, new: u64) {
+    /// The instruction at `old` in the input is at `new` in the output. Call
+    /// it in the order of both.
+    pub fn push(&mut self, old: u64, new: u64) {
         if let Some(&(last_old, last_new)) = self.points.last() {
             debug_assert!(old >= last_old && new >= last_new);
             if old == last_old {
@@ -225,7 +227,7 @@ fn leb(out: &mut Vec<u8>, mut value: u64) {
 }
 
 /// DWARF sections, compressed or not, address code by Code-section offset.
-fn is_dwarf(name: &str) -> bool {
+pub fn is_dwarf(name: &str) -> bool {
     name.starts_with(".debug_") || name.starts_with(".zdebug_")
 }
 
@@ -322,12 +324,12 @@ pub fn unguard(module: &[u8]) -> Result<Option<Guarded>, String> {
     if !remover.changed {
         return Ok(None);
     }
-    finish(module, output.finish(), &remover.bodies, dwarf).map(Some)
+    place(module, output.finish(), &remover.bodies, dwarf).map(Some)
 }
 
 /// Place the per-body breakpoints in the finished `output` and carry the
 /// input's DWARF over.
-fn finish(input: &[u8], output: Vec<u8>, bodies: &[OffsetMap], dwarf: bool) -> Result<Guarded, String> {
+pub fn place(input: &[u8], output: Vec<u8>, bodies: &[OffsetMap], dwarf: bool) -> Result<Guarded, String> {
     let offsets = join_offsets(input, &output, bodies)?;
     let (module, dwarf_removed) = if dwarf {
         carry_dwarf(input, output, &offsets)?
@@ -430,7 +432,7 @@ fn encode(module: &[u8], plan: &Plan) -> Result<Guarded, String> {
     let mut output = Module::new();
     reencode_utils::parse_core_module(&mut encoder, &mut output, Parser::new(0), module)
         .map_err(show_reencode)?;
-    finish(module, output.finish(), &encoder.bodies, plan.dwarf)
+    place(module, output.finish(), &encoder.bodies, plan.dwarf)
 }
 
 struct Symbol {
