@@ -4195,6 +4195,13 @@ members use incremental miniz state, a 64 KiB input buffer, a 128 KiB output
 window, and at most eight decoder checkpoints per reader, spaced by at least
 1 MiB of output. Rootfs retains at most two readers; a native unit test limits
 each reader's heap retention to less than 1 MiB, excluding allocator overhead.
+The zstd decoder (`ruzstd`) cannot report a failed allocation. The kernel
+therefore makes sure, before each block, that there is room for the most that
+the block can make it allocate, also if it is damaged. Without that room, the
+read drops the kept members (above) and the retained readers and tries once
+more, and then fails with `ENOMEM`. With a window of 8 MiB, the largest
+allowed, a block takes 30 to 50 MiB, so these reads fail a little before the
+memory is full.
 Sequential reads advance the decoder rather than restarting for every small
 request. Before decoding more, the window keeps the last 64 KiB it decoded
 (DEFLATE and zstd alike). A buffered reader that seeks reads again from its

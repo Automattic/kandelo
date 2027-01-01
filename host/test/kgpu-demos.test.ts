@@ -676,21 +676,20 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
 // D6-1 and D6-2 (slice 6 Task 5 re-check): a grouped ScummVM exec under
 // a small kernel heap. Found on the static engine, whose SDK group image
 // was a 34.6 MB DEFLATE member of a lazy archive; the plugin engine's
-// (slice 7 Task 9) is of the same order; reading it under kernelMaxPages 1280
-// or 1536 cannot fit the kernel heap. (At 1792 pages it fits and the
+// (slice 7 Task 9) is of the same order; reading it under kernelMaxPages
+// 1152 to 1536 cannot fit the kernel heap. (At 1920 pages it fits and the
 // program starts. At 1024 pages this partial image does not load at all:
 // the kernel refuses it with ENOMEM, as its metadata passes the 8 MiB
 // rootfs budget, so no exec is reached.) The exec must fail with ENOMEM
 // ("Out of memory" from the wrapper's exec), never trap the kernel
-// (D6-1: miniz's infallible inflate became a Wasm unreachable) and never
+// (D6-1: an allocation in miniz or in the zstd decoder that could not fail
+// became a Wasm unreachable) and never
 // report another errno (D6-2: a second image-token cancel turned ENOMEM
 // into EINVAL). The kernel must stay usable: a later spawn runs, which a
 // trapped kernel instance could not do.
-// Not covered, and still wrong: at 1152 pages the kernel does trap. The zstd
-// decoder (ruzstd) grows its window with an allocation that cannot fail.
 // Gated on the partial image like the first-swap cases above.
 describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', () => {
-  for (const kernelMaxPages of [1280, 1536]) {
+  for (const kernelMaxPages of [1152, 1280, 1536]) {
     const skipNote = without('scummvm') ? ` (${PARTIAL_COMMAND})` : '';
     it.skipIf(without('scummvm'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${skipNote}`, async () => {
       let stdout = '', stderr = '';

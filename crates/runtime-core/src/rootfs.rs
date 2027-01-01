@@ -2045,7 +2045,36 @@ fn streamed_archive_entry<S: crate::block_source::BlockSource>(
     entry
 }
 
+/// Read from an archive member and decode no more of it than that needs.
+///
+/// `ENOMEM` means that the kernel heap has no room for the decoder even
+/// without what was decoded before, which can be decoded again.
 fn read_streamed_archive_member<F>(
+    archive: u32,
+    path: &[u8],
+    expected_size: u64,
+    offset: u64,
+    target: &mut [u8],
+    byte_source: &mut F,
+    mut identity: Option<&mut Option<VerifiedArchiveMember>>,
+) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    let result = try_read_streamed_archive_member(
+        archive, path, expected_size, offset, target, byte_source, identity.as_deref_mut(),
+    );
+    let gave_up_room = result == Err(Errno::ENOMEM) && ROOTFS.with(|state| {
+        let some = !state.decoded_members.is_empty() || !state.archive_readers.is_empty();
+        state.decoded_members.clear();
+        state.archive_readers.clear();
+        some
+    });
+    if !gave_up_room { return result; }
+    try_read_streamed_archive_member(archive, path, expected_size, offset, target, byte_source, identity)
+}
+
+fn try_read_streamed_archive_member<F>(
     archive: u32,
     path: &[u8],
     expected_size: u64,

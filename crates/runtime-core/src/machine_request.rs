@@ -869,7 +869,7 @@ fn owe_settle() {
 }
 
 /// The size of the kernel's own memory, which never shrinks.
-fn kernel_memory() -> u64 {
+pub(crate) fn kernel_memory() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return core::arch::wasm32::memory_size(0) as u64 * 65536;
     #[cfg(target_arch = "wasm64")]

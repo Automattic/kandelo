@@ -90,6 +90,9 @@ const MEMBER_BYTES: usize = 8 * 1024 * 1024;
 /// The small allocations a read makes besides the file's bytes (addresses,
 /// map nodes, the parsed central directory).
 const SLACK: usize = 256 * 1024;
+/// The buffers of a decoder that streams a member: input, output and as much
+/// earlier output, 64 KiB each.
+const IO_BUFFERS: usize = 192 * 1024;
 /// The most of a packed archive the kernel keeps: four cached 1 MiB chunks.
 const CHUNKS: usize = 4 * 1024 * 1024;
 
@@ -324,6 +327,10 @@ fn a_full_heap_never_traps_and_lazy_files_stay_usable() {
         // With no room to decode the member at all, the read streams it.
         image(uri, Some(packed), &member);
         assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host).as_deref(), Ok(expected));
+
+        // Without room for a second decoder, the read takes that of the first.
+        let second = read_path_with_headroom(b"/second", IO_BUFFERS / 2, &mut host);
+        assert_eq!(second.as_deref(), Ok(expected));
     }
 
     // A write has to keep the whole file. Without room for it nothing changes.
