@@ -14533,49 +14533,48 @@ fn ipv4_send_route(
     Ok(Ipv4SendRoute { source, interface })
 }
 
-/// Queue an IPv4 datagram on the socket of this machine that it is addressed
-/// to, whichever process owns that socket: the first bound socket that accepts
-/// the sender, or, for multicast sent through `multicast_interface`, every
-/// subscribed socket. Reports whether any socket accepted it.
+/// Queue an IPv4 datagram at the sockets of this machine that it is for,
+/// whichever processes own them, and report whether any took it. `sender` is
+/// the process, user and group that sent it.
 ///
 /// A full receive queue still counts as delivery: UDP drops the datagram
 /// without telling the sender. The caller must hold no borrow of a socket.
-fn deliver_local_udp(
-    proc: &Process,
-    data: &[u8],
-    (dst_addr, dst_port): ([u8; 4], u16),
-    (src_addr, src_port): ([u8; 4], u16),
-    multicast_interface: Option<[u8; 4]>,
+fn deliver_udp(
+    datagram: &crate::session::wire::Datagram,
+    cast: crate::session::Cast,
+    [src_pid, src_uid, src_gid]: [u32; 3],
 ) -> bool {
+    use crate::session::Cast;
+    let (from, to) = (datagram.from, datagram.to);
     let mut delivered = false;
-    for endpoint in crate::ports::sockets(Transport::Udp, dst_addr, dst_port) {
+    for endpoint in crate::ports::sockets(Transport::Udp, to.address, to.port) {
         let mut target = endpoint.borrow_mut();
-        let accepts = match multicast_interface {
-            Some(interface) => {
-                udp_socket_accepts_multicast_datagram(&target, dst_addr, src_addr, src_port, interface)
-            }
-            None => udp_socket_accepts_datagram(&target, src_addr, src_port),
+        let accepts = match cast {
+            Cast::One | Cast::Broadcast => udp_socket_accepts_datagram(&target, from.address, from.port),
+            Cast::Multicast(interface) => udp_socket_accepts_multicast_datagram(
+                &target, to.address, from.address, from.port, interface,
+            ),
         };
         if !accepts {
             continue;
         }
         udp_queue_datagram(&mut target, || Ok(crate::socket::Datagram {
-            data: crate::IoBuffer::copy_from(data)?,
-            src_addr,
+            data: crate::IoBuffer::copy_from(datagram.data)?,
+            src_addr: from.address,
             src_addr6: [0; 16],
-            dst_addr,
+            dst_addr: to.address,
             dst_addr6: [0; 16],
-            src_port,
+            src_port: from.port,
             src_endpoint_id: 0,
             src_unix_name: None,
             ipv6_tclass: 0,
-            src_pid: proc.pid,
-            src_uid: proc.real_uid(),
-            src_gid: proc.real_gid(),
+            src_pid,
+            src_uid,
+            src_gid,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
         }));
         delivered = true;
-        if multicast_interface.is_none() {
+        if cast == Cast::One {
             break;
         }
     }
@@ -14591,6 +14590,7 @@ fn udp_send_datagram(
     dst_port: u16,
     control: crate::socket::Ipv4DatagramSendControl,
 ) -> Result<usize, Errno> {
+    use crate::session::Cast;
     use crate::socket::SocketState;
 
     let dst_addr = udp_canonical_dst_addr(dst_addr);
@@ -14606,7 +14606,8 @@ fn udp_send_datagram(
     if state == SocketState::Connected {
         udp_take_socket_error(proc, sock_idx)?;
     }
-    if requires_broadcast_permission(dst_addr, host) {
+    let broadcast = requires_broadcast_permission(dst_addr, host);
+    if broadcast {
         use wasm_posix_shared::socket::{SOL_SOCKET, SO_BROADCAST};
 
         let broadcast_enabled = proc
@@ -14648,6 +14649,16 @@ fn udp_send_datagram(
     } else {
         src_addr
     };
+    let sender = [proc.pid, proc.real_uid(), proc.real_gid()];
+    let datagram = |src_addr| crate::session::wire::Datagram {
+        from: crate::session::wire::Endpoint { address: src_addr, port: src_port },
+        to: crate::session::wire::Endpoint { address: dst_addr, port: dst_port },
+        data: buf,
+    };
+    // Multicast and broadcast name everyone on the link, so "no host to
+    // reach" says only that no other machine is there. That is no error, as
+    // on a real link: the sender's own machine still gets its copy.
+    let alone = |sent: Result<usize, Errno>| sent == Err(Errno::EHOSTUNREACH);
     if is_ipv4_multicast_addr(dst_addr) {
         use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP, IP_MULTICAST_TTL};
 
@@ -14664,20 +14675,28 @@ fn udp_send_datagram(
         // the local copy and its membership/source filtering.
         // Nor may it leave if its hop limit is 0.
         if may_leave && outgoing_interface != [0; 4] && !is_loopback_addr(outgoing_interface) {
-            host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf)?;
+            let sent = host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf);
+            if !alone(sent) {
+                sent?;
+            }
         }
-        if !loop_enabled {
-            return Ok(buf.len());
+        if loop_enabled {
+            deliver_udp(&datagram(src_addr), Cast::Multicast(outgoing_interface), sender);
         }
-        deliver_local_udp(proc, buf, (dst_addr, dst_port), (src_addr, src_port), Some(outgoing_interface));
         return Ok(buf.len());
     }
+    // The machine's own network address is as local as loopback.
     let own = !is_loopback_addr(dst_addr) && crate::netif::is_own_address(dst_addr, host);
-    if own && src_addr == [0; 4] {
-        src_addr = dst_addr;
+    if src_addr == [0; 4] && (broadcast || own) {
+        src_addr = host.host_network_interface().map_or(src_addr, |interface| interface.address);
     }
     if !own && !is_loopback_addr(dst_addr) {
-        return match host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf) {
+        let sent = host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf);
+        if broadcast && alone(sent) {
+            deliver_udp(&datagram(src_addr), Cast::Broadcast, sender);
+            return Ok(buf.len());
+        }
+        return match sent {
             Ok(n) => Ok(n),
             Err(Errno::ECONNREFUSED) if state == SocketState::Connected => {
                 if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
@@ -14689,7 +14708,7 @@ fn udp_send_datagram(
             Err(e) => Err(e),
         };
     }
-    let delivered = deliver_local_udp(proc, buf, (dst_addr, dst_port), (src_addr, src_port), None);
+    let delivered = deliver_udp(&datagram(src_addr), Cast::One, sender);
 
     if !delivered && state == SocketState::Connected {
         if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
@@ -14958,7 +14977,7 @@ fn udp6_send_datagram(
     let src_addr = control.source.unwrap_or_else(|| {
         if is_unspecified_addr6(src_addr) { loopback } else { src_addr }
     });
-    // As for IPv4 (`deliver_local_udp`), the receiver may be any process's.
+    // As for IPv4 (`deliver_udp`), the receiver may be any process's.
     let mut delivered = false;
     for endpoint in crate::ports::sockets(Transport::Udp, dst_addr, dst_port) {
         let mut target = endpoint.borrow_mut();
@@ -14999,45 +15018,7 @@ pub(crate) fn deliver_outside_udp(
     datagram: &crate::session::wire::Datagram,
     cast: crate::session::Cast,
 ) -> bool {
-    use crate::session::Cast;
-    let (from, to) = (datagram.from, datagram.to);
-    let mut delivered = false;
-    for endpoint in crate::ports::sockets(Transport::Udp, to.address, to.port) {
-        let mut target = endpoint.borrow_mut();
-        let accepts = match cast {
-            Cast::One => udp_socket_accepts_datagram(&target, from.address, from.port),
-            Cast::Broadcast => {
-                target.bind_addr == [0; 4]
-                    && udp_socket_accepts_datagram(&target, from.address, from.port)
-            }
-            Cast::Multicast(interface) => udp_socket_accepts_multicast_datagram(
-                &target, to.address, from.address, from.port, interface,
-            ),
-        };
-        if !accepts {
-            continue;
-        }
-        udp_queue_datagram(&mut target, || Ok(crate::socket::Datagram {
-            data: crate::IoBuffer::copy_from(datagram.data)?,
-            src_addr: from.address,
-            src_addr6: [0; 16],
-            dst_addr: to.address,
-            dst_addr6: [0; 16],
-            src_port: from.port,
-            src_endpoint_id: 0,
-            src_unix_name: None,
-            ipv6_tclass: 0,
-            src_pid: 0,
-            src_uid: 0,
-            src_gid: 0,
-            ancillary_fds: crate::pipe::AncillaryFds::new(),
-        }));
-        delivered = true;
-        if cast == Cast::One {
-            break;
-        }
-    }
-    delivered
+    deliver_udp(datagram, cast, [0; 3])
 }
 
 /// Queue a datagram that the host received. Nobody need take one to a group.
@@ -41369,6 +41350,100 @@ pub(crate) mod tests {
             assert_eq!(left, result);
         }
         sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    const NETWORK_ADDRESS: [u8; 4] = [10, 89, 0, 2];
+
+    /// A process with a UDP socket on `port` of each address in `bound`, on
+    /// a machine whose network answers `answer`; and a sender.
+    fn machine_with_udp_sockets(pid: u32, port: u16, bound: &[[u8; 4]], answer: Result<(), Errno>) -> (Process, MockHostIO, Vec<i32>, i32) {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(pid);
+        let mut host = MockHostIO::new();
+        host.network_interface =
+            crate::netif::InterfaceConfig::validated(NETWORK_ADDRESS, [255, 255, 255, 0]);
+        host.udp_source_result = Ok(NETWORK_ADDRESS);
+        host.udp_send_result = answer;
+        let receivers = bound.iter().map(|ip| {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            sys_setsockopt(&mut proc, fd, SOL_SOCKET, SO_REUSEADDR, 1).unwrap();
+            sys_bind(&mut proc, &mut host, fd, &udp_destination(*ip, port)).unwrap();
+            fd
+        }).collect();
+        let sender = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        (proc, host, receivers, sender)
+    }
+
+    fn udp_destination(ip: [u8; 4], port: u16) -> [u8; 16] {
+        let mut addr = inet_sockaddr(ip);
+        addr[2..4].copy_from_slice(&port.to_be_bytes());
+        addr
+    }
+
+    /// The payload that `fd` has received and the address that sent it.
+    fn received_from(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> Result<(Vec<u8>, [u8; 4]), Errno> {
+        let (mut buf, mut from) = ([0u8; 16], [0u8; 16]);
+        let (n, _) = sys_recvfrom(proc, host, fd, &mut buf, wasm_posix_shared::socket::MSG_DONTWAIT, &mut from)?;
+        Ok((buf[..n].to_vec(), from[4..8].try_into().unwrap()))
+    }
+
+    #[test]
+    fn a_datagram_for_the_machines_own_address_stays_on_the_machine() {
+        let (mut proc, mut host, receivers, sender) =
+            machine_with_udp_sockets(9067, 6067, &[[0; 4]], Err(Errno::EHOSTUNREACH));
+        let own = udp_destination(NETWORK_ADDRESS, 6067);
+        assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"me", 0, &own), Ok(2));
+        assert_eq!(received_from(&mut proc, &mut host, receivers[0]), Ok((b"me".to_vec(), NETWORK_ADDRESS)));
+
+        // Nobody is on the port: a connected socket learns it, as on loopback.
+        sys_connect(&mut proc, &mut host, sender, &udp_destination(NETWORK_ADDRESS, 6066)).unwrap();
+        assert_eq!(sys_send(&mut proc, &mut host, sender, b"me", 0), Ok(2));
+        assert_eq!(sys_send(&mut proc, &mut host, sender, b"me", 0), Err(Errno::ECONNREFUSED));
+        assert!(host.udp_sent_to.is_empty());
+        for fd in receivers.into_iter().chain([sender]) { sys_close(&mut proc, &mut host, fd).unwrap(); }
+    }
+
+    #[test]
+    fn a_broadcast_reaches_the_machines_own_sockets_when_it_is_alone() {
+        use wasm_posix_shared::socket::*;
+        const ALL: [u8; 4] = [255; 4];
+        for (pid, to) in [(9068, ALL), (9069, [10, 89, 0, 255])] {
+            let (mut proc, mut host, receivers, sender) =
+                machine_with_udp_sockets(pid, 6068, &[[0; 4], to, [127, 0, 0, 1]], Err(Errno::EHOSTUNREACH));
+            let everyone = udp_destination(to, 6068);
+            assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"all", 0, &everyone), Err(Errno::EACCES));
+            sys_setsockopt(&mut proc, sender, SOL_SOCKET, SO_BROADCAST, 1).unwrap();
+            assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"all", 0, &everyone), Ok(3));
+            for fd in &receivers[..2] {
+                assert_eq!(received_from(&mut proc, &mut host, *fd), Ok((b"all".to_vec(), NETWORK_ADDRESS)));
+            }
+            // A socket bound to one address gets only what is sent there.
+            assert_eq!(received_from(&mut proc, &mut host, receivers[2]), Err(Errno::EAGAIN));
+            assert_eq!(host.udp_sent_to, [to]);
+
+            // Another network carries the copies itself, and no network is an error.
+            host.udp_send_result = Ok(());
+            assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"all", 0, &everyone), Ok(3));
+            assert_eq!(received_from(&mut proc, &mut host, receivers[0]), Err(Errno::EAGAIN));
+            host.udp_send_result = Err(Errno::ENETUNREACH);
+            assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"all", 0, &everyone), Err(Errno::ENETUNREACH));
+            for fd in receivers.into_iter().chain([sender]) { sys_close(&mut proc, &mut host, fd).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn multicast_reaches_the_machines_own_members_when_it_is_alone() {
+        use wasm_posix_shared::socket::*;
+        let group = [224, 0, 0, 26];
+        let (mut proc, mut host, receivers, sender) =
+            machine_with_udp_sockets(9070, 6070, &[[0; 4]], Err(Errno::EHOSTUNREACH));
+        sys_setsockopt_ipv4_multicast(&mut proc, receivers[0], IP_ADD_MEMBERSHIP, group, NETWORK_ADDRESS, None).unwrap();
+        let to = udp_destination(group, 6070);
+        assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"some", 0, &to), Ok(4));
+        assert_eq!(received_from(&mut proc, &mut host, receivers[0]), Ok((b"some".to_vec(), NETWORK_ADDRESS)));
+        host.udp_send_result = Err(Errno::EMSGSIZE);
+        assert_eq!(sys_sendto(&mut proc, &mut host, sender, b"some", 0, &to), Err(Errno::EMSGSIZE));
+        for fd in receivers.into_iter().chain([sender]) { sys_close(&mut proc, &mut host, fd).unwrap(); }
     }
 
     #[test]

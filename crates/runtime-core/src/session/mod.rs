@@ -50,7 +50,7 @@ pub enum FrameKind {
 pub enum Cast {
     /// The first one that takes it.
     One,
-    /// All that are bound to every address.
+    /// All that take it.
     Broadcast,
     /// All that joined the group on the interface with this address.
     Multicast([u8; 4]),

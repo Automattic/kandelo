@@ -1,0 +1,1 @@
+**UDP datagrams to a broadcast address and to a multicast group reach the machine's programs.** Outside of a network session these sends failed with `EHOSTUNREACH`.
