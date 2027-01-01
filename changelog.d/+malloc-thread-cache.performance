@@ -1,0 +1,1 @@
+**Threads no longer wait for each other in `malloc`.** Every allocation took one lock that all threads of a program shared. Each thread now keeps some free memory of its own. `wasm-opt -Os` of an 8 MB program on eight threads takes 11 s instead of 124 s.
