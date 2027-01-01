@@ -5400,7 +5400,8 @@ The host runtime uses two services of its own on `192.0.2.1`: linux-run
 (ports 7022 and 7023, [docs/linux-run.md](linux-run.md)) and, on Node only,
 SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
 host to run a compile, link, archive or symbol-listing command natively, and
-`kandelo-rustc-wrapper` a Rust compile. The
+`kandelo-rustc-wrapper` a Rust compile, and `kandelo-go-tool` a run of Go's
+compiler, assembler or linker. The
 guest process stays the tool's process, and its pid, standard streams,
 signals and exit status are the guest's. For each connection the service
 starts the native driver's supervisor (`kandelo-cc delegate`) and passes

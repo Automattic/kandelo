@@ -27,6 +27,7 @@
 //!   to the guest paths the guest tool would have printed.
 //! - `rustc`: the same for the Rust compiler, which runs macros and the
 //!   linker in the guest.
+//! - `go`: the same for Go's compiler, assembler and linker.
 //! - `service` (on the build machine): runs for as long as the machine does.
 //!   It copies the guest's SDK out of the guest filesystem, starts a
 //!   supervisor for each connection, and cleans up.
@@ -35,6 +36,7 @@
 //! guest's connections, whose bytes it passes through without reading them,
 //! the guest's files, and the operator's configuration.
 
+pub mod go;
 pub mod mapping;
 pub mod rustc;
 pub mod translate;
@@ -96,8 +98,8 @@ pub const MAX_FRAME_PAYLOAD: usize = 4 * 1024 * 1024;
 
 /// The tools the native SDK may run for a guest.
 ///
-/// Only the SDK driver's compile, link and archive tools, and rustc: their
-/// native and guest builds are shown to produce the same bytes. `configure` and
+/// Only the SDK driver's compile, link and archive tools, rustc and Go's
+/// tools: their native and guest builds are shown to produce the same bytes. `configure` and
 /// `pkg-config` are SDK tools too, but they run or read the system the build
 /// is for, so they always run in the guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,13 +110,15 @@ pub enum Tool {
     Ranlib,
     Nm,
     Rustc,
+    /// Go's compiler, assembler or linker.
+    Go,
 }
 
 /// The driver names a Kandelo SDK image installs in /usr/bin that select a
 /// delegable tool.
 pub const SERVICE_PROGRAMS: &[&str] = &[
     "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32posix-cc", "wasm32posix-c++",
-    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm", rustc::WRAPPER,
+    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm", rustc::WRAPPER, go::WRAPPER,
 ];
 
 impl Tool {
@@ -128,6 +132,7 @@ impl Tool {
             "wasm32posix-ranlib" => Some(Tool::Ranlib),
             "wasm32posix-nm" => Some(Tool::Nm),
             rustc::WRAPPER => Some(Tool::Rustc),
+            go::WRAPPER => Some(Tool::Go),
             _ => None,
         }
     }
@@ -140,6 +145,7 @@ impl Tool {
             Tool::Ranlib => "ranlib",
             Tool::Nm => "nm",
             Tool::Rustc => "rustc",
+            Tool::Go => "go",
         }
     }
 }
@@ -241,6 +247,7 @@ mod tests {
         assert_eq!(Tool::from_driver_name("g++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("wasm32posix-ar"), Some(Tool::Ar));
         assert_eq!(Tool::from_driver_name("kandelo-rustc-wrapper"), Some(Tool::Rustc));
+        assert_eq!(Tool::from_driver_name("kandelo-go-tool"), Some(Tool::Go));
         for name in [
             "wasm32posix-configure",
             "wasm32posix-pkg-config",

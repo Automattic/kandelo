@@ -387,6 +387,12 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
             Err(reason) => ("rustc-unavailable".into(), reason),
         });
     }
+    if let Some(tools) = std::env::var_os(GO_TOOLS_ENV).filter(|path| !path.is_empty()) {
+        fields.push(match go_release(Path::new(&tools)) {
+            Ok(release) => ("go-tools".into(), format!("{}\n{release}", text(Path::new(&tools))?)),
+            Err(reason) => ("go-tools-unavailable".into(), reason),
+        });
+    }
     for (key, value) in std::env::vars_os() {
         if let (Some(key), Some(value)) = (key.to_str(), value.to_str())
             && !key.contains('=')
@@ -401,22 +407,33 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
 /// operator's environment. Absent, every rustc runs in the guest.
 const RUSTC_ENV: &str = "WASM_POSIX_GUEST_RUSTC";
 
-/// The line `rustc --version` prints.
-fn rustc_release(rustc: &Path) -> Result<String, String> {
-    let failed = |detail: String| format!("cannot run {RUSTC_ENV}, {}: {detail}", rustc.display());
-    if !rustc.is_absolute() {
+/// The same for the directory of its Go tools (`delegate::go`).
+const GO_TOOLS_ENV: &str = "WASM_POSIX_GUEST_GO_TOOLS";
+
+/// The one line a compiler says of itself, which starts with its name.
+fn version_line(variable: &str, program: &Path, option: &str, name: &str) -> Result<String, String> {
+    let failed = |detail: String| format!("cannot run {variable}, {}: {detail}", program.display());
+    if !program.is_absolute() {
         return Err(failed("it is not an absolute path".into()));
     }
-    let output = Command::new(rustc)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| failed(error.to_string()))?;
-    let release = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || !release.starts_with("rustc ") || release.contains('\n') {
+    let output =
+        Command::new(program).arg(option).stdin(Stdio::null()).output().map_err(|error| failed(error.to_string()))?;
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || !line.starts_with(name) || line.contains('\n') {
         return Err(failed(format!("{} {}", output.status, String::from_utf8_lossy(&output.stderr).trim())));
     }
-    Ok(release)
+    Ok(line)
+}
+
+/// The line `rustc --version` prints.
+fn rustc_release(rustc: &Path) -> Result<String, String> {
+    version_line(RUSTC_ENV, rustc, "--version", "rustc ")
+}
+
+/// The release in `compile version go1.28 buildID=...`.
+fn go_release(tools: &Path) -> Result<String, String> {
+    let line = version_line(GO_TOOLS_ENV, &tools.join("compile"), "-V=full", "compile version ")?;
+    Ok(line.split(' ').nth(2).unwrap_or_default().into())
 }
 
 fn driver() -> Result<Command, String> {

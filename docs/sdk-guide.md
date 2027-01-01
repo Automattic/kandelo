@@ -2695,9 +2695,10 @@ Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
 SDK. Every delegable tool in `/usr/bin` may run natively:
 `cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`, and `kandelo-rustc-wrapper`, for which
-the operator also names a compiler (see
-[Running rustc natively](#running-rustc-natively)). `programs` narrows that to the guest
+`wasm32posix-{cc,c++,ar,ranlib,nm}`, and `kandelo-rustc-wrapper` and
+`kandelo-go-tool`, for which the operator also names the native programs (see
+[Running rustc natively](#running-rustc-natively) and
+[Running Go's tools natively](#running-gos-tools-natively)). `programs` narrows that to the guest
 paths it lists. The native driver checks the list when the machine boots,
 and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
@@ -3030,9 +3031,49 @@ macros may read any of it. Only variables that would change how the native
 program itself loads or takes jobs are left out (`LD_*`, `DYLD_*`, `GLIBC_*`,
 `MALLOC_*`, `MAKEFLAGS`, `MFLAGS`, `CARGO_MAKEFLAGS`).
 
-`host/test/rustc-wrapper.test.ts` runs the wrapper in a guest against a program
+`host/test/compiler-wrappers.test.ts` runs the wrapper in a guest against a program
 that plays the native compiler, and `host/test/sdk-delegation-service.test.ts`
 tests the service's side. Neither needs a Rust compiler.
+
+### Running Go's tools natively
+
+The `go` command of a guest can have the build machine run Go's compiler,
+assembler and linker. Two things turn it on:
+
+- The operator names the directory of the native tools in the driver's
+  environment: `WASM_POSIX_GUEST_GO_TOOLS=/opt/kandelo/go/pkg/tool/linux_amd64`.
+  It must be an absolute path. Without it, every tool runs in the guest.
+- The build sets `GOFLAGS=-toolexec=/usr/bin/kandelo-go-tool`. The `go` command
+  then starts each tool through that program, which asks the host to run it and
+  runs the guest's tool when the host refuses.
+
+The native tools must be built from the same source as the guest's, patches
+included. They need no patch of their own, because a Go tool builds for the
+system that `GOOS` and `GOARCH` name, wherever it runs. The `go` command itself
+runs in the guest, and so do the programs it builds and runs, such as tests and
+`go generate`.
+
+The tools write the paths they read into their output, so the driver does not
+translate paths, as for rustc. A run stays in the guest unless all of these
+hold:
+
+- Every path in the command, and in the import, embed and argument files it
+  names, is on a host-backed mount whose host directory has the same path. So
+  are the working directory and the guest's Go installation.
+- The first line of the guest's `VERSION` file is the release that the native
+  compiler reports (`compile -V=full`).
+- The command builds something for `GOOS=kandelo GOARCH=wasm32`, with options
+  the driver knows. Questions about a tool (`-V=full`) stay in the guest.
+- A link makes an ordinary program without C code. For one with C code (cgo)
+  the linker runs the C compiler, which has to be the guest's.
+
+The native tools get the guest's environment, except for the same variables as
+rustc.
+
+The unit tests in `crates/kandelo-cc/src/delegate/go.rs` cover the rules, and
+`host/test/compiler-wrappers.test.ts` runs the program in a guest.
+`host/test/sdk-delegation-service.test.ts` tests the service's side. None needs
+Go.
 
 ### Trust boundary
 
@@ -3046,7 +3087,8 @@ for each run. The sandbox lets it:
   libraries a native program needs (`/usr/lib` and `/System` on macOS;
   `/usr`, `/lib` and the dynamic loader's files on Linux; the Nix store
   where it exists);
-- for rustc, read its own installation, and neither the SDK copy nor LLVM;
+- for rustc and Go's tools, read their own installation, and neither the SDK
+  copy nor LLVM;
 - write the service's private temporary directory and glue cache, and
   `/dev/null`;
 - look up the metadata of any host path. Neither sandbox confines `stat`
@@ -3069,7 +3111,8 @@ The program list decides which runs are eligible for delegation, not who
 may ask. A listed program's guest process names its program when it asks,
 and any guest process can send the same request; what it can obtain is a
 run of one of the native driver's compile, link, archive and
-symbol-listing modes, or of the rustc the operator named, confined as above. A defect in clang, lld or the
+symbol-listing modes, or of the rustc or Go tools the operator named, confined
+as above. A defect in clang, lld or the
 driver reached through crafted input runs with those same limits. Enable
 delegation for builds whose mounts you would let the host user's compiler
 read.

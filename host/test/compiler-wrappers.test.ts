@@ -1,6 +1,6 @@
 /**
- * kandelo-rustc-wrapper in a real guest, with this file in place of the host's
- * delegation service and its native rustc. sdk-delegation-service.test.ts
+ * kandelo-rustc-wrapper and kandelo-go-tool in a real guest, with this file in
+ * place of the host's delegation service and its native compilers. sdk-delegation-service.test.ts
  * covers the service with this program's half played by the test.
  * WHY TypeScript: it drives the Node host's own API.
  */
@@ -14,6 +14,7 @@ import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
 
 const wrapper = tryResolveBinary("programs/kandelo-cc/kandelo-rustc-wrapper.wasm");
+const driver = tryResolveBinary("programs/kandelo-cc/kandelo-cc.wasm");
 const fixtures = join(__dirname, "fixtures/rustc-wrapper");
 
 /** Frames (delegate/mod.rs) and messages (delegate/rustc.rs). */
@@ -39,6 +40,18 @@ class Packets {
     this.pending = this.pending.subarray(end);
     return found;
   }
+}
+
+/** Answer the wrappers of `machine` as the host would. Returns a wait for the
+ * last answer's end. */
+async function serve(machine: SharedLibraryMachine, compile: (compiler: Compiler) => Promise<void>) {
+  let compiled: Promise<void> | undefined;
+  await internals(machine.host).serveHostTcp("192.0.2.1", 7024, (connection) => {
+    // A failed expectation must not leave the wrapper waiting.
+    compiled = compile(new Compiler(connection)).catch((error) => { connection.abort(); throw error; });
+    compiled.catch(() => {});
+  });
+  return () => compiled;
 }
 
 /** The host's end of one wrapper's connection. */
@@ -93,17 +106,10 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
       "/opt/tools/cc": join(out, "report.wasm"),
       "/work/libmacros.so": join(out, "libmacros.so"),
     }, { enableTcpNetwork: true });
-    let compiled: Promise<void> | undefined;
-    if (compile) {
-      await internals(machine.host).serveHostTcp("192.0.2.1", 7024, (connection) => {
-        // A failed expectation must not leave the wrapper waiting.
-        compiled = compile(new Compiler(connection)).catch((error) => { connection.abort(); throw error; });
-        compiled.catch(() => {});
-      });
-    }
+    const compiled = compile && await serve(machine, compile);
     const run = await machine.run("/usr/bin/kandelo-rustc-wrapper",
       ["kandelo-rustc-wrapper", "rustc", "--crate-name", "a"], ["PATH=/opt/tools:/opt/rust/bin", "REMOVED=yes"]);
-    await compiled;
+    await compiled?.();
     return run;
   }
 
@@ -158,5 +164,50 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
     });
     expect(run).toEqual({ exitCode: 7, stdout: "macro: outer\nmacro: inner\n", stderr: "native\n" });
     expect(machine!.diagnostics).toEqual([]);
+  }, 60_000);
+});
+
+describe.skipIf(driver === null)("kandelo-go-tool", () => {
+  const out = makeHostScratchTempRoot("go-tool-");
+  const tool = "/go/pkg/tool/kandelo_wasm32/compile";
+  let machine: SharedLibraryMachine | undefined;
+  beforeAll(() => {
+    execFileSync("wasm32posix-cc", ["-O2", join(fixtures, "report.c"), "-o", join(out, "report.wasm")], { stdio: "pipe" });
+  }, 120_000);
+  afterEach(() => machine?.destroy());
+
+  async function boot(compile?: (compiler: Compiler) => Promise<void>, args = [tool, "-o", "a b"]) {
+    machine = await SharedLibraryMachine.boot({
+      "/usr/bin/kandelo-go-tool": driver!, [tool]: join(out, "report.wasm"),
+    }, { enableTcpNetwork: true });
+    const compiled = compile && await serve(machine, compile);
+    const run = await machine.run("/usr/bin/kandelo-go-tool", ["kandelo-go-tool", ...args], ["REMOVED=yes"]);
+    await compiled?.();
+    return run;
+  }
+
+  it("becomes the guest's tool when the host does not run it", async () => {
+    const guest = { exitCode: 3, stdout: `<${tool}><-o><a b> ADDED=(null) REMOVED=yes\n`, stderr: "a warning\n" };
+    expect(await boot()).toEqual(guest);
+    await machine!.destroy();
+    expect(await boot(async (compiler) => {
+      const [, request] = await compiler.request();
+      const fields = request.toString().split("\0");
+      expect(fields.filter((field) => /^(name|arg)=/.test(field)))
+        .toEqual(["name=kandelo-go-tool", `arg=${tool}`, "arg=-o", "arg=a b"]);
+      expect(fields).toContain("env=REMOVED=yes");
+      await compiler.frame(REFUSE, "no");
+    })).toEqual(guest);
+    await machine!.destroy();
+    expect(await boot(undefined, ["/none"])).toMatchObject({ exitCode: 127, stdout: "", stderr: expect.stringContaining("/none") });
+  }, 60_000);
+
+  it("stands for the native tool", async () => {
+    expect(await boot(async (compiler) => {
+      await compiler.request();
+      await compiler.frame(ACCEPT, "stdin=none\0");
+      await compiler.frame(STDERR, "native\n");
+      await compiler.exit(2);
+    })).toEqual({ exitCode: 2, stdout: "", stderr: "native\n" });
   }, 60_000);
 });

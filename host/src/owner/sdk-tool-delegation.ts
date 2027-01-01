@@ -15,8 +15,8 @@
  * the host-backed mounts, not with the guest's credentials, and any guest
  * process can ask; the program list decides which runs are eligible, not
  * who asks. What a guest can obtain is a run of one of the native driver's
- * five SDK tool modes, or of the rustc the operator named. The service
- * confines both with an operating system sandbox to the mounts, the SDK copy,
+ * five SDK tool modes, or of the rustc or Go tools the operator named. The
+ * service confines all with an operating system sandbox to the mounts, the SDK copy,
  * its private directory, and the native toolchain. See docs/sdk-guide.md, "Running SDK tools natively".
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -49,7 +49,8 @@ export interface SdkToolDelegationOptions {
   /**
    * Environment for the native SDK (default: this process's). It chooses
    * the native LLVM (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`) and, if
-   * it has one for guests, rustc (`WASM_POSIX_GUEST_RUSTC`); the guest
+   * it has them for guests, rustc (`WASM_POSIX_GUEST_RUSTC`) and Go's tools
+   * (`WASM_POSIX_GUEST_GO_TOOLS`); the guest
    * decides everything a guest tool would have read from its own.
    */
   env?: Readonly<Record<string, string | undefined>>;

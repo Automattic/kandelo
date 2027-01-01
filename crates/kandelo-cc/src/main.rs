@@ -15,7 +15,8 @@ use kandelo_cc::driver::compiler_main;
 use kandelo_cc::flags::CallTypesPlugin;
 use kandelo_cc::plugin::ensure_calltypes_plugin;
 use kandelo_cc::{Result, tools};
-use std::process::ExitCode;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode};
 
 fn exit(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
@@ -92,6 +93,9 @@ wasm64posix-TOOL, which targets wasm64.
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
          cache (unless already set). --print-host prints the GNU host
          for the selected architecture without running configure.
+  kandelo-go-tool TOOL [ARG]...
+         run Go's compiler, assembler or linker, natively if the host
+         offers it, or any other TOOL as it is. For `go build -toolexec`.
   wasm32posix-pkg-config
          run pkg-config on the Kandelo sysroot's .pc files and the
          Kandelo package directories in PKG_CONFIG_PATH.
@@ -125,6 +129,25 @@ fn calltypes_plugin_command(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `kandelo-go-tool TOOL [ARG]...`: run one of Go's tools, natively if the host
+/// offers it (`kandelo_cc::delegate::go`).
+fn go_tool(name: &str) -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some((tool, rest)) = args.split_first() else {
+        eprintln!("usage: {name} TOOL [ARG]...");
+        return exit(2);
+    };
+    #[cfg(target_os = "kandelo")]
+    if let Some(args) = args.iter().map(|arg| arg.to_str().map(str::to_string)).collect::<Option<Vec<_>>>()
+        && let Some(code) = kandelo_cc::delegate::client::run(name, &args)
+    {
+        return exit(code);
+    }
+    let error = Command::new(tool).args(rest).exec();
+    eprintln!("{name}: {}: {error}", tool.display());
+    exit(if error.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 })
 }
 
 fn main() -> ExitCode {
@@ -169,6 +192,10 @@ fn main() -> ExitCode {
             }
             _ => return calltypes_plugin_command(&args),
         }
+    }
+
+    if name == kandelo_cc::delegate::go::WRAPPER {
+        return go_tool(&name);
     }
 
     // Inside Kandelo, a host that enabled SDK tool delegation runs this tool

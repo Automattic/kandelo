@@ -133,17 +133,6 @@ pub fn decode_program(mut body: &[u8]) -> Result<Program, String> {
     Ok(program)
 }
 
-/// A path the native rustc may use, because it names the same file there.
-fn same(mapper: &Mapper<'_>, path: &str, access: Access) -> Result<(), String> {
-    let native = mapper.path(path, access)?;
-    if native != path {
-        return Err(format!(
-            "{path} is {native} on the build machine, and rustc records the paths it uses"
-        ));
-    }
-    Ok(())
-}
-
 /// Options with a value that names no file.
 const TEXT_OPTIONS: &[&str] = &[
     "crate-name",
@@ -235,7 +224,7 @@ fn check_arguments(
             if in_file {
                 return Err(format!("the argument file {path} is named in another"));
             }
-            same(mapper, path, Access::Read)?;
+            mapper.same(path, Access::Read)?;
             let native = if path.starts_with('/') {
                 path.into()
             } else {
@@ -249,7 +238,7 @@ fn check_arguments(
         }
         if !arg.starts_with('-') || arg == "-" {
             if arg != "-" {
-                same(mapper, arg, Access::Read)?;
+                mapper.same(arg, Access::Read)?;
             }
             inputs.push(arg.clone());
             continue;
@@ -289,7 +278,7 @@ fn check_arguments(
             // `name`, or `options:name=path`.
             "extern" => {
                 if let Some((_, path)) = value.split_once('=') {
-                    same(mapper, path, Access::Read)?;
+                    mapper.same(path, Access::Read)?;
                 }
             }
             "L" => {
@@ -297,17 +286,17 @@ fn check_arguments(
                     Some(("dependency" | "crate" | "native" | "framework" | "all", path)) => path,
                     _ => value,
                 };
-                same(mapper, path, Access::Read)?;
+                mapper.same(path, Access::Read)?;
             }
             "emit" => {
                 for path in value
                     .split(',')
                     .filter_map(|kind| Some(kind.split_once('=')?.1))
                 {
-                    same(mapper, path, Access::Write)?;
+                    mapper.same(path, Access::Write)?;
                 }
             }
-            "o" | "out-dir" => same(mapper, value, Access::Write)?,
+            "o" | "out-dir" => mapper.same(value, Access::Write)?,
             "target" if value != TARGET => {
                 return Err(format!("the target {value} is not delegated"));
             }
@@ -338,16 +327,11 @@ pub fn plan(
     guest_cwd: &str,
     tmpdir: &str,
 ) -> Result<Plan, String> {
-    if mapper.host_cwd() != guest_cwd {
-        return Err(format!(
-            "the working directory {guest_cwd} is {} on the build machine, and rustc records the paths it uses",
-            mapper.host_cwd()
-        ));
-    }
+    mapper.same_cwd(guest_cwd)?;
     let sysroot = sysroot(rustc)?;
-    same(mapper, sysroot, Access::Read)?;
+    mapper.same(sysroot, Access::Read)?;
     // rustc makes files for the linker there.
-    same(mapper, tmpdir, Access::Write)?;
+    mapper.same(tmpdir, Access::Write)?;
     let inputs = check_arguments(mapper, args, false)?;
     let [input] = inputs.as_slice() else {
         // `-vV`, `--print` and the like describe the guest's own compiler.
