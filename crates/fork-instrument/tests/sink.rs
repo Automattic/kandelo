@@ -144,6 +144,42 @@ fn child_that_never_returns_makes_its_function_a_boundary() {
     );
 }
 
+/// Each pass of an outer loop evaluates the loops inside it again. Solving
+/// those from scratch every time doubled the work with each level, so a
+/// function with loops this deep never finished.
+#[test]
+fn deeply_nested_loops_do_not_multiply_the_planning_work() {
+    const DEPTH: usize = 30;
+    let locals = "(local i32)".repeat(DEPTH);
+    let opened: String = (0..DEPTH)
+        .map(|i| format!("(local.set {i} (i32.const 0)) (loop $l{i} "))
+        .collect();
+    let closed: String = (0..DEPTH)
+        .rev()
+        .map(|i| {
+            format!(
+                "(local.set {i} (i32.const {})) (br_if $l{i} (i32.load (i32.const {}))))",
+                i + 1,
+                i * 4
+            )
+        })
+        .collect();
+    let out = instrument_wat(
+        &format!(
+            r#"(module
+  (import "kernel" "kernel_fork" (func $kernel_fork (param i32) (result i32)))
+  (memory 1)
+  (func $fork (result i32) (call $kernel_fork (i32.const 0)))
+  (func $nested {locals} {opened} (drop (call $fork)) {closed})
+  (func $main (export "_start") (call $nested)))"#
+        ),
+        true,
+    );
+    // The child comes back out of the loops, so every caller stays instrumented.
+    assert!(is_instrumented(&out, "nested"));
+    assert!(is_instrumented(&out, "main"));
+}
+
 #[test]
 fn no_sinks_option_restores_the_full_closure() {
     let out = instrument_wat(SINK_EXIT, false);
