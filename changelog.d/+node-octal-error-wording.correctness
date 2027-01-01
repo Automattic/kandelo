@@ -1,0 +1,1 @@
+**Octal numbers and escapes that strict mode refuses are reported in Kandelo's Node as they are in Node.** `"use strict"; 0755` said `"0"-prefixed octal literals are deprecated` and marked nothing; it now says `Octal literals are not allowed in strict mode.` and marks the number.

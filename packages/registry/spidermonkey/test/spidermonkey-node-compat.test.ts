@@ -1822,6 +1822,44 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Host Node 26.5 prints the expected values.
+  it("reports octals that strict mode refuses in V8's words", async () => {
+    const strict = (what: string) => `SyntaxError: ${what} are not allowed in strict mode.`;
+    const template = (what: string) => `SyntaxError: ${what} are not allowed in template strings.`;
+    const cases: [source: string, report: string][] = [
+      ["x = 0755 + 1", `    ^^^^|${strict("Octal literals")}`],
+      ["-01", ` ^^|${strict("Octal literals")}`],
+      ["x = 09", `    ^^|${strict("Decimals with leading zeros")}`],
+      ["08.5e+3", `^^^^^^^|${strict("Decimals with leading zeros")}`],
+      ["'\\01'", `  ^|${strict("Octal escape sequences")}`],
+      ["'a\\1234'", `   ^^|${strict("Octal escape sequences")}`],
+      ["'\\777'", `  ^|${strict("Octal escape sequences")}`],
+      ["'\\8'", ` ^|${strict("\\8 and \\9")}`],
+      ["`\\01`", `  ^|${template("Octal escape sequences")}`],
+      ["`a${1}b\\8`", `       ^|${template("\\8 and \\9")}`],
+      ["'\\0' + `\\0` + 0.5 + 0", "compiled"],
+    ];
+    const result = await runNode(
+      `const vm = require("node:vm");
+      for (const source of ${JSON.stringify(cases.map(([source]) => source))}) {
+        try {
+          new vm.Script('"use strict";\\n' + source, { filename: "t.js" });
+          console.log("compiled");
+        } catch (error) {
+          const [place, line, marks, , message] = error.stack.split("\\n");
+          if (place !== "t.js:2" || line !== source) console.log("at", place, line);
+          console.log(marks + "|" + message);
+        }
+      }`,
+      DEFAULT_TIMEOUT,
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    const reported = result.stdout.trimEnd().split("\n");
+    expect(cases.map(([source], index) => [source, reported[index]])).toEqual(cases);
+    expect(reported).toHaveLength(cases.length);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8's scanner words source it cannot read as a token: most of it is an
   // invalid or unexpected token, and some has its own text. Tests such as
   // test-watch-mode-restart-esm-loading-error.mjs match these words:
