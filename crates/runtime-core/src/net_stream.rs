@@ -18,7 +18,6 @@ use wasm_posix_shared::Errno;
 use crate::outside_pipes::{self, Owner};
 use crate::pipe::{DEFAULT_PIPE_CAPACITY, PipeBuffer, PipeTable};
 use crate::process::HostIO;
-use crate::process_table::ProcessTable;
 use crate::session::{self, wire::Endpoint};
 use crate::socket::PeerCred;
 use crate::wakeup::{self, WAKE_READABLE, WAKE_WRITABLE};
@@ -139,7 +138,7 @@ pub fn connect(
 ) -> Result<Pipes, Errno> {
     let made = begin()?;
     let asked = if session::with(|session| session.reaches(to.address)) {
-        session::with_machine(host, None, |session, machine| session.connect(made, to, source, machine))
+        session::with_machine(host, |session, machine| session.connect(made, to, source, machine))
     } else {
         let asked = match source {
             Some(from) if from.address != [0; 4] && !can_leave_from(from.address, host) => {
@@ -165,12 +164,52 @@ pub fn connect(
     Ok(made)
 }
 
+/// Put a connection from outside in the accept queue of the server at `to`.
+/// Any process that has the listening socket may accept it.
+///
+/// Returns the pipe that carries what the outside sends; the next index is
+/// the pipe that carries the answers.
+pub fn queue_client(to: Endpoint, from: Endpoint) -> Result<usize, Errno> {
+    let listener = crate::ports::listener_for_host(to).ok_or(Errno::ECONNREFUSED)?;
+    let listener = listener.borrow();
+    // The accepted socket inherits the listener's linger, and its close can't
+    // wait for the host's queue yet. Leave the accept queue untouched.
+    if listener.linger_onoff != 0 && listener.linger_seconds != 0 {
+        return Err(Errno::EOPNOTSUPP);
+    }
+    let backlog = listener.shared_backlog_idx.ok_or(Errno::EINVAL)?;
+
+    // SAFETY: the kernel is entered by one caller at a time.
+    let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
+    backlogs.prepare_push(backlog)?;
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    let (recv_pipe_idx, send_pipe_idx) = pipes.alloc_tcp_pair(crate::pipe::DEFAULT_PIPE_CAPACITY)?;
+    let connection = crate::socket::PendingConnection {
+        local_addr: to.address,
+        peer_addr: from.address,
+        peer_addr6: [0; 16],
+        peer_is_ipv6: false,
+        peer_port: from.port,
+        peer_cred: None,
+        recv_pipe_idx,
+        send_pipe_idx,
+        host_connection_id: pipes.get(recv_pipe_idx).unwrap().tcp_connection_id(),
+    };
+    if !backlogs.publish_prepared(backlog, connection) {
+        pipes.discard_unclaimed(recv_pipe_idx);
+        pipes.discard_unclaimed(send_pipe_idx);
+        return Err(Errno::EBADF);
+    }
+    if let Some(idx) = listener.accept_wake_idx {
+        crate::wakeup::push_accept(idx);
+    }
+    Ok(recv_pipe_idx)
+}
+
 /// Queue a client of the host at the server on `to`'s port. Returns the
 /// connection's number, by which the kernel then asks for its data.
-pub fn accept(table: &mut ProcessTable, to: Endpoint, from: Endpoint) -> Result<u32, Errno> {
-    let (pid, fd) = table.pick_tcp_listener_target(to.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
-    let incoming = table.inject_connection(pid, fd, (from.address, from.port), to.address)?;
-    let made = Pipes::pair(incoming);
+pub fn accept(to: Endpoint, from: Endpoint) -> Result<u32, Errno> {
+    let made = Pipes::pair(queue_client(to, from)?);
     carry(made, true, Endpoint::default());
     Ok(made.token)
 }

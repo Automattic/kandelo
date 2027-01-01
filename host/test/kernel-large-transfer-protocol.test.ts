@@ -491,8 +491,8 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>
       ) => {
-        const pointer = Number(args[11]);
-        const length = Number(args[12]);
+        const pointer = Number(args[10]);
+        const length = Number(args[11]);
         order.push("udp");
         heldDuring.push(held);
         udpBytes.push(Array.from(harness.kernelBytes.slice(pointer, pointer + length)));
@@ -502,7 +502,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const udpInput = new Uint8Array([4, 5, 6]);
 
       harness.worker.requests.pass(7, request.slice(), () => {});
-      expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
+      expect(harness.worker.injectUdpDatagram({
         srcAddr: new Uint8Array([10, 0, 0, 1]),
         srcPort: 1000,
         dstAddr: new Uint8Array([10, 0, 0, 2]),
@@ -549,8 +549,8 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>
       ) => {
-        const pointer = Number(args[11]);
-        const length = Number(args[12]);
+        const pointer = Number(args[10]);
+        const length = Number(args[11]);
         order.push("udp");
         udpBytes.push(Array.from(
           harness.kernelBytes.slice(pointer, pointer + length),
@@ -562,7 +562,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
 
       harness.gate.invokeKernelExport("kernel_handle_channel", () => {
         harness.worker.requests.pass(7, request.slice(), () => {});
-        expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
+        expect(harness.worker.injectUdpDatagram({
           srcAddr: new Uint8Array([10, 0, 0, 1]),
           srcPort: 1000,
           dstAddr: new Uint8Array([10, 0, 0, 2]),

@@ -3933,15 +3933,15 @@ are fallible; nested clone failure releases the incomplete copy without
 changing the source. The reserved netlink queue field uses admitted owners
 too; this is not additional netlink protocol support.
 
-INET binding tables and per-binding owner arrays prepare growth before
-replacing a prior binding. Inheritance prepares all owner capacity and grouped
-host-network-handle map nodes before acquiring common backing references.
-Publishing those prepared binding/reference records does not allocate;
-network-reference metadata is released on final close. Production IPv4 UDP
-delivery walks copied endpoint records without
-allocating an endpoint snapshot or retaining a global-registry borrow across
-packet delivery. These serialized routing loops do not mutate the binding
-roster while iterating it.
+INET ports belong to socket endpoints (`crates/runtime-core/src/ports.rs`),
+not to processes. A bind reserves its record in the machine's port table
+before it changes anything, so a refused allocation leaves no trace. Fork,
+spawn and descriptor passing share the endpoint and need no record of their
+own; its last reference releases the port. A server for IPv4 and IPv6 clients
+holds the port in both tables. UDP delivery walks the table and puts a
+datagram in the queue of each socket that takes it, whichever processes have
+the socket. A UDP port the host also binds gets one number for the machine,
+which the kernel withdraws after the last reference goes.
 
 AF_UNIX registry names, map nodes and owner arrays spend the same ordinary
 allowance. Bind prepares registration before creating its filesystem marker.
@@ -4071,8 +4071,7 @@ admission refusal before publishing PID 1 or consuming a user task ID. These
 source/ABI changes require rebuilt SDK/program/image acceptance; a regenerated
 snapshot alone does not validate the previously frozen browser checkpoint.
 
-The process registry's inline records and listener round-robin nodes now
-spend ordinary I/O credit. A prepared map slot owns both credit and the physical
+The process registry's inline records spend ordinary I/O credit. A prepared map slot owns both credit and the physical
 uninitialized node before task-ID allocation; constructing its final value
 does not allocate another node. Fork/spawn complete node preparation before
 acquiring inherited machine-wide references or publishing the child. Reaping
@@ -4090,10 +4089,7 @@ effect collectors do not enter production paths. This does not claim that
 unconverted wake/signal or host bookkeeping allocations are already bounded.
 
 Group-signal and terminal delivery walk PID membership using a cursor rather
-than allocating a cohort that could fail after accepting input. Listener
-selection counts and revisits live targets without temporary vectors; new
-round-robin nodes admit before cursor publication, and failure propagates as
-`ENOMEM` without returning a fabricated absent listener. Device fanout uses
+than allocating a cohort that could fail after accepting input. Device fanout uses
 allocation-free mutable visitors, and wait selection reads the first matching
 status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
@@ -5206,7 +5202,7 @@ prefix length or the full datagram length. `MSG_CMSG_CLOEXEC` installs every
 received descriptor with `FD_CLOEXEC`, and that reflected flag is published
 atomically with the returned control data.
 
-Loopback addresses are scoped to one Kandelo machine, but not every socket path is machine-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. Datagrams are machine-wide too: a bound UDP port names its live socket, and an AF_UNIX address its live endpoint, so IPv4 and IPv6 loopback, IPv4 multicast and AF_UNIX datagrams go straight into the receiving socket's queue, whichever process owns it. Forked sockets retain their kernel-local bind reservations and local lookup targets, but host-backed UDP endpoint registrations are not yet shared or transferred between processes. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
+Loopback addresses are scoped to one Kandelo machine, but not every socket path is machine-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. Datagrams are machine-wide too: a bound UDP port names its live socket, and an AF_UNIX address its live endpoint, so IPv4 and IPv6 loopback, IPv4 multicast and AF_UNIX datagrams go straight into the receiving socket's queue, whichever process owns it. A port, including one that the host carries, stays with its socket until the last descriptor in any process is closed. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
 
 Routed virtual IPv4 addresses are explicit backend addresses. For example, a browser network session puts its host at `10.89.0.1` and each joining computer at another address in `10.89.0.0/24`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
 

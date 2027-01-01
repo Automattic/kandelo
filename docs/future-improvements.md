@@ -531,6 +531,18 @@ recovery and the commit order. Forwarding a synchronous read to another worker
 still stalls the kernel that asked. Profile first, to separate waiting for I/O
 from Rust's own work.
 
+### Let an image restrict who may bind low ports
+
+Any user can bind a TCP or UDP port below 1024. macOS allows that too, for a
+socket bound to no particular address, and Linux and FreeBSD let an
+administrator turn their rule off. Kandelo keeps no rule by default, because one
+person usually owns the whole computer. An image that runs services for several
+users may still want one. Offer it as configuration, not as a new default, and
+let it name users and groups, as FreeBSD's `mac_portacl` does
+(`uid:80:tcp:443`), so that a server does not need root. The check belongs where
+the kernel takes a port (`crates/runtime-core/src/ports.rs`), and a refused
+`bind()` returns `EACCES`.
+
 ### Bound long kernel entries that starve audio
 
 Browser audio stutter under load comes from the kernel Worker, not from the

@@ -372,11 +372,6 @@ export interface CentralizedKernelCallbacks {
 
 }
 
-interface UdpBindingCleanupPlan {
-  readonly udpBindings: Set<string>;
-  readonly endpointKeysToUnbind: readonly string[];
-}
-
 /**
  * Module-private observation seams for the legacy scratch-boundary suite.
  *
@@ -608,8 +603,6 @@ export class KernelDriver {
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
 
-  /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
-  private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
   #tcpScratchRegion: KernelScratchRegion | null = null;
   /** The kgpu drain/complete staging region, allocated by the first kgpu
@@ -764,22 +757,13 @@ export class KernelDriver {
       acceptedStreams: (handle) => [this.#acceptedStreams, this.#embedderConnections].find((streams) => streams.has(handle)),
       onNetPort: (...news) => this.#setListeningPort(...news),
       onUdpBind: (handle: number, port: number): number => {
-        const pid = this.currentHandlePid;
-        if (pid === 0) return -EINVAL;
-        const key = `${pid}:${handle}`;
-        this.io.network?.bindUdp?.(key, port, {
-          kernelReceiver: String(pid),
-          receive: (datagram) => this.injectUdpDatagram(pid, datagram),
+        this.io.network?.bindUdp?.(String(handle), port, {
+          receive: (datagram) => this.injectUdpDatagram(datagram),
         });
-        this.udpBindings.add(key);
         return 0;
       },
       onUdpUnbind: (handle: number): number => {
-        const pid = this.currentHandlePid;
-        if (pid === 0 || !this.io.network?.unbindUdp) return 0;
-        const key = `${pid}:${handle}`;
-        this.io.network.unbindUdp(key);
-        this.udpBindings.delete(key);
+        this.io.network?.unbindUdp?.(String(handle));
         return 0;
       },
     });
@@ -1811,7 +1795,6 @@ export class KernelDriver {
       if (remove) this.#removeProcessWithinKernelEntry(pid, entry);
       else (this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void)(pid);
       this.processes.delete(pid);
-      this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
       return true;
     });
   }
@@ -3677,11 +3660,11 @@ export class KernelDriver {
   }
 
   /**
-   * Inject a UDP datagram from outside the machine into the kernel's normal
-   * SOCK_DGRAM receive queue for the destination process.
+   * Give the kernel a UDP datagram from outside the machine. The kernel finds
+   * the sockets that it is for.
    */
-  private injectUdpDatagram(pid: number, datagram: UdpDatagram): number {
-    if (!this.#kernelInstance || !this.processes.has(pid)) return 113; // EHOSTUNREACH
+  private injectUdpDatagram(datagram: UdpDatagram): number {
+    if (!this.#kernelInstance) return 113; // EHOSTUNREACH
     let exactData: Uint8Array;
     let srcAddr: Uint8Array;
     let dstAddr: Uint8Array;
@@ -3719,7 +3702,6 @@ export class KernelDriver {
       "virtual UDP datagram",
       (entry) => {
         deliveryErrno = this.#injectUdpDatagramWithinKernelEntry(
-          pid,
           ownedDatagram,
           entry,
         );
@@ -3742,13 +3724,11 @@ export class KernelDriver {
   }
 
   #injectUdpDatagramWithinKernelEntry(
-    pid: number,
     datagram: UdpDatagram,
     entry: KernelWorkerEntryContext,
   ): number {
     const injectDatagram = entry.instance.exports.kernel_inject_datagram as
-      ((pid: number,
-        dstA: number, dstB: number, dstC: number, dstD: number, dstPort: number,
+      ((dstA: number, dstB: number, dstC: number, dstD: number, dstPort: number,
         srcA: number, srcB: number, srcC: number, srcD: number, srcPort: number,
         dataPtr: KernelPointer, dataLen: number) => number) | undefined;
     if (!injectDatagram) return 38; // ENOSYS
@@ -3761,7 +3741,6 @@ export class KernelDriver {
         scratch,
         "kernel_inject_datagram",
         [
-          pid,
           datagram.dstAddr[0] ?? 0,
           datagram.dstAddr[1] ?? 0,
           datagram.dstAddr[2] ?? 0,
@@ -3779,51 +3758,6 @@ export class KernelDriver {
     });
     if (result < 0) return -result;
     return 0;
-  }
-
-  /**
-   * Materialize and publish all process-owned network cleanup as one detached
-   * protocol transaction.
-   *
-   * WHY: unbind/close callbacks are host-owned and may synchronously re-enter
-   * public roots. UDP and TCP state therefore has to become authoritative as
-   * one replacement after this exact entry is revoked and before the first
-   * callback can observe it.
-   */
-  #cleanupProcessNetworkWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const udpPlan = this.#prepareUdpBindingCleanup(pid);
-    entry.deferProtocolEffect(() => {
-      this.#publishProcessNetworkCleanup(udpPlan);
-      return undefined;
-    });
-  }
-
-  #prepareUdpBindingCleanup(pid: number): UdpBindingCleanupPlan {
-    const prefix = `${pid}:`;
-    const nextBindings = new Set(this.udpBindings);
-    const endpointKeysToUnbind: string[] = [];
-    for (const key of this.udpBindings) {
-      if (!key.startsWith(prefix)) continue;
-      nextBindings.delete(key);
-      endpointKeysToUnbind.push(key);
-    }
-    return {
-      udpBindings: nextBindings,
-      endpointKeysToUnbind,
-    };
-  }
-
-  #publishProcessNetworkCleanup(udpPlan: UdpBindingCleanupPlan): void {
-    // Publish the replacement before the first callback. Reentrant void
-    // ingress can join the gate after this complete record; roots that owe a
-    // synchronous result reject reentrancy rather than returning a fiction.
-    this.udpBindings = udpPlan.udpBindings;
-    for (const key of udpPlan.endpointKeysToUnbind) {
-      this.io.network?.unbindUdp?.(key);
-    }
   }
 
   // ---- DRI/KMS presenter wiring ------------------------------------------

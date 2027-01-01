@@ -318,10 +318,8 @@ export interface UdpDatagram {
 }
 
 export interface UdpReceiveTarget {
-  /** Kernel-owned receive domain. The kernel validates bind conflicts and
-   * demultiplexes multicast to all matching sockets in this domain. A fabric
-   * delivers each group packet only once per domain, even with reused ports. */
-  readonly kernelReceiver?: string;
+  /** Give the machine a datagram. The kernel finds every socket it is for, so
+   * a group packet comes here once, however many sockets share the port. */
   receive(datagram: UdpDatagram): number;
 }
 

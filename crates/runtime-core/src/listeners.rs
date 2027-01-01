@@ -32,8 +32,9 @@ pub enum Reach {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
     pub reach: Reach,
-    /// One of the programs.
-    pub pid: u32,
+    /// One of the programs. None has the socket while it is on its way from
+    /// one to another.
+    pub pid: Option<u32>,
 }
 
 static TOLD: spin::Mutex<BTreeMap<u16, Port>> = spin::Mutex::new(BTreeMap::new());
@@ -65,7 +66,7 @@ fn news(table: &ProcessTable) -> Vec<(u16, Option<Port>)> {
     }
     let session = crate::session::with(|session| session.address());
     let mut now: BTreeMap<u16, Port> = BTreeMap::new();
-    for (pid, listener) in table.tcp_listening() {
+    for (socket, listener) in crate::ports::listening() {
         // A session has ports of its own. On the computer's, its machines
         // would compete, and whoever can reach the computer could connect.
         let of_session = session.is_some_and(|own| [[0; 4], own].contains(&listener.address));
@@ -74,7 +75,8 @@ fn news(table: &ProcessTable) -> Vec<(u16, Option<Port>)> {
             [127, ..] => Reach::Computer,
             _ => Reach::Networks,
         };
-        let port = now.entry(listener.port).or_insert(Port { reach, pid });
+        let port = now.entry(listener.port)
+            .or_insert_with(|| Port { reach, pid: table.process_with_socket(socket) });
         // WHY the narrowest: a connection to the computer's port goes to any
         // server on that port here, also to one on the loopback address.
         if port.reach == Reach::Machine || (Reach::Computer..port.reach).contains(&reach) {
@@ -120,8 +122,8 @@ mod tests {
         listen(&mut table, AF_INET6, 21002, true, [0; 4]);
         let local = listen(&mut table, AF_INET, 21003, false, [127, 0, 0, 1]);
 
-        let open = Some(Port { reach: Reach::Networks, pid: parent });
-        let to_computer = Some(Port { reach: Reach::Computer, pid: parent });
+        let open = Some(Port { reach: Reach::Networks, pid: Some(parent) });
+        let to_computer = Some(Port { reach: Reach::Computer, pid: Some(parent) });
         assert_eq!(news(&table), [(21000, open), (21001, open), (21003, to_computer)]);
         // Another server on the port must not let networks reach the first one.
         let own = listen(&mut table, AF_INET, 21003, false, [10, 88, 0, 2]);

@@ -837,7 +837,7 @@ fn a_received_and_fork_inherited_pair_can_exec_after_the_sender_exits() {
     let mut wire = vec![0; 128 * 1024];
     let length = crate::fork::serialize_fork_state(&receiver, &mut wire).unwrap();
     let mut child = crate::fork::deserialize_fork_state(&wire[..length], 300).unwrap();
-    crate::process_table::bump_inherited_resource_refcounts(receiver.pid, &child).unwrap();
+    crate::process_table::bump_inherited_resource_refcounts(&child).unwrap();
     sys_exit_with_locks(&mut receiver, &mut fixture.locks, &mut NoopHost, 0);
     let token = prepare_fd(&mut child, &mut fixture.locks, &mut NoopHost, fd);
     assert_eq!(observe(&mut child, &mut NoopHost, token), fixture.image);

@@ -24,7 +24,6 @@ use wasm_posix_shared::host_request_wire as wire;
 use crate::net_stream::{self, Outcome};
 use crate::outside_pipes;
 use crate::process::HostIO;
-use crate::process_table::ProcessTable;
 use crate::session::{self, wire::Endpoint};
 
 /// Requests that have a connection at one time. Each holds two pipes.
@@ -138,7 +137,6 @@ impl HostRequests {
     /// `data` has, a notice says when to go on.
     pub fn write(
         &mut self,
-        table: &mut ProcessTable,
         host: &mut dyn HostIO,
         id: u32,
         data: &[u8],
@@ -160,7 +158,7 @@ impl HostRequests {
             }
             return Ok(taken);
         }
-        let connected = request.connect(table, host, id, may_connect);
+        let connected = request.connect(host, id, may_connect);
         request.fail_on(connected);
         if request.sent < request.head.len() {
             return Ok(0);
@@ -172,14 +170,13 @@ impl HostRequests {
     /// body. 0 is the end of it, and `EAGAIN` asks to wait for a notice.
     pub fn read(
         &mut self,
-        table: &mut ProcessTable,
         host: &mut dyn HostIO,
         id: u32,
         out: &mut [u8],
     ) -> Result<usize, Errno> {
         let may_connect = self.may_connect(id);
         let request = self.requests.get_mut(&id).ok_or(Errno::EBADF)?;
-        let connected = request.connect(table, host, id, may_connect);
+        let connected = request.connect(host, id, may_connect);
         request.fail_on(connected);
         loop {
             if let Some(error) = request.failed {
@@ -254,7 +251,6 @@ impl Request {
     /// Connect once the request's turn has come, and send its head.
     fn connect(
         &mut self,
-        table: &mut ProcessTable,
         host: &mut dyn HostIO,
         id: u32,
         may_connect: bool,
@@ -268,7 +264,7 @@ impl Request {
             }
             let here = self.address == [0; 4] || session::with(|session| session.address()) == Some(self.address);
             self.connection = Some(if here {
-                self.connect_here(table, id)?
+                self.connect_here(id)?
             } else if session::with(|session| session.reaches(self.address)) {
                 self.connect_away(host, id)?
             } else {
@@ -284,11 +280,11 @@ impl Request {
         Ok(())
     }
 
-    fn connect_here(&self, table: &mut ProcessTable, id: u32) -> Result<Connection, Errno> {
-        let (pid, fd) = table.pick_tcp_listener_target(self.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
+    fn connect_here(&self, id: u32) -> Result<Connection, Errno> {
         // From the ports that clients use, one that no other request has.
-        let peer = ([127, 0, 0, 1], 49152 + (id % 16384) as u16);
-        let outgoing = table.inject_connection(pid, fd, peer, [127, 0, 0, 1])?;
+        let peer = Endpoint { address: [127, 0, 0, 1], port: 49152 + (id % 16384) as u16 };
+        let to = Endpoint { address: [127, 0, 0, 1], port: self.port };
+        let outgoing = net_stream::queue_client(to, peer)?;
         let incoming = outgoing + 1;
         let token = pipes().get(outgoing).map_or(0, |pipe| pipe.tcp_connection_id());
         outside_pipes::watch(changes(outgoing, incoming), outside_pipes::Owner::Request(id));
@@ -424,6 +420,7 @@ fn describe(head: &ResponseHead) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::process::test_host::NoopHost;
+    use crate::process_table::ProcessTable;
     use wasm_posix_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
     use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_listen, sys_read, sys_setsockopt_linger, sys_socket, sys_write};
 
@@ -456,14 +453,14 @@ mod tests {
         fn start(&mut self, port: u16, method: &str, body: u64) -> u32 {
             let description = alloc::format!("{method}\0/\0Host\0h\0");
             let id = self.requests.start(([0; 4], port), description.len(), body).unwrap();
-            let taken = self.requests.write(&mut self.table, &mut NoopHost, id, description.as_bytes());
+            let taken = self.requests.write(&mut NoopHost, id, description.as_bytes());
             assert_eq!(taken, Ok(description.len()));
             id
         }
 
         fn read(&mut self, id: u32) -> Result<Vec<u8>, Errno> {
             let mut out = [0; 4096];
-            self.requests.read(&mut self.table, &mut NoopHost, id, &mut out).map(|count| out[..count].to_vec())
+            self.requests.read(&mut NoopHost, id, &mut out).map(|count| out[..count].to_vec())
         }
 
         fn serve<R>(&mut self, f: impl FnOnce(&mut crate::process::Process) -> R) -> R {
@@ -530,15 +527,15 @@ mod tests {
         let mut machine = Machine::new(8102);
         let body = std::vec![7; 200_000];
         let id = machine.start(8102, "POST", body.len() as u64);
-        let mut given = machine.requests.write(&mut machine.table, &mut NoopHost, id, &body).unwrap();
+        let mut given = machine.requests.write(&mut NoopHost, id, &body).unwrap();
         assert!(given > 0 && given < 65536);
-        assert_eq!(machine.requests.write(&mut machine.table, &mut NoopHost, id, &body[given..]), Ok(0));
+        assert_eq!(machine.requests.write(&mut NoopHost, id, &body[given..]), Ok(0));
         let fd = machine.accept().unwrap();
         noticed();
         let mut arrived = machine.take(fd);
         assert_eq!(noticed(), [id]);
         while given < body.len() {
-            given += machine.requests.write(&mut machine.table, &mut NoopHost, id, &body[given..]).unwrap();
+            given += machine.requests.write(&mut NoopHost, id, &body[given..]).unwrap();
             arrived.extend(machine.take(fd));
         }
         let head = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n";

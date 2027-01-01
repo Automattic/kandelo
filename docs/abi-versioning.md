@@ -6078,3 +6078,14 @@ session with SIGHUP. The page used to end the shell with
 `kernel_mark_process_failed`, so the shell's jobs heard nothing.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 211
+
+A port belongs to its socket, not to a process. The kernel gives a datagram port
+that the host carries one number for the whole machine, keeps it while any process
+has the socket, and calls `host_udp_unbind` with it after the last one closed it.
+A host no longer combines that number with a process or clears up after one.
+
+`kernel_inject_datagram` has no process argument. The kernel finds the sockets.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
