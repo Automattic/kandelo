@@ -1065,6 +1065,71 @@ without device storage is `EGL_BAD_MATCH`. Direct YUV scanout, as used by
 
 ## Browser
 
+### Keep the dock still while somebody clicks it
+
+The dock's buttons are centered. "Shortcuts" appears in it once the computer's
+services are known, a moment after the website does, and pushes "More" to the
+left. A click that is under way then misses its button. In the complete browser
+run of 2026-12-31 this cost one test in Firefox its click on "More"
+(`image-families.spec.ts`, WordPress with MariaDB); its picture shows the
+pointer on "Shortcuts". It passed when repeated. That the move took the click is
+read from the picture and the code, not reproduced. A person can meet it as
+well: whoever aims at "More" hits "Shortcuts".
+
+Give the button its place from the start, disabled until it has something to
+show, as "Graphics" has.
+
+**Files:** `apps/browser-demos/pages/kandelo/app/Dock.tsx`
+
+### Keep a website's page when its preview loses the connection for a moment
+
+On 2026-12-31 two tests of nginx with PHP stumbled in Firefox on a busy
+computer: the preview's page had shown its content, was then empty for more
+than five seconds, and came back complete (`kandelo-nginx-php.spec.ts`,
+`kandelo-merge-gate.spec.ts`). Both passed when repeated. What loads the page
+again is not proven. One cause is in the code: `Display.tsx` draws the preview's
+frame only while the preview is "running". When the browser restarts the service
+worker, the preview is "reconnecting" for a moment. The frame is then removed and
+made anew, and loads its first address again. A person loses the page they were
+on and what they had typed into it.
+
+First show in a test whether ending the service worker does this. If so, keep the
+frame and lay the message over it.
+
+**Files:** `apps/browser-demos/pages/kandelo/panes/Display.tsx`,
+`apps/browser-demos/public/service-worker.js`
+
+### Find out how a terminal loses text right after it opens
+
+On 2026-12-31 a test in WebKit opened the terminal of a computer that showed a
+website, inserted a command in one piece and pressed Enter a quarter of a second
+later. Enter arrived, the command did not (`image-families.spec.ts`, Web Stack).
+It passed when repeated. The cause is not known. Two places to look: the preview
+takes the focus whenever its page has loaded while it is the active view, and
+the terminal gets its own input field only when it is attached to its program.
+
+**Files:** `apps/browser-demos/pages/kandelo/panes/Display.tsx`,
+`apps/browser-demos/pages/kandelo/panes/Shell.tsx`
+
+### Decide what a program waits for when the browser takes the sound away
+
+WebKit can interrupt a page's sound, for example when another page plays. The
+page's audio clock then stands still, and a program that closes `/dev/dsp` or
+writes to a full one waits without a limit. This is
+[documented](browser-support.md), but no program expects it: on macOS, the BSDs
+and Linux the clock of a sound card does not stop. Seen on 2026-12-31 in 3 of 6
+runs of `blocked-calls.spec.ts` beside other tests in WebKit; the state was read
+twice while it stood still: `AudioContext` "interrupted", 4,096 bytes written, none
+played, the kernel answering as usual.
+
+Two questions. Does the sound come back? The page says that it was interrupted
+and offers "Enable", but nothing was tested after an interruption, neither that
+the button helps nor that the waiting program goes on. And should the kernel let
+the clock run on silently while the context is interrupted, as it does on Node?
+
+**Files:** `host/src/audio/browser-pcm-driver.ts`,
+`crates/runtime-core/src/audio.rs`
+
 ### Qualify the desktop shortcut presets
 
 Qualify the Alt/Option desktop presets on real Windows as well as macOS,
