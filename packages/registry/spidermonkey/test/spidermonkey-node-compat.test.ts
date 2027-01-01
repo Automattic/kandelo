@@ -497,6 +497,34 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stderr).toMatch(/^\[object Object\]\nThrown at:\n {4}at \[eval\]:1:1\n/);
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("removes or guards __proto__ with --disable-proto as Node does", async () => {
+    // Node applies --disable-proto to each new context after leaving the
+    // scope it initialized the context in, so it reads the global with no
+    // context entered (test-disable-proto-delete, test-disable-proto-throw).
+    const script = [
+      "const vm = require('vm');",
+      "const ctx = vm.createContext();",
+      "const own = (o) => Object.hasOwn(o, '__proto__');",
+      "const code = (f) => { try { f(); return 'none'; } catch (e) { return e.code; } };",
+      "console.log(own(Object.prototype), own(vm.runInContext('Object.prototype', ctx)),",
+      "  code(() => ({}).__proto__), code(() => vm.runInContext('({}).__proto__', ctx)));",
+    ].join(" ");
+    const run = (mode: string) =>
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        argv: ["node", `--disable-proto=${mode}`, "-e", script],
+        timeout: DEFAULT_TIMEOUT,
+      });
+    const removed = await withCiProgress("applies --disable-proto=delete", run("delete"));
+    const guarded = await withCiProgress("applies --disable-proto=throw", run("throw"));
+    for (const result of [removed, guarded]) {
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+    }
+    expect(removed.stdout.trim()).toBe("false false none none");
+    expect(guarded.stdout.trim()).toBe("true true ERR_PROTO_ACCESS ERR_PROTO_ACCESS");
+  }, DEFAULT_TEST_TIMEOUT);
+
   // A vm timeout stops a module with an uncatchable error. V8 then returns
   // no result from Module::Evaluate, and Node turns that into
   // ERR_SCRIPT_EXECUTION_TIMEOUT. Node's upstream tests stop the module body
