@@ -34,6 +34,8 @@ impl Extent {
 #[derive(Default)]
 pub(super) struct FileBytes {
     length: u64,
+    /// The bytes that are in memory: all but the holes.
+    stored: u64,
     extents: Vec<Extent>,
 }
 
@@ -42,12 +44,10 @@ impl FileBytes {
         self.length
     }
 
-    /// The bytes that are in memory: all but the holes.
+    /// The bytes that are in memory: all but the holes. `stat` and `statvfs`
+    /// ask each time, so they do not add up the extents.
     pub(super) fn stored(&self) -> u64 {
-        self.extents
-            .iter()
-            .map(|extent| extent.bytes.len() as u64)
-            .sum()
+        self.stored
     }
 
     /// The first extent that ends after `offset`.
@@ -124,8 +124,10 @@ impl FileBytes {
                 if stop > at {
                     let length = (stop - last.offset) as usize;
                     // Double it, as `Vec` does, but not past a whole extent.
+                    // When only the bytes themselves fit, take no more.
                     let room = length.max((2 * last.bytes.capacity()).min(EXTENT_BYTES as usize));
-                    reserve(&mut last.bytes, room)?;
+                    reserve(&mut last.bytes, room).or_else(|_| reserve(&mut last.bytes, length))?;
+                    self.stored += (length - last.bytes.len()) as u64;
                     last.bytes.resize(length, 0);
                     at = stop;
                     continue;
@@ -146,6 +148,7 @@ impl FileBytes {
                     bytes,
                 },
             );
+            self.stored += stop - begin;
             at = stop;
             index += 1;
         }
@@ -157,8 +160,11 @@ impl FileBytes {
         let keep = self
             .extents
             .partition_point(|extent| extent.offset < length);
-        self.extents.truncate(keep);
+        for extent in self.extents.drain(keep..) {
+            self.stored -= extent.bytes.len() as u64;
+        }
         if let Some(last) = self.extents.last_mut().filter(|last| last.end() > length) {
+            self.stored -= last.end() - length;
             last.bytes.truncate((length - last.offset) as usize);
             last.bytes.shrink_to_fit();
         }
@@ -169,13 +175,18 @@ impl FileBytes {
         self.length = length;
     }
 
-    /// Give back the room that the last extents were to grow into. For when
-    /// the last descriptor closes.
-    pub(super) fn trim(&mut self) {
-        if let Some(last) = self.extents.last_mut() {
-            last.bytes.shrink_to_fit();
+    /// Give back the room that extents were to grow into, and say whether there
+    /// was any. For when the last descriptor closes, or the memory is full.
+    pub(super) fn trim(&mut self) -> bool {
+        let mut gave = false;
+        for extent in &mut self.extents {
+            if extent.bytes.capacity() > extent.bytes.len() {
+                extent.bytes.shrink_to_fit();
+                gave = true;
+            }
         }
         self.extents.shrink_to_fit();
+        gave
     }
 }
 
@@ -206,6 +217,8 @@ mod tests {
                 end = extent.end();
             }
             assert!(end <= self.len());
+            let held: usize = self.extents.iter().map(|extent| extent.bytes.len()).sum();
+            assert_eq!(self.stored(), held as u64);
         }
     }
 
@@ -231,7 +244,10 @@ mod tests {
                         file.truncate(offset as u64);
                         model.resize(offset, 0);
                     }
-                    1 => file.trim(),
+                    1 => {
+                        file.trim();
+                        assert_eq!(file.capacity() as u64, file.stored());
+                    }
                     kind => {
                         let at = if kind == 2 { model.len() } else { offset };
                         let limit = if kind == 3 { 300_000 } else { 5_000 };
@@ -275,6 +291,23 @@ mod tests {
             file.write(0, &[3; 100_000]).unwrap();
         });
         file.check(&[3; 100_000]);
+    }
+
+    #[test]
+    fn a_growing_file_takes_only_what_still_fits() {
+        let mut file = FileBytes::default();
+        file.write(0, &[1; 20_000]).unwrap();
+        // There is no room to double the extent, only for the bytes.
+        crate::kernel_memory::with_test_room(1000, || {
+            file.write(20_000, &[2; 1000]).unwrap();
+            assert_eq!(file.capacity(), 21_000);
+            assert_eq!(file.write(21_000, &[3; 1001]), Err(Errno::ENOSPC));
+        });
+        file.write(21_000, &[3; 1000]).unwrap();
+        assert_eq!(file.capacity(), 42_000);
+        assert!(file.trim());
+        assert_eq!(file.capacity(), 22_000);
+        assert!(!file.trim());
     }
 
     #[test]
