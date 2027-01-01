@@ -14,7 +14,6 @@
 typedef struct {
   uv__io_t io;
   uv_fs_event_t* handle;
-  int target_fd;
   int is_directory;
 } kandelo_watch_t;
 
@@ -96,6 +95,11 @@ int uv_fs_event_start(uv_fs_event_t* handle, uv_fs_event_cb cb,
     err = count < 0 ? UV__ERR(errno) : UV_EIO;
     goto fail_device;
   }
+  /* The device now watches the file itself. A recursive watcher holds one
+   * watch per directory, so a second descriptor each would halve the tree
+   * that fits in RLIMIT_NOFILE. */
+  uv__close_nocheckstdio(target);
+  target = -1;
   watch = uv__malloc(sizeof(*watch));
   if (watch == NULL) {
     err = UV_ENOMEM;
@@ -113,7 +117,6 @@ int uv_fs_event_start(uv_fs_event_t* handle, uv_fs_event_cb cb,
     goto fail_watch;
   }
   watch->handle = handle;
-  watch->target_fd = target;
   watch->is_directory = S_ISDIR(st.st_mode);
   handle->u.reserved[0] = watch;
   handle->cb = cb;
@@ -125,7 +128,8 @@ fail_watch:
 fail_device:
   uv__close_nocheckstdio(device);
 fail_target:
-  uv__close_nocheckstdio(target);
+  if (target >= 0)
+    uv__close_nocheckstdio(target);
   return err;
 }
 
@@ -136,7 +140,6 @@ int uv_fs_event_stop(uv_fs_event_t* handle) {
   uv__handle_stop(handle);
   uv__io_close(handle->loop, &watch->io);
   uv__close_nocheckstdio(watch->io.fd);
-  uv__close_nocheckstdio(watch->target_fd);
   uv__free(watch);
   handle->u.reserved[0] = NULL;
   uv__free(handle->path);

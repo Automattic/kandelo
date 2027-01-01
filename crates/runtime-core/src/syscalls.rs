@@ -24170,6 +24170,65 @@ pub(crate) mod tests {
 
     #[cfg(feature = "vfs-events")]
     #[test]
+    fn vfs_watch_outlives_the_descriptor_it_was_bound_with() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        let (mut proc, mut host) = (Process::new(1), MockHostIO::new());
+        let (proc, host) = (&mut proc, &mut host);
+
+        fn events(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> Vec<Vec<u8>> {
+            let mut buffer = [0; 256];
+            core::iter::from_fn(|| sys_read(proc, host, fd, &mut buffer).ok().map(|n| buffer[..n].to_vec())).collect()
+        }
+
+        for prefix in ["", "/tmp"] {
+            let path = |name: &str| format!("{prefix}/{name}").into_bytes();
+            sys_mkdir(proc, host, &path("watched"), 0o700).unwrap();
+            let file = sys_open(proc, host, &path("watched/file"), O_CREAT | O_RDWR, 0o600).unwrap();
+            let mut watch = |proc: &mut Process, name: &str| {
+                let target = sys_open(proc, host, &path(name), O_RDONLY, 0).unwrap();
+                let fd = sys_open(proc, host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+                sys_write(proc, host, fd, &target.to_le_bytes()).unwrap();
+                sys_close(proc, host, target).unwrap();
+                fd
+            };
+            let directory_watch = watch(proc, "watched");
+            let file_watch = watch(proc, "watched/file");
+
+            // Both follow the file and the directory, not their names.
+            sys_rename(proc, host, &path("watched"), &path("moved")).unwrap();
+            assert_eq!(events(proc, host, directory_watch), [b"\x01"]);
+            sys_write(proc, host, file, b"after the move").unwrap();
+            assert_eq!(events(proc, host, directory_watch), [b"\x02file"]);
+            assert_eq!(events(proc, host, file_watch), [b"\x02"]);
+
+            // The file is gone. Another one with its name is not the same.
+            sys_close(proc, host, file).unwrap();
+            sys_unlink(proc, host, &path("moved/file")).unwrap();
+            events(proc, host, file_watch);
+            let other = sys_open(proc, host, &path("moved/file"), O_CREAT | O_RDWR, 0o600).unwrap();
+            sys_write(proc, host, other, b"another file").unwrap();
+            assert!(events(proc, host, file_watch).is_empty());
+            assert_eq!(events(proc, host, directory_watch), [b"\x01file", b"\x02file"]);
+
+            // So is the directory, and one that takes its place is new.
+            sys_close(proc, host, other).unwrap();
+            sys_unlink(proc, host, &path("moved/file")).unwrap();
+            sys_rmdir(proc, host, &path("moved")).unwrap();
+            events(proc, host, directory_watch);
+            sys_mkdir(proc, host, &path("moved"), 0o700).unwrap();
+            let other = sys_open(proc, host, &path("moved/file"), O_CREAT | O_RDWR, 0o600).unwrap();
+            sys_write(proc, host, other, b"another directory").unwrap();
+            assert!(events(proc, host, directory_watch).is_empty());
+            for fd in [other, directory_watch, file_watch] { sys_close(proc, host, fd).unwrap(); }
+            sys_unlink(proc, host, &path("moved/file")).unwrap();
+            sys_rmdir(proc, host, &path("moved")).unwrap();
+        }
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
     fn vfs_watch_index_follows_hard_links_and_rename_replacements() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
