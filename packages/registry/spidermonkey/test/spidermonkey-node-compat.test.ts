@@ -1506,6 +1506,58 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // The rest of the parser's errors: the words, and the mark under the token,
+  // both as V8 has them. Host Node 24.21 prints the expected values.
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/common/message-template.h
+  it("marks what the parser refuses, and says so in V8's words", async () => {
+    const cases = [
+      ["'abc", "^^^^", "Invalid or unexpected token"],
+      ["0x", "^^", "Invalid or unexpected token"],
+      ["1a", "^", "Invalid or unexpected token"],
+      ["0777n", "^^^^", "Invalid or unexpected token"],
+      ["a # b", "  ^", "Invalid or unexpected token"],
+      ["await 1", "^^^^^", "await is only valid in async functions and the top level bodies of modules"],
+      ["function f(){ await 1 }", "              ^^^^^", "await is only valid in async functions and the top level bodies of modules"],
+      ["async function f(a = await 1){}", "                     ^^^^^", "Illegal await-expression in formal parameters of async function"],
+      ["const x;", "      ^", "Missing initializer in const declaration"],
+      ["return", "^^^^^^", "Illegal return statement"],
+      ["break", "^^^^^", "Illegal break statement"],
+      ["continue", "^^^^^^^^", "Illegal continue statement: no surrounding iteration statement"],
+      ["function f(a,a){'use strict'}", "             ^", "Duplicate parameter name not allowed in this context"],
+      ["'use strict'; with(a){}", "              ^^^^", "Strict mode code may not include a with statement"],
+      ["'use strict'; delete x", "                     ^", "Delete of an unqualified identifier in strict mode."],
+      ["'use strict'; let static", "                  ^^^^^^", "Unexpected strict mode reserved word"],
+      ["'use strict'; function eval(){}", "                       ^^^^", "Unexpected eval or arguments in strict mode"],
+      ["class A { constructor(){} constructor(){} }", "                          ^^^^^^^^^^^", "A class may only have one constructor"],
+      ["class A { #a; #a }", "              ^^", "Identifier '#a' has already been declared"],
+      ["class A extends B { constructor(){ super } }", "                                   ^^^^^", "'super' keyword unexpected here"],
+      ["import x from 'y'", "^^^^^^", "Cannot use import statement outside a module"],
+      ["import.meta", "       ^^^^", "Cannot use 'import.meta' outside a module"],
+      ["function* g(a = yield){}", "                ^^^^^", "Yield expression not allowed in formal parameter"],
+      ["try {}", "     ^", "Missing catch or finally after try"],
+      ["switch(1){ default: default: }", "                    ^^^^^^^", "More than one default clause in switch statement"],
+      ["for await (x of y);", "    ^^^^^", "Unexpected reserved word"],
+      ["if (1) let a", "       ^^^", "Lexical declaration cannot appear in a single-statement context"],
+      ["function f(...a, b){}", "               ^", "Rest parameter must be last formal parameter"],
+      ["a.", "  ", "Unexpected end of input"],
+      ["async function f(){ function await(){} let await }", "                             ^^^^^", "Unexpected reserved word"],
+      ["/*abc", "^^^^^", "Invalid or unexpected token"],
+    ] as const;
+    const result = await runNode(
+      [
+        "const vm = require('vm');",
+        `const sources = ${JSON.stringify(cases.map(([source]) => source))};`,
+        "console.log(JSON.stringify(sources.map((source) => {",
+        "  try { new vm.Script(source, { filename: 'f.js' }); return [source, 'compiled']; }",
+        "  catch (e) { return [source, e.stack.split('\\n')[2], e.message]; }",
+        "})));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual(cases);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // Tools size worker pools by os.cpus().length. libuv counts processors in
   // /proc/stat and reads their model from /proc/cpuinfo.
   it("lists the machine's processors in os.cpus()", async () => {

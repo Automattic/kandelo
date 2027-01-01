@@ -196,6 +196,50 @@ inline constexpr char kTrailingNumericSeparator[] =
     "Numeric separators are not allowed at the end of numeric literals";
 inline constexpr char kContinuousNumericSeparator[] =
     "Only one underscore is allowed as numeric separator";
+// V8's words for its parser's other refusals. {0} is the name or word that the
+// engine's message carries.
+inline constexpr char kIllegalReturn[] = "Illegal return statement";
+inline constexpr char kIllegalBreak[] = "Illegal break statement";
+inline constexpr char kNoIterationStatement[] =
+    "Illegal continue statement: no surrounding iteration statement";
+inline constexpr char kNewlineAfterThrow[] = "Illegal newline after throw";
+inline constexpr char kNoCatchOrFinally[] = "Missing catch or finally after try";
+inline constexpr char kMultipleDefaultsInSwitch[] =
+    "More than one default clause in switch statement";
+inline constexpr char kMissingFunctionName[] = "Function statements require a function name";
+inline constexpr char kInvalidLhsInAssignment[] = "Invalid left-hand side in assignment";
+inline constexpr char kInvalidLhsInFor[] = "Invalid left-hand side in for-loop";
+inline constexpr char kInvalidDestructuringTarget[] = "Invalid destructuring assignment target";
+inline constexpr char kForOfLoopInitializer[] =
+    "for-of loop variable declaration may not have an initializer.";
+inline constexpr char kLetInLexicalBinding[] = "let is disallowed as a lexically bound name";
+inline constexpr char kUnexpectedLexicalDeclaration[] =
+    "Lexical declaration cannot appear in a single-statement context";
+inline constexpr char kGeneratorInSingleStatementContext[] =
+    "Generators can only be declared at the top level or inside a block.";
+inline constexpr char kAsyncFunctionInSingleStatementContext[] =
+    "Async functions can only be declared at the top level or inside a block.";
+inline constexpr char kParamDupe[] = "Duplicate parameter name not allowed in this context";
+inline constexpr char kParamAfterRest[] = "Rest parameter must be last formal parameter";
+inline constexpr char kElementAfterRest[] = "Rest element must be last element";
+inline constexpr char kBadGetterArity[] = "Getter must not have any formal parameters.";
+inline constexpr char kBadSetterArity[] = "Setter must have exactly one formal parameter.";
+inline constexpr char kDuplicateProto[] =
+    "Duplicate __proto__ fields are not allowed in object literals";
+inline constexpr char kDuplicateConstructor[] = "A class may only have one constructor";
+inline constexpr char kInvalidPrivateFieldResolution[] =
+    "Private field '{0}' must be declared in an enclosing class";
+inline constexpr char kUnexpectedSuper[] = "'super' keyword unexpected here";
+inline constexpr char kUnexpectedNewTarget[] = "new.target expression is not allowed here";
+inline constexpr char kYieldInParameter[] = "Yield expression not allowed in formal parameter";
+inline constexpr char kStrictWith[] = "Strict mode code may not include a with statement";
+inline constexpr char kStrictDelete[] = "Delete of an unqualified identifier in strict mode.";
+inline constexpr char kStrictEvalArguments[] = "Unexpected eval or arguments in strict mode";
+inline constexpr char kOptionalChainingNoNew[] = "Invalid optional chain from new expression";
+inline constexpr char kOptionalChainingNoTemplate[] = "Invalid tagged template on optional chain";
+inline constexpr char kUnexpectedTokenUnaryExponentiation[] =
+    "Unary operator used immediately before exponentiation expression. "
+    "Parenthesis must be used to disambiguate operator precedence";
 // {0} is the declared name.
 inline constexpr char kRedeclaration[] = "Identifier '{0}' has already been declared";
 // Pinned V8 generated keyword lookup's escaped hard and strict token groups:

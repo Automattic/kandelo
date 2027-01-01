@@ -1,0 +1,1 @@
+**Node marks the token that a syntax error is about.** The line under the source now shows `^^^^` for errors that had none, and about 40 more parser errors read as V8 words them, such as "Illegal return statement" and "Missing initializer in const declaration". Tools that match these messages, and people who read them, see what Node prints elsewhere.
