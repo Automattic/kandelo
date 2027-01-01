@@ -46,6 +46,7 @@ fi
 [[ -f "$LIBCXX_DIR/lib/libc++.a" ]] || { echo "ERROR: libcxx dependency missing" >&2; exit 1; }
 [[ -n "$LIBDRM_DIR" && -f "$LIBDRM_DIR/lib/libdrm.a" ]] || { echo "ERROR: libdrm dependency missing" >&2; exit 1; }
 [[ -f "$KANDELO_CC_DIR/kandelo-cc.wasm" ]] || { echo "ERROR: kandelo-cc dependency missing" >&2; exit 1; }
+[[ -f "$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm" ]] || { echo "ERROR: kandelo-rustc-wrapper missing from kandelo-cc" >&2; exit 1; }
 [[ -f "$BINARYEN_DIR/wasm-opt.wasm" ]] || { echo "ERROR: binaryen dependency missing" >&2; exit 1; }
 [[ -f "$CONTINUATION_DIR/lib/libkandelo-continuation.a" ]] || { echo "ERROR: kandelo-continuation dependency missing" >&2; exit 1; }
 [[ -f "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" ]] || { echo "ERROR: clang-profile-runtime dependency missing" >&2; exit 1; }
@@ -101,6 +102,7 @@ cp "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" "$SYSROOT/lib/"
 export WASM_POSIX_SYSROOT="$SYSROOT"
 export KANDELO_SDK_LIBCXX_DIR="$LIBCXX_DIR"
 export KANDELO_SDK_DRIVER="$KANDELO_CC_DIR/kandelo-cc.wasm"
+export KANDELO_SDK_RUSTC_WRAPPER="$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm"
 export KANDELO_SDK_WASM_OPT="$BINARYEN_DIR/wasm-opt.wasm"
 export KANDELO_SDK_VFS_OUT="$VFS"
 bash "$REPO_ROOT/images/vfs/scripts/build-kandelo-sdk-vfs-image.sh"

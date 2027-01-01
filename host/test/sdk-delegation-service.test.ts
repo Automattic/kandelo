@@ -1,10 +1,10 @@
 /**
  * The SDK delegation service with a stand-in for the machine: this file plays
- * the guest's filesystem and its `cc`, so it needs the sysroot and the native
- * SDK but no guest compiler. sdk-tool-delegation.test.ts covers real guests.
+ * the guest's filesystem, its `cc` and its rustc wrapper, so it needs the
+ * sysroot and the native SDK but no guest compiler. sdk-tool-delegation.test.ts covers real guests.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,15 @@ const repoRoot = join(import.meta.dirname, "../..");
 const driver = join(repoRoot, "sdk/.build/bin/kandelo-cc");
 
 /** Frame types between the guest driver and the supervisor (delegate/mod.rs). */
-const OPEN = 1, ACCEPT = 16, REFUSE = 17, STDERR = 19, EXIT = 20;
+const OPEN = 1, ANSWER = 6, ACCEPT = 16, REFUSE = 17, STDERR = 19, EXIT = 20, REQUEST = 21;
+
+function frame(kind: number, payload: Uint8Array): Buffer {
+  const bytes = Buffer.alloc(5 + payload.length);
+  bytes[0] = kind;
+  bytes.writeUInt32LE(payload.length, 1);
+  bytes.set(payload, 5);
+  return bytes;
+}
 
 let clangVersion: string;
 beforeAll(() => {
@@ -63,7 +71,8 @@ class FakeMachine implements SdkToolDelegationHost {
     const known: Record<string, object[]> = {
       "/": [directory("usr")],
       "/usr": [directory("bin")],
-      "/usr/bin": [{ name: "cc", mode: 0o120777, size: 0, target: "clang" }, { name: "clang", mode: 0o100755, size: 1 }],
+      "/usr/bin": [{ name: "cc", mode: 0o120777, size: 0, target: "clang" }, { name: "clang", mode: 0o100755, size: 1 },
+        { name: "kandelo-rustc-wrapper", mode: 0o100755, size: 1 }],
       "/usr/lib/llvm/lib/clang": [directory(clangVersion)],
     };
     const host = this.hostPath(path);
@@ -80,41 +89,49 @@ class FakeMachine implements SdkToolDelegationHost {
   }
 
   /** Run the guest's `cc`: everything it is sent, by frame type, and whether it was reset. */
-  async cc(args: string[], options: { cwd?: string; leave?: boolean } = {}) {
-    const fields = [
-      ["version", "3"], ["name", "cc"], ["program", "/usr/bin/clang"], ["cwd", options.cwd ?? "/work"],
+  cc(args: string[], options: { cwd?: string; leave?: boolean } = {}) {
+    return this.driver([
+      ["name", "cc"], ["program", "/usr/bin/clang"], ["cwd", options.cwd ?? "/work"],
       ...args.map((arg) => ["arg", arg]),
-    ].map(([key, value]) => `${key}=${value}\0`).join("");
-    const open = Buffer.alloc(5 + fields.length);
-    open[0] = OPEN;
-    open.writeUInt32LE(fields.length, 1);
-    open.write(fields, 5);
-    const received: Buffer[] = [];
+    ], options);
+  }
+
+  /** Run a guest driver, which answers the native rustc's requests with `answer`. */
+  async driver(request: string[][], options: { leave?: boolean; answer?: (request: Buffer) => Uint8Array } = {}) {
+    const fields = [["version", "3"], ...request].map(([key, value]) => `${key}=${value}\0`).join("");
+    const answer = new Map<number, Buffer>();
+    let pending = Buffer.alloc(0);
     let reset = false;
     const done = Promise.withResolvers<void>();
+    let guest!: ReadableStreamDefaultController<Uint8Array>;
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        guest = controller;
+        controller.enqueue(new Uint8Array(frame(OPEN, Buffer.from(fields))));
+        if (options.leave) controller.close();
+      },
+    });
     this.accept({
       remote: { address: "192.0.2.2", port: 1 },
       peer: { pid: 42, uid: 0, gid: 0 },
-      readable: new ReadableStream({
-        start(controller) {
-          controller.enqueue(new Uint8Array(open));
-          if (options.leave) controller.close();
-        },
-      }),
+      readable,
       writable: new WritableStream({
-        write(chunk) { received.push(Buffer.from(chunk)); },
+        write(chunk) {
+          pending = Buffer.concat([pending, chunk]);
+          while (pending.length >= 5 && pending.length >= 5 + pending.readUInt32LE(1)) {
+            const end = 5 + pending.readUInt32LE(1);
+            const [kind, payload] = [pending[0]!, pending.subarray(5, end)];
+            answer.set(kind, Buffer.concat([answer.get(kind) ?? Buffer.alloc(0), payload]));
+            if (kind === REQUEST) guest.enqueue(new Uint8Array(frame(ANSWER, options.answer!(payload))));
+            pending = pending.subarray(end);
+          }
+        },
         close() { done.resolve(); },
         abort() { done.resolve(); },
       }),
       abort() { reset = true; done.resolve(); },
     });
     await done.promise;
-    const answer = new Map<number, Buffer>();
-    for (let bytes = Buffer.concat(received); bytes.length > 0;) {
-      const end = 5 + bytes.readUInt32LE(1);
-      answer.set(bytes[0]!, Buffer.concat([answer.get(bytes[0]!) ?? Buffer.alloc(0), bytes.subarray(5, end)]));
-      bytes = bytes.subarray(end);
-    }
     return { answer, reset };
   }
 }
@@ -139,7 +156,7 @@ describe("the SDK delegation service", () => {
   async function start(options: Partial<SdkToolDelegationOptions> = {}): Promise<void> {
     service = await SdkToolDelegationService.start(
       machine, { driver, onDecision: (decision) => decisions.push(decision), ...options },
-      [{ mountPoint: "/work", hostPath: work }],
+      [{ mountPoint: "/work", hostPath: work }, { mountPoint: work, hostPath: work }],
     );
   }
 
@@ -186,6 +203,65 @@ describe("the SDK delegation service", () => {
     const { answer } = await machine.cc(["-c", "a.c"]);
     expect(answer.get(REFUSE)!.toString()).toMatch(/changed while it was copied/);
     await vi.waitFor(() => expect(decisions).toMatchObject([{ pid: 42, name: "cc", delegated: false }]));
+  }, 60_000);
+
+  it("runs a rustc of the guest's release natively, and its requests in the guest", async () => {
+    // A rustc that asks its guest one thing, then writes what it was told
+    // and how it was run.
+    const release = "rustc 9.9.9 (test)";
+    const [native, guest] = [join(work, "native"), join(work, "guest")];
+    const libraries = join(guest, "lib/rustlib/wasm32-unknown-kandelo/lib");
+    for (const directory of [join(native, "bin"), join(guest, "bin"), libraries]) mkdirSync(directory, { recursive: true });
+    writeFileSync(join(native, "bin/rustc"), `#!${process.execPath}
+      const fs = require("node:fs"), args = process.argv.slice(2), fd = +process.env.KANDELO_RUSTC_GUEST_FD;
+      if (args[0] === "--version") { console.log(${JSON.stringify(release)}); process.exit(); }
+      fs.writeSync(fd, "question");
+      const answer = Buffer.alloc(6);
+      for (let n = 0; n < 6;) n += fs.readSync(fd, answer, n, 6 - n);
+      fs.writeFileSync("out", JSON.stringify({ args, answer: String(answer), cwd: process.cwd(), crate: process.env.CRATE }));
+      console.error("warning: " + __dirname);
+    `, { mode: 0o755 });
+    const metadata = `rust\0\0\0\x0a${release}`;
+    const core = (text: string) => writeFileSync(join(libraries, "libcore-1.rlib"),
+      `!<arch>\n${"lib.rmeta/".padEnd(48)}${String(text.length).padEnd(10)}\`\n${text}`);
+    core(metadata);
+    writeFileSync(join(work, "lib.rs"), "");
+    const rustc = (cwd: string, args: string[], answer?: (request: Buffer) => Uint8Array) => machine.driver([
+      ["name", "kandelo-rustc-wrapper"], ["program", "/usr/bin/kandelo-rustc-wrapper"], ["cwd", cwd],
+      ["rustc", join(guest, "bin/rustc")], ["env", "CRATE=a"], ["env", `TMPDIR=${work}`], ["env", "LD_PRELOAD=/x.so"],
+      ...args.map((arg) => ["arg", arg]),
+    ], { answer });
+
+    await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(native, "bin/rustc") } });
+    const asked: string[] = [];
+    const run = await rustc(work, ["lib.rs", "--crate-type", "lib"], (request) => {
+      asked.push(request.toString());
+      return Buffer.from("answer");
+    });
+    expect(run.answer.get(REFUSE)?.toString()).toBeUndefined();
+    expect(run.answer.get(STDERR)!.toString()).toBe(`warning: ${join(native, "bin")}\n`);
+    expect(run.answer.get(EXIT)!.readUInt32LE(1)).toBe(0);
+    expect(asked).toEqual(["question"]);
+    expect(JSON.parse(readFileSync(join(work, "out"), "utf8"))).toEqual({
+      args: ["lib.rs", "--crate-type", "lib", "--sysroot", guest], answer: "answer", cwd: work, crate: "a",
+    });
+
+    // What must run in the guest: a directory with another name here, a
+    // question about the compiler, and another release.
+    const refusal = async (cwd: string, args: string[]) => (await rustc(cwd, args)).answer.get(REFUSE)!.toString();
+    expect(await refusal("/work", ["lib.rs"])).toMatch(/rustc records the paths it uses/);
+    expect(await refusal(work, ["-vV"])).toMatch(/-vV is not delegated/);
+    core(metadata.replace("9.9.9", "9.9.8"));
+    expect(await refusal(work, ["lib.rs"])).toMatch(/not the build machine's rustc 9\.9\.9/);
+  }, 60_000);
+
+  it("runs rustc in the guest when the build machine has none for it", async () => {
+    await start();
+    const request = [["name", "kandelo-rustc-wrapper"], ["program", "/usr/bin/kandelo-rustc-wrapper"], ["cwd", "/work"]];
+    expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/no rustc for guests/);
+    await service!.close();
+    await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(work, "none") } });
+    expect((await machine.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run WASM_POSIX_GUEST_RUSTC/);
   }, 60_000);
 
   it("kills a tool whose guest is gone, and everything when the machine is", async () => {

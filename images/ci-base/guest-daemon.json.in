@@ -24,6 +24,7 @@
       "PATH": "@NATIVE@/bin",
       "LLVM_BIN": "@NATIVE@/bin",
       "WASM_POSIX_CALLTYPES_PLUGIN": "/opt/kandelo/lib/KandeloCallTypes.so",
+      "WASM_POSIX_GUEST_RUSTC": "/opt/kandelo/rust/bin/rustc",
       "HOME": "/root",
       "TMPDIR": "/run/kandelo"
     }

@@ -5398,7 +5398,8 @@ broadcast addresses, addresses in the session subnet, and duplicate endpoints.
 The host runtime uses two services of its own on `192.0.2.1`: linux-run
 (ports 7022 and 7023, [docs/linux-run.md](linux-run.md)) and, on Node only,
 SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
-host to run a compile, link, archive or symbol-listing command natively. The
+host to run a compile, link, archive or symbol-listing command natively, and
+`kandelo-rustc-wrapper` a Rust compile. The
 guest process stays the tool's process, and its pid, standard streams,
 signals and exit status are the guest's. For each connection the service
 starts the native driver's supervisor (`kandelo-cc delegate`) and passes
@@ -5408,7 +5409,8 @@ program, whether every guest path maps onto a host-backed mount, the
 tool's output and its exit status. It runs the tool in an operating system
 sandbox (`sandbox-exec` on macOS, Landlock on Linux) that confines it to
 the mounts, the SDK copy and the native toolchain, and refuses every run
-where it cannot. A refusal, or no service at all, runs the tool in the
+where it cannot. The Rust compiler's macros and linker run in the guest: the
+supervisor relays the compiler's requests for them over the same connection. A refusal, or no service at all, runs the tool in the
 guest. The protocol and the policy live in the Rust driver
 (`crates/kandelo-cc/src/delegate/`). The service supplies only what the
 host owns: the connection, a native copy of the guest SDK, the operator's

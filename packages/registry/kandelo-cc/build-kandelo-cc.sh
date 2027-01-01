@@ -48,10 +48,11 @@ TARGET_DIR="$WORK_DIR/target"
     echo "==> Building kandelo-cc for $TRIPLE..."
     cd "$SRC_DIR"
     cargo build --locked --release --target "$TRIPLE" --target-dir "$TARGET_DIR" \
-        -p kandelo-cc --bin kandelo-cc
+        -p kandelo-cc --bin kandelo-cc --bin kandelo-rustc-wrapper
 )
-OUT_BIN="$TARGET_DIR/$TRIPLE/release/kandelo-cc.wasm"
-[ -f "$OUT_BIN" ] || { echo "ERROR: kandelo-cc.wasm not built" >&2; exit 1; }
+for program in kandelo-cc kandelo-rustc-wrapper; do
+    [ -f "$TARGET_DIR/$TRIPLE/release/$program.wasm" ] || { echo "ERROR: $program.wasm not built" >&2; exit 1; }
+done
 
 cd "$REPO_ROOT"
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
@@ -59,4 +60,6 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
     export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary kandelo-cc "$OUT_BIN" kandelo-cc.wasm
+for program in kandelo-cc kandelo-rustc-wrapper; do
+    install_local_binary kandelo-cc "$TARGET_DIR/$TRIPLE/release/$program.wasm" "$program.wasm"
+done

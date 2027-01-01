@@ -297,6 +297,7 @@ describe("guest SDK sysroot content", () => {
     ]) writeFile(libcxxDir, path);
     const kandeloCcDir = join(root, "kandelo-cc");
     writeFile(kandeloCcDir, "kandelo-cc.wasm");
+    writeFile(kandeloCcDir, "kandelo-rustc-wrapper.wasm");
     const binaryenDir = join(root, "binaryen");
     writeFile(binaryenDir, "wasm-opt.wasm");
     const continuationDir = join(root, "kandelo-continuation");
@@ -365,6 +366,7 @@ describe("kandelo-sdk VFS builder inputs", () => {
       WASM_POSIX_SYSROOT: sysroot ?? "",
       KANDELO_SDK_LIBCXX_DIR: libcxx ?? "",
       KANDELO_SDK_DRIVER: join(root, "kandelo-cc.wasm"),
+      KANDELO_SDK_RUSTC_WRAPPER: join(root, "kandelo-rustc-wrapper.wasm"),
       KANDELO_SDK_WASM_OPT: join(root, "wasm-opt.wasm"),
       KANDELO_SDK_VFS_OUT: join(root, "out", "kandelo-sdk.kandelo-disk"),
       CLANG_RESOURCE_DIR: join(root, "clang-resource"),

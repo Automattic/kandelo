@@ -866,6 +866,8 @@ pub fn plan(tool: Tool, args: &[String], guest_cwd: &str, map: &PathMap) -> Resu
             StdoutMode::Paths,
             &["-t", "--radix", "-f", "--format", "--target", "-X"],
         ),
+        // It has more to check than its arguments.
+        Tool::Rustc => Err("rustc is planned by delegate::rustc".into()),
     }
 }
 
