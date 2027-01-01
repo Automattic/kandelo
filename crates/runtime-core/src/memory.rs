@@ -214,6 +214,14 @@ impl MappedRegion {
     }
 }
 
+/// The parent's mapping of exactly the range `child` maps. `parent` is in
+/// address order, so a fork of a program with thousands of mappings doesn't
+/// scan all of them for each one.
+fn same_mapping<'a>(parent: &'a [MappedRegion], child: &MappedRegion) -> Option<&'a MappedRegion> {
+    let index = parent.binary_search_by_key(&child.addr, |source| source.addr).ok()?;
+    Some(&parent[index]).filter(|source| source.len == child.len)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReservedRegion {
     pub addr: usize,
@@ -435,8 +443,7 @@ impl MemoryManager {
     pub(crate) fn inherit_exact_mapping_ids(&mut self, parent: &Self) {
         self.last_exact_mapping_id = parent.last_exact_mapping_id;
         for mapping in &mut self.mappings {
-            mapping.exact_mapping = parent.mappings.iter()
-                .find(|source| source.addr == mapping.addr && source.len == mapping.len)
+            mapping.exact_mapping = same_mapping(&parent.mappings, mapping)
                 .and_then(|source| source.exact_mapping);
         }
     }
@@ -622,10 +629,7 @@ impl MemoryManager {
     /// file`, so it is taken from the parent rather than re-encoded.
     pub fn inherit_mapping_backings(&mut self, parent: &[MappedRegion]) {
         for mapping in &mut self.mappings {
-            if let Some(source) = parent
-                .iter()
-                .find(|p| p.addr == mapping.addr && p.len == mapping.len)
-            {
+            if let Some(source) = same_mapping(parent, mapping) {
                 mapping.file_offset = source.file_offset;
                 mapping.file = source.file.clone();
                 mapping.anonymous_backing = source.anonymous_backing.clone();
