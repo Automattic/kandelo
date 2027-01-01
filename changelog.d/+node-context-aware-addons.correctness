@@ -1,0 +1,1 @@
+**Native addons that declare themselves context-aware load in Kandelo's Node.** An addon that used `NODE_MODULE_INIT` or `NODE_MODULE_CONTEXT_AWARE`, as Node recommends, stopped the process when it was loaded. Rebuild such an addon with this version's `node.h`.
