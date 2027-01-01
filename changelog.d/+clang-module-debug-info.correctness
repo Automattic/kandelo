@@ -1,0 +1,1 @@
+**Programs that import C modules keep their debug information.** The SDK removed all debug information from a program that named a precompiled Clang module, with a message about split DWARF. That is every Swift program that uses a C library, and C and C++ programs built with `-gmodules`.

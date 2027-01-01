@@ -2009,6 +2009,24 @@ mod tests {
     }
 
     #[test]
+    fn dwarf_that_names_a_clang_module_is_kept() {
+        // One DW_TAG_compile_unit without children: DW_AT_GNU_dwo_name, and
+        // DW_AT_low_pc in a unit whose code a .dwo file describes.
+        for (attributes, low_pc, kept) in [
+            (&[0xb0, 0x42, 0x08][..], &[][..], true),
+            (&[0xb0, 0x42, 0x08, 0x11, 0x01], &[0; 4], false),
+        ] {
+            let abbrev = [&[1, 0x11, 0][..], attributes, &[0, 0, 0]].concat();
+            let unit = [&[4, 0, 0, 0, 0, 0, 4, 1][..], b"m.pcm\0", low_pc].concat();
+            let info = [&(unit.len() as u32).to_le_bytes()[..], &unit].concat();
+            let module = with_section(&program("i32"), ".debug_abbrev", &abbrev);
+            let module = with_section(&module, ".debug_info", &info);
+            let guarded = guard(&module, false).unwrap().expect("rewritten");
+            assert_eq!(!custom_names(&guarded.module).is_empty(), kept);
+        }
+    }
+
+    #[test]
     fn unguarding_restores_plain_assignments_for_a_second_guard() {
         for pointer in ["i32", "i64"] {
             let module = program(pointer);
