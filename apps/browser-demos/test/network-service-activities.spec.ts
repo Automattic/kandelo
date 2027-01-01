@@ -2,6 +2,7 @@ import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { gotoComputer } from "./support/kandelo-computer";
 import { runTerminalCommand } from "./support/terminal-command";
+import { fillWordPressLogin } from "./support/wordpress-login";
 test.use({ actionTimeout: 30_000 });
 const running = async (p: Page) => {
   await expect(p.locator(".kdock-status-text")).toHaveAttribute("data-status", /^(running|error)$/, { timeout: 240_000 });
@@ -66,8 +67,7 @@ for (const [profile, pkg, title, marker, joinTitle = "website"] of [
         const address = guest.getByRole("textbox", { name: "Preview URL path" });
         await address.fill("/wp-login.php"); await address.press("Enter");
         await expect(frame.locator("#loginform")).toBeVisible({ timeout: 120_000 });
-        await frame.locator("#user_login").fill("admin");
-        await frame.locator("#user_pass").fill("password");
+        await fillWordPressLogin(frame);
         await frame.locator("#wp-submit").click();
         await expect(frame.locator("#wpadminbar, #adminmenu, body.wp-admin").first()).toBeVisible({ timeout: 120_000 });
       }
