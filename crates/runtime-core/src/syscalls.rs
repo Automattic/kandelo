@@ -13681,7 +13681,9 @@ pub fn sys_socketpair(
     // and therefore must not acquire unrelated stream buffers.
     let pipe_indices = if stype == SocketType::Stream {
         let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-        match pipe_table.try_alloc_unix_stream_pair() {
+        let space_a = endpoint_a.borrow_mut().stream_space();
+        let space_b = endpoint_b.borrow_mut().stream_space();
+        match pipe_table.try_alloc_stream_connection(space_a, space_b) {
             Ok(indices) => Some(indices),
             Err(error) => {
                 proc.cancel_descriptor(first);
@@ -14272,7 +14274,9 @@ fn udp_queue_datagram(
     sock: &mut crate::socket::SocketInfo,
     make_datagram: impl FnOnce() -> Result<crate::socket::Datagram, Errno>,
 ) {
-    // This is a fixed internal queue limit; SO_RCVBUF is currently advisory.
+    // This is a fixed internal queue limit. SO_RCVBUF sizes stream sockets
+    // only; a datagram socket stores the request without applying it and
+    // getsockopt reports a fixed value (docs/posix-status.md).
     // UDP is unreliable, so a full receive queue drops the incoming datagram
     // while preserving the order of datagrams that were already accepted.
     if sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT {
@@ -15680,6 +15684,18 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             } else {
                 0
             }),
+            // A stream socket reports the size it keeps, which sizes its
+            // connection's pipes (see `crate::socket::socket_buffer_request`).
+            SO_RCVBUF | SO_SNDBUF
+                if sock.sock_type == SocketType::Stream && sock.domain != SocketDomain::Netlink =>
+            {
+                let space = sock.stream_space();
+                let size = if optname == SO_SNDBUF { space.send } else { space.receive };
+                Ok(size as u32)
+            }
+            // Datagram queues are bounded by a datagram count, which these
+            // options don't change. Report the fixed default rather than a
+            // requested size that nothing applies.
             SO_RCVBUF | SO_SNDBUF => Ok(DEFAULT_PIPE_CAPACITY as u32),
             SO_REUSEADDR
             | SO_REUSEPORT
@@ -16076,11 +16092,32 @@ pub fn sys_setsockopt(
 
     match level {
         SOL_SOCKET => match optname {
+            SO_RCVBUF | SO_SNDBUF => {
+                let size = crate::socket::socket_buffer_request(value)?;
+                sock.set_option(level, optname, size as u32)?;
+                // A connected stream socket owns one component of each pipe
+                // it uses: its send size in the pipe it writes, its receive
+                // size in the pipe it reads. The peer may be in another
+                // process; the shared pipe carries the change to it.
+                // Host-bridged pipes have no such components and keep their
+                // fixed capacity.
+                if sock.sock_type == crate::socket::SocketType::Stream {
+                    let send = optname == SO_SNDBUF;
+                    let index = if send { sock.send_buf_idx } else { sock.recv_buf_idx };
+                    let pipes = unsafe { crate::pipe::global_pipe_table() };
+                    if let Some(pipe) = index.and_then(|index| pipes.get_mut(index)) {
+                        if send {
+                            pipe.set_stream_send_space(size);
+                        } else {
+                            pipe.set_stream_receive_space(size);
+                        }
+                    }
+                }
+                Ok(())
+            }
             SO_REUSEADDR
             | SO_REUSEPORT
             | SO_KEEPALIVE
-            | SO_RCVBUF
-            | SO_SNDBUF
             | SO_BROADCAST
             | SO_PASSCRED
             | SO_ATTACH_REUSEPORT_CBPF
@@ -16571,6 +16608,7 @@ fn sys_listen_impl(
 /// for the accepted socket, and returns the new fd.
 pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result<i32, Errno> {
     use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
+    use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
@@ -16598,7 +16636,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
     drop(sock);
 
     proc.open_descriptor(FileType::Socket, accepted_status_flags, b"/dev/socket", 0, |proc, _| {
-        let (shared_idx, domain, bind_addr, bind_addr6, bind_path, bind_port, linger) = {
+        let (shared_idx, domain, bind_addr, bind_addr6, bind_path, bind_port, linger, listener_space) = {
             let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
             let shared_idx = sock.shared_backlog_idx.ok_or(Errno::EAGAIN)?;
             if unsafe { crate::socket::shared_listener_backlog_table().len(shared_idx) } == 0 {
@@ -16612,17 +16650,35 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
                 sock.unix_bind_path().map(crate::IoBuffer::copy_from).transpose()?,
                 sock.bind_port,
                 (sock.linger_onoff, sock.linger_seconds),
+                sock.stream_space(),
             )
         };
         // Reserve a descriptor and the accepted endpoint before consuming
         // the backlog entry. A failed accept leaves its data and rights queued.
-        let endpoint = crate::socket::PreparedSocketEndpoint::new(SocketInfo::try_new(
-            domain, SocketType::Stream, 0,
-        )?)?;
+        // The accepted socket inherits the listener's buffer sizes, as on
+        // macOS, Linux (TCP) and the BSDs. Storing them now also reserves
+        // the option slots the connection's own sizes overwrite below.
+        let mut info = SocketInfo::try_new(domain, SocketType::Stream, 0)?;
+        info.set_option(SOL_SOCKET, SO_SNDBUF, listener_space.send as u32)?;
+        info.set_option(SOL_SOCKET, SO_RCVBUF, listener_space.receive as u32)?;
+        let endpoint = crate::socket::PreparedSocketEndpoint::new(info)?;
         proc.sockets.prepare_additional(1)?;
         let pending = unsafe { crate::socket::shared_listener_backlog_table().pop(shared_idx) }
             .ok_or(Errno::EAGAIN)?;
         let mut accepted = endpoint.borrow_mut();
+        // A connection within the machine was sized at connect() from the
+        // listener's sizes then, like a socket a real stack creates at the
+        // handshake. Report the sizes its pipes hold. A host-bridged
+        // connection's pipes have none, so it keeps the listener's.
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        if let Some(space) = pipes.get(pending.send_pipe_idx).and_then(crate::pipe::PipeBuffer::stream_space) {
+            accepted.set_option(SOL_SOCKET, SO_SNDBUF, space.send as u32)
+                .expect("the accepted socket's SO_SNDBUF slot was reserved");
+        }
+        if let Some(space) = pipes.get(pending.recv_pipe_idx).and_then(crate::pipe::PipeBuffer::stream_space) {
+            accepted.set_option(SOL_SOCKET, SO_RCVBUF, space.receive as u32)
+                .expect("the accepted socket's SO_RCVBUF slot was reserved");
+        }
         accepted.state = SocketState::Connected;
         accepted.recv_buf_idx = Some(pending.recv_pipe_idx);
         accepted.send_buf_idx = Some(pending.send_pipe_idx);
@@ -16665,27 +16721,28 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
 fn enqueue_local_stream_connection(
     proc: &Process,
     listener_idx: usize,
+    client_space: crate::pipe::StreamSpace,
     connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
 ) -> Result<(usize, usize, Option<u32>), Errno> {
     let listener = proc.sockets.get(listener_idx).ok_or(Errno::ECONNREFUSED)?;
-    enqueue_stream_connection(&listener, connection)
+    enqueue_stream_connection(&listener, client_space, connection)
 }
 
+/// `client_space` is the connecting socket's buffer space. The listener's
+/// buffer space sizes the server's end of each direction, since the
+/// accepted socket inherits it (`sys_accept`).
 fn enqueue_stream_connection(
     listener: &crate::socket::SocketInfo,
+    client_space: crate::pipe::StreamSpace,
     connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
 ) -> Result<(usize, usize, Option<u32>), Errno> {
     let backlog_idx = listener.shared_backlog_idx.ok_or(Errno::ECONNREFUSED)?;
     let wake_idx = listener.accept_wake_idx;
-    let unix = listener.domain == crate::socket::SocketDomain::Unix;
     let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
     backlogs.prepare_push(backlog_idx)?;
     let pipes = unsafe { crate::pipe::global_pipe_table() };
-    let (to_server, to_client) = if unix {
-        pipes.try_alloc_unix_stream_pair()?
-    } else {
-        pipes.try_alloc_pair(PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?)?
-    };
+    let (to_server, to_client) =
+        pipes.try_alloc_stream_connection(client_space, listener.stream_space())?;
     if !backlogs.publish_prepared(backlog_idx, connection(to_server, to_client)) {
         pipes.discard_unclaimed(to_server);
         pipes.discard_unclaimed(to_client);
@@ -16908,14 +16965,14 @@ fn sys_connect_impl(
                     }
                 }
                 let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
-                let (client_addr6, bound_port) = {
+                let (client_addr6, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
-                    (addr, client.bind_port)
+                    (addr, client.bind_port, client.stream_space())
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
-                    enqueue_local_stream_connection(proc, listener_idx, |recv_pipe_idx, send_pipe_idx| {
+                    enqueue_local_stream_connection(proc, listener_idx, client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
                             local_addr: [0; 4],
                             peer_addr: [0; 4],
@@ -17013,14 +17070,14 @@ fn sys_connect_impl(
                     }
                 }
                 let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
-                let (client_addr, bound_port) = {
+                let (client_addr, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
-                    (addr, client.bind_port)
+                    (addr, client.bind_port, client.stream_space())
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
-                    enqueue_local_stream_connection(proc, listener_idx, |recv_pipe_idx, send_pipe_idx| {
+                    enqueue_local_stream_connection(proc, listener_idx, client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
                             local_addr: [0; 4],
                             peer_addr: client_addr,
@@ -17105,8 +17162,9 @@ fn sys_connect_impl(
             }
             let listener_cred = target.peer_cred;
             let own_cred = socket_peer_cred(proc);
+            let client_space = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.stream_space();
             let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
-                enqueue_stream_connection(&target, |recv_pipe_idx, send_pipe_idx| {
+                enqueue_stream_connection(&target, client_space, |recv_pipe_idx, send_pipe_idx| {
                     crate::socket::PendingConnection {
                         local_addr: [0; 4],
                         peer_addr: [0; 4],
@@ -47866,6 +47924,270 @@ impl HostIO for NetMock {
         let mut buf2 = [0u8; 64];
         let n2 = sys_read(&mut proc, &mut host, client_fd, &mut buf2).unwrap();
         assert_eq!(&buf2[..n2], b"reply");
+    }
+
+    // ── Stream socket buffer sizes (SO_SNDBUF / SO_RCVBUF) ──────────────
+
+    fn socket_buffer_sizes(proc: &mut Process, fd: i32) -> (u32, u32) {
+        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        (
+            sys_getsockopt(proc, fd, SOL_SOCKET, SO_SNDBUF).unwrap(),
+            sys_getsockopt(proc, fd, SOL_SOCKET, SO_RCVBUF).unwrap(),
+        )
+    }
+
+    fn set_socket_buffer(proc: &mut Process, fd: i32, optname: u32, size: u32) -> Result<(), Errno> {
+        sys_setsockopt(proc, fd, wasm_posix_shared::socket::SOL_SOCKET, optname, size)
+    }
+
+    /// A listening non-blocking loopback TCP socket on `port`, configured
+    /// before `listen()`.
+    fn buffer_test_listener(proc: &mut Process, host: &mut MockHostIO, port: u16, configure: impl FnOnce(&mut Process, i32)) -> i32 {
+        use wasm_posix_shared::socket::*;
+        let listener = sys_socket(proc, host, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+        configure(proc, listener);
+        let mut addr = [0u8; 16];
+        addr[0] = 2;
+        addr[2..4].copy_from_slice(&port.to_be_bytes());
+        sys_bind(proc, host, listener, &addr).unwrap();
+        sys_listen(proc, host, listener, 5).unwrap();
+        listener
+    }
+
+    /// Connect a non-blocking client, configured before `connect()`, and
+    /// accept it as a non-blocking socket. Returns `(client, accepted)`.
+    fn buffer_test_connect(
+        proc: &mut Process,
+        host: &mut MockHostIO,
+        listener: i32,
+        port: u16,
+        configure: impl FnOnce(&mut Process, i32),
+    ) -> (i32, i32) {
+        use wasm_posix_shared::fcntl_cmd::F_SETFL;
+        use wasm_posix_shared::socket::*;
+        let client = sys_socket(proc, host, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+        configure(proc, client);
+        let mut addr = [0u8; 16];
+        addr[0] = 2;
+        addr[2..4].copy_from_slice(&port.to_be_bytes());
+        addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        sys_connect(proc, host, client, &addr).unwrap();
+        let accepted = sys_accept(proc, host, listener).unwrap();
+        sys_fcntl(proc, accepted, F_SETFL, O_NONBLOCK).unwrap();
+        (client, accepted)
+    }
+
+    /// Write a byte pattern until the socket refuses more, returning how
+    /// many bytes it took.
+    fn fill_stream(proc: &mut Process, host: &mut MockHostIO, fd: i32, offset: usize) -> usize {
+        let mut total = 0;
+        loop {
+            let start = (offset + total) % 251;
+            let data: Vec<u8> = (0..65536).map(|i| ((start + i) % 251) as u8).collect();
+            match sys_write(proc, host, fd, &data) {
+                Ok(n) => total += n,
+                Err(Errno::EAGAIN) => return total,
+                Err(error) => panic!("unexpected write error {error:?}"),
+            }
+        }
+    }
+
+    fn writable(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> bool {
+        use wasm_posix_shared::poll::POLLOUT;
+        let mut polls = [WasmPollFd { fd, events: POLLOUT, revents: 0 }];
+        sys_poll(proc, host, &mut polls, 0).unwrap();
+        polls[0].revents & POLLOUT != 0
+    }
+
+    #[test]
+    fn stream_socket_buffer_defaults_are_reported() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9301);
+        let mut host = MockHostIO::new();
+        for domain in [AF_INET, AF_INET6] {
+            let fd = sys_socket(&mut proc, &mut host, domain, SOCK_STREAM, 0).unwrap();
+            assert_eq!(socket_buffer_sizes(&mut proc, fd), (131072, 131072));
+        }
+        let unix = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, unix), (32768, 32768));
+        let (first, second) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, first), (32768, 32768));
+        assert_eq!(socket_buffer_sizes(&mut proc, second), (32768, 32768));
+    }
+
+    #[test]
+    fn stream_socket_buffer_requests_round_trip_with_clamping() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9302);
+        let mut host = MockHostIO::new();
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        // Stored as given, not doubled.
+        set_socket_buffer(&mut proc, fd, SO_SNDBUF, 100_000).unwrap();
+        set_socket_buffer(&mut proc, fd, SO_RCVBUF, 70_001).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, fd), (100_000, 70_001));
+        // Raised to the minimum and lowered to the maximum.
+        set_socket_buffer(&mut proc, fd, SO_SNDBUF, 1).unwrap();
+        set_socket_buffer(&mut proc, fd, SO_RCVBUF, 64 << 20).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, fd), (2048, 4 << 20));
+        set_socket_buffer(&mut proc, fd, SO_RCVBUF, i32::MAX as u32).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, fd), (2048, 4 << 20));
+        // Zero and negative sizes fail and change nothing.
+        for invalid in [0, u32::MAX, i32::MIN as u32] {
+            assert_eq!(set_socket_buffer(&mut proc, fd, SO_SNDBUF, invalid), Err(Errno::EINVAL));
+            assert_eq!(set_socket_buffer(&mut proc, fd, SO_RCVBUF, invalid), Err(Errno::EINVAL));
+        }
+        assert_eq!(socket_buffer_sizes(&mut proc, fd), (2048, 4 << 20));
+    }
+
+    #[test]
+    fn loopback_tcp_holds_send_plus_receive_buffer_before_eagain() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9303);
+        let mut host = MockHostIO::new();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9303, |_, _| {});
+        let (client, accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9303, |_, _| {});
+        // Both defaults: the client's 128 KiB send plus the server's 128 KiB
+        // receive buffer, so a 64 KiB write and its framing go in at once.
+        assert_eq!(fill_stream(&mut proc, &mut host, client, 0), 131072 + 131072);
+        assert!(!writable(&mut proc, &mut host, client));
+
+        // Sizes set before connect() size that connection.
+        let listener = buffer_test_listener(&mut proc, &mut host, 9304, |proc, fd| {
+            set_socket_buffer(proc, fd, SO_RCVBUF, 16384).unwrap();
+        });
+        let (client, accepted_small) = buffer_test_connect(&mut proc, &mut host, listener, 9304, |proc, fd| {
+            set_socket_buffer(proc, fd, SO_SNDBUF, 8192).unwrap();
+        });
+        assert_eq!(fill_stream(&mut proc, &mut host, client, 0), 8192 + 16384);
+        assert_eq!(fill_stream(&mut proc, &mut host, accepted_small, 0), 131072 + 131072);
+        let _ = accepted;
+    }
+
+    #[test]
+    fn loopback_tcp_pipes_grow_on_demand_within_the_io_budget() {
+        let mut proc = Process::new(9305);
+        let mut host = MockHostIO::new();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9305, |_, _| {});
+        let (client, _accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9305, |_, _| {});
+        let send = proc.sockets.get(test_socket_idx(&proc, client)).unwrap().send_buf_idx.unwrap();
+        let resident = || unsafe { crate::pipe::global_pipe_table() }.get(send).unwrap().resident_buffer_bytes();
+        assert_eq!(resident(), 0, "an idle connection holds no payload backing");
+        let held = crate::io_buffer::IO_MEMORY.usage().0;
+        {
+            let _limit = crate::io_buffer::test_budget(held);
+            assert_eq!(sys_write(&mut proc, &mut host, client, b"refused"), Err(Errno::ENOMEM));
+        }
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"small"), Ok(5));
+        assert_eq!(resident(), 4096);
+        assert!(crate::io_buffer::IO_MEMORY.usage().0 > held);
+    }
+
+    #[test]
+    fn raising_the_readers_receive_buffer_lets_a_blocked_writer_continue() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9306);
+        let mut host = MockHostIO::new();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9306, |_, _| {});
+        let (client, accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9306, |_, _| {});
+        let filled = fill_stream(&mut proc, &mut host, client, 0);
+        assert_eq!(filled, 262144);
+        assert!(!writable(&mut proc, &mut host, client));
+
+        let send = proc.sockets.get(test_socket_idx(&proc, client)).unwrap().send_buf_idx.unwrap();
+        crate::wakeup::take_pushed();
+        set_socket_buffer(&mut proc, accepted, SO_RCVBUF, 131072 + 50_000).unwrap();
+        assert!(
+            crate::wakeup::take_pushed().contains(&(send as u32, crate::wakeup::WAKE_WRITABLE)),
+            "more room must wake writers parked on the full direction",
+        );
+        assert!(writable(&mut proc, &mut host, client));
+        assert_eq!(fill_stream(&mut proc, &mut host, client, filled), 50_000);
+
+        // The data arrives whole and in order.
+        let mut received = vec![0u8; 262144 + 50_000];
+        let mut total = 0;
+        while total < received.len() {
+            total += sys_read(&mut proc, &mut host, accepted, &mut received[total..]).unwrap();
+        }
+        assert!(received.iter().enumerate().all(|(i, &byte)| byte == (i % 251) as u8));
+    }
+
+    #[test]
+    fn shrinking_a_stream_buffer_below_queued_bytes_keeps_every_byte() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9307);
+        let mut host = MockHostIO::new();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9307, |_, _| {});
+        let (client, accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9307, |_, _| {});
+        assert_eq!(fill_stream(&mut proc, &mut host, client, 0), 262144);
+        set_socket_buffer(&mut proc, client, SO_SNDBUF, 2048).unwrap();
+        set_socket_buffer(&mut proc, accepted, SO_RCVBUF, 2048).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, client).0, 2048);
+        assert_eq!(socket_buffer_sizes(&mut proc, accepted).1, 2048);
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"x"), Err(Errno::EAGAIN));
+        assert!(!writable(&mut proc, &mut host, client));
+
+        // Reading down to the new 4096-byte capacity still finds no room.
+        let mut received = vec![0u8; 262144];
+        let mut total = 0;
+        while total < 262144 - 4096 {
+            let want = (262144 - 4096 - total).min(65536);
+            total += sys_read(&mut proc, &mut host, accepted, &mut received[total..total + want]).unwrap();
+        }
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"x"), Err(Errno::EAGAIN));
+        while total < 262144 {
+            total += sys_read(&mut proc, &mut host, accepted, &mut received[total..]).unwrap();
+        }
+        assert!(received.iter().enumerate().all(|(i, &byte)| byte == (i % 251) as u8));
+        assert!(writable(&mut proc, &mut host, client));
+        assert_eq!(fill_stream(&mut proc, &mut host, client, 0), 4096);
+    }
+
+    #[test]
+    fn accepted_stream_socket_inherits_the_listeners_buffer_sizes() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9308);
+        let mut host = MockHostIO::new();
+        let listener = buffer_test_listener(&mut proc, &mut host, 9308, |proc, fd| {
+            set_socket_buffer(proc, fd, SO_SNDBUF, 10_000).unwrap();
+            set_socket_buffer(proc, fd, SO_RCVBUF, 20_000).unwrap();
+        });
+        let (client, accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9308, |_, _| {});
+        assert_eq!(socket_buffer_sizes(&mut proc, accepted), (10_000, 20_000));
+        assert_eq!(socket_buffer_sizes(&mut proc, client), (131072, 131072));
+        assert_eq!(fill_stream(&mut proc, &mut host, accepted, 0), 10_000 + 131072);
+        assert_eq!(fill_stream(&mut proc, &mut host, client, 0), 131072 + 20_000);
+
+        // A connection keeps the listener's sizes as of connect(), when the
+        // stack sized it; a later change applies to later connections.
+        let mut addr = [0u8; 16];
+        addr[0] = 2;
+        addr[2..4].copy_from_slice(&9308u16.to_be_bytes());
+        addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        let early = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+        sys_connect(&mut proc, &mut host, early, &addr).unwrap();
+        set_socket_buffer(&mut proc, listener, SO_RCVBUF, 30_000).unwrap();
+        let early_accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, early_accepted), (10_000, 20_000));
+        let (_, later_accepted) = buffer_test_connect(&mut proc, &mut host, listener, 9308, |_, _| {});
+        assert_eq!(socket_buffer_sizes(&mut proc, later_accepted), (10_000, 30_000));
+    }
+
+    #[test]
+    fn unix_stream_keeps_its_64_kib_direction_capacity() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9309);
+        let mut host = MockHostIO::new();
+        let (first, second) =
+            sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+        assert_eq!(fill_stream(&mut proc, &mut host, first, 0), 65536);
+        assert_eq!(fill_stream(&mut proc, &mut host, second, 0), 65536);
+        // Unix stream sockets honor the options too.
+        let (third, fourth) =
+            sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
+        set_socket_buffer(&mut proc, third, SO_SNDBUF, 100_000).unwrap();
+        assert_eq!(fill_stream(&mut proc, &mut host, third, 0), 100_000 + 32768);
+        let _ = fourth;
     }
 
     #[test]

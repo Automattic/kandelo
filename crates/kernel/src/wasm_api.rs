@@ -9691,7 +9691,6 @@ fn cross_process_loopback_connect(
     fd: i32,
     addr: &[u8],
 ) -> Result<(), Errno> {
-    use crate::pipe::PipeBuffer;
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_V6ONLY};
 
@@ -9700,7 +9699,7 @@ fn cross_process_loopback_connect(
 
     // Validate the client and snapshot its process-local socket index before
     // searching or mutating any other process.
-    let sock_idx = {
+    let (sock_idx, client_space) = {
         let proc = table.get(my_pid).ok_or(Errno::ESRCH)?;
         let ofd_idx = syscalls::resolve_io_ofd(proc, fd)?;
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
@@ -9712,7 +9711,7 @@ fn cross_process_loopback_connect(
         if client_sock.domain != SocketDomain::Inet || client_sock.sock_type != SocketType::Stream {
             return Err(Errno::ECONNREFUSED);
         }
-        sock_idx
+        (sock_idx, client_sock.stream_space())
     };
 
     // Search ALL processes for a listener on the target port.
@@ -9756,17 +9755,18 @@ fn cross_process_loopback_connect(
 
     let listener_pid = listener_pid.ok_or(Errno::ECONNREFUSED)?;
     let listener_sock_idx = listener_sock_idx.ok_or(Errno::ECONNREFUSED)?;
-    let shared_idx = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
-        .and_then(|socket| socket.shared_backlog_idx).ok_or(Errno::ECONNREFUSED)?;
+    let (shared_idx, listener_space) = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
+        .and_then(|socket| Some((socket.shared_backlog_idx?, socket.stream_space())))
+        .ok_or(Errno::ECONNREFUSED)?;
     unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
 
     // Allocate two pipe buffers in the GLOBAL pipe table for bidirectional data:
     //   pipe_a: client writes → server reads
     //   pipe_b: server writes → client reads
+    // Each holds its writer's SO_SNDBUF plus its reader's SO_RCVBUF; the
+    // accepted socket inherits the listener's sizes.
     let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_pair(
-        PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?,
-    )?;
+    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_stream_connection(client_space, listener_space)?;
 
     // Get the current process again (table borrow was released)
     let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
@@ -9846,7 +9846,6 @@ fn cross_process_loopback_connect6(
     fd: i32,
     addr: &[u8],
 ) -> Result<(), Errno> {
-    use crate::pipe::PipeBuffer;
     use crate::socket::{SocketDomain, SocketState, SocketType};
 
     let port = u16::from_be_bytes([addr[2], addr[3]]);
@@ -9860,7 +9859,7 @@ fn cross_process_loopback_connect6(
         return Err(Errno::ECONNREFUSED);
     }
 
-    let sock_idx = {
+    let (sock_idx, client_space) = {
         let proc = table.get(my_pid).ok_or(Errno::ESRCH)?;
         let ofd_idx = syscalls::resolve_io_ofd(proc, fd)?;
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
@@ -9873,7 +9872,7 @@ fn cross_process_loopback_connect6(
         {
             return Err(Errno::ECONNREFUSED);
         }
-        sock_idx
+        (sock_idx, client_sock.stream_space())
     };
     let mut listener = None;
     for (pid, target_proc) in table.live_processes_descending() {
@@ -9899,14 +9898,13 @@ fn cross_process_loopback_connect6(
         }
     }
     let (listener_pid, listener_sock_idx) = listener.ok_or(Errno::ECONNREFUSED)?;
-    let shared_idx = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
-        .and_then(|socket| socket.shared_backlog_idx).ok_or(Errno::ECONNREFUSED)?;
+    let (shared_idx, listener_space) = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
+        .and_then(|socket| Some((socket.shared_backlog_idx?, socket.stream_space())))
+        .ok_or(Errno::ECONNREFUSED)?;
     unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
 
     let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_pair(
-        PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?,
-    )?;
+    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_stream_connection(client_space, listener_space)?;
 
     let client_proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
     let client_sock = client_proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;

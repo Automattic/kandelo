@@ -21,6 +21,30 @@ pub const PIPE_BUF: usize = 4096;
 
 const INITIAL_GROWN_CAPACITY: usize = 4096;
 
+/// The socket buffer space behind one direction of a stream socket
+/// connection: the writing socket's `SO_SNDBUF` and the reading socket's
+/// `SO_RCVBUF`, in bytes.
+///
+/// WHY on the pipe: a connection's pipes are machine-wide and outlive fork,
+/// so its two sockets can belong to different processes. Neither socket can
+/// reach the other's options, but each can reach the pipes it writes and
+/// reads. Each socket owns one component of each pipe it uses, and the pipe
+/// is the one place where both components meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamSpace {
+    pub send: usize,
+    pub receive: usize,
+}
+
+impl StreamSpace {
+    /// The bytes one direction may hold in flight. A real stack holds up to
+    /// the sender's send buffer plus the receiver's receive buffer; a
+    /// Kandelo direction is one queue, so it holds their sum.
+    pub fn capacity(self) -> usize {
+        self.send.saturating_add(self.receive)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FifoOpenSide {
     Reader,
@@ -601,6 +625,10 @@ pub struct PipeBuffer {
     buf: IoBuffer<u8>,
     capacity: usize,
     demand_backed: bool,
+    /// For a stream socket connection, the two socket buffers whose sum is
+    /// `capacity`. `None` for pipes, FIFOs and host-bridged connections,
+    /// whose capacity is fixed.
+    stream_space: Option<StreamSpace>,
     #[cfg(test)]
     fail_fifo_buffer_allocation: bool,
     head: usize,
@@ -739,6 +767,7 @@ impl PipeBuffer {
         self.head = 0;
         self.tail = 0;
         self.len = 0;
+        self.release_grown_buffer();
         crate::epoll::notify(
             crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_READABLE),
             0x2041,
@@ -897,11 +926,22 @@ impl PipeBuffer {
         pipe
     }
 
+    /// One direction of a stream socket connection within the machine. Its
+    /// capacity is the space of the two socket buffers behind it, and it is
+    /// grown on demand: growth is charged to the I/O memory budget when bytes
+    /// arrive, and a refused growth fails that write with `ENOMEM`.
+    fn new_stream(space: StreamSpace) -> Self {
+        let mut pipe = Self::grown_on_demand(space.capacity());
+        pipe.stream_space = Some(space);
+        pipe
+    }
+
     fn empty(capacity: usize) -> Self {
         PipeBuffer {
             buf: IoBuffer::new(),
             capacity,
             demand_backed: false,
+            stream_space: None,
             #[cfg(test)]
             fail_fifo_buffer_allocation: false,
             head: 0,
@@ -1359,8 +1399,43 @@ impl PipeBuffer {
     }
 
     /// Number of bytes of free space available for writing.
+    ///
+    /// Saturates: a stream socket's capacity can shrink below the bytes
+    /// already queued, and then writes wait until the reader drains below it.
     pub fn free_space(&self) -> usize {
-        self.capacity() - self.len
+        self.capacity().saturating_sub(self.len)
+    }
+
+    /// The socket buffers behind a stream socket connection's direction.
+    pub fn stream_space(&self) -> Option<StreamSpace> {
+        self.stream_space
+    }
+
+    /// The writing socket changed its `SO_SNDBUF`.
+    pub(crate) fn set_stream_send_space(&mut self, bytes: usize) {
+        self.update_stream_space(|space| space.send = bytes);
+    }
+
+    /// The reading socket changed its `SO_RCVBUF`.
+    pub(crate) fn set_stream_receive_space(&mut self, bytes: usize) {
+        self.update_stream_space(|space| space.receive = bytes);
+    }
+
+    /// Resize a live stream socket direction. Queued bytes are never
+    /// dropped: a capacity below them only stops writes until the reader
+    /// drains, and the demand-backed ring keeps its larger backing until
+    /// then. More room wakes writers parked on a full direction and
+    /// reports the direction writable to poll, select and epoll.
+    fn update_stream_space(&mut self, change: impl FnOnce(&mut StreamSpace)) {
+        let Some(mut space) = self.stream_space else { return };
+        debug_assert!(self.demand_backed, "only demand-backed stream pipes can change size");
+        let previous_free = self.free_space();
+        change(&mut space);
+        self.stream_space = Some(space);
+        self.capacity = space.capacity();
+        if self.free_space() > previous_free {
+            crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_WRITABLE);
+        }
     }
 
     /// Returns true if the buffer contains no data.
@@ -2070,13 +2145,27 @@ impl PipeTable {
         Some(pending.unwrap_or(Errno::EPIPE))
     }
 
+    /// Allocate both directions of a stream socket connection within the
+    /// machine, between sockets with the given buffer space. Returns
+    /// `(first_to_second, second_to_first)`: the first socket writes the
+    /// former and reads the latter. For `connect`, the first socket is the
+    /// connecting one and the second is the listener, whose buffer space the
+    /// accepted socket inherits.
+    pub fn try_alloc_stream_connection(
+        &mut self,
+        first: StreamSpace,
+        second: StreamSpace,
+    ) -> Result<(usize, usize), Errno> {
+        self.try_alloc_pair(
+            PipeBuffer::new_stream(StreamSpace { send: first.send, receive: second.receive }),
+            PipeBuffer::new_stream(StreamSpace { send: second.send, receive: first.receive }),
+        )
+    }
+
     /// Allocate two pipe buffers with adjacent indices (`second_idx == first_idx + 1`).
     /// The host TCP-bridge code assumes the recv and send pipes for an injected
     /// connection are consecutive (`sendPipeIdx = recvPipeIdx + 1`); this helper
     /// preserves that invariant when reusable slots are fragmented.
-    pub fn try_alloc_unix_stream_pair(&mut self) -> Result<(usize, usize), Errno> {
-        self.try_alloc_pair(PipeBuffer::grown_on_demand(DEFAULT_PIPE_CAPACITY), PipeBuffer::grown_on_demand(DEFAULT_PIPE_CAPACITY))
-    }
 
     pub fn try_alloc_pair(&mut self, first: PipeBuffer, second: PipeBuffer) -> Result<(usize, usize), Errno> {
         if let Some(offset) = self.pipes[self.first_free..].windows(2)
@@ -2435,7 +2524,7 @@ mod tests {
         let mut output = [0; INITIAL_GROWN_CAPACITY];
         let first = [b'A'; INITIAL_GROWN_CAPACITY - 1];
         assert_eq!(pipe.resident_buffer_bytes(), 0);
-        assert_eq!(pipe.free_space(), DEFAULT_PIPE_CAPACITY);
+        assert_eq!(pipe.free_space(), crate::socket::UNIX_STREAM_DEFAULT_SPACE.capacity());
         assert_eq!(pipe.try_write(&first), Ok(first.len()));
         assert_eq!(pipe.read(&mut output[..first.len() - 1]), first.len() - 1);
         assert_eq!(pipe.write_with_ancillary(b"BC", vec![test_ancillary_fd(9)]), Ok(2));

@@ -732,6 +732,72 @@ fn next_socket_endpoint_id() -> u64 {
     }
 }
 
+// ── Stream socket buffer space ───────────────────────────────────────────
+//
+// Each stream socket has a send and a receive buffer size, set with
+// `SO_SNDBUF`/`SO_RCVBUF`. A connection direction within the machine holds
+// the writer's send size plus the reader's receive size (see
+// `crate::pipe::StreamSpace`). Values are stored as given, as on macOS and
+// the BSDs; Linux instead doubles the request to cover its bookkeeping, and
+// Kandelo's queues have no per-byte overhead to cover.
+
+/// Smallest stream socket buffer size; smaller requests are raised to it.
+///
+/// WHY 2048: Linux raises requests to a floor of about the same size
+/// (`SOCK_MIN_RCVBUF`, one 2 KiB packet plus bookkeeping), so programs tuned
+/// on it never see less. Two minimal buffers still make a 4096-byte
+/// direction, which holds one `PIPE_BUF`-sized write whole. macOS and the
+/// BSDs accept any positive size, but a direction of a few bytes only turns
+/// every transfer into many wakeups.
+pub const SOCKET_BUFFER_MIN: usize = 2048;
+
+/// Largest stream socket buffer size; larger requests are lowered to it, as
+/// Linux lowers them to `wmem_max`/`rmem_max` rather than failing.
+///
+/// WHY 4 MiB: it is within the range the common systems allow: Linux's TCP
+/// autotuning ceiling (`tcp_wmem`'s maximum is 4 MiB), FreeBSD's
+/// `kern.ipc.maxsockbuf` (2 MiB) and macOS's (8 MiB). macOS and the BSDs
+/// fail a larger request with `ENOBUFS`; lowering it instead keeps programs
+/// that ask for "as much as possible" working, and bounds one direction's
+/// kernel memory at 8 MiB, which the I/O memory budget still charges only
+/// as bytes are queued.
+pub const SOCKET_BUFFER_MAX: usize = 4 * 1024 * 1024;
+
+/// TCP buffer sizes before `SO_SNDBUF`/`SO_RCVBUF`: macOS's defaults
+/// (`net.inet.tcp.sendspace` and `recvspace`, 128 KiB each). Linux starts a
+/// send buffer at 16 KiB and a receive buffer at 128 KiB and grows both by
+/// autotuning; FreeBSD starts at 32 KiB and 64 KiB and autotunes too.
+/// Kandelo does not autotune, so it starts at the larger fixed sizes, which
+/// let a sender queue a typical 64 KiB application write plus its framing
+/// without waiting for the reader.
+pub const TCP_DEFAULT_SPACE: crate::pipe::StreamSpace =
+    crate::pipe::StreamSpace { send: 128 * 1024, receive: 128 * 1024 };
+
+/// AF_UNIX stream buffer sizes before `SO_SNDBUF`/`SO_RCVBUF`.
+///
+/// WHY 32 KiB each: their sum is the 64 KiB a Unix stream direction has
+/// always held in Kandelo, the same as a pipe. The common systems share no
+/// value to move to: `net.local.stream.sendspace`/`recvspace` are 8 KiB
+/// each on macOS and 64 KiB each on FreeBSD, and Linux bounds a Unix stream
+/// by the sender's 208 KiB `wmem_default`, counting per-message overhead
+/// that Kandelo doesn't have. Keeping the sum leaves local IPC unchanged.
+pub const UNIX_STREAM_DEFAULT_SPACE: crate::pipe::StreamSpace =
+    crate::pipe::StreamSpace { send: 32 * 1024, receive: 32 * 1024 };
+
+/// Validate an `SO_SNDBUF`/`SO_RCVBUF` request, returning the size to keep.
+///
+/// The option value is a C `int`. Zero and negative sizes fail with
+/// `EINVAL`, as on macOS and the BSDs (Linux instead raises them to its
+/// minimum, after reading a negative size as a huge unsigned one). Positive
+/// sizes are clamped to `SOCKET_BUFFER_MIN..=SOCKET_BUFFER_MAX`.
+pub fn socket_buffer_request(value: u32) -> Result<usize, Errno> {
+    let requested = value as i32;
+    if requested < 1 {
+        return Err(Errno::EINVAL);
+    }
+    Ok((requested as usize).clamp(SOCKET_BUFFER_MIN, SOCKET_BUFFER_MAX))
+}
+
 /// See [`SocketInfo::stream_pipes`]. A direction is `None` once a Unix socket
 /// has shut it down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -962,6 +1028,22 @@ impl SocketInfo {
     #[cfg(test)]
     pub fn new(domain: SocketDomain, sock_type: SocketType, protocol: u32) -> Self {
         Self::try_new(domain, sock_type, protocol).unwrap()
+    }
+
+    /// This stream socket's buffer sizes: its `SO_SNDBUF` and `SO_RCVBUF`,
+    /// or the defaults for its domain.
+    pub fn stream_space(&self) -> crate::pipe::StreamSpace {
+        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        let default = if self.domain == SocketDomain::Unix {
+            UNIX_STREAM_DEFAULT_SPACE
+        } else {
+            TCP_DEFAULT_SPACE
+        };
+        let size = |optname, default| self.get_option(SOL_SOCKET, optname).map_or(default, |size| size as usize);
+        crate::pipe::StreamSpace {
+            send: size(SO_SNDBUF, default.send),
+            receive: size(SO_RCVBUF, default.receive),
+        }
     }
 
     pub(crate) fn prepare_option(&mut self, level: u32, optname: u32) -> Result<(), Errno> {
@@ -2040,7 +2122,7 @@ mod tests {
     fn socket_transport_retires_after_the_last_endpoint_reference() {
         let mut first = SocketTable::new();
         let (send, recv) = unsafe { crate::pipe::global_pipe_table() }
-            .try_alloc_unix_stream_pair()
+            .try_alloc_stream_connection(UNIX_STREAM_DEFAULT_SPACE, UNIX_STREAM_DEFAULT_SPACE)
             .unwrap();
         let mut info = SocketInfo::new(SocketDomain::Unix, SocketType::Stream, 0);
         info.send_buf_idx = Some(send);
