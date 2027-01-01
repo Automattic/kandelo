@@ -472,6 +472,31 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("prints an uncaught error whose stack getter throws as V8 does", async () => {
+    // Node's fatal report reads error.stack through a JavaScript enhancer,
+    // then prints the value and, with --trace-uncaught, the frames it was
+    // thrown at (test-throw-error-with-getter-throw-traced).
+    // V8 runs each message listener inside a TryCatch, so the getter's
+    // failure must not stay pending and blank everything printed after it.
+    const result = await withCiProgress(
+      "reports a throw with a throwing stack getter",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        argv: [
+          "node",
+          "--trace-uncaught",
+          "-e",
+          "throw { get stack() { throw new Error('weird') } }",
+        ],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe("");
+    // Host Node 24.22.1 prints exactly these lines first.
+    expect(result.stderr).toMatch(/^\[object Object\]\nThrown at:\n {4}at \[eval\]:1:1\n/);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // A vm timeout stops a module with an uncatchable error. V8 then returns
   // no result from Module::Evaluate, and Node turns that into
   // ERR_SCRIPT_EXECUTION_TIMEOUT. Node's upstream tests stop the module body

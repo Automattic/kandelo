@@ -126,7 +126,7 @@ void NativePromiseLifecycleHook(JSContext* cx,JSContext::EmbedderPromiseHookKind
           if(!JS::Call(cx,JS::UndefinedHandleValue,hook,arguments,&result)){
             // Pinned V8 reports context-hook exceptions through its message
             // listeners instead of changing Promise resolution/reaction policy.
-            // A missing/failing reporter remains a visible pending failure.
+            // A missing reporter leaves the failure visibly pending.
             if(!bridge::ReportMicrotaskException(&state->isolate))return;
           }
         }
