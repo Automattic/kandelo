@@ -14179,29 +14179,21 @@ fn udp_port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sha
     })
 }
 
-fn bump_ephemeral_port(proc: &mut Process) {
-    if proc.next_ephemeral_port < 49152 || proc.next_ephemeral_port == u16::MAX {
-        proc.next_ephemeral_port = 49152;
-    } else {
-        proc.next_ephemeral_port += 1;
-    }
-}
+/// Choose the port for a bind that names none.
+///
+/// `is_free` must refuse every port in use, also one that the socket could
+/// share with SO_REUSEADDR or SO_REUSEPORT: the caller asked for a port of its
+/// own, and a datagram to a shared one reaches only one of its sockets.
+fn allocate_ephemeral_bind_port(is_free: impl Fn(u16) -> bool) -> Result<u16, Errno> {
+    use crate::ports::{peek_ephemeral, take_ephemeral};
 
-fn allocate_ephemeral_bind_port(
-    proc: &mut Process,
-    is_free: impl Fn(u16) -> bool,
-) -> Result<u16, Errno> {
-    if proc.next_ephemeral_port < 49152 {
-        proc.next_ephemeral_port = 49152;
-    }
-    let start = proc.next_ephemeral_port;
+    let start = peek_ephemeral();
     loop {
-        let port = proc.next_ephemeral_port;
-        bump_ephemeral_port(proc);
+        let port = take_ephemeral();
         if is_free(port) {
             return Ok(port);
         }
-        if proc.next_ephemeral_port == start {
+        if peek_ephemeral() == start {
             return Err(Errno::EADDRINUSE);
         }
     }
@@ -14222,7 +14214,7 @@ fn udp_bind_socket(
 
     let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
+        allocate_ephemeral_bind_port(|candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
         port
     };
@@ -14843,7 +14835,7 @@ fn udp6_bind_socket(
 
     let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
+        allocate_ephemeral_bind_port(|candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
         port
     };
@@ -16181,7 +16173,7 @@ pub fn sys_bind(
             }
 
             let assigned_port = if port == 0 {
-                allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Tcp, ip, candidate, Default::default()))?
+                allocate_ephemeral_bind_port(|candidate| is_free(Transport::Tcp, ip, candidate, Default::default()))?
             } else {
                 port
             };
@@ -16208,7 +16200,7 @@ pub fn sys_bind(
             let dual_stack = is_unspecified_addr6(ip) && !ipv6_v6only(&sock);
             drop(sock);
             let assigned_port = if port == 0 {
-                allocate_ephemeral_bind_port(proc, |candidate| {
+                allocate_ephemeral_bind_port(|candidate| {
                     is_free(Transport::Tcp, ip, candidate, Default::default())
                         && (!dual_stack || is_free(Transport::Tcp, [0; 4], candidate, Default::default()))
                 })?
@@ -16864,7 +16856,7 @@ fn sys_connect_impl(
                     let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
                     (addr, client.bind_port, client.buffer_space())
                 };
-                let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
+                let client_port = if bound_port == 0 { crate::ports::peek_ephemeral() } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
                     enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
@@ -16880,7 +16872,7 @@ fn sys_connect_impl(
                         }
                     })?;
                 if bound_port == 0 {
-                    bump_ephemeral_port(proc);
+                    crate::ports::take_ephemeral();
                 }
 
                 let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
@@ -16925,11 +16917,7 @@ fn sys_connect_impl(
                     let mut client_port = client_sock.bind_port;
                     drop(client_sock);
                     if client_port == 0 {
-                        client_port = proc.next_ephemeral_port;
-                        proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-                        if proc.next_ephemeral_port == 0 {
-                            proc.next_ephemeral_port = 49152;
-                        }
+                        client_port = crate::ports::take_ephemeral();
                     }
                     let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     client.state = SocketState::Connected;
@@ -16948,7 +16936,7 @@ fn sys_connect_impl(
                     let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
                     (addr, client.bind_port, client.buffer_space())
                 };
-                let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
+                let client_port = if bound_port == 0 { crate::ports::peek_ephemeral() } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
                     enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
@@ -16964,7 +16952,7 @@ fn sys_connect_impl(
                         }
                     })?;
                 if bound_port == 0 {
-                    bump_ephemeral_port(proc);
+                    crate::ports::take_ephemeral();
                 }
 
                 // Connect client socket with cross-connected pipes
@@ -39519,7 +39507,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let sock_idx = test_socket_idx(&proc, fd);
-        let initial_ephemeral_port = proc.next_ephemeral_port;
+        let initial_ephemeral_port = crate::ports::peek_ephemeral();
         let mut address = [0u8; 16];
         address[0] = AF_UNIX as u8;
         address[4..8].copy_from_slice(&[127, 0, 0, 1]);
@@ -39537,7 +39525,7 @@ pub(crate) mod tests {
         assert_eq!(socket.bind_addr, [0; 4]);
         assert_eq!(socket.bind_port, 0);
         drop(socket);
-        assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
+        assert_eq!(crate::ports::peek_ephemeral(), initial_ephemeral_port);
 
         address[0] = AF_INET as u8;
         address[2..4].copy_from_slice(&41_731u16.to_be_bytes());
@@ -39726,7 +39714,7 @@ pub(crate) mod tests {
         host.net_connect_status_result = Err(Errno::EAGAIN);
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let sock_idx = test_socket_idx(&proc, fd);
-        let initial_ephemeral_port = proc.next_ephemeral_port;
+        let initial_ephemeral_port = crate::ports::peek_ephemeral();
         let mut address = [
             AF_UNIX as u8,
             0,
@@ -39757,7 +39745,7 @@ pub(crate) mod tests {
         let socket = proc.sockets.get(sock_idx).unwrap();
         assert_eq!(socket.state, SocketState::Unbound);
         assert_eq!(socket.host_connection_id, 0);
-        assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
+        assert_eq!(crate::ports::peek_ephemeral(), initial_ephemeral_port);
         drop(socket);
         assert!(host.net_connect_calls.is_empty());
 
@@ -48859,6 +48847,7 @@ impl HostIO for NetMock {
             "ephemeral port should be >= 49152, got {}",
             port
         );
+        sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
     #[test]
@@ -48872,8 +48861,7 @@ impl HostIO for NetMock {
         loopback[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
         loopback[4..8].copy_from_slice(&[127, 0, 0, 1]);
 
-        first.next_ephemeral_port = 59_991;
-        second.next_ephemeral_port = first.next_ephemeral_port;
+        crate::ports::set_next_ephemeral(59_991);
         let first_fd = sys_socket(&mut first, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let second_fd = sys_socket(&mut second, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         sys_bind(&mut first, &mut host, first_fd, &loopback).unwrap();
@@ -48885,6 +48873,7 @@ impl HostIO for NetMock {
             Err(Errno::EADDRINUSE),
         );
 
+        crate::ports::set_next_ephemeral(59_991);
         sys_bind(&mut second, &mut host, second_fd, &loopback).unwrap();
         let mut second_addr = [0u8; 16];
         sys_getsockname(&second, second_fd, &mut second_addr).unwrap();
@@ -48895,6 +48884,84 @@ impl HostIO for NetMock {
 
         sys_close(&mut first, &mut host, first_fd).unwrap();
         sys_close(&mut second, &mut host, second_fd).unwrap();
+    }
+
+    #[test]
+    fn udp_ephemeral_bind_skips_a_port_another_reuseaddr_socket_has() {
+        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SO_REUSEADDR, SOCK_DGRAM, SOL_SOCKET};
+
+        for (family, len) in [(AF_INET, 16), (AF_INET6, 28)] {
+            let mut first = Process::new(9053);
+            let mut second = Process::new(9054);
+            let mut host = MockHostIO::new();
+            let mut any_port = [0u8; 28];
+            any_port[..2].copy_from_slice(&(family as u16).to_ne_bytes());
+            if family == AF_INET {
+                any_port[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                any_port[23] = 1;
+            }
+
+            let mut bind = |proc: &mut Process, addr: &[u8]| {
+                let fd = sys_socket(proc, &mut host, family, SOCK_DGRAM, 0).unwrap();
+                sys_setsockopt(proc, fd, SOL_SOCKET, SO_REUSEADDR, 1).unwrap();
+                sys_bind(proc, &mut host, fd, addr).unwrap();
+                let mut bound = [0u8; 28];
+                sys_getsockname(proc, fd, &mut bound[..len]).unwrap();
+                (fd, bound)
+            };
+            let port = |addr: &[u8; 28]| u16::from_be_bytes([addr[2], addr[3]]);
+            crate::ports::set_next_ephemeral(59_971);
+            let (first_fd, first_addr) = bind(&mut first, &any_port[..len]);
+            crate::ports::set_next_ephemeral(59_971);
+            let (second_fd, second_addr) = bind(&mut second, &any_port[..len]);
+            assert_eq!((port(&first_addr), port(&second_addr)), (59_971, 59_972));
+
+            // Naming the port still shares it, as SO_REUSEADDR asks.
+            let (shared_fd, shared_addr) = bind(&mut second, &first_addr[..len]);
+            assert_eq!(port(&shared_addr), 59_971);
+
+            sys_close(&mut first, &mut host, first_fd).unwrap();
+            sys_close(&mut second, &mut host, second_fd).unwrap();
+            sys_close(&mut second, &mut host, shared_fd).unwrap();
+        }
+    }
+
+    /// A packet still on its way to a closed socket must not reach a new one,
+    /// whichever process opens it.
+    #[test]
+    fn a_closed_sockets_port_is_the_last_to_be_given_out_again() {
+        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
+
+        for (family, kind, len) in [
+            (AF_INET, SOCK_DGRAM, 16),
+            (AF_INET, SOCK_STREAM, 16),
+            (AF_INET6, SOCK_DGRAM, 28),
+            (AF_INET6, SOCK_STREAM, 28),
+        ] {
+            let mut any_port = [0u8; 28];
+            any_port[..2].copy_from_slice(&(family as u16).to_ne_bytes());
+            if family == AF_INET {
+                any_port[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                any_port[23] = 1;
+            }
+            // Other tests hold some of the ports, so ask for one near the end.
+            crate::ports::set_next_ephemeral(65_534);
+            let mut given = |pid| {
+                let mut proc = Process::new(pid);
+                let mut host = MockHostIO::new();
+                let fd = sys_socket(&mut proc, &mut host, family, kind, 0).unwrap();
+                sys_bind(&mut proc, &mut host, fd, &any_port[..len]).unwrap();
+                let mut bound = [0u8; 28];
+                sys_getsockname(&proc, fd, &mut bound[..len]).unwrap();
+                sys_close(&mut proc, &mut host, fd).unwrap();
+                u16::from_be_bytes([bound[2], bound[3]])
+            };
+            let (first, second, third) = (given(9055), given(9056), given(9057));
+            assert_eq!((first, second), (65_534, 65_535));
+            assert!((49_152..65_534).contains(&third), "{third}");
+        }
     }
 
     #[test]
@@ -49478,6 +49545,8 @@ impl HostIO for NetMock {
         assert_eq!(&buf[..data_len], b"hello UDP");
         assert_eq!(addr_len, 16);
         assert_eq!(from_addr[0], 2); // AF_INET
+        sys_close(&mut proc, &mut host, send_fd).unwrap();
+        sys_close(&mut proc, &mut host, recv_fd).unwrap();
     }
 
     #[test]
@@ -50728,7 +50797,7 @@ impl HostIO for NetMock {
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let sock_idx = test_socket_idx(&proc, fd);
-        let initial_ephemeral_port = proc.next_ephemeral_port;
+        let initial_ephemeral_port = crate::ports::peek_ephemeral();
         let mut destination = [0u8; 16];
         destination[0] = AF_UNIX as u8;
         destination[3] = 9;
@@ -50761,7 +50830,7 @@ impl HostIO for NetMock {
         let socket = proc.sockets.get(sock_idx).unwrap();
         assert_eq!(socket.state, SocketState::Unbound);
         assert_eq!(socket.bind_port, 0);
-        assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
+        assert_eq!(crate::ports::peek_ephemeral(), initial_ephemeral_port);
         assert!(host.net_connect_calls.is_empty());
         drop(socket);
 

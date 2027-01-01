@@ -230,11 +230,9 @@ fn carry(pipes: Pipes, open: bool, from: Endpoint) {
 
 /// A port that no connection of these has.
 fn free_port() -> u16 {
-    const FIRST: u16 = 49152;
-    static NEXT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
     let streams = STREAMS.lock();
     loop {
-        let port = FIRST + NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % (u16::MAX - FIRST + 1);
+        let port = crate::ports::take_ephemeral();
         // There are more ports than a process table can have connections.
         if streams.carried.values().all(|carried| carried.from.port != port) {
             return port;
