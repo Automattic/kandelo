@@ -205,7 +205,7 @@ index 6ce6fd8..7642ed3 100644
 -	// runtime.kandeloChannelBase data word. The Kandelo host locates this
 -	// exported global at instantiation, reads its value as an address, and
 -	// stores the syscall-channel offset into linear memory there (see
--	// setupChannelBase in host/src/worker-main.ts). Because we do NOT export
+-	// setupChannelBase in host/src/program/main.ts). Because we do NOT export
 -	// __get_channel_base_addr, the host uses a detected offset of 0, i.e. it
 -	// writes at exactly __tls_base. The runtime then reads the channel offset
 -	// back from runtime.kandeloChannelBase. The name "__tls_base" mirrors the C
@@ -378,7 +378,7 @@ index e63005b..13af2f0 100644
 -// whose constant value is the linear-memory address of kandeloChannelBase
 -// below. At instantiation the Kandelo host reads that exported global and
 -// stores the channel-region offset into linear memory at that address (see
--// setupChannelBase in host/src/worker-main.ts). We deliberately do NOT export
+-// setupChannelBase in host/src/program/main.ts). We deliberately do NOT export
 -// __get_channel_base_addr, so the host writes at exactly __tls_base + 0. The
 -// runtime then reads the offset back from kandeloChannelBase.
 -//
