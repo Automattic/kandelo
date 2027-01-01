@@ -9,7 +9,11 @@ crate-type = ["rlib"]
 
 [dependencies]
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
-ruzstd = { version = "0.9", default-features = false, features = ["hash"] }
+# Exactly this version, because src/zstd.rs knows the most memory that it asks
+# for. Before another one, read there again: how the output buffer grows
+# (`output_buffer`), what a block can make it allocate (`block_room`), and when
+# a frame's window is refused and reserved (`Decoder::start`).
+ruzstd = { version = "=0.9.1", default-features = false, features = ["hash"] }
 spin = { version = "=0.12.2", default-features = false, features = ["mutex", "spin_mutex"] }
 wasm-posix-shared = { path = "../shared" }
 # The kgpu command-stream format. The GPU device validates a submitted

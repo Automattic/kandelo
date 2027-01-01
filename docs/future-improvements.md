@@ -605,25 +605,6 @@ context does not replace it.
 **Files:** `host/src/audio/browser-pcm-driver.ts`,
 `host/src/audio/pcm-audio-worklet.js`
 
-### Answer `ENOMEM` when the zstd decoder has no room
-
-A computer ends when the kernel's memory is nearly full and a program is read
-from a zstd bundle. The kernel traps instead of answering `ENOMEM`. To see it,
-make a partial image with ScummVM, give the kernel 1,152 pages
-(`kernelMaxPages`) and start `/usr/bin/scummvm` in a memory group. With 1,280
-to 1,536 pages exec answers `ENOMEM`, and from 1,792 pages on the program
-starts.
-
-The decoder, `ruzstd`, grows its window with an allocation that cannot fail
-(`RingBuffer::reserve_amortized`). The window can be up to 8 MiB. Make that
-reservation fallible in `ruzstd`, upstream or with a patch that we carry, and
-look at its other buffers too. Asking for the room before decoding is not
-enough: `ruzstd` does not tell how large its window and buffers are, and the
-room can be gone again when it needs it. Then add 1,152 pages to
-`grouped_exec_fails_enomem` in `host/test/kgpu-demos.test.ts`.
-
-**Files:** `crates/runtime-core/src/zstd.rs`
-
 ### Wake on time for a repeating timer of 1 or 2 ms
 
 In browsers, a program that waits for a `timerfd` of 1 ms wakes 2 to 5 ms late. With

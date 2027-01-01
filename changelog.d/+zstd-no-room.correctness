@@ -1,0 +1,1 @@
+**A computer with little memory left no longer stops when a program is unpacked.** When there was no room to unpack a program from a zstd archive, the kernel stopped and the whole computer ended. Now only that program fails to start, with "Out of memory".
