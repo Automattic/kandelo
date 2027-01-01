@@ -839,6 +839,48 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 says what JSON.parse expected and where. Node's REPL prints this text
+  // (test/parallel/test-repl.js) and programs show it to their users. The
+  // expected values are those host Node 26.5 reports for the same texts;
+  // bridge/tools/check-json-syntax-errors.mjs compares many more.
+  it("describes invalid JSON in V8's words", async () => {
+    const cases: [text: string, message: string][] = [
+      ["", "Unexpected end of JSON input"],
+      ["undefined", '"undefined" is not valid JSON'],
+      ["[object Object]", '"[object Object]" is not valid JSON'],
+      ["<!DOCTYPE html><html></html>", "Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"],
+      ["{ a: 1 }", "Expected property name or '}' in JSON at position 2 (line 1 column 3)"],
+      ['{"a": 1,\r\n  "b": 2,}', "Expected double-quoted property name in JSON at position 19 (line 2 column 10)"],
+      ['{"a" 1}', "Expected ':' after property name in JSON at position 5 (line 1 column 6)"],
+      ["[1 2]", "Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"],
+      ["1 2", "Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"],
+      ['"\n"', "Bad control character in string literal in JSON at position 1 (line 1 column 2)"],
+      ['["a long enough text", é, "and its end"]', "Unexpected token 'é', ...\"gh text\", é, \"and it\"... is not valid JSON"],
+    ];
+    const result = await runNode(
+      [
+        `for (const text of ${JSON.stringify(cases.map(([text]) => text))}) {`,
+        "  try { JSON.parse(text) } catch (e) { console.log(JSON.stringify([e.name, e.message])) }",
+        "}",
+        // A reviver's own error passes through, and valid text parses as before.
+        "try { JSON.parse('[1]', () => { throw new SyntaxError('mine') }) } catch (e) { console.log(e.message) }",
+        "try { JSON.parse('[1]', () => JSON.parse('{')) } catch (e) { console.log(e.message) }",
+        "console.log(JSON.parse.name, JSON.parse.length, String(JSON.parse), JSON.parse('[1, 2]', (k, v) => k === '0' ? v + 1 : v))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lines = result.stdout.trim().split("\n");
+    expect(lines.slice(0, cases.length).map((line) => JSON.parse(line))).toEqual(
+      cases.map(([, message]) => ["SyntaxError", message]),
+    );
+    expect(lines.slice(cases.length)).toEqual([
+      "mine",
+      "Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+      "parse 2 function parse() { [native code] } [ 2, 2 ]",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("forwards only changed options to test runner children", async () => {
     // The test runner starts each test file's process with these flags.
     // The default --report-signal would turn on --report-on-signal in the

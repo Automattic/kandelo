@@ -970,6 +970,7 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
      !JS_DeleteProperty(frame.cx,atomics,"wake")||
      !JS_HasOwnProperty(frame.cx,atomics,"wake",&deleted))return {};
   CHECK(!deleted);
+  if(!InstallJsonParse(frame.cx))return {};
   if (objectTemplate.IsEmpty()) {
     // A plain Node global has a per-realm prototype between it and
     // Object.prototype. Worker bootstrap installs its scope on that object.
