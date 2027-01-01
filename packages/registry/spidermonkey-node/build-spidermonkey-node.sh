@@ -19,7 +19,7 @@ fi
 source "$REPO_ROOT/sdk/activate.sh"
 CORE="${WASM_POSIX_DEP_SPIDERMONKEY_CORE_DIR:?}"
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot node-core "$REPO_ROOT/sysroot" \
-    libcxx libuv v8-tracing node-libffi kandelo-ffi-adapter)"
+    libcxx node-libuv v8-tracing node-libffi kandelo-ffi-adapter)"
 export WASM_POSIX_SYSROOT
 NODE_SOURCE="$WASM_POSIX_DEP_WORK_DIR/node-source"
 kandelo_package_stage_source_dependency node-core-source "$NODE_SOURCE" "$WASM_POSIX_DEP_WORK_DIR"
@@ -27,7 +27,7 @@ BRIDGE="$WASM_POSIX_DEP_WORK_DIR/node-engine-bridge"
 python3 "$SCRIPT_DIR/bridge/build-bridge.py" --repository "$REPO_ROOT" \
     --work "$WASM_POSIX_DEP_WORK_DIR/native-bridge" --node-source "$NODE_SOURCE" \
     --core "$CORE" --libcxx "${WASM_POSIX_DEP_LIBCXX_DIR:?}" \
-    --libuv "${WASM_POSIX_DEP_LIBUV_DIR:?}" --tracing "${WASM_POSIX_DEP_V8_TRACING_DIR:?}" \
+    --libuv "${WASM_POSIX_DEP_NODE_LIBUV_DIR:?}" --tracing "${WASM_POSIX_DEP_V8_TRACING_DIR:?}" \
     --output "$BRIDGE"
 # The adapter is this recipe's own build output, installed only in its private
 # sysroot. It is not a separate package or an independently exported SDK.

@@ -1,7 +1,7 @@
 # Initial loop backend, using the exact libuv patch set bundled in pinned Node.
 # See README.md for implemented scope and unresolved platform APIs.
 kind = "library"
-name = "libuv"
+name = "node-libuv"
 version = "1.52.1"
 kernel_abi = 56
 arches = ["wasm32"]
@@ -39,7 +39,7 @@ spdx = "MIT"
 url = "https://github.com/nodejs/node/blob/18b32a3b1552e199a01f1a8d9fd64aa756d3b75b/deps/uv/LICENSE"
 
 [build]
-script_path = "packages/registry/libuv/build-libuv.sh"
+script_path = "packages/registry/node-libuv/build-node-libuv.sh"
 
 [outputs]
 libs = ["lib/libuv.a"]

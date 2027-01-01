@@ -9,7 +9,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 : "${WASM_POSIX_DEP_SPIDERMONKEY_CORE_DIR:?declare the actual SpiderMonkey core}"
 : "${WASM_POSIX_DEP_V8_TRACING_DIR:?declare portable platform and tracing support}"
 : "${WASM_POSIX_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
-: "${WASM_POSIX_DEP_LIBUV_DIR:?declare the libuv dependency}"
+: "${WASM_POSIX_DEP_NODE_LIBUV_DIR:?declare the node-libuv dependency}"
 : "${WASM_POSIX_DEP_NODE_LIBFFI_DIR:?declare the pinned Node libffi target}"
 : "${WASM_POSIX_DEP_NODE_OPENSSL_DIR:?declare the separately built Node OpenSSL}"
 : "${WASM_POSIX_DEP_NODE_ICU_DIR:?declare the separately built Node ICU}"
@@ -89,14 +89,14 @@ export LDFLAGS="${LDFLAGS:-} -Wl,--error-limit=0$ICU_LINK_FLAGS$AMARO_LINK_FLAGS
 # zstd and zlib would skip upstream tests, stop tracking zstd memory or
 # change process.versions.zlib.
 export PKG_CONFIG="pkg-config --static"
-export PKG_CONFIG_LIBDIR="$ENGINE_CONFIGURATION:$WASM_POSIX_DEP_LIBUV_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_LIBFFI_DIR/lib/pkgconfig:$WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_ICU_DIR/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$ENGINE_CONFIGURATION:$WASM_POSIX_DEP_NODE_LIBUV_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_LIBFFI_DIR/lib/pkgconfig:$WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_ICU_DIR/lib/pkgconfig"
 export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 (
     cd "$NODE_SOURCE"
     python3 configure.py --dest-cpu=wasm32 --dest-os=kandelo --cross-compiling \
         --without-bundled-v8 --without-inspector --without-node-snapshot \
-        --shared-libuv --shared-libuv-includes="$WASM_POSIX_DEP_LIBUV_DIR/include" \
-        --shared-libuv-libpath="$WASM_POSIX_DEP_LIBUV_DIR/lib" --with-intl=system-icu \
+        --shared-libuv --shared-libuv-includes="$WASM_POSIX_DEP_NODE_LIBUV_DIR/include" \
+        --shared-libuv-libpath="$WASM_POSIX_DEP_NODE_LIBUV_DIR/lib" --with-intl=system-icu \
         --shared-ffi --shared-ffi-includes="$WASM_POSIX_DEP_NODE_LIBFFI_DIR/include" \
         --shared-ffi-libname=ffi,kandelo-ffi-adapter \
         --shared-openssl --shared-openssl-includes="$WASM_POSIX_DEP_NODE_OPENSSL_DIR/include" \

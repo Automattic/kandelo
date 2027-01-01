@@ -1,0 +1,26 @@
+script_path = "packages/registry/node-libuv/build-node-libuv.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 17
+inputs = [
+  "packages/registry/node-libuv/build-node-libuv.sh",
+  "packages/registry/node-libuv/patches/0001-kandelo-posix-backend.patch",
+  "packages/registry/node-libuv/patches/0002-typed-pthread-entry.patch",
+  "packages/registry/node-libuv/patches/0003-relocatable-static-pkgconfig.patch",
+  "packages/registry/node-libuv/patches/0005-kandelo-interface-enumeration.patch",
+  "packages/registry/node-libuv/patches/0006-kandelo-procfs-cpu-load.patch",
+  "packages/registry/node-libuv/patches/0007-guest-vfs-events.patch",
+  "packages/registry/node-libuv/patches/0008-kandelo-resource-usage-errors.patch",
+  "packages/registry/node-libuv/patches/0009-kandelo-posix-timestamps.patch",
+  "packages/registry/node-libuv/patches/0010-kandelo-wide-stat-results.patch",
+  "packages/registry/node-libuv/patches/0011-kandelo-process-title.patch",
+  "packages/registry/node-libuv/patches/0012-kandelo-getentropy-random.patch",
+  "packages/registry/node-libuv/src/kandelo-fs-events.c",
+  "packages/registry/node-libuv/src/kandelo-proctitle.c",
+  "packages/registry/node-libuv/src/kandelo-memory.c",
+  "packages/registry/node-libuv/src/kandelo-uptime.c",
+  "scripts/package-build-roots.sh",
+  "sdk/cmake/kandelo-toolchain.cmake",
+  "sdk/cmake/kandelo-toolchain-common.cmake",
+  "sdk/cmake/Platform/Kandelo.cmake",
+]

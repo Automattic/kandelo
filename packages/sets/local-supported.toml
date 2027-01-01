@@ -95,7 +95,7 @@ name = "node-undici-llhttp"
 class = "platform"
 
 [[packages]]
-name = "libuv"
+name = "node-libuv"
 class = "platform"
 
 

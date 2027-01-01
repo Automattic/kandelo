@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
-: "${WASM_POSIX_DEP_OUT_DIR:?build libuv through the package resolver}"
+: "${WASM_POSIX_DEP_OUT_DIR:?build node-libuv through the package resolver}"
 source "$REPO_ROOT/sdk/activate.sh"
 
 NODE_SOURCE="$KANDELO_PACKAGE_WORK_DIR/node-source"

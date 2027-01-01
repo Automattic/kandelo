@@ -1,4 +1,10 @@
-# libuv loop backend
+# Node's libuv
+
+This is the copy of libuv in Node's own source release (`deps/uv`), with
+Kandelo's backend. It is for Node's packages, like `node-openssl` and
+`node-icu`: Node changes four C files of libuv 1.52.1. A program that wants
+standalone libuv needs a `libuv` package of its own. CMake builds the copy that
+comes with CMake.
 
 Revision 13 adds opt-in 64-bit filesystem timestamps through
 `uv_kandelo_fs_stat64`, `uv_kandelo_fs_lstat64`, `uv_kandelo_fs_fstat64`,
@@ -164,13 +170,13 @@ canonical product image. The browser fixture explicitly disables canonical
 BrowserComputer, workers, syscalls and image writer.
 
 ```bash
-scripts/dev-shell.sh bash packages/registry/libuv/test/build-controls.sh "$PWD/.scratch/libuv-controls"
-scripts/dev-shell.sh node_modules/.bin/tsx packages/registry/libuv/test/run-controls.ts \
+scripts/dev-shell.sh bash packages/registry/node-libuv/test/build-controls.sh "$PWD/.scratch/libuv-controls"
+scripts/dev-shell.sh node_modules/.bin/tsx packages/registry/node-libuv/test/run-controls.ts \
   .scratch/libuv-controls/libuv-backend-controls.wasm .context/libuv-node-controls.json
 scripts/dev-shell.sh bash -c '
   export KANDELO_LIBUV_CONTROLS_WASM="$PWD/.scratch/libuv-controls/libuv-backend-controls.wasm"
   apps/browser-demos/node_modules/.bin/playwright test \
-    --config packages/registry/libuv/test/browser/playwright.config.ts \
+    --config packages/registry/node-libuv/test/browser/playwright.config.ts \
     --project chromium --project firefox --project webkit
 '
 ```
