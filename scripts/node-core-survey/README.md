@@ -123,6 +123,9 @@ retains the original classification when it reconciles older receipts.
 
 ## Kandelo copies of upstream tests
 
+A copy stands in for an upstream test whose premise does not hold on Kandelo,
+and changes only what that premise touches.
+
 A few upstream tests list the platforms they expect a behavior on and
 treat every other platform differently. When Kandelo behaves like the listed
 systems, `supplemental/` carries a copy named `test-kandelo-<name>` that adds
@@ -134,21 +137,15 @@ in the survey and keeps failing; its family's accepted list points to the
 copy. `shards/fs-watch-kandelo-copy.json` runs the copy of
 `sequential/test-fs-watch`.
 
-Two ES module tests match V8's wording of engine errors that are not
-parser errors: `test-esm-data-urls` (a `JSON.parse` message) and
-`test-esm-live-binding` (`Cannot redefine`). Kandelo's Node runs on
-SpiderMonkey, which raises those errors in its own words. Their copies
-change only those patterns, each to accept either engine's wording, so they
-keep checking the same behavior and stay valid once the bridge reports these
-errors in V8's words. `shards/esm-wording-kandelo-copies-a.json` runs them.
-The bridge reports parser errors in V8's words, so the originals of the
-former parser-wording copies run unchanged.
-
-- [ ] `[KANDELO-MUST-REPLACE]` Retire the two ES module wording copies
-  (`supplemental/test-kandelo-*` that name a `test/es-module` original).
-  The maintainer tolerates them for now (2026-12-21); the replacement is
-  the Node bridge reporting those engine errors in V8's words, after which
-  the originals must pass.
+`supplemental/test-kandelo-sqlite-statement.js` replaces one suite of
+`parallel/test-sqlite-statement`, which needs text that SQLite can hold and a
+JavaScript string cannot. SpiderMonkey's strings are longer than SQLite's own
+limit, so SQLite refuses that text before Node sees it. The copy gives SQLite
+the same oversized values and checks that each call throws, that none returns
+`undefined`, and that the longest text SQLite accepts arrives whole. A program
+in a browser has too little memory for values that size, so each case also runs
+with SQLite's limit lowered.
+`shards/sqlite-statement-kandelo-copy.json` runs it.
 
 Kandelo copies live in `test/parallel`, `test/sequential` or
 `test/es-module`, matching the original.

@@ -1,0 +1,20 @@
+{
+  "id": "sqlite-statement-kandelo-copy",
+  "cases": [
+    {
+      "selector": "parallel/test-kandelo-sqlite-statement",
+      "file": "test/parallel/test-kandelo-sqlite-statement.js",
+      "origin": "kandelo",
+      "family": "sqlite",
+      "modules": [
+        "node:sqlite"
+      ],
+      "contract": "Node's parallel/test-sqlite-statement with its oversized values checked against SQLite's own limit, which SpiderMonkey's longer strings reach first; the copy pins the upstream source hash.",
+      "owners": [
+        "upstream Node SQLite",
+        "SpiderMonkey string bridge"
+      ]
+    }
+  ],
+  "fixtures": []
+}

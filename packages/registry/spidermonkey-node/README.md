@@ -101,7 +101,9 @@ On Kandelo WebAssembly, the public `NODE_MODULE`, `NODE_MODULE_CONTEXT_AWARE` an
 
 Node's headers declare every N-API function in the `napi` Wasm import module, so an addon built with them imports `napi.*`, not `env.*`. The `node` executable is linked with `-Wl,--kandelo-provide-import-module=napi`, which records `napi` in its dynamic symbol index; the loader binds an addon's `napi.*` imports only from a loaded module that declares it. See [side module mapping version 2](../../../docs/program-extensions.md#side-module-mapping-version-2).
 
-Addons written before Node-API use V8's C++ interface, which the bridge declares over SpiderMonkey. It covers what Node's own legacy addon tests use, including `v8::Persistent`, `String::Utf8Value`, `Context::Enter` and `Exit`, and `cppgc/heap.h`. It does not declare `v8::Unlocker`: V8 lets a thread hand its isolate to another thread, and a SpiderMonkey context stays with the thread that made it. An addon that needs it fails to compile.
+Addons written before Node-API use V8's C++ interface, which the bridge declares over SpiderMonkey. It covers what Node's own legacy addon tests use, including `v8::Persistent`, `String::Utf8Value`, `Context::Enter` and `Exit`, and `cppgc/heap.h`.
+
+Moving an isolate between threads is a limitation Kandelo currently accepts. V8 lets a thread hand its isolate to another with `v8::Unlocker`; a SpiderMonkey context stays with the thread that made it. The bridge does not declare `v8::Unlocker`, so an addon that needs it fails to compile instead of failing while it runs. Node's own `test/addons/new-isolate-addon` is one: its two tests fail.
 
 Two differences remain for such addons. WebAssembly refuses to call a function through a type with other parameters, so an addon that casts, for example, a one-argument callback to `uv_after_work_cb` stops when libuv calls it; C++ leaves that call undefined. And an object from `cppgc::MakeGarbageCollected` that is never wrapped with `node::SetCppgcReference` keeps its memory until its isolate ends, because SpiderMonkey cannot scan a WebAssembly stack for pointers to it.
 
