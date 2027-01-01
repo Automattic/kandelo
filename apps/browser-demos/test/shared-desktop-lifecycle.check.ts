@@ -42,6 +42,17 @@ async function group(page: Page) {
   await expect.poll(async () => Number((await read())['backing.maximumBytes']), { timeout: 30_000 }).toBe(512 * 1024 * 1024);
   return read();
 }
+/** The desktop's group ends with its last program. What init started at boot,
+ * such as syslogd, is an ordinary program and never belonged to it. */
+async function expectGroupEnded(page: Page) {
+  await setInternalsOpen(page, true);
+  await expect.poll(async () => {
+    await page.getByRole('tab', { name: 'Procs', exact: true }).click();
+    await page.getByRole('tab', { name: 'Config', exact: true }).click();
+    await expect(page.locator('.ktable tbody tr').filter({ hasText: 'kandelo.kernel' }).first()).toBeVisible();
+    return page.locator('.ktable tbody tr').filter({ hasText: 'kandelo.memory_group.' }).count();
+  }, { timeout: 60_000 }).toBe(0);
+}
 async function footCount(page: Page, count: number) {
   await setInternalsOpen(page, true); await page.getByRole('tab', { name: 'Procs', exact: true }).click();
   await expect.poll(async () => page.locator('.ktable tbody tr').evaluateAll(rows => {
@@ -111,21 +122,15 @@ test('desktops survive twelve same-page replacements and exact guest retirement'
       expect(Number(before['backing.quarantinedReplicas'])).toBe(0);
       expect(Number(before['backing.allocatedBytes'])).toBeLessThanOrEqual(Number(before['backing.maximumBytes']));
       if (browserName === 'webkit') expect(Number(before['backing.physicalExtentBytes'])).toBe(512 * 1024 * 1024);
-      let after;
       if (cycle % 2) {
         await graphics(page); await typePhysicalText(page, profile === 'cage' ? 'exit\n' : 'swaymsg exit\n', { delay: 40 });
         await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
         await footCount(page, 0);
-        // One image stays: syslogd, which init starts in the machine's group
-        // at boot. Before the desktops became kgpu display machines the
-        // login shell that ran the compositor stayed too (two images); now
-        // the compositor replaces that shell (exec) and the shell after it
-        // is ordinary (slice 7 Task 3e, U2: .context/s7t3e/u2/).
-        await expect.poll(async () => { after = await group(page); latest.after = after; save(); return { objects: Number(after['backing.sharedObjects']), observers: Number(after['backing.nativeObservers']), quarantined: Number(after['backing.quarantinedReplicas']), images: Number(after['backing.images']), processes: Number(after['admission.processes']) }; }, { timeout: 60_000 }).toEqual({ objects: 0, observers: 0, quarantined: 0, images: 1, processes: 1 });
+        await expectGroupEnded(page);
       }
       expect(await memoryBoundaryRealmId(page)).toBe(realm);
       expect(await memoryBoundaryFailures(page)).toEqual([]); expect(failures).toEqual([]);
-      samples.push({ cycle, profile, computer: new URL(page.url()).searchParams.get('computer'), before, after }); save();
+      samples.push({ cycle, profile, computer: new URL(page.url()).searchParams.get('computer'), before }); save();
     }
     expect(samples).toHaveLength(12);
   } finally {
@@ -182,8 +187,7 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
     await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
     await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
     await footCount(page, 0);
-    // syslogd alone stays in the group (see the replacement test above).
-    await expect.poll(async () => { const ended = await group(page); return { objects: ended['backing.sharedObjects'], images: ended['backing.images'], observers: ended['backing.nativeObservers'], processes: ended['admission.processes'] }; }, { timeout: 60_000 }).toEqual({ objects: '0', images: '1', observers: '0', processes: '1' });
+    await expectGroupEnded(page);
     expect(samples).toHaveLength(120); expect(failures).toEqual([]);
   } finally { save(); await page.screenshot({ path: info.outputPath('last.png'), timeout: 5000 }).catch(() => {}); }
 });

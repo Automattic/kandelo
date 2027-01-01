@@ -72,6 +72,14 @@ async function guestCommand(page: Page, command: string): Promise<string> {
   return result!.output;
 }
 
+/** A program that takes the display switches the page to Graphics, once, at its
+ * first picture. Wait for that: a switch while a command is typed or read hides
+ * the terminal, and the test would wait for it until its limit. */
+async function expectGraphicsView(page: Page) {
+  await expect(page.getByRole("button", { name: "Graphics", exact: true }))
+    .toHaveAttribute("aria-current", "true", { timeout: 180_000 });
+}
+
 const resetPeak = (page: Page) => page.evaluate(() => {
   (window as typeof window & { mixPeak: number }).mixPeak = 0;
 });
@@ -116,6 +124,7 @@ test("Freeciv and a LÖVE game play together in one computer", async ({ page }) 
   await installAudioProbe(page);
   await bootShell(page);
   await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/freeciv >/tmp/freeciv.log 2>&1' &");
+  await expectGraphicsView(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
   await expectRunningMachineAudio(page);
   await expectAudible(page, "Freeciv menu music");
@@ -150,6 +159,7 @@ test("ffplay plays alongside the SDL2 demo", async ({ page }) => {
   await installAudioProbe(page);
   await bootShell(page);
   await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/sdl2 >/tmp/sdl2.log 2>&1' &");
+  await expectGraphicsView(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
   await expectRunningMachineAudio(page);
   await expectAudible(page, "SDL2 demo sound shader");

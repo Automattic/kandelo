@@ -11,6 +11,8 @@ import { gotScenes, gotReadyColors, type GotSceneName, type GotSceneMask } from 
 
 test.use({ headless: true, deviceScaleFactor: 1, viewport: { width: 1280, height: 840 } });
 
+/** The player's place when the world opens. */
+const PLAYER_START = 633;
 interface Pixels { width: number; height: number; data: Uint8Array }
 const { PNG } = createRequire(import.meta.url)('playwright-core/lib/utilsBundle') as {
   PNG: { sync: { read(bytes: Buffer): Pixels } };
@@ -55,17 +57,24 @@ function sceneScore(bytes: Buffer, name: GotSceneName): number {
   return same / (scene.w * scene.h);
 }
 
-function playerPosition(bytes: Buffer): number {
+/** Where the player's red beard is. A red enemy walks about, too: take the red
+ * figure that is nearest to `near`, where the player was last. */
+function playerPosition(bytes: Buffer, near: number): number {
   const pixels = PNG.sync.read(bytes);
-  let sum = 0, count = 0;
+  const red = new Map<number, number>();
   for (let y = 295; y < 345; y++) for (let x = 500; x < 850; x++) {
     const at = (y * pixels.width + x) * 4;
-    if (pixels.data[at] > 140 && pixels.data[at + 1] < 90 && pixels.data[at + 2] < 90) {
-      sum += x; count++;
-    }
+    if (pixels.data[at] > 140 && pixels.data[at + 1] < 90 && pixels.data[at + 2] < 90) red.set(x, (red.get(x) ?? 0) + 1);
   }
-  if (count < 30 || count > 1000) throw new Error(`Missing or ambiguous red player hat: ${count}`);
-  return sum / count;
+  const figures: { sum: number; count: number; last: number }[] = [];
+  for (const [x, count] of [...red].sort(([a], [b]) => a - b)) {
+    const open = figures.at(-1);
+    if (open && x - open.last <= 8) Object.assign(open, { sum: open.sum + x * count, count: open.count + count, last: x });
+    else figures.push({ sum: x * count, count, last: x });
+  }
+  const places = figures.filter(({ count }) => count >= 30 && count <= 1000).map(({ sum, count }) => sum / count);
+  if (places.length === 0) throw new Error(`Missing or ambiguous red player: ${JSON.stringify(figures)}`);
+  return places.reduce((best, place) => Math.abs(place - near) < Math.abs(best - near) ? place : best);
 }
 
 async function readExitStatus(page: Page): Promise<string | null> {
@@ -144,17 +153,17 @@ test('ScummVM plays a game and quits cleanly through the normal Cage app', async
     await scene('partTitle'); await scene('world');
     // The static world mask can match during the player's initial animation.
     // Settle that animation before the independent no-input control below.
-    let previous = playerPosition(await page.screenshot({ timeout: 10_000 })), stable = 0;
+    let previous = playerPosition(await page.screenshot({ timeout: 10_000 }), PLAYER_START), stable = 0;
     await expect.poll(async () => {
-      const current = playerPosition(await page.screenshot({ timeout: 10_000 }));
+      const current = playerPosition(await page.screenshot({ timeout: 10_000 }), previous);
       stable = Math.abs(current - previous) < 5 ? stable + 1 : 0;
       previous = current;
       return stable;
     }, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
     phase('world-settled', { stablePlayerCaptures: stable });
-    const before = playerPosition(await page.screenshot({ timeout: 10_000 }));
+    const before = playerPosition(await page.screenshot({ timeout: 10_000 }), previous);
     await page.waitForTimeout(700); // No-input control for the movement oracle.
-    const still = playerPosition(await page.screenshot({ timeout: 10_000 }));
+    const still = playerPosition(await page.screenshot({ timeout: 10_000 }), before);
     expect(Math.abs(still - before)).toBeLessThan(5);
     // Observe movement while physical input is still held. A fixed press
     // length depends on animation and compositor key-repeat timing.
@@ -162,14 +171,14 @@ test('ScummVM plays a game and quits cleanly through the normal Cage app', async
     await page.keyboard.down('ArrowRight');
     let right = 0;
     try {
-      await expect.poll(async () => right = playerPosition(await page.screenshot({ timeout: 10_000 })),
+      await expect.poll(async () => right = playerPosition(await page.screenshot({ timeout: 10_000 }), Math.max(right, still)),
         { timeout: 10_000 }).toBeGreaterThan(before + 15);
     } finally { await page.keyboard.up('ArrowRight'); }
     await session.screenshot('move-right');
     await page.keyboard.down('ArrowLeft');
-    let left = 0;
+    let left = right;
     try {
-      await expect.poll(async () => left = playerPosition(await page.screenshot({ timeout: 10_000 })),
+      await expect.poll(async () => left = playerPosition(await page.screenshot({ timeout: 10_000 }), left),
         { timeout: 10_000 }).toBeLessThan(right - 15);
     } finally { await page.keyboard.up('ArrowLeft'); }
     await session.screenshot('move-left');
