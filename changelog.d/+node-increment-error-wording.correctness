@@ -1,0 +1,1 @@
+**Loading a certificate as a program, and other wrong uses of `++` and `--`, fail in Kandelo's Node with Node's words.** `require('cert.pem')` now reports "Invalid left-hand side expression in prefix operation" and marks the operand. It reported an unexpected token.

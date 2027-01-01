@@ -2004,6 +2004,40 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
       .toEqual(messages.map(([, message]) => message));
   }, DEFAULT_TEST_TIMEOUT);
 
+  // ++ and -- need something to change. require() of a certificate ends here,
+  // which test-vm-syntax-error-stderr.js matches. Host Node 26.5 prints the
+  // expected values:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-syntax-error-stderr.js
+  it("reports operands that ++ and -- cannot change in V8's words", async () => {
+    const prefix = "Invalid left-hand side expression in prefix operation";
+    const postfix = "Invalid left-hand side expression in postfix operation";
+    // Each source, its error, and the text that the carets mark.
+    const cases: [source: string, message: string, marked: string][] = [
+      ["-----BEGIN CERTIFICATE-----", prefix, "-BEGIN"],
+      ["----x", prefix, "--x"],
+      ["return_ = --!x.y", prefix, "!x.y"],
+      ["++ typeof x", prefix, "typeof x"],
+      ["++1", prefix, "1"],
+      ["f(--1)", prefix, "1"],
+      ["1++", postfix, "1"],
+      ["x = 1 + 2--", postfix, "2"],
+      // The operator belongs to the operand before it.
+      ["a++ -- b", "Unexpected token '--'", "--"],
+      ["a ++ ! b", "Unexpected token '!'", "!"],
+    ];
+    const result = await runNode(
+      `const vm = require("node:vm");
+      for (const source of ${JSON.stringify(cases.map(([source]) => source))}) {
+        try { new vm.Script(source); console.log("[]"); } catch (error) {
+          const [, line, carets = ""] = error.stack.split("\\n");
+          console.log(JSON.stringify([line, error.message, line.slice(carets.indexOf("^"), carets.lastIndexOf("^") + 1)]));
+        }
+      }`,
+    );
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual(cases);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // Node prints an unhandled rejection with the place where its error was made,
   // as test/parallel/test-node-output-errors.mjs expects. Host Node 26.5 prints
   // the expected values:
