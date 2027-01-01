@@ -247,6 +247,8 @@ impl Keyboard {
         if owned {
             self.sync_modifiers(flags, &mut out);
         }
+        // The release of Meta took the keys pressed under it out of the list.
+        let held = self.keys.iter().position(|held| held.code == code);
         if down {
             let mut characters = value.chars();
             let text = characters.next().filter(|_| characters.next().is_none());
@@ -486,6 +488,52 @@ mod tests {
             keys(keyboard.key(DOWN, "KeyB", "b")),
             [(KEY_V, 0), (KEY_LEFTMETA, 0), (KEY_B, 1)]
         );
+    }
+
+    #[test]
+    fn a_key_outlives_a_release_of_meta_that_only_its_flags_tell() {
+        let repeat = DOWN | wire::KEY_REPEAT;
+        // The key goes on repeating: for the guest it is pressed again.
+        let mut keyboard = Keyboard::default();
+        keyboard.key(DOWN | META, "KeyA", "a");
+        assert_eq!(keys(keyboard.key(repeat, "KeyA", "a")), [(KEY_A, 0), (KEY_LEFTMETA, 0), (KEY_A, 1)]);
+        assert_eq!(keys(keyboard.key(repeat, "KeyA", "a")), [(KEY_A, 2)]);
+        // It is pressed again. A Mac did not tell of its first release.
+        let mut keyboard = Keyboard::default();
+        keyboard.key(DOWN | META, "KeyA", "a");
+        assert_eq!(keys(keyboard.key(DOWN, "KeyA", "a")), [(KEY_A, 0), (KEY_LEFTMETA, 0), (KEY_A, 1)]);
+        assert_eq!(keys(keyboard.key(UP, "KeyA", "a")), [(KEY_A, 0)]);
+    }
+
+    /// Whatever a host reports, in whatever order, the kernel goes on, and the
+    /// guest hears of a repeat only for a key that it holds.
+    #[test]
+    fn no_order_of_events_stops_the_keyboard() {
+        const KEYS: [(&str, &str); 8] = [
+            ("KeyC", "c"), ("KeyV", "v"), ("KeyX", "X"), ("ArrowUp", "ArrowUp"), ("", "a"),
+            ("MetaLeft", "Meta"), ("ShiftRight", "Shift"), ("CapsLock", "CapsLock"),
+        ];
+        let mut keyboard = Keyboard::default();
+        let mut held: Vec<u16> = Vec::new();
+        let mut seed = 1_u64;
+        for _ in 0..200_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let random = (seed >> 33) as u32;
+            let (code, value) = KEYS[(random >> 16) as usize % KEYS.len()];
+            let signals = match random % 64 {
+                0 => keyboard.end_paste(random & 64 != 0),
+                1 => keyboard.release_all(held.clone()),
+                2 | 3 => keyboard.modifiers(random >> 6 & 0x7ff),
+                _ => keyboard.key(random >> 6 & 0x7ff, code, value),
+            };
+            for (key, value) in keys(signals) {
+                assert!(value != 2 || is_modifier(key) || held.contains(&key), "{key} repeats");
+                held.retain(|other| *other != key);
+                if value != 0 {
+                    held.push(key);
+                }
+            }
+        }
     }
 
     #[test]
