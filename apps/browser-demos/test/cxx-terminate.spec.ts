@@ -11,8 +11,7 @@ const uncaughtPath = resolveBinary("programs/cxx_uncaught_test.wasm");
 const TERMINATED_BY_SIGABRT = 128 + 6;
 
 test.describe("C++ exceptions in the browser", () => {
-  test.beforeEach(async ({ page, browserName }) => {
-    test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
+  test.beforeEach(async ({ page }) => {
     await page.goto("/pages/test-runner/?minimal=1");
     await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   });

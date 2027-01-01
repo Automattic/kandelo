@@ -23,12 +23,8 @@ const programs = [
 
 for (const program of programs) {
   test(
-    `musl terminal attribute and queue APIs match in Chromium (${program.name})`,
-    async ({ page, baseURL, browserName }) => {
-      test.skip(
-        browserName !== "chromium",
-        "the aggregate browser gate uses Chromium",
-      );
+    `musl terminal attribute and queue APIs match in the browser (${program.name})`,
+    async ({ page, baseURL }) => {
       expect(baseURL).toBeTruthy();
 
       const runtimeErrors: string[] = [];

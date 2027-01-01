@@ -8,15 +8,10 @@ const programPath = resolve(
   "../../../examples/rlimit_fsize_test.wasm",
 );
 
-test("RLIMIT_FSIZE keeps one operation boundary in Chromium", async ({
+test("RLIMIT_FSIZE keeps one operation boundary in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

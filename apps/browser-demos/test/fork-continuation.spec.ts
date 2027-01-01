@@ -135,12 +135,12 @@ const p11Path = buildProgramsFixture("programs/wasm32/p_11_fork_continuation_eno
 
 test.beforeAll(() => requireBuiltFixtures([p10Path, p11Path]));
 
-test("Chromium grows and replays a continuation beyond ABI 41's fixed reserve", async ({
+test("grows and replays a continuation beyond ABI 41's fixed reserve", async ({
   page,
   baseURL,
   browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
+  test.skip(browserName === "webkit", "a fork from deep calls overflows WebKit's stack (#2904)");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -160,12 +160,12 @@ test("Chromium grows and replays a continuation beyond ABI 41's fixed reserve", 
   expect(result.diagnostics).toEqual([]);
 });
 
-test("Chromium preserves the parent across root and later continuation ENOMEM", async ({
+test("preserves the parent across root and later continuation ENOMEM", async ({
   page,
   baseURL,
   browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
+  test.skip(browserName === "webkit", "a fork from deep calls overflows WebKit's stack (#2904)");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -176,7 +176,7 @@ test("Chromium preserves the parent across root and later continuation ENOMEM", 
     "p_11_fork_continuation_enomem",
     // Keep the exhaustion loop bounded while leaving enough initial pages for
     // the program and BrowserComputer-owned channel/control memory.
-    384,
+    384 * 64 * 1024,
   );
 
   expect(result.exitCode).toBe(0);
@@ -193,12 +193,10 @@ test("Chromium preserves the parent across root and later continuation ENOMEM", 
   expect(result.diagnostics).toEqual([]);
 });
 
-test("Chromium reconstructs CatchRef state in a fresh child worker", async ({
+test("reconstructs CatchRef state in a fresh child worker", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -237,12 +235,10 @@ test("Chromium reconstructs CatchRef state in a fresh child worker", async ({
   }
 });
 
-test("Chromium reconstructs reference-bearing catches in fresh child workers", async ({
+test("reconstructs reference-bearing catches in fresh child workers", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -284,12 +280,10 @@ test("Chromium reconstructs reference-bearing catches in fresh child workers", a
   }
 });
 
-test("Chromium reconstructs aliased Wasm GC state in a fresh child worker", async ({
+test("reconstructs aliased Wasm GC state in a fresh child worker", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(browserName !== "chromium", "the aggregate browser gate uses Chromium");
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 

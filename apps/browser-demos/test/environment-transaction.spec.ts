@@ -15,15 +15,10 @@ const programs = [
 ] as const;
 
 for (const program of programs) {
-  test(`environment metadata exact-capacity, capacity+1, and long-name cases stay coherent for ${program.arch} in Chromium`, async ({
+  test(`environment metadata exact-capacity, capacity+1, and long-name cases stay coherent for ${program.arch} in the browser`, async ({
     page,
     baseURL,
-    browserName,
   }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

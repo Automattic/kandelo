@@ -12,12 +12,7 @@ for (const filesystem of ["tmpfs", "rootfs"] as const) {
   test(`getdents64 preserves ${filesystem} directory entries and positions`, async ({
     page,
     baseURL,
-    browserName,
   }) => {
-    test.skip(
-      filesystem === "tmpfs" && browserName !== "chromium",
-      "the aggregate tmpfs browser gate uses Chromium",
-    );
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

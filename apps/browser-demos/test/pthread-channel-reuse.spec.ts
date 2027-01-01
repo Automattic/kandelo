@@ -11,12 +11,7 @@ const programPath = resolve(
 test("a recycled pthread channel dispatches and preserves large TLS across forks", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

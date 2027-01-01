@@ -21,15 +21,10 @@ const programs = [
 ];
 
 for (const program of programs)
-  test(`child wait lifecycle works in Chromium (${program.name})`, async ({
+  test(`child wait lifecycle works in the browser (${program.name})`, async ({
     page,
     baseURL,
-    browserName,
   }) => {
-    test.skip(
-      browserName !== "chromium",
-      "the aggregate browser gate uses Chromium",
-    );
     expect(baseURL).toBeTruthy();
 
     const runtimeErrors: string[] = [];

@@ -5,15 +5,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const programPath = resolve(__dirname, "../../../examples/pathconf_test.wasm");
 
-test("pathconf values, errno, and pointer validation work in Chromium", async ({
+test("pathconf values, errno, and pointer validation work in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];

@@ -8,15 +8,10 @@ const programPath = resolve(
   "../../../examples/locale_info_test.wasm",
 );
 
-test("locale object names and alternate months work in Chromium", async ({
+test("locale object names and alternate months work in the browser", async ({
   page,
   baseURL,
-  browserName,
 }) => {
-  test.skip(
-    browserName !== "chromium",
-    "the aggregate browser gate uses Chromium",
-  );
   expect(baseURL).toBeTruthy();
 
   const runtimeErrors: string[] = [];
