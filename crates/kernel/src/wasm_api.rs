@@ -12977,12 +12977,11 @@ fn note_program_call(pid: u32, tid: u32) {
 }
 
 /// Thread `tid` of `pid` is somewhere else now, for its CPU time, as
-/// `note_program_call`.
-fn note_thread_at(pid: u32, tid: u32, at: impl FnOnce(u64) -> crate::cpu_time::At) {
+/// `note_program_call`. Returns whether that stopped the process, and so
+/// somebody has to settle.
+fn note_thread_at(pid: u32, tid: u32, at: impl FnOnce(u64) -> crate::cpu_time::At) -> bool {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        crate::cpu_time::thread_moved(proc, &mut WasmHostIO, tid, at);
-    }
+    table.get_mut(pid).is_some_and(|proc| crate::cpu_time::thread_moved(proc, &mut WasmHostIO, tid, at))
 }
 
 /// Whether `pid` is stopped, so that none of its threads may go on.
@@ -12993,14 +12992,17 @@ fn is_stopped(pid: u32) -> bool {
 
 /// Thread `tid` of `pid` has a request in its channel, or a result that it does
 /// not know of yet. If its process is stopped, begin a wait that ends when the
-/// process goes on (`FLAG_CONTINUED`).
-fn hold_if_stopped(pid: u32, tid: u32) {
+/// process goes on (`FLAG_CONTINUED`). Returns what the host has to do: it
+/// settles if this was the last thread to stop.
+fn hold_if_stopped(pid: u32, tid: u32) -> u32 {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let live = table.get(pid).is_some_and(|proc| proc.is_live_explicit_tid(tid));
-    if live && is_stopped(pid) {
-        note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
-        crate::wait_park::with(|parks| parks.hold(pid, tid));
+    if !live || !is_stopped(pid) {
+        return 0;
     }
+    let reported = note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
+    crate::wait_park::with(|parks| parks.hold(pid, tid));
+    if reported { wasm_posix_shared::abi::channel_request::EVENTS } else { 0 }
 }
 
 /// Let the held threads of every process go on that was continued. What signals
@@ -13550,6 +13552,7 @@ fn settle_wakeup_sources() {
     if settle_parks() || direct_deadlines || group_calls {
         crate::wakeup::push_completions();
     }
+    crate::signal_polls::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
     if crate::device_notice::is_empty()

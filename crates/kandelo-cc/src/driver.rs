@@ -1399,6 +1399,7 @@ pub fn compile_executable_glue(
     language: Language,
     executable_linker: Option<LinkerPreparation>,
     fiction_selections: &[crate::fictions::Selection],
+    signal_polls: bool,
     dry_run: bool,
 ) -> Result<Option<(Glue, TempDir)>> {
     if !matches!(
@@ -1414,6 +1415,7 @@ pub fn compile_executable_glue(
     }
     let defines: Vec<String> = executable_thread_slot_define(user_args, arch)?
         .into_iter()
+        .chain(signal_polls.then(|| "-DKANDELO_SIGNAL_POLLS".to_string()))
         .collect();
     let dir = TempDir::new("kandelo-glue-")?;
     let sources = glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered));
@@ -1886,7 +1888,28 @@ pub fn run_compiler_driver(
     abi_contract: Option<&[u8; 32]>,
     target: LinkTarget,
 ) -> Result<i32> {
-    run_compiler_link(compiler, args, linking, abi_contract, false, false, target)
+    run_compiler_link(compiler, args, linking, abi_contract, Passes::default(), false, target)
+}
+
+/// What a caller asked to have done to the linked module.
+#[derive(Clone, Copy, Default)]
+struct Passes {
+    /// `-fkandelo-conservative-roots`.
+    spill_roots: bool,
+    /// `-fkandelo-signal-polls`.
+    signal_polls: bool,
+}
+
+impl Passes {
+    /// Take the flags of these passes out of `args`.
+    fn take(args: &mut Vec<String>) -> Self {
+        let mut take = |flag| {
+            let before = args.len();
+            args.retain(|arg| arg != flag);
+            args.len() != before
+        };
+        Self { spill_roots: take("-fkandelo-conservative-roots"), signal_polls: take("-fkandelo-signal-polls") }
+    }
 }
 
 fn run_compiler_link(
@@ -1894,7 +1917,7 @@ fn run_compiler_link(
     args: &[String],
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
-    spill_roots: bool,
+    passes: Passes,
     optimized_by_default: bool,
     target: LinkTarget,
 ) -> Result<i32> {
@@ -1989,6 +2012,20 @@ fn run_compiler_link(
             }
         }
     }
+    // First of all changes to the code: whatever looks at it later, like the
+    // fork instrumenter, has to see the polls.
+    if passes.signal_polls {
+        if let Some(linked) = module.as_deref().filter(|m| is_wasm_module(m)) {
+            let polled = with_signal_polls(linked).and_then(|polled| {
+                write_output(&output, &polled)?;
+                Ok(polled)
+            });
+            module = Some(polled.map_err(|error| {
+                let _ = std::fs::remove_file(&output);
+                error
+            })?);
+        }
+    }
     // Nobody asked for this level, so it must not cost a program compiled
     // with -g its source lines.
     let keeps_lines = optimized_by_default
@@ -2044,7 +2081,7 @@ fn run_compiler_link(
         }
         // An executable is finished like any other once its roots are
         // spilled; a shared module's are spilled in `prepare_dynamic_link`.
-        let spilled = if spill_roots && !facts.is_relocatable {
+        let spilled = if passes.spill_roots && !facts.is_relocatable {
             let spilled = spill_executable_roots(module, &facts)
                 .and_then(|spilled| write_output(&output, &spilled).map(|()| spilled))
                 .map_err(|error| {
@@ -2057,7 +2094,7 @@ fn run_compiler_link(
         };
         let module = spilled.as_deref().unwrap_or(module);
         if let Some(prepared) =
-            prepare_dynamic_link(module, &facts, spill_roots, target).map_err(|error| {
+            prepare_dynamic_link(module, &facts, passes.spill_roots, target).map_err(|error| {
                 let _ = std::fs::remove_file(&output);
                 error
             })?
@@ -2131,6 +2168,30 @@ fn is_plain_module_host(module: &[u8]) -> Result<bool> {
             .any(|entry| is_process_loader_import(&entry.module, &entry.name))
         && !is_fork_capable(module)?
         && !has_local_continuations(module)?)
+}
+
+/// The program with polls for signals in its loops (`crates/signal-polls`).
+fn with_signal_polls(module: &[u8]) -> Result<Vec<u8>> {
+    let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
+    if facts.is_relocatable || facts.is_relocatable_object {
+        return Err("-fkandelo-signal-polls applies to a linked program, not to a library or an object (-r)".into());
+    }
+    if has_local_continuations(module)? {
+        return Err("-fkandelo-signal-polls does not support a program with guest-local continuations: \
+                    a handler would run in whichever of them polls"
+            .into());
+    }
+    let polled = signal_polls::add_polls(module).map_err(|error| format!("cannot add signal polls: {error}"))?;
+    if let Some(reason) = polled.dwarf_removed {
+        eprintln!("warning: -fkandelo-signal-polls removed the debug information: {reason}");
+    }
+    for function in polled.outside_setjmp {
+        eprintln!(
+            "warning: a loop in {function} has no signal poll: it is in the same function as a setjmp, \
+             but outside what the setjmp covers"
+        );
+    }
+    Ok(polled.module)
 }
 
 /// The executable with its `i32` locals and operands mirrored on the stack
@@ -2349,6 +2410,29 @@ mod executable_root_tests {
 }
 
 #[cfg(test)]
+mod signal_poll_tests {
+    use super::{Passes, with_signal_polls};
+
+    #[test]
+    fn the_flags_of_passes_are_not_for_clang() {
+        let mut args: Vec<String> = ["a.c", "-fkandelo-signal-polls", "-O2"].map(String::from).into();
+        let passes = Passes::take(&mut args);
+        assert_eq!((passes.signal_polls, passes.spill_roots), (true, false));
+        assert_eq!(args, ["a.c", "-O2"]);
+        assert!(!Passes::take(&mut args).signal_polls);
+    }
+
+    #[test]
+    fn a_library_and_an_object_are_refused() {
+        for section in [r#"(@custom "dylink.0" (before first) "")"#, r#"(@custom "linking" "\02")"#] {
+            let module = wat::parse_str(format!("(module {section})")).unwrap();
+            let error = with_signal_polls(&module).unwrap_err();
+            assert!(error.contains("applies to a linked program"), "{section}: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod link_hint_tests {
     use super::{library_path_map_flags, link_failure_hint, run_path_flags};
 
@@ -2465,14 +2549,8 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
     let expanded = expand_response_files(user_args, &mut |path| {
         Ok(read_llvm_response_file(path, &directory))
     })?;
-    let user_args = expanded.as_slice();
-    let spill_roots = user_args
-        .iter()
-        .any(|arg| arg == "-fkandelo-conservative-roots");
-    let user_args: Vec<String> = expanded
-        .into_iter()
-        .filter(|arg| arg != "-fkandelo-conservative-roots")
-        .collect();
+    let mut user_args = expanded;
+    let passes = Passes::take(&mut user_args);
     let user_args = user_args.as_slice();
     let mut toolchain = crate::toolchain::resolve_toolchain(arch)?;
     if user_args == ["--print-kandelo-sdk"] {
@@ -2504,6 +2582,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         language,
         executable_linker,
         &fiction_selections,
+        passes.signal_polls,
         dry_run,
     )?;
     // An executable link links the glue, and carries the glue's digest.
@@ -2531,7 +2610,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         &args,
         linking,
         abi_contract.as_ref(),
-        spill_roots,
+        passes,
         default_optimization.is_some(),
         LinkTarget::from_environment()?,
     );

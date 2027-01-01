@@ -10790,10 +10790,25 @@ held threads, as one of them can end the process or stop it again. Then it ends
 their waits with `FLAG_CONTINUED` and gives the answers; a request that nobody
 has served yet the host brings again. A Worker that starts for a stopped process waits at its first system
 call. SIGCONT changes state immediately even when blocked,
-ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
-workers do not provide arbitrary-instruction preemption, so CPU-bound code that
-never reaches a syscall cannot be suspended immediately; that boundary is
-documented in `posix-status.md` rather than hidden behind host-specific behavior.
+ignored, or caught; SIGKILL can terminate a stopped process.
+
+WebAssembly cannot be interrupted at an arbitrary instruction, so a thread that
+computes goes on until its next system call. POSIX has all threads of a stopped
+process suspended, so the kernel tells the parent of a stop, by SIGCHLD and
+through `waitpid`, only once no thread computes any more
+(`Process::finish_stop`; `cpu_time` knows where each thread is). Until then
+`/proc` shows the process as running. A signal that ends the process does not
+wait for that, and a SIGCONT that comes first leaves nothing to report.
+
+A program can ask to be told while it computes
+([`kandelo.signal-poll.v1`](program-extensions.md#signal-poll-version-1)). The
+kernel then clears a word beside the thread's channel when a signal targets the
+thread or its process is to stop (`runtime_core::signal_polls`). The program's
+loops look at the word, and make a system call when it is clear
+(`crates/signal-polls` adds this to a linked program). Everything after that is
+the same as for any system call: the kernel chooses the signal and libc runs
+the handler, or the call waits until SIGCONT. For a signal to the process, all
+threads that compute and could take it are told, and the first to call gets it.
 
 ## Browser-Specific Architecture
 

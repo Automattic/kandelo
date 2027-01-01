@@ -49,7 +49,13 @@ struct Held {
 }
 
 /// Send one `EV_KEY` event to the terminal in front.
-pub fn key(table: &mut ProcessTable, key: u16, value: i32, text: Option<char>) {
+pub fn key(
+    table: &mut ProcessTable,
+    host: &mut dyn crate::process::HostIO,
+    key: u16,
+    value: i32,
+    text: Option<char>,
+) {
     let Some(session) = u32::try_from(FB0_OWNER.load(Ordering::SeqCst))
         .ok()
         .and_then(|pid| table.get(pid))
@@ -69,7 +75,7 @@ pub fn key(table: &mut ProcessTable, key: u16, value: i32, text: Option<char>) {
         ctrl: pressed.contains(&KEY_LEFTCTRL) || pressed.contains(&KEY_RIGHTCTRL),
         alt: pressed.contains(&KEY_LEFTALT),
     };
-    let _ = table.write_pty_input(index, &encode(mode, key, value, text, held));
+    let _ = table.write_pty_input(host, index, &encode(mode, key, value, text, held));
 }
 
 fn encode(mode: KeyboardMode, key: u16, value: i32, text: Option<char>, held: Held) -> Vec<u8> {
@@ -171,6 +177,7 @@ fn characters(utf8: bool, key: u16, text: Option<char>, held: Held) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::test_host::NoopHost;
     use KeyboardMode::*;
 
     const NONE: Held = Held { ctrl: false, alt: false };
@@ -238,15 +245,15 @@ mod tests {
             bytes[..count].to_vec()
         };
 
-        key(&mut table, KEY_A, 1, Some('a'));
+        key(&mut table, &mut NoopHost, KEY_A, 1, Some('a'));
         assert_eq!(read(), b"");
         FB0_OWNER.store(71, Ordering::SeqCst);
-        key(&mut table, KEY_A, 1, Some('a'));
-        key(&mut table, KEY_A, 0, None);
+        key(&mut table, &mut NoopHost, KEY_A, 1, Some('a'));
+        key(&mut table, &mut NoopHost, KEY_A, 0, None);
         assert_eq!(read(), b"a");
         crate::pty::get_pty(index).unwrap().terminal.keyboard_mode = MediumRaw;
-        key(&mut table, KEY_A, 1, Some('a'));
-        key(&mut table, KEY_A, 0, None);
+        key(&mut table, &mut NoopHost, KEY_A, 1, Some('a'));
+        key(&mut table, &mut NoopHost, KEY_A, 0, None);
         assert_eq!(read(), [30, 0x9e]);
         crate::pty::free_pty(index);
     }

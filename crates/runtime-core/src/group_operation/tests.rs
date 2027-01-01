@@ -937,6 +937,7 @@ fn a_thread_starts_as_any_other_does() {
     assert_eq!(core::array::from_fn(|at| field(5 + at) as u32), start);
     let state = proc.get_thread(tid).unwrap();
     assert_eq!((state.slot, state.entry), (Some(field(0) as u32), Some((37, 91))));
+    assert_eq!(proc.task_channel_addr(tid), Some(crate::thread_slots::channel_of(address)));
     assert_eq!(clone_word(&mut f, PARENT_WORD, None), tid);
     // What its Worker gets of the group's memory is its own.
     assert_eq!(descriptor.receipt, thread);

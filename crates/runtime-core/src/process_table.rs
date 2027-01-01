@@ -1566,32 +1566,30 @@ impl ProcessTable {
         crate::owned_resource::finish_mapping(proc,locks,host,tid,token,transaction,errno)
     }
 
-    /// Route a PTY input signal to the terminal's foreground process group.
-    pub fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
+    /// Route a PTY input signal to the terminal's foreground process group. Its
+    /// default action happens here, as for `kill`: a program that computes, or
+    /// that waits on a host retry, does not come to do it.
+    pub fn signal_pty_foreground_group(&mut self, host: &mut dyn crate::process::HostIO, pgid: u32, signum: u32) {
         let mut previous = 0;
         while let Some(pid) = self.next_pid_in_group(pgid, previous) {
             previous = pid;
-            let Some(proc) = self.get_mut(pid) else { continue };
-            proc.raise_signal(signum);
-            // A reader may be waiting on a host retry. Record a deliverable
-            // default stop before the PTY ingress drains wake events, so the
-            // parent's wait can finish even if the retry stays blocked.
-            if let Some(tid) = proc.pick_thread_for_shared_signal(signum) {
-                if proc.next_deliverable_signal(tid) == Some(signum) {
-                    crate::signal::deliver_default_stop(proc, tid, signum);
-                }
-            }
+            self.send_from_kernel(pid, signum, host);
         }
     }
 
     /// Put what the user typed into a terminal, through its line discipline.
     /// A character such as Ctrl-C signals the foreground process group.
-    pub fn write_pty_input(&mut self, pty_idx: usize, bytes: &[u8]) -> Result<(), Errno> {
+    pub fn write_pty_input(
+        &mut self,
+        host: &mut dyn crate::process::HostIO,
+        pty_idx: usize,
+        bytes: &[u8],
+    ) -> Result<(), Errno> {
         let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::ENOENT)?;
         for &byte in bytes {
             let Some(signum) = pty.process_master_input(byte) else { continue };
             if let Ok(group @ 1..) = u32::try_from(pty.terminal.foreground_pgid) {
-                self.signal_pty_foreground_group(group, signum);
+                self.signal_pty_foreground_group(host, group, signum);
             }
         }
         Ok(())
@@ -1949,6 +1947,7 @@ impl ProcessTable {
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
         child.thread_slots =
             self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.thread_slots.for_child();
+        child.polls_signals = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.polls_signals;
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
         }
@@ -4376,6 +4375,19 @@ mod tests {
         fn drop(&mut self) {
             crate::pty::free_pty(self.pty);
         }
+    }
+
+    /// It makes no call, so nobody but the kernel can end it.
+    #[test]
+    fn typing_the_interrupt_character_ends_a_program_that_computes() {
+        let mut f = ResizeFixture::new();
+        for pid in [f.pids[1], f.pids[2]] {
+            f.table.get_mut(pid).unwrap().cpu.started(pid, 0);
+        }
+        f.table.write_pty_input(&mut crate::process::test_host::NoopHost, f.pty, b"\x03").unwrap();
+        let signals = f.pids.map(|pid| f.table.get(pid).unwrap().exit_signal);
+        let sigint = wasm_posix_shared::signal::SIGINT;
+        assert_eq!(signals, [0, sigint, sigint, 0], "the foreground group, and nobody else");
     }
 
     #[test]

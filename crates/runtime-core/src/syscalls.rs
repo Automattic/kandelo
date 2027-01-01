@@ -1009,6 +1009,7 @@ fn commit_exec_state_impl(
     // CPU time survives exec, but the new image's threads are counted on new
     // channels from zero, so keep what the old image's threads used.
     crate::cpu_time::fold_all_threads(proc, host);
+    proc.finish_stop();
     // Sibling threads parked in the kernel belong to the old image. Exec keeps
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.

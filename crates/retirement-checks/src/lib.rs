@@ -31,7 +31,7 @@
 extern crate alloc;
 
 mod decode;
-mod graph;
+pub mod graph;
 mod plan;
 mod read;
 mod write;

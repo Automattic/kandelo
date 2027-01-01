@@ -669,6 +669,37 @@ pub mod syscall_submit_v2 {
     ];
 }
 
+/// A program that polls for signals while it computes (`crates/signal-polls`),
+/// so that it receives one without a system call of its own.
+///
+/// Each thread's *poll word* follows its channel, at `WORD_OFFSET`. It holds
+/// the channel's address, or zero if the kernel has something for the thread:
+/// a signal, a stop, or that the thread is to leave. A poll that finds zero
+/// calls the program's export `POLL`, which stores the address again and then
+/// makes a system call. The call is where the thread hears what there is.
+/// Zero may come without a reason, and the program must go on after it.
+///
+/// Importing `DECLARATION` says all this of the program, so that the kernel clears
+/// the word. Nothing calls it.
+///
+/// WHY an extension: a program built before it has loops without polls, and
+/// the kernel then need not look for a thread to tell.
+pub mod signal_poll_v1 {
+    pub const MODULE: &str = "kandelo.signal-poll.v1";
+    /// `() -> ()`.
+    pub const DECLARATION: &str = "__kandelo_signal_poll_v1";
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(DECLARATION, &[], &[])];
+    /// `() -> ()`.
+    pub const POLL: &str = "__kandelo_signal_poll";
+    /// A 64-bit integer, of which a memory32 program reads the low half.
+    pub const WORD_OFFSET: usize = 65616;
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        (name == DECLARATION).then_some((&[], &[]))
+    }
+}
+
 /// Negotiates ordinary channel requests for process-shared POSIX objects.
 pub mod psync_v1 {
     pub const MODULE: &str = "kandelo.psync.v1";
@@ -1291,6 +1322,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
         || continuation_resume_v3::function(name).is_some()
         || resume_map_v1::function(name).is_some()
         || fork_functions_v1::function(name).is_some()
+        || signal_poll_v1::function(name).is_some()
         || continuation_library_v1::function(name).is_some()
         || continuation_library_v1::is_global(name)
         || EXTENSIONS.iter().any(|(_, import)| *import == name)

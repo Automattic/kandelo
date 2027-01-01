@@ -26,7 +26,7 @@ describe("signal handler return", () => {
       timeout: 30_000,
     });
     const dump = JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr });
-    expect(result.stdout, dump).toBe("restart: ok\neintr: ok\nmask: ok\n");
+    expect(result.stdout, dump).toBe("restart: ok\neintr: ok\nmask: ok\nreset: ok\n");
     expect(result.exitCode, dump).toBe(0);
   });
 });

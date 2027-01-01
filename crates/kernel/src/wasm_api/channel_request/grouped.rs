@@ -97,10 +97,8 @@ fn said(receipt: ReceiptRecord, left: Left) -> u32 {
         }
         Left::Gone => 0,
         Left::Waits { stopped } => {
-            if stopped {
-                hold_if_stopped(pid, tid);
-            }
-            left::WAITS | if table().next_group_call().is_some() { left::TIMER } else { 0 }
+            let held = if stopped { hold_if_stopped(pid, tid) } else { 0 };
+            left::WAITS | held | if table().next_group_call().is_some() { left::TIMER } else { 0 }
         }
         Left::Serve { .. } => unreachable!("a call is served once"),
     }

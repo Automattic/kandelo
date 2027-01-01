@@ -2877,7 +2877,10 @@ fn sleep_on_channel(s: &mut LockedStep, chan: WaitChannel) {
 /// Sleep after this step: the thread is registered on what it waits for.
 fn sleep_registered(s: &mut LockedStep) {
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
-    note_thread_at(s.t.pid.get(), s.t.tid.get(), |_| At::Waiting);
+    if note_thread_at(s.t.pid.get(), s.t.tid.get(), |_| At::Waiting) {
+        // The kernel Worker reports the stop to the parent.
+        ring_doorbell();
+    }
     s.outcome = Outcome::Sleep;
 }
 

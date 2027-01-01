@@ -1345,6 +1345,40 @@ and forked child of a program is one. The two tables of LLVM's library held
 236,000 functions, although few threads ever fork. Hosts keep running modules
 with the tables, which do not import this.
 
+## Signal poll version 1
+
+Module `kandelo.signal-poll.v1` declares that the program polls for signals
+while it computes. The SDK's `-fkandelo-signal-polls`
+([SDK guide](sdk-guide.md#signals-in-programs-that-compute)) makes such programs.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_signal_poll_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
+
+Each thread has a **poll word**, 64 bits at `WORD_OFFSET` from its channel,
+beside the retirement word. A memory32 program reads the low half.
+
+- Zero means: make a system call. There may be a signal to deliver, the
+  process may have to stop, or the thread may have to leave. The call finds
+  out which. Zero can also come without a reason, for example in a new thread,
+  whose channel starts out cleared.
+- Any other value means that there is nothing. Programs store the channel's
+  address, which lets each poll load from the address the one before it
+  loaded, so that no engine moves the load out of a loop.
+
+Only the kernel writes zero, and only the thread writes the address. The
+program must export `__kandelo_signal_poll`, `() -> ()`, which its polls call
+when they find zero. It stores the address first and makes the system call
+afterwards. If the kernel clears the word in between, the next poll calls
+again, so nothing is lost.
+
+The kernel clears the word of a program with this import only. It does so for
+a thread that computes when a signal that the thread can take is generated or
+becomes deliverable, when its process is to stop, when the thread leaves the
+kernel with another signal still pending, and when the thread is to leave. It
+also clears the word of a thread that forks, before the memory is copied: the
+child's channel is elsewhere, and its first poll makes it look there.
+
 ## Continuation resume version 1
 
 Module `kandelo.continuation-resume.v1` declares a program that suspends the

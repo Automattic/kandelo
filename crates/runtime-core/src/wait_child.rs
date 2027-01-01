@@ -471,6 +471,103 @@ mod tests {
         assert!(!untraced.reaps(&event), "a stop never reaps");
     }
 
+    /// A child whose main thread and `worker` compute, and its parent's wait for
+    /// a stop.
+    fn computing_family() -> (ProcessTable, u32, u32, u32, ChildWait) {
+        let (mut table, parent, child) = family();
+        let worker = child + 1000;
+        let process = table.get_mut(child).unwrap();
+        process.add_thread(crate::process::ThreadInfo::new(worker, 0, 0, 0));
+        for tid in [child, worker] {
+            process.cpu.started(tid, 0);
+        }
+        crate::wait_park::take_stop_notices();
+        (table, parent, child, worker, ChildWait::wait4(-1, 0, WUNTRACED | WCONTINUED, 0).unwrap())
+    }
+
+    #[test]
+    fn a_stop_is_reported_when_the_last_thread_has_stopped() {
+        use crate::cpu_time::{thread_moved, At};
+        let (mut table, parent, child, worker, wait) = computing_family();
+        let task = GuestTask::wasm32(parent, parent);
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        assert!(table.get_mut(child).unwrap().record_stop(wasm_posix_shared::signal::SIGTSTP));
+        assert_eq!(table.get(child).unwrap().state, crate::process::ProcessState::Stopped, "no thread goes on");
+        assert_eq!(wait.poll(&mut table, task), Ok(None), "both threads compute");
+        thread_moved(table.get_mut(child).unwrap(), &mut host, child, |_| At::Waiting);
+        assert_eq!(wait.poll(&mut table, task), Ok(None), "one thread computes");
+        assert!(crate::wait_park::take_stop_notices().is_empty(), "no SIGCHLD either");
+        // The kernel serves its call: it computes no more.
+        thread_moved(table.get_mut(child).unwrap(), &mut host, worker, At::Kernel);
+        let (_, event) = wait.poll(&mut table, task).unwrap().unwrap();
+        assert_eq!((event.event_mask, event.si_status), (EVENT_STOPPED, wasm_posix_shared::signal::SIGTSTP as i32));
+        assert_eq!(crate::wait_park::take_stop_notices().len(), 1);
+        // A direct sleeper that wakes and sleeps again reports nothing new.
+        thread_moved(table.get_mut(child).unwrap(), &mut host, worker, At::Program);
+        thread_moved(table.get_mut(child).unwrap(), &mut host, worker, |_| At::Waiting);
+        assert!(crate::wait_park::take_stop_notices().is_empty());
+    }
+
+    #[test]
+    fn a_stop_is_reported_when_its_last_computing_thread_ends() {
+        use crate::cpu_time::{fold_thread, thread_moved, At};
+        let (mut table, parent, child, worker, wait) = computing_family();
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let process = table.get_mut(child).unwrap();
+        process.record_stop(wasm_posix_shared::signal::SIGSTOP);
+        thread_moved(process, &mut host, child, |_| At::Waiting);
+        let task = GuestTask::wasm32(parent, parent);
+        assert_eq!(wait.poll(&mut table, task), Ok(None), "the other thread computes");
+        fold_thread(table.get_mut(child).unwrap(), &mut host, worker);
+        let (_, event) = wait.poll(&mut table, task).unwrap().unwrap();
+        assert_eq!(event.event_mask, EVENT_STOPPED);
+    }
+
+    #[test]
+    fn a_process_that_goes_on_before_it_has_stopped_reports_neither() {
+        use crate::cpu_time::{thread_moved, At};
+        let (mut table, parent, child, worker, wait) = computing_family();
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let process = table.get_mut(child).unwrap();
+        process.record_stop(wasm_posix_shared::signal::SIGSTOP);
+        assert!(process.record_continue());
+        for tid in [child, worker] {
+            thread_moved(process, &mut host, tid, |_| At::Waiting);
+        }
+        assert_eq!(process.state, crate::process::ProcessState::Running);
+        assert_eq!(wait.poll(&mut table, GuestTask::wasm32(parent, parent)), Ok(None));
+        assert!(crate::wait_park::take_stop_notices().is_empty());
+    }
+
+    /// POSIX holds signals back only while a process is stopped.
+    #[test]
+    fn a_signal_still_ends_a_process_that_has_not_stopped_yet() {
+        use crate::cpu_time::{thread_moved, At};
+        use wasm_posix_shared::signal::{SIGINT, SIGSTOP, SIGTERM, SIGUSR1};
+        let (mut table, _, child, worker, _) = computing_family();
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let process = table.get_mut(child).unwrap();
+        process
+            .signals
+            .set_action(SIGINT, crate::signal::SignalAction {
+                handler: crate::signal::SignalHandler::Handler(9), flags: 0, mask: 0,
+            })
+            .unwrap();
+        process.record_stop(SIGSTOP);
+        process.raise_signal(SIGINT);
+        assert_eq!(process.next_deliverable_signal(child), None, "its handler waits for the process to go on");
+        process.raise_signal(SIGTERM);
+        assert_eq!(process.next_deliverable_signal(child), Some(SIGTERM));
+        for tid in [child, worker] {
+            thread_moved(process, &mut host, tid, |_| At::Waiting);
+        }
+        assert_eq!(process.next_deliverable_signal(child), None, "now it is stopped");
+        process.raise_signal(SIGUSR1);
+        assert_eq!(process.next_deliverable_signal(child), None);
+        process.record_continue();
+        assert_eq!(process.next_deliverable_signal(child), Some(SIGINT));
+    }
+
     #[test]
     fn recording_a_child_state_marks_child_waits_for_a_re_poll() {
         let (mut table, _parent, child) = family();

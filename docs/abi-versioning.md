@@ -6126,3 +6126,18 @@ knows of no limit. The kernel refuses more with `EAGAIN`. A host in Firefox says
 wait without an error.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.signal-poll.v1` extension and host adapter 215
+
+A program can poll for signals while it computes, and says so by importing the
+[program extension](program-extensions.md#signal-poll-version-1)
+`kandelo.signal-poll.v1`. The kernel clears the poll word of its threads when
+there is something for them. The word takes the eight bytes after the
+retirement word, so a channel's region is 16 bytes longer than the channel,
+within the same page. The host clears it all before a thread uses it.
+
+A host without the extension refuses such a program before instantiation.
+Programs without the import run as before, and the kernel leaves the word of
+their threads alone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

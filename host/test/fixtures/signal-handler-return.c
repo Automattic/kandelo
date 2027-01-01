@@ -7,7 +7,9 @@
  * delivery, whatever the handler did to it, and it resumes a blocked call
  * interrupted by an SA_RESTART handler instead of failing it with EINTR.
  *
- * Each check blocks in read() on an empty pipe and lets an interval timer
+ * The handler of an SA_RESETHAND action is gone when it starts.
+ *
+ * Each other check blocks in read() on an empty pipe and lets an interval timer
  * interrupt it. Only the handler can end the restarted read: it writes the
  * byte the read is waiting for.
  */
@@ -143,5 +145,20 @@ int main(void)
         return 1;
     }
     puts("mask: ok");
+
+    /* SA_RESETHAND is the top bit of an int, which musl widens. */
+    struct sigaction once = { .sa_handler = note_only, .sa_flags = SA_RESETHAND };
+    struct sigaction now;
+    ran = 0;
+    if (sigaction(SIGUSR2, &once, NULL) != 0 || sigaction(SIGUSR2, NULL, &now) != 0) {
+        printf("FAIL: SA_RESETHAND errno=%d\n", errno);
+        return 1;
+    }
+    if (now.sa_handler != note_only || !(now.sa_flags & SA_RESETHAND) || raise(SIGUSR2) != 0 || !ran
+        || sigaction(SIGUSR2, NULL, &now) != 0 || now.sa_handler != SIG_DFL) {
+        puts("FAIL: SA_RESETHAND did not reset the handler");
+        return 1;
+    }
+    puts("reset: ok");
     return 0;
 }

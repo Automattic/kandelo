@@ -117,8 +117,9 @@ fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, end
     // Asleep in an in-thread call, it makes that call again on its channel.
     let asleep = stops && direct::end_sleep(pid, tid);
     if !asleep || ended {
-        // One that computes leaves at its next look at this word.
-        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 8]);
+        // One that computes leaves at its next look at either word: this one,
+        // and the poll word after it.
+        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 16]);
         if stops {
             // SAFETY: a host import without pointers.
             unsafe { host_close_channel(pid as i32, channel) };
@@ -199,8 +200,7 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     }
     if stopped {
         crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New, group: None });
-        hold_if_stopped(pid, tid);
-        return Ok(left::WAITS);
+        return Ok(left::WAITS | hold_if_stopped(pid, tid));
     }
     let _ = crate::wait_park::take_request(pid, tid);
     let flags = header_word(&header, REQUEST_FLAGS_OFFSET);
@@ -488,8 +488,7 @@ fn conclude(pid: u32, tid: u32, request: Request, answer: Answer) -> u32 {
     }
     if is_stopped(pid) {
         crate::wait_park::keep_request(pid, tid, Request { state: RequestState::Answered(answer), ..request });
-        hold_if_stopped(pid, tid);
-        return left::WAITS;
+        return left::WAITS | hold_if_stopped(pid, tid);
     }
     note_thread_at(pid, tid, At::Program);
     log(pid, tid, Some(answer));

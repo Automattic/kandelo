@@ -8,7 +8,7 @@ process.env.KANDELO_GROUPED_SDK_PORT = String(port);
 
 export default defineConfig({
   testDir: "./test",
-  testMatch: ["grouped-sdk-execution.spec.ts"],
+  testMatch: ["grouped-sdk-execution.spec.ts", "signal-polls.spec.ts"],
   workers: 1,
   reporter: "list",
   outputDir: run.outputDir,

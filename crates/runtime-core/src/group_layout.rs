@@ -1,14 +1,15 @@
 //! Kernel interpretation of the normal SDK grouped executable layout.
 use wasm_posix_shared::Errno;
 #[derive(Clone, Copy)]
-pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, pub(crate) psync: bool }
+pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, pub(crate) psync: bool, pub(crate) polls_signals: bool }
 impl Artifact {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, Errno> {
         let declared = wasm_artifact::grouped_memory::read_layout(bytes).map_err(|_| Errno::ENOEXEC)?;
         Ok(Self { minimum: declared.initial_pages, maximum: declared.maximum_pages,
             heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(wasm_posix_shared::process_memory::FALLBACK_BRK_BASE)),
             slots: wasm_artifact::read_thread_slot_declaration(bytes),
-            psync: wasm_artifact::program_extensions::declares_psync(bytes) })
+            psync: wasm_artifact::program_extensions::declares_psync(bytes),
+            polls_signals: wasm_artifact::program_extensions::declares_signal_polls(bytes) })
     }
 }
 const PAGE: u64 = 65536;

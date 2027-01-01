@@ -1011,6 +1011,12 @@ impl SignalState {
         self.actions[signum as usize].handler
     }
 
+    /// Whether delivering `signum` ends the process.
+    pub fn ends_process(&self, signum: u32) -> bool {
+        self.get_handler(signum) == SignalHandler::Default
+            && matches!(default_action(signum), DefaultAction::Terminate | DefaultAction::CoreDump)
+    }
+
     /// Set the handler for a signal. Returns the old handler.
     /// SIGKILL and SIGSTOP cannot have their handlers changed (POSIX).
     /// Per POSIX: setting SIG_IGN discards pending signals; setting SIG_DFL

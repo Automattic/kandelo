@@ -1074,6 +1074,27 @@
       "status": "declaration only; never called"
     },
     {
+      "kind": "function",
+      "linkAllowance": false,
+      "module": "kandelo.signal-poll.v1",
+      "name": "__kandelo_signal_poll_v1",
+      "params": [],
+      "poll_word": {
+        "bytes": 8,
+        "channel_offset": 65616
+      },
+      "required_exports": [
+        {
+          "kind": "function",
+          "name": "__kandelo_signal_poll",
+          "params": [],
+          "results": []
+        }
+      ],
+      "results": [],
+      "status": "declaration only; never called"
+    },
+    {
       "kind": "global",
       "memory64": false,
       "module": "kandelo.continuation-library.v1",
