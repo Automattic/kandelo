@@ -1070,6 +1070,83 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     expect(cases.map(([statement], index) => [statement, reported[index]])).toEqual(cases);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names the pattern and flags it refuses, and marks the whole literal in
+  // the source. Node's REPL prints both. The expected values are those host
+  // Node 26.5 reports for the same patterns and sources.
+  it("reports invalid regular expressions in V8's words", async () => {
+    const patterns: [args: [pattern: string, flags?: string | null], error: string][] = [
+      [["("], "SyntaxError: Invalid regular expression: /(/: Unterminated group"],
+      [["a)"], "SyntaxError: Invalid regular expression: /a)/: Unmatched ')'"],
+      [["\\"], "SyntaxError: Invalid regular expression: /\\/: \\ at end of pattern"],
+      [["\\p{x}", "u"], "SyntaxError: Invalid regular expression: /\\p{x}/u: Invalid property name"],
+      [["\\-", "u"], "SyntaxError: Invalid regular expression: /\\-/u: Invalid escape"],
+      [["\\u{", "u"], "SyntaxError: Invalid regular expression: /\\u{/u: Invalid Unicode escape"],
+      [["a**"], "SyntaxError: Invalid regular expression: /a**/: Nothing to repeat"],
+      [["]", "u"], "SyntaxError: Invalid regular expression: /]/u: Lone quantifier brackets"],
+      [["a{2,1}"], "SyntaxError: Invalid regular expression: /a{2,1}/: numbers out of order in {} quantifier"],
+      [["a{1", "u"], "SyntaxError: Invalid regular expression: /a{1/u: Incomplete quantifier"],
+      [["(?<=a)+", "u"], "SyntaxError: Invalid regular expression: /(?<=a)+/u: Invalid quantifier"],
+      [["(?x"], "SyntaxError: Invalid regular expression: /(?x/: Invalid group"],
+      [["(?<a"], "SyntaxError: Invalid regular expression: /(?<a/: Invalid capture group name"],
+      [["(?<a>.)(?<a>.)"], "SyntaxError: Invalid regular expression: /(?<a>.)(?<a>.)/: Duplicate capture group name"],
+      [["\\k", "u"], "SyntaxError: Invalid regular expression: /\\k/u: Invalid named reference"],
+      [["(?<a>.)\\k<b>"], "SyntaxError: Invalid regular expression: /(?<a>.)\\k<b>/: Invalid named capture referenced"],
+      [["[\\p{x}]", "u"], "SyntaxError: Invalid regular expression: /[\\p{x}]/u: Invalid property name in character class"],
+      [["[\\w-a]", "u"], "SyntaxError: Invalid regular expression: /[\\w-a]/u: Invalid character class"],
+      [["[a"], "SyntaxError: Invalid regular expression: /[a/: Unterminated character class"],
+      [["[b-a]"], "SyntaxError: Invalid regular expression: /[b-a]/: Range out of order in character class"],
+      [["[a&&b--c]", "v"], "SyntaxError: Invalid regular expression: /[a&&b--c]/v: Invalid set operation in character class"],
+      [["[(]", "v"], "SyntaxError: Invalid regular expression: /[(]/v: Invalid character in character class"],
+      [["[^\\p{RGI_Emoji}]", "v"], "SyntaxError: Invalid regular expression: /[^\\p{RGI_Emoji}]/v: Negated character class may contain strings"],
+      [["(?ii:a)"], "SyntaxError: Invalid regular expression: /(?ii:a)/: Repeated flag in flag group"],
+      [["(?i--m:a)"], "SyntaxError: Invalid regular expression: /(?i--m:a)/: Multiple dashes in flag group"],
+      [["(?-:a)"], "SyntaxError: Invalid regular expression: /(?-:a)/: Invalid flag group"],
+      [["\\00", "u"], "SyntaxError: Invalid regular expression: /\\00/u: Invalid decimal escape"],
+      [["(", "yigm"], "SyntaxError: Invalid regular expression: /(/gimy: Unterminated group"],
+      [["a/("], "SyntaxError: Invalid regular expression: /a/(/: Unterminated group"],
+      [["é(😀"], "SyntaxError: Invalid regular expression: /é(😀/: Unterminated group"],
+      [["a", "gg"], "SyntaxError: Invalid flags supplied to RegExp constructor 'gg'"],
+      [["a", "uv"], "SyntaxError: Invalid flags supplied to RegExp constructor 'uv'"],
+      [["a", "é"], "SyntaxError: Invalid flags supplied to RegExp constructor 'é'"],
+      [["a", null], "SyntaxError: Invalid flags supplied to RegExp constructor 'null'"],
+      [["a", "5"], "SyntaxError: Invalid flags supplied to RegExp constructor '5'"],
+      [["a", "agb"], "SyntaxError: Invalid flags supplied to RegExp constructor 'agb'"],
+    ];
+    const sources: [source: string, report: string][] = [
+      ["/(/;", "t.js:1\n/(/;\n^^^\n\nSyntaxError: Invalid regular expression: /(/: Unterminated group"],
+      ["x = 1;\n  foo(/a(b/g, 2)", "t.js:2\n  foo(/a(b/g, 2)\n      ^^^^^^\n\nSyntaxError: Invalid regular expression: /a(b/g: Unterminated group"],
+      ["/a/gg", "t.js:1\n/a/gg\n^\n\nSyntaxError: Invalid regular expression flags"],
+      ["/[/", "t.js:1\n/[/\n^\n\nSyntaxError: Invalid regular expression: missing /"],
+      ["new RegExp(\"(\")", "t.js:1\nnew RegExp(\"(\")\n^\n\nSyntaxError: Invalid regular expression: /(/: Unterminated group"],
+      ["'a'.match('(')", "t.js:1\n'a'.match('(')\n    ^\n\nSyntaxError: Invalid regular expression: /(/: Unterminated group"],
+    ];
+    const result = await runNode(
+      `for (const args of ${JSON.stringify(patterns.map(([args]) => args))}) {
+        try {
+          new RegExp(...args);
+          console.log(JSON.stringify("no error"));
+        } catch (error) {
+          console.log(JSON.stringify(String(error)));
+        }
+      }
+      const vm = require("node:vm");
+      for (const source of ${JSON.stringify(sources.map(([source]) => source))}) {
+        try {
+          new vm.Script(source, { filename: "t.js" }).runInThisContext();
+          console.log(JSON.stringify("no error"));
+        } catch (error) {
+          console.log(JSON.stringify(error.stack.split("\\n").slice(0, 5).join("\\n")));
+        }
+      }`,
+      DEFAULT_TIMEOUT,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const reported = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(patterns.map(([args], index) => [args, reported[index]])).toEqual(patterns);
+    expect(sources.map(([source], index) => [source, reported[patterns.length + index]])).toEqual(sources);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 says what JSON.parse expected and where. Node's REPL prints this text
   // (test/parallel/test-repl.js) and programs show it to their users. The
   // expected values are those host Node 26.5 reports for the same texts;

@@ -1,0 +1,216 @@
+# Purpose: report the pattern and the flags of a regular expression that does
+# not parse, and where its literal ends, as facts an embedding can name
+# (js/public/ErrorReport.h, js/src/irregexp/RegExpAPI.cpp,
+# js/src/vm/RegExpObject.cpp).
+#
+# Reason: V8 names the expression in the message, "Invalid regular
+# expression: /(/: Unterminated group", and marks the whole literal in the
+# line of source Node prints. The engine says only "unterminated
+# parenthetical", and the report's line of context is the pattern, not the
+# source. For flags it names the first one refused, where V8 names all of
+# them. Node's REPL shows this text, and its tests check it.
+#
+# Justification: the pattern and the flags are gone once the exception
+# exists; only this code holds them. The engine's own text and position do
+# not change. The words stay in the bridge.
+#
+# Exit: drop when SpiderMonkey's error reports carry the pattern and flags.
+--- a/js/public/ErrorReport.h
++++ b/js/public/ErrorReport.h
+@@ -51,7 +51,10 @@ struct ParserDiagnostic {
+     // Input continued after a complete script, module or standalone function.
+     // For a script or module the token is the first one after its end. For a
+     // standalone function it is the brace that closed the body early.
+-    TrailingInput
++    TrailingInput,
++    // A regular expression's pattern does not parse. |word| is the pattern and
++    // |identifier| its flags. The token is the literal, if it is one.
++    RegularExpression
+   };
+   Origin origin = Origin::None;
+   uint16_t actualToken = UINT16_MAX;
+@@ -504,7 +507,8 @@ extern JS_PUBLIC_API void PrintError(FILE* file,
+  * be empty: |callee| and |parameter| name a function whose argument was
+  * rejected and that parameter's name in its specification ("length",
+  * "maxByteLength"); |holder| and |id| name the object that owns the property
+- * a failed property operation reached, and the property key.
++ * a failed property operation reached, and the property key. For rejected
++ * flags of a regular expression, |parameter| is "flags" and |id| their text.
+  */
+ extern JS_PUBLIC_API bool GetReportingErrorOrigin(
+     JSContext* cx, MutableHandleObject callee, const char** parameter,
+--- a/js/src/irregexp/RegExpAPI.cpp
++++ b/js/src/irregexp/RegExpAPI.cpp
+@@ -11,6 +11,9 @@
+ #include "mozilla/ArrayUtils.h"
+ #include "mozilla/Casting.h"
+ 
++#include <iterator>  // std::size
++#include <utility>   // std::pair
++
+ #include "frontend/FrontendContext.h"  // AutoReportFrontendContext
+ #include "frontend/TokenStream.h"
+ #include "gc/GC.h"
+@@ -28,6 +31,7 @@
+ #include "irregexp/RegExpNativeMacroAssembler.h"
+ #include "irregexp/RegExpShim.h"
+ #include "jit/JitCommon.h"
++#include "js/CharacterEncoding.h"  // JS::CharsToNewUTF8CharsZ
+ #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin, JS::ColumnNumberOffset
+ #include "js/friend/ErrorMessages.h"  // JSMSG_*
+ #include "js/friend/StackLimits.h"    // js::ReportOverRecursed
+@@ -188,13 +192,64 @@ static JS::ColumnNumberOffset ComputeColumnOffset(const char16_t* begin,
+       AssertedCast<uint32_t>(unicode::CountUTF16CodeUnits(begin, end)));
+ }
+ 
++// Records the pattern and its flags, which an embedding may name in its own
++// text for the error, and the extent of a literal, whose start the parser
++// gives. A literal has no line break, so it ends on the line it starts on.
++template <typename CharT>
++static bool FillPatternDiagnostic(FrontendContext* fc,
++                                  mozilla::Maybe<uint32_t> line,
++                                  mozilla::Maybe<JS::ColumnNumberOneOrigin> column,
++                                  JS::RegExpFlags flags, CharT* start,
++                                  size_t length,
++                                  JS::ParserDiagnostic* diagnostic) {
++  static constexpr std::pair<uint8_t, char> kFlags[] = {
++      {JS::RegExpFlag::HasIndices, 'd'},  {JS::RegExpFlag::Global, 'g'},
++      {JS::RegExpFlag::IgnoreCase, 'i'},  {JS::RegExpFlag::Multiline, 'm'},
++      {JS::RegExpFlag::DotAll, 's'},      {JS::RegExpFlag::Unicode, 'u'},
++      {JS::RegExpFlag::UnicodeSets, 'v'}, {JS::RegExpFlag::Sticky, 'y'},
++  };
++  char text[std::size(kFlags) + 1];
++  size_t count = 0;
++  for (const auto& [flag, letter] : kFlags) {
++    if (flags.value() & flag) {
++      text[count++] = letter;
++    }
++  }
++  text[count] = '\0';
++
++  diagnostic->origin = JS::ParserDiagnostic::Origin::RegularExpression;
++  diagnostic->ownedIdentifier.reset(js_pod_malloc<char>(count + 1));
++  if (!diagnostic->ownedIdentifier) {
++    ReportOutOfMemory(fc);
++    return false;
++  }
++  memcpy(diagnostic->ownedIdentifier.get(), text, count + 1);
++  diagnostic->identifier = diagnostic->ownedIdentifier.get();
++  diagnostic->ownedWord.reset(
++      JS::CharsToNewUTF8CharsZ(fc->getAllocator(),
++                               mozilla::Range<const CharT>(start, length))
++          .c_str());
++  if (!diagnostic->ownedWord) {
++    return false;
++  }
++  diagnostic->word = diagnostic->ownedWord.get();
++  if (line.isSome()) {
++    diagnostic->tokenLine = diagnostic->tokenEndLine = *line;
++    diagnostic->tokenColumn = column->oneOriginValue();
++    diagnostic->tokenEndColumn =
++        diagnostic->tokenColumn + uint32_t(length + 2 + count);
++  }
++  return true;
++}
++
+ // This function is varargs purely so it can call ReportCompileErrorLatin1.
+ // We never call it with additional arguments.
+ template <typename CharT>
+ static void ReportSyntaxError(TokenStreamAnyChars& ts,
+                               mozilla::Maybe<uint32_t> line,
+                               mozilla::Maybe<JS::ColumnNumberOneOrigin> column,
+-                              RegExpCompileData& result, CharT* start,
++                              RegExpCompileData& result,
++                              JS::RegExpFlags flags, CharT* start,
+                               size_t length, ...) {
+   MOZ_ASSERT(line.isSome() == column.isSome());
+ 
+@@ -240,6 +295,11 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
+     }
+   }
+ 
++  if (!FillPatternDiagnostic(ts.context(), line, column, flags, start, length,
++                             &err.parserDiagnostic)) {
++    return;
++  }
++
+   // For most error reporting, the line of context derives from the token
+   // stream.  So when location information doesn't come from the token
+   // stream, we can't give a line of context.  But here the "line of context"
+@@ -289,13 +349,13 @@ static void ReportSyntaxError(TokenStreamAnyChars& ts,
+ 
+ static void ReportSyntaxError(TokenStreamAnyChars& ts,
+                               RegExpCompileData& result,
+-                              Handle<JSAtom*> pattern) {
++                              JS::RegExpFlags flags, Handle<JSAtom*> pattern) {
+   JS::AutoCheckCannotGC nogc_;
+   if (pattern->hasLatin1Chars()) {
+-    ReportSyntaxError(ts, Nothing(), Nothing(), result,
++    ReportSyntaxError(ts, Nothing(), Nothing(), result, flags,
+                       pattern->latin1Chars(nogc_), pattern->length());
+   } else {
+-    ReportSyntaxError(ts, Nothing(), Nothing(), result,
++    ReportSyntaxError(ts, Nothing(), Nothing(), result, flags,
+                       pattern->twoByteChars(nogc_), pattern->length());
+   }
+ }
+@@ -328,7 +388,7 @@ bool CheckPatternSyntax(js::LifoAlloc& alloc, JS::NativeStackLimit stackLimit,
+   JS::AutoAssertNoGC nogc;
+   if (!CheckPatternSyntaxImpl(alloc, stackLimit, chars.begin().get(),
+                               chars.length(), flags, &result, nogc)) {
+-    ReportSyntaxError(ts, line, column, result, chars.begin().get(),
++    ReportSyntaxError(ts, line, column, result, flags, chars.begin().get(),
+                       chars.length());
+     return false;
+   }
+@@ -344,7 +404,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
+     if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
+                                 pattern->latin1Chars(nogc), pattern->length(),
+                                 flags, &result, nogc)) {
+-      ReportSyntaxError(ts, result, pattern);
++      ReportSyntaxError(ts, result, flags, pattern);
+       return false;
+     }
+     return true;
+@@ -352,7 +412,7 @@ bool CheckPatternSyntax(JSContext* cx, JS::NativeStackLimit stackLimit,
+   if (!CheckPatternSyntaxImpl(cx->tempLifoAlloc(), stackLimit,
+                               pattern->twoByteChars(nogc), pattern->length(),
+                               flags, &result, nogc)) {
+-    ReportSyntaxError(ts, result, pattern);
++    ReportSyntaxError(ts, result, flags, pattern);
+     return false;
+   }
+   return true;
+@@ -786,7 +846,7 @@ bool CompilePattern(JSContext* cx, MutableHandleRegExpShared re,
+       AutoReportFrontendContext fc(cx);
+       JS::CompileOptions options(cx);
+       DummyTokenStream dummyTokenStream(&fc, options);
+-      ReportSyntaxError(dummyTokenStream, data, pattern);
++      ReportSyntaxError(dummyTokenStream, data, flags, pattern);
+       return false;
+     }
+   }
+--- a/js/src/vm/RegExpObject.cpp
++++ b/js/src/vm/RegExpObject.cpp
+@@ -29,6 +29,7 @@
+ #include "vm/RegExpStatics.h"
+ #include "vm/StringType.h"
+ 
++#include "vm/JSAtomUtils-inl.h"  // js::AtomToId
+ #include "vm/JSContext-inl.h"
+ #include "vm/JSObject-inl.h"
+ #include "vm/NativeObject-inl.h"
+@@ -1172,6 +1173,13 @@ bool js::ParseRegExpFlags(JSContext* cx, JSString* flagStr,
+     if (!utf8) {
+       return false;
+     }
++    // The error text names only the first flag refused; let an embedding see
++    // all of them.
++    JSAtom* text = AtomizeString(cx, linear);
++    if (!text) {
++      return false;
++    }
++    AutoErrorOrigin origin(cx, nullptr, "flags", nullptr, AtomToId(text));
+     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
+                              JSMSG_BAD_REGEXP_FLAG, utf8.get());
+     return false;

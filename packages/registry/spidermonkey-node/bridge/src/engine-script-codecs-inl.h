@@ -361,14 +361,52 @@ const char* NodeParserMessage(const JSErrorReport& report) {
     default: return nullptr;
   }
 }
+// V8's words for a pattern that does not parse. The engine uses V8's parser,
+// so each of its errors is one of V8's.
+// https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/regexp/regexp-error.h
+const char* NodeRegExpMessage(unsigned number) {
+  switch (number) {
+    case JSMSG_MISSING_PAREN: return "Unterminated group";
+    case JSMSG_UNMATCHED_RIGHT_PAREN: return "Unmatched ')'";
+    case JSMSG_ESCAPE_AT_END_OF_REGEXP: return "\\ at end of pattern";
+    case JSMSG_INVALID_PROPERTY_NAME: return "Invalid property name";
+    case JSMSG_INVALID_IDENTITY_ESCAPE: return "Invalid escape";
+    case JSMSG_INVALID_DECIMAL_ESCAPE: return "Invalid decimal escape";
+    case JSMSG_INVALID_UNICODE_ESCAPE: return "Invalid Unicode escape";
+    case JSMSG_NOTHING_TO_REPEAT: return "Nothing to repeat";
+    case JSMSG_RAW_BRACKET_IN_REGEXP: return "Lone quantifier brackets";
+    case JSMSG_NUMBERS_OUT_OF_ORDER: return "numbers out of order in {} quantifier";
+    case JSMSG_INCOMPLETE_QUANTIFIER: return "Incomplete quantifier";
+    case JSMSG_INVALID_QUANTIFIER: return "Invalid quantifier";
+    case JSMSG_INVALID_GROUP: return "Invalid group";
+    case JSMSG_REPEATED_FLAG: return "Repeated flag in flag group";
+    case JSMSG_INVALID_FLAG_GROUP: return "Invalid flag group";
+    case JSMSG_MULTIPLE_FLAG_DASHES: return "Multiple dashes in flag group";
+    case JSMSG_TOO_MANY_PARENS: return "Too many captures";
+    case JSMSG_INVALID_CAPTURE_NAME: return "Invalid capture group name";
+    case JSMSG_DUPLICATE_CAPTURE_NAME: return "Duplicate capture group name";
+    case JSMSG_INVALID_NAMED_REF: return "Invalid named reference";
+    case JSMSG_INVALID_NAMED_CAPTURE_REF: return "Invalid named capture referenced";
+    case JSMSG_INVALID_CLASS_PROPERTY_NAME: return "Invalid property name in character class";
+    case JSMSG_RANGE_WITH_CLASS_ESCAPE: return "Invalid character class";
+    case JSMSG_UNTERM_CLASS: return "Unterminated character class";
+    case JSMSG_BAD_CLASS_RANGE: return "Range out of order in character class";
+    case JSMSG_INVALID_CLASS_SET_OP: return "Invalid set operation in character class";
+    case JSMSG_INVALID_CHAR_IN_CLASS: return "Invalid character in character class";
+    case JSMSG_NEGATED_CLASS_WITH_STR: return "Negated character class may contain strings";
+    default: return nullptr;
+  }
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
 // position; the line of context is kept only while it still holds that token.
-// A tokenizer error takes V8's words at the engine's position. Other reports
-// keep the engine's words and position.
+// A tokenizer error takes V8's words at the engine's position. An invalid
+// pattern is named with its flags, at its literal if it has one. Other
+// reports keep the engine's words and position.
 bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
-  const auto& diagnostic = report->parserDiagnostic;
+  using Origin = JS::ParserDiagnostic::Origin;
+  auto& diagnostic = report->parserDiagnostic;
   std::string message;
   try {
     const auto fill = [](const char* format, const char* argument) {
@@ -380,9 +418,14 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
     // A private name used twice has its own number in the engine.
     if ((report->errorNumber == JSMSG_REDECLARED_VAR ||
          report->errorNumber == JSMSG_MISMATCHED_PLACEMENT) &&
-        diagnostic.origin == JS::ParserDiagnostic::Origin::Redeclaration &&
+        diagnostic.origin == Origin::Redeclaration &&
         diagnostic.identifier) {
       message = fill(node_diagnostics::kRedeclaration, diagnostic.identifier);
+    } else if (diagnostic.origin == Origin::RegularExpression) {
+      const char* reason = NodeRegExpMessage(report->errorNumber);
+      if (!reason) return true;
+      message = std::string("Invalid regular expression: /") + diagnostic.word + "/" +
+                diagnostic.identifier + ": " + reason;
     } else if (NodeReportsUnexpectedToken(*report)) {
       const auto token = NodeUnexpectedToken(diagnostic);
       std::string text;
@@ -414,6 +457,14 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
   }
   std::memcpy(owned.get(), message.c_str(), message.size() + 1);
   report->replaceOwnedMessage(owned.release());
+  // The engine's line of context for a pattern is the pattern, not the source.
+  if (diagnostic.origin == Origin::RegularExpression) report->clearLinebuf();
+  // V8's scanner stops at the start of a literal it cannot read to its end.
+  if (diagnostic.tokenLine && (report->errorNumber == JSMSG_UNTERMINATED_REGEXP ||
+                               report->errorNumber == JSMSG_BAD_REGEXP_FLAG)) {
+    diagnostic.tokenEndLine = diagnostic.tokenLine;
+    diagnostic.tokenEndColumn = diagnostic.tokenColumn + 1;
+  }
   if (diagnostic.tokenLine) {
     const int64_t shift = int64_t(diagnostic.tokenColumn) -
                           int64_t(report->column.oneOriginValue());
