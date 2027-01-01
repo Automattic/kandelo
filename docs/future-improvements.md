@@ -2049,6 +2049,17 @@ lists the report format names; some of those fields come from V8 today and
 need SpiderMonkey or bridge equivalents. Implement them once Node core
 compatibility is close, then drop the refusal in patch 0012.
 
+### Share a native addon's memory with JavaScript
+
+`node_api_create_external_sharedarraybuffer` returns
+`napi_no_external_buffers_allowed` (spidermonkey-node patch 0025), as Node
+does when V8 is built with its sandbox. An addon can still create an ordinary
+`ArrayBuffer` over its own memory. SpiderMonkey keeps a shared buffer's bytes
+and its reference count in one allocation, so it cannot adopt a block the
+addon owns. Supporting it needs a shared raw buffer in the engine that points
+at outside memory and runs the addon's finalizer when the last reference in
+any thread is dropped. Then drop patch 0025.
+
 ### Engine call-stack exhaustion is still uncatchable
 
 The linear-memory shadow stack now has a per-thread overflow check. See

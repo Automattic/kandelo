@@ -8,6 +8,7 @@
 #define KANDELO_NODE_ENGINE_NO_SNAPSHOT_REHASH 1
 #define KANDELO_NODE_ENGINE_NO_ISOLATE_STATS_DUMP 1
 #define KANDELO_NODE_ENGINE_NO_REPORT_DATA 1
+#define KANDELO_NODE_ENGINE_NO_EXTERNAL_SHARED_MEMORY 1
 
 namespace kandelo::node::engine {
 // Node's C++ interface needs a compile-time bound in UTF-16 code units.

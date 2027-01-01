@@ -1,0 +1,28 @@
+# Purpose: refuse to create a SharedArrayBuffer over memory a native addon
+# owns.
+#
+# Reason: node_api_create_external_sharedarraybuffer wraps the addon's
+# memory without copying it. SpiderMonkey's shared buffers always own their
+# memory, with a reference count beside the bytes, so the engine cannot
+# adopt the addon's block, and the process aborted.
+#
+# Justification: Node returns napi_no_external_buffers_allowed from this
+# function when V8 is built with its sandbox, which cannot adopt outside
+# memory either. Addons already have to handle that status. The function
+# must not copy instead: the addon expects both sides to see one block.
+#
+# Exit: drop when the engine can create a shared buffer over outside memory
+# (docs/future-improvements.md, "Share a native addon's memory with
+# JavaScript").
+--- a/src/js_native_api_v8.cc
++++ b/src/js_native_api_v8.cc
+@@ -3149,7 +3149,8 @@
+                                            napi_value* result) {
+   NAPI_PREAMBLE(env);
+   CHECK_ARG(env, result);
+-#ifdef V8_ENABLE_SANDBOX
++#if defined(V8_ENABLE_SANDBOX) ||                                              \
++    defined(KANDELO_NODE_ENGINE_NO_EXTERNAL_SHARED_MEMORY)
+   return napi_set_last_error(env, napi_no_external_buffers_allowed);
+ #else
+   struct FinalizerData {
