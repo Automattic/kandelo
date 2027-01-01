@@ -120,7 +120,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node/worker-initialization";
-import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node/worker-code-cache";
+import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, NODE_WORKER_CODE_ROOM, type NodeWorkerCode } from "./node/worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { nodeWorkerCompiled, nodeWorkerSource, type NodeWorkerFile } from "./node/worker-files";
 import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
@@ -340,7 +340,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         : null;
       this._programCode = entry === null ? false : {
         entry: fileURLToPath(entry),
-        cache: createNodeWorkerCodeCache(statSync(entry).size),
+        cache: createNodeWorkerCodeCache(NODE_WORKER_CODE_ROOM * statSync(entry).size),
       };
     }
     return this._programCode || null;
