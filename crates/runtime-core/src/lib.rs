@@ -80,6 +80,7 @@ pub mod input;
 pub mod ipc;
 pub mod ipc_wire;
 pub mod kernel_file_mapping;
+pub mod kernel_memory;
 pub mod private_mapping;
 pub mod kifs_v3;
 pub mod klogctl;

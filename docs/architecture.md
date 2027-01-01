@@ -3402,8 +3402,11 @@ paths to mounts and fails cross-mount operations (`rename`, `link`) with
 
 Scratch files retain 64-bit logical lengths and offsets. Writing beyond EOF
 or growing a file with `ftruncate` leaves a hole that reads back as zero;
-only written blocks occupy kernel memory. Mount byte limits continue to
-account for the logical size of the files they bound.
+it occupies no kernel memory. The rest is in pieces of up to 64 KiB
+(`crates/runtime-core/src/tmpfs/file.rs`): one buffer for the whole file would
+double its capacity as the file grows, and hold the old and the new buffer at
+once while it moves. Mount byte limits continue to account for the logical size
+of the files they bound.
 
 Because every authority is in the kernel or reached through it, permission
 checks, `nosuid`, sticky directories, `O_EXCL`, FIFOs and AF_UNIX socket nodes
@@ -3588,8 +3591,18 @@ in memory already is changed in place, so the memory follows the size of what
 changed. A block and an index page take only as much of it as they have
 contents (`redo_journal/kept.rs` beside it): a file of 100 bytes takes about
 100 bytes and its records. Nothing in memory has a checksum. As on a new saved
-computer, there is room for 1 GiB, or what the image declares if that is more. A
-write that finds no memory fails and changes nothing.
+computer, there is room for 1 GiB, or what the image declares if that is more,
+but no more than the kernel's memory has.
+
+These changes and the scratch mounts share what is free of that memory, and
+`statfs` reports it for each (`crates/runtime-core/src/kernel_memory.rs`). Files
+leave an eighth of the memory to the rest of the kernel, most of whose
+allocations cannot fail: when one does, every program in the machine ends. A
+write past that, or a new file, first makes the kernel give up the archive
+members it keeps decoded, and then fails with `ENOSPC` and changes nothing. What
+a file has already can still change. The kernel's allocator counts what is in
+use. It grows the memory by at least 1 MiB at a time, because each growth costs
+the engine about 0.1 ms.
 
 The kernel's memory never shrinks, and `exec` needs as much in one piece as the
 program has bytes. After files were deleted, their memory is free but other
@@ -4145,8 +4158,8 @@ writes: without it, a machine that ran several large compilers in turn filled
 its memory with programs it no longer ran. A member moves out of that cache
 into its file when the file is materialized, so one copy of the member stays
 resident, not two. A read of a member too large to keep, or that the kernel
-heap cannot hold, decodes only what it asks for. When the heap cannot hold a
-file that must be materialized, the operation fails with `ENOMEM`; the kernel
+heap cannot hold, decodes only what it asks for. When there is no room for a
+file that must be materialized, the operation fails with `ENOSPC`; the kernel
 survives and a later one can succeed once memory is free.
 Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
@@ -4161,9 +4174,9 @@ host's temporary directory on Node, or an OPFS scratch file in the browser. That
 consume host storage (and browser origin quota) without reducing guest `df`
 availability. Copying the content into a guest-owned file or modifying a
 lazy file charges the resulting guest allocation normally. (The scratch
-store is the kernel's resolved-resource store, below.) Ephemeral rootfs
-and unlimited scratch mounts currently report nominal, constant capacity and
-free space; they do not measure live allocation or available host memory.
+store is the kernel's resolved-resource store, below.) An ephemeral root and
+unlimited scratch mounts report as free what files may still take of the
+kernel's memory.
 
 Persistent digest-declared reads do not turn deferred descriptors into embedded
 file content. A deferred resource belongs to the kernel from its first

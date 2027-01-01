@@ -66,6 +66,9 @@ mod wasm {
     /// What [`KernelPages`] adds at once. See [`KernelAllocator::allocate`].
     static MOST_PAGES: AtomicUsize = AtomicUsize::new(usize::MAX);
 
+    /// 1 MiB.
+    const GROWTH_PAGES: usize = 16;
+
     // SAFETY: as dlmalloc's own Wasm backend: regions are fresh pages (or the
     // linker's unused heap, handed out once) and are never released.
     unsafe impl dlmalloc::Allocator for KernelPages {
@@ -77,11 +80,21 @@ mod wasm {
             if size != 0 && base != 0 && end > base && end - base >= size
                 && !LINKER_HEAP_DONATED.swap(true, Ordering::Relaxed)
             {
+                // Nothing below the heap is ever free.
+                crate::kernel_memory::count_use(base, 0);
                 return (base as *mut u8, end - base, 0);
             }
             let page_size = self.page_size();
-            let pages = size.div_ceil(page_size).min(MOST_PAGES.load(Ordering::Relaxed));
-            let previous = crate::memory_grow::grow(pages);
+            let needed = size.div_ceil(page_size).min(MOST_PAGES.load(Ordering::Relaxed));
+            // One growth costs the engine about 0.1 ms, however large it is:
+            // too much for each 64 KiB of a file. Near the end of the memory,
+            // only what is needed may still fit.
+            let mut pages = needed.max(GROWTH_PAGES);
+            let mut previous = crate::memory_grow::grow(pages);
+            if previous == usize::MAX && pages != needed {
+                pages = needed;
+                previous = crate::memory_grow::grow(pages);
+            }
             if previous == usize::MAX {
                 return (core::ptr::null_mut(), 0, 0);
             }
@@ -146,9 +159,17 @@ mod wasm {
         }
 
         /// See [`crate::heap_growth`].
-        fn allocate(&self, bytes: usize, mut allocate: impl FnMut(&mut Dlmalloc<KernelPages>) -> *mut u8) -> *mut u8 {
+        fn allocate(&self, bytes: usize, allocate: impl FnMut(&mut Dlmalloc<KernelPages>) -> *mut u8) -> *mut u8 {
             let _guard = self.lock();
-            // SAFETY: the guard serializes every access.
+            let allocation = self.allocate_locked(bytes, allocate);
+            if !allocation.is_null() {
+                crate::kernel_memory::count_use(chunk(bytes), 0);
+            }
+            allocation
+        }
+
+        fn allocate_locked(&self, bytes: usize, mut allocate: impl FnMut(&mut Dlmalloc<KernelPages>) -> *mut u8) -> *mut u8 {
+            // SAFETY: the caller's guard serializes every access.
             let allocator = unsafe { &mut *self.allocator.get() };
             let most = runtime_core::computer_start::kernel_pages();
             if let Some((times, pages)) = crate::heap_growth::pieces(bytes, crate::memory_grow::pages, most) {
@@ -176,6 +197,14 @@ mod wasm {
         }
     }
 
+    /// What dlmalloc takes from the heap for `size` bytes: two words' multiple
+    /// that also holds the word before it.
+    const fn chunk(size: usize) -> usize {
+        const WORD: usize = size_of::<usize>();
+        let bytes = size.saturating_add(3 * WORD - 1) & !(2 * WORD - 1);
+        if bytes < 4 * WORD { 4 * WORD } else { bytes }
+    }
+
     unsafe impl GlobalAlloc for KernelAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             self.allocate(layout.size(), |allocator| unsafe { allocator.malloc(layout.size(), layout.align()) })
@@ -186,6 +215,7 @@ mod wasm {
             unsafe {
                 (&mut *self.allocator.get()).free(ptr, layout.size(), layout.align());
             }
+            crate::kernel_memory::count_use(0, chunk(layout.size()));
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -194,9 +224,13 @@ mod wasm {
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let _guard = self.lock();
-            unsafe {
+            let moved = unsafe {
                 (&mut *self.allocator.get()).realloc(ptr, layout.size(), layout.align(), new_size)
+            };
+            if !moved.is_null() {
+                crate::kernel_memory::count_use(chunk(new_size), chunk(layout.size()));
             }
+            moved
         }
     }
 
