@@ -1,0 +1,1 @@
+**An image can have Homebrew packages as its own system files.** `cargo xtask vfs-image lay-out-kegs` turns installed formulae into archives that load on first use, with their files in `/usr`, `/etc` and `/var` rather than in Homebrew's Cellar, and changes the paths the programs were built with. A `brew` in such an image starts empty and installs into `/usr/local` as usual.

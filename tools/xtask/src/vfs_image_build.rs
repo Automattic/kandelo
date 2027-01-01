@@ -24,6 +24,7 @@ mod file_list_size;
 pub(crate) mod image_file;
 mod image_tree;
 mod inherit;
+pub(crate) mod kegs;
 pub(crate) mod layout;
 mod lazy_state;
 mod materialize;
