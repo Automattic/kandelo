@@ -169,6 +169,21 @@ inline const char* UnexpectedTokenMessage(UnexpectedToken token, bool strict) {
   }
   return "Unexpected token '{0}'";
 }
+// V8's scanner words the source it cannot read as a token, as in
+// Scanner::ScanSingleToken and ParserBase::ReportUnexpectedTokenAt: most
+// such source is an invalid or unexpected token, and some has its own text.
+// https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/common/message-template.h
+inline constexpr char kInvalidOrUnexpectedToken[] = "Invalid or unexpected token";
+inline constexpr char kUnterminatedRegExp[] = "Invalid regular expression: missing /";
+inline constexpr char kMalformedRegExpFlags[] = "Invalid regular expression flags";
+inline constexpr char kUnterminatedTemplateExpr[] = "Missing } in template expression";
+inline constexpr char kInvalidHexEscapeSequence[] = "Invalid hexadecimal escape sequence";
+inline constexpr char kInvalidUnicodeEscapeSequence[] = "Invalid Unicode escape sequence";
+inline constexpr char kUndefinedUnicodeCodePoint[] = "Undefined Unicode code-point";
+inline constexpr char kTrailingNumericSeparator[] =
+    "Numeric separators are not allowed at the end of numeric literals";
+inline constexpr char kContinuousNumericSeparator[] =
+    "Only one underscore is allowed as numeric separator";
 // {0} is the declared name.
 inline constexpr char kRedeclaration[] = "Identifier '{0}' has already been declared";
 // Pinned V8 generated keyword lookup's escaped hard and strict token groups:
