@@ -182,6 +182,7 @@ template<class T> std::unique_ptr<Data> CloneWrapper(Isolate* isolate,std::uniqu
   if constexpr(std::is_same_v<T,Context>)return std::make_unique<Context>(isolate,std::move(cell));
   else return std::make_unique<T>(std::move(cell),&CloneWrapper<T>);
 }
+struct ExplicitContext;
 struct Frame {
   JSContext* cx;
   JS::RootedObject realm;
@@ -197,6 +198,8 @@ struct Frame {
   std::vector<std::unique_ptr<Context>> contexts;
   std::vector<std::unique_ptr<SpanOwner>> spans;
   std::vector<std::shared_ptr<void>> storage;
+  // What Context::Enter and Context::Exit changed and did not change back.
+  std::vector<std::shared_ptr<ExplicitContext>> explicitContexts;
   Frame* previous;
   inline static thread_local Frame* current = nullptr;
   Frame(JSContext* cx, JS::HandleObject realm, std::shared_ptr<State> state,
@@ -665,6 +668,28 @@ Context::Scope::Scope(Local<Context> context) {
   CHECK(JS_IsGlobalObject(global));data_=std::make_unique<ContextScopeData>(frame,global);
 }
 Context::Scope::~Scope()=default;
+struct ExplicitContext {
+  Frame& frame;
+  JS::PersistentRootedObject context,previous;
+  JSAutoNullableRealm realm;
+  const bool entered;
+  ExplicitContext(Frame& input,JSObject* subject,bool enter)
+    :frame(input),context(input.cx,subject),previous(input.cx,input.realm),
+     realm(input.cx,enter?subject:nullptr),entered(enter){frame.realm=enter?subject:nullptr;}
+  ~ExplicitContext(){frame.realm=previous;}
+};
+// Undo the innermost change to `global` that had the other direction, or make
+// a new one. Changes nest as scopes do, so they are undone in that order.
+static void ChangeContext(Local<Context> context,bool enter){
+  auto& frame=Current(context->isolate);JS::RootedObject global(frame.cx,&context->cell().value.toObject());
+  CHECK(JS_IsGlobalObject(global));
+  if(!enter&&JS::CurrentGlobalOrNull(frame.cx)!=global)Crash("Cannot exit a context that is not current");
+  auto& changes=frame.explicitContexts;
+  if(!changes.empty()&&changes.back()->context==global&&changes.back()->entered!=enter){changes.pop_back();return;}
+  changes.push_back(std::make_shared<ExplicitContext>(frame,global,enter));
+}
+void Context::Enter(){ChangeContext(Local<Context>(this),true);}
+void Context::Exit(){ChangeContext(Local<Context>(this),false);}
 Local<Object> Context::Global() {
   auto& frame=Current(isolate);JS::RootedValue value(frame.cx,cell().value);
   // V8 answers this with no context entered, and Node relies on it: its
@@ -948,6 +973,14 @@ void String::WriteV2(Isolate* isolate, size_t start, size_t length, uint16_t* ou
   else if(length)std::memcpy(output, view.data16()+start, length*sizeof(uint16_t));
   if(flags&WriteFlags::kNullTerminate)output[length]=0;
 }
+String::Utf8Value::Utf8Value(Isolate* isolate,Local<v8::Value> value){
+  if(value.IsEmpty())return;
+  HandleScope scope(isolate);TryCatch ignored(isolate);Local<String> text;
+  if(value->IsString())text=value.As<String>();
+  else if(!value->ToString(isolate->GetCurrentContext()).ToLocal(&text))return;
+  length_=text->Utf8LengthV2(isolate);text_=std::make_unique<char[]>(length_+1);
+  text->WriteUtf8V2(isolate,text_.get(),length_+1,WriteFlags::kNullTerminate|WriteFlags::kReplaceInvalidUtf8);
+}
 size_t String::WriteUtf8V2(Isolate* isolate,char* output,size_t length,int flags,size_t* processed)const{
   auto& frame=Current(isolate);CheckNativePrimitiveAccess(frame);
   CHECK((output||!length)&&(!(flags&WriteFlags::kNullTerminate)||length));
@@ -1079,6 +1112,9 @@ struct SpanOwner {
 namespace v8 {
 void SetTraceFieldCount(JSObject*,int);
 Frame::~Frame() {
+  // V8 lets a context entered in one callback stay entered after it. Here a
+  // callback's caller goes on in its own realm, so that cannot work.
+  if(!explicitContexts.empty())Crash("A native callback returned with a context entered or exited");
   if(state->cppHeap&&!JS::RuntimeHeapIsCollecting())state->cppHeap->DrainRetired();
   current=previous;
 }

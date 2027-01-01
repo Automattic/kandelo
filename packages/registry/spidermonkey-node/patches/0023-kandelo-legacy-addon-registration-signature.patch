@@ -18,7 +18,7 @@
  
  // We cannot use __POSIX__ in this header because that's only defined when
  // building Node.js.
-@@ -1364,21 +1367,80 @@
+@@ -1364,21 +1367,84 @@
    NODE_CTOR_PREFIX void fn(void)
  #endif
  
@@ -39,6 +39,10 @@
 +    initialize(exports, module, priv);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule, void*>) {
 +    initialize(exports, module.As<v8::Object>(), priv);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, v8::Local<v8::Context>>) {
++    // Only NODE_MODULE_CONTEXT_AWARE has a context to give. The native cast
++    // passes a null priv here, which the initializer sees as an empty handle.
++    initialize(exports, module, v8::Local<v8::Context>());
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule>) {
 +    initialize(exports, module);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule>) {

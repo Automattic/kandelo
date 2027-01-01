@@ -11,6 +11,8 @@ struct NativeAllocation {
   NativeDestroy destroy=nullptr;
   AllocationPhase phase=AllocationPhase::Constructing;
   JS::Heap<JSObject*> wrapper{nullptr};
+  // Published once a JS object wraps it, which Node's own classes do inside
+  // their constructors and addons do after MakeGarbageCollected returns.
   bool published=false,finalized=false;
   const std::thread::id foreground=std::this_thread::get_id();
   void AssertForeground()const{CHECK(foreground==std::this_thread::get_id());}
@@ -43,16 +45,21 @@ void TraceNativeAllocation(JSTracer* tracer,NativeAllocation& record){
   // SpiderMonkey may trace on a parallel GC thread while the mutator is
   // stopped. These original Trace methods only enumerate barriered edges;
   // native mutation, weak death and destruction remain on the owner thread.
-  if(!record.published||(record.phase!=AllocationPhase::Constructing&&record.phase!=AllocationPhase::Live))return;
-  JS::TraceEdge(tracer,&record.wrapper,"Node native wrapper association");
+  if(record.phase!=AllocationPhase::Live&&(record.phase!=AllocationPhase::Constructing||!record.published))return;
+  if(record.published)JS::TraceEdge(tracer,&record.wrapper,"Node native wrapper association");
   const RootTraceContext context{tracer};
   cppgc::Visitor visitor(context);
   record.trace(record.storage, &visitor);
 }
-void TraceNativeConstructionRoots(JSTracer* tracer,void* raw){
+// Objects that only native code can reach yet. V8 finds a pointer to one by
+// scanning the native stack. SpiderMonkey does not scan Wasm locals, so an
+// object that nothing has wrapped stays alive until it is wrapped or the heap
+// ends: an addon that never wraps one keeps its memory, and never reads freed
+// memory.
+void TraceNativeOnlyRoots(JSTracer* tracer,void* raw){
   auto& heap=*static_cast<NativeCppHeap*>(raw);
   for(auto& record:heap.records)
-    if(record->phase==AllocationPhase::Constructing)TraceNativeAllocation(tracer,*record);
+    if(record->phase==AllocationPhase::Constructing||!record->published)TraceNativeAllocation(tracer,*record);
 }
 void RetireNativeAllocation(NativeAllocation& record){
   record.AssertForeground();
@@ -100,7 +107,7 @@ cppgc::AllocationHandle& CppHeap::GetAllocationHandle(){
 bool CppHeap::AttachToIsolate(Isolate* isolate){
   auto& heap=*data_;heap.AssertForeground();CHECK(!heap.cx&&!heap.terminated);
   auto state=isolate->owner.lock();CHECK(state&&state->cx==js::TlsContext.get()&&!state->cppHeap);
-  if(!JS_AddExtraGCRootsTracer(state->cx,TraceNativeConstructionRoots,&heap)){
+  if(!JS_AddExtraGCRootsTracer(state->cx,TraceNativeOnlyRoots,&heap)){
     JS_ReportOutOfMemory(state->cx);return false;
   }
   heap.cx=state->cx;heap.isolate=isolate;state->cppHeap=this;return true;
@@ -145,7 +152,7 @@ void CppHeap::DrainRetired(){
     // Keep a native-only tombstone while the dead JS wrapper still contains its
     // association. Its later finalizer must never dereference a freed record.
     heap.records.remove_if([](const auto& record){
-      return record->phase==AllocationPhase::Destroyed&&record->finalized;
+      return record->phase==AllocationPhase::Destroyed&&(record->finalized||!record->published);
     });
   }while(heap.retirementPending);
 }
@@ -168,7 +175,7 @@ void CppHeap::Terminate(){
   JS::PrepareForFullGC(heap.cx);
   JS::NonIncrementalGC(heap.cx,JS::GCOptions::Shrink,JS::GCReason::API);
   DrainRetired();CHECK(heap.records.empty()&&heap.objectBytes==0);
-  JS_RemoveExtraGCRootsTracer(heap.cx,TraceNativeConstructionRoots,&heap);
+  JS_RemoveExtraGCRootsTracer(heap.cx,TraceNativeOnlyRoots,&heap);
   auto state=heap.isolate->owner.lock();CHECK(state&&state->cppHeap==this);
   state->cppHeap=nullptr;heap.cx=nullptr;heap.isolate=nullptr;
 }
@@ -206,7 +213,7 @@ void Object::WrapNativeAllocation(Isolate* isolate,Local<Object> input,Wrappable
   CHECK(native&&tag==uint16_t(CppHeapPointerTag::kDefaultTag));
   auto record=native->NativeAllocationControl();CHECK(record);
   CHECK(frame.state->cppHeap&&record->heap==frame.state->cppHeap->data_.get());
-  CHECK(record->phase==AllocationPhase::Constructing&&!record->published);
+  CHECK(cppgc::internal::NativeAllocationIsAlive(record)&&!record->published);
   JS::RootedObject wrapper(frame.cx,UnwrapObject(frame.cx,Input(input)));
   CHECK(wrapper&&JS::GetClass(wrapper)==&templateInstanceClass);
   CHECK(JS::GetReservedSlot(wrapper,NativeCppgcAssociation).isUndefined());
@@ -299,7 +306,7 @@ Construction::Construction(AllocationHandle& handle,size_t bytes,size_t alignmen
 }
 void* Construction::Storage()const{return allocation_->storage;}
 void Construction::Complete(){
-  CHECK(currentConstruction==allocation_&&allocation_->published&&!complete_);
+  CHECK(currentConstruction==allocation_&&!complete_);
   CHECK(allocation_->phase==AllocationPhase::Constructing);
   allocation_->phase=AllocationPhase::Live;complete_=true;
 }
