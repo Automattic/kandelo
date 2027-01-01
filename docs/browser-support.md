@@ -3217,13 +3217,17 @@ trust. Adding a package to an image needs only the image recipe and the
 package's entry in the supported set.
 
 The production service worker caches complete native responses under the
-deployment's `vfs-groups/` directory for later reuse. If storing a completed
-response fails, including CacheStorage quota exhaustion, it logs a warning
-and returns the original network response with its Content-Length intact.
-Network and body-read failures still reject; failed, truncated and partial
-responses do not become cached successes. The kernel still verifies the
-image-declared size and digest. A completed download does not promise that
-the browser retained a cache entry or that the asset will work offline.
+deployment's `vfs-groups/` directory for later reuse. It answers with the
+original network response at once, its Content-Length intact, and stores a
+copy beside it. The kernel needs the bytes as they arrive: it gives up on a
+source that is silent for 30 seconds, and the download notice counts them.
+If storing fails, including CacheStorage quota exhaustion, it logs a warning
+and the response goes on. A body that breaks off fails for its reader and is
+not stored, and neither are failed and partial responses. The kernel still
+verifies the image-declared size and digest. When it refuses a body, it asks
+anew, and a copy of the refused body that is stored after that is removed
+again. A completed download does not promise that the browser retained a
+cache entry or that the asset will work offline.
 
 Binaries the browser app imports directly (`@binaries/...`) are the other
 consumer. The Node CLI's literal `optionalBinary` built-ins are consumers

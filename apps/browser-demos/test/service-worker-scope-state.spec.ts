@@ -39,12 +39,14 @@ const cleanupMatrix = [
 let fixtureServer: Server;
 let workerSource = "";
 let groupedWorkerCacheVersion: string | undefined;
+let workerPrelude = "";
 
 type LazyAssetResponse =
   | { kind: "ok"; body: string }
   | { kind: "failed"; body: string }
   | { kind: "partial"; body: string }
-  | { kind: "truncated"; body: string };
+  | { kind: "truncated"; body: string }
+  | { kind: "halves"; body: string; rest: Promise<"finish" | "break"> };
 
 const lazyAssetResponses = new Map<string, LazyAssetResponse>();
 
@@ -84,7 +86,7 @@ test.beforeAll(async () => {
         "Cache-Control": "no-store",
         "Content-Type": "application/javascript; charset=utf-8",
       });
-      response.end(groupedWorkerSource());
+      response.end(workerPrelude + groupedWorkerSource());
       return;
     }
 
@@ -121,6 +123,14 @@ test.beforeAll(async () => {
           ? { "Content-Range": `bytes 0-${bytes.byteLength - 1}/99` }
           : {}),
       });
+      if (lazyAsset.kind === "halves") {
+        response.write(bytes.subarray(0, bytes.byteLength / 2));
+        void lazyAsset.rest.then((how) => {
+          if (how === "finish") response.end(bytes.subarray(bytes.byteLength / 2));
+          else response.destroy();
+        });
+        return;
+      }
       response.end(bytes);
       return;
     }
@@ -151,6 +161,7 @@ test.beforeAll(async () => {
 test.beforeEach(() => {
   resetLazyAssetResponses();
   groupedWorkerCacheVersion = undefined;
+  workerPrelude = "";
 });
 
 test.afterAll(async () => {
@@ -218,7 +229,7 @@ test("a scoped lazy VFS asset cache preserves full bytes and Content-Length duri
     body: expectedBody,
     contentLength: String(Buffer.byteLength(expectedBody)),
   });
-  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+  await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
 });
 
 test("a scoped lazy VFS download survives cache quota exhaustion and can cache again later", async ({ page, browserName }) => {
@@ -251,7 +262,7 @@ test("a scoped lazy VFS download survives cache quota exhaustion and can cache a
     await session.send("Storage.overrideQuotaForOrigin", { origin });
     lazyAssetResponses.set(assetPath, { kind: "ok", body: "cache works after quota recovery" });
     expect((await fetchResponse(page, assetPath)).body).toBe("cache works after quota recovery");
-    expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+    await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
     lazyAssetResponses.set(assetPath, { kind: "failed", body: "origin unavailable" });
     expect((await fetchResponse(page, assetPath)).body).toBe("cache works after quota recovery");
   } finally {
@@ -274,7 +285,99 @@ test("an explicit native-integrity reload replaces a rejected scoped lazy body",
   }, assetPath);
   expect(replacement).toBe("verified replacement bytes");
   expect((await fetchResponse(page, assetPath)).body).toBe("verified replacement bytes");
-  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+  await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+});
+
+/** Read the first piece of a body, which must come before the body is complete. */
+async function openLazyBody(page: Page, pathname: string, name: string): Promise<{ first: number; contentLength: string | null }> {
+  return page.evaluate(async ([path, key]) => {
+    const response = await fetch(path!);
+    const reader = response.body!.getReader();
+    const first = (await reader.read()).value!;
+    const chunks = [first];
+    (window as any)[key!] = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return new Blob(chunks).text();
+        chunks.push(value);
+      }
+    })().catch(() => "broken");
+    return { first: first.byteLength, contentLength: response.headers.get("content-length") };
+  }, [pathname, name]);
+}
+
+const lazyBody = (page: Page, name: string): Promise<string> => page.evaluate((key) => (window as any)[key], name);
+// Larger than what a browser holds back before it hands over a first piece.
+const HALVES = "0123456789abcdef".repeat(64 * 1024);
+
+// The kernel gives up on a source that is silent for 30 seconds, and each
+// byte gives it more time (crates/runtime-core/src/resolved.rs). So a download
+// of any length needs its first bytes before its last ones were sent.
+test("a lazy VFS body arrives while it is still downloading, and is stored once it is complete", async ({ page }) => {
+  const assetPath = "/a/vfs-groups/release-1/assets/shared.bin";
+  const rest = Promise.withResolvers<"finish">();
+  lazyAssetResponses.set(assetPath, { kind: "halves", body: HALVES, rest: rest.promise });
+  await page.goto(`${FIXTURE_ORIGIN}/a/`);
+  await registerScope(page, "/a/");
+  // Two readers of one address each get their own complete body.
+  const opened = await Promise.all([openLazyBody(page, assetPath, "one"), openLazyBody(page, assetPath, "two")]);
+  for (const { first, contentLength } of opened) {
+    expect(first).toBeGreaterThan(0);
+    expect(contentLength).toBe(String(HALVES.length));
+  }
+  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([]);
+  rest.resolve("finish");
+  for (const name of ["one", "two"]) expect(await lazyBody(page, name) === HALVES).toBe(true);
+  await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+  lazyAssetResponses.set(assetPath, { kind: "failed", body: "origin unavailable" });
+  const again = await fetchResponse(page, assetPath);
+  expect([again.status, again.body === HALVES, again.contentLength]).toEqual([200, true, String(HALVES.length)]);
+});
+
+test("a lazy VFS body that breaks off fails its reader and is not stored", async ({ page }) => {
+  const assetPath = "/a/vfs-groups/release-1/assets/shared.bin";
+  const rest = Promise.withResolvers<"break">();
+  lazyAssetResponses.set(assetPath, { kind: "halves", body: HALVES, rest: rest.promise });
+  workerPrelude = reportStores;
+  await page.goto(`${FIXTURE_ORIGIN}/a/`);
+  await registerScope(page, "/a/");
+  await openLazyBody(page, assetPath, "one");
+  rest.resolve("break");
+  expect(await lazyBody(page, "one")).toBe("broken");
+  await expect.poll(() => storeReports(page)).toEqual(["refused"]);
+  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([]);
+});
+
+test("a refused lazy VFS body that is stored late does not come back after a reload", async ({ page }) => {
+  const assetPath = "/a/vfs-groups/release-1/assets/shared.bin";
+  const rest = Promise.withResolvers<"finish">();
+  lazyAssetResponses.set(assetPath, { kind: "halves", body: HALVES, rest: rest.promise });
+  workerPrelude = reportStores;
+  await page.goto(`${FIXTURE_ORIGIN}/a/`);
+  await registerScope(page, "/a/");
+  await openLazyBody(page, assetPath, "one");
+  lazyAssetResponses.set(assetPath, { kind: "ok", body: "good bytes" });
+  expect(await page.evaluate(async (path) => (await fetch(path, { cache: "reload" })).text(), assetPath)).toBe("good bytes");
+  await expect.poll(() => storeReports(page)).toEqual(["stored"]);
+  rest.resolve("finish");
+  await expect.poll(() => storeReports(page)).toEqual(["stored", "stored", "removed"]);
+  expect((await fetchResponse(page, assetPath)).body).toBe("good bytes");
+});
+
+test("a lazy VFS store that the browser refuses leaves the reader alone", async ({ page }) => {
+  const assetPath = "/a/vfs-groups/release-1/assets/shared.bin";
+  const rest = Promise.withResolvers<"finish">();
+  lazyAssetResponses.set(assetPath, { kind: "halves", body: HALVES, rest: rest.promise });
+  workerPrelude = `${reportStores}
+    Cache.prototype.put = () => { report("full"); return Promise.reject(new DOMException("full", "QuotaExceededError")); };`;
+  await page.goto(`${FIXTURE_ORIGIN}/a/`);
+  await registerScope(page, "/a/");
+  await openLazyBody(page, assetPath, "one");
+  rest.resolve("finish");
+  expect(await lazyBody(page, "one") === HALVES).toBe(true);
+  expect((await fetchResponse(page, "/a/vfs-groups/release-1/assets/truncated.bin").catch(() => "broken"))).toBe("broken");
+  // An unhandled rejection would be in this list, too.
+  await expect.poll(() => storeReports(page)).toEqual(["full", "full"]);
 });
 
 test("a grouped deployment replaces an old unversioned lazy cache at the same public URL", async ({
@@ -291,7 +394,7 @@ test("a grouped deployment replaces an old unversioned lazy cache at the same pu
     body: legacyBody,
     status: 200,
   });
-  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
+  await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([assetPath]);
 
   groupedWorkerCacheVersion = GROUP_B_SHA256;
   lazyAssetResponses.set(assetPath, { kind: "ok", body: replacementBody });
@@ -302,7 +405,7 @@ test("a grouped deployment replaces an old unversioned lazy cache at the same pu
     status: 200,
   });
   await expect.poll(() => cacheNames(page)).not.toContain(LAZY_CACHE_A);
-  expect(await lazyCacheEntries(page, lazyCacheName("/a/", GROUP_B_SHA256)))
+  await expect.poll(() => lazyCacheEntries(page, lazyCacheName("/a/", GROUP_B_SHA256)))
     .toEqual([assetPath]);
 });
 
@@ -321,7 +424,7 @@ test("a grouped deployment replaces its prior manifest-version cache at the same
     body: firstBody,
     status: 200,
   });
-  expect(await lazyCacheEntries(page, lazyCacheName("/a/", GROUP_A_SHA256)))
+  await expect.poll(() => lazyCacheEntries(page, lazyCacheName("/a/", GROUP_A_SHA256)))
     .toEqual([assetPath]);
 
   groupedWorkerCacheVersion = GROUP_B_SHA256;
@@ -335,7 +438,7 @@ test("a grouped deployment replaces its prior manifest-version cache at the same
   await expect.poll(() => cacheNames(page)).not.toContain(
     lazyCacheName("/a/", GROUP_A_SHA256),
   );
-  expect(await lazyCacheEntries(page, lazyCacheName("/a/", GROUP_B_SHA256)))
+  await expect.poll(() => lazyCacheEntries(page, lazyCacheName("/a/", GROUP_B_SHA256)))
     .toEqual([assetPath]);
 });
 
@@ -360,10 +463,10 @@ test("scoped lazy VFS caches keep identical filenames distinct across deployment
       body: "candidate-b shared bytes",
     });
 
-  expect(await lazyCacheEntries(pageA, LAZY_CACHE_A)).toEqual([
+  await expect.poll(() => lazyCacheEntries(pageA, LAZY_CACHE_A)).toEqual([
     `/a${assetSuffix}`,
   ]);
-  expect(await lazyCacheEntries(pageCandidateB, LAZY_CACHE_CANDIDATE_B)).toEqual([
+  await expect.poll(() => lazyCacheEntries(pageCandidateB, LAZY_CACHE_CANDIDATE_B)).toEqual([
     `/candidate-b${assetSuffix}`,
   ]);
 });
@@ -1133,7 +1236,7 @@ test("the lazy VFS cache excludes bridge, static, query, navigation, sibling, an
     ).catch(() => undefined);
   });
 
-  expect(await lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([
+  await expect.poll(() => lazyCacheEntries(page, LAZY_CACHE_A)).toEqual([
     "/a/vfs-groups/release-1/assets/shared.bin",
   ]);
 });
@@ -1391,6 +1494,31 @@ async function fetchBytes(page: Page, pathname: string): Promise<void> {
     const response = await fetch(path, { cache: "no-store" });
     await response.arrayBuffer();
   }, pathname);
+}
+
+/** Runs in the service worker ahead of its own code and writes down what became of each store. */
+const reportStores = `
+  const reports = [];
+  const report = (what) => { reports.push(what); };
+  self.addEventListener("unhandledrejection", () => report("unhandled"));
+  self.addEventListener("message", ({ data, ports }) => { if (data === "store-reports") ports[0].postMessage(reports); });
+  const { put, delete: remove } = Cache.prototype;
+  Cache.prototype.put = function (request, response) {
+    const done = put.call(this, request, response);
+    done.then(() => report("stored"), () => report("refused"));
+    return done;
+  };
+  Cache.prototype.delete = function (request) {
+    return remove.call(this, request).then((found) => { if (found) report("removed"); return found; });
+  };
+`;
+
+function storeReports(page: Page): Promise<string[]> {
+  return page.evaluate(() => new Promise<string[]>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => resolve(data);
+    navigator.serviceWorker.controller!.postMessage("store-reports", [port2]);
+  }));
 }
 
 async function lazyCacheEntries(page: Page, cacheName: string): Promise<string[]> {
