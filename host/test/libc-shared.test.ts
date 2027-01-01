@@ -47,6 +47,7 @@ describe("a library that needs libc functions the program lacks", () => {
       "/usr/bin/host-opener": build("host-opener", "host.c", "-DOPENER", `-L${directory}`, "-lopener"),
       "/usr/bin/host-forks": build("host-forks", "host.c", "-DFORKS"),
       "/usr/lib/library.so": build("library.so", "library.c", "-shared", "-fPIC"),
+      "/usr/lib/memory.so": build("memory.so", "memory.c", "-shared", "-fPIC"),
       "/usr/lib/library-forks.so": build("library-forks.so", "library.c", "-DFORKS", "-shared", "-fPIC"),
       "/usr/lib/library-threads.so": build("library-threads.so", "library.c", "-DTHREADS", "-shared", "-fPIC"),
     };
@@ -64,6 +65,14 @@ describe("a library that needs libc functions the program lacks", () => {
     expect(await computer.run("/usr/bin/host-threads", ["host", "/usr/lib/library-threads.so"])).toEqual({
       exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
     });
+  });
+
+  it("gives all of its memory from one allocator, also if nobody frees any", { timeout: 30_000 }, async () => {
+    computer = await SharedLibraryComputer.boot({ ...files, [libcPath]: libc });
+    for (const program of ["host", "host-ldl"])
+      expect(await computer.run(`/usr/bin/${program}`, ["host", "/usr/lib/memory.so"]), program).toEqual({
+        exitCode: 0, stdout: "", stderr: "symbol not found: no_such_function\n",
+      });
   });
 
   it("can start threads in a program linked with -pthread, -ldl or a library that opens libraries", { timeout: 30_000 }, async () => {

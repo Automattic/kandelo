@@ -1,5 +1,5 @@
 /* Threads that allocate, and free what others allocated: malloc keeps free
- * memory for each thread (libc/musl-overlay/src/malloc/mallocng/thread_cache.c). */
+ * memory for each thread (libc/musl-overlay/src/malloc/mallocng/thread_cache.h). */
 #define _GNU_SOURCE
 #include <malloc.h>
 #include <pthread.h>
