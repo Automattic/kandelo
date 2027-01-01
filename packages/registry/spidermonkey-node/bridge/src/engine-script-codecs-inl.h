@@ -230,8 +230,8 @@ bool NodeReportArgumentIs(const JSErrorReport& report, const char* argument) {
 // SpiderMonkey tokenizer error for the same source. V8 reads an unterminated
 // template, like a template expression, to the end of input. Errors whose
 // V8 wording depends on a fact the report does not carry keep the engine's
-// words: an invalid identifier escape, and a separator in a zero-prefixed
-// number.
+// words: a separator in a zero-prefixed number. NodeEscapeMessage has the
+// escapes for which V8's words depend on the source line.
 const char* NodeScannerMessage(const JSErrorReport& report) {
   switch (report.errorNumber) {
     case JSMSG_EOF_BEFORE_END_OF_LITERAL:
@@ -475,8 +475,54 @@ const char* NodeOctalMessage(JSErrorReport* report) {
   diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
   return message;
 }
-// V8's extent for an error that the parser reports once it is past the token.
-// The report then has the token's start, and its line has the text.
+// V8's words for an escape that is not part of a name, and for one that the
+// end of input cuts off. The engine has one error for each and reports it at
+// the backslash or at the end; the report's own line has the rest. V8 marks the
+// name up to the end of the escape.
+const char* NodeEscapeMessage(JSErrorReport* report) {
+  const bool cutOff = report->errorNumber == JSMSG_EOF_IN_ESCAPE_IN_LITERAL;
+  if ((!cutOff && report->errorNumber != JSMSG_BAD_ESCAPE) || !report->linebuf()) return nullptr;
+  const std::u16string_view line(report->linebuf(), report->linebufLength());
+  const size_t escape = cutOff ? line.rfind(u'\\') : report->tokenOffset();
+  if (escape >= line.size() || line[escape] != u'\\') return nullptr;
+  const bool unicode = escape + 1 < line.size() && line[escape + 1] == u'u';
+  if (cutOff) {
+    if (unicode) return node_diagnostics::kInvalidUnicodeEscapeSequence;
+    return NodeReportArgumentIs(*report, "``")
+               ? node_diagnostics::UnexpectedTokenMessage(UnexpectedToken::EndOfInput, false)
+               : node_diagnostics::kInvalidOrUnexpectedToken;
+  }
+  size_t start = escape, end = escape + 1;
+  const char* message = node_diagnostics::kInvalidOrUnexpectedToken;
+  if (unicode) {
+    ++end;
+    const bool braced = end < line.size() && line[end] == u'{';
+    if (braced) ++end;
+    const size_t digits = end;
+    uint32_t codePoint = 0;
+    while (end < line.size() && mozilla::IsAsciiHexDigit(line[end]) && (braced || end < digits + 4) &&
+           codePoint <= 0x10FFFF)
+      codePoint = codePoint * 16 + mozilla::AsciiAlphanumericToNumber(line[end++]);
+    if (codePoint > 0x10FFFF) {
+      message = node_diagnostics::kUndefinedUnicodeCodePoint;
+    } else if (braced ? end == digits || end >= line.size() || line[end] != u'}'
+                      : end != digits + 4) {
+      return node_diagnostics::kInvalidUnicodeEscapeSequence;
+    } else if (braced) {
+      ++end;
+    }
+  }
+  if (message == node_diagnostics::kInvalidOrUnexpectedToken)
+    while (start && js::unicode::IsIdentifierPart(line[start - 1])) --start;
+  auto& diagnostic = report->parserDiagnostic;
+  diagnostic.tokenLine = diagnostic.tokenEndLine = report->lineno;
+  diagnostic.tokenColumn = uint32_t(report->column.oneOriginValue() + start - escape);
+  diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
+  return message;
+}
+// V8's extent for an error that the engine reports with none: at a character it
+// refuses, or at a token that the parser is already past. The report then has the
+// start, and its line has the text.
 void SetNodeEarlierTokenExtent(JSErrorReport* report) {
   auto& diagnostic = report->parserDiagnostic;
   if (!report->linebuf()) return;
@@ -510,6 +556,13 @@ void SetNodeEarlierTokenExtent(JSErrorReport* report) {
       end = start + 1;
       break;
     }
+    case JSMSG_ILLEGAL_CHARACTER:
+      // The engine stops before the character, so its extent for it is empty.
+      // V8 marks the character, though not always one outside ASCII; a mark
+      // there does no harm.
+      if (offset >= line.size()) return;
+      end = start + 1;
+      break;
     default: return;
   }
   diagnostic.tokenLine = diagnostic.tokenEndLine = report->lineno;
@@ -560,8 +613,11 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
                      text.c_str());
     } else if (const char* octal = NodeOctalMessage(report)) {
       message = octal;
+    } else if (const char* escape = NodeEscapeMessage(report)) {
+      message = escape;
     } else if (const char* scanner = NodeScannerMessage(*report)) {
       message = scanner;
+      SetNodeEarlierTokenExtent(report);
     } else if (const char* parser = NodeParserMessage(*report)) {
       message = fill(parser, NodeReportArgument(*report).c_str());
       // V8 reports this one at `function`, whether or not a star follows.

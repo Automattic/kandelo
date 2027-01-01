@@ -1,0 +1,1 @@
+**Kandelo's Node marks the place of every error in the source line, as Node does.** The line under the source had no `^` for an unhandled promise rejection, and for some syntax errors such as a stray backslash or `@`. An escape that a name or a string cannot have, and `Promise.any` when every promise is rejected, now have Node's text.

@@ -1963,6 +1963,76 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     expect(module.stderr).toMatch(/^SyntaxError: Invalid or unexpected token$/m);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Every syntax error marks its place in the source line. The REPL prints the
+  // marks, which test-repl.js matches. Host Node 26.5 prints the expected values:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-repl.js
+  it("marks the character or the escape that is not a token", async () => {
+    const invalid = "Invalid or unexpected token";
+    // Each source, its error, and the text that the carets mark.
+    const cases: [source: string, message: string, marked: string][] = [
+      ["[] \\", invalid, "\\"],
+      ["a \\ b", invalid, "\\"],
+      ["ab\\q", invalid, "ab\\"],
+      ["\u00e9\\ b", invalid, "\u00e9\\"],
+      ["a.b\\q", invalid, "b\\"],
+      ["a\\u0020", invalid, "a\\u0020"],
+      ["a\\u{110000}", "Undefined Unicode code-point", "\\u{110000"],
+      ["@", invalid, "@"],
+      ["1 = 2", "Invalid left-hand side in assignment", "1"],
+    ];
+    // V8 marks nothing for these. The message is what matters.
+    const messages: [source: string, message: string][] = [
+      ["a\\u", "Invalid Unicode escape sequence"],
+      ["\\u{", "Invalid Unicode escape sequence"],
+      ["'a\\", invalid],
+      ["'\\u", "Invalid Unicode escape sequence"],
+      ["`a\\", "Unexpected end of input"],
+    ];
+    const result = await runNode(
+      `const vm = require("node:vm");
+      for (const source of ${JSON.stringify([...cases, ...messages].map(([source]) => source))}) {
+        try { new vm.Script(source); console.log("[]"); } catch (error) {
+          const [, line, carets = ""] = error.stack.split("\\n");
+          console.log(JSON.stringify([line, error.message, line.slice(carets.indexOf("^"), carets.lastIndexOf("^") + 1)]));
+        }
+      }`,
+    );
+    expect(result.stderr).toBe("");
+    const reported = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(reported.slice(0, cases.length)).toEqual(cases);
+    expect(reported.slice(cases.length).map(([, message]) => message))
+      .toEqual(messages.map(([, message]) => message));
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // Node prints an unhandled rejection with the place where its error was made,
+  // as test/parallel/test-node-output-errors.mjs expects. Host Node 26.5 prints
+  // the expected values:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-node-output-errors.mjs
+  it("marks where the error of an unhandled rejection was made", async () => {
+    const cases: [source: string, report: string[]][] = [
+      ['Promise.reject(new Error("x"));', [
+        "[eval]:1", 'Promise.reject(new Error("x"));', "               ^", "", "Error: x",
+      ]],
+      ["(async () => { await 1; null.x; })();", [
+        "[eval]:1", "(async () => { await 1; null.x; })();", "                             ^", "",
+        "TypeError: Cannot read properties of null (reading 'x')",
+      ]],
+      // Code that eval compiled has no file name.
+      ['Promise.resolve().then(() => eval("null.x"));', [
+        "<anonymous_script>:1", "null.x", "     ^", "",
+        "TypeError: Cannot read properties of null (reading 'x')",
+      ]],
+    ];
+    for (const [source, report] of cases) {
+      const result = await runNode(source);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.split("\n").slice(0, report.length)).toEqual(report);
+    }
+    const any = await runNode("Promise.any([Promise.reject(1)]);");
+    expect(any.exitCode).toBe(1);
+    expect(any.stderr).toContain("[AggregateError: All promises were rejected] { [errors]: [ 1 ] }");
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 names its own rules for a misplaced await: outside an async function
   // or module body, and in an async function's parameters. Tests such as
   // test-node-output-eval.mjs (eval_typescript.js) match these words:

@@ -1263,6 +1263,7 @@ constexpr EngineMessageRule kEngineMessageRules[] = {
     {JSMSG_WEAKSET_VAL_MUST_BE_AN_OBJECT, nullptr, diagnostics::kInvalidWeakSetValue},
     {JSMSG_BAD_WEAKREF_TARGET, nullptr, "WeakRef: invalid target"},
     {JSMSG_CANNOT_RESOLVE_PROMISE_WITH_ITSELF, nullptr, "Chaining cycle detected for promise #<Promise>"},
+    {JSMSG_PROMISE_ANY_REJECTION, nullptr, "All promises were rejected"},
 };
 
 // A field of an engine message in the form V8 prints it: a property key, or a

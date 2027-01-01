@@ -148,7 +148,9 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
     if(!saved.getColumn().isLimitedColumnNumber())Crash("Native Wasm message positions are not implemented");
     column=saved.getColumn().oneOriginValue()-1;sourceRecord=kandelo::node::NativeFrameSourceRecord(saved);
     source=sourceRecord?sourceRecord->source.get():nullptr;
-    JS::SetReservedSlot(record,MessageResource,JS::StringValue(saved.getSource()));
+    // Code that eval compiled has no name of its own in V8 without a sourceURL.
+    if(!source||!IsEvalSource(source)||source->hasDisplayURL())
+      JS::SetReservedSlot(record,MessageResource,JS::StringValue(saved.getSource()));
   }
   JS::RootedString sourceLine(cx);
   // The report's own position, rather than a stack frame's, names the failure.
@@ -211,11 +213,16 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
     // that token carries the engine's extent for it.
     JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(NativeSourceApiCoordinate(
         start + int64_t(token.tokenEndColumn) - int64_t(token.tokenColumn))));
-  } else if (atThrow && sourceLine && sourceRecord && !compilationOrigin &&
-             !report->linebuf()) {
+  } else if (sourceLine && report->linebuf() && !token.tokenLine &&
+             report->tokenOffset() < report->linebufLength()) {
+    // The engine names a character of the line and not an extent. V8 marks at
+    // least that character. The end of input has nothing to mark.
+    JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(NativeSourceApiCoordinate(start + 1)));
+  } else if (sourceLine && sourceRecord && !compilationOrigin && !report->linebuf()) {
     // V8's Isolate::ComputeLocation spans one UTF-16 code unit for a runtime
-    // frame with a known source position. Use the captured throw position;
-    // an Error can have been constructed on a different line.
+    // frame with a known source position. A throw has its own position; an
+    // Error can have been constructed on a different line. A rejection has
+    // none, and V8 marks where the Error was constructed.
     JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(NativeSourceApiCoordinate(position.column)));
   }
   JS::SetReservedSlot(record,MessageOriginKnown,JS::BooleanValue(true));
