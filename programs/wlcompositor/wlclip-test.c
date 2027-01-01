@@ -1,7 +1,9 @@
 /*
- * wlclip-test — the clipboard gate's Wayland client. A raw
- * libwayland-client program that drives wlcompositor's selection so
+ * wlclip-test — the clipboard tests' Wayland client. A raw
+ * libwayland-client program that drives a compositor's selection, so that
+ * host/test/kclipd-smoke.test.ts (Sway) and
  * host/test/wlcompositor-clipboard-smoke.test.ts can assert real transfers.
+ * It connects to $WAYLAND_DISPLAY, or to /tmp/wayland-0 without one.
  * One binary, several roles (argv[1]):
  *
  *   copy TEXT        map a window, and once it has keyboard focus set the
@@ -477,10 +479,14 @@ int main(int argc, char **argv) {
     if (is_copy || is_control) c.text = argv[ai + 1];
     c.keys_wanted = is_keys && ai + 1 < argc ? atoi(argv[ai + 1]) : 1;
 
-    int fd = connect_socket();
-    if (fd < 0) return 1;
-    c.display = wl_display_connect_to_fd(fd);
-    if (!c.display) { fprintf(stderr, "wl_display_connect_to_fd\n"); return 1; }
+    if (getenv("WAYLAND_DISPLAY")) {
+        c.display = wl_display_connect(NULL);
+    } else {
+        int fd = connect_socket();
+        if (fd < 0) return 1;
+        c.display = wl_display_connect_to_fd(fd);
+    }
+    if (!c.display) { fprintf(stderr, "cannot connect to the compositor\n"); return 1; }
     struct wl_registry *registry = wl_display_get_registry(c.display);
     wl_registry_add_listener(registry, &registry_listener, NULL);
     wl_display_roundtrip(c.display);

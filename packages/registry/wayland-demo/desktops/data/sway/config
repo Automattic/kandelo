@@ -90,4 +90,7 @@ bar {
     }
 }
 
+# Shares text between your device's clipboard and this desktop.
+exec /usr/bin/kclipd
+
 exec $term

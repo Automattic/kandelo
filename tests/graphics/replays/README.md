@@ -62,7 +62,7 @@ recorded at, requires re-recording in the same change:
 
 ```sh
 ./run.sh partial shell bibata-cursor-theme cage curl desktop-data fbdoom ffmpeg \
-  foot freeciv-browser-bundle game-import love modeset node-browser-bundle \
+  foot freeciv-browser-bundle game-import kclipd love modeset node-browser-bundle \
   python-browser-bundle scummvm sdl2-demo sfwbar sway swaybg sysklogd unzip
 scripts/dev-shell.sh scripts/record-kgpu-replays.sh [name...]
 ```

@@ -798,7 +798,7 @@ describe("canonical source-rootfs shell", () => {
       // toybox is in the rootfs closure: the fixture rootfs ships its /bin/ps.
       "rootfs", "bash", "ncurses", "ca-certificates", ...ROOTFS_LAZY_IDS,
       "toybox",
-      "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
+      "sdl2-demo", "desktop-data", "sway", "swaybg", "kclipd", "foot",
       "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
       // The ScummVM computer runs the plugin engine (slice 7 Task 9).
       "scummvm", "curl", "unzip", "python-browser-bundle",
@@ -1173,7 +1173,7 @@ describe("canonical source-rootfs shell", () => {
     }
     // Retired desktop programs and launchers are absent, not hidden entries
     // that retain their build dependencies.
-    for (const name of ["wldesktop", "omarchydesktop", "wlcompositor", "wlterm", "wlclock", "wlpaint", "klauncher", "notify-send", "kclipd", "labwc", "quickshell", "qtgallery", "dbus-daemon"]) {
+    for (const name of ["wldesktop", "omarchydesktop", "wlcompositor", "wlterm", "wlclock", "wlpaint", "klauncher", "notify-send", "labwc", "quickshell", "qtgallery", "dbus-daemon"]) {
       expect(() => fs.lstat("/usr/bin/"+name),name).toThrow(/ENOENT/);
     }
     // Desktop paths exist at boot; their contents wait for the first read.
@@ -1393,13 +1393,16 @@ describe("canonical source-rootfs shell", () => {
     const panel = source.profiles["sway-sfwbar"].init.shellCommand;
     expect(panel).toContain("/usr/bin/sway -c /etc/xdg/sfwbar/sway.config");
     for (const retired of ["wayland", "labwc", "omarchy"]) expect(source.profiles[retired]).toBeUndefined();
+    for (const id of ["sway", "sway-sfwbar"]) {
+      expect(source.profiles[id].runtime.features).toEqual(["kms", "evdev-input", "clipboard"]);
+    }
     for (const id of ["sway-sfwbar"]) {
       expect(source.profiles[id].identity.summary).toContain("Start");
       expect(source.profiles[id].identity.summary).toMatch(/task list/);
       expect(source.profiles[id].identity.summary).toContain("clock");
     }
     expect(source.profiles.sway.requires).toEqual([
-      "sway", "swaybg", "foot", "desktop-data", "bibata-cursor-theme",
+      "sway", "swaybg", "kclipd", "foot", "desktop-data", "bibata-cursor-theme",
     ]);
     expect(new Set(source.profiles["sway-sfwbar"].requires)).toEqual(new Set([
       ...source.profiles.sway.requires, "sfwbar",

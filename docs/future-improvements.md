@@ -1022,9 +1022,8 @@ assertions moved to the kernel's BO registry.
 
 ### Run the wlcompositor smokes grouped
 
-Twenty-one Node smokes and `kandelo-wayland.spec.ts` are skipped: sixteen of
-the `wlcompositor` family, and those of mako, Waybar, Quickshell, qtgallery and
-kclipd. Their compositor and clients make dumb buffers, which a
+Twenty Node smokes and `kandelo-wayland.spec.ts` are skipped: sixteen of
+the `wlcompositor` family, and those of mako, Waybar, Quickshell and qtgallery. Their compositor and clients make dumb buffers, which a
 display computer gives only to memory-group processes, and `wayland-demo`
 has no grouped output. Add grouped outputs to `wayland-demo` and the
 `scripts/build-programs.sh` fixtures they run, then convert the smokes to

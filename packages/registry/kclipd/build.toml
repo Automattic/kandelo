@@ -1,0 +1,11 @@
+script_path = "packages/registry/kclipd/build-kclipd.sh"
+inputs = [
+  "packages/registry/kclipd/build-kclipd.sh",
+  "programs/kclipd.c",
+  "libc/musl-overlay/include/kandelo/clipboard.h",
+  "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1

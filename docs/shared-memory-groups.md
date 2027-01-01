@@ -664,7 +664,7 @@ For development, compose a normal partial shell containing the desktop
 closure instead of rebuilding every shell package:
 
 ```sh
-./run.sh partial shell cage foot sway swaybg sfwbar freeciv-browser-bundle scummvm curl unzip sysklogd desktop-data bibata-cursor-theme
+./run.sh partial shell cage foot sway swaybg kclipd sfwbar freeciv-browser-bundle scummvm curl unzip sysklogd desktop-data bibata-cursor-theme
 ./run.sh browser --partial
 ```
 

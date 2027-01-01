@@ -1,7 +1,7 @@
 //! `/dev/kandelo/clipboard` — host clipboard text offered to a guest agent.
 //!
 //! The device carries one thing: the clipboard text the host most recently
-//! offered. A guest agent (kclipd on the Omarchy desktop) reads each offer
+//! offered. A guest agent (kclipd on the Sway desktops) reads each offer
 //! and turns it into the desktop's Wayland selection, then writes an
 //! acknowledgement the host reads back. The record layout and constants
 //! live in [`kandelo_shared::clipboard`].

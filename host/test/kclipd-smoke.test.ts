@@ -1,141 +1,146 @@
 /**
- * Host clipboard paste, end to end on the Node host, minus the browser:
+ * The clipboard agent kclipd in our real Sway, on Node, as the desktop's user:
  *
- *   NodeComputer.offerClipboardText(text)
- *     → /dev/kandelo/clipboard → kclipd (programs/kclipd.c)
- *     → ext_data_control_v1 set_selection in wlcompositor
- *     → a Wayland client (wlclip-test paste) receives the offer and reads
- *       the same bytes through a pipe kclipd writes.
+ *   offerClipboardText(text)
+ *     → /dev/kandelo/clipboard → kclipd → ext_data_control_v1 → Sway
+ *     → a window pastes the same text.
  *
- * The offer resolves only once kclipd has installed the selection, which is
- * what lets the browser deliver the user's paste chord afterwards. A later
- * in-desktop copy replaces kclipd's selection — and kclipd reports it back
- * (copy-out), which NodeComputer.waitForGuestClipboardText returns — and
- * a later host offer replaces that. kclipd's own selections are never
- * reported back. Skips if the binaries aren't built.
+ * A copy in a window takes the way back. kclipd never reports the host's own
+ * text, and its log names lengths, never the text. While it runs, a window gets
+ * Ctrl+Insert for a Mac's Cmd+C. When it is gone, an offer says so. The page's half, from key to host clipboard, is
+ * apps/browser-demos/test/kandelo-sway-clipboard.spec.ts.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeComputer, internals } from "../src/owner/node/computer";
-import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, sessionRootfs } from "./wlroots-session";
+import { DEVICE_GROUPS } from "./support/device-groups";
+import { hostKeyRecord } from "../src/input/host-input";
+import { HOST_INPUT_WIRE } from "../src/generated/abi";
 
-const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
-const kclipdBin = tryResolveBinary("programs/wayland-demo/kclipd.wasm");
-const clipBin = tryResolveBinary("programs/wlclip-test.wasm");
-const hasBinaries = !!compositorBin && !!kclipdBin && !!clipBin;
+const { down: DOWN, meta: META, modifiersKnown: KNOWN, clipboardChord: CLIPBOARD_CHORD } = HOST_INPUT_WIRE.keyFlags;
+// linux/input-event-codes.h
+const KEY_C = 46, KEY_INSERT = 110;
 
-function loadBytes(path: string): ArrayBuffer {
-  const buf = readFileSync(path);
-  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-}
+const SIGTERM = 15;
+const bytes = (path: string) => new Uint8Array(readFileSync(resolveBinary(path)));
+/** The line with which the desktops' own configuration starts kclipd. */
+const START_KCLIPD = readFileSync(
+  new URL("../../packages/registry/wayland-demo/desktops/data/sway/config", import.meta.url), "utf8",
+).match(/^exec .*kclipd$/m)![0];
 
-async function waitFor(
-  read: () => string,
-  needle: string | RegExp,
-  timeoutMs: number,
-  context: () => string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  const hit = () =>
-    typeof needle === "string" ? read().includes(needle) : needle.test(read());
-  while (Date.now() < deadline) {
-    if (hit()) return;
-    await new Promise((r) => setTimeout(r, 5));
-  }
-  throw new Error(`Timed out waiting for ${needle}.\n${context()}`);
-}
+const length = (text: string) => new TextEncoder().encode(text).length;
 
-// Skipped: every computer has a kgpu display, which refuses an
-// ordinary process's dumb buffer (`refuse_ordinary_dumb`), and wlcompositor
-// and its clients run as ordinary processes here. wlcompositor links the
-// SDK's Rust GL driver since the Rust GPU switch (slice 8 Task 7), but these
-// smokes still launch it and its clients ordinary. They run again when they
-// launch them grouped, as the wlroots session smokes do (plan K5), or when
-// exec admits a program into a group (follow-up M3).
-describe.skip("kclipd — host clipboard into the Wayland selection", () => {
-  it.skipIf(!hasBinaries)(
-    "an offer becomes the selection a Wayland client pastes",
-    async () => {
-      const clipBytes = loadBytes(clipBin!);
-      const byPid = new Map<number, string>();
-      let all = "";
-      let err = "";
-      const host = new NodeComputer({
-        onStdout: (pid, data) => {
-          const text = new TextDecoder().decode(data);
-          all += text;
-          byPid.set(pid, (byPid.get(pid) ?? "") + text);
-        },
-        onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
-      });
-      const dump = () => `--- stdout ---\n${all}\n--- stderr ---\n${err}`;
-      const paste = async (label: string): Promise<string> => {
-        let pid = -1;
-        const exit = host.spawn(clipBytes, ["wlclip-test", "paste"], {
-          stdin: "open",
-        }).then(({ pid: p, exit }) => { pid = p; return exit; });
-        await waitFor(() => byPid.get(pid) ?? "", "CLIP_PASTED", 20_000, dump);
-        expect(await exit, `${label}\n${dump()}`).toBe(0);
-        return byPid.get(pid)!;
+describe("kclipd in Sway", () => {
+  it("carries text between the host and the windows, both ways", async () => {
+    const printed = new Map<number, string>();
+    let all = "", errors = "";
+    const ended = new Set<number>();
+    /** Called whenever a program prints something or ends. */
+    let notice = () => {};
+    const host = new NodeComputer({
+      onStdout: (pid, data) => {
+        const text = new TextDecoder().decode(data);
+        all += text;
+        printed.set(pid, (printed.get(pid) ?? "") + text);
+        notice();
+      },
+      onStderr: (_pid, data) => { errors += new TextDecoder().decode(data); notice(); },
+    }, {
+      onProcessEvent: ({ kind, pid }) => {
+        if (kind === "exit") ended.add(pid);
+        notice();
+      },
+    });
+    const dump = () => `--- stdout ---\n${all}\n--- stderr ---\n${errors}`;
+    /** Resolves once `found` finds something. */
+    const until = <T>(what: string, found: () => T | null | undefined | false): Promise<T> => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no ${what}\n${dump()}`)), 60_000);
+      notice = () => {
+        const result = found();
+        if (!result) return;
+        clearTimeout(timer);
+        resolve(result);
       };
+      notice();
+    });
+    // The account of a login: not root, and in the groups of the devices.
+    const user = { uid: 1000, gid: 1000, groups: DEVICE_GROUPS, memoryGroup: SESSION_MEMORY_GROUP };
+    const window = (...args: string[]) => internals(host).spawn("/usr/bin/wlclip-test", ["wlclip-test", ...args],
+      { ...user, env: [...WLROOTS_ENV, "WAYLAND_DISPLAY=wayland-1"] });
+    const paste = async () => {
+      const { pid, exit } = await window("paste");
+      expect(await exit, dump()).toBe(0);
+      return printed.get(pid)!;
+    };
 
-      try {
-        await host.start({ from: "host" });
-        host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit).catch(() => {});
-        await waitFor(() => all, "COMPOSITOR_UP", 20_000, dump);
-        // kclipd finds the compositor the way the desktop's clients do.
-        host.spawn(loadBytes(kclipdBin!), ["kclipd"], {
-          env: ["XDG_RUNTIME_DIR=/tmp"],
-        }).then(({ exit }) => exit).catch(() => {});
-        await waitFor(() => all, "KCLIPD_READY", 20_000, dump);
+    try {
+      await host.start({
+        from: await sessionRootfs("sway", [
+          ...compositorFiles("sway"),
+          ...groupedProgram("/bin/sh", bytes("programs/dash.wasm")),
+          ...groupedProgram("/usr/bin/wlclip-test", bytes("programs/wlclip-test.wasm")),
+          { path: "/usr/bin/kclipd", bytes: bytes("programs/kclipd.wasm"), mode: 0o755 },
+          { path: "/etc/sway/config", bytes: new TextEncoder().encode(`${START_KCLIPD}\n`), mode: 0o644 },
+        ]),
+      });
+      expect(await internals(host).offerClipboardText("too early")).toEqual({ ok: false, reason: "no-agent" });
+      const sway = await internals(host).spawn("/usr/bin/sway", ["sway"], { ...user, env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin"] });
+      void sway.exit.catch(() => {});
+      // Sway offers ext_data_control_manager_v1, or kclipd would have ended.
+      const agent = await until("KCLIPD_READY", () => [...printed].find(([, text]) => text.includes("KCLIPD_READY"))?.[0]);
 
-        const hostText = "pasted from the host ✓";
-        const offered = await internals(host).offerClipboardText(hostText);
-        expect(offered, dump()).toEqual({ ok: true, seq: expect.any(Number) });
-        // Installed through ext_data_control_v1, with the four text types.
-        expect(all).toMatch(/SELECTION_SET via=ext-data-control mimes=4/);
-        expect(all).toMatch(
-          new RegExp(`KCLIPD_OFFER seq=${(offered as { seq: number }).seq} len=${
-            new TextEncoder().encode(hostText).length}`),
-        );
-        // kclipd logs lengths, never the text.
-        expect(all).not.toMatch(/KCLIPD[^\n]*pasted from the host/);
+      const fromHost = "erste Zeile\r\nGrüße, 漢字, 👩‍💻\n\tthird";
+      const arrives = fromHost.replace("\r\n", "\n");
+      expect(await internals(host).offerClipboardText(fromHost), dump()).toMatchObject({ ok: true });
+      expect(await paste()).toContain(`CLIP_PASTED len=${length(arrives)} text=${arrives}`);
 
-        const first = await paste("first paste");
-        expect(first).toContain(
-          `CLIP_PASTED len=${new TextEncoder().encode(hostText).length} text=${hostText}`,
-        );
+      // What kclipd itself put there is no copy of a window.
+      expect(await internals(host).waitForGuestClipboardText({ timeoutMs: 300 }), dump())
+        .toEqual({ ok: false, reason: "timeout" });
+      expect(all).not.toContain("KCLIPD_COPIED");
 
-        // kclipd's own selection (the host text) is not a guest copy.
-        expect(await internals(host).waitForGuestClipboardText({ timeoutMs: 300 }), dump())
-          .toEqual({ ok: false, reason: "timeout" });
-        expect(all).not.toContain("KCLIPD_COPIED");
+      // The host waits before the copy, as the page does.
+      const fromWindow = "kopiert: ñ, Ω\nsecond line";
+      const copied = internals(host).waitForGuestClipboardText({ timeoutMs: 60_000 });
+      const source = await window("copy", fromWindow);
+      expect(await copied, dump()).toEqual({ ok: true, text: fromWindow });
+      expect(await paste()).toContain(`text=${fromWindow}`);
 
-        // An in-desktop copy replaces the host text, and copy-out hands it to
-        // a host that started waiting before the copy (as the browser does on
-        // the copy chord's keydown).
-        const guestText = "copied in the guest ✓";
-        const copiedOut = internals(host).waitForGuestClipboardText({ timeoutMs: 20_000 });
-        host.spawn(clipBytes, ["wlclip-test", "copy", guestText], {}).then(({ exit }) => exit)
-          .catch(() => {});
-        await waitFor(() => all, "CLIP_COPY_SET", 20_000, dump);
-        expect(await copiedOut, dump()).toEqual({ ok: true, text: guestText });
-        expect(all).toContain(`KCLIPD_COPIED len=${new TextEncoder().encode(guestText).length}`);
-        expect(all).not.toMatch(/KCLIPD[^\n]*copied in the guest/);
-        expect(await paste("guest copy")).toContain(`text=${guestText}`);
+      // The next text of the host takes its place.
+      expect(await internals(host).offerClipboardText("and back"), dump()).toMatchObject({ ok: true });
+      expect(await source.exit, dump()).toBe(0);
+      expect(await paste()).toContain("text=and back");
 
-        // ...and the next host offer replaces that.
-        expect(await internals(host).offerClipboardText("second host text")).toEqual({
-          ok: true,
-          seq: expect.any(Number),
-        });
-        expect(await paste("second host offer")).toContain("text=second host text");
-        // Still exactly one copy-out: the second host offer was not echoed.
-        expect(all.match(/KCLIPD_COPIED/g)).toHaveLength(1);
-      } finally {
-        await host.destroy().catch(() => {});
-      }
-    },
-    120_000,
-  );
+      const keys = await window("keys", "2");
+      const heard = (key: number, mods: string) => until(`key ${key} with ${mods}`,
+        () => printed.get(keys.pid)?.includes(`CLIP_KEY key=${key} state=1 mods=${mods}\n`));
+      const copyOnAMac = () => {
+        for (const [flags, code, key] of [
+          [DOWN | META | KNOWN, "MetaLeft", "Meta"],
+          [DOWN | META | KNOWN | CLIPBOARD_CHORD, "KeyC", "c"],
+          [KNOWN, "MetaLeft", "Meta"],
+        ] as const) internals(host).reportInput(hostKeyRecord(flags, code, key));
+      };
+      await until("window for the keys", () => printed.get(keys.pid)?.includes("CLIP_KEYS_READY"));
+      await until("focus of that window", () => printed.get(keys.pid)?.includes("CLIP_ENTER"));
+      copyOnAMac();
+      await heard(KEY_INSERT, "ctrl");
+
+      const log = printed.get(agent)!;
+      expect(log.match(/KCLIPD_COPIED len=\d+/g)).toEqual([`KCLIPD_COPIED len=${length(fromWindow)}`]);
+      expect(log.match(/KCLIPD_OFFER seq=\d+ len=\d+/g)).toHaveLength(2);
+      expect(log + errors).not.toMatch(/Zeile|kopiert|and back/);
+
+      expect(await internals(host).signalProcess(agent, SIGTERM)).toBe(true);
+      await until("end of kclipd", () => ended.has(agent));
+      expect(await internals(host).offerClipboardText("nobody home")).toEqual({ ok: false, reason: "no-agent" });
+      // Nobody shares the clipboard any more, so the keys are the desktop's.
+      copyOnAMac();
+      await heard(KEY_C, "super");
+    } finally {
+      await host.destroy();
+    }
+  }, 300_000);
 });

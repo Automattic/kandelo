@@ -1244,7 +1244,9 @@ Cmd/Win and Ctrl have host/browser and application meanings; replacing one
 with the other does not make a usable cross-platform desktop. These presets
 avoid direct Alt+Space/Tab/F4, Alt+arrows and browser menu/address-bar chords.
 They leave ordinary Ctrl application input and the desktop's explicit
-clipboard routes intact. They do not remap evdev modifier identities.
+clipboard routes intact. They do not remap evdev modifier identities, except
+that a Mac's Cmd+C, Cmd+X and Cmd+V become keys that programs know where a
+desktop shares the clipboard (next section).
 
 Plain **Sway** runs its own Swaybar, including native clickable workspace
 buttons. **Sway with SFWBar** is a separate `sway-sfwbar` profile. Both use
@@ -1271,6 +1273,46 @@ presets do not implement or claim a fullscreen/keyboard-lock control.
 See [Chrome shortcuts](https://support.google.com/chrome/answer/157179?hl=en),
 [Windows shortcuts](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 and [Keyboard Lock](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock).
+
+### Copy and paste on the Sway desktops
+
+The `sway` and `sway-sfwbar` computers share plain text with your device's
+clipboard, in both directions. Sway's configuration starts `kclipd`, the
+clipboard agent ("Host clipboard" in
+[architecture.md](architecture.md#host-clipboard-devkandeloclipboard) explains
+the whole path).
+
+| | Copy | Paste |
+|---|---|---|
+| On a Mac, in foot, GTK and Qt programs | `Cmd+C` | `Cmd+V` |
+| Elsewhere, in foot | `Ctrl+Shift+C` or `Ctrl+Insert` | `Ctrl+Shift+V` or `Shift+Insert` |
+| Elsewhere, in GTK and Qt programs | `Ctrl+C` or `Ctrl+Insert` | `Ctrl+V` or `Shift+Insert` |
+
+- **From your device:** the page hands the text to `kclipd` and delivers the
+  keys only when the desktop has it, so a program that pastes gets the new
+  text, and an Enter typed right after it waits. If the text cannot be
+  delivered (no agent, over 1 MiB, no answer within two seconds), a message in
+  the display pane says why, and the keys are dropped. Pasting the same text
+  twice in a row pastes what the desktop has now, so a copy made there since
+  then is kept.
+- **To your device:** the page waits up to two seconds after one of the copy
+  keys for the desktop's new selection. If nothing was copied, as with
+  `Ctrl+C` in a terminal, your clipboard keeps what it had.
+- **foot** uses `Ctrl+C` as the interrupt. Its own `Shift+Insert` pastes the
+  primary selection. Here it pastes the clipboard, as in GTK and Qt; the middle
+  mouse button still pastes the primary selection. `Shift+Delete` (cut) does
+  nothing in foot.
+- **On a Mac**, `Cmd+C`, `Cmd+X` and `Cmd+V` reach programs as `Ctrl+Insert`,
+  `Shift+Delete` and `Shift+Insert`, which GTK, Qt and foot know. This needs the
+  agent: without it they arrive as Super with the letter. `Cmd+A` is not
+  translated, because `Ctrl+A` moves to the start of the line in a terminal.
+- **Programs that read keys themselves:** ScummVM's text fields know only
+  `Ctrl+C`, `Ctrl+X` and `Ctrl+V`. On a Mac, `Cmd+V` there only brings your
+  text to the desktop; `Ctrl+V` then pastes it, and `Ctrl+C` copies. Freeciv's
+  SDL client has no copy and paste at all.
+- **Cage** has no agent: cage does not offer `ext_data_control_v1`.
+- Images, HTML, touch and the primary selection are not shared with your
+  device.
 
 ### Hyprland tiling demo
 

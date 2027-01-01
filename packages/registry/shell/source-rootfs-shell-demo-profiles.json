@@ -678,6 +678,7 @@
       "requires": [
         "sway",
         "swaybg",
+        "kclipd",
         "foot",
         "desktop-data",
         "bibata-cursor-theme"
@@ -695,7 +696,8 @@
       "runtime": {
         "features": [
           "kms",
-          "evdev-input"
+          "evdev-input",
+          "clipboard"
         ],
         "memoryGroup": {
           "name": "display",
@@ -718,7 +720,7 @@
       },
       "guide": {
         "title": "Sway",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Copy and paste work with your device’s own clipboard: Cmd+C and Cmd+V on a Mac. Elsewhere Ctrl+Insert and Shift+Insert, or Ctrl+Shift+C and Ctrl+Shift+V in Foot. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {
@@ -729,6 +731,7 @@
       "requires": [
         "sway",
         "swaybg",
+        "kclipd",
         "foot",
         "desktop-data",
         "bibata-cursor-theme",
@@ -747,7 +750,8 @@
       "runtime": {
         "features": [
           "kms",
-          "evdev-input"
+          "evdev-input",
+          "clipboard"
         ],
         "memoryGroup": {
           "name": "display",
@@ -770,7 +774,7 @@
       },
       "guide": {
         "title": "Sway with SFWBar",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Copy and paste work with your device’s own clipboard: Cmd+C and Cmd+V on a Mac. Elsewhere Ctrl+Insert and Shift+Insert, or Ctrl+Shift+C and Ctrl+Shift+V in Foot. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {
