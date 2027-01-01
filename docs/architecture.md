@@ -10790,10 +10790,15 @@ held threads, as one of them can end the process or stop it again. Then it ends
 their waits with `FLAG_CONTINUED` and gives the answers; a request that nobody
 has served yet the host brings again. A Worker that starts for a stopped process waits at its first system
 call. SIGCONT changes state immediately even when blocked,
-ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
-workers do not provide arbitrary-instruction preemption, so CPU-bound code that
-never reaches a syscall cannot be suspended immediately; that boundary is
-documented in `posix-status.md` rather than hidden behind host-specific behavior.
+ignored, or caught; SIGKILL can terminate a stopped process.
+
+WebAssembly cannot be interrupted at an arbitrary instruction, so a thread that
+computes goes on until its next system call. POSIX has all threads of a stopped
+process suspended, so the kernel tells the parent of a stop, by SIGCHLD and
+through `waitpid`, only once no thread computes any more
+(`Process::finish_stop`; `cpu_time` knows where each thread is). Until then
+`/proc` shows the process as running. A signal that ends the process does not
+wait for that, and a SIGCONT that comes first leaves nothing to report.
 
 ## Browser-Specific Architecture
 

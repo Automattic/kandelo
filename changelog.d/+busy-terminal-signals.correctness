@@ -1,0 +1,1 @@
+**Ctrl-C now ends a program that only computes.** It had no effect until the program made a system call. And a program that computes counts as stopped after Ctrl-Z only once it has really stopped; before, the shell showed it as stopped while it went on.

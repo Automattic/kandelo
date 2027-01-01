@@ -357,7 +357,7 @@ impl Request {
                     .and_then(|()| keep(lasting && end == length))
                     .map_err(cannot_wait)?;
             }
-            Kind::Type { pid, .. } => table.write_pty_input(terminal(table, pid)?, bytes)?,
+            Kind::Type { pid, .. } => table.write_pty_input(host, terminal(table, pid)?, bytes)?,
             Kind::GiveInput { pid, .. } => {
                 let pipe = match &self.progress {
                     Progress::Giving { pipe, rest, .. } if rest.is_empty() => *pipe,
@@ -415,7 +415,7 @@ impl Request {
                 owe_settle();
                 let (seconds, nanoseconds) =
                     host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC).unwrap_or((0, 0));
-                input::report(table, &held, seconds, (nanoseconds / 1000) as i32)?;
+                input::report(table, host, &held, seconds, (nanoseconds / 1000) as i32)?;
             }
             Kind::OfferText { timeout_ms, .. } => {
                 let offer = clipboard::offer(&held, id, clipboard::deadline(host, timeout_ms)?)?;

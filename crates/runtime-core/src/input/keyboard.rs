@@ -356,7 +356,13 @@ unsafe impl Sync for GlobalKeyboard {}
 static KEYBOARD: GlobalKeyboard = GlobalKeyboard(UnsafeCell::new(None));
 
 /// Take one record. Returns false if it is not one of the keyboard's.
-pub(super) fn report(table: &mut ProcessTable, record: &wire::Record, tv_sec: i64, tv_usec: i32) -> bool {
+pub(super) fn report(
+    table: &mut ProcessTable,
+    host: &mut dyn crate::process::HostIO,
+    record: &wire::Record,
+    tv_sec: i64,
+    tv_usec: i32,
+) -> bool {
     // SAFETY: see `GlobalKeyboard`.
     let keyboard = unsafe { &mut *KEYBOARD.0.get() }.get_or_insert_default();
     let signals = match record.kind {
@@ -370,7 +376,7 @@ pub(super) fn report(table: &mut ProcessTable, record: &wire::Record, tv_sec: i6
         match signal {
             Signal::Key { key, value, text } => {
                 super::dispatch::push_event(0, EV_KEY, key, value, tv_sec, tv_usec);
-                super::console::key(table, key, value, text);
+                super::console::key(table, host, key, value, text);
             }
             Signal::Report => {
                 super::dispatch::push_event(0, EV_SYN, SYN_REPORT, 0, tv_sec, tv_usec);

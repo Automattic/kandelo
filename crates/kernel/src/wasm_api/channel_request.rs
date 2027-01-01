@@ -199,8 +199,7 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     }
     if stopped {
         crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New, group: None });
-        hold_if_stopped(pid, tid);
-        return Ok(left::WAITS);
+        return Ok(left::WAITS | hold_if_stopped(pid, tid));
     }
     let _ = crate::wait_park::take_request(pid, tid);
     let flags = header_word(&header, REQUEST_FLAGS_OFFSET);
@@ -488,8 +487,7 @@ fn conclude(pid: u32, tid: u32, request: Request, answer: Answer) -> u32 {
     }
     if is_stopped(pid) {
         crate::wait_park::keep_request(pid, tid, Request { state: RequestState::Answered(answer), ..request });
-        hold_if_stopped(pid, tid);
-        return left::WAITS;
+        return left::WAITS | hold_if_stopped(pid, tid);
     }
     note_thread_at(pid, tid, At::Program);
     log(pid, tid, Some(answer));

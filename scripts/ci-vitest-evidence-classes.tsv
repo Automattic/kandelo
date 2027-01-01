@@ -41,6 +41,7 @@ host/test/browser-worker-adapter.test.ts	source-only
 host/test/browser-worker-node-globals.test.ts	source-only
 host/test/bun-extract-guest.test.ts	prepared-product
 host/test/bun-run-guest.test.ts	prepared-product
+host/test/busy-stop.test.ts	prepared-product
 host/test/cage-smoke.test.ts	prepared-product
 host/test/cargo-in-guest.test.ts	prepared-product
 host/test/catch-ref-fresh-worker.test.ts	prepared-product

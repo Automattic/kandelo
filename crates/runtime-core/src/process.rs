@@ -1110,6 +1110,9 @@ pub struct Process {
     pub exit_signal: u32,
     /// Latest consumable parent wait status, if any.
     pub wait_event: Option<ChildWaitEvent>,
+    /// The signal that is stopping the process while a thread of it still
+    /// computes ([`Self::record_stop`]).
+    stopping: Option<u32>,
     pub fd_table: FdTable,
     pub ofd_table: OfdTable,
     /// Exact kernel-owned resources retained across host-driven blocking
@@ -1482,6 +1485,7 @@ impl Process {
             exit_status: 0,
             exit_signal: 0,
             wait_event: None,
+            stopping: None,
             fd_table,
             ofd_table,
             blocked_retries: crate::blocked_retry::BlockingRetryState::new(),
@@ -1669,11 +1673,35 @@ impl Process {
 
     /// Apply a delivered default stop action. Repeated stop signals while the
     /// process is already stopped do not create duplicate state transitions.
+    ///
+    /// From now on the kernel lets no thread of it go on. But a thread that
+    /// computes runs until it comes to the kernel, and a stopped process
+    /// executes nothing (POSIX.1-2024, 2.4.3 "Signal Actions"). So the process
+    /// has stopped, and its parent hears of it, when the last one has come
+    /// ([`Self::finish_stop`]).
     pub fn record_stop(&mut self, signum: u32) -> bool {
         if self.state != ProcessState::Running {
             return false;
         }
         self.state = ProcessState::Stopped;
+        self.stopping = Some(signum);
+        self.finish_stop();
+        true
+    }
+
+    /// Whether it is to stop, but a thread of it still computes.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
+    /// Report the stop if no thread computes any more. Returns whether it did,
+    /// and so the kernel has to settle. Call it when a thread stopped computing
+    /// (`crate::cpu_time`).
+    pub(crate) fn finish_stop(&mut self) -> bool {
+        if self.stopping.is_none() || self.cpu.computing() {
+            return false;
+        }
+        let signum = self.stopping.take().unwrap();
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_STOPPED,
             ((signum as i32) << 8) | 0x7f,
@@ -1686,6 +1714,8 @@ impl Process {
             code: wasm_posix_shared::wait::CLD_STOPPED,
             status: signum as i32,
         });
+        // Whoever brought its last thread may leave nothing else to settle.
+        crate::wait_park::with(|parks| parks.owe_settle());
         true
     }
 
@@ -1701,6 +1731,10 @@ impl Process {
         // ignores SIGCONT, since the signal is then discarded.
         #[cfg(feature = "direct-entry")]
         crate::sleepq::wake_process(self.pid);
+        if self.stopping.take().is_some() {
+            // It had not stopped yet, so it does not go on either.
+            return true;
+        }
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_CONTINUED,
             0xffff,
@@ -1723,6 +1757,7 @@ impl Process {
         }
         let status = status & 0xff;
         self.state = ProcessState::Exited;
+        self.stopping = None;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
         self.leave_shared_memory();
@@ -1749,6 +1784,7 @@ impl Process {
         }
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
+        self.stopping = None;
         crate::wait_park::retire_process(self.pid);
         self.leave_shared_memory();
         self.memory.retire_psync();
@@ -2202,14 +2238,21 @@ impl Process {
 
     /// Return the next signal deliverable in the current lifecycle state.
     /// Stopped processes retain every pending signal except SIGKILL; SIGCONT
-    /// resumes at generation time and reaches this method as Running.
+    /// resumes at generation time and reaches this method as Running. One that
+    /// still computes has not stopped yet, and any signal can end it.
     pub fn next_deliverable_signal(&self, tid: u32) -> Option<u32> {
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
             return None;
         }
         if self.state == ProcessState::Stopped {
             let sigkill = wasm_posix_shared::signal::SIGKILL;
-            return self.signal_pending_anywhere(sigkill).then_some(sigkill);
+            if self.signal_pending_anywhere(sigkill) {
+                return Some(sigkill);
+            }
+            let deliverable = if self.is_stopping() { self.deliverable_for(tid) } else { 0 };
+            return (1..wasm_posix_shared::signal::NSIG).find(|&signum| {
+                deliverable & crate::signal::sig_bit(signum) != 0 && self.signals.ends_process(signum)
+            });
         }
 
         let deliverable = self.deliverable_for(tid);

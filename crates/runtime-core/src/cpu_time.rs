@@ -144,6 +144,11 @@ impl ProcessCpu {
         }
     }
 
+    /// Whether a thread of it may be executing its program.
+    pub fn computing(&self) -> bool {
+        self.tasks.values().any(|task| matches!(task.at, At::Program(_)))
+    }
+
     /// How many of its threads are not waiting.
     pub fn running(&self) -> usize {
         self.tasks.values().filter(|task| task.at != At::Waiting).count()
@@ -188,14 +193,16 @@ pub fn thread_calls(proc: &mut Process, host: &mut dyn HostIO, tid: u32) {
 }
 
 /// Thread `tid` of `proc` is somewhere else now. Nothing to do if it has no
-/// clock: its program has made no call yet, or the thread is gone.
-pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: impl FnOnce(u64) -> At) {
+/// clock: its program has made no call yet, or the thread is gone. Returns
+/// whether that stopped the process (`Process::finish_stop`).
+pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: impl FnOnce(u64) -> At) -> bool {
     if !proc.cpu.has_clock(tid) {
-        return;
+        return false;
     }
     if let Some(now) = now_ns(host) {
         proc.cpu.moved(tid, at, now);
     }
+    proc.finish_stop()
 }
 
 pub(crate) fn now_ns(host: &mut dyn HostIO) -> Option<u64> {
@@ -232,11 +239,13 @@ pub fn process_cpu_at(proc: &Process, now_ns: u64) -> CpuTime {
     proc.cpu.tasks.values().fold(proc.cpu.gone, |total, task| total.saturating_add(task.read(|| Some(now_ns))))
 }
 
-/// Fold thread `tid`'s time into the process before the thread goes away.
+/// Fold thread `tid`'s time into the process before the thread goes away. That
+/// may stop the process (`Process::finish_stop`).
 pub fn fold_thread(proc: &mut Process, host: &mut dyn HostIO, tid: u32) {
     let time = thread_cpu(proc, host, tid);
     proc.cpu.gone = proc.cpu.gone.saturating_add(time);
     proc.cpu.tasks.remove(&tid);
+    proc.finish_stop();
 }
 
 /// Fold every live thread's time into the process: at exec, whose new image

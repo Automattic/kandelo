@@ -22,6 +22,7 @@ use wasm_posix_shared::input::*;
 /// one on, and it returns `EINVAL`.
 pub fn report(
     table: &mut crate::process_table::ProcessTable,
+    host: &mut dyn crate::process::HostIO,
     mut bytes: &[u8],
     tv_sec: i64,
     tv_usec: i32,
@@ -30,7 +31,7 @@ pub fn report(
     while !bytes.is_empty() {
         let record;
         (record, bytes) = wire::Record::decode(bytes).ok_or(Errno::EINVAL)?;
-        if keyboard::report(table, &record, tv_sec, tv_usec) || pointer::report(&record, tv_sec, tv_usec) {
+        if keyboard::report(table, host, &record, tv_sec, tv_usec) || pointer::report(&record, tv_sec, tv_usec) {
             continue;
         }
         let [device, ev_type, code, value] = record.values;
@@ -39,7 +40,7 @@ pub fn report(
                 let (device, ev_type, code) = (device as u8, ev_type as u16, code as u16);
                 dispatch::push_event(device, ev_type, code, value as i32, tv_sec, tv_usec);
                 if device == 0 && ev_type == EV_KEY {
-                    console::key(table, code, value as i32, None);
+                    console::key(table, host, code, value as i32, None);
                 }
             }
             wire::KIND_EVDEV_RANGE => set_pointer_range(device, ev_type),

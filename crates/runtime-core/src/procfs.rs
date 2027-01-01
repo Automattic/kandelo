@@ -421,6 +421,7 @@ pub(crate) fn process_state(proc: &Process) -> (char, &'static str) {
     match proc.state {
         crate::process::ProcessState::Running if proc.pid == 1 || proc.cpu.waits() => ('S', "sleeping"),
         crate::process::ProcessState::Running => ('R', "running"),
+        crate::process::ProcessState::Stopped if proc.is_stopping() => ('R', "running"),
         crate::process::ProcessState::Stopped => ('T', "stopped"),
         crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => ('Z', "zombie"),
     }

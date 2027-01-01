@@ -292,6 +292,14 @@ describe("a request in a channel", () => {
     expect(machine.published).toHaveLength(1);
   });
 
+  it("of the last thread that computed stops the process, which the parent is to hear", () => {
+    machine.ask(ABI_SYSCALLS.Getpid);
+    machine.signal(SIGSTOP);
+    machine.call("kernel_settle", 0);
+    expect(machine.ask(ABI_SYSCALLS.Getpid), "the host settles").toBe(left.waits | left.events);
+    expect(machine.look(), "once").toBe(left.waits);
+  });
+
   it("of a thread that the kernel does not know is refused, for the host to end the program", () => {
     machine.ask(ABI_SYSCALLS.Getpid);
     const stranger = machine.pid + 7;
@@ -317,7 +325,7 @@ describe("a request in a channel", () => {
   it("that waits ends when its thread has to leave, and for the reason given", () => {
     for (const [reason, code] of [[retire.image_replaced, EXEC_RETIRE_SIGNAL_CODE], [retire.host_stops, 0]] as const) {
       machine.signal(SIGSTOP);
-      expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
+      expect(machine.ask(ABI_SYSCALLS.Getpid) & left.waits).toBe(left.waits);
       machine.published.length = 0;
       machine.call("kernel_channel_retire", machine.pid, machine.pid, BigInt(CHANNEL), 0n, reason);
       expect(machine.answer).toEqual({
