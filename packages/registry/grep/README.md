@@ -12,3 +12,7 @@ entry "What happened to egrep and fgrep?", which says POSIX removed them in
 
 Their `--help` is grep's own, so a page laid out from it would be `grep(1)`
 under another name. Use `grep -E` and `grep -F`.
+
+In Kandelo's images, `/bin/egrep` and `/bin/fgrep` are such scripts too
+(`images/rootfs/bin/`), without the warning, as on Debian. They cannot be
+links: GNU grep ignores the name it is started under.

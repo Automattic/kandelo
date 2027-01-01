@@ -1,0 +1,1 @@
+**`egrep` and `fgrep` read their patterns as extended regular expressions and fixed strings.** Both were links to GNU `grep`, which ignores the name it is started under, so `egrep 'a|b'` found nothing. They are now scripts that run `grep -E` and `grep -F`, as GNU installs them, without GNU's warning that the names are obsolescent.
