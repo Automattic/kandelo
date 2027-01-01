@@ -880,8 +880,9 @@ pub mod abi {
     /// (`WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD`). Version 8 finds the
     /// program's custom sections itself; the host asks only for the resume
     /// map's length (`WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH`), to size
-    /// the memory.
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 8;
+    /// the memory. Version 9 also says where to cut a stack into parts that
+    /// are generated apart (`WPK_FORK_RESUME_MODULE_EXPORT_SPLIT`).
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 9;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
@@ -904,19 +905,21 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD: &str = "fr_unload";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_SPLIT: &str = "fr_split";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES: &str = "fr_generate_sites";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
     /// Every export with its parameter and result counts; all are i32.
-    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 11] = [
+    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 12] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH, 2, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 2, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD, 1, 0),
         (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SPLIT, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES, 1, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),

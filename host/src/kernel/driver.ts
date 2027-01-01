@@ -2,7 +2,7 @@ import type { ProgramBytes } from "../shared/program-bytes";
 import { decodeProgramFacts, WasmReader } from "../program/program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "../program/syscall-submit";
 import { isWasiProgram } from "../program/wasi";
-import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "../program/fork-on-demand-resume";
+import { ForkResumeModuleCache, isForkResumeShapeCode, type ForkResumeModuleEntry } from "../program/fork-on-demand-resume";
 import {
   FORK_RESUME_RESPONSE_BYTES,
   ForkResumeServiceHost,
@@ -3094,13 +3094,13 @@ export class KernelDriver {
   }
 
   /**
-   * Keep a resume module a Worker running `program` reported compiling.
+   * Keep what a Worker running `program` reported resuming a stack shape with.
    * The caller has checked the message came from that program's current
-   * Worker. Anything that is not a module and a shape is refused, since the
-   * module will be instantiated by the program's other Workers.
+   * Worker. Anything that is not a shape and its code is refused, since the
+   * program's other Workers will use it.
    */
   rememberForkResumeModule(program: WebAssembly.Module, message: ForkResumeModuleMessage): void {
-    if (typeof message.shape !== "string" || !(message.module instanceof WebAssembly.Module)) {
+    if (typeof message.shape !== "string" || !isForkResumeShapeCode(message.code)) {
       throw new Error(`pid=${message.pid}: malformed fork resume module report`);
     }
     let cache = this.#forkResumeModules.get(program);
@@ -3108,7 +3108,7 @@ export class KernelDriver {
       cache = new ForkResumeModuleCache();
       this.#forkResumeModules.set(program, cache);
     }
-    cache.set(message.shape, message.module);
+    cache.set(message.shape, message.code);
   }
 
   /** Hand each device notice the kernel queued to the request it ends. */

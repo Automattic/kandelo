@@ -74,6 +74,11 @@ const cases: readonly Case[] = [
         : undefined,
   },
   {
+    name: "frames of a large function resume in code of their own",
+    source: new URL("../../../host/test/fixtures/fork-large-frames.c", import.meta.url),
+    contains: ["GRANDCHILD: ok", "CHILD: ok", "PARENT: ok"],
+  },
+  {
     name: "P-06 fork from a pthread",
     source: program("p_06_fork_from_thread.c"),
     contains: ["THREAD_STARTED", "PRE_FORK_THREAD", "CHILD_THREAD: ok", "PARENT_THREAD: child=", "PASS: P-06"],

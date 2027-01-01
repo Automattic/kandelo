@@ -4,7 +4,7 @@ import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { LibraryImage } from "./library-image";
 import type { LoaderVersion } from "./program-extensions";
-import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import type { ForkResumeModuleEntry, ForkResumeShapeCode } from "./fork-on-demand-resume";
 import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "../vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "../direct/direct-workers";
@@ -323,14 +323,15 @@ export interface VmInterruptTimerMessage {
 }
 
 /**
- * A resume module this Worker compiled for its program, which the kernel
- * worker keeps for the program's later launches (fork children first).
+ * What resumes a stack shape of this Worker's program, a module it compiled
+ * or a cut, which the kernel worker keeps for the program's later launches
+ * (fork children first).
  */
 export interface ForkResumeModuleMessage {
   type: "fork_resume_module";
   pid: number;
   shape: string;
-  module: WebAssembly.Module;
+  code: ForkResumeShapeCode;
 }
 
 /** A library a program in a memory group opened. The kernel worker compiles
