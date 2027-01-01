@@ -329,6 +329,27 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 removed Atomics.wake, the pre-ES2019 name of Atomics.notify, and
+  // Node's test checks that it is gone:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-atomics-wake.js
+  it("leaves the legacy Atomics.wake off every global", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const inner = vm.runInNewContext(\"[typeof Atomics.wake, typeof Atomics.notify]\")",
+        "console.log(JSON.stringify([typeof Atomics.wake, Object.hasOwn(Atomics, 'wake'), typeof Atomics.notify, inner]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "undefined",
+      false,
+      "function",
+      ["undefined", "function"],
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 accepts any signed 32-bit line and column offset and reports positions
   // in 32-bit arithmetic. Node's upstream test compiles at both limits:
   // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-vm-compile-function-lineoffset.js

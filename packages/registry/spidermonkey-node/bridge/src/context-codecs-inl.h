@@ -952,6 +952,14 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
   if(!JS_DeleteProperty(frame.cx,global,"InternalError")||
      !JS_HasProperty(frame.cx,global,"InternalError",&deleted))return {};
   CHECK(!deleted);
+  // SpiderMonkey also keeps "wake", the pre-ES2019 name of Atomics.notify.
+  // V8 removed it, and code that tells the engines apart by it (or Node's
+  // own test-atomics-wake) expects it gone. Atomics.notify itself remains.
+  JS::RootedObject atomics(frame.cx);
+  if(!JS_GetClassObject(frame.cx,JSProto_Atomics,&atomics)||!atomics||
+     !JS_DeleteProperty(frame.cx,atomics,"wake")||
+     !JS_HasOwnProperty(frame.cx,atomics,"wake",&deleted))return {};
+  CHECK(!deleted);
   if (objectTemplate.IsEmpty()) {
     // A plain Node global has a per-realm prototype between it and
     // Object.prototype. Worker bootstrap installs its scope on that object.
