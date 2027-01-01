@@ -1,6 +1,14 @@
-/** How an image was given up. */
+/**
+ * How an image was given up. `quiescent`: every Worker was done with its
+ * memory. `no-more-calls`: the others ran the program's own code, made no more
+ * system calls, and had to be ended. Most often that is a loop. It can also be
+ * a crash that was not reported in time. `forced`: some Worker had to be ended
+ * for another reason, or for none that is known.
+ */
+export type LeaseDisposition = "quiescent" | "no-more-calls" | "forced";
+
 export interface ProcessGenerationDetachObservation {
-  readonly leaseDisposition: "quiescent" | "forced";
+  readonly leaseDisposition: LeaseDisposition;
   readonly postCommitFailed: boolean;
   readonly detachDisposition: "removed-or-absent" | "superseded";
 }
@@ -15,7 +23,7 @@ export type ProcessGenerationEventData =
       readonly kind: "retired";
       readonly pid: number;
       readonly executionId: number;
-      readonly leaseDisposition: "quiescent" | "forced" | "unobserved";
+      readonly leaseDisposition: LeaseDisposition | "unobserved";
       readonly postCommitFailed: boolean;
       readonly registration: "removed-or-absent" | "superseded";
       readonly mainFence: "acknowledged" | "missing";

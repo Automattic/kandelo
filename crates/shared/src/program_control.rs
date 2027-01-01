@@ -283,6 +283,13 @@ pub mod outcome {
     pub const FORCED: u32 = 1;
     /// It could not be detached and keeps its memory. Shutdown tries again.
     pub const RETAINED: u32 = 2;
+    /// As `FORCED`, but every Worker without that proof ran the program's own
+    /// code when it was told to leave, and made no call to the kernel since,
+    /// where it would have learned that the program ended. Most often that is a
+    /// loop, which nothing else can stop. It can also be a crash that the host
+    /// had not reported when the kernel ended the Worker. `FORCED` leaves the
+    /// reason open.
+    pub const NO_MORE_CALLS: u32 = 3;
 }
 
 #[cfg(test)]

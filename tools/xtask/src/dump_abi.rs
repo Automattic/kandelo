@@ -8291,7 +8291,8 @@ fn program_control() -> Value {
         "detach": { "keepProcess": detach::KEEP_PROCESS, "removeProcess": detach::REMOVE_PROCESS },
         "detached": { "done": detached::DONE, "superseded": detached::SUPERSEDED, "failed": detached::FAILED },
         "drops": { "ended": drop::ENDED, "removed": drop::REMOVED, "stays": drop::STAYS },
-        "outcomes": { "exact": outcome::EXACT, "forced": outcome::FORCED, "retained": outcome::RETAINED },
+        "outcomes": { "exact": outcome::EXACT, "forced": outcome::FORCED, "retained": outcome::RETAINED,
+            "noMoreCalls": outcome::NO_MORE_CALLS },
     })
 }
 

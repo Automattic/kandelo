@@ -106,6 +106,9 @@ pub trait LaunchKernel {
     /// Whether a program of process `pid` is in a memory group. It can be
     /// after the process is gone.
     fn in_group(&mut self, pid: u32) -> bool;
+    /// Whether `channel` of process `pid` is still as it was closed: its thread
+    /// has made no system call since.
+    fn is_channel_closed(&mut self, pid: u32, channel: u64) -> bool;
     /// Make the program the image of the process. Returns whether it runs with
     /// more rights than its caller has (`AT_SECURE`).
     fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno>;

@@ -4051,7 +4051,9 @@ pub mod abi {
     /// 210: the owner can close a program's terminal (`KIND_CLOSE_TERMINAL`).
     /// 211: a port belongs to its socket. The host knows a datagram port by one
     ///     number for the machine, and `kernel_inject_datagram` has no process.
-    pub const HOST_ADAPTER_VERSION: u32 = 211;
+    /// 212: the kernel says of a program that had to be ended whether its
+    ///     threads made no more calls (`program_control::outcome`).
+    pub const HOST_ADAPTER_VERSION: u32 = 212;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

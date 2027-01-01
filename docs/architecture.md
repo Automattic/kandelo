@@ -675,7 +675,22 @@ actual main/thread acknowledgments and any failure after the lease commit.
 Cooperative guest-memory retirement requires `leaseDisposition: "quiescent"`,
 acknowledged main/thread fences, `postCommitFailed: false`, and the exact admitted
 identity. Forced or unobserved disposition and missing acknowledgments remain
-distinct. The shared detach ledger publishes its completed tombstone before the
+distinct.
+
+`leaseDisposition: "no-more-calls"` means that every Worker without a fence ran
+the program's own code: it was in no system call when teardown told it to leave,
+and made none until the host ended it. Most often that is a loop, which can only
+be stopped that way, and nothing is wrong. It can also be a crash that the host
+had not reported by the time the kernel ended the Worker; one that it reported
+earlier is `"forced"`. `"forced"` leaves the reason open and deserves a look. The kernel decides which of the two
+it was. To tell a thread to leave, it closes the thread's idle channel, and the
+thread's next call would change that word. The kernel notes which of these
+threads were not asleep, and looks at the word again when their Workers are to
+be ended (`crates/runtime-core/src/program_control/ending.rs`). An image that exec
+replaced, and a program in a memory group, never get this outcome. On
+JavaScriptCore such a program leaves by itself and retires as quiescent.
+
+The shared detach ledger publishes its completed tombstone before the
 one-shot observation; callback failures cannot replay release. Observer throws
 or rejected promises do not participate in lifecycle decisions.
 

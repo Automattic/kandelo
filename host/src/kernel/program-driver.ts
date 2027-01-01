@@ -556,7 +556,7 @@ export class ProgramDriver<Info extends ProgramImage> {
 
   #finished(ending: Ending<Info>, outcome: number, superseded: boolean): void {
     const { pid, image, reason, detachError } = ending;
-    const { retained } = PROGRAM_CONTROL.outcomes;
+    const { noMoreCalls, retained } = PROGRAM_CONTROL.outcomes;
     const result: EndedProgram = {
       exact: outcome === PROGRAM_CONTROL.outcomes.exact,
       superseded,
@@ -576,7 +576,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       // descriptors. An exec's old image never had a kernel detach do it.
       this.#host.kernel().direct.release(pid, addressSpaceOf(image));
       this.#host.observations.retired(image, {
-        leaseDisposition: result.exact ? "quiescent" : "forced",
+        leaseDisposition: result.exact ? "quiescent" : outcome === noMoreCalls ? "no-more-calls" : "forced",
         postCommitFailed: ending.releaseFailed === true,
         detachDisposition: superseded ? "superseded" : "removed-or-absent",
       });

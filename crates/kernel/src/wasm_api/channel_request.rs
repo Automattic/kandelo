@@ -122,6 +122,10 @@ fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, end
         if stops {
             // SAFETY: a host import without pointers.
             unsafe { host_close_channel(pid as i32, channel) };
+            if !asleep && !direct::is_parked(pid, tid) {
+                let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+                table.program_control().told_while_computing(pid, tid, channel);
+            }
         }
     }
     if asleep { left::TOLD } else { 0 }
@@ -564,6 +568,12 @@ fn publish(pid: u32, channel: u64, value: i64, errno: u32) {
 fn read_u32(pid: u32, channel: u64, at: usize) -> Option<u32> {
     let mut word = [0; 4];
     (WasmHostIO.proc_read_bytes(pid as i32, channel + at as u64, &mut word) == 0).then(|| u32::from_le_bytes(word))
+}
+
+/// Whether an idle channel was closed (`host_close_channel`) and its thread has
+/// not looked at it since: any request would have changed the word.
+pub(super) fn is_closed(pid: u32, channel: u64) -> bool {
+    read_u32(pid, channel, STATUS_OFFSET) == Some(ChannelStatus::Teardown as u32)
 }
 
 /// Whether the host ends `pid`, alone or with the machine, although its program

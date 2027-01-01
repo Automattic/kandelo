@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { encodeComputerStart } from "../src/kernel/computer-start";
 import { readImportedMemoryLimits } from "../src/shared/constants";
+import { decodeProgramRecords, encodeProgramRecords, type ProgramRecord } from "../src/kernel/program-records";
 import { decodeThreadLaunch } from "../src/kernel/thread-slots";
 import type { KernelConfig } from "../src/shared/types";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
@@ -10,7 +11,7 @@ import {
   ABI_SYSCALLS, CH_ARGS, CH_ERRNO, CH_REQUEST_FLAGS, CH_RETURN, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL,
   CH_TOTAL_SIZE, CHANNEL_REQUEST, CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_IDLE,
-  CHANNEL_STATUS_PENDING, ERRNO, HOST_PROCESS_FAILURES, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS,
+  CHANNEL_STATUS_PENDING, CHANNEL_STATUS_TEARDOWN, ERRNO, HOST_PROCESS_FAILURES, PROGRAM_CONTROL, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS,
   PROCESS_LAYOUT_RECORD_BYTES, RETIREMENT_WORD_OFFSET, THREAD_SLOT_LAUNCH_RECORD_BYTES, WAIT_COMPLETION_RECORD_BYTES,
 } from "../src/generated/abi";
 
@@ -81,7 +82,10 @@ class Machine {
         new DataView(memory.buffer).setBigInt64(Number(nanoseconds), 0n, true);
         return 0;
       },
-      host_close_channel: () => { machine.closed += 1; },
+      host_close_channel: () => {
+        machine.closed += 1;
+        machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_TEARDOWN, true);
+      },
       host_proc_grow_memory: (_pid: number, end: bigint) => {
         const before = machine.program.buffer.byteLength;
         const missing = Math.ceil((Number(end) - before) / 65_536);
@@ -141,6 +145,15 @@ class Machine {
 
   retire(reason: number): number {
     return this.call("kernel_channel_retire", this.pid, this.pid, BigInt(CHANNEL), 0n, reason);
+  }
+
+  /** What the kernel has the host do after it hears of `facts`. */
+  report(...facts: Partial<ProgramRecord>[]): ProgramRecord[] {
+    const report = encodeProgramRecords(facts), out = this.room + CH_TOTAL_SIZE / 2;
+    new Uint8Array(this.memory.buffer, this.room, report.length).set(report);
+    const written = this.call("kernel_program_report", this.room, report.length, out, 32 * PROGRAM_CONTROL.record_bytes);
+    expect(written).toBeGreaterThanOrEqual(0);
+    return decodeProgramRecords(new Uint8Array(this.memory.buffer, out, written).slice());
   }
 
   signal(signum: number): void {
@@ -357,6 +370,35 @@ describe("a request in a channel", () => {
     expect(machine.retire(retire.host_stops)).toBe(0);
     expect(machine.closed).toBe(1);
     expect(machine.published).toEqual([]);
+  });
+
+  it.each([
+    ["makes no more calls", "noMoreCalls"],
+    ["makes one and hangs in it", "forced"],
+    ["waited for an answer", "forced"],
+  ] as const)("tells whether a thread had to be ended because it computed: it %s", (what, outcome) => {
+    const { effects, facts, fences, outcomes, reasons } = PROGRAM_CONTROL;
+    const program = 1, task = machine.pid;
+    const kinds = (records: ProgramRecord[]) => records.map(({ kind }) => kind);
+    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
+    if (what === "waited for an answer") {
+      machine.signal(SIGSTOP);
+      machine.ask(ABI_SYSCALLS.Getpid);
+    }
+    machine.call("kernel_mark_process_failed", machine.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0);
+    const wake = machine.report(
+      { kind: facts.ended, program, task, a: reasons.exited, b: 137 },
+      { kind: facts.worker, program, task, a: fences.noneYet },
+    ).find(({ kind }) => kind === effects.wake)!;
+    machine.retire(retire.host_stops);
+    const timer = machine.report({ kind: facts.woken, program, task, a: wake.a })
+      .find(({ kind }) => kind === effects.setTimer)!;
+    if (what === "makes one and hangs in it") machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
+    expect(kinds(machine.report({ kind: facts.timer, program, task, a: timer.a }))).toContain(effects.endWorker);
+    expect(kinds(machine.report({ kind: facts.workerGone, program, task }))).toContain(effects.detach);
+    machine.report({ kind: facts.detached, program, task });
+    expect(machine.report({ kind: facts.viewsReleased, program, a: 1 }).find(({ kind }) => kind === effects.finished))
+      .toMatchObject({ a: outcomes[outcome] });
   });
 
   it("of a program that ended is answered with that, whoever wants the thread to leave", () => {

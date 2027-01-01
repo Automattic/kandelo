@@ -200,6 +200,15 @@ impl ProgramControl {
         }
     }
 
+    /// Thread `tid` of process `pid` was told to leave by closing its
+    /// `channel`, while it was in no system call. Its next call would change
+    /// the closed channel, so the kernel can tell later whether it made one.
+    pub fn told_while_computing(&mut self, pid: u32, tid: u32, channel: u64) {
+        for program in self.programs.values_mut() {
+            program.told_while_computing(pid, tid, channel);
+        }
+    }
+
     /// Whether some program is on its way to give up its memory.
     fn memory_will_come(&self) -> bool {
         self.programs.values().any(Program::is_ending)

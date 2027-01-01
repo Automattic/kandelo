@@ -197,6 +197,10 @@ impl LaunchKernel for Launches {
         table.memory_groups().has_image_of(pid)
     }
 
+    fn is_channel_closed(&mut self, pid: u32, channel: u64) -> bool {
+        super::channel_request::is_closed(pid, channel)
+    }
+
     fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno> {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let (pid, caller) = (order.pid, order.caller_pid);
