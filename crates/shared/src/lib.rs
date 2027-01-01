@@ -4055,7 +4055,9 @@ pub mod abi {
     ///     number for the machine, and `kernel_inject_datagram` has no process.
     /// 212: the kernel says of a program that had to be ended whether its
     ///     threads made no more calls (`program_control::outcome`).
-    pub const HOST_ADAPTER_VERSION: u32 = 212;
+    /// 213: a program can hand out its functions by index, and its resume map
+    ///     then lists none (`program_extensions::fork_functions_v1`).
+    pub const HOST_ADAPTER_VERSION: u32 = 213;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

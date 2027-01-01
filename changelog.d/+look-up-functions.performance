@@ -1,0 +1,1 @@
+**Threads of large programs start with less memory: a program now hands out its functions through one that looks them up.** Fork support kept two tables that listed a program's functions, and every thread filled its own copies. For the Rust compiler and LLVM, that was 25 MB in each thread. Programs gain this when they are built again; older ones still run.

@@ -68,6 +68,8 @@ struct Components<'a> {
     fork: Option<ForkComponents>,
     declarations: FrozenDeclarations,
     module: FrozenModuleDeclarations,
+    /// On-demand output's function lookup, the last of the helpers.
+    lookup: Option<fork_resume::lookup::Lookup>,
 }
 
 struct ForkComponents {
@@ -102,6 +104,7 @@ impl<'a> NativePipeline<'a> {
         };
         if on_demand {
             export_resume_entities(&scan, &mut components, limits.metadata_bytes)?;
+            export_lookup(&scan, &mut components, limits.metadata_bytes)?;
         }
         Ok(Self {
             scan,
@@ -315,9 +318,37 @@ fn unused_address_globals(
         .collect()
 }
 
-/// Export the globals, tables, memories and tags by index, and a table of
-/// every function, so code generated to resume this module's frames can import
-/// the same entities.
+/// Add the function that returns every other function by its index: the
+/// catalog of function references, and what code generated to resume this
+/// module's frames calls, which includes helpers and imports.
+fn export_lookup(scan: &Scan<'_>, components: &mut Components<'_>, budget: usize) -> Result<()> {
+    use wasm_encoder::{FuncType, ValType};
+    use wasm_posix_program_abi::program_extensions::fork_functions_v1 as v1;
+    let imports = components.runtime.imports_plan();
+    let mut next = Cursor::new(scan, imports);
+    next.advance(&components.declarations)?;
+    let lookup = fork_resume::lookup::Lookup::new(next.function, next.function);
+    let declarations = FrozenDeclarations::new(
+        vec![FuncType::new([ValType::I32], [ValType::FUNCREF])],
+        vec![next.ty; lookup.functions() as usize],
+        budget,
+    )?;
+    let mut module =
+        ModuleDeclarationBuilder::from_frozen(scan, Some(imports), components.module.clone(), budget)?;
+    module.export(v1::LOOKUP, ExportKind::Func, lookup.entry())?;
+    module.element(
+        ElementMode::Declared,
+        ElementValues::Functions(lookup.returned().collect()),
+    )?;
+    components.module = module.freeze();
+    components.declarations =
+        FrozenDeclarations::concatenate(&[&components.declarations, &declarations], budget)?;
+    components.lookup = Some(lookup);
+    Ok(())
+}
+
+/// Export the globals, tables, memories and tags by index, so code generated
+/// to resume this module's frames can import the same entities.
 fn export_resume_entities(
     scan: &Scan<'_>,
     components: &mut Components<'_>,
@@ -359,16 +390,6 @@ fn export_resume_entities(
             builder.export(&format!("{prefix}{index}"), kind, index)?;
         }
     }
-    // Generated code calls helpers and imports as well as source functions.
-    let functions = imports
-        .helper_function_base()
-        .checked_add(components.declarations.function_count())
-        .context("function count overflow")?;
-    super::catalogs::function_table(
-        &mut builder,
-        abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
-        (0..functions).collect(),
-    )?;
     components.module = builder.freeze();
     Ok(())
 }

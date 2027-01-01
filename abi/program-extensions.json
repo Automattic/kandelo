@@ -1050,6 +1050,30 @@
       "status": "declaration only; never called"
     },
     {
+      "kind": "function",
+      "memory64": false,
+      "module": "kandelo.fork-functions.v1",
+      "name": "__kandelo_fork_functions_v1",
+      "params": [],
+      "replaces_exports": [
+        "__wpk_fork_resume_functions"
+      ],
+      "required_exports": [
+        {
+          "kind": "function",
+          "name": "__kandelo_fork_function_v1",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "funcref"
+          ]
+        }
+      ],
+      "results": [],
+      "status": "declaration only; never called"
+    },
+    {
       "kind": "global",
       "memory64": false,
       "module": "kandelo.continuation-library.v1",

@@ -13,9 +13,9 @@ use std::ffi::OsStr;
 use fork_instrument::{Options, ResumeMode, pipeline};
 use fork_resume::{Program, Site};
 use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::fork_resume_v1;
+use wasm_posix_program_abi::program_extensions::{fork_functions_v1, fork_resume_v1};
 use wasmtime::{
-    Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
+    AsContextMut, Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
     Instance, Memory, Module, Mutability, Ref, Result, Store, Table, Tag, Val, ValType, bail,
     ensure, error::Context, format_err,
 };
@@ -355,10 +355,15 @@ fn function_identity(caller: &mut Caller<'_, Host>, func: &Func) -> (usize, usiz
     unsafe { (raw.read(), raw.add(3).read()) }
 }
 
-fn catalog(caller: &mut Caller<'_, Host>) -> Result<Table> {
-    program_export(caller, fork_instrument::FUNCTION_CATALOG_EXPORT)?
-        .into_table()
-        .context("function catalog is not a table")
+/// The program's function with index `index`, or none past the last.
+fn program_function(store: &mut impl AsContextMut, lookup: Func, index: u32) -> Result<Option<Func>> {
+    lookup.typed::<u32, Option<Func>>(&mut *store)?.call(store, index)
+}
+
+fn lookup(caller: &mut Caller<'_, Host>) -> Result<Func> {
+    program_export(caller, fork_functions_v1::LOOKUP)?
+        .into_func()
+        .context("the function lookup is not a function")
 }
 
 fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType) -> Func {
@@ -444,24 +449,22 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                     );
                 }
                 ("env", "__wpk_fork_ref_encode_funcref") => {
-                    let catalog = catalog(&mut caller)?;
+                    let lookup = lookup(&mut caller)?;
                     results[0] = Val::I32(match params[0].unwrap_funcref() {
                         None => -1,
                         Some(func) => {
                             let identity = function_identity(&mut caller, func);
-                            let size = catalog.size(&caller);
                             let mut found = None;
-                            for index in 0..size {
-                                let entry =
-                                    catalog.get(&mut caller, index).context("catalog entry")?;
-                                if let Some(Some(entry)) = entry.as_func() {
-                                    if function_identity(&mut caller, entry) == identity {
-                                        found = Some(index as i32);
-                                        break;
-                                    }
+                            for index in 0.. {
+                                let Some(function) = program_function(&mut caller, lookup, index)? else {
+                                    break;
+                                };
+                                if function_identity(&mut caller, &function) == identity {
+                                    found = Some(index as i32);
+                                    break;
                                 }
                             }
-                            found.context("funcref is not in the function catalog")?
+                            found.context("funcref is not a function of the program")?
                         }
                     });
                 }
@@ -470,11 +473,9 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                     results[0] = if index < 0 {
                         Val::FuncRef(None)
                     } else {
-                        let catalog = catalog(&mut caller)?;
-                        let entry = catalog
-                            .get(&mut caller, index as u64)
-                            .context("catalog entry")?;
-                        Val::FuncRef(entry.as_func().flatten().copied())
+                        let lookup = lookup(&mut caller)?;
+                        let function = program_function(&mut caller, lookup, index as u32)?;
+                        Val::FuncRef(Some(function.context("no such function")?))
                     };
                 }
                 _ => {
@@ -772,8 +773,8 @@ fn resume_in_parts(
     let sites = capture.sites();
 
     let functions = child
-        .get_table(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
-        .context("program exports no function table")?;
+        .get_func(&mut store, fork_functions_v1::LOOKUP)
+        .context("program exports no function lookup")?;
     // The continuations walk the chain from the outermost frame's node.
     let cursor = Global::new(
         &mut store,
@@ -816,9 +817,9 @@ fn resume_in_parts(
                 (module, name) if module == program_module => {
                     if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
                     {
-                        let index: u64 = index.parse()?;
-                        let element = functions.get(&mut store, index).context("function index")?;
-                        Extern::Func(*element.unwrap_func().context("null function")?)
+                        program_function(&mut store, functions, index.parse()?)?
+                            .context("function index")?
+                            .into()
                     } else {
                         child
                             .get_export(&mut store, name)

@@ -227,23 +227,13 @@ pub fn run(
         }
     }
     if let Some(map) = &resume_map {
-        let (attached, moved) = crate::resume_map::attach(
+        artifact = crate::resume_map::attach(
             &artifact,
             map,
             settings.keep_names,
             settings.output_bytes,
             &crate::artifact_io::TemporarySpoolStorage,
         )?;
-        artifact = attached;
-        // The narrowed table moves the code, so the source map moves too.
-        if let Some(map) = &source_map {
-            let limits = crate::debug_info::Limits::default();
-            source_map = Some(
-                crate::debug_info::SourceMap::read(map.bytes(), limits)?
-                    .translate(|offset| moved.apply(offset), limits.section_bytes as u64)
-                    .context("moving the source map with the functions table")?,
-            );
-        }
     }
     if let Some(original) = settings.original {
         artifact = attach_original_reference(&artifact, original, settings.output_bytes)?;

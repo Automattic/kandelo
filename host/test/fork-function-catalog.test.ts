@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ForkFunctionCatalog } from "../src/program/fork-function-catalog";
+import { ForkFunctionCatalog, type FunctionLookup, moduleFunctions, tableFunctions } from "../src/program/fork-function-catalog";
 
 function catalogModule(): WebAssembly.Module {
   const dir = mkdtempSync(join(tmpdir(), "kandelo-funcref-catalog-"));
@@ -19,6 +19,8 @@ function catalogModule(): WebAssembly.Module {
   return new WebAssembly.Module(readFileSync(wasm));
 }
 
+const functions = (table: WebAssembly.Table) => tableFunctions(table, "catalog");
+
 describe("ForkFunctionCatalog", () => {
   it("publishes no recipes from a partially invalid catalog", () => {
     const source = new WebAssembly.Instance(catalogModule()).exports
@@ -30,11 +32,11 @@ describe("ForkFunctionCatalog", () => {
     expect(() => catalog.encode(value)).toThrow("absent from");
     expect(() => catalog.decode({ moduleActivation: 1, ordinal: 0 })).toThrow("not registered");
     // Entries are read when used, so the hole fails the first use.
-    catalog.register(1, incomplete);
+    catalog.register(1, functions(incomplete));
     expect(() => catalog.encode(value)).toThrow("non-function entry 1");
     expect(() => catalog.decode({ moduleActivation: 1, ordinal: 1 })).toThrow("non-function entry 1");
     catalog.unregister(1);
-    catalog.register(1, source);
+    catalog.register(1, functions(source));
     expect(catalog.encode(value)).toEqual({ moduleActivation: 1, ordinal: 0 });
   });
 
@@ -49,7 +51,7 @@ describe("ForkFunctionCatalog", () => {
       },
     });
     const catalog = new ForkFunctionCatalog();
-    catalog.register(0, counting as WebAssembly.Table);
+    catalog.register(0, functions(counting as WebAssembly.Table));
     expect(reads).toBe(0);
   });
 
@@ -61,12 +63,12 @@ describe("ForkFunctionCatalog", () => {
     const childTable = childInstance.exports.__wpk_fork_function_catalog as WebAssembly.Table;
 
     const parent = new ForkFunctionCatalog();
-    parent.register(0, parentTable);
+    parent.register(0, functions(parentTable));
     const recipe = parent.encode(parentTable.get(1));
     expect(recipe).toEqual({ moduleActivation: 0, ordinal: 1 });
 
     const child = new ForkFunctionCatalog();
-    child.register(0, childTable);
+    child.register(0, functions(childTable));
     const reconstructed = child.decode(recipe);
     expect(reconstructed).not.toBe(parentTable.get(1));
     expect(reconstructed).toBe(childTable.get(1));
@@ -80,8 +82,8 @@ describe("ForkFunctionCatalog", () => {
     const sideTable = new WebAssembly.Instance(module).exports
       .__wpk_fork_function_catalog as WebAssembly.Table;
     const catalog = new ForkFunctionCatalog();
-    catalog.register(0, mainTable);
-    catalog.register(7, sideTable);
+    catalog.register(0, functions(mainTable));
+    catalog.register(7, functions(sideTable));
 
     expect(catalog.encode(mainTable.get(0))).toEqual({
       moduleActivation: 0,
@@ -107,11 +109,8 @@ describe("ForkFunctionCatalog", () => {
     processTable.set(0, parentSideCatalog.get(1));
 
     const parent = new ForkFunctionCatalog();
-    parent.register(
-      0,
-      parentMain.exports.__wpk_fork_function_catalog as WebAssembly.Table,
-    );
-    parent.register(9, parentSideCatalog);
+    parent.register(0, functions(parentMain.exports.__wpk_fork_function_catalog as WebAssembly.Table));
+    parent.register(9, functions(parentSideCatalog));
     const recipe = parent.encode(processTable.get(0));
     expect(recipe).toEqual({ moduleActivation: 9, ordinal: 1 });
 
@@ -120,11 +119,8 @@ describe("ForkFunctionCatalog", () => {
     const childSideCatalog = childSide.exports
       .__wpk_fork_function_catalog as WebAssembly.Table;
     const child = new ForkFunctionCatalog();
-    child.register(
-      0,
-      childMain.exports.__wpk_fork_function_catalog as WebAssembly.Table,
-    );
-    child.register(9, childSideCatalog);
+    child.register(0, functions(childMain.exports.__wpk_fork_function_catalog as WebAssembly.Table));
+    child.register(9, functions(childSideCatalog));
     const reconstructed = child.decode(recipe);
     expect(reconstructed).toBe(childSideCatalog.get(1));
     expect(reconstructed).not.toBe(processTable.get(0));
@@ -136,10 +132,7 @@ describe("ForkFunctionCatalog", () => {
     const first = new WebAssembly.Instance(module);
     const second = new WebAssembly.Instance(module);
     const catalog = new ForkFunctionCatalog();
-    catalog.register(
-      0,
-      first.exports.__wpk_fork_function_catalog as WebAssembly.Table,
-    );
+    catalog.register(0, functions(first.exports.__wpk_fork_function_catalog as WebAssembly.Table));
     const foreign = (
       second.exports.__wpk_fork_function_catalog as WebAssembly.Table
     ).get(0);
@@ -165,8 +158,8 @@ describe("ForkFunctionCatalog", () => {
     second.set(0, value);
 
     const catalog = new ForkFunctionCatalog();
-    catalog.register(7, second);
-    catalog.register(2, first);
+    catalog.register(7, functions(second));
+    catalog.register(2, functions(first));
     expect(catalog.encode(value)).toEqual({
       moduleActivation: 2,
       ordinal: 0,
@@ -178,5 +171,35 @@ describe("ForkFunctionCatalog", () => {
     });
     catalog.unregister(7);
     expect(() => catalog.encode(value)).toThrow("absent from");
+  });
+
+  it("asks a module that declares it for its functions", () => {
+    type Registered = { lookup: FunctionLookup; catalog: ForkFunctionCatalog };
+    const wat = join(mkdtempSync(join(tmpdir(), "kandelo-funcref-lookup-")), "lookup.wat");
+    // It also has the older table, with another function.
+    writeFileSync(wat, `(module
+      (table $catalog (export "__wpk_fork_function_catalog") 1 1 funcref)
+      (func $first (result i32) i32.const 17)
+      (func $second (result i32) i32.const 29)
+      (elem (table $catalog) (i32.const 0) func $second)
+      (elem declare func $first)
+      (func (export "__kandelo_fork_function_v1") (param i32) (result funcref)
+        (if (i32.eqz (local.get 0)) (then (return (ref.func $first))))
+        (if (i32.eq (local.get 0) (i32.const 1)) (then (return (ref.func $second))))
+        (ref.null func))
+    )`);
+    execFileSync("wat2wasm", [wat, "-o", `${wat}.wasm`]);
+    const module = new WebAssembly.Module(readFileSync(`${wat}.wasm`));
+    const [parent, child] = [0, 1].map(() => {
+      const lookup = moduleFunctions(new WebAssembly.Instance(module), "__wpk_fork_function_catalog", "module");
+      const catalog = new ForkFunctionCatalog();
+      catalog.register(3, lookup);
+      return { lookup, catalog };
+    }) as [Registered, Registered];
+    const recipe = parent.catalog.encode(parent.lookup(1));
+    expect(recipe).toEqual({ moduleActivation: 3, ordinal: 1 });
+    expect(child.catalog.decode(recipe)).toBe(child.lookup(1));
+    expect((child.catalog.decode(recipe) as () => number)()).toBe(29);
+    expect(() => child.catalog.decode({ moduleActivation: 3, ordinal: 2 })).toThrow("out of bounds");
   });
 });
