@@ -1,10 +1,12 @@
 import * as React from "react";
 import type { LazyDownloadEvent } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { useLazyDownloads } from "../kernel-host/react";
 import { lazyDownloadAssetLabel } from "../../../../../web-libs/kandelo-session/src/lazy-download";
 
-export const LazyDownloadToasts: React.FC<{
-  downloads: LazyDownloadEvent[];
-}> = ({ downloads }) => {
+/** Listens by itself, so that a download's progress draws this and not the
+ * whole page. */
+export const LazyDownloadToasts: React.FC = () => {
+  const downloads = useLazyDownloads();
   const [dismissed, setDismissed] = React.useState<Map<string, string>>(() => new Map());
   const visibleDownloads = React.useMemo(
     () => downloads.filter((download) => !dismissed.has(download.id) ||

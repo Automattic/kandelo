@@ -132,6 +132,7 @@ export function deferredFetches(
       // compressed bytes. The kernel refuses more bytes than that.
       const totalBytes = size;
       let loadedBytes = 0;
+      let shownPercent = 0;
       for (;;) {
         const next = await reader?.read();
         if (next === undefined || next.done) return loadedBytes;
@@ -140,6 +141,12 @@ export function deferredFetches(
           if (!await hand(next.value.subarray(offset, offset + MAX_RESOLVED_STORE_IO_BYTES))) return null;
         }
         loadedBytes += next.value.byteLength;
+        // WHY not each chunk: a platform hands over hundreds a second, and
+        // each report is a message to the page, where the terminal's output
+        // and the start of sound then wait behind them.
+        const percent = Math.floor(loadedBytes * 100 / totalBytes);
+        if (percent === shownPercent) continue;
+        shownPercent = percent;
         report(uri, { status: "progress", loadedBytes, totalBytes });
       }
     } finally {

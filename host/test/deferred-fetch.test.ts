@@ -213,6 +213,23 @@ it("reports progress, and a failure only once the kernel gives up", async () => 
   ]);
 });
 
+it("reports progress when the percentage changes, not for each chunk", async () => {
+  const size = 5_000;
+  let sent = 0;
+  const { events, once } = harness(async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (sent === size) return controller.close();
+      sent += 1;
+      controller.enqueue(new Uint8Array(1));
+    },
+  })));
+  await once(1, size).done;
+  await turns();
+  const progress = events.filter(({ status }) => status === "progress");
+  expect(progress.map(({ loadedBytes }) => loadedBytes)).toEqual(Array.from({ length: 100 }, (_, i) => (i + 1) * size / 100));
+  expect(events.at(-1)).toMatchObject({ status: "complete", loadedBytes: size });
+});
+
 it("lets no observer break a transfer", async () => {
   const { ends, once } = harness(async () => new Response("ok"), { onProgress: () => { throw new Error("observer"); } });
   await once().done;

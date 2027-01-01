@@ -5,7 +5,7 @@ import { CANONICAL_SHELL_IMAGE_URL } from "../kernel-host/canonical-shell-image"
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { useActiveComputer, useLazyDownloads, useMachineProgress, useWebPreview } from "../kernel-host/react";
+import { useActiveComputer, useMachineProgress, useWebPreview } from "../kernel-host/react";
 import { useServiceControls } from "./use-service-controls";
 import { ServicesPanel } from "./ServicesPanel";
 import { previewServiceNotice, runningServiceShortcuts } from "../../../../../web-libs/kandelo-session/src/computer-services";
@@ -108,7 +108,6 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const [networkInitialActivity, setNetworkInitialActivity] = React.useState<{ activity: string; imageId?: string } | undefined>();
   const exchangeConsumer = useExchangeConsumer();
   const exchangePicker = useExchangePicker();
-  const lazyDownloads = useLazyDownloads();
   const machineProgress = useMachineProgress();
   const surface = useMachineSurfaceController();
   const services = useServiceControls(host, surface.status);
@@ -684,7 +683,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
 
         <div className="ktoast-column">
           <DiskStorageNotice onOpenLibrary={() => setDockPane("library")} />
-          <LazyDownloadToasts downloads={lazyDownloads} />
+          <LazyDownloadToasts />
         </div>
         <ExchangeToasts />
         {exchangePicker.input}

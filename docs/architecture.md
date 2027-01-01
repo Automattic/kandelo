@@ -4693,6 +4693,8 @@ filesystem buffer.
 Lazy progress events identify the resolved transport URL on both hosts,
 including deployment mappings and relative URL bases. Their stable transfer
 ID retains the image URI; neither progress nor URL mapping mutates the image.
+A transfer reports progress when its whole percentage changes, so at most a
+hundred times, however many chunks the platform delivers.
 
 When a download exceeds its declared size, or native length or digest
 validation rejects a completed one, the kernel forgets only those bytes.
