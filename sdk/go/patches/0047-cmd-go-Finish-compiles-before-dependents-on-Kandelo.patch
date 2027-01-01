@@ -9,20 +9,21 @@
 #   packages as soon as the export data is there. The first compile then
 #   still runs, but its place under -p goes to other work. So -p no longer
 #   limits how many compiles run, nor how much memory they take. Elsewhere
-#   that makes a build faster. Inside Kandelo one compile takes about 1 GB,
-#   partly because every compiler process loads a 50 MB WebAssembly program of
-#   its own. Building a hello world with an empty cache went past 3 GB even
-#   with -p 1. With -x, which also turns the early start off, it stayed near
-#   2 GB.
+#   that makes a build faster. Inside Kandelo one compile takes 150 to 500 MB,
+#   although all compiler processes share one copy of the compiled program.
+#   Measured with Node on a Mac, with an empty cache, as the memory of the
+#   whole machine:
+#     hello world, -p 1: 2.1 GB and 14 s before, 1.7 GB and 23 s with this
+#     gofmt, -p 4:       3.6 GB and 16 s before, 2.2 GB and 20 s with this
 #
 # Justification: Go already waits like this on Windows and Plan 9, so this
 #   only adds Kandelo to the list, and the result of a build is the same. No
 #   setting does just this: -x also prints every command, and -toolexec also
-#   runs each tool through another program. The cost is less work in
-#   parallel; where there is memory for more, raise -p. Only a go command
+#   runs each tool through another program. The cost is a slower build, as
+#   above; where there is memory for more, raise -p. Only a go command
 #   that runs inside Kandelo changes. Checked by building Go from source
-#   inside Kandelo, in a container with 8 GB. No test in this repository
-#   measures the memory.
+#   inside Kandelo, in a container with 8 GB, and by the builds above. No test
+#   in this repository measures the memory.
 #
 # Exit: drop this when a compile inside Kandelo takes much less memory. To
 #   check, build with -p 1 and an empty cache, with and without this patch.
@@ -35,8 +36,8 @@ diff --git a/src/cmd/go/internal/work/gc.go b/src/cmd/go/internal/work/gc.go
  	hasObjectAction := slices.ContainsFunc(a.triggers, func(t *Action) bool { return t.Mode == "build" && t.Package == a.Package })
 -	goosSupported := runtime.GOOS != "windows" && runtime.GOOS != "plan9"
 +	// Kandelo: with earlyExport this function returns while the compiler is still
-+	// running, and other work takes its place under -p. A compile takes about 1 GB
-+	// inside Kandelo, so -p must limit how many run. Without earlyExport, this
++	// running, and other work takes its place under -p. A compile takes up to
++	// 500 MB inside Kandelo, so -p must limit how many run. Without earlyExport, this
 +	// function waits for the compiler to end.
 +	goosSupported := runtime.GOOS != "windows" && runtime.GOOS != "plan9" && runtime.GOOS != "kandelo"
  	earlyExport := export != "" && hasObjectAction && goosSupported && !(cfg.BuildN || cfg.BuildX || len(cfg.BuildToolexec) > 0)
