@@ -132,7 +132,7 @@ async function serve(programs: Record<string, Program>) {
   // A socket a dead daemon left behind is replaced.
   writeFileSync(socketPath, "");
   const lines: string[] = [];
-  const daemon = new GuestExecDaemon({ uid: 1000, gid: 1000, log: (line) => lines.push(line) });
+  const daemon = new GuestExecDaemon({ uid: 1000, gid: 1000, groups: [10, 29], log: (line) => lines.push(line) });
   const computer = new FakeComputer(daemon, programs);
   daemon.attach(computer);
   await daemon.listen(socketPath);
@@ -225,7 +225,7 @@ describe("guest exec daemon", () => {
     expect(result.kinds[0]).toBe(FrameKind.STARTED);
     const process = [...computer.processes.values()][0]!;
     expect(process.path).toBe("/usr/bin/report");
-    expect(process.options).toMatchObject({ uid: 1000, gid: 1000, pty: false, cwd: "/__w/x" });
+    expect(process.options).toMatchObject({ uid: 1000, gid: 1000, groups: [10, 29], pty: false, cwd: "/__w/x" });
   });
 
   it("routes a descendant's output to the session it belongs to", async () => {

@@ -30,6 +30,8 @@ export interface GuestDaemonConfig {
   /** The guest user programs run as. */
   uid: number;
   gid: number;
+  /** The other groups `/etc/group` in the image gives that user. */
+  groups: number[];
   maxWorkers?: number;
   /** Let guest programs send UDP beyond the container. Off unless set. */
   udpNetwork?: boolean;
@@ -69,6 +71,9 @@ function readConfig(path: string): GuestDaemonConfig {
   if (!Number.isInteger(config.uid) || !Number.isInteger(config.gid)) {
     throw new Error(`${path}: uid and gid must be integers`);
   }
+  if (!Array.isArray(config.groups) || !config.groups.every(Number.isInteger)) {
+    throw new Error(`${path}: groups must be a list of integers`);
+  }
   for (const mount of config.mounts ?? []) {
     if (!isAbsolute(mount.path)) throw new Error(`${path}: mount ${mount.path} must be absolute`);
   }
@@ -106,7 +111,7 @@ async function main(): Promise<void> {
   const mounts = (config.mounts ?? []).filter((mount) => mount.seedFromImage || existsSync(mount.path));
   log(`pid ${process.pid} booting ${config.image} with ${mounts.map((m) => m.path + (m.readonly ? " (ro)" : "")).join(", ") || "no mounts"}`);
 
-  const daemon = new GuestExecDaemon({ uid: config.uid, gid: config.gid, log });
+  const daemon = new GuestExecDaemon({ uid: config.uid, gid: config.gid, groups: config.groups, log });
   const delegation = config.sdkToolDelegation;
   const host = new NodeComputer(...nodeOptions({
     enableTcpNetwork: true,

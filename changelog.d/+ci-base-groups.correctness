@@ -1,0 +1,1 @@
+**Programs in Kandelo's CI image have all groups of their user.** They had only `maker`'s own group, so sound, which only the group `audio` may use, was refused: a program that opens `/dev/dsp` failed with "Permission denied" in continuous integration, and worked in the shell of the same system.
