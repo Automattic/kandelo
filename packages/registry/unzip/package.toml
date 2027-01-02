@@ -20,6 +20,10 @@ script_path = "packages/registry/unzip/build-unzip.sh"
 name = "unzip"
 wasm = "unzip.wasm"
 
+[[outputs]]
+name = "funzip"
+wasm = "funzip.wasm"
+
 # Normal derived output; the ordinary executable remains available.
 [[outputs]]
 name = "unzip-shared"

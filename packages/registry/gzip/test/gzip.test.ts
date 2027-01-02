@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
-const gzipBinary = tryResolveBinary("programs/gzip.wasm");
+const gzipBinary = tryResolveBinary("programs/gzip/gzip.wasm");
 
 describe.skipIf(!gzipBinary)("gzip", () => {
   it("reports version", async () => {

@@ -1,5 +1,7 @@
 import type { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
+import { writeVfsBinary, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
+import egrepScript from "../../../../images/rootfs/bin/egrep?raw";
+import fgrepScript from "../../../../images/rootfs/bin/fgrep?raw";
 import { fetchRequiredExecutable } from "./required-executable";
 import bashWasmUrl from "@binaries/programs/wasm32/bash/bash.wasm?url";
 import coreutilsWasmUrl from "@binaries/programs/wasm32/coreutils/coreutils.wasm?url";
@@ -72,11 +74,13 @@ function populateExecBinaries(
 
   if (binaries.grep) {
     writeFileToFs(fs, "/bin/grep", binaries.grep);
-    try { fs.symlink("/bin/grep", "/bin/egrep"); } catch { /* exists */ }
-    try { fs.symlink("/bin/grep", "/bin/fgrep"); } catch { /* exists */ }
+    // The base system's scripts. GNU grep ignores the name it is started
+    // under, so links to it would search for a basic regular expression.
+    writeVfsFile(fs, "/bin/egrep", egrepScript, 0o755);
+    writeVfsFile(fs, "/bin/fgrep", fgrepScript, 0o755);
     try { fs.symlink("/bin/grep", "/bin/grep"); } catch { /* exists */ }
-    try { fs.symlink("/bin/grep", "/usr/bin/egrep"); } catch { /* exists */ }
-    try { fs.symlink("/bin/grep", "/usr/bin/fgrep"); } catch { /* exists */ }
+    try { fs.symlink("/bin/egrep", "/usr/bin/egrep"); } catch { /* exists */ }
+    try { fs.symlink("/bin/fgrep", "/usr/bin/fgrep"); } catch { /* exists */ }
   }
 
   if (binaries.sed) {

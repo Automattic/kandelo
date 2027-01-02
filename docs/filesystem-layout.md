@@ -65,8 +65,15 @@ command once. The FHS distinction is about purpose, not whether a command
 was built from a package. The coreutils multicall implementation lives at
 `/bin/coreutils`; applets link to it from their one appropriate directory.
 `chroot` is administrative and lives in `/usr/sbin`. Semantic aliases such
-as `awk`, `vi`, `gunzip`, `mysql` and `/bin/sh` remain; they are different
+as `awk`, `vi`, `bunzip2`, `mysql` and `/bin/sh` remain; they are different
 command names, not duplicate installations of the same name.
+
+An alias may be a link only if the program does what that name says when it
+is started under it. Check its source or run it: coreutils, xz and bzip2 act
+on their name, while GNU gzip and grep ignore it. Where upstream installs a
+script or a separate program under the name, install that: `gunzip` and
+`zcat` are gzip's scripts, and `funzip` is Info-ZIP's own program.
+`host/test/command-names.test.ts` runs such names on real data.
 
 The Node runtime is installed once as `/usr/bin/spidermonkey-node`.
 `/usr/bin/node` is a relative symlink to `spidermonkey-node`, so standard Node

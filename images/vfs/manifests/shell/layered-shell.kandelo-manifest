@@ -12,7 +12,7 @@
 /usr/bin/wget f 0755 artifact=programs/wget.wasm package=wget
 /usr/bin/git f 0755 artifact=programs/git/git.wasm package=git
 /usr/bin/git-remote-http f 0755 artifact=programs/git/git-remote-http.wasm package=git
-/bin/gzip f 0755 artifact=programs/gzip.wasm package=gzip
+/bin/gzip f 0755 artifact=programs/gzip/gzip.wasm package=gzip
 /usr/bin/bzip2 f 0755 artifact=programs/bzip2.wasm package=bzip2
 /usr/bin/xz f 0755 artifact=programs/xz.wasm package=xz
 /usr/bin/zstd f 0755 artifact=programs/zstd.wasm package=zstd
