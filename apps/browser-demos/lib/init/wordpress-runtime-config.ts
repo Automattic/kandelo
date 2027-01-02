@@ -1,60 +1,3 @@
-export type WordPressDatabaseKind = "sqlite" | "mariadb" | "selectable";
-
-/**
- * The site's address comes from each request (see `wordpressConfig`), so the
- * `home` and `siteurl` options the build's installer stored must not win.
- */
-export const WORDPRESS_URL_MU_PLUGIN = `<?php
-if ( defined( 'WP_HOME' ) ) {
-    add_filter( 'pre_option_home', static function () { return WP_HOME; } );
-    add_filter( 'option_home', static function () { return WP_HOME; } );
-}
-if ( defined( 'WP_SITEURL' ) ) {
-    add_filter( 'pre_option_siteurl', static function () { return WP_SITEURL; } );
-    add_filter( 'option_siteurl', static function () { return WP_SITEURL; } );
-}
-`;
-
-function dbConfig(kind: WordPressDatabaseKind): string {
-  if (kind === "selectable") {
-    return `$kandelo_site_backend = $_SERVER['KANDELO_WORDPRESS_BACKEND'] ?? getenv('KANDELO_WORDPRESS_BACKEND');
-$kandelo_backend = $kandelo_site_backend ?: trim((string) @file_get_contents('/etc/kandelo/wordpress-backend'));
-if ($kandelo_site_backend) {
-    if (!in_array($kandelo_backend, array('sqlite', 'mariadb'), true)) {
-        throw new RuntimeException('Unknown WordPress site backend.');
-    }
-    define('WP_CONTENT_DIR', '/var/lib/wordpress-sites/' . $kandelo_backend . '/wp-content');
-}
-if ($kandelo_backend === 'sqlite') {
-${dbConfig("sqlite")}
-} elseif ($kandelo_backend === 'mariadb') {
-${dbConfig("mariadb")}
-} else {
-    throw new RuntimeException('The WordPress database backend has not been selected.');
-}
-unset($kandelo_backend, $kandelo_site_backend);`;
-  }
-  if (kind === "mariadb") {
-    return [
-      "define('DB_NAME', 'wordpress');",
-      "define('DB_USER', 'root');",
-      "define('DB_PASSWORD', '');",
-      "define('DB_HOST', 'localhost');",
-      "define('KANDELO_MYSQLI_PERSISTENT', true);",
-    ].join("\n");
-  }
-
-  return [
-    "define('DB_NAME', 'wordpress');",
-    "define('DB_USER', '');",
-    "define('DB_PASSWORD', '');",
-    "define('DB_HOST', '');",
-    "",
-    "define('DB_DIR', defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/database/' : '/var/lib/wordpress/sqlite/');",
-    "define('DB_FILE', 'wordpress.db');",
-  ].join("\n");
-}
-
 /**
  * The computer's WordPress keys and salts (`AUTH_KEY` ... `NONCE_SALT`), which
  * sign login cookies and nonces. They are not in the image: the image is
@@ -62,7 +5,7 @@ unset($kandelo_backend, $kandelo_site_backend);`;
  * build or download it, and every computer booted from it would share them.
  * The image's `wordpress-secrets` first-boot service writes this file from
  * the computer's own entropy before PHP-FPM starts, and keeps it on later
- * boots of the same computer (`images/vfs/scripts/wordpress-first-boot.ts`).
+ * boots of the same computer (`/usr/sbin/kandelo-wordpress-secrets`).
  * Until then it is a placeholder that stops WordPress with an explanation,
  * never a silent fallback.
  */
@@ -79,97 +22,6 @@ export const WORDPRESS_SECRET_NAMES = [
   "LOGGED_IN_SALT",
   "NONCE_SALT",
 ] as const;
-
-/**
- * An mu-plugin that turns off WordPress's periodic "Administration email
- * verification" screen for the demo images.
- *
- * The images are installed by a deterministic build whose clock reads
- * SOURCE_DATE_EPOCH (1980-01-01 in the dev shell), so the install records an
- * `admin_email_lifespan` decades in the past and WordPress interrupts every
- * login to ask whether `admin@example.com` is still correct. That address is
- * a placeholder nobody receives mail at, so the check has no meaning here,
- * and the demo's own "Log in as admin" action would stop at the question.
- * A site someone runs for real would keep the check.
- */
-export const WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN = `<?php
-// Kandelo demo images: the admin email is a placeholder and the install date
-// is the build's fixed epoch, so WordPress's admin email re-verification
-// prompt carries no meaning. See wordpress-runtime-config.ts.
-add_filter( 'admin_email_check_interval', '__return_zero' );
-`;
-
-/**
- * `wp-config.php`, the same on every computer. An image cannot know the
- * address its site will be reached at, so the file reads it from the request:
- * the browser host's service worker sends X-Forwarded-Host, -Prefix and
- * -Proto on every request it bridges (`public/service-worker.js`). A direct
- * client, on a Node host or inside the computer, sends none of them and gets
- * the server root under its own scheme.
- */
-export function wordpressConfig(kind: WordPressDatabaseKind): string {
-  return `<?php
-${dbConfig(kind)}
-define('DB_CHARSET', 'utf8');
-define('DB_COLLATE', '');
-
-// Keys and salts are per computer, generated on its first boot. The image
-// build's installer defines public placeholders itself before loading this
-// file, which is the only case in which they are already defined.
-if ( ! defined( 'AUTH_KEY' ) ) {
-    require '${WORDPRESS_SECRETS_PATH}';
-}
-
-$table_prefix = 'wp_';
-
-define('WP_DEBUG', true);
-define('WP_DEBUG_LOG', true);
-define('WP_DEBUG_DISPLAY', false);
-@ini_set('display_errors', '0');
-
-$kandelo_is_forwarded = isset($_SERVER['HTTP_X_FORWARDED_HOST'])
-    || isset($_SERVER['HTTP_X_FORWARDED_PREFIX']);
-$kandelo_proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-if ($kandelo_is_forwarded && isset($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
-    $kandelo_proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https' ? 'https' : 'http';
-}
-// The forwarded prefix is this computer's public path (e.g.
-// /computer/humble-chestnut-cove). Build WP_HOME/WP_SITEURL from it so
-// WordPress emits links under the computer's own prefix.
-$kandelo_app_path = rtrim($_SERVER['HTTP_X_FORWARDED_PREFIX'] ?? '/', '/');
-$kandelo_host = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'localhost';
-$_SERVER['HTTP_HOST'] = $kandelo_host;
-
-if ($kandelo_proto === 'https') {
-    $_SERVER['HTTPS'] = 'on';
-    $_SERVER['REQUEST_SCHEME'] = 'https';
-    $_SERVER['SERVER_PORT'] = '443';
-    define('FORCE_SSL_ADMIN', true);
-}
-
-$kandelo_site_url = $kandelo_proto . '://' . $kandelo_host . $kandelo_app_path;
-define('WP_HOME', $kandelo_site_url);
-define('WP_SITEURL', $kandelo_site_url);
-if (defined('WP_CONTENT_DIR') && !defined('WP_CONTENT_URL')) {
-    define('WP_CONTENT_URL', $kandelo_site_url . '/wp-content');
-}
-
-define('WP_HTTP_BLOCK_EXTERNAL', true);
-define('DISABLE_WP_CRON', true);
-
-if ( defined( 'WP_INSTALLING' ) && WP_INSTALLING && ! function_exists( 'wp_new_blog_notification' ) ) {
-    function wp_new_blog_notification( $blog_title, $blog_url, $user_id, $password ) {
-        return true;
-    }
-}
-
-if ( ! defined( 'ABSPATH' ) ) {
-    define( 'ABSPATH', __DIR__ . '/' );
-}
-
-require_once ABSPATH . 'wp-settings.php';
-`;
-}
 
 const MYSQLI_REAL_CONNECT_HOST_ARG = "mysqli_real_connect( $this->dbh, $host, $this->dbuser";
 const MYSQLI_PERSISTENT_HOST_EXPR =

@@ -1,6 +1,6 @@
 /**
  * The WordPress images' first-boot secrets service
- * (`images/vfs/scripts/wordpress-first-boot.ts`).
+ * (`/usr/sbin/kandelo-wordpress-secrets`).
  *
  * The images are byte-reproducible, so they cannot carry WordPress's keys and
  * salts; each computer writes its own on first boot. The contract:
@@ -19,10 +19,7 @@ import { readFileSync } from "node:fs";
 import { NodeComputer } from "../src/owner/node/computer";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import {
-  WORDPRESS_SECRETS_SCRIPT,
-  populateWordPressFirstBootSecrets,
-} from "../../images/vfs/scripts/wordpress-first-boot";
+import { installProductManifest } from "../../images/vfs/scripts/product-manifest";
 import {
   WORDPRESS_SECRETS_PATH,
   WORDPRESS_SECRET_NAMES,
@@ -38,7 +35,7 @@ async function imageWithService(): Promise<Uint8Array> {
   fs.loadImage(new Uint8Array(readFileSync(rootfsPath!)), {
     maxDecompressedBytes: 1024 * 1024 * 1024,
   });
-  populateWordPressFirstBootSecrets(fs);
+  installProductManifest(fs, "wordpress-source#first-boot", {});
   return fs.saveImage();
 }
 
@@ -68,7 +65,7 @@ async function boot(image: Uint8Array): Promise<Computer> {
       return output;
     },
     runService() {
-      return computer.run(["/bin/bash", WORDPRESS_SECRETS_SCRIPT]);
+      return computer.run(["/bin/bash", "/usr/sbin/kandelo-wordpress-secrets"]);
     },
     async secrets() {
       const bytes = await host.readFileFromVfs(WORDPRESS_SECRETS_PATH);

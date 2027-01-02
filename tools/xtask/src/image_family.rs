@@ -19,8 +19,7 @@
 //!
 //! The activity list is `--activities`: the family's `services.json` as the
 //! browser's validator normalizes it, written by
-//! `images/vfs/scripts/image-family-browser-inputs.ts`, which also writes the
-//! two WordPress configuration artifacts the browser renders the same way.
+//! `images/vfs/scripts/image-family-browser-inputs.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

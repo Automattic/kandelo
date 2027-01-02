@@ -22,7 +22,6 @@ inputs = [
   "images/vfs/scripts/image-family-browser-inputs.ts",
   "web-libs/kandelo-session/src/computer-services.ts",
   "web-libs/kandelo-session/src/demo-config.ts",
-  "apps/browser-demos/lib/init/wordpress-runtime-config.ts",
   # The build-time PHP and Python guests boot the image with the Node host.
   "images/vfs/scripts/stage-php-opcache.ts",
   "images/vfs/scripts/opcache-prewarm.ts",

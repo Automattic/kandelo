@@ -10,9 +10,7 @@ import { KANDELO_DEMO_CONFIG_PATH } from "../../../web-libs/kandelo-session/src/
 // WHY TypeScript: binds a product fragment's artifacts into an in-process
 // image the way `cargo xtask vfs-image build --artifact` does, for TypeScript
 // tests and the fixture helpers they call (dinit-image-helpers.ts,
-// mariadb-image-helpers.ts, populateWordPressFirstBootSecrets). No image
-// build calls it; WordPress staging (stage-wordpress-build.ts) only imports
-// constants from a module that also imports this one. Removal condition:
+// mariadb-image-helpers.ts). No image build calls it. Removal condition:
 // those tests build their fixtures with the Rust builder.
 
 const repository = fileURLToPath(new URL("../../..", import.meta.url));

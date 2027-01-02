@@ -3,26 +3,13 @@ import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, writeFileSync } 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MYSQL_BENCHMARK_PHP } from "../../../apps/browser-demos/lib/init/mysql-benchmark";
-import {
-  WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
-  WORDPRESS_URL_MU_PLUGIN,
-  patchWordPressMysqliPersistentSource,
-  wordpressConfig,
-} from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
+import { patchWordPressMysqliPersistentSource } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { loadBuildGuestImage } from "./build-guest-image";
 import { CACHE_DIR, prewarmOpcache } from "./opcache-prewarm";
-import { wordpressSmtpCaptureMuPlugin } from "./smtp-capture-helpers";
-import {
-  WORDPRESS_SECRETS_PLACEHOLDER,
-  wordpressAdminRehashMuPlugin,
-  wordpressSecretsScript,
-} from "./wordpress-first-boot";
 import {
   MYSQL_GID,
   MYSQL_UID,
-  WORDPRESS_DEFAULT_ADMIN_PASSWORD,
-  WORDPRESS_DEFAULT_ADMIN_USER,
   preinstallWordPressMariaDb,
   preinstallWordPressSqlite,
 } from "./wordpress-preinstall";
@@ -71,22 +58,9 @@ function prepareMariaDbInputs(source: string, output: string, systemTables: stri
 function prepareSources(output: string, systemTables?: string): void {
   mkdirSync(output, { recursive: true });
   const source = resolveWordPressCoreSource(repo);
-  const database = systemTables === undefined ? "sqlite" : "mariadb";
-  const inputs = {
-    ...(systemTables === undefined
-      ? { "wordpress-source-path": source, "sqlite-source-path": resolveWordPressSqlitePluginSource(repo) }
-      : prepareMariaDbInputs(source, output, systemTables)),
-    "wp-config": wordpressConfig(database),
-    "url-plugin": WORDPRESS_URL_MU_PLUGIN,
-    "smtp-plugin": wordpressSmtpCaptureMuPlugin(),
-    "admin-email-plugin": WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
-    "admin-rehash": wordpressAdminRehashMuPlugin(
-      WORDPRESS_DEFAULT_ADMIN_USER,
-      WORDPRESS_DEFAULT_ADMIN_PASSWORD,
-    ),
-    "secrets-script": wordpressSecretsScript(),
-    "secrets-placeholder": WORDPRESS_SECRETS_PLACEHOLDER,
-  };
+  const inputs = systemTables === undefined
+    ? { "wordpress-source-path": source, "sqlite-source-path": resolveWordPressSqlitePluginSource(repo) }
+    : prepareMariaDbInputs(source, output, systemTables);
   for (const [name, content] of Object.entries(inputs)) {
     writeFileSync(join(output, name), content);
   }

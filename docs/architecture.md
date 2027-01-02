@@ -4863,7 +4863,7 @@ monotonic clocks are per-task logical clocks, and `getrandom` and
 (`crates/runtime-core/src/image_build_determinism.rs`). Software an image
 builder runs then writes the same bytes every time. Seeded entropy is public,
 so an image built this way must replace every secret on each computer's first
-boot (the WordPress images do, `images/vfs/scripts/wordpress-first-boot.ts`).
+boot (the WordPress images do, `/usr/sbin/kandelo-wordpress-secrets`).
 The browser host has no way to set it.
 
 `execve`, `execveat` and `posix_spawn` take their executable bytes and

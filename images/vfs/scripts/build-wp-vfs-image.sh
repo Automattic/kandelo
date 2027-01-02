@@ -42,9 +42,6 @@ plan=(
   --artifact "wordpress-source=$(cat "$stage/wordpress-source-path")"
   --artifact "sqlite-source=$(cat "$stage/sqlite-source-path")"
 )
-for name in wp-config url-plugin smtp-plugin admin-email-plugin admin-rehash secrets-script secrets-placeholder; do
-  plan+=(--artifact "$name=$stage/$name")
-done
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "sqlite-data=$stage/empty" \
   --artifact "opcache=$stage/empty" -o "$stage/prewarm.kandelo-disk"
 node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$KANDELO_DEP_PHP_DIR/php.wasm" "$KANDELO_DEP_PHP_DIR/php-fpm.wasm" \

@@ -577,11 +577,9 @@ What each producer step does to keep its bytes a function of its inputs:
   the Node image builders can ask for it; the browser host cannot express it.
   One visible consequence: a fresh computer's WordPress was installed "on"
   the build's epoch, so its admin email re-verification date has long
-  passed. The demo images ship an mu-plugin
-  (`WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN` in
-  `apps/browser-demos/lib/init/wordpress-runtime-config.ts`) that turns that
-  prompt off; the demo admin address is a placeholder, so the prompt had no
-  meaning, and it stopped the guide's "Log in as admin" flow.
+  passed. The demo images ship an mu-plugin (`kandelo-admin-email.php`) that
+  turns that prompt off; the demo admin address is a placeholder, so the
+  prompt had no meaning, and it stopped the guide's "Log in as admin" flow.
 
   Seeded entropy is public: anyone can rebuild an image and recompute every
   "random" byte it contains, and every download of one image contains the
@@ -589,7 +587,9 @@ What each producer step does to keep its bytes a function of its inputs:
   The build installs with public placeholder keys and salts, and each
   computer's **first boot** writes its own WordPress keys and salts from its
   real entropy (the `wordpress-secrets` dinit service,
-  `images/vfs/scripts/wordpress-first-boot.ts`, which PHP-FPM depends on).
+  `/usr/sbin/kandelo-wordpress-secrets`, which PHP-FPM depends on). These
+  files, `wp-config.php` and the mu-plugins are in
+  `images/vfs/manifests/products/wordpress-source/files/`.
   `wp-config.php` requires `/etc/kandelo/wordpress-secrets.php`; the image
   ships only a placeholder there that stops WordPress with an explanation,
   so a computer whose service did not run fails loudly instead of running on
@@ -617,7 +617,7 @@ What each producer step does to keep its bytes a function of its inputs:
   `password`, which the demo guide's "Log in as admin" action types for the
   user) by design, but the build hashed it with seeded entropy, so every
   image carried the identical hash. An mu-plugin
-  (`wordpressAdminRehashMuPlugin` in the same file) re-hashes it with the
+  (`kandelo-admin-rehash.php`) re-hashes it with the
   computer's own salt on the computer's first request, through WordPress's
   own `wp_set_password`, and records an option so it runs once per computer.
   It is an mu-plugin rather than part of the boot service because the hash

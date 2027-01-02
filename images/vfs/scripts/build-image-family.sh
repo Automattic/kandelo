@@ -110,7 +110,7 @@ esac
 stage="$work/artifacts"
 activities="$work/activities.json"
 mkdir -- "$stage"
-node --import tsx images/vfs/scripts/image-family-browser-inputs.ts "$family" "$activities" "$stage"
+node --import tsx images/vfs/scripts/image-family-browser-inputs.ts "$family" "$activities"
 "$KANDELO_XTASK_BIN" image-family stage "$family" "$stage" --activities "$activities" ${components[@]+"${components[@]}"}
 for file in "$stage"/*; do
   inputs+=(--artifact "${file##*/}=$file")

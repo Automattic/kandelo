@@ -18,7 +18,6 @@ inputs = [
   "images/vfs/scripts/image-family-browser-inputs.ts",
   "web-libs/kandelo-session/src/computer-services.ts",
   "web-libs/kandelo-session/src/demo-config.ts",
-  "apps/browser-demos/lib/init/wordpress-runtime-config.ts",
   # The independent audit reads the staged disk before publication.
   "scripts/check-image-layout.ts",
   "images/vfs/scripts/filesystem-layout.ts",
@@ -45,5 +44,5 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 12
+revision = 13
 publication_state = "pending"

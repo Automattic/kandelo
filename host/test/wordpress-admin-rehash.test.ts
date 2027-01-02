@@ -1,7 +1,7 @@
 /**
  * The WordPress image re-salts the published demo admin password's hash on
- * each computer (`wordpressAdminRehashMuPlugin` in
- * `images/vfs/scripts/wordpress-first-boot.ts`).
+ * each computer (the image's `kandelo-admin-rehash.php`
+ * plugin).
  *
  * The image is byte-reproducible, so it carries one admin hash for every
  * computer. The contract:
