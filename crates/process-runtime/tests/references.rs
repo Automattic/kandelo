@@ -1,12 +1,11 @@
-//! References to functions, exceptions and objects across a fork.
+//! References to functions and exceptions across a fork.
 mod common;
 
 use std::collections::BTreeMap;
 
 use common::{ANCHOR, Host, PAGE, Random, module};
-use process_runtime::{Error, Fault, Forks, Kind, Make, Object, Operation, Program, RecordCursor, Source, Width, release_records};
+use process_runtime::{Error, Fault, Forks, Kind, Make, Operation, Program, RecordCursor, Source, Width, release_records};
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::abi;
 
 const WIDTHS: [Width; 2] = [Width::W32, Width::W64];
 /// Memory of the program's own that these tests save values from and load
@@ -69,63 +68,15 @@ fn make_all(host: &mut Host, forks: &mut Forks, root: u32) -> Vec<Make> {
     steps
 }
 
-/// The layouts of a module's objects as the instrumenter writes them.
-#[derive(Clone, Default)]
-struct Layouts {
-    records: Vec<u8>,
-    fields: Vec<u8>,
+/// Define the exception `id` of module `module`, which holds `values` and `ids`.
+fn define(host: &mut Host, forks: &mut Forks, id: u32, module: u32, values: &[u8], ids: &[u32]) {
+    host.memory.store(VALUES, values);
+    for (index, id) in ids.iter().enumerate() {
+        host.memory.store(VALUES + 64 + index as u64 * 4, &id.to_le_bytes());
+    }
+    let holds = (VALUES + 64, ids.len() as u32);
+    forks.define_exception(&mut host.memory, id, (module, 1, 0), (VALUES, values.len() as u32), holds).unwrap();
 }
-
-const NEEDS_MADE: u16 = 1;
-const SHELL: u16 = 2;
-const REFERENCE: u8 = 4;
-const NEEDED: u8 = 8;
-
-impl Layouts {
-    /// Returns its number.
-    fn add(&mut self, ty: u32, (kind, constructor): (u8, u8), flags: u16, bytes: u32, fields: &[u8], more: [u32; 3]) -> u32 {
-        let id = self.records.len() as u32 / 44 + 1;
-        let first = self.fields.len() as u32 / 12;
-        for word in [id, ty, u32::from(kind) | u32::from(constructor) << 8 | u32::from(flags) << 16, bytes, first,
-            fields.len() as u32, u32::MAX, id, more[0], more[1], more[2]]
-        {
-            self.records.extend(word.to_le_bytes());
-        }
-        let mut ordinal = 0;
-        for &flags in fields {
-            let is_reference = flags & REFERENCE != 0;
-            self.fields.extend([if is_reference { 8 } else { 3 }, flags, 0, 0]);
-            self.fields.extend(if is_reference { u32::MAX } else { 0 }.to_le_bytes());
-            self.fields.extend(if is_reference { ordinal } else { u32::MAX }.to_le_bytes());
-            ordinal += u32::from(is_reference);
-        }
-        id
-    }
-
-    fn section(&self) -> Vec<u8> {
-        let mut bytes = abi::WPK_FORK_GC_CODEC_MAGIC.to_vec();
-        bytes.extend(abi::WPK_FORK_GC_CODEC_VERSION.to_le_bytes());
-        bytes.extend(abi::WPK_FORK_GC_CODEC_HEADER_SIZE.to_le_bytes());
-        bytes.extend((self.records.len() as u32 / 44).to_le_bytes());
-        bytes.extend((self.fields.len() as u32 / 12).to_le_bytes());
-        bytes.extend(&self.records);
-        bytes.extend(&self.fields);
-        bytes
-    }
-
-    fn give(&self, host: &mut Host, forks: &mut Forks, module: u32) {
-        assert!(!forks.has_layouts(&host.memory, module).unwrap());
-        let section = self.section();
-        let at = forks.add_layouts(&mut host.memory, module, section.len() as u32).unwrap();
-        host.memory.store(at, &section);
-        assert!(forks.has_layouts(&host.memory, module).unwrap());
-    }
-}
-
-const STRUCT: (u8, u8) = (1, 0);
-const ARRAY_NEW: (u8, u8) = (2, 2);
-const ARRAY_FIXED: (u8, u8) = (2, 4);
-const ARRAY_DATA: (u8, u8) = (2, 5);
 
 #[test]
 fn a_child_finds_what_its_parent_saved() {
@@ -134,18 +85,18 @@ fn a_child_finds_what_its_parent_saved() {
         let memory = &mut host.memory;
         let function = forks.add_reference(memory, Source::Function, 7, 3).unwrap();
         let other = forks.add_reference(memory, Source::Function, 0, 3).unwrap();
-        let root = forks.add_reference(memory, Source::Root, 7, 9).unwrap();
+        let third = forks.add_reference(memory, Source::Function, 7, 9).unwrap();
         // The same function again is the same reference.
         assert_eq!(forks.add_reference(memory, Source::Function, 7, 3).unwrap(), function);
         assert_ne!(function, other);
-        let one = list(&mut host, &mut forks, &[function, 0, root]);
+        let one = list(&mut host, &mut forks, &[function, 0, third]);
         let two = list(&mut host, &mut forks, &[other]);
-        assert_eq!(list(&mut host, &mut forks, &[function, 0, root]), one);
+        assert_eq!(list(&mut host, &mut forks, &[function, 0, third]), one);
 
         let memory = &mut host.memory;
         let exception = forks.add_reference(memory, Source::Exception, 0, 0).unwrap();
         memory.store(VALUES, b"sixteen bytes ab");
-        memory.store(VALUES + 16, &root.to_le_bytes());
+        memory.store(VALUES + 16, &third.to_le_bytes());
         memory.store(VALUES + 20, &function.to_le_bytes());
         forks.define_exception(memory, exception, (7, 2, 40), (VALUES, 16), (VALUES + 16, 2)).unwrap();
 
@@ -157,9 +108,9 @@ fn a_child_finds_what_its_parent_saved() {
             }
             let found = forks.reference(&host.memory, function).unwrap();
             assert_eq!((found.source, found.module, found.detail), (Source::Function, 7, 3));
-            let found = forks.reference(&host.memory, root).unwrap();
-            assert_eq!((found.source, found.module, found.detail), (Source::Root, 7, 9));
-            assert_eq!(listed(&host, forks, one, 3), [function, 0, root]);
+            let found = forks.reference(&host.memory, third).unwrap();
+            assert_eq!((found.source, found.module, found.detail), (Source::Function, 7, 9));
+            assert_eq!(listed(&host, forks, one, 3), [function, 0, third]);
             assert_eq!(listed(&host, forks, two, 1), [other]);
             let found = forks.reference(&host.memory, exception).unwrap();
             assert_eq!((found.source, found.module, found.detail), (Source::Exception, 7, 40));
@@ -168,7 +119,7 @@ fn a_child_finds_what_its_parent_saved() {
         let to = VALUES + 256;
         its.load_exception(&mut child.memory, exception, (7, 2, 40), (to, 16), (to + 16, 2)).unwrap();
         assert_eq!(child.memory.bytes[to as usize..][..16], *b"sixteen bytes ab");
-        assert_eq!([child.memory.word(to + 16), child.memory.word(to + 20)], [root, function]);
+        assert_eq!([child.memory.word(to + 16), child.memory.word(to + 20)], [third, function]);
         let another = its.load_exception(&mut child.memory, exception, (7, 3, 40), (to, 16), (to + 16, 2));
         assert_eq!(what(another), "a reference is another exception");
 
@@ -179,122 +130,51 @@ fn a_child_finds_what_its_parent_saved() {
     }
 }
 
-/// `next` for a program with a linked list, a circle and objects that can only
-/// be made from others.
+/// Exceptions that hold others, two of them the same one.
 #[test]
-fn a_child_makes_each_object_after_what_it_needs() {
+fn a_child_makes_each_exception_after_what_it_holds() {
     for width in WIDTHS {
         let (mut host, mut forks) = saving(width);
-        let mut layouts = Layouts::default();
-        // A mutable pair, which can be made empty, and one that cannot.
-        let shell = layouts.add(1, STRUCT, SHELL, 4, &[0, REFERENCE, REFERENCE], [0; 3]);
-        let fixed = layouts.add(2, STRUCT, 0, 0, &[REFERENCE | NEEDED, REFERENCE], [0; 3]);
-        let filled = layouts.add(3, ARRAY_NEW, 0, 0, &[REFERENCE | NEEDED], [0; 3]);
-        let elements = layouts.add(4, ARRAY_FIXED, 0, 0, &[REFERENCE | NEEDED], [2, 0, 0]);
-        let data = layouts.add(5, ARRAY_DATA, NEEDS_MADE, 1, &[0], [0, 8, 0]);
-        layouts.give(&mut host, &mut forks, 7);
-
         let ids: Vec<u32> =
-            (0..5).map(|_| forks.add_reference(&mut host.memory, Source::Struct, 0, 0).unwrap()).collect();
+            (0..5).map(|_| forks.add_reference(&mut host.memory, Source::Exception, 0, 0).unwrap()).collect();
         let [a, b, c, d, e] = ids[..] else { unreachable!() };
-        let number = forks.add_reference(&mut host.memory, Source::Number, 0, -5i32 as u32).unwrap();
-        let exception = forks.add_reference(&mut host.memory, Source::Exception, 0, 0).unwrap();
-        let root = forks.add_reference(&mut host.memory, Source::Root, 0, 1).unwrap();
-        let two = 2u32.to_le_bytes();
-        let object = |layout, ty, array, bytes, references| Object {
-            module: 7, ty, layout, array, values: (VALUES, bytes), references, made: None,
-        };
-        // a needs b, b (a shell) refers to a; c is d three times; d is [e, exception].
-        host.memory.store(VALUES, b"none");
-        let of_a = list(&mut host, &mut forks, &[b, a]);
-        forks.define_object(&mut host.memory, a, &object(fixed, 2, false, 0, of_a)).unwrap();
-        let of_b = list(&mut host, &mut forks, &[a, number]);
-        forks.define_object(&mut host.memory, b, &object(shell, 1, false, 4, of_b)).unwrap();
-        host.memory.store(VALUES, &3u32.to_le_bytes());
-        let of_c = list(&mut host, &mut forks, &[d, d, d]);
-        forks.define_object(&mut host.memory, c, &object(filled, 3, true, 4, of_c)).unwrap();
-        host.memory.store(VALUES, &two);
-        let of_d = list(&mut host, &mut forks, &[e, exception]);
-        forks.define_object(&mut host.memory, d, &object(elements, 4, true, 4, of_d)).unwrap();
-        // e was made from bytes 100 to 102 of a segment, then changed.
-        host.memory.store(VALUES + 4, b"xy");
-        let made = [100 | 2 << 32, 0xdead];
-        let from_data = Object { made: Some((data, made, 0)), ..object(data, 5, true, 6, 0) };
-        assert_eq!(
-            what(forks.define_object(&mut host.memory, e, &object(data, 5, true, 6, 0))),
-            "an object does not say how it was made"
-        );
-        forks.define_object(&mut host.memory, e, &from_data).unwrap();
-        host.memory.store(VALUES + 16, &a.to_le_bytes());
-        forks.define_exception(&mut host.memory, exception, (0, 0, 0), (0, 0), (VALUES + 16, 1)).unwrap();
+        let function = forks.add_reference(&mut host.memory, Source::Function, 7, 3).unwrap();
+        define(&mut host, &mut forks, a, 7, b"a", &[c, 0, b]);
+        define(&mut host, &mut forks, b, 0, b"b", &[d, function]);
+        define(&mut host, &mut forks, c, 7, b"", &[]);
+        define(&mut host, &mut forks, d, 7, b"d", &[c]);
+        define(&mut host, &mut forks, e, 0, b"e", &[a, d]);
+        let again = forks.define_exception(&mut host.memory, e, (0, 1, 0), (VALUES, 0), (0, 0));
+        assert_eq!(what(again), "no such reference is being saved");
 
         let (mut child, mut its) = child(&mut host, &mut forks);
         // A module that is not there yet needs one of them for its imports.
         let records = its.records_of(&child.memory, stack(&host)).unwrap();
         its.open_references(&mut child.memory, records, None).unwrap();
-        let module = 7;
-        let first = make_all(&mut child, &mut its, a);
-        assert_eq!(first, [
-            Make::Allocate { module, id: b },
-            Make::Allocate { module: 0, id: number },
-            Make::Allocate { module, id: a },
-            Make::Fill { module, id: a },
-            Make::Fill { module, id: b },
-        ]);
-        assert!(make_all(&mut child, &mut its, a).is_empty());
-
+        assert!(make_all(&mut child, &mut its, function).is_empty());
+        let make = |module, id| Make { module, id };
+        assert_eq!(make_all(&mut child, &mut its, b), [make(7, c), make(7, d), make(0, b)]);
+        assert!(make_all(&mut child, &mut its, b).is_empty());
         // `ResumeChild` goes on with the rest.
         its.begin(Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
         child.finish(&mut its).unwrap();
-        assert_eq!(child.made, [
-            Make::Publish { module: 0, ordinal: 1, id: root },
-            Make::Allocate { module, id: e },
-            Make::Exception { module: 0, id: exception },
-            Make::Allocate { module, id: d },
-            Make::Allocate { module, id: c },
-            Make::Fill { module, id: c },
-            Make::Fill { module, id: d },
-            Make::Fill { module, id: e },
-        ]);
-
-        let to = VALUES + 256;
-        assert_eq!(its.value_bytes(&child.memory, e, module, data).unwrap(), 14);
-        let none = its.load_object(&mut child.memory, e, module, (5, data), true, (to, 14)).unwrap();
-        assert_eq!(none, 0);
-        let mut expected = made[0].to_le_bytes().to_vec();
-        expected.extend(two);
-        expected.extend(b"xy");
-        assert_eq!(child.memory.bytes[to as usize..][..14], expected);
-        let of_b = its.load_object(&mut child.memory, b, module, (1, shell), false, (to, 4)).unwrap();
-        assert_eq!(listed(&child, &mut its, of_b, 2), [a, number]);
-        assert_eq!(its.value_bytes(&child.memory, number, module, 0).unwrap(), 4);
-        its.load_object(&mut child.memory, number, module, (u32::MAX, 0), false, (to, 4)).unwrap();
-        assert_eq!(child.memory.word(to), -5i32 as u32);
-        assert_eq!(what(its.value_bytes(&child.memory, e, 0, data)), "a reference is another object");
+        assert_eq!(child.made, [make(7, a), make(0, e)]);
         child.run(&mut its, Operation::Finish).unwrap();
         assert!(child.memory.mapped.is_empty());
     }
 }
 
+/// No program can throw such exceptions, but its memory can say so.
 #[test]
-fn objects_that_need_each_other_are_refused() {
+fn exceptions_that_hold_each_other_are_refused() {
     let (mut host, mut forks) = saving(Width::W32);
-    let mut layouts = Layouts::default();
-    let layout = layouts.add(1, STRUCT, 0, 0, &[REFERENCE | NEEDED], [0; 3]);
-    layouts.give(&mut host, &mut forks, 0);
-    let one = forks.add_reference(&mut host.memory, Source::Struct, 0, 0).unwrap();
-    let two = forks.add_reference(&mut host.memory, Source::Struct, 0, 0).unwrap();
-    for (id, other) in [(one, two), (two, one)] {
-        let references = list(&mut host, &mut forks, &[other]);
-        let object = Object { module: 0, ty: 1, layout, array: false, values: (VALUES, 0), references, made: None };
-        assert_eq!(what(forks.define_object(&mut host.memory, id, &Object { ty: 2, ..object })), "an object has another layout");
-        assert_eq!(what(forks.define_object(&mut host.memory, id, &Object { references: 0, ..object })), "an object does not fit its layout");
-        forks.define_object(&mut host.memory, id, &object).unwrap();
-        assert_eq!(what(forks.define_object(&mut host.memory, id, &object)), "no such reference is being saved");
-    }
+    let one = forks.add_reference(&mut host.memory, Source::Exception, 0, 0).unwrap();
+    let two = forks.add_reference(&mut host.memory, Source::Exception, 0, 0).unwrap();
+    define(&mut host, &mut forks, one, 0, b"", &[two]);
+    define(&mut host, &mut forks, two, 0, b"", &[one]);
     let (mut child, mut its) = child(&mut host, &mut forks);
     let result = child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false });
-    assert_eq!(what(result), "objects need each other to be made");
+    assert_eq!(what(result), "exceptions hold each other");
 }
 
 #[test]
@@ -527,16 +407,11 @@ fn damaged_references_are_found() {
     for round in 0..3_000 {
         let mut random = Random(round);
         let (mut host, mut forks) = saving(Width::W32);
-        let mut layouts = Layouts::default();
-        let layout = layouts.add(1, STRUCT, if round % 2 == 0 { SHELL } else { 0 }, 4, &[0, REFERENCE | NEEDED, REFERENCE], [0; 3]);
-        layouts.give(&mut host, &mut forks, 7);
         let mut last = 0;
         for index in 0..6 {
-            let id = forks.add_reference(&mut host.memory, Source::Struct, 0, 0).unwrap();
+            let id = forks.add_reference(&mut host.memory, Source::Exception, 0, 0).unwrap();
             let function = forks.add_reference(&mut host.memory, Source::Function, 7, index).unwrap();
-            let references = list(&mut host, &mut forks, &[last, function]);
-            let object = Object { module: 7, ty: 1, layout, array: false, values: (VALUES, 4), references, made: None };
-            forks.define_object(&mut host.memory, id, &object).unwrap();
+            define(&mut host, &mut forks, id, 7, b"four", &[last, function]);
             last = id;
         }
         let (mut child, mut its) = child(&mut host, &mut forks);

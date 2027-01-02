@@ -1,5 +1,5 @@
 //! Emission consumes frozen helpers and drops each original body before the
-//! next decode. Every source body receives constructor and module-state hooks.
+//! next decode. Every source body receives module-state hooks.
 use super::*;
 use wasm_encoder::{
     Function, Instruction,
@@ -137,12 +137,8 @@ impl FunctionTransform for Emitter<'_, '_> {
             return components.activations.emit_helper(ordinal, limit);
         };
         stage!(
-            fork.constructors.declarations(),
-            fork.constructors.emit_helper(ordinal, &fork.gc_plan, limit)
-        );
-        stage!(
-            fork.gc.declarations(),
-            fork.gc.emit_helper(ordinal, &fork.gc_plan, limit)
+            fork.objects.declarations(),
+            Ok(AbsentObjects::emit_helper(ordinal))
         );
         stage!(
             fork.exception.declarations(),
@@ -162,11 +158,7 @@ impl FunctionTransform for Emitter<'_, '_> {
             components.activations.declarations(),
             components.activations.emit_helper(ordinal, limit)
         );
-        stage!(
-            fork.abi_marker.declarations(),
-            fork.abi_marker.emit_helper(ordinal, limit)
-        );
-        fork.catalogs.roots.emit_helper(ordinal, limit)
+        fork.abi_marker.emit_helper(ordinal, limit)
     }
 }
 
@@ -227,13 +219,6 @@ impl NativeSourceHooks for Sources<'_> {
             output.instruction(&instruction);
             ensure!(output.byte_len() <= limit, "encoded function exceeds output budget");
             return self.record_source_range(source, start, output.byte_len());
-        };
-        let instruction = match fork
-            .constructors
-            .replacement(&fork.gc_plan, &source.operation)?
-        {
-            Some(helper) => Instruction::Call(helper),
-            None => instruction,
         };
         let range = fork.state.rewrites.emit_planned_source_range(
             source,

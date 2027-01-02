@@ -4,7 +4,7 @@
 // `interleaved` keeps two continuations suspended at once and resumes them
 // in turn. `tail` runs one whose last suspend is a tail call. In the others
 // one body holds an externref, an exnref, a funcref,
-// an i31 and a GC struct across two suspends, then rethrows the exception it
+// and in a program that cannot fork an i31 and a GC struct, across two suspends, then rethrows the exception it
 // caught.
 //
 // In `fork`, the process forks while the continuation is suspended: the
@@ -13,7 +13,7 @@
 // of memory. Both processes then resume the continuation.
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import createGcStore from './gc_recipe_host.mjs';
+import createReferenceStore from './reference_host.mjs';
 import createTableJournal from './table_record_host.cjs';
 
 const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.meta.url)));
@@ -72,9 +72,8 @@ const forks = WebAssembly.Module.imports(program).some(({ name }) => name === 'k
 let current;
 let store;
 if (forks) {
-  const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
   const journal = createTableJournal(false, false);
-  store = createGcStore(program, transit, false, {
+  store = createReferenceStore(program, false, {
     memory: () => new WebAssembly.Memory({ initial: 8 }),
     bind: (getInstance, memory) => ({
       ...journal.bind(getInstance, memory),
@@ -161,7 +160,7 @@ assert.equal(parent.exports.enter(BODY, 0, 0), 1);
 assert.deepEqual(window(parent.exports), caller);
 assert.equal(parent.exports.phase.value, 3);
 const tracked = parent.exports.tracked.value;
-assert(tracked >= 5, `tracked ${tracked} references`);
+assert(tracked >= (forks ? 3 : 5), `tracked ${tracked} references`);
 assert.equal(parent.exports.cleared.value, 0);
 
 if (fork) {
@@ -175,9 +174,7 @@ if (fork) {
   new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
   const c = child.exports;
   // The child's host supplies its own object for each saved externref.
-  for (const id of store.brokerValues.keys()) c.__wpk_fork_ref_gc_publish_externref(id, childState.object);
-  for (const id of store.recipes.keys()) c.__wpk_fork_ref_gc_allocate(id);
-  for (const [id, recipe] of store.recipes) if (recipe.kind !== 0) c.__wpk_fork_ref_gc_fill(id);
+  for (const object of store.externals) store.replaced.set(object, childState.object);
   c.wpk_fork_module_state_restore(ACTIVATION);
   c.wpk_fork_module_state_finish_restore(ACTIVATION);
   c.wpk_fork_rewind_begin(FORK_BUFFER);

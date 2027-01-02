@@ -2,7 +2,7 @@
 // storage, and the generated code that resumes the saved frames.
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import createGcStore from './gc_recipe_host.mjs';
+import createReferenceStore from './reference_host.mjs';
 import createTableJournal from './table_record_host.cjs';
 
 export const load = name =>
@@ -18,11 +18,10 @@ export default function createForkHost(wide, options = {}) {
   const program = load('./program.wasm');
   const pointer = value => (wide ? BigInt(value) : value);
   const header = wide ? 32 : 24;
-  const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
   const tables = createTableJournal(wide, wide);
   const states = new WeakMap();
 
-  const store = createGcStore(program, transit, wide, {
+  const store = createReferenceStore(program, wide, {
     ...options,
     memory: () => new WebAssembly.Memory({ initial: pointer(4), address: wide ? 'i64' : 'i32' }),
     bind(getInstance, memory) {
@@ -66,7 +65,6 @@ export default function createForkHost(wide, options = {}) {
         __kandelo_fork_resume_in_place_v1() {
           const instance = getInstance();
           const frames = finishCapture(instance);
-          store.republish(instance);
           restoreGlobals(instance);
           instance.exports.__kandelo_fork_resume_in_place.set(0, resumeCode(instance, frames, -1));
         },
@@ -143,28 +141,17 @@ export default function createForkHost(wide, options = {}) {
   }
   /**
    * A fresh instance that holds a copy of what `parent` saved. `externref`
-   * maps the parent's host values to the child's, and `staticRoot` names the
-   * child's object of a static root ordinal.
+   * maps the parent's host values to the child's.
    */
-  function forkChild(parent, externref, staticRoot) {
-    for (let slot = 0; slot < transit.length; slot++) transit.set(slot, null);
+  function forkChild(parent, externref) {
     const child = instantiate();
     const { exports } = child.instance;
     new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
-    for (const [id, value] of store.brokerValues) {
-      exports.__wpk_fork_ref_gc_publish_externref(id, externref(value, child));
-    }
-    for (const [recipe, ordinal] of store.staticRecipes) {
-      transit.set(recipe + 1, staticRoot(child, ordinal));
-    }
-    for (const recipe of store.recipes.keys()) exports.__wpk_fork_ref_gc_allocate(recipe);
-    for (const [id, recipe] of store.recipes) {
-      if (recipe.kind !== 0) exports.__wpk_fork_ref_gc_fill(id);
-    }
+    for (const value of store.externals) store.replaced.set(value, externref(value, child));
     exports.wpk_fork_module_state_restore(7);
     exports.wpk_fork_module_state_finish_restore(7);
     restoreGlobals(child.instance);
     return child;
   }
-  return { program, store, transit, tables, instantiate, capture, forkChild, resumeCode };
+  return { program, store, tables, instantiate, capture, forkChild, resumeCode };
 }

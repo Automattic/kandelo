@@ -36,7 +36,6 @@ use crate::facts::{
 /// Prefix of the failure a malformed module produces.
 pub const CANNOT_VALIDATE_PREFIX: &str = "cannot validate ABI 43 fork-artifact contract: ";
 
-const ANYREF: u8 = 0x6e;
 const FUNCREF: u8 = 0x70;
 const I32: u8 = 0x7f;
 const I64: u8 = 0x7e;
@@ -75,7 +74,9 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     failures.extend(imported_globals_failures(facts));
     failures.extend(imported_tables_failures(facts));
     failures.extend(activation_import_failures(facts));
-    failures.extend(static_root_catalog_failures(facts));
+    if crate::loading::imports_function(facts, "kernel", "kernel_fork") {
+        failures.extend(object_type_failure(facts));
+    }
 
     for requirement in abi::WPK_FORK_REQUIRED_EXPORTS {
         if facts
@@ -316,18 +317,6 @@ fn in_import_order<T>(groups: &BTreeMap<String, Vec<T>>, ordinal: impl Fn(&T) ->
     let mut ordered: Vec<&Vec<T>> = groups.values().filter(|group| !group.is_empty()).collect();
     ordered.sort_by_key(|group| ordinal(&group[0]));
     ordered.into_iter().flatten().collect()
-}
-
-/// The table indices exported under `name`.
-fn table_exports(facts: &ArtifactFacts, name: &str) -> Vec<u32> {
-    facts
-        .exports
-        .get(name)
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry.kind == ExternalKind::Table)
-        .map(|entry| entry.index)
-        .collect()
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -873,7 +862,6 @@ const IMPORTED_GLOBAL_TYPE_CODES: &[u8] = &[
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
 ];
 
 fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
@@ -965,7 +953,6 @@ const IMPORTED_TABLE_TYPE_CODES: &[u8] = &[
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
     abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-    abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
 ];
 
 /// Validate the pre-instantiation table-identity recipe one declaration at a
@@ -1080,58 +1067,11 @@ fn activation_import_failures(facts: &ArtifactFacts) -> Vec<String> {
     }
 }
 
-fn static_root_catalog_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let section = abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION;
-    let size = abi::WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE;
-    let descriptor = match facts.static_root_descriptors.as_slice() {
-        [] => return alloc::vec![format!("missing required {section} descriptor")],
-        [descriptor] => descriptor,
-        descriptors => {
-            return alloc::vec![format!(
-                "has {} {section} descriptors, expected exactly one",
-                descriptors.len()
-            )];
-        }
-    };
-    if descriptor.len() != usize::from(size) {
-        return alloc::vec![format!(
-            "{section} has {} bytes, expected {size}",
-            descriptor.len()
-        )];
-    }
-    let mut failures = Vec::new();
-    if descriptor[..4] != abi::WPK_FORK_STATIC_ROOT_CATALOG_MAGIC {
-        failures.push(format!("{section} has invalid magic"));
-    }
-    let version = u16_at(descriptor, 4);
-    if version != abi::WPK_FORK_STATIC_ROOT_CATALOG_VERSION {
-        failures.push(format!("{section} version {version} is unsupported"));
-    }
-    if u16_at(descriptor, 6) != size {
-        failures.push(format!("{section} declares an invalid header size"));
-    }
-    let count = u32_at(descriptor, 8);
-    let export = abi::WPK_FORK_STATIC_ROOT_CATALOG_EXPORT;
-    let table_index = match table_exports(facts, export).as_slice() {
-        [index] => *index,
-        _ => {
-            failures.push(format!("missing exactly one table export {export}"));
-            return failures;
-        }
-    };
-    let table = facts.tables.get(table_index as usize);
-    let Some(table) = table.filter(|_| table_index >= facts.imported_table_count) else {
-        failures.push(format!("{export} must export a module-local table"));
-        return failures;
-    };
-    if table.element_type.code != ANYREF
-        || table.table64
-        || table.minimum != u64::from(count)
-        || table.maximum != Some(u64::from(count))
-    {
-        failures.push(format!(
-            "{export} must be a fixed table32 anyref catalog of length {count}"
-        ));
-    }
-    failures
+/// Why a module with Wasm GC types cannot be copied into a forked child:
+/// Kandelo does not make their objects again there (docs/future-improvements.md,
+/// "Let programs with Wasm GC objects fork"). `wasm-fork-instrument` refuses to
+/// prepare such a module, so this is for one that was made elsewhere.
+pub(crate) fn object_type_failure(facts: &ArtifactFacts) -> Option<String> {
+    let (index, kind) = facts.object_type?;
+    Some(format!("can fork and has Wasm GC objects (the {kind} type {index}), which Kandelo cannot copy into a child"))
 }

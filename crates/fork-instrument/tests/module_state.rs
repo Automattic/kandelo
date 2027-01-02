@@ -632,11 +632,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           (func (export "__wpk_fork_ref_encode_exnref")
             (param (ref null exn)) (result i32) i32.const 0)
           (func (export "__wpk_fork_ref_decode_exnref")
-            (param i32) (result (ref null exn)) ref.null exn)
-          (func (export "__wpk_fork_ref_encode_anyref")
-            (param (ref null any)) (result i32) i32.const 0)
-          (func (export "__wpk_fork_ref_decode_anyref")
-            (param i32) (result (ref null any)) ref.null any))
+            (param i32) (result (ref null exn)) ref.null exn))
         "#,
     )
     .expect("compile typed reference codec fixture");
@@ -726,9 +722,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         // The real process owner sizes this typed transit table for the
         // reference recipe transaction. Keep the engine fixture large enough
         // for every scalar/global/table recipe it intentionally captures.
-        const gcTransit = new WebAssembly.Table({
-          element: "anyref", initial: 1024,
-        });
         const beginReferenceVector = (capacity) => {
           const id = nextReferenceVector++;
           referenceVectors.set(id, { capacity, values: [] });
@@ -847,8 +840,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           __wpk_fork_ref_decode_externref: decodeExternref,
           __wpk_fork_ref_encode_exnref: typed.__wpk_fork_ref_encode_exnref,
           __wpk_fork_ref_decode_exnref: typed.__wpk_fork_ref_decode_exnref,
-          __wpk_fork_ref_encode_anyref: typed.__wpk_fork_ref_encode_anyref,
-          __wpk_fork_ref_decode_anyref: typed.__wpk_fork_ref_decode_anyref,
           __wpk_fork_ref_vector_begin: beginReferenceVector,
           __wpk_fork_ref_vector_append: appendReferenceVector,
           __wpk_fork_ref_vector_finish: finishReferenceVector,
@@ -866,33 +857,9 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           __wpk_fork_ref_exn_ingress_throw: () => {
             throw new Error("unused exception ingress route");
           },
-          __wpk_fork_ref_gc_lookup: () => 0,
-          __wpk_fork_ref_gc_claim: () => 0,
-          __wpk_fork_ref_gc_i31: () => 0,
-          __wpk_fork_ref_gc_define: () => {},
-          __wpk_fork_ref_gc_route: () => 0,
-          __wpk_fork_ref_gc_payload_len: () => 0,
-          __wpk_fork_ref_gc_load: () => 0,
-          __wpk_fork_ref_gc_broker_encode:
-            (slot) => encodeExternref(gcTransit.get(slot)),
-          __wpk_fork_ref_gc_capture_layout: () => 0,
-          __wpk_fork_ref_gc_provenance_begin: () => 0,
-          __wpk_fork_ref_gc_provenance_ref: () => {},
-          __wpk_fork_ref_gc_provenance_end: () => {},
           __wpk_fork_ref_scratch_reserve: (size) => allocate(Number(size)),
           __wpk_fork_ref_scratch_release: () => {},
         };
-        // kandelo.fork-tables.v1: transit accessors over gcTransit, as the
-        // host's provider module exports them.
-        const accessors = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.of(
-          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-          0x01, 0x0b, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60, 0x02, 0x7f, 0x6e, 0x00,
-          0x02, 0x09, 0x01, 0x01, 0x74, 0x01, 0x74, 0x01, 0x6e, 0x00, 0x01,
-          0x03, 0x03, 0x02, 0x00, 0x01,
-          0x07, 0x0d, 0x02, 0x03, 0x67, 0x65, 0x74, 0x00, 0x00, 0x03, 0x73, 0x65, 0x74, 0x00, 0x01,
-          0x0a, 0x11, 0x02, 0x06, 0x00, 0x20, 0x00, 0x25, 0x00, 0x0b,
-          0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x26, 0x00, 0x0b,
-        )), { t: { t: gcTransit } }).exports;
         const library = {};
         for (const entry of WebAssembly.Module.imports(module)) {
           if (entry.module !== "kandelo.continuation-library.v1") continue;
@@ -910,10 +877,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
             __kandelo_fork_frame_reserve_v1: unreachableFrame,
             __kandelo_fork_frame_commit_v1: unreachableFrame,
             __kandelo_fork_resume_in_place_v1: unreachableFrame,
-          },
-          "kandelo.fork-tables.v1": {
-            __kandelo_fork_gc_transit_get_v1: accessors.get,
-            __kandelo_fork_gc_transit_set_v1: accessors.set,
           },
         });
       }
@@ -1013,14 +976,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           immutableToken: childImmutableToken,
         },
       );
-      nodes.forEach((node, recipeId) => {
-        if (node.kind === "externref") {
-          child.exports.__wpk_fork_ref_gc_publish_externref(
-            recipeId,
-            decodeExternref(recipeId),
-          );
-        }
-      });
       child.exports.wpk_fork_module_state_restore(7);
       for (const name of [
         "try_late_elem",
@@ -1125,107 +1080,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
     assert!(
         output.status.success(),
         "Node module-state engine test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-#[test]
-fn node_fresh_instance_reimports_concrete_gc_global_before_const_initializers() {
-    let provider = wat::parse_str(
-        r#"
-        (module
-          (type $pair (struct (field i32)))
-          (global $root (ref $pair)
-            (struct.new $pair (i32.const 91)))
-          (export "__wpk_fork_global_1" (global $root))
-          (export "root" (global $root)))
-        "#,
-    )
-    .expect("compile concrete-GC provider");
-    let consumer = wat::parse_str(
-        r#"
-        (module
-          (type $pair (struct (field i32)))
-          (import "provider" "root" (global $root (ref $pair)))
-          (global $alias (ref $pair) (global.get $root))
-          (export "__wpk_fork_global_1" (global $root))
-          (export "root" (global $root))
-          (export "alias" (global $alias))
-          (func (export "same") (result i32)
-            global.get $root
-            global.get $alias
-            ref.eq)
-          (func (export "value") (result i32)
-            global.get $alias
-            struct.get $pair 0))
-        "#,
-    )
-    .expect("compile concrete-GC consumer");
-
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!(
-        "kandelo-imported-gc-global-{}-{nonce}",
-        std::process::id(),
-    ));
-    fs::create_dir(&directory).expect("create concrete-GC test directory");
-    let provider_path = directory.join("provider.wasm");
-    let consumer_path = directory.join("consumer.wasm");
-    fs::write(&provider_path, provider).expect("write concrete-GC provider");
-    fs::write(&consumer_path, consumer).expect("write concrete-GC consumer");
-    let script = r#"
-      const fs = require("node:fs");
-      const [providerPath, consumerPath] = process.argv.slice(1);
-      const providerModule =
-        new WebAssembly.Module(fs.readFileSync(providerPath));
-      const consumerModule =
-        new WebAssembly.Module(fs.readFileSync(consumerPath));
-
-      const parentProvider = new WebAssembly.Instance(providerModule);
-      const parentConsumer = new WebAssembly.Instance(consumerModule, {
-        provider: { root: parentProvider.exports.__wpk_fork_global_1 },
-      });
-      const childProvider = new WebAssembly.Instance(providerModule);
-      const childConsumer = new WebAssembly.Instance(consumerModule, {
-        provider: { root: childProvider.exports.__wpk_fork_global_1 },
-      });
-
-      if (
-        childConsumer.exports.root
-        !== childProvider.exports.__wpk_fork_global_1
-      ) {
-        throw new Error("consumer did not bind the provider Global object");
-      }
-      if (childConsumer.exports.root === parentConsumer.exports.root) {
-        throw new Error("fresh child retained the parent provider Global");
-      }
-      if (childConsumer.exports.root.value === parentConsumer.exports.root.value) {
-        throw new Error("fresh child retained the parent concrete GC object");
-      }
-      if (
-        childConsumer.exports.alias.value
-        !== childConsumer.exports.root.value
-      ) {
-        throw new Error("concrete GC const initializer lost provider identity");
-      }
-      if (childConsumer.exports.same() !== 1 || childConsumer.exports.value() !== 91) {
-        throw new Error("concrete GC provider recipe changed guest semantics");
-      }
-    "#;
-    let output = Command::new("node")
-        .arg("-e")
-        .arg(script)
-        .arg(&provider_path)
-        .arg(&consumer_path)
-        .output()
-        .expect("run Node concrete-GC import test");
-    let _ = fs::remove_dir_all(&directory);
-    assert!(
-        output.status.success(),
-        "Node concrete-GC import test failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );

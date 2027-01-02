@@ -12,27 +12,12 @@ import {
   WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
   WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
   WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
-  WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE,
-  WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
-  WPK_FORK_REFERENCE_IMPORT_GC_CLAIM,
-  WPK_FORK_REFERENCE_IMPORT_GC_DEFINE,
-  WPK_FORK_REFERENCE_IMPORT_GC_I31,
-  WPK_FORK_REFERENCE_IMPORT_GC_LOAD,
-  WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP,
-  WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN,
-  WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN,
-  WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END,
-  WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF,
-  WPK_FORK_REFERENCE_IMPORT_GC_ROUTE,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
 } from "../generated/abi";
 import type { ForkCore, ForkCoreModule, ForkCoreReferences, ForkCoreSteps, ForkTableName } from "./fork-core";
-import {
-  ForkAnyrefTransitTable,
-} from "./fork-anyref-transit";
 import { tableCatalog, type CatalogedTable } from "./fork-module-imports";
 import {
   FORK_FUNCTION_CATALOG_EXPORT,
@@ -43,13 +28,7 @@ import {
 import type {
   TableChange,
 } from "./process-libraries";
-import { type ForkObjectCodec, forkObjectCodecFromInstance, ForkReferences } from "./fork-references";
-import {
-  clearForkStaticRootTable,
-  FORK_STATIC_ROOT_CATALOG_EXPORT,
-  FORK_STATIC_ROOT_HARVEST_EXPORT,
-  ForkStaticRootCatalog,
-} from "./fork-static-root-catalog";
+import { ForkReferences } from "./fork-references";
 
 export const FORK_MODULE_BOOTSTRAP_EXPORT = "wpk_fork_module_bootstrap";
 export const FORK_MODULE_STATE_SAVE_EXPORT = "wpk_fork_module_state_save";
@@ -114,19 +93,9 @@ export interface ForkActivationRegistration {
   readonly templateId: Uint8Array;
   /** The functions that can become references, by number. */
   readonly functions: FunctionLookup;
-  /**
-   * Immutable GC/reference roots recreated by this exact instantiation.
-   *
-   * Recipes name these by activation and ordinal so `ref.eq` aliases resolve
-   * to the child's own canonical root instead of a structural clone.
-   */
-  readonly staticRootCatalog: WebAssembly.Table;
-  /** Populate the one-shot static-root observation table before registration. */
-  readonly staticRootHarvest: () => void;
   /** Parent-only initialization: active segments followed by the original start. */
   readonly bootstrap: () => void;
   readonly exceptionProvider?: ForkActivationExceptionProvider;
-  readonly objects?: ForkObjectCodec;
 }
 
 function assertActivationId(value: number): void {
@@ -170,17 +139,6 @@ function requireExportFunction(
   return value as CallableFunction;
 }
 
-function requireExportTable(
-  instance: WebAssembly.Instance,
-  name: string,
-): WebAssembly.Table {
-  const value = instance.exports[name];
-  if (!(value instanceof WebAssembly.Table)) {
-    throw new Error(`fork module activation is missing table export ${name}`);
-  }
-  return value;
-}
-
 /**
  * Resolve the uniform ABI 43 activation exports after instantiation.
  *
@@ -202,33 +160,22 @@ export function forkActivationRegistrationFromInstance(options: {
     FORK_MODULE_STATE_SAVE_EXPORT, FORK_MODULE_STATE_RESTORE_EXPORT, FORK_MODULE_STATE_FINISH_RESTORE_EXPORT,
     FORK_MODULE_TABLE_STATE_SAVE_EXPORT, FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
   ]) requireExportFunction(instance, name);
-  const harvestStaticRoots = requireExportFunction(
-    instance,
-    FORK_STATIC_ROOT_HARVEST_EXPORT,
-  );
   return {
     activationId,
     instance,
     templateId: copyTemplateId(options.templateId),
     functions: moduleFunctions(instance, FORK_FUNCTION_CATALOG_EXPORT, "fork module activation"),
-    staticRootCatalog: requireExportTable(
-      instance,
-      FORK_STATIC_ROOT_CATALOG_EXPORT,
-    ),
-    staticRootHarvest: () => { harvestStaticRoots(); },
     bootstrap: () => { bootstrap(); },
     exceptionProvider,
-    objects: forkObjectCodecFromInstance(options.module, instance),
   };
 }
 
 /**
  * Scalar/JS-callable imports shared by every activation.
  *
- * Typed GC and exception codecs are activation-local Wasm functions and are
- * bound separately by their providers. Keeping this helper to callbacks that
- * JavaScript can represent prevents an accidental exnref/anyref round-trip
- * through the embedding API.
+ * The exception codec is activation-local Wasm and bound separately by its
+ * provider. Keeping this helper to callbacks that JavaScript can represent
+ * prevents an accidental exnref round-trip through the embedding API.
  */
 export function buildForkActivationStateImports(
   activationId: number,
@@ -238,9 +185,6 @@ export function buildForkActivationStateImports(
   assertActivationId(activationId);
   const { references } = registry;
   const core = () => registry.forkCore(activationId);
-  const requireOwn = (owner: number): void => {
-    if (owner >>> 0 !== activationId) throw new Error(`activation ${activationId} cannot save an object of activation ${owner}`);
-  };
   return {
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
       kind: number,
@@ -324,60 +268,11 @@ export function buildForkActivationStateImports(
     [WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF]: (value: unknown): number => references.encodeFuncref(value),
     [WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF]: (id: number) => references.decodeFuncref(id >>> 0),
     [WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF]: (value: unknown): number => references.encodeExternref(value),
-    [WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (id: number): unknown => references.decodeExternref(id >>> 0),
+    [WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (id: number): unknown => references.decodeFuncref(id >>> 0),
     [WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN]: (length: number): number => references.beginList(length),
     [WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND]: (list: number, id: number): void => references.appendToList(list, id),
     [WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH]: (list: number): number => references.finishList(list),
     [WPK_FORK_REFERENCE_IMPORT_VECTOR_GET]: (list: number, index: number): number => references.inList(list, index),
-    [WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP]: (slot: number): number => references.lookUpSlot(activationId, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_CLAIM]: (slot: number): number => references.claimSlot(slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_I31]: (value: number): number => references.encodeNumber(value),
-    [WPK_FORK_REFERENCE_IMPORT_GC_DEFINE]: (
-      id: number,
-      owner: number,
-      type: number,
-      layout: number,
-      kind: number,
-      values: number | bigint,
-      bytes: number,
-      list: number,
-    ): void => {
-      requireOwn(owner);
-      references.defineObject(activationId, id >>> 0, type, layout, kind, values, bytes, list);
-    },
-    [WPK_FORK_REFERENCE_IMPORT_GC_ROUTE]: (id: number, owner: number): number => references.layoutOf(id >>> 0, owner),
-    [WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN]: (id: number, owner: number, layout: number): number =>
-      references.valueBytes(id, owner, layout),
-    [WPK_FORK_REFERENCE_IMPORT_GC_LOAD]: (
-      id: number,
-      owner: number,
-      type: number,
-      layout: number,
-      kind: number,
-      values: number | bigint,
-      bytes: number,
-    ): number => references.loadObject(id, owner, type, layout, kind, values, bytes),
-    [WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE]: (slot: number): number =>
-      references.encodeForeignSlot(activationId, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT]: (slot: number, owner: number, baseLayout: number): number => {
-      requireOwn(owner);
-      return references.layoutOfSlot(activationId, slot, baseLayout);
-    },
-    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN]: (
-      slot: number,
-      owner: number,
-      _baseLayout: number,
-      layout: number,
-      low: bigint,
-      high: bigint,
-      count: number,
-    ): number => {
-      requireOwn(owner);
-      return references.beginProvenance(activationId, slot, layout, low, high, count);
-    },
-    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF]: (token: number, index: number, slot: number): void =>
-      references.addProvenanceReference(token, index, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END]: (token: number): void => references.endProvenance(token),
   };
 }
 
@@ -402,8 +297,6 @@ export class ForkActivationRegistry {
   // Registration and removal require an idle registry, so a fork, its child and
   // table patches all resolve against the same activation-owned snapshot.
   private readonly functions = new ForkFunctionCatalog();
-  private readonly staticRoots = new ForkStaticRootCatalog();
-  private readonly gcTransit = new ForkAnyrefTransitTable();
   readonly references: ForkReferences;
   /** The program saves its references or makes them again. */
   private busy = false;
@@ -413,9 +306,9 @@ export class ForkActivationRegistry {
     private readonly core: ForkCore,
   ) {
     this.references = new ForkReferences(
-      core, this.functions, this.staticRoots, this.gcTransit,
-      (activationId) => this.referenceModule(this.getActivation(activationId)),
-      () => this.activations().map((activation) => this.referenceModule(activation)),
+      core, this.functions,
+      (activationId) => this.getActivation(activationId).exceptionProvider,
+      () => this.activations().map(({ exceptionProvider }) => exceptionProvider),
     );
     core.sharedTables = () => {
       const tables = new Set([...this.activationTables.values()].flatMap((catalog) => catalog.map(({ table }) => table)));
@@ -436,27 +329,7 @@ export class ForkActivationRegistry {
       templateId: copyTemplateId(registration.templateId),
     };
     const catalog = tableCatalog(ownedRegistration.instance, this.label);
-    try {
-      ownedRegistration.staticRootHarvest();
-      this.staticRoots.register(
-        ownedRegistration.activationId,
-        ownedRegistration.staticRootCatalog,
-      );
-    } catch (error) {
-      // A trapping harvest can have populated a strict prefix. Never let a
-      // failed dlopen/activation registration retain those temporary roots.
-      clearForkStaticRootTable(ownedRegistration.staticRootCatalog);
-      throw error;
-    }
-    try {
-      this.functions.register(
-        ownedRegistration.activationId,
-        ownedRegistration.functions,
-      );
-    } catch (error) {
-      this.staticRoots.unregister(ownedRegistration.activationId);
-      throw error;
-    }
+    this.functions.register(ownedRegistration.activationId, ownedRegistration.functions);
     this.registrations.set(registration.activationId, ownedRegistration);
     this.activationTables.set(registration.activationId, catalog);
     this.core.addModule(registration.activationId, module);
@@ -513,7 +386,6 @@ export class ForkActivationRegistry {
     this.registrations.delete(activationId);
     this.functions.unregister(activationId);
     this.bootstrapped.delete(activationId);
-    this.staticRoots.unregister(activationId);
   }
 
   bootstrapActivation(activationId: number): void {
@@ -749,15 +621,6 @@ export class ForkActivationRegistry {
     this.markTableMutation(table, patch.start, changedLength);
   }
 
-  private referenceModule({ activationId, objects, exceptionProvider: exceptions }: ForkActivationRegistration) {
-    return { activationId, objects, exceptions };
-  }
-
-  /** `kandelo.fork-tables.v1` accessors for the same transit slots. */
-  gcTransitAccessors(): Readonly<Record<string, WebAssembly.ImportValue>> {
-    return this.gcTransit.accessors;
-  }
-
   /**
    * What the core's operations need of this Worker's instances. A saved
    * reference keeps its number across tables, frames and modules, because one
@@ -800,9 +663,7 @@ export class ForkActivationRegistry {
         this.references.begin();
         return;
       case "make":
-        // WHY before the modules restore: their helpers decode references
-        // through the transit table, and the constructors of arrays still
-        // need the passive segments that a restore drops at its end.
+        // Before the modules restore what refers to them.
         this.references.make();
         return;
       case "finish":
@@ -820,8 +681,6 @@ export class ForkActivationRegistry {
     this.activationTables.clear();
     this.functions.clear();
     this.tableCoordinates = new WeakMap();
-    this.staticRoots.clear();
-    this.references.clear();
   }
 
   private requireActivationTable(

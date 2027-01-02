@@ -23,7 +23,7 @@ use wasm_posix_program_abi::abi::{
     WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, WPK_FORK_IMPORTED_GLOBALS_SECTION,
     WPK_FORK_MODULE_STATE_FORMAT_SECTION,
 };
-use wasm_posix_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1, fork_tables_v1};
+use wasm_posix_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1};
 use wasmparser::{Parser, Payload};
 
 const CONTROLS: [&str; 5] = [
@@ -378,11 +378,9 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_fork_contract() {
         names::IMPORT_REFERENCE_VECTOR_GET,
     ];
     let storage: Vec<_> = fork_resume_v1::FUNCTIONS.iter().map(|&(name, _, _)| name).collect();
-    let transit = [fork_tables_v1::GC_TRANSIT_GET, fork_tables_v1::GC_TRANSIT_SET];
     for (owner, name) in [
         functions(WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, &vectors),
         functions(fork_resume_v1::MODULE, &storage),
-        functions(fork_tables_v1::MODULE, &transit),
     ]
     .concat()
     {

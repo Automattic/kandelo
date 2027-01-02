@@ -279,7 +279,7 @@ Native Safari has not been checked for this reproduction.
   kinds, and declaration order come from Kandelo's binary contract parser.
   This keeps Node.js, Chromium, Firefox, and WebKit on one path; in particular,
   JavaScriptCore (Safari 27.2's framework) compiles a module that imports or
-  exports an `anyref` or `exnref` table, as every fork artifact does, but its
+  exports an `anyref` or `exnref` table, but its
   `WebAssembly.Module.imports()` and `exports()` throw for it
   ([JavaScriptCore reflection workaround](../tests/runtime-workarounds/JSC-MODULE-REFLECTION-GC-TABLES/entry.md)).
   Modules created by an external embedder without registered bytes retain the
@@ -294,7 +294,7 @@ Native Safari has not been checked for this reproduction.
   |---|---|---|---|
   | Threads, bulk memory, reference types | everything | 15 | nothing runs |
   | SIMD | programs built with it | 16.4 | these programs do not start |
-  | Typed function references, GC types | most programs that can fork | 18.2 | they do not start |
+  | Typed function references, GC types | programs built with them | 18.2 | these programs do not start |
   | Tail calls | code generated for on-demand fork | 18.2 | such a program cannot fork |
   | Exceptions with `exnref` | every program that can fork | 18.4 | it does not start |
   | 64-bit memory | wasm64 programs | 27.3 | they do not start; others run |

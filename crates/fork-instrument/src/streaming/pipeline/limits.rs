@@ -6,14 +6,10 @@ use super::*;
 pub struct PipelineLimits {
     pub metadata_bytes: usize,
     pub state_rewrite_work: crate::limits::Work,
-    pub gc_plan: GcPlanLimits,
-    pub constructors: GcConstructorLimits,
-    pub gc_codec: GcCodecLimits,
     pub exceptions: ExceptionCodecLimits,
     pub bootstrap: BootstrapLimits,
     pub roots: RootStateLimits,
     pub tables: TableStateLimits,
-    pub static_roots: StaticRootLimits,
     pub activations: ActivationModuleLimits,
     pub emission: EmitLimits,
 }
@@ -22,14 +18,10 @@ impl Default for PipelineLimits {
         Self {
             metadata_bytes: crate::limits::MODULE_METADATA_BYTES,
             state_rewrite_work: crate::limits::TOTAL_WORK,
-            gc_plan: Default::default(),
-            constructors: Default::default(),
-            gc_codec: Default::default(),
             exceptions: Default::default(),
             bootstrap: Default::default(),
             roots: Default::default(),
             tables: Default::default(),
-            static_roots: Default::default(),
             activations: Default::default(),
             emission: Default::default(),
         }

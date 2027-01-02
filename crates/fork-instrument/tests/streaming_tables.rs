@@ -1,4 +1,4 @@
-#[path = "support/streaming_gc.rs"]
+#[path = "support/streaming_providers.rs"]
 mod native;
 #[path = "support/snapshot.rs"]
 mod snapshot;
@@ -68,11 +68,6 @@ fn replay_script(
 ) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("provider.wasm"), output).unwrap();
-    std::fs::write(
-        directory.path().join("transit.wasm"),
-        wat::parse_str("(module (table (export \"transit\") 128 anyref))").unwrap(),
-    )
-    .unwrap();
     for (name, contents) in [
         ("test.mjs", script),
         (
@@ -80,8 +75,8 @@ fn replay_script(
             include_str!("fixtures/table_record_host.cjs"),
         ),
         (
-            "gc_recipe_host.mjs",
-            include_str!("fixtures/gc_recipe_host.mjs"),
+            "reference_host.mjs",
+            include_str!("fixtures/reference_host.mjs"),
         ),
         (
             "exception_recipe_host.cjs",

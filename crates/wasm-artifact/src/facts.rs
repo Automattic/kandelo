@@ -519,7 +519,8 @@ pub struct ArtifactFacts {
     pub exception_codec_descriptors: Vec<Vec<u8>>,
     pub imported_globals_descriptors: Vec<Vec<u8>>,
     pub imported_tables_descriptors: Vec<Vec<u8>>,
-    pub static_root_descriptors: Vec<Vec<u8>>,
+    /// The first type of a Wasm GC object, and whether it is a "struct" or an "array".
+    pub object_type: Option<(u32, &'static str)>,
     pub unwind_transport_descriptors: Vec<Vec<u8>>,
     /// See [`crate::loading::boundaries`].
     pub boundary_descriptors: Vec<Vec<u8>>,
@@ -654,6 +655,13 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                     for sub in group.into_types() {
                         let is_func =
                             matches!(sub.composite_type.inner, CompositeInnerType::Func(_));
+                        let kind = match sub.composite_type.inner {
+                            CompositeInnerType::Struct(_) => Some("struct"),
+                            CompositeInnerType::Array(_) => Some("array"),
+                            _ => None,
+                        };
+                        let index = func_type_indices.len() as u32;
+                        facts.object_type = facts.object_type.or(kind.map(|kind| (index, kind)));
                         func_type_indices.push(is_func);
                         match sub.composite_type.inner {
                             CompositeInnerType::Func(ref func) => {
@@ -908,9 +916,6 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                     }
                     n if n == abi::WPK_FORK_IMPORTED_TABLES_SECTION => {
                         facts.imported_tables_descriptors.push(data())
-                    }
-                    n if n == abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION => {
-                        facts.static_root_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_UNWIND_TRANSPORT_SECTION => {
                         facts.unwind_transport_descriptors.push(data())

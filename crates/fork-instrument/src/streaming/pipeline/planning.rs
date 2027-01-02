@@ -3,7 +3,7 @@
 use super::input::validate_closure;
 use super::*;
 use anyhow::Context;
-use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
+use wasm_encoder::EntityType;
 
 // NativeRuntime's public controls occupy the first helper ordinals.
 // Guest-local continuations append their own runtime helpers after them, and
@@ -18,8 +18,6 @@ pub(super) fn plan<'a>(
 ) -> Result<Components<'a>> {
     validate_closure(scan, &reaching, &options, limits.metadata_bytes)?;
     let source_types = SourceTypes::new(scan);
-    let gc_plan =
-        NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
     let mut inputs = RuntimeInputs {
         combined: options.combined.clone(),
         ..RuntimeInputs::default()
@@ -43,24 +41,13 @@ pub(super) fn plan<'a>(
     let controls = helper_count(inputs.combined.is_some(), inputs.library);
     let root_imports = RootStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
     let table_imports = TableStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
-    let constructors = GcConstructorPlan::reserve(
-        scan,
-        &gc_plan,
-        &mut inputs,
-        controls,
-        limits.constructors,
-    )?;
     let exception_imports =
         NativeExceptionImports::append(scan, &mut inputs, limits.metadata_bytes)?;
-    let first_gc = controls
-        .checked_add(constructors.helper_count())
-        .context("native pipeline constructor count overflow")?;
-    let gc = GcCodecPlan::reserve(scan, &gc_plan, &mut inputs, first_gc, limits.gc_codec)?;
-    inputs.helper_codecs.anyref = Some(gc.anyref_codecs());
-    inputs.helper_codecs.externref = Some(gc.externref_codecs());
-    let first_exception = first_gc
-        .checked_add(gc.helper_count())
-        .context("native pipeline GC count overflow")?;
+    let has_places = crate::objects::has_places(scan)?;
+    inputs.helper_codecs.anyref = has_places.then(|| AbsentObjects::codecs(controls));
+    let first_exception = controls
+        .checked_add(AbsentObjects::helper_count(has_places))
+        .context("native pipeline helper count overflow")?;
     inputs.helper_codecs.exnref = Some(CodecPair {
         encode: first_exception,
         decode: first_exception
@@ -80,22 +67,10 @@ pub(super) fn plan<'a>(
         runtime.local_declarations().clone(),
         limits.metadata_bytes,
     )?;
-    let constructors = constructors.freeze(&imports)?;
-    let gc = gc.freeze(
-        scan,
-        &gc_plan,
-        &imports,
-        runtime.fork_indices(),
-        &mut module,
-    )?;
     let mut cursor = Cursor::new(scan, &imports);
-    for declarations in [
-        runtime.function_declarations(),
-        constructors.declarations(),
-        gc.declarations(),
-    ] {
-        cursor.advance(declarations)?;
-    }
+    cursor.advance(runtime.function_declarations())?;
+    let objects = AbsentObjects::plan(has_places, cursor.ty, limits.metadata_bytes)?;
+    cursor.advance(objects.declarations())?;
     let references = runtime.fork_indices().codecs;
     let exception = NativeExceptionCodec::plan(
         scan,
@@ -151,24 +126,15 @@ pub(super) fn plan<'a>(
         &mut cursor,
         limits.metadata_bytes,
     )?;
-    let catalogs = Catalogs::plan(
-        scan,
-        &mut runtime,
-        &state.bootstrap,
-        &mut module,
-        &mut cursor,
-        limits,
-    )?;
+    // Original identities are frozen after the indices of the helpers settle.
     let mut parts = vec![
         runtime.function_declarations(),
-        constructors.declarations(),
-        gc.declarations(),
+        objects.declarations(),
         exception.declarations(),
     ];
     parts.extend(state.declarations());
     parts.push(activations.declarations());
     parts.push(abi_marker.declarations());
-    parts.push(catalogs.roots.declarations());
     let declarations = FrozenDeclarations::concatenate(&parts, limits.metadata_bytes)?;
     let sinks = super::sinks::descriptor(&options.boundaries, &activations, limits.metadata_bytes)?;
     Ok(Components {
@@ -177,12 +143,9 @@ pub(super) fn plan<'a>(
         fork: Some(ForkComponents {
             abi_marker,
             sinks,
-            gc_plan,
-            constructors,
-            gc,
+            objects,
             exception,
             state,
-            catalogs,
         }),
         declarations,
         module: module.freeze(),

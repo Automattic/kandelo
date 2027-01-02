@@ -5,9 +5,7 @@
 //!   module-state owner and remain valid in a fresh instance.
 //! - **S-07**: a dead reference-typed call result needs no continuation
 //!   recipe and remains accepted.
-//! - **F-03/F-04**: abstract and concrete wasm-GC references are encoded as
-//!   activation-owned recipe IDs and reconstructed through the generated
-//!   anyref codec.
+//! - **F-03/F-04**: a module with Wasm GC objects is refused.
 //! - **C-08/C-09**: ref-typed catch operands are captured as complete
 //!   exception recipes and reconstructed with `throw_ref`.
 //!
@@ -126,67 +124,24 @@ fn s_07_non_nullable_funcref_call_result_before_fork() {
 }
 
 // ---------------------------------------------------------------------
-// F-03 / F-04: wasm-GC activation state uses generated codecs
+// F-03 / F-04: a program with Wasm GC objects cannot fork
 // ---------------------------------------------------------------------
-//
-// JavaScript cannot directly implement anyref-typed imports. The artifact
-// therefore calls the generated Wasm codec, which converts each live reference
-// to an activation-owned scalar recipe ID and narrows the decoded anyref back
-// to the statically expected type in the fresh child.
 
+/// A child would have to make them again (`fork_instrument::objects`).
 #[test]
-fn f_03_anyref_on_fork_path_uses_generated_codec() {
-    // A non-null i31 value widened to anyref is live across fork, so this
-    // exercises the codec rather than the definitely-null fast path.
-    let wat = r#"
-        (module
-          (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (memory 1)
-          (func $main (export "_start") (result i32)
-            (local $r anyref)
-            i32.const 17
-            ref.i31
-            local.set $r
-            (drop (call $fork))
-            local.get $r
-            drop
-            (i32.const 0)))
-    "#;
-    instrument_and_validate(wat, "F-03 anyref");
+fn f_03_and_f_04_wasm_gc_objects_on_the_fork_path_are_refused() {
+    for (object, what) in [
+        ("(local $r anyref) (local.set $r (ref.i31 (i32.const 17)))", "an object that function 1 makes"),
+        ("(local $r (ref null $pair)) (local.set $r (struct.new $pair (i32.const 23) (i32.const 42)))", "the struct type"),
+    ] {
+        let pair = if object.contains("$pair") { "(type $pair (struct (field i32) (field i32)))" } else { "" };
+        let input = wat::parse_str(format!(
+            r#"(module {pair} (import "kernel" "kernel_fork" (func $fork (result i32))) (memory 1)
+              (func (export "_start") (result i32) {object} (call $fork)))"#)).unwrap();
+        let error = fork_instrument::instrument(&input, &Default::default()).unwrap_err().to_string();
+        assert!(error.contains(what), "{error}");
+    }
 }
-
-#[test]
-fn f_04_struct_ref_on_fork_path_uses_generated_codec() {
-    // Concrete GC references encode through the broad anyref codec and are
-    // ref.cast back to `$pair` on resume. Keep an inline allocation live across
-    // fork so the original-IR stack analysis must preserve the producer's
-    // precise concrete type rather than relying on a typed helper call.
-    let wat = r#"
-        (module
-          (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (memory 1)
-          (type $pair (struct (field i32) (field i32)))
-          (func $main (export "_start") (result i32)
-            (local $r (ref null $pair))
-            i32.const 23
-            i32.const 42
-            struct.new $pair
-            local.set $r
-            (drop (call $fork))
-            local.get $r
-            drop
-            (i32.const 0)))
-    "#;
-    instrument_and_validate(wat, "F-04 struct ref");
-}
-
-// ---------------------------------------------------------------------
-// C-08 / C-09: ref-typed catch operands
-// ---------------------------------------------------------------------
-//
-// A reference-bearing tag payload cannot be serialized independently without
-// losing exception identity. The transformed catch therefore captures the
-// complete exception as an exnref recipe and a resume reconstructs that exception.
 
 #[test]
 fn c_08_funcref_catch_operand_uses_exception_recipe() {

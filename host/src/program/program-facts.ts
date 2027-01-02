@@ -114,7 +114,7 @@ const factsOfModule = new WeakMap<WebAssembly.Module, SharedArrayBuffer>();
 export function bindProgramFacts(module: WebAssembly.Module, shared: SharedArrayBuffer): void {
   factsOfModule.set(module, shared);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
-  // cannot list the imports of a program that can fork.
+  // cannot list the imports of a module with tables of anyref or exnref.
   registerDecodedWasmModuleReflection(module, shared, decodeProgramFacts);
 }
 

@@ -637,20 +637,6 @@ mod tests {
         assert!(read_layout(&ordinary).is_err());
     }
     #[test]
-    fn grouped_support_admits_the_fork_tables_extension() {
-        let bytes = module(
-            &format!(
-                r#"{IMPORT}
-                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_get_v1" (func(param i32)(result anyref)))
-                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_set_v1" (func(param i32 anyref)))"#
-            ),
-            &metadata(|_| {}),
-        );
-        let facts = crate::read_artifact_facts(&bytes).unwrap();
-        let report = describe_failures(&bytes, &facts, &ArtifactPolicy::default());
-        assert!(report.is_acceptable(), "{:?}", report.failures);
-    }
-    #[test]
     fn rejects_layout_limits_versions_profiles_and_unknown_protocols() {
         for field in [
             "version",

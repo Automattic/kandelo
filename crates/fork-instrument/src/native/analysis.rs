@@ -91,6 +91,10 @@ pub fn analyze<'a>(
         }
     }
     let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
+    // A child of a program that forks has to make what its libraries hold, too.
+    if side_module || !entry_imports.is_empty() {
+        crate::objects::refuse(&scan)?;
+    }
     let has_fork_path = side_module || dynamic_linker || !entry_imports.is_empty();
     let participates = has_fork_path || combined.is_some();
     let combined_alone = combined.is_some() && !has_fork_path;

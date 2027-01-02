@@ -38,14 +38,20 @@ result type.
 
 ## Why Kandelo is affected
 
-Every fork-instrumented program imports the table
-`env.__wpk_fork_ref_gc_transit`, whose element type is `anyref`
-(`WPK_FORK_REQUIRED_TABLE_IMPORTS` in `crates/program-abi/src/lib.rs`).
-`bash` is one such program. The host reads a program's imports to decide how
-to run it: the process worker builds its import object and fork state from
-them, and the kernel worker checks them for the stat cache and psync. On an
-affected engine each of those reads would throw, so no fork-using program
-could start.
+The host reads the imports of every program and library to build its import
+object. Until program ABI 57, every program that can fork, `bash` for example,
+imported a table of `anyref`, so on an affected engine none could start.
+
+Since then no program imports such a table. Those that can fork export two
+tables of `exnref` (`__wpk_fork_resume_table_2` and `_3`), but the host does not
+ask for a program's exports. Two cases are left:
+
+- A library that uses fibers imports functions that take an `anyref` or an
+  `exnref` (`kandelo.continuation-library.v1`). By the source above, an
+  affected engine cannot name these types either. Not tried.
+- The module that Kandelo generates to resume a fork can import the tables of
+  `exnref`. `host/src/program/fork-on-demand-resume.ts` asks the engine for its
+  imports, because nothing reads that module. Not tried on an affected engine.
 
 ## Workaround and its cost
 
@@ -60,17 +66,13 @@ compile cache now registers its modules too.
 Tagged sites:
 
 - `host/src/program/wasm-module-reflection.ts`: the registry and its readers.
-- `host/src/kernel/wasm-module-cache.ts`: `#compileBytes` registers each module
-  the kernel worker compiles.
-- `host/src/program/main.ts`: the process worker registers the program
-  module, each archived `dlopen` activation and each thread's module.
+- `host/src/program/program-facts.ts`: registers each program.
 - `host/src/program/dylink.ts`: side modules register their descriptors. Two checks of
   a program's imports there were added in #1884 with direct
   `WebAssembly.Module.imports()` calls. On an affected Safari, every
   fork-instrumented program then failed to start with this TypeError, which
   is how the 2026-12-17 user report arose. Rust makes these checks now
   (`crates/wasm-artifact/src/loading.rs`).
-- `host/src/program/fork-module-state.ts`: reads fork imports through the registry.
 
 Cost: a small descriptor array per live module. The reader is run in any case.
 A module an embedder compiles without registering descriptors still uses the

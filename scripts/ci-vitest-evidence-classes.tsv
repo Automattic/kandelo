@@ -151,7 +151,6 @@ host/test/filesystem-memory.test.ts	source-only
 host/test/fontstack-smoke.test.ts	prepared-product
 host/test/foot-smoke.test.ts	prepared-product
 host/test/fork-activation-registry.test.ts	prepared-product
-host/test/fork-anyref-transit.test.ts	source-only
 host/test/fork-artifact-gc-types.test.ts	source-only
 host/test/fork-churn-guest.test.ts	prepared-product
 host/test/fork-dlopen-replay-e2e.test.ts	prepared-product
@@ -170,7 +169,6 @@ host/test/fork-references.test.ts	prepared-product
 host/test/fork-replay-gate.test.ts	source-only
 host/test/fork-resume-code.test.ts	source-only
 host/test/fork-resume-service.test.ts	prepared-product
-host/test/fork-static-root-catalog.test.ts	source-only
 host/test/fork-unwind-transport.test.ts	source-only
 host/test/fork-without-multi-memory.test.ts	prepared-product
 host/test/framebuffer-browser-controls.test.ts	source-only
@@ -189,7 +187,7 @@ host/test/gbm-fork-ownership.test.ts	prepared-product
 host/test/gbm-import-lifetime.test.ts	prepared-product
 host/test/gbm-modifiers.test.ts	prepared-product
 host/test/gbm-surface-ring.test.ts	prepared-product
-host/test/gc-reference-state-fresh-worker.test.ts	prepared-product
+host/test/gc-program.test.ts	prepared-product
 host/test/generated-abi.test.ts	source-only
 host/test/getaddrinfo.test.ts	prepared-product
 host/test/getdents-boundary.test.ts	prepared-product

@@ -566,9 +566,6 @@ describe("fork_instrument_coverage / F-* boundaries and Wasm-GC", () => {
     expect([134, 132]).toContain(exitCode);
   });
 
-  // F-03, F-04 — wasm-GC anyref / struct.new have no C-source surface.
-  // `coverage_wat.rs` verifies that both are accepted, encoded into
-  // activation-owned recipes, and emitted as independently valid Wasm.
-  it.skip("F-03 wasm-GC anyref [coverage_wat.rs + gc-reference-state-fresh-worker.test.ts]", () => {});
-  it.skip("F-04 wasm-GC struct.new [coverage_wat.rs + gc-reference-state-fresh-worker.test.ts]", () => {});
+  // F-03, F-04 — Wasm GC objects have no C-source surface, and a program with
+  // them cannot fork: coverage_wat.rs and gc-program.test.ts.
 });

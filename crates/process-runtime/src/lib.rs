@@ -48,7 +48,7 @@ mod tables;
 
 pub use forks::{Forks, Frame, MODULES, Module, Phase};
 pub use records::{Kind, Record, RecordCursor, release_records};
-pub use references::{Make, Object, Reference, Source};
+pub use references::{Make, Reference, Source};
 pub use sequence::{Export, Operation, References, Step};
 pub use tables::{RANGES, TABLES};
 

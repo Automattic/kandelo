@@ -7,7 +7,7 @@ use wasm_posix_program_abi::program_extensions::{
     stack_v2 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v3 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
-    fork_tables_v1 as fork_tables, memgroup_v1 as memgroup, syscall_submit_v2 as syscall_submit,
+    memgroup_v1 as memgroup, syscall_submit_v2 as syscall_submit,
     fork_resume_v1 as fork_resume, continuation_resume_v3 as continuation_resume,
     continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
     RESERVED_MODULE_PREFIX,
@@ -22,7 +22,6 @@ pub const IMPLEMENTED: &[&str] = &[
     stat_cache::MODULE,
     stack_fault::MODULE,
     clock::MODULE,
-    fork_tables::MODULE,
     fork_resume::MODULE,
     continuation_resume::MODULE,
     continuation_library::MODULE,
@@ -255,9 +254,7 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             continue;
         }
         type Signature = fn(&str) -> Option<(&'static [u8], &'static [u8])>;
-        let typed: Option<Signature> = if import.module == fork_tables::MODULE {
-            Some(fork_tables::function)
-        } else if import.module == fork_resume::MODULE {
+        let typed: Option<Signature> = if import.module == fork_resume::MODULE {
             Some(fork_resume::function)
         } else if import.module == continuation_resume::MODULE {
             Some(continuation_resume::function)
@@ -374,36 +371,9 @@ mod tests {
             assert!(!describe_failures(&facts, &[]).is_empty());
         }
     }
-    fn fork_tables_module(body: &str) -> Vec<String> {
+    fn failures_of_module(body: &str) -> Vec<String> {
         let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
         describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
-    }
-
-    #[test]
-    fn fork_tables_extension_reaches_the_transit_slots() {
-        let module = fork_tables::MODULE;
-        let accepted = format!(
-            r#"(import "{module}" "{}" (func (param i32) (result anyref)))
-               (import "{module}" "{}" (func (param i32 anyref)))"#,
-            fork_tables::GC_TRANSIT_GET, fork_tables::GC_TRANSIT_SET,
-        );
-        assert!(fork_tables_module(&accepted).is_empty(), "{:?}", fork_tables_module(&accepted));
-        let bytes = wat::parse_str(format!("(module {accepted} (memory 1))")).unwrap();
-        // A host without the extension refuses the program.
-        assert!(!describe_failures(&read_artifact_facts(&bytes).unwrap(), &[]).is_empty());
-
-        for refused in [
-            // Unknown names, versions and signatures, one of them removed with
-            // program ABI 57.
-            format!(r#"(import "{module}" "__kandelo_fork_unknown_v1" (func))"#),
-            format!(r#"(import "{module}" "__kandelo_fork_resume_peek_v1" (func (param i32) (result i32)))"#),
-            format!(r#"(import "{module}" "{}" (func (param i32) (result externref)))"#, fork_tables::GC_TRANSIT_GET),
-            format!(r#"(import "{module}" "{}" (func (param i32 eqref)))"#, fork_tables::GC_TRANSIT_SET),
-            format!(r#"(import "kandelo.fork-tables.v2" "{}" (func (param i32) (result anyref)))"#, fork_tables::GC_TRANSIT_GET),
-            format!(r#"(import "env" "{}" (func (param i32) (result anyref)))"#, fork_tables::GC_TRANSIT_GET),
-        ] {
-            assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
-        }
     }
 
     #[test]
@@ -573,9 +543,9 @@ mod tests {
         );
         let accepted = format!("{imports} {functions} {} {map}", capability(on_demand));
         assert!(
-            fork_tables_module(&accepted).is_empty(),
+            failures_of_module(&accepted).is_empty(),
             "{:?}",
-            fork_tables_module(&accepted)
+            failures_of_module(&accepted)
         );
         let bytes = wat::parse_str(format!("(module {accepted} (memory 1))")).unwrap();
         let facts = read_artifact_facts(&bytes).unwrap();
@@ -643,7 +613,7 @@ mod tests {
                 capability(on_demand)
             ),
         ] {
-            assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
+            assert!(!failures_of_module(&refused).is_empty(), "{refused}");
         }
         // Pointers take the process memory's type: i64 with 64-bit memory,
         // where the 32-bit signatures are refused.

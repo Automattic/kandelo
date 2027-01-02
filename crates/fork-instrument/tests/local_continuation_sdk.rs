@@ -6,7 +6,10 @@
 fn fixture(fork: bool) -> String {
     let source = include_str!("fixtures/sdk_continuation.wat");
     if fork {
-        source.replacen(
+        // A program with Wasm GC objects cannot fork (`fork_instrument::objects`).
+        let without_objects: Vec<_> =
+            source.lines().filter(|line| !line.contains("$small") && !line.contains("$pair")).collect();
+        without_objects.join("\n").replacen(
             "(module\n",
             "(module\n  (import \"kernel\" \"kernel_fork\" (func (param i32) (result i32)))\n",
             1,
@@ -24,11 +27,6 @@ fn instrument(source: &str) -> anyhow::Result<Vec<u8>> {
 fn run(bytes: &[u8], scenario: &str) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("program.wasm"), bytes).unwrap();
-    std::fs::write(
-        directory.path().join("transit.wasm"),
-        wat::parse_str("(module (table (export \"transit\") 128 anyref))").unwrap(),
-    )
-    .unwrap();
     let program = fork_resume::Program::parse(bytes, 1 << 16).unwrap();
     for site in program.sites() {
         // The generator refuses the dispatcher's frame, which a suspend does
@@ -45,8 +43,8 @@ fn run(bytes: &[u8], scenario: &str) {
             include_str!("fixtures/table_record_host.cjs"),
         ),
         (
-            "gc_recipe_host.mjs",
-            include_str!("fixtures/gc_recipe_host.mjs"),
+            "reference_host.mjs",
+            include_str!("fixtures/reference_host.mjs"),
         ),
         (
             "exception_recipe_host.cjs",
@@ -352,4 +350,28 @@ fn link_symbols_are_consumed_before_fork_instrumentation() {
             .iter()
             .all(|(name, _, _)| !name.starts_with("__kandelo_local_continuation_"))
     );
+}
+
+#[test]
+fn a_program_with_wasm_gc_objects_is_refused_only_if_it_can_fork() {
+    let source = include_str!("fixtures/sdk_continuation.wat");
+    instrument(source).unwrap();
+    let forks = source.replacen("(module\n", "(module\n  (import \"kernel\" \"kernel_fork\" (func (param i32) (result i32)))\n", 1);
+    let error = instrument(&forks).unwrap_err().to_string();
+    assert!(error.contains("cannot fork in Kandelo") && error.contains("the struct type"), "{error}");
+    // A program that loads libraries is prepared even if it cannot fork.
+    let plugins = r#"(module
+      (type $pair (struct (field i32)))
+      (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $map (param i32 i32 i32) (result i32)))
+      (import "env" "memory" (memory 1 2 shared))
+      (global $kept (mut (ref null $pair)) (ref.null $pair))
+      (table 2 4 anyref)
+      (func (export "run") (local $held (ref null $pair))
+        (local.set $held (struct.new $pair (i32.const 1)))
+        (drop (call $map (i32.const 0) (i32.const 0) (i32.const 0)))
+        (global.set $kept (local.get $held))
+        (table.set (i32.const 0) (local.get $held)))
+      (func (export "_start")))"#;
+    let output = instrument(plugins).unwrap();
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all()).validate_all(&output).unwrap();
 }

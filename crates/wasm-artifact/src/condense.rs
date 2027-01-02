@@ -60,7 +60,6 @@ fn is_read(name: &[u8]) -> bool {
         abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
         abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
         abi::WPK_FORK_IMPORTED_TABLES_SECTION,
-        abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
         abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
         abi::WPK_FORK_BOUNDARIES_SECTION,
         crate::loading::CONTRACT_SECTION,

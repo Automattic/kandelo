@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, io::Write};
 use wasm_encoder::{ExportKind, reencode::Reencode};
 
 mod abi_marker;
-mod catalogs;
+mod absent;
 mod continuations;
 mod emit;
 mod input;
@@ -17,7 +17,7 @@ mod schedule;
 mod sinks;
 mod state;
 use abi_marker::AbiMarker;
-use catalogs::Catalogs;
+use absent::AbsentObjects;
 pub use limits::PipelineLimits;
 use schedule::Cursor;
 use state::ModuleState;
@@ -68,12 +68,9 @@ struct ForkComponents {
     abi_marker: AbiMarker,
     /// The section that names its fork sinks.
     sinks: Option<Vec<u8>>,
-    gc_plan: NativeGcPlan,
-    constructors: FrozenGcConstructors,
-    gc: NativeGcCodec,
+    objects: AbsentObjects,
     exception: NativeExceptionCodec,
     state: ModuleState,
-    catalogs: Catalogs,
 }
 
 impl<'a> NativePipeline<'a> {
@@ -379,10 +376,6 @@ impl ForkComponents {
     fn descriptors(&self) -> Result<Vec<(&'static str, Vec<u8>)>> {
         let mut descriptors = vec![
             (
-                crate::module_gc_codec::FORMAT_SECTION,
-                self.gc_plan.descriptor()?,
-            ),
-            (
                 crate::module_exception_codec::FORMAT_SECTION,
                 self.exception.descriptor()?,
             ),
@@ -393,10 +386,6 @@ impl ForkComponents {
             (
                 wasm_posix_program_abi::abi::WPK_FORK_IMPORTED_TABLES_SECTION,
                 self.state.tables.imported_tables_descriptor().to_vec(),
-            ),
-            (
-                crate::static_reference_catalog::FORMAT_SECTION,
-                self.catalogs.roots.descriptor(),
             ),
         ];
         if let Some(data) = &self.sinks {

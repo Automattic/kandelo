@@ -7,7 +7,7 @@
 
 import type { ForkCoreCall, ThreadKernel } from "../direct/direct-kernel-instance";
 import {
-  FORK_CORE_FAULT, ForkCoreMake, ForkCoreOperation, ForkCoreStep,
+  FORK_CORE_FAULT, ForkCoreOperation, ForkCoreStep,
 } from "../generated/abi";
 import {
   borrowOrCopyProcessBytes, readProcessBytes, writeProcessBytes, type ProcessMemorySource,
@@ -38,24 +38,13 @@ export interface ForkModuleStateRecord {
 export const ForkCoreReferences = ["begin", "make", "finish", "abort"] as const;
 
 /** `Source` in crates/process-runtime/src/references.rs. */
-export const ForkReferenceSource = {
-  Function: 1, Root: 2, Number: 3, Struct: 4, Array: 5, Exception: 6,
-} as const;
+export const ForkReferenceSource = { Function: 1, Exception: 2 } as const;
 
-/** What a saved reference is made from: its place in a module's list, a number, or the layout of its contents. */
+/** What a saved reference is made from: its place in a module's list, or the layout of its contents. */
 export interface ForkSavedReference {
   readonly source: number;
   readonly module: number;
   readonly detail: number;
-}
-
-/** What to do next to make the reference `id` again. */
-export interface ForkMakeStep {
-  readonly make: (typeof ForkCoreMake)[keyof typeof ForkCoreMake];
-  readonly module: number;
-  readonly id: number;
-  /** For `Publish`, the place in the module's list. */
-  readonly ordinal: number;
 }
 
 /** Bytes in the program's memory: where they are and how many. */
@@ -293,32 +282,6 @@ export class ForkCore {
     return Number(this.#call("in_list", list, index));
   }
 
-  hasLayouts(module: number): boolean {
-    return this.#call("has_layouts", module) !== 0n;
-  }
-
-  addLayouts(module: number, section: Uint8Array): void {
-    writeProcessBytes(this.memory, Number(this.#call("add_layouts", module, section.byteLength)), section);
-  }
-
-  /** `made` says how an object was made that its contents alone cannot make again. */
-  defineObject(
-    id: number, module: number, type: number, layout: number, isArray: boolean, values: GuestRange, references: number,
-    made?: { readonly layout: number; readonly low: bigint; readonly high: bigint; readonly references: number },
-  ): void {
-    this.#call("define_object", id, module, type, layout, Number(isArray), ...this.#range(values), references,
-      made?.layout ?? 0, made?.low ?? 0n, made?.high ?? 0n, made?.references ?? 0);
-  }
-
-  valueBytes(id: number, module: number, layout: number): number {
-    return Number(this.#call("value_bytes", id, module, layout));
-  }
-
-  /** Returns the list of the object's references. */
-  loadObject(id: number, module: number, type: number, layout: number, isArray: boolean, values: GuestRange): number {
-    return Number(this.#call("load_object", id, module, type, layout, Number(isArray), ...this.#range(values)));
-  }
-
   defineException(
     id: number, module: number, tag: number, layout: number, values: GuestRange, references: GuestRange,
   ): void {
@@ -361,16 +324,10 @@ export class ForkCore {
     this.#call("open_references", BigInt(root), Number(own !== undefined), BigInt(own?.address ?? 0), BigInt(own?.bytes ?? 0));
   }
 
-  /** The next step to make the reference `root` again, or all of them for 0. */
-  makeReference(root: number): ForkMakeStep | null {
-    if (this.#call("make_reference", root) === 0n) return null;
-    const report = this.#view();
-    return {
-      make: report.getUint32(0, true) as ForkMakeStep["make"],
-      module: report.getUint32(4, true),
-      id: report.getUint32(8, true),
-      ordinal: Number(report.getBigUint64(24, true)),
-    };
+  /** The next exception to make for the reference `root`, or for all of them for 0. */
+  makeReference(root: number): { readonly module: number; readonly id: number } | null {
+    const next = this.#call("make_reference", root);
+    return next === 0n ? null : { module: Number(next >> 32n), id: Number(next & 0xffff_ffffn) };
   }
 
   /** A pointer or size, which a 32-bit program passes as a signed number. */

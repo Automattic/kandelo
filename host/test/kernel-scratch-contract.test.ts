@@ -2152,12 +2152,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "Instantiates a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; the instantiation never receives kernel memory.",
   },
   {
-    key: "host/src/program/fork-anyref-transit.ts::ForkAnyrefTransitTable.constructor::wasm-instance-authority::new WebAssembly.Instance(compileProviderModule())",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The fork transit provider has no imports or linear memory and owns only the process worker's temporary externref table.",
-  },
-  {
     key: "host/src/program/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(module, { m: { m: memory } })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",

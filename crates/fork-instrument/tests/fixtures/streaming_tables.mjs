@@ -1,13 +1,12 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import createGcStore from './gc_recipe_host.mjs';
+import createReferenceStore from './reference_host.mjs';
 import createTableJournal from './table_record_host.cjs';
 const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.meta.url)));
 const provider = load('./provider.wasm');
-const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
 const [wide, tableWide, shared] = process.argv.slice(2).map(value => value === '1');
 const journal = createTableJournal(wide, tableWide);
-const store = createGcStore(provider, transit, wide, {
+const store = createReferenceStore(provider, wide, {
   bind: journal.bind,
   memory: () => new WebAssembly.Memory({ address: wide ? 'i64' : 'i32',
     initial: wide ? 2n : 2, maximum: wide ? 2n : 2, shared }),
@@ -56,14 +55,11 @@ for (const owner of descriptorOwners) {
     assert.equal(bytes.length, 24 + page.getUint32(12, true) * 4);
   }
 }
-for (let index = 0; index < transit.length; index++) transit.set(index, null);
 const child = store.instantiate();
 assert.throws(() => child.instance.exports.wpk_fork_module_state_finish_restore(7), WebAssembly.RuntimeError);
 assert.equal(Number(child.instance.exports.__wpk_fork_table_1.length), 2, 'finish rejects before mutating an uninitialized baseline');
 const childToken = Object.freeze({ owner: 'child' });
-for (const id of store.brokerValues.keys()) child.instance.exports.__wpk_fork_ref_gc_publish_externref(id, childToken);
-for (const id of store.recipes.keys()) child.instance.exports.__wpk_fork_ref_gc_allocate(id);
-for (const [id, recipe] of store.recipes) if (recipe.kind !== 0) child.instance.exports.__wpk_fork_ref_gc_fill(id);
+store.replaced.set(parentToken, childToken);
 child.instance.exports.wpk_fork_module_state_restore(7);
 child.instance.exports.wpk_fork_module_state_finish_restore(7);
 assert.equal(child.instance.exports.verify(), 1);

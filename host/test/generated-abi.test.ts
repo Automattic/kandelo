@@ -156,11 +156,6 @@ import {
   WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-  WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
-  WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
-  WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
-  WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
   WPK_FORK_UNWIND_TAG_IMPORT_NAME,
   WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
@@ -235,7 +230,6 @@ describe("generated host ABI bindings", () => {
     const fork = snapshot.program_artifact.fork_instrumentation;
     const capabilities = fork.capabilities;
     const descriptor = fork.linked_frame_descriptor;
-    const staticRoots = fork.static_root_catalog;
     const unwind = fork.unwind_transport;
     expect(WPK_FORK_CAPABILITIES_SECTION).toBe(capabilities.section);
     expect(WPK_FORK_CAPABILITIES_VERSION).toBe(capabilities.version);
@@ -256,13 +250,6 @@ describe("generated host ABI bindings", () => {
     expect(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE).toBe(descriptor.descriptor_size);
     expect(WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT).toBe(descriptor.alignment);
     expect(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS).toBe(descriptor.required_flags);
-    expect(WPK_FORK_STATIC_ROOT_CATALOG_EXPORT).toBe(staticRoots.export);
-    expect(WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE).toBe(
-      staticRoots.header_size,
-    );
-    expect(WPK_FORK_STATIC_ROOT_CATALOG_MAGIC).toEqual(staticRoots.magic_bytes);
-    expect(WPK_FORK_STATIC_ROOT_CATALOG_SECTION).toBe(staticRoots.section);
-    expect(WPK_FORK_STATIC_ROOT_CATALOG_VERSION).toBe(staticRoots.version);
     expect(WPK_FORK_UNWIND_TAG_IMPORT_MODULE).toBe(unwind.import.module);
     expect(WPK_FORK_UNWIND_TAG_IMPORT_NAME).toBe(unwind.import.name);
     expect(WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY).toBe(

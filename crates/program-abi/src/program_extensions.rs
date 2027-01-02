@@ -674,37 +674,6 @@ pub mod stack_fault_v1 {
     pub const IMPORT: &str = "__kandelo_stack_fault_v1";
 }
 
-/// The host's Wasm-GC transit slots, which a fork's references go through.
-///
-/// WHY functions and not an imported table: an imported table takes the lowest
-/// table indices, which moves the program's own function table from index 0.
-/// Some engines compile `call_indirect` through a nonzero table much more
-/// slowly (Chromium's baseline tier), so every C function-pointer call would
-/// pay for it.
-pub mod fork_tables_v1 {
-    pub const MODULE: &str = "kandelo.fork-tables.v1";
-    /// `(slot: i32) -> anyref`. Read one transaction-local Wasm-GC transit slot.
-    pub const GC_TRANSIT_GET: &str = "__kandelo_fork_gc_transit_get_v1";
-    /// `(slot: i32, value: anyref) -> ()`. Write one transit slot.
-    pub const GC_TRANSIT_SET: &str = "__kandelo_fork_gc_transit_set_v1";
-    /// The value types of each function, in the binary shorthand encoding:
-    /// i32 `0x7f`, nullable `anyref` `0x6e`.
-    pub const I32: u8 = 0x7f;
-    pub const ANYREF: u8 = 0x6e;
-    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
-        (GC_TRANSIT_GET, &[I32], &[ANYREF]),
-        (GC_TRANSIT_SET, &[I32, ANYREF], &[]),
-    ];
-
-    /// The declared signature of one function of this interface.
-    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
-        FUNCTIONS
-            .iter()
-            .find(|(candidate, _, _)| *candidate == name)
-            .map(|(_, params, results)| (*params, *results))
-    }
-}
-
 /// Where a module that can fork saves its frames, for generated code to resume
 /// (`wasm-fork-instrument`).
 ///
@@ -976,7 +945,6 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 /// Whether a name is one of the extension functions, imported from any module.
 pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
-        || fork_tables_v1::function(name).is_some()
         || fork_resume_v1::function(name).is_some()
         || continuation_resume_v3::function(name).is_some()
         || fork_functions_v1::function(name).is_some()

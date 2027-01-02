@@ -37,9 +37,9 @@ const reflectionOf = (module: WebAssembly.Module): RegisteredModuleReflection | 
  * (Safari 27.2's framework, Playwright WebKit 26.5) compiles a module that
  * imports or exports a table of anyref or exnref, then throws from
  * `WebAssembly.Module.imports()`/`exports()` instead of returning its
- * name/kind descriptors. Every fork artifact imports the anyref table
- * `env.__wpk_fork_ref_gc_transit`. Kandelo reads these bytes in any case, so
- * it does not depend on the engine's reflection.
+ * name/kind descriptors. The entry says which modules have some. Kandelo
+ * reads these bytes in any case, so it does not depend on the engine's
+ * reflection.
  */
 export function registerDecodedWasmModuleReflection<Encoded extends object>(
   module: WebAssembly.Module, encoded: Encoded, decode: (encoded: Encoded) => RegisteredModuleReflection,

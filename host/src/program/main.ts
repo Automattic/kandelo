@@ -185,9 +185,6 @@ import {
   STACK_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
-  FORK_TABLES_GC_TRANSIT_GET,
-  FORK_TABLES_GC_TRANSIT_SET,
-  FORK_TABLES_MODULE,
   FORK_RESUME_MODULE,
 } from "../generated/program-extensions";
 import { GroupedWorkerRuntime } from "./grouped-worker-runtime";
@@ -880,7 +877,6 @@ function createProcessDylinkActivationOwner(
   return {
     role: options.role,
     suspendsContinuations: options.suspendsContinuations,
-    programExtensionImports: { ...options.coordinator.forkTablesImports(), ...DECLARATION_IMPORTS },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const { activationId, known } = request;
@@ -1306,10 +1302,6 @@ export function buildDlopenImports(
     }
   };
   const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
-    // `kandelo.fork-tables.v1`, served by the Worker's fork coordinator.
-    // Without a coordinator the namespace is absent and a module requiring
-    // it is refused as unsupported.
-    ...forkActivationOwner?.programExtensionImports,
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
@@ -1339,17 +1331,8 @@ export function buildDlopenImports(
       },
     }),
   };
-  // WHY: the fork-tables GC transit accessors are the transit provider's own
-  // Wasm functions and run no host code. A JavaScript wrapper would move every
-  // GC reference across the embedding boundary, which their table form never
-  // did, so they stay direct.
-  const directForkTablesImport = (name: string): boolean =>
-    name === FORK_TABLES_GC_TRANSIT_GET || name === FORK_TABLES_GC_TRANSIT_SET;
   const extensionImports: WebAssembly.Imports = importFailures
-    ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) =>
-        [name, name === FORK_TABLES_MODULE
-          ? importFailures.wrapModule(imports, directForkTablesImport)
-          : importFailures.wrapModule(imports)]))
+    ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) => [name, importFailures.wrapModule(imports)]))
     : extensionModules;
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const decoder = new TextDecoder();
@@ -3020,7 +3003,6 @@ export async function centralizedWorkerMain(
         forkEnvImports,
         {
           ...dlopenSupport.extensionImports,
-          ...processContinuation.forkTablesImports(),
           ...processContinuation.forkResumeImports(
             0,
             mainResumeInPlace(() => processInstance),
@@ -4176,7 +4158,6 @@ export async function centralizedThreadWorkerMain(
       threadForkEnvImports,
       {
         ...threadDlopenSupport.extensionImports,
-        ...threadCoordinator?.forkTablesImports(),
         ...threadCoordinator?.forkResumeImports(
           0,
           threadResumeInPlace(() => threadInstance),

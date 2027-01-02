@@ -56,8 +56,4 @@ pub mod names {
         wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF;
     pub const IMPORT_REF_DECODE_EXNREF: &str =
         wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF;
-    pub const IMPORT_REF_ENCODE_ANYREF: &str =
-        wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_ANYREF;
-    pub const IMPORT_REF_DECODE_ANYREF: &str =
-        wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF;
 }

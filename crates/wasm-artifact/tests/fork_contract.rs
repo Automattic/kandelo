@@ -21,7 +21,7 @@ struct Fixture {
     linked_frames: Vec<u8>,
     omit_imports: Vec<&'static str>,
     kernel_fork_params: &'static str,
-    static_root_element: &'static str,
+    types: &'static str,
     native_start: bool,
     abi_marker: bool,
     fork_resume: bool,
@@ -40,7 +40,7 @@ impl Fixture {
             linked_frames: linked_frame_descriptor(pointer_width),
             omit_imports: Vec::new(),
             kernel_fork_params: "i32",
-            static_root_element: "anyref",
+            types: "",
             native_start: false,
             abi_marker: true,
             fork_resume: true,
@@ -113,11 +113,7 @@ impl Fixture {
         } else {
             "  (memory 1)\n"
         });
-        out.push_str(&format!(
-            "  (table (export {:?}) 0 0 {})\n",
-            abi::WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-            self.static_root_element
-        ));
+        out.push_str(self.types);
         for table in [abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
             out.push_str(&format!("  (table (export {table:?}) 1 funcref)\n"));
         }
@@ -176,14 +172,6 @@ impl Fixture {
                 abi::WPK_FORK_IMPORTED_TABLES_MAGIC,
                 abi::WPK_FORK_IMPORTED_TABLES_VERSION,
             ),
-        ));
-        let mut static_root = abi::WPK_FORK_STATIC_ROOT_CATALOG_MAGIC.to_vec();
-        static_root.extend(abi::WPK_FORK_STATIC_ROOT_CATALOG_VERSION.to_le_bytes());
-        static_root.extend(abi::WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE.to_le_bytes());
-        static_root.extend(0u32.to_le_bytes());
-        out.push_str(&custom(
-            abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
-            &static_root,
         ));
         out.push_str(&custom(
             abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
@@ -485,16 +473,17 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
     }
 }
 
+/// `wasm-fork-instrument` refuses to prepare such a program; this is for one
+/// that was made elsewhere.
 #[test]
-fn requires_an_anyref_static_root_catalog() {
-    let mut fixture = Fixture::new(4);
-    fixture.static_root_element = "eqref";
-    assert!(contract(&fixture).contains(&format!(
-        "{} must be a fixed table32 anyref catalog of length 0",
-        abi::WPK_FORK_STATIC_ROOT_CATALOG_EXPORT
-    )));
+fn a_program_that_can_fork_has_no_wasm_gc_objects() {
+    for (types, what) in [("(type (struct (field i32)))", "the struct type"), ("(type (array i8))", "the array type")] {
+        let mut fixture = Fixture::new(4);
+        fixture.types = types;
+        let failures = contract(&fixture);
+        assert!(failures.iter().any(|failure| failure.contains(what)), "{failures:?}");
+    }
 }
-
 #[test]
 fn a_retained_native_start_section_fails_the_contract() {
     let mut fixture = Fixture::new(4);
@@ -509,7 +498,7 @@ fn a_retained_native_start_section_fails_the_contract() {
 #[test]
 fn the_policy_judges_the_contract_only_when_asked() {
     let mut fixture = Fixture::new(4);
-    fixture.static_root_element = "eqref";
+    fixture.types = "(type (struct))";
     let bytes = fixture.bytes();
     let skipped = describe_artifact_policy_failures(&bytes, &ArtifactPolicy::default());
     assert_eq!(skipped.failures, Vec::<String>::new());

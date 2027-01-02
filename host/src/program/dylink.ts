@@ -14,11 +14,12 @@ import type { TrapImportFailure } from "./process-import-failure";
  * https://github.com/WebAssembly/tool-conventions/blob/main/DynamicLinking.md
  */
 
+import { DECLARATION_IMPORTS } from "./program-extensions";
 import { GroupProcessAddressSpace } from "./process-address-space";
 import { compileGuestModule, retirementImports } from "./retirement-checks";
 import { fillProcessBytes, processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
 import {
-  FORK_TABLES_MODULE,
+  FORK_RESUME_MODULE,
   LOADER_FORK_STAND_IN,
   LOADER_PROGRAM_EXPORTS,
   RESERVED_MODULE_PREFIX,
@@ -353,11 +354,6 @@ export interface DylinkForkActivationOwner {
    */
   readonly suspendsContinuations?: boolean;
   /**
-   * Required program extensions the owner serves to every activation, such
-   * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
-   */
-  readonly programExtensionImports?: WebAssembly.Imports;
-  /**
    * Program extensions the owner serves each activation its own imports of,
    * through `PreparedDylinkForkActivation.extensionImports`, such as
    * `kandelo.fork-resume.v1`, whose frame storage is per activation.
@@ -633,7 +629,7 @@ function loadLibrary(
   // here and wherever this file calls `compileGuestModule`.
   const sourceModule = image?.module ?? compiled ?? compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
-  // cannot reflect a module with an anyref table; answer from its bytes.
+  // cannot reflect a module with an exnref table; answer from its bytes.
   if (image) registerLibraryImageReflection(image);
   else registerLibraryReflection(sourceModule, facts);
   const borrowsMemory = memoryOwnership === "borrowed";
@@ -673,6 +669,7 @@ function loadLibrary(
     throw new Error(`${name}: refused by the main program's fork contract: it imports ${refused.name}, ${contract.because}`);
   }
   const supportedExtensions = new Set([
+    ...Object.keys(DECLARATION_IMPORTS),
     ...Object.keys(options.programExtensionImports ?? {}),
     ...owner?.activationExtensions ?? [],
   ]);
@@ -683,11 +680,11 @@ function loadLibrary(
     supportedExtensions.add(MEMORY_GROUP_MODULE);
     supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
   }
-  // The activation owner serves the fork-tables namespace. Without an owner
+  // The activation owner serves the fork-resume namespace. Without an owner
   // the namespace is absent, so name the reason there is no owner instead of
   // calling the fork-instrumented module's imports unsupported.
-  if (!owner && !supportedExtensions.has(FORK_TABLES_MODULE)
-      && moduleImports.some((entry) => entry.module === FORK_TABLES_MODULE)) {
+  if (!owner && !supportedExtensions.has(FORK_RESUME_MODULE)
+      && moduleImports.some((entry) => entry.module === FORK_RESUME_MODULE)) {
     throw new Error(forkActivationUnavailableMessage(name, options));
   }
   // Rust judges how a library uses an extension. What this process has of them
@@ -855,6 +852,7 @@ function loadLibrary(
 
     // The engine reads each import once, in the order of its declaration.
     const imports: WebAssembly.Imports = {
+      ...DECLARATION_IMPORTS,
       ...options.programExtensionImports,
       ...activation?.extensionImports,
       // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
