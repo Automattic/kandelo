@@ -339,6 +339,11 @@ mod wasm_api_source_guards {
 
         let start = source.find("fn finish_channel_dispatch(").expect("dispatch cleanup");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        assert!(body.trim_end().ends_with("    finish_leftovers();"), "the dispatch ends with the cleanup");
+        let start = source.find("fn finish_leftovers() {").expect("cleanup");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        // The kernel Worker's part, behind what a program's own Worker does.
+        let body = &body[body.find("        return;\n").expect("only the kernel Worker goes on")..];
         let release = body.find("    release_orphaned_ofd_locks();\n").expect("cleanup after the call");
         let queue = body.find("    queue_noted_kgpu_display();").expect("queue noted display records");
         assert!(queue > release, "queue after dispatch cleanup");

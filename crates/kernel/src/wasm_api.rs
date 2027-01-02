@@ -1779,6 +1779,34 @@ fn release_orphaned_ofd_locks() {
     table.release_orphaned_ofd_locks();
 }
 
+/// Finish what has been left for the whole computer: close descriptors that were
+/// on their way through a socket which is gone, end locks that nobody holds any
+/// more, and queue noted display records.
+///
+/// Only the kernel Worker reaches the host's files, the computer's storage and
+/// the GPU worker. So a program's own Worker ends the locks alone. It leaves the
+/// rest, which need not be from its own call, to the kernel Worker, whose every
+/// entry ends with this ([`direct::kernel_direct_owes_settle`]).
+fn finish_leftovers() {
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    if direct::in_process_worker() {
+        release_orphaned_ofd_locks();
+        return;
+    }
+    finish_computer_scm_rights_cleanup_if_pending();
+    release_orphaned_ofd_locks();
+    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
+    // drain after it, so the display records it noted are queued, and the
+    // host kicked, before its entry returns (`kgpu_queue_noted_display`).
+    queue_noted_kgpu_display();
+}
+
+/// Whether there is something that only the kernel Worker can finish.
+#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+fn has_leftovers() -> bool {
+    crate::pipe::has_deferred_in_flight_releases() || crate::dri::kgpu::has_noted_display()
+}
+
 /// Queue the kgpu display records this entry's call noted, and kick the
 /// host (`ProcessTable::kgpu_queue_noted_display`). Runs after every
 /// channel dispatch. The lock-free flag keeps the ordinary system call to
@@ -3519,12 +3547,7 @@ fn finish_channel_dispatch(has_task_binding: bool) {
     // tables are borrowed. This conditional outer boundary makes every
     // channel syscall fail-safe against a newly introduced ancillary drop,
     // while the ordinary hot path pays only an empty-queue check.
-    finish_computer_scm_rights_cleanup_if_pending();
-    release_orphaned_ofd_locks();
-    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
-    // drain after it, so the display records it noted are queued, and the
-    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
-    queue_noted_kgpu_display();
+    finish_leftovers();
 }
 
 /// Run one decoded request of the task `kernel_set_current_tid` bound, and
@@ -9174,8 +9197,7 @@ fn commit_current_task_exit(status: i32) -> i32 {
     // These effects belong only to a completed exit. A pending/faulting
     // intent cannot clear the task binding or publish exit as completed.
     unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-    finish_computer_scm_rights_cleanup_if_pending();
-    release_orphaned_ofd_locks();
+    finish_leftovers();
     committed_status
 }
 

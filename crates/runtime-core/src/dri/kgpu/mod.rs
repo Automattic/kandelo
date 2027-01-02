@@ -1931,6 +1931,15 @@ fn store_display_noted_flag(noted: bool) {
     DISPLAY_NOTED.store(noted, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the "a display record was noted" flag is set.
+#[cfg(any(test, feature = "direct-entry"))]
+pub fn has_noted_display() -> bool {
+    #[cfg(test)]
+    return TEST_DISPLAY_NOTED.with(|flag| flag.get());
+    #[cfg(not(test))]
+    DISPLAY_NOTED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Take the "a display record was noted" flag: one relaxed load (a swap
 /// only when it is set), no lock. The kernel's channel dispatch boundary
 /// calls `ProcessTable::kgpu_queue_noted_display` only when this answers

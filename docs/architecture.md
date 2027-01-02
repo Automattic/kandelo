@@ -8338,7 +8338,8 @@ presenter ever sees a kgpu BO.
   (`kgpu::note_display`).
 - **Ring order (G8).** The device queues the noted records at its next
   entry (every kgpu entry, the settle pass each completed syscall ends
-  with, and the end of every channel dispatch,
+  with, and the end of every channel dispatch and of every other entry of the
+  kernel Worker,
   `ProcessTable::kgpu_queue_noted_display`), after the BO changes noted
   with them and after every submission
   committed before the commit applied, so a flip never overtakes the

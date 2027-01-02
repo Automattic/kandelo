@@ -107,6 +107,7 @@ host/test/direct-shared-memory.test.ts	prepared-product
 host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/disk-computer.test.ts	source-only
+host/test/display-end-under-load.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	prepared-product
 host/test/dlopen-loader.test.ts	prepared-product
