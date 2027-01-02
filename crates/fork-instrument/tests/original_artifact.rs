@@ -164,9 +164,8 @@ fn cli_recipe_original_store_is_used_only_for_transformation_and_explicit_store_
     let ambient_store = directory.path().join("ambient");
     let explicit_store = directory.path().join("explicit");
     fs::write(&input, original()).unwrap();
-    for mode in ["--original-reference", "--discover-only", "--sink-report", "--contract-inventory",
-        "--artifact-identity", "--fork-capability-hex", "--linked-frame-descriptor-hex",
-        "--reserved-env-imports", "--streaming-scan", "--legacy-asyncify-exports"] {
+    for mode in ["--original-reference", "--discover-only", "--sink-report", "--fork-support",
+        "--artifact-identity", "--reserved-env-imports", "--streaming-scan", "--legacy-asyncify-exports"] {
         let expected = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
             .env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE")
             .arg(&input).arg(mode).output().unwrap();
@@ -219,8 +218,7 @@ fn reference_inspection_is_read_only_and_unambiguous() {
     assert!(!conflicting.status.success());
     assert_eq!(fs::read(&prepared).unwrap(), previous);
     for option in [
-        "--legacy-asyncify-exports", "--artifact-identity", "--contract-inventory",
-        "--fork-capability-hex", "--linked-frame-descriptor-hex", "--reserved-env-imports",
+        "--legacy-asyncify-exports", "--artifact-identity", "--fork-support", "--reserved-env-imports",
         "--streaming-scan", "--sink-report", "--discover-only",
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))

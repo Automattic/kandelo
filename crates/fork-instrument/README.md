@@ -29,20 +29,16 @@ SDK/package builds. It uses compact module summaries, disk-backed compiler
 facts and bounded function-local rewriting. Walrus is a dev-only parser for
 some structural assertions; the SDK tool does not link it.
 
-Artifact publication guards use the same wasmparser-backed binary decoder
-instead of depending on a text disassembler understanding every proposal used
-by the transformed module:
+Build scripts ask it whether a file has complete support for `fork`:
 
 ```sh
-wasm-fork-instrument --contract-inventory <input.wasm>
-wasm-fork-instrument --fork-capability-hex <input.wasm>
-wasm-fork-instrument --linked-frame-descriptor-hex <input.wasm>
+wasm-fork-instrument --fork-support <input.wasm>
 ```
 
-The inventory is one stable tab-separated row covering fork imports, control
-exports, metadata counts, memory width, and ABI signature mismatches. The two
-metadata modes require exactly one matching custom section and fail on missing
-or duplicate sections.
+The first line is one word: `object` (not linked yet), `none` (the file does
+not need it), `missing`, `incomplete` or `complete`. One line follows for each
+thing that is wrong. The rules are those of the kernel and the hosts
+(`crates/wasm-artifact`).
 
 ## Status
 

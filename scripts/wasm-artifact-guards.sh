@@ -17,16 +17,23 @@ wasm_is_binary() {
 # WHY exports and not a byte search: the retired transform is identified by
 # what it exports (docs/fork-instrumentation.md). Searching the bytes also
 # refused programs that only contain the text, such as Binaryen's wasm-opt,
-# which implements the transform. The repository instrumenter reads the
-# export section; run-wasm-fork-instrument.sh rebuilds it when its sources
-# changed, and honors WASM_POSIX_FORK_INSTRUMENT.
+# which implements the transform.
 _wasm_legacy_asyncify_exports() {
+    _wasm_ask_instrumenter --legacy-asyncify-exports "$1"
+}
+
+# Print what one inspection mode of the instrumenter says of a file.
+#
+# WHY through run-wasm-fork-instrument.sh: some recipes ask before anything
+# has built the tool. That script builds it if it is absent or older than its
+# sources, honors WASM_POSIX_FORK_INSTRUMENT, and else says how to get it.
+_wasm_ask_instrumenter() {
     # The tool's own diagnostics (including a failed rebuild of the tool)
     # are shown only when it fails, so a refusal names its cause.
     local errors status=0
     errors="$(mktemp)"
     bash "$_WASM_ARTIFACT_GUARDS_DIR/run-wasm-fork-instrument.sh" \
-        --legacy-asyncify-exports "$1" 2>"$errors" || status=$?
+        "$@" 2>"$errors" || status=$?
     [ "$status" -eq 0 ] || cat "$errors" >&2
     rm -f "$errors"
     return "$status"
@@ -124,7 +131,7 @@ _wasm_reserved_env_import_inventory() {
     wasm_is_binary "$path" || return 2
 
     local inventory_tool
-    inventory_tool="$(_wasm_fork_contract_inventory_tool)" || return 127
+    inventory_tool="$(_wasm_inspection_tool)" || return 127
     "$inventory_tool" --reserved-env-imports "$path" 2>/dev/null || return 2
 }
 
@@ -973,24 +980,6 @@ wasm_links_local_continuations() {
     return 0
 }
 
-# Return 0 only for the `env.fork` import used by a dynamically linked Wasm
-# side module. Main process modules use `kernel.kernel_fork` instead.
-wasm_imports_side_module_fork() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 1
-    if command -v wasm-objdump >/dev/null 2>&1; then
-        _wasm_stream_awk '
-            /<- env\.fork$/ { found = 1 }
-            END { exit(found ? 0 : 1) }
-        ' wasm-objdump -x "$path"
-        return
-    fi
-    # Import names are plain UTF-8 in the binary, but without a structural
-    # decoder this fallback cannot distinguish an unrelated string. Treat a
-    # match as present so callers fail safely; absence remains a negative.
-    grep -a -q 'fork' "$path" 2>/dev/null
-}
-
 # Print the exact loader fields from the wasmparser-backed artifact identity.
 # Return 127 only when that decoder is unavailable. An installed decoder that
 # fails or emits a malformed record is authoritative failure: callers must not
@@ -1142,8 +1131,9 @@ wasm_validate_side_module_imports() {
 
 # Resolve the in-tree instrumenter without building it as a side effect of an
 # artifact policy check. Release/package jobs install this binary alongside the
-# guard; source-only environments can still use the WABT fallback below.
-_wasm_fork_contract_inventory_tool() {
+# guard; source-only environments can still use the WABT fallback of the checks
+# that have one.
+_wasm_inspection_tool() {
     local configured="${WASM_POSIX_FORK_INSTRUMENT:-}"
     if [ -n "$configured" ]; then
         if [ -x "$configured" ]; then
@@ -1174,309 +1164,8 @@ wasm_artifact_identity() {
     wasm_is_binary "$path" || return 2
 
     local inventory_tool
-    inventory_tool="$(_wasm_fork_contract_inventory_tool)" || return 127
+    inventory_tool="$(_wasm_inspection_tool)" || return 127
     "$inventory_tool" --artifact-identity "$path" 2>/dev/null || return 2
-}
-
-_wasm_fork_contract_inventory_decoder_available() {
-    _wasm_fork_contract_inventory_tool >/dev/null ||
-        command -v wasm-objdump >/dev/null 2>&1
-}
-
-# Inspect the complete fork-instrumentation contract with one structural
-# decoder pass. The wasmparser-backed tool emits only the stable TSV record, so
-# large programs do not materialize tens of megabytes of `wasm-objdump -x`
-# text. Keep the WABT parser as a truthful compatibility fallback when the
-# instrumenter binary is not installed.
-#
-# Output fields are, in order:
-#   relocatable, imports a main or side-module fork entry,
-#   frame reserve/commit/next imports,
-#   linked-frame descriptor and capability counts, abort begin/end,
-#   rewind begin/end, state,
-#   unwind begin/end exports, module-memory count, memory64 count,
-#   signature mismatches against the module memory's pointer type, and native
-#   start sections retained by the final artifact.
-_wasm_fork_contract_inventory() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 1
-
-    local inventory_tool inventory_status=0
-    if inventory_tool="$(_wasm_fork_contract_inventory_tool)"; then
-        "$inventory_tool" --contract-inventory "$path" 2>/dev/null ||
-            inventory_status=$?
-        if [ "$inventory_status" -eq 1 ]; then
-            # Preserve the tri-state contract: status 1 means "predicate did
-            # not match", while a decoder failure must fail artifact policy.
-            return 2
-        fi
-        return "$inventory_status"
-    fi
-
-    command -v wasm-objdump >/dev/null 2>&1 || return 2
-
-    _wasm_stream_awk '
-        function function_index(line, value) {
-            value = line
-            sub(/^ - func\[/, "", value)
-            sub(/\].*$/, "", value)
-            return value + 0
-        }
-        function signature_index(line, value) {
-            value = line
-            sub(/^.* sig=/, "", value)
-            sub(/[^0-9].*$/, "", value)
-            return value + 0
-        }
-        /name: "(linking|reloc\.)/ { relocatable = 1 }
-        /^ - type\[/ {
-            type_index = $0
-            sub(/^ - type\[/, "", type_index)
-            sub(/\].*$/, "", type_index)
-            signature = $0
-            sub(/^.*\] /, "", signature)
-            function_types[type_index + 0] = signature
-            next
-        }
-        /^ - func\[.* sig=[0-9]+/ {
-            function_signatures[function_index($0)] = function_types[signature_index($0)]
-        }
-        /^ - func\[.* <- kernel\.kernel_fork$/ {
-            imports_fork = 1
-            kernel_fork++
-            kernel_fork_signatures[kernel_fork] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* <- env\.fork$/ { imports_fork = 1 }
-        /^ - func\[.* <- env\.__wpk_fork_frame_reserve$/ {
-            frame_reserve++
-            frame_reserve_signatures[frame_reserve] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* <- env\.__wpk_fork_frame_commit$/ {
-            frame_commit++
-            frame_commit_signatures[frame_commit] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* <- env\.__wpk_fork_frame_next$/ {
-            frame_next++
-            frame_next_signatures[frame_next] = function_signatures[function_index($0)]
-        }
-        /^ - name: "kandelo\.wpk_fork\.linked_frames"$/ { linked_descriptor++ }
-        /^ - name: "kandelo\.wpk_fork\.capabilities"$/ { fork_capability++ }
-        /^Start:$/ { native_start++ }
-        /^ - memory\[[0-9]+\] pages:/ {
-            memory_count++
-            if ($0 ~ / i64( |$)/) memory64_count++
-        }
-        /^ - func\[.* -> "wpk_fork_abort_begin"$/ {
-            abort_begin++
-            abort_begin_signatures[abort_begin] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_abort_end"$/ {
-            abort_end++
-            abort_end_signatures[abort_end] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_rewind_begin"$/ {
-            rewind_begin++
-            rewind_begin_signatures[rewind_begin] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_rewind_end"$/ {
-            rewind_end++
-            rewind_end_signatures[rewind_end] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_state"$/ {
-            state++
-            state_signatures[state] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_unwind_begin"$/ {
-            unwind_begin++
-            unwind_begin_signatures[unwind_begin] = function_signatures[function_index($0)]
-        }
-        /^ - func\[.* -> "wpk_fork_unwind_end"$/ {
-            unwind_end++
-            unwind_end_signatures[unwind_end] = function_signatures[function_index($0)]
-        }
-        END {
-            pointer = memory_count == 1 && memory64_count == 1 ? "i64" : "i32"
-            pointer_to_pointer = "(" pointer ") -> " pointer
-            pointer_to_nil = "(" pointer ") -> nil"
-            nil_to_nil = "() -> nil"
-            for (i = 1; i <= kernel_fork; i++)
-                if (kernel_fork_signatures[i] != "(i32) -> i32") signature_mismatch++
-            for (i = 1; i <= frame_reserve; i++)
-                if (frame_reserve_signatures[i] != pointer_to_pointer) signature_mismatch++
-            for (i = 1; i <= frame_commit; i++)
-                if (frame_commit_signatures[i] != pointer_to_nil) signature_mismatch++
-            for (i = 1; i <= frame_next; i++)
-                if (frame_next_signatures[i] != pointer_to_pointer) signature_mismatch++
-            for (i = 1; i <= abort_begin; i++)
-                if (abort_begin_signatures[i] != pointer_to_nil) signature_mismatch++
-            for (i = 1; i <= abort_end; i++)
-                if (abort_end_signatures[i] != nil_to_nil) signature_mismatch++
-            for (i = 1; i <= rewind_begin; i++)
-                if (rewind_begin_signatures[i] != pointer_to_nil) signature_mismatch++
-            for (i = 1; i <= rewind_end; i++)
-                if (rewind_end_signatures[i] != nil_to_nil) signature_mismatch++
-            for (i = 1; i <= state; i++)
-                if (state_signatures[i] != "() -> i32") signature_mismatch++
-            for (i = 1; i <= unwind_begin; i++)
-                if (unwind_begin_signatures[i] != pointer_to_nil) signature_mismatch++
-            for (i = 1; i <= unwind_end; i++)
-                if (unwind_end_signatures[i] != nil_to_nil) signature_mismatch++
-
-            printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
-                relocatable + 0, imports_fork + 0,
-                frame_reserve + 0, frame_commit + 0, frame_next + 0,
-                linked_descriptor + 0, fork_capability + 0,
-                abort_begin + 0, abort_end + 0,
-                rewind_begin + 0, rewind_end + 0, state + 0,
-                unwind_begin + 0, unwind_end + 0,
-                memory_count + 0, memory64_count + 0, signature_mismatch + 0,
-                native_start + 0
-        }
-    ' wasm-objdump -x "$path"
-}
-
-_wasm_fork_capability_hex() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 2
-
-    local inventory_tool
-    if inventory_tool="$(_wasm_fork_contract_inventory_tool)"; then
-        "$inventory_tool" --fork-capability-hex "$path" 2>/dev/null
-        return
-    fi
-
-    command -v wasm-objdump >/dev/null 2>&1 || return 2
-
-    _wasm_stream_awk '
-        /^Contents of section Custom:$/ {
-            sections++
-            next
-        }
-        sections > 0 && /^[0-9a-fA-F]+:/ {
-            line = $0
-            sub(/^[^:]*:[[:space:]]*/, "", line)
-            sub(/[[:space:]][[:space:]].*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line !~ /^[0-9a-fA-F]+$/) exit 3
-            hex = hex tolower(line)
-        }
-        END {
-            if (sections != 1 || hex == "") exit 1
-            print hex
-        }
-    ' wasm-objdump -s -j kandelo.wpk_fork.capabilities "$path"
-}
-
-_wasm_has_fork_capability_flag() {
-    local path="${1:-}"
-    local required_flag="${2:-}"
-    [[ "$required_flag" =~ ^[0-9]+$ ]] || return 2
-    local section_hex capability_hex flags_hex flags
-    section_hex="$(_wasm_fork_capability_hex "$path")" || return $?
-
-    # One-byte name length (29), UTF-8 section name, then [version, flags].
-    local name_prefix="1d6b616e64656c6f2e77706b5f666f726b2e6361706162696c6974696573"
-    case "$section_hex" in
-        "$name_prefix"*) capability_hex="${section_hex#"$name_prefix"}" ;;
-        *) return 3 ;;
-    esac
-    [ "${#capability_hex}" -eq 4 ] || return 3
-    [ "${capability_hex:0:2}" = "01" ] || return 3
-    flags_hex="${capability_hex:2:2}"
-    flags=$((16#$flags_hex))
-    # Bit 8 is on-demand resume, which lies outside the known mask and is
-    # valid only beside a `kandelo.fork-resume.v1` declaration. The module
-    # name in the bytes is a necessary condition only: package admission
-    # checks the declaration and the bit agree structurally
-    # (crates/wasm-artifact/src/program_extensions.rs).
-    local known=7
-    if [ $((flags & 8)) -ne 0 ] && LC_ALL=C grep -a -q 'kandelo\.fork-resume\.v1' "$path"; then
-        known=15
-    fi
-    [ $((flags & ~known)) -eq 0 ] || return 3
-    [ $((flags & required_flag)) -eq "$required_flag" ]
-}
-
-wasm_has_activation_state_safe_capability() {
-    _wasm_has_fork_capability_flag "${1:-}" 4
-}
-
-wasm_has_side_entry_capability() {
-    _wasm_has_fork_capability_flag "${1:-}" 1
-}
-
-_wasm_linked_frame_descriptor_hex() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 2
-
-    local inventory_tool
-    if inventory_tool="$(_wasm_fork_contract_inventory_tool)"; then
-        "$inventory_tool" --linked-frame-descriptor-hex "$path" 2>/dev/null
-        return
-    fi
-
-    command -v wasm-objdump >/dev/null 2>&1 || return 2
-
-    # `wasm-objdump -x` reports a custom section's name but not its payload.
-    # Read only this 24-byte section in a second targeted pass instead of
-    # materializing another full detail dump for large programs.
-    _wasm_stream_awk '
-        /^Contents of section Custom:$/ {
-            sections++
-            next
-        }
-        sections > 0 && /^[0-9a-fA-F]+:/ {
-            line = $0
-            sub(/^[^:]*:[[:space:]]*/, "", line)
-            sub(/[[:space:]][[:space:]].*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line !~ /^[0-9a-fA-F]+$/) exit 3
-            hex = hex tolower(line)
-        }
-        END {
-            if (sections != 1 || hex == "") exit 1
-            print hex
-        }
-    ' wasm-objdump -s -j kandelo.wpk_fork.linked_frames "$path"
-}
-
-# Print 4 or 8 for one strict version-1 descriptor. Any malformed field is a
-# failure: a section name alone is not proof that host and artifact agree on
-# transactional node layout.
-wasm_linked_frame_descriptor_pointer_width() {
-    local path="${1:-}"
-    local section_hex descriptor_hex
-    section_hex="$(_wasm_linked_frame_descriptor_hex "$path")" || return $?
-
-    # The raw custom-section payload begins with the one-byte length and
-    # 30-byte UTF-8 section name before the descriptor itself.
-    local name_prefix="1e6b616e64656c6f2e77706b5f666f726b2e6c696e6b65645f6672616d6573"
-    case "$section_hex" in
-        "$name_prefix"*) descriptor_hex="${section_hex#"$name_prefix"}" ;;
-        *) return 3 ;;
-    esac
-    [ "${#descriptor_hex}" -eq 48 ] || return 3
-    [ "${descriptor_hex:0:8}" = "4b4c4346" ] || return 3
-    [ "${descriptor_hex:8:4}" = "0100" ] || return 3
-    [ "${descriptor_hex:12:4}" = "1800" ] || return 3
-    [ "${descriptor_hex:18:2}" = "08" ] || return 3
-    [ "${descriptor_hex:20:4}" = "0300" ] || return 3
-
-    case "${descriptor_hex:16:2}" in
-        04)
-            [ "${descriptor_hex:24:8}" = "20000000" ] || return 3
-            [ "${descriptor_hex:32:8}" = "18000000" ] || return 3
-            printf '4\n'
-            ;;
-        08)
-            [ "${descriptor_hex:24:8}" = "38000000" ] || return 3
-            [ "${descriptor_hex:32:8}" = "20000000" ] || return 3
-            printf '8\n'
-            ;;
-        *)
-            return 3
-            ;;
-    esac
 }
 
 wasm_has_wpk_fork_export() {
@@ -1585,345 +1274,62 @@ wasm_require_target_aware_exec_authority() {
             kernel_execveat
 }
 
+# Print what a file has of the support for fork, as `wasm-fork-instrument
+# --fork-support` says it: one word (object, none, missing, incomplete or
+# complete) and then a line for each thing that is wrong. The rules are in
+# crates/wasm-artifact and nowhere else, so without the tool there is no
+# answer, and each function below takes the unsafe side.
+_wasm_fork_support() {
+    _wasm_ask_instrumenter --fork-support "$1"
+}
+
+# Returns 0 when the file has complete support for fork, 1 when it has not,
+# and 2 when that is not known.
 wasm_has_complete_fork_instrumentation() {
-    local path="${1:-}"
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    [ "$inventory_status" -eq 0 ] || return "$inventory_status"
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    [ -z "$extra" ] || return 2
-    # The linked-frame core is all-or-nothing. All three absent is complete
-    # too: a module with no fork-path frames of its own (wasm-opt removes
-    # the unused imports after instrumentation); the capability section and
-    # control exports below prove the module was instrumented.
-    case "$frame_reserve$frame_commit$frame_next" in
-        111|000) ;;
-        *) return 1 ;;
-    esac
-    [ "$linked_descriptor" = 1 ] || return 1
-    [ "$fork_capability" = 1 ] || return 1
-    wasm_has_activation_state_safe_capability "$path" || return $?
-    [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" = 1111111 ] ||
-        return 1
-    [ "$memory_count" = 1 ] && [ "$signature_mismatch" = 0 ] &&
-        [ "$native_start" = 0 ] || return 1
-    local descriptor_pointer_width
-    descriptor_pointer_width="$(wasm_linked_frame_descriptor_pointer_width "$path")" || return $?
-    [ "$descriptor_pointer_width" = 8 ] && [ "$memory64_count" = 1 ] && return 0
-    [ "$descriptor_pointer_width" = 4 ] && [ "$memory64_count" = 0 ]
+    wasm_is_binary "${1:-}" || return 1
+    local support
+    support="$(_wasm_fork_support "$1")" || return 2
+    [ "$support" = complete ]
 }
 
-wasm_is_relocatable_object() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 1
-    if command -v wasm-objdump >/dev/null 2>&1; then
-        _wasm_stream_awk '
-            /name: "(linking|reloc\.)/ { found = 1 }
-            END { exit(found ? 0 : 1) }
-        ' wasm-objdump -x "$path"
-        return
-    fi
-    case "$path" in
-        *.o) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-wasm_memory_arch() {
-    local path="${1:-}"
-    wasm_is_binary "$path" || return 1
-    command -v wasm-objdump >/dev/null 2>&1 || return 2
-    _wasm_stream_awk '
-        / - memory\[[0-9]+\] pages:/ {
-            count += 1
-            arch = ($0 ~ / i64( |$)/) ? "wasm64" : "wasm32"
-        }
-        END {
-            if (count != 1) exit 2
-            print arch
-        }
-    ' wasm-objdump -x "$path"
-}
-
-wasm_has_any_wpk_fork_export() {
-    local path="${1:-}"
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    case "$inventory_status" in
-        0) ;;
-        1) return 1 ;;
-        *) return 0 ;; # Decoder failure: classify as unsafe/present.
-    esac
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    [ -z "$extra" ] || return 0
-    [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" != 0000000 ]
-}
-
+# Returns 0 when wasm-fork-instrument has processed the file, or may have.
 wasm_has_any_fork_instrumentation() {
-    local path="${1:-}"
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    case "$inventory_status" in
-        0) ;;
-        1) return 1 ;;
-        *) return 0 ;; # Decoder failure: classify as unsafe/present.
+    wasm_is_binary "${1:-}" || return 1
+    local support
+    support="$(_wasm_fork_support "$1")" || return 0
+    case "$support" in
+        incomplete* | complete) return 0 ;;
+        *) return 1 ;;
     esac
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    [ -z "$extra" ] || return 0
-    [ "$frame_reserve$frame_commit$frame_next" != 000 ] ||
-        [ "$linked_descriptor" != 0 ] ||
-        [ "$fork_capability" != 0 ] ||
-        [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" != 0000000 ]
-}
-
-wasm_has_missing_fork_instrumentation() {
-    local path="${1:-}"
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    wasm_is_binary "$path" || return 1
-
-    if ! _wasm_fork_contract_inventory_decoder_available; then
-        case "$path" in
-            *.o) return 1 ;;
-            *) return 0 ;;
-        esac
-    fi
-
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    [ "$inventory_status" -eq 0 ] || return 0 # Decoder failure: unsafe.
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    [ -z "$extra" ] || return 0
-    [ "$relocatable" = 1 ] && return 1
-
-    local frame_imports="$frame_reserve$frame_commit$frame_next"
-    local exports="$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end"
-    [ "$imports_fork" = 0 ] && [ "$frame_imports" = 000 ] &&
-        [ "$linked_descriptor" = 0 ] && [ "$fork_capability" = 0 ] &&
-        [ "$exports" = 0000000 ] && return 1
-
-    [ "$linked_descriptor" = 1 ] || return 0
-    [ "$fork_capability" = 1 ] || return 0
-    wasm_has_activation_state_safe_capability "$path" || return 0
-    local descriptor_pointer_width
-    descriptor_pointer_width="$(wasm_linked_frame_descriptor_pointer_width "$path")" || return 0
-    [ "$exports" = 1111111 ] || return 0
-    [ "$memory_count" = 1 ] && [ "$signature_mismatch" = 0 ] &&
-        [ "$native_start" = 0 ] || return 0
-    if [ "$descriptor_pointer_width" = 8 ]; then
-        [ "$memory64_count" = 1 ] || return 0
-    else
-        [ "$memory64_count" = 0 ] || return 0
-    fi
-
-    # The three frame hooks are one transaction: all or none. None is also
-    # what an instrumented module with no fork-path frames of its own looks
-    # like after wasm-opt removes the unused hooks, even if it imports fork
-    # (to re-export it); the exports and capability above prove it was
-    # instrumented.
-    case "$frame_imports" in
-        111|000) ;;
-        *) return 0 ;;
-    esac
-    return 1
 }
 
 wasm_require_fork_instrumentation_if_needed() {
-    local path="${1:-}"
+    local path="${1:-}" support
     wasm_is_binary "$path" || return 0
-
-    if ! _wasm_fork_contract_inventory_decoder_available; then
-        case "$path" in
-            *.o) return 0 ;;
-        esac
+    if ! support="$(_wasm_fork_support "$path")"; then
         echo "ERROR: unable to inspect fork instrumentation: $path" >&2
-        echo "       wasm-fork-instrument or wasm-objdump is required for structural validation." >&2
         return 1
     fi
-
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    if [ "$inventory_status" -ne 0 ]; then
-        echo "ERROR: unable to inspect fork instrumentation: $path" >&2
-        echo "       structural decoder failed with status $inventory_status." >&2
-        return 1
-    fi
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    if [ -n "$extra" ]; then
-        echo "ERROR: unable to inspect fork instrumentation: $path" >&2
-        echo "       structural decoder returned an invalid fork-contract inventory." >&2
-        return 1
-    fi
-    [ "$relocatable" = 1 ] && return 0
-
-    local frame_imports="$frame_reserve$frame_commit$frame_next"
-    local exports="$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end"
-    local maybe_side_module=0
-    grep -a -q 'dylink\.0' "$path" && maybe_side_module=1
-    [ "$imports_fork" = 0 ] && [ "$frame_imports" = 000 ] &&
-        [ "$linked_descriptor" = 0 ] && [ "$fork_capability" = 0 ] &&
-        [ "$exports" = 0000000 ] && [ "$maybe_side_module" = 0 ] && return 0
-
-    local artifact_role role_status=0
-    artifact_role="$(wasm_artifact_role "$path")" || role_status=$?
-    if [ "$role_status" -ne 0 ]; then
-        echo "ERROR: unable to classify wasm artifact role: $path" >&2
-        return 1
-    fi
-
-    # A byte match is only a prefilter: linkers and object tools contain the
-    # literal "dylink.0" in data without being side modules. The decoded role
-    # is authoritative; clean executables need no continuation contract.
-    [ "$artifact_role" != side-module ] &&
-        [ "$imports_fork" = 0 ] && [ "$frame_imports" = 000 ] &&
-        [ "$linked_descriptor" = 0 ] && [ "$fork_capability" = 0 ] &&
-        [ "$exports" = 0000000 ] && return 0
-
-    local missing=()
-    local duplicates=()
-    [ "$abort_begin" -ge 1 ] || missing+=(wpk_fork_abort_begin)
-    [ "$abort_end" -ge 1 ] || missing+=(wpk_fork_abort_end)
-    [ "$rewind_begin" -ge 1 ] || missing+=(wpk_fork_rewind_begin)
-    [ "$rewind_end" -ge 1 ] || missing+=(wpk_fork_rewind_end)
-    [ "$state" -ge 1 ] || missing+=(wpk_fork_state)
-    [ "$unwind_begin" -ge 1 ] || missing+=(wpk_fork_unwind_begin)
-    [ "$unwind_end" -ge 1 ] || missing+=(wpk_fork_unwind_end)
-    [ "$abort_begin" -le 1 ] || duplicates+=(wpk_fork_abort_begin)
-    [ "$abort_end" -le 1 ] || duplicates+=(wpk_fork_abort_end)
-    [ "$rewind_begin" -le 1 ] || duplicates+=(wpk_fork_rewind_begin)
-    [ "$rewind_end" -le 1 ] || duplicates+=(wpk_fork_rewind_end)
-    [ "$state" -le 1 ] || duplicates+=(wpk_fork_state)
-    [ "$unwind_begin" -le 1 ] || duplicates+=(wpk_fork_unwind_begin)
-    [ "$unwind_end" -le 1 ] || duplicates+=(wpk_fork_unwind_end)
-
-    # All three frame hooks or none (see wasm_has_missing_fork_instrumentation).
-    if [ "$frame_imports" != 000 ]; then
-        [ "$frame_reserve" -ge 1 ] || missing+=(env.__wpk_fork_frame_reserve)
-        [ "$frame_commit" -ge 1 ] || missing+=(env.__wpk_fork_frame_commit)
-        [ "$frame_next" -ge 1 ] || missing+=(env.__wpk_fork_frame_next)
-        [ "$frame_reserve" -le 1 ] || duplicates+=(env.__wpk_fork_frame_reserve)
-        [ "$frame_commit" -le 1 ] || duplicates+=(env.__wpk_fork_frame_commit)
-        [ "$frame_next" -le 1 ] || duplicates+=(env.__wpk_fork_frame_next)
-    fi
-
-    local descriptor_error=""
-    local descriptor_pointer_width=""
-    if [ "$linked_descriptor" = 0 ]; then
-        descriptor_error="missing kandelo.wpk_fork.linked_frames descriptor"
-    elif [ "$linked_descriptor" != 1 ]; then
-        descriptor_error="found $linked_descriptor kandelo.wpk_fork.linked_frames descriptors; expected exactly one"
-    elif ! descriptor_pointer_width="$(wasm_linked_frame_descriptor_pointer_width "$path")"; then
-        descriptor_error="kandelo.wpk_fork.linked_frames descriptor is malformed or unsupported"
-    fi
-
-    local capability_error=""
-    if [ "$fork_capability" = 0 ]; then
-        capability_error="missing kandelo.wpk_fork.capabilities"
-    elif [ "$fork_capability" != 1 ]; then
-        capability_error="found $fork_capability kandelo.wpk_fork.capabilities sections; expected exactly one"
-    elif ! wasm_has_activation_state_safe_capability "$path"; then
-        capability_error="capability is malformed or omits activation-state safety"
-    elif [ "$artifact_role" = side-module ] &&
-        ! wasm_has_side_entry_capability "$path"; then
-        capability_error="side-module capability omits complete side-boundary coverage"
-    fi
-
-    local memory_error=""
-    if [ "$memory_count" != 1 ]; then
-        memory_error="ABI 43 fork instrumentation requires exactly one module memory; found $memory_count"
-    elif [ -n "$descriptor_pointer_width" ]; then
-        local memory_width_mismatch=0
-        if [ "$descriptor_pointer_width" = 8 ] && [ "$memory64_count" != 1 ]; then
-            memory_width_mismatch=1
-        elif [ "$descriptor_pointer_width" = 4 ] && [ "$memory64_count" != 0 ]; then
-            memory_width_mismatch=1
-        fi
-        if [ "$memory_width_mismatch" = 1 ]; then
-            local memory_pointer_width=4
-            local descriptor_article=a
-            [ "$memory64_count" = 0 ] || memory_pointer_width=8
-            [ "$descriptor_pointer_width" != 8 ] || descriptor_article=an
-            # WHY: the host invokes continuation exports using the module memory's
-            # actual address type. A descriptor that claims another width would
-            # make an otherwise well-named artifact fail only after publication.
-            memory_error="descriptor declares ${descriptor_article} ${descriptor_pointer_width}-byte pointer but module memory uses ${memory_pointer_width}-byte addresses"
-        fi
-    fi
-
-    local signature_error=""
-    [ "$signature_mismatch" = 0 ] ||
-        signature_error="$signature_mismatch ABI 43 fork import/export signatures do not match module memory"
-    local native_start_error=""
-    [ "$native_start" = 0 ] ||
-        native_start_error="retains a native Wasm start section instead of deferring initialization to wpk_fork_module_bootstrap"
-
-    if [ ${#missing[@]} -eq 0 ] && [ ${#duplicates[@]} -eq 0 ] &&
-        [ -z "$descriptor_error" ] && [ -z "$capability_error" ] &&
-        [ -z "$memory_error" ] &&
-        [ -z "$signature_error" ] && [ -z "$native_start_error" ]; then
-        return 0
-    fi
-
-    echo "ERROR: refusing wasm artifact with incomplete ABI 43 fork instrumentation: $path" >&2
-    [ ${#missing[@]} -eq 0 ] || printf '       missing: %s\n' "${missing[*]}" >&2
-    [ ${#duplicates[@]} -eq 0 ] || printf '       duplicate: %s\n' "${duplicates[*]}" >&2
-    [ -z "$descriptor_error" ] || printf '       descriptor: %s\n' "$descriptor_error" >&2
-    [ -z "$capability_error" ] || printf '       capability: %s\n' "$capability_error" >&2
-    [ -z "$memory_error" ] || printf '       memory: %s\n' "$memory_error" >&2
-    [ -z "$signature_error" ] || printf '       signatures: %s\n' "$signature_error" >&2
-    [ -z "$native_start_error" ] || printf '       start: %s\n' "$native_start_error" >&2
+    case "$support" in
+        object | none | complete) return 0 ;;
+    esac
+    echo "ERROR: refusing wasm artifact with ${support%%$'\n'*} fork instrumentation: $path" >&2
+    printf '%s\n' "$support" | sed -e 1d -e 's/^/       /' >&2
     echo "       Fork-capable binaries must be processed with scripts/run-wasm-fork-instrument.sh from the current ABI." >&2
     return 1
 }
 
 wasm_require_no_fork_instrumentation() {
-    local path="${1:-}"
+    local path="${1:-}" support
     wasm_is_binary "$path" || return 0
-    local inventory inventory_status=0
-    local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
-    local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch native_start extra
-    inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
-    if [ "$inventory_status" -ne 0 ]; then
+    if ! support="$(_wasm_fork_support "$path")"; then
         echo "ERROR: unable to inspect fork instrumentation policy: $path" >&2
         return 1
     fi
-    IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
-        linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
-    if [ -n "$extra" ]; then
-        echo "ERROR: unable to inspect fork instrumentation policy: $path" >&2
-        return 1
-    fi
-    if [ "$frame_reserve$frame_commit$frame_next" != 000 ] ||
-        [ "$linked_descriptor" != 0 ] ||
-        [ "$fork_capability" != 0 ] ||
-        [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" != 0000000 ]; then
-        echo "ERROR: refusing wasm artifact with disabled fork instrumentation policy: $path" >&2
-        echo "       Rebuild it without scripts/run-wasm-fork-instrument.sh." >&2
-        return 1
-    fi
+    case "$support" in
+        object | none | missing*) return 0 ;;
+    esac
+    echo "ERROR: refusing wasm artifact with disabled fork instrumentation policy: $path" >&2
+    echo "       Rebuild it without scripts/run-wasm-fork-instrument.sh." >&2
+    return 1
 }

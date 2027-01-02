@@ -14,14 +14,14 @@
 //! JavaScript reaches it as a Wasm module that the kernel carries
 //! (`crates/wasm-reader`, [`host_facts`]).
 //!
-//! One reader is left beside it:
-//! `crates/fork-instrument/src/contract_inventory.rs` counts for the
-//! instrumenter's own guards.
+//! One reader is left beside it: `crates/fork-instrument/src/contract_inventory.rs`
+//! reads the ABI marker by its exact instructions, and the imports that a link
+//! should have resolved, for the build tools.
 //!
 //! # The fork-artifact contract
 //!
 //! [`fork_contract`] judges the `wpk_fork` descriptor formats and their
-//! cross-module invariants.
+//! cross-module invariants, and [`fork_support`] whether a file needs them.
 
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 
@@ -33,6 +33,7 @@ pub use abi_contract::stamp as stamp_abi_contract;
 
 pub mod facts;
 pub mod fork_contract;
+pub mod fork_support;
 #[cfg(feature = "grouped-memory")]
 pub mod grouped_memory;
 pub mod host_facts;

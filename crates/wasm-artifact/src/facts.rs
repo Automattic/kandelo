@@ -538,6 +538,9 @@ pub struct ArtifactFacts {
     /// Whether a `dylink.0` section is present, i.e. this is a position-
     /// independent SIDE MODULE.
     pub is_relocatable: bool,
+    /// Whether a `dylink.0` section is not the first section, or not the only
+    /// one of that name. A loader reads it before the rest of the module.
+    pub misplaced_dylink: bool,
     /// Whether this is an unlinked relocatable OBJECT: it carries `linking`
     /// and/or `reloc.*` sections and has not been through `wasm-ld`.
     ///
@@ -638,10 +641,12 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
     let mut import_ordinal: u32 = 0;
     let mut global_index: u32 = 0;
     let mut table_index: u32 = 0;
+    let mut sections: usize = 0;
 
     for payload in Parser::new(0).parse_all(bytes) {
         let payload =
             payload.map_err(|e| FactsError::new(format!("malformed WebAssembly module: {e}")))?;
+        sections += usize::from(payload.as_section().is_some());
         match payload {
             Payload::TypeSection(reader) => {
                 for group in reader {
@@ -878,6 +883,7 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                 if name.starts_with("reloc.") {
                     facts.is_relocatable_object = true;
                 }
+                facts.misplaced_dylink |= name == "dylink.0" && sections != 1;
                 // WHY: copy only what is kept. The kernel reads these facts
                 // within its own memory limit, and a large C++ program's
                 // `name` section alone can take hundreds of megabytes.

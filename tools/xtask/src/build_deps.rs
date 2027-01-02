@@ -15814,384 +15814,6 @@ fn is_wasm_bytes(bytes: &[u8]) -> bool {
     bytes.len() >= WASM_MAGIC.len() && &bytes[..WASM_MAGIC.len()] == WASM_MAGIC
 }
 
-#[derive(Default)]
-struct WasmArtifactFacts {
-    imports_kernel_fork: bool,
-    dylink_section_count: usize,
-    exports: BTreeSet<String>,
-    function_imports: BTreeMap<(String, String), Vec<wasmparser::FuncType>>,
-    function_exports: BTreeMap<String, Vec<wasmparser::FuncType>>,
-    memory_pointer_widths: Vec<u8>,
-    fork_capabilities: Vec<Vec<u8>>,
-    linked_frame_descriptors: Vec<Vec<u8>>,
-    native_start_count: usize,
-    is_relocatable_object: bool,
-}
-
-fn record_wasm_function_import(
-    module: &str,
-    name: &str,
-    ty: wasmparser::TypeRef,
-    function_type_indices: &mut Vec<u32>,
-    function_import_type_indices: &mut BTreeMap<(String, String), Vec<u32>>,
-    imports_kernel_fork: &mut bool,
-) {
-    let type_index = match ty {
-        wasmparser::TypeRef::Func(type_index) | wasmparser::TypeRef::FuncExact(type_index) => {
-            type_index
-        }
-        _ => return,
-    };
-    function_type_indices.push(type_index);
-    function_import_type_indices
-        .entry((module.to_string(), name.to_string()))
-        .or_default()
-        .push(type_index);
-    if module == "kernel" && name == "kernel_fork" {
-        *imports_kernel_fork = true;
-    }
-}
-
-fn record_wasm_memory(memory: wasmparser::MemoryType, pointer_widths: &mut Vec<u8>) {
-    pointer_widths.push(if memory.memory64 { 8 } else { 4 });
-}
-
-fn wasm_artifact_facts(bytes: &[u8]) -> Result<WasmArtifactFacts, String> {
-    use wasmparser::{CompositeInnerType, ExternalKind, FuncType, Imports, Parser, Payload};
-
-    let mut facts = WasmArtifactFacts::default();
-    let mut func_types: Vec<FuncType> = Vec::new();
-    let mut function_type_indices: Vec<u32> = Vec::new();
-    let mut function_import_type_indices: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
-    let mut function_exports: Vec<(String, u32)> = Vec::new();
-
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| format!("parse wasm: {e}"))? {
-            Payload::TypeSection(r) => {
-                for rec in r {
-                    let rec = rec.map_err(|e| format!("type section: {e}"))?;
-                    for subtype in rec.types() {
-                        match &subtype.composite_type.inner {
-                            CompositeInnerType::Func(function) => func_types.push(function.clone()),
-                            // Preserve type-index arithmetic for GC types even
-                            // though they cannot satisfy a function contract.
-                            _ => func_types.push(FuncType::new([], [])),
-                        }
-                    }
-                }
-            }
-            Payload::ImportSection(r) => {
-                for group in r {
-                    let group = group.map_err(|e| format!("import section: {e}"))?;
-                    match group {
-                        Imports::Single(_, imp) => {
-                            if let wasmparser::TypeRef::Memory(memory) = imp.ty {
-                                record_wasm_memory(memory, &mut facts.memory_pointer_widths);
-                            }
-                            record_wasm_function_import(
-                                imp.module,
-                                imp.name,
-                                imp.ty,
-                                &mut function_type_indices,
-                                &mut function_import_type_indices,
-                                &mut facts.imports_kernel_fork,
-                            );
-                        }
-                        Imports::Compact1 { module, items } => {
-                            for item in items {
-                                let item = item.map_err(|e| format!("import section: {e}"))?;
-                                if let wasmparser::TypeRef::Memory(memory) = item.ty {
-                                    record_wasm_memory(memory, &mut facts.memory_pointer_widths);
-                                }
-                                record_wasm_function_import(
-                                    module,
-                                    item.name,
-                                    item.ty,
-                                    &mut function_type_indices,
-                                    &mut function_import_type_indices,
-                                    &mut facts.imports_kernel_fork,
-                                );
-                            }
-                        }
-                        Imports::Compact2 { module, names, ty } => {
-                            for name in names {
-                                let name = name.map_err(|e| format!("import section: {e}"))?;
-                                if let wasmparser::TypeRef::Memory(memory) = ty {
-                                    record_wasm_memory(memory, &mut facts.memory_pointer_widths);
-                                }
-                                record_wasm_function_import(
-                                    module,
-                                    name,
-                                    ty,
-                                    &mut function_type_indices,
-                                    &mut function_import_type_indices,
-                                    &mut facts.imports_kernel_fork,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            Payload::MemorySection(r) => {
-                for memory in r {
-                    record_wasm_memory(
-                        memory.map_err(|e| format!("memory section: {e}"))?,
-                        &mut facts.memory_pointer_widths,
-                    );
-                }
-            }
-            Payload::FunctionSection(r) => {
-                for type_index in r {
-                    function_type_indices
-                        .push(type_index.map_err(|e| format!("function section: {e}"))?);
-                }
-            }
-            Payload::ExportSection(r) => {
-                for export in r {
-                    let export = export.map_err(|e| format!("export section: {e}"))?;
-                    if matches!(export.kind, ExternalKind::Func | ExternalKind::FuncExact) {
-                        facts.exports.insert(export.name.to_string());
-                        function_exports.push((export.name.to_string(), export.index));
-                    }
-                }
-            }
-            Payload::StartSection { .. } => {
-                facts.native_start_count += 1;
-            }
-            Payload::CustomSection(c) => {
-                let name = c.name();
-                if name == "linking" || name.starts_with("reloc.") {
-                    facts.is_relocatable_object = true;
-                }
-                if name == "dylink.0" {
-                    facts.dylink_section_count += 1;
-                } else if name == wasm_posix_shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION {
-                    facts.linked_frame_descriptors.push(c.data().to_vec());
-                } else if name == wasm_posix_shared::abi::WPK_FORK_CAPABILITIES_SECTION {
-                    facts.fork_capabilities.push(c.data().to_vec());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    for (identity, type_indices) in function_import_type_indices {
-        let mut signatures = Vec::with_capacity(type_indices.len());
-        for type_index in type_indices {
-            signatures.push(
-                func_types
-                    .get(type_index as usize)
-                    .ok_or_else(|| {
-                        format!(
-                            "function import {}.{} has invalid type index {type_index}",
-                            identity.0, identity.1
-                        )
-                    })?
-                    .clone(),
-            );
-        }
-        facts.function_imports.insert(identity, signatures);
-    }
-
-    for (name, function_index) in function_exports {
-        let type_index = function_type_indices
-            .get(function_index as usize)
-            .ok_or_else(|| format!("function export {name} has invalid index {function_index}"))?;
-        let signature = func_types
-            .get(*type_index as usize)
-            .ok_or_else(|| format!("function export {name} has invalid type index {type_index}"))?
-            .clone();
-        facts
-            .function_exports
-            .entry(name)
-            .or_default()
-            .push(signature);
-    }
-    Ok(facts)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LinkedFrameDescriptorFacts {
-    pointer_width: u8,
-}
-
-fn validate_linked_frame_descriptor(
-    descriptor: &[u8],
-) -> Result<LinkedFrameDescriptorFacts, String> {
-    use wasm_posix_shared::abi;
-
-    if descriptor.len() != abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE as usize {
-        return Err(format!(
-            "linked-frame descriptor has {} bytes, expected {}",
-            descriptor.len(),
-            abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE
-        ));
-    }
-    if descriptor[0..4] != abi::WPK_FORK_LINKED_FRAME_FORMAT_MAGIC {
-        return Err("linked-frame descriptor has invalid magic".to_string());
-    }
-    let version = u16::from_le_bytes([descriptor[4], descriptor[5]]);
-    if version != abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION {
-        return Err(format!(
-            "linked-frame descriptor version {version} is unsupported"
-        ));
-    }
-    let declared_size = u16::from_le_bytes([descriptor[6], descriptor[7]]);
-    if declared_size != abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE {
-        return Err(format!(
-            "linked-frame descriptor declares size {declared_size}, expected {}",
-            abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE
-        ));
-    }
-    let pointer_width = descriptor[8];
-    if !abi::WPK_FORK_LINKED_FRAME_POINTER_WIDTHS.contains(&pointer_width) {
-        return Err(format!(
-            "linked-frame descriptor pointer width {pointer_width} is unsupported"
-        ));
-    }
-    if descriptor[9] != abi::WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT {
-        return Err(format!(
-            "linked-frame descriptor alignment {} is unsupported",
-            descriptor[9]
-        ));
-    }
-    let flags = u16::from_le_bytes([descriptor[10], descriptor[11]]);
-    if flags != abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS {
-        return Err(format!(
-            "linked-frame descriptor flags 0x{flags:04x} do not equal required flags 0x{:04x}",
-            abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS
-        ));
-    }
-    let chunk_header_size = u32::from_le_bytes(descriptor[12..16].try_into().unwrap());
-    let node_header_size = u32::from_le_bytes(descriptor[16..20].try_into().unwrap());
-    if chunk_header_size != abi::wpk_fork_linked_chunk_header_size(pointer_width).unwrap()
-        || node_header_size != abi::wpk_fork_linked_node_header_size(pointer_width).unwrap()
-    {
-        return Err(format!(
-            "linked-frame descriptor header sizes do not match its {pointer_width}-byte pointer width"
-        ));
-    }
-
-    Ok(LinkedFrameDescriptorFacts { pointer_width })
-}
-
-fn validate_fork_capabilities(
-    sections: &[Vec<u8>],
-    required_flags: u8,
-    declares_fork_resume: bool,
-) -> Result<(), String> {
-    use wasm_posix_shared::abi;
-
-    let [capability] = sections else {
-        return Err(match sections.len() {
-            0 => format!(
-                "is missing required {} capability",
-                abi::WPK_FORK_CAPABILITIES_SECTION
-            ),
-            count => format!(
-                "has {count} {} sections, expected exactly one",
-                abi::WPK_FORK_CAPABILITIES_SECTION
-            ),
-        });
-    };
-    if capability.len() != 2 {
-        return Err(format!(
-            "{} has {} bytes, expected 2",
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-            capability.len()
-        ));
-    }
-    if capability[0] != abi::WPK_FORK_CAPABILITIES_VERSION {
-        return Err(format!(
-            "{} version {} is unsupported",
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-            capability[0]
-        ));
-    }
-    let flags = capability[1];
-    // WHY: on-demand resume is outside the known mask, which is part of the
-    // program digest. A program may claim it only beside its
-    // `kandelo.fork-resume.v1` declaration; the shared extension policy
-    // checks the two agree and the rest of that contract.
-    let known = if declares_fork_resume {
-        abi::WPK_FORK_CAP_KNOWN_MASK | abi::WPK_FORK_CAP_ON_DEMAND_RESUME
-    } else {
-        abi::WPK_FORK_CAP_KNOWN_MASK
-    };
-    if flags & !known != 0 {
-        return Err(format!(
-            "{} has unknown flags 0x{flags:02x}",
-            abi::WPK_FORK_CAPABILITIES_SECTION
-        ));
-    }
-    if flags & required_flags != required_flags {
-        return Err(format!(
-            "{} flags 0x{flags:02x} omit required flags 0x{required_flags:02x}",
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-        ));
-    }
-    Ok(())
-}
-
-fn program_artifact_signature_matches(
-    actual: &wasmparser::FuncType,
-    params: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-    results: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-    pointer_width: u8,
-) -> bool {
-    use wasm_posix_shared::abi::ProgramArtifactValueType;
-    use wasmparser::ValType;
-
-    let value_matches = |actual: &ValType, expected: &ProgramArtifactValueType| match expected {
-        ProgramArtifactValueType::Pointer => match pointer_width {
-            4 => *actual == ValType::I32,
-            8 => *actual == ValType::I64,
-            _ => false,
-        },
-        ProgramArtifactValueType::I32 => *actual == ValType::I32,
-        ProgramArtifactValueType::I64 => *actual == ValType::I64,
-        ProgramArtifactValueType::FuncRef => *actual == ValType::FUNCREF,
-        ProgramArtifactValueType::ExternRef => *actual == ValType::EXTERNREF,
-        ProgramArtifactValueType::ExnRef => *actual == ValType::EXNREF,
-        ProgramArtifactValueType::AnyRef => *actual == ValType::Ref(wasmparser::RefType::ANYREF),
-    };
-
-    actual.params().len() == params.len()
-        && actual.results().len() == results.len()
-        && actual
-            .params()
-            .iter()
-            .zip(params)
-            .all(|(actual, expected)| value_matches(actual, expected))
-        && actual
-            .results()
-            .iter()
-            .zip(results)
-            .all(|(actual, expected)| value_matches(actual, expected))
-}
-
-fn program_artifact_signature_text(
-    params: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-    results: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-    pointer_width: u8,
-) -> String {
-    use wasm_posix_shared::abi::ProgramArtifactValueType;
-
-    let value_name = |value: &ProgramArtifactValueType| match value {
-        ProgramArtifactValueType::Pointer if pointer_width == 8 => "i64",
-        ProgramArtifactValueType::Pointer => "i32",
-        ProgramArtifactValueType::I32 => "i32",
-        ProgramArtifactValueType::I64 => "i64",
-        ProgramArtifactValueType::FuncRef => "funcref",
-        ProgramArtifactValueType::ExternRef => "externref",
-        ProgramArtifactValueType::ExnRef => "exnref",
-        ProgramArtifactValueType::AnyRef => "anyref",
-    };
-    let params = params.iter().map(value_name).collect::<Vec<_>>().join(",");
-    let results = results.iter().map(value_name).collect::<Vec<_>>().join(",");
-    format!("({params}) -> ({results})")
-}
-
 #[cfg(test)]
 fn wasm_artifact_policy_failures(
     bytes: &[u8],
@@ -16209,36 +15831,29 @@ fn wasm_artifact_policy_failures_for(
         wasm_artifact::program_extensions::IMPLEMENTED)
 }
 
+/// What the build tool refuses of an artifact. `wasm_artifact` reads the file
+/// and judges its support for `fork`, as it does for the kernel and the hosts.
+/// Here is what only a build knows: what the package declares, the SDK it was
+/// linked with, and that the file must be of the current ABI.
 fn wasm_artifact_policy_failures_with_extensions(
     bytes: &[u8], fork_instrumentation: ForkInstrumentationPolicy,
     required_exports: &[&str], supported: &[&str],
 ) -> Vec<String> {
+    use fork_instrument::contract_inventory::{ArtifactAbiVersion, artifact_identity};
+
     if !is_wasm_bytes(bytes) {
         if required_exports.is_empty() {
             return Vec::new();
         }
         return vec!["is not a wasm binary".to_string()];
     }
-
-    let mut failures = Vec::new();
-
-    let facts = match wasm_artifact_facts(bytes) {
+    let facts = match wasm_artifact::read_artifact_facts(bytes) {
         Ok(facts) => facts,
-        Err(e) => {
-            failures.push(e);
-            return failures;
-        }
+        Err(error) => return vec![error.0],
     };
 
-    // WHY export names rather than a raw byte scan: this was
-    // `bytes_contain(bytes, b"asyncify_")`, which rejects any artifact that
-    // merely *mentions* the string anywhere in its data section. It began
-    // rejecting the kernel itself once the kernel linked `crates/wasm-artifact`'s
-    // artifact policy, which carries the literal in order to *detect* legacy
-    // instrumentation. A wasm module is asyncify-instrumented when it exports
-    // the transform's entry points, so that is what is checked, as
-    // `wasm-artifact`'s own detector already does.
-    if facts.exports.iter().any(|name| name.starts_with("asyncify_")) {
+    let mut failures = Vec::new();
+    if facts.contains_legacy_asyncify {
         failures.push("contains legacy asyncify_ instrumentation".to_string());
     }
 
@@ -16259,7 +15874,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     let missing_required_exports = required_exports
         .iter()
         .copied()
-        .filter(|name| !facts.exports.contains(*name))
+        .filter(|name| !facts.function_exports.contains_key(*name))
         .collect::<Vec<_>>();
     if !missing_required_exports.is_empty() {
         failures.push(format!(
@@ -16270,341 +15885,44 @@ fn wasm_artifact_policy_failures_with_extensions(
 
     // An artifact that must export __abi_version must export the *current*
     // one. Presence alone lets a stale marker through: a package whose build
-    // tree relinks nothing after an ABI bump re-collects the previous
-    // binary, and the resolver then caches it under the current ABI's key —
-    // where the host rejects it at exec. Side modules are checked further
-    // down, against the same identity helper.
-    // An artifact that must export __abi_version must export the *current*
-    // one when the marker is extractable. Presence alone lets a stale marker
-    // through: a package whose build tree relinks nothing after an ABI bump
-    // re-collects the previous binary, and the resolver then caches it under
-    // the current ABI's key -- where the host rejects it at exec.
-    //
-    // Only `Present(mismatch)` is failed here, not Missing/Invalid/Err. Unlike
-    // side modules (checked below), executable __abi_version markers are not
-    // guaranteed to be a constant thunk `artifact_identity` can extract, so a
-    // legitimate executable can classify as Missing/Invalid; genuine absence
-    // of the export is already reported by the required-exports check above.
-    if required_exports.contains(&"__abi_version") && facts.dylink_section_count == 0 {
-        use fork_instrument::contract_inventory::ArtifactAbiVersion;
-
-        if let Ok(identity) = fork_instrument::contract_inventory::artifact_identity(bytes) {
-            if let ArtifactAbiVersion::Present(version) = identity.abi_version {
-                if version != wasm_posix_shared::ABI_VERSION {
-                    failures.push(format!(
-                        "declares __abi_version {version}, expected current ABI {}",
-                        wasm_posix_shared::ABI_VERSION,
-                    ));
-                }
-            }
-        }
-    }
-
-    let fork_exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS;
-    let fork_imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS;
-    let present_fork_exports = fork_exports
-        .iter()
-        .filter(|requirement| facts.function_exports.contains_key(requirement.name))
-        .count();
-    let present_fork_imports = fork_imports
-        .iter()
-        .filter(|requirement| {
-            facts
-                .function_imports
-                .contains_key(&(requirement.module.to_string(), requirement.name.to_string()))
-        })
-        .count();
-    let descriptor_count = facts.linked_frame_descriptors.len();
-    let capability_count = facts.fork_capabilities.len();
-    let has_fork_artifact_surface = present_fork_exports > 0
-        || present_fork_imports > 0
-        || descriptor_count > 0
-        || capability_count > 0;
-
-    if fork_instrumentation == ForkInstrumentationPolicy::Disabled {
-        if has_fork_artifact_surface {
-            failures.push(format!(
-                "has ABI {} wasm-fork-instrument metadata, imports, or exports but this output disables fork instrumentation",
-                wasm_posix_shared::ABI_VERSION,
-            ));
-        }
-        return failures;
-    }
-
-    let is_side_module = facts.dylink_section_count > 0;
-    if !has_fork_artifact_surface && !facts.imports_kernel_fork && !is_side_module {
-        return failures;
-    }
-
-    let contract_failure_start = failures.len();
-    if is_side_module {
-        use fork_instrument::contract_inventory::ArtifactAbiVersion;
-
-        match fork_instrument::contract_inventory::artifact_identity(bytes) {
-            Ok(identity) => match identity.abi_version {
-                ArtifactAbiVersion::Present(version)
-                    if version == wasm_posix_shared::ABI_VERSION => {}
-                ArtifactAbiVersion::Present(version) => failures.push(format!(
-                    "declares __abi_version {version}, expected current ABI {}",
-                    wasm_posix_shared::ABI_VERSION,
-                )),
-                ArtifactAbiVersion::Missing => failures.push(format!(
-                    "is missing the current __abi_version {} export",
-                    wasm_posix_shared::ABI_VERSION,
-                )),
-                ArtifactAbiVersion::Invalid => failures.push(
-                    "has an invalid __abi_version export instead of a constant current ABI marker"
-                        .to_string(),
-                ),
-            },
+    // tree relinks nothing after an ABI bump re-collects the previous binary,
+    // and the resolver then caches it under the current ABI's key -- where
+    // the host rejects it at exec.
+    let disabled = fork_instrumentation == ForkInstrumentationPolicy::Disabled;
+    let side_module = facts.is_relocatable;
+    let checks_abi =
+        if side_module { !disabled } else { required_exports.contains(&"__abi_version") };
+    if checks_abi {
+        let expected = wasm_posix_shared::ABI_VERSION;
+        match artifact_identity(bytes).map(|identity| identity.abi_version) {
+            Ok(ArtifactAbiVersion::Present(version)) if version == expected => {}
+            Ok(ArtifactAbiVersion::Present(version)) => failures.push(format!(
+                "declares __abi_version {version}, expected current ABI {expected}"
+            )),
+            // The marker of an executable is not guaranteed to be a constant
+            // thunk that `artifact_identity` can extract, and its absence is
+            // already reported above.
+            _ if !side_module => {}
+            Ok(ArtifactAbiVersion::Missing) => failures.push(format!(
+                "is missing the current __abi_version {expected} export"
+            )),
+            Ok(ArtifactAbiVersion::Invalid) => failures.push(
+                "has an invalid __abi_version export instead of a constant current ABI marker"
+                    .to_string(),
+            ),
             Err(error) => failures.push(format!(
                 "could not validate the side-module __abi_version export: {error}"
             )),
         }
     }
-    if facts.native_start_count != 0 {
-        // WHY: staged dlopen instantiates modules inside a host import. ABI 43
-        // moves the source start function behind an explicit bootstrap so
-        // instantiation itself cannot reenter guest Wasm.
+
+    if !disabled {
+        failures.extend(wasm_artifact::fork_support::fork_support(&facts).1);
+    } else if facts.has_fork_artifact_surface() {
         failures.push(format!(
-            "retains {} native Wasm start section{} instead of deferring initialization to wpk_fork_module_bootstrap",
-            facts.native_start_count,
-            if facts.native_start_count == 1 { "" } else { "s" },
+            "has ABI {} wasm-fork-instrument metadata, imports, or exports but this output disables fork instrumentation",
+            wasm_posix_shared::ABI_VERSION,
         ));
-    }
-    let missing_exports = fork_exports
-        .iter()
-        .filter(|requirement| !facts.function_exports.contains_key(requirement.name))
-        .map(|requirement| requirement.name)
-        .collect::<Vec<_>>();
-    if !missing_exports.is_empty() {
-        failures.push(format!(
-            "has incomplete ABI 43 wasm-fork-instrument exports; missing {}",
-            missing_exports.join(", ")
-        ));
-    }
-    for requirement in fork_exports {
-        if facts
-            .function_exports
-            .get(requirement.name)
-            .is_some_and(|signatures| signatures.len() != 1)
-        {
-            failures.push(format!(
-                "has duplicate ABI 43 wasm-fork-instrument export {}",
-                requirement.name
-            ));
-        }
-    }
-
-    if facts.imports_kernel_fork {
-        let requirement = wasm_posix_shared::abi::WPK_FORK_PROCESS_IMPORT;
-        let identity = (requirement.module.to_string(), requirement.name.to_string());
-        match facts.function_imports.get(&identity).map(Vec::as_slice) {
-            Some([signature]) => {
-                if !program_artifact_signature_matches(
-                    signature,
-                    requirement.params,
-                    requirement.results,
-                    4,
-                ) {
-                    failures.push(format!(
-                        "ABI 43 process-fork import {}.{} has the wrong signature; expected {}",
-                        requirement.module,
-                        requirement.name,
-                        program_artifact_signature_text(
-                            requirement.params,
-                            requirement.results,
-                            4,
-                        )
-                    ));
-                }
-            }
-            Some(_) => failures.push(format!(
-                "has duplicate ABI 43 process-fork import {}.{}",
-                requirement.module, requirement.name
-            )),
-            None => failures.push(format!(
-                "is missing ABI 43 process-fork import {}.{}",
-                requirement.module, requirement.name
-            )),
-        }
-    }
-
-    let required_capabilities = if is_side_module {
-        wasm_posix_shared::abi::WPK_FORK_CAP_REQUIRED_FLAGS
-            | wasm_posix_shared::abi::WPK_FORK_CAP_SIDE_ENTRY
-    } else {
-        wasm_posix_shared::abi::WPK_FORK_CAP_REQUIRED_FLAGS
-    };
-    if let Err(error) = validate_fork_capabilities(
-        &facts.fork_capabilities,
-        required_capabilities,
-        facts.function_imports.keys().any(|(module, _)| {
-            module == wasm_posix_shared::program_extensions::fork_resume_v1::MODULE
-        }),
-    ) {
-        failures.push(error);
-    }
-
-    let descriptor = match facts.linked_frame_descriptors.as_slice() {
-        [] => {
-            failures.push(format!(
-                "is missing required {} descriptor",
-                wasm_posix_shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION
-            ));
-            None
-        }
-        [descriptor] => match validate_linked_frame_descriptor(descriptor) {
-            Ok(descriptor) => Some(descriptor),
-            Err(error) => {
-                failures.push(error);
-                None
-            }
-        },
-        descriptors => {
-            failures.push(format!(
-                "has {} {} descriptors, expected exactly one",
-                descriptors.len(),
-                wasm_posix_shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION
-            ));
-            None
-        }
-    };
-
-    // A no-seed instrumenter invocation deliberately leaves frame hooks
-    // unimported so an inert side module remains instantiable. Once a module
-    // imports kernel.kernel_fork or any linked-frame hook, however, the three
-    // core hooks are one transactional ABI and publication must reject partial
-    // instrumentation before an archive can enter a resolver index. The other
-    // fork-runtime imports serve optional state: wasm-opt runs after replay
-    // instrumentation and removes them when nothing calls them, and Wasm code
-    // cannot call an import it does not declare. Present ones are still
-    // checked for duplicates and signatures below.
-    let requires_linked_frame_imports = facts.imports_kernel_fork || present_fork_imports > 0;
-    if requires_linked_frame_imports {
-        let missing_imports = fork_imports
-            .iter()
-            .filter(|requirement| {
-                wasm_posix_shared::abi::WPK_FORK_CORE_FRAME_IMPORTS.contains(&requirement.name)
-            })
-            .filter(|requirement| {
-                !facts
-                    .function_imports
-                    .contains_key(&(requirement.module.to_string(), requirement.name.to_string()))
-            })
-            .map(|requirement| format!("{}.{}", requirement.module, requirement.name))
-            .collect::<Vec<_>>();
-        // All three absent is consistent: a module with no fork-path frames
-        // of its own (it only re-exports fork, or wasm-opt removed every
-        // fork-path function). The capability and control exports still
-        // prove instrumentation.
-        if !missing_imports.is_empty()
-            && missing_imports.len() < wasm_posix_shared::abi::WPK_FORK_CORE_FRAME_IMPORTS.len()
-        {
-            failures.push(format!(
-                "has incomplete linked-frame imports; missing {}",
-                missing_imports.join(", ")
-            ));
-        }
-        for requirement in fork_imports {
-            let identity = (requirement.module.to_string(), requirement.name.to_string());
-            if facts
-                .function_imports
-                .get(&identity)
-                .is_some_and(|signatures| signatures.len() != 1)
-            {
-                failures.push(format!(
-                    "has duplicate ABI 43 linked-frame import {}.{}",
-                    requirement.module, requirement.name
-                ));
-            }
-        }
-    }
-
-    if let Some(descriptor) = descriptor {
-        match facts.memory_pointer_widths.as_slice() {
-            [pointer_width] if *pointer_width == descriptor.pointer_width => {}
-            [pointer_width] => {
-                let article = if descriptor.pointer_width == 8 {
-                    "an"
-                } else {
-                    "a"
-                };
-                failures.push(format!(
-                    "ABI 43 linked-frame descriptor declares {article} {}-byte pointer but the module memory uses {}-byte addresses",
-                    descriptor.pointer_width, pointer_width
-                ));
-            }
-            pointer_widths => failures.push(format!(
-                "ABI 43 fork instrumentation requires exactly one module memory, found {}",
-                pointer_widths.len()
-            )),
-        }
-
-        for requirement in fork_exports {
-            let Some([signature]) = facts
-                .function_exports
-                .get(requirement.name)
-                .map(Vec::as_slice)
-            else {
-                continue;
-            };
-            if !program_artifact_signature_matches(
-                signature,
-                requirement.params,
-                requirement.results,
-                descriptor.pointer_width,
-            ) {
-                failures.push(format!(
-                    "ABI 43 wasm-fork-instrument export {} has the wrong signature; expected {}",
-                    requirement.name,
-                    program_artifact_signature_text(
-                        requirement.params,
-                        requirement.results,
-                        descriptor.pointer_width,
-                    )
-                ));
-            }
-        }
-        if requires_linked_frame_imports {
-            for requirement in fork_imports {
-                let identity = (requirement.module.to_string(), requirement.name.to_string());
-                let Some([signature]) = facts.function_imports.get(&identity).map(Vec::as_slice)
-                else {
-                    continue;
-                };
-                if !program_artifact_signature_matches(
-                    signature,
-                    requirement.params,
-                    requirement.results,
-                    descriptor.pointer_width,
-                ) {
-                    failures.push(format!(
-                        "ABI 43 linked-frame import {}.{} has the wrong signature; expected {}",
-                        requirement.module,
-                        requirement.name,
-                        program_artifact_signature_text(
-                            requirement.params,
-                            requirement.results,
-                            descriptor.pointer_width,
-                        )
-                    ));
-                }
-            }
-        }
-    }
-
-    if facts.imports_kernel_fork && failures.len() != contract_failure_start {
-        failures.push(
-            "imports kernel.kernel_fork without the complete ABI 43 wasm-fork-instrument contract"
-                .to_string(),
-        );
-    }
-    if is_side_module && failures.len() != contract_failure_start {
-        failures.push(
-            "is a dylink side module without the complete ABI 43 side-boundary instrumentation"
-                .to_string(),
-        );
     }
     failures
 }
@@ -24607,300 +23925,31 @@ wasm = "second.wasm"
         wasm_section(0, payload)
     }
 
-    fn linked_frame_descriptor(pointer_width: u8) -> Vec<u8> {
-        use wasm_posix_shared::abi;
-
-        let mut descriptor = vec![0; abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE as usize];
-        descriptor[0..4].copy_from_slice(&abi::WPK_FORK_LINKED_FRAME_FORMAT_MAGIC);
-        descriptor[4..6].copy_from_slice(&abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION.to_le_bytes());
-        descriptor[6..8].copy_from_slice(&abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE.to_le_bytes());
-        descriptor[8] = pointer_width;
-        descriptor[9] = abi::WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT;
-        descriptor[10..12]
-            .copy_from_slice(&abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS.to_le_bytes());
-        descriptor[12..16].copy_from_slice(
-            &abi::wpk_fork_linked_chunk_header_size(pointer_width)
-                .expect("test pointer width must be supported")
-                .to_le_bytes(),
-        );
-        descriptor[16..20].copy_from_slice(
-            &abi::wpk_fork_linked_node_header_size(pointer_width)
-                .expect("test pointer width must be supported")
-                .to_le_bytes(),
-        );
-        descriptor[20..24].copy_from_slice(&16u32.to_le_bytes());
-        descriptor
-    }
-
-    fn wasm_function_type(params: &[u8], results: &[u8]) -> Vec<u8> {
-        let mut ty = vec![0x60];
-        ty.extend(uleb(params.len() as u32));
-        ty.extend_from_slice(params);
-        ty.extend(uleb(results.len() as u32));
-        ty.extend_from_slice(results);
-        ty
-    }
-
-    fn wasm_contract_value_type(
-        value: wasm_posix_shared::abi::ProgramArtifactValueType,
-        pointer_width: u8,
-    ) -> u8 {
-        use wasm_posix_shared::abi::ProgramArtifactValueType;
-
-        match value {
-            ProgramArtifactValueType::Pointer if pointer_width == 4 => 0x7f,
-            ProgramArtifactValueType::Pointer if pointer_width == 8 => 0x7e,
-            ProgramArtifactValueType::Pointer => {
-                panic!("unsupported fixture pointer width {pointer_width}")
-            }
-            ProgramArtifactValueType::I32 => 0x7f,
-            ProgramArtifactValueType::I64 => 0x7e,
-            ProgramArtifactValueType::FuncRef => 0x70,
-            ProgramArtifactValueType::ExternRef => 0x6f,
-            ProgramArtifactValueType::ExnRef => 0x69,
-            ProgramArtifactValueType::AnyRef => 0x6e,
-        }
-    }
-
-    fn wasm_contract_function_type(
-        params: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-        results: &[wasm_posix_shared::abi::ProgramArtifactValueType],
-        pointer_width: u8,
-    ) -> Vec<u8> {
-        let params = params
-            .iter()
-            .copied()
-            .map(|value| wasm_contract_value_type(value, pointer_width))
-            .collect::<Vec<_>>();
-        let results = results
-            .iter()
-            .copied()
-            .map(|value| wasm_contract_value_type(value, pointer_width))
-            .collect::<Vec<_>>();
-        wasm_function_type(&params, &results)
-    }
-
-    fn wasm_fork_artifact_with_capabilities(
-        _descriptor_pointer_width: u8,
-        signature_pointer_width: u8,
-        memory_pointer_width: u8,
-        include_kernel_fork: bool,
-        fork_imports: &[&str],
-        fork_exports: &[&str],
-        descriptors: &[Vec<u8>],
-        capabilities: &[Vec<u8>],
-        include_native_start: bool,
-    ) -> Vec<u8> {
-        use wasm_posix_shared::abi;
-        use wasm_posix_shared::abi::ProgramArtifactValueType::{I32, Pointer};
-
-        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
-        for capability in capabilities {
-            bytes.extend(wasm_custom_section(
-                abi::WPK_FORK_CAPABILITIES_SECTION,
-                capability,
-            ));
-        }
-        for descriptor in descriptors {
-            bytes.extend(wasm_custom_section(
-                abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-                descriptor,
-            ));
-        }
-
-        // Derive this raw-Wasm fixture from the same declarations enforced by
-        // publication policy. ABI 43 deliberately has a larger private
-        // surface than the original three linked-frame hooks, and a
-        // hand-maintained type-index switch silently went stale as reference
-        // ownership was added.
-        let process_import = abi::WPK_FORK_PROCESS_IMPORT;
-        let mut types = vec![
-            wasm_contract_function_type(
-                process_import.params,
-                process_import.results,
-                signature_pointer_width,
-            ),
-            wasm_contract_function_type(&[], &[I32], signature_pointer_width),
-            wasm_contract_function_type(&[], &[], signature_pointer_width),
-        ];
-        let kernel_fork_type = 0u32;
-        let abi_version_type = 1u32;
-        let empty_function_type = 2u32;
-
-        let mut imports = Vec::new();
-        if include_kernel_fork {
-            imports.push(("kernel", "kernel_fork", kernel_fork_type));
-        }
-        for name in fork_imports {
-            let requirement = abi::WPK_FORK_REQUIRED_IMPORTS
-                .iter()
-                .find(|requirement| requirement.name == *name)
-                .unwrap_or_else(|| panic!("unknown ABI 43 fork import fixture {name}"));
-            let type_index = types.len() as u32;
-            types.push(wasm_contract_function_type(
-                requirement.params,
-                requirement.results,
-                signature_pointer_width,
-            ));
-            imports.push((requirement.module, requirement.name, type_index));
-        }
-
-        // Keep a local function for every required export even in a
-        // missing-export fixture. Removing an export must not renumber the
-        // remaining functions or turn a policy test into malformed Wasm.
-        let mut local_functions = Vec::new();
-        for requirement in abi::WPK_FORK_REQUIRED_EXPORTS {
-            let type_index = types.len() as u32;
-            types.push(wasm_contract_function_type(
-                requirement.params,
-                requirement.results,
-                signature_pointer_width,
-            ));
-            local_functions.push((requirement.name, type_index, requirement.results));
-        }
-        local_functions.push(("__abi_version", abi_version_type, &[I32]));
-        local_functions.push(("_start", empty_function_type, &[]));
-
-        let mut type_section = uleb(types.len() as u32);
-        for ty in types {
-            type_section.extend(ty);
-        }
-        bytes.extend(wasm_section(1, type_section));
-
-        if !imports.is_empty() {
-            let mut import_section = uleb(imports.len() as u32);
-            for (module, name, type_index) in &imports {
-                import_section.extend(wasm_name(module));
-                import_section.extend(wasm_name(name));
-                import_section.push(0x00); // function import
-                import_section.extend(uleb(*type_index));
-            }
-            bytes.extend(wasm_section(2, import_section));
-        }
-
-        let mut function_section = uleb(local_functions.len() as u32);
-        for (_, type_index, _) in &local_functions {
-            function_section.extend(uleb(*type_index));
-        }
-        bytes.extend(wasm_section(3, function_section));
-
-        let memory_flags = match memory_pointer_width {
-            4 => 0x00,
-            8 => 0x04,
-            other => panic!("unsupported fixture memory pointer width {other}"),
+    /// What the instrumenter makes of a small program or side module that
+    /// forks, so that the file satisfies the whole contract.
+    fn instrumented_wasm(pointer_width: u8, side_module: bool) -> Vec<u8> {
+        let memory = if pointer_width == 8 { "i64 1" } else { "1" };
+        let (entry, module) = if side_module {
+            ("env.fork", format!(
+                r#"(@custom "dylink.0" (before first) "")
+                   (import "env" "fork" (func $fork (result i32)))
+                   (import "env" "memory" (memory {memory}))
+                   (func (export "forks") (result i32) call $fork)"#
+            ))
+        } else {
+            ("kernel.kernel_fork", format!(
+                r#"(import "kernel" "kernel_fork" (func $fork (param i32) (result i32)))
+                   (memory {memory})
+                   (func (export "_start") (drop (call $fork (i32.const 0))))"#
+            ))
         };
-        bytes.extend(wasm_section(5, vec![0x01, memory_flags, 0x01]));
-
-        let exported = local_functions
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, _, _))| {
-                *name == "__abi_version" || *name == "_start" || fork_exports.contains(name)
-            })
-            .collect::<Vec<_>>();
-        let mut export_section = uleb(exported.len() as u32);
-        for (local_index, (name, _, _)) in exported {
-            export_section.extend(wasm_name(name));
-            export_section.push(0x00); // function export
-            export_section.extend(uleb(imports.len() as u32 + local_index as u32));
-        }
-        bytes.extend(wasm_section(7, export_section));
-
-        if include_native_start {
-            let start_index = imports.len() as u32 + local_functions.len() as u32 - 1;
-            bytes.extend(wasm_section(8, uleb(start_index)));
-        }
-
-        let mut code_section = uleb(local_functions.len() as u32);
-        for (name, _, results) in local_functions {
-            let mut body = vec![0x00]; // no local declarations
-            if name == "__abi_version" {
-                body.push(0x41); // i32.const
-                body.extend(sleb_i32(wasm_posix_shared::ABI_VERSION as i32));
-            } else {
-                for result in results {
-                    match wasm_contract_value_type(*result, signature_pointer_width) {
-                        0x7f => body.extend([0x41, 0x00]), // i32.const 0
-                        0x7e => body.extend([0x42, 0x00]), // i64.const 0
-                        heap_type => body.extend([0xd0, heap_type]), // ref.null
-                    }
-                }
-            }
-            body.push(0x0b);
-            code_section.extend(uleb(body.len() as u32));
-            code_section.extend(body);
-        }
-        bytes.extend(wasm_section(10, code_section));
-        bytes
-    }
-
-    fn wasm_fork_artifact(
-        descriptor_pointer_width: u8,
-        signature_pointer_width: u8,
-        memory_pointer_width: u8,
-        include_kernel_fork: bool,
-        frame_imports: &[&str],
-        fork_exports: &[&str],
-        descriptors: &[Vec<u8>],
-    ) -> Vec<u8> {
-        use wasm_posix_shared::abi;
-
-        wasm_fork_artifact_with_capabilities(
-            descriptor_pointer_width,
-            signature_pointer_width,
-            memory_pointer_width,
-            include_kernel_fork,
-            frame_imports,
-            fork_exports,
-            descriptors,
-            &[vec![
-                abi::WPK_FORK_CAPABILITIES_VERSION,
-                abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-            ]],
-            false,
-        )
-    }
-
-    fn complete_wasm_fork_artifact(pointer_width: u8) -> Vec<u8> {
-        let imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        wasm_fork_artifact(
-            pointer_width,
-            pointer_width,
-            pointer_width,
-            true,
-            &imports,
-            &exports,
-            &[linked_frame_descriptor(pointer_width)],
-        )
-    }
-
-    fn dylink_side_module_with_capabilities(flags: u8) -> Vec<u8> {
-        use wasm_posix_shared::abi;
-
-        let exports = abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let mut bytes = wasm_fork_artifact_with_capabilities(
-            4,
-            4,
-            4,
-            false,
-            &[],
-            &exports,
-            &[linked_frame_descriptor(4)],
-            &[vec![abi::WPK_FORK_CAPABILITIES_VERSION, flags]],
-            false,
-        );
-        bytes.splice(8..8, wasm_custom_section("dylink.0", &[]));
-        bytes
+        let raw = wat::parse_str(format!(
+            r#"(module {module} (func (export "__abi_version") (result i32) i32.const {}))"#,
+            wasm_posix_shared::ABI_VERSION
+        ))
+        .unwrap();
+        let options = fork_instrument::Options { entry_import: entry.into(), ..Default::default() };
+        fork_instrument::instrument(&raw, &options).unwrap()
     }
 
     fn wasm_importing_kernel_fork(custom_sections: &[&str]) -> Vec<u8> {
@@ -24969,7 +24018,7 @@ wasm = "second.wasm"
     }
 
     fn wasm_importing_kernel_fork_with_wpk_exports() -> Vec<u8> {
-        complete_wasm_fork_artifact(4)
+        instrumented_wasm(4, false)
     }
 
     /// A minimal, valid executable wasm module that exports exactly the required
@@ -32603,7 +31652,7 @@ wasm = "bad.wasm"
     #[test]
     fn program_artifact_policy_accepts_complete_abi43_fork_contracts() {
         for pointer_width in [4, 8] {
-            let bytes = complete_wasm_fork_artifact(pointer_width);
+            let bytes = instrumented_wasm(pointer_width, false);
             let failures = wasm_artifact_policy_failures_for(
                 &bytes,
                 ForkInstrumentationPolicy::Auto,
@@ -32615,22 +31664,6 @@ wasm = "bad.wasm"
                 pointer_width * 8
             );
         }
-    }
-
-    #[test]
-    fn program_artifact_policy_accepts_complete_inert_instrumentation() {
-        let exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let bytes =
-            wasm_fork_artifact(4, 4, 4, false, &[], &exports, &[linked_frame_descriptor(4)]);
-        let failures = wasm_artifact_policy_failures_for(
-            &bytes,
-            ForkInstrumentationPolicy::Auto,
-            &EXECUTABLE_PROGRAM_REQUIRED_EXPORTS,
-        );
-        assert!(failures.is_empty(), "got: {failures:?}");
     }
 
     #[test]
@@ -32665,367 +31698,28 @@ wasm = "bad.wasm"
             "got: {failures:?}",
         );
         assert!(
-            failures.iter().any(|failure| failure.contains("side-boundary")),
+            failures.iter().any(|failure| failure.starts_with("is a side module and was not prepared")),
             "got: {failures:?}",
         );
 
-        let activation_only = dylink_side_module_with_capabilities(
-            abi::WPK_FORK_CAP_REQUIRED_FLAGS,
-        );
-        let failures = wasm_artifact_policy_failures(
-            &activation_only,
-            ForkInstrumentationPolicy::Auto,
-        );
-        assert!(
-            failures.iter().any(|failure| failure.contains("omit required flags")),
-            "got: {failures:?}",
-        );
-
-        let complete = dylink_side_module_with_capabilities(
-            abi::WPK_FORK_CAP_REQUIRED_FLAGS | abi::WPK_FORK_CAP_SIDE_ENTRY,
-        );
+        let complete = instrumented_wasm(4, true);
         let failures = wasm_artifact_policy_failures(
             &complete,
             ForkInstrumentationPolicy::Auto,
         );
         assert!(failures.is_empty(), "got: {failures:?}");
-    }
 
-    #[test]
-    fn program_artifact_policy_rejects_each_missing_core_frame_import_only() {
-        let all_imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let all_exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-
-        for missing in &all_imports {
-            let imports = all_imports
-                .iter()
-                .copied()
-                .filter(|name| name != missing)
-                .collect::<Vec<_>>();
-            let bytes = wasm_fork_artifact(
-                4,
-                4,
-                4,
-                true,
-                &imports,
-                &all_exports,
-                &[linked_frame_descriptor(4)],
-            );
-            let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-            let reported = failures.iter().any(|failure| failure.contains(missing));
-            // Only the linked-frame core is all-or-nothing; wasm-opt removes
-            // the other runtime imports when nothing calls them (ABI 46).
-            if wasm_posix_shared::abi::WPK_FORK_CORE_FRAME_IMPORTS.contains(missing) {
-                assert!(reported, "missing {missing} was not reported: {failures:?}");
-            } else {
-                assert!(
-                    failures.is_empty(),
-                    "optional {missing} was required: {failures:?}"
-                );
-            }
-        }
-
-        // No runtime imports at all: an instrumented module with no fork-path
-        // frames of its own after wasm-opt. The exports prove instrumentation.
-        let bytes = wasm_fork_artifact(
-            4,
-            4,
-            4,
-            true,
-            &[],
-            &all_exports,
-            &[linked_frame_descriptor(4)],
+        let section = abi::WPK_FORK_CAPABILITIES_SECTION.as_bytes();
+        let version = section.len()
+            + complete.windows(section.len()).position(|window| window == section).unwrap();
+        let mut activation_only = complete;
+        activation_only[version + 1] &= !abi::WPK_FORK_CAP_SIDE_ENTRY;
+        let failures = wasm_artifact_policy_failures(
+            &activation_only,
+            ForkInstrumentationPolicy::Auto,
         );
-        let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-        assert!(failures.is_empty(), "frameless module rejected: {failures:?}");
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_each_missing_abi43_fork_export() {
-        let all_imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let all_exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-
-        for missing in &all_exports {
-            let exports = all_exports
-                .iter()
-                .copied()
-                .filter(|name| name != missing)
-                .collect::<Vec<_>>();
-            let bytes = wasm_fork_artifact(
-                4,
-                4,
-                4,
-                true,
-                &all_imports,
-                &exports,
-                &[linked_frame_descriptor(4)],
-            );
-            let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-            assert!(
-                failures.iter().any(|failure| failure.contains(missing)),
-                "missing {missing} was not reported: {failures:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_missing_duplicate_and_malformed_descriptors() {
-        let imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let good = linked_frame_descriptor(4);
-
-        let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
-            ("missing", vec![]),
-            ("exactly one", vec![good.clone(), good.clone()]),
-            ("bytes, expected", vec![good[..23].to_vec()]),
-            (
-                "invalid magic",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[0] ^= 0xff;
-                    descriptor
-                }],
-            ),
-            (
-                "version",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[4..6].copy_from_slice(&2u16.to_le_bytes());
-                    descriptor
-                }],
-            ),
-            (
-                "declares size",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[6..8].copy_from_slice(&23u16.to_le_bytes());
-                    descriptor
-                }],
-            ),
-            (
-                "pointer width",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[8] = 16;
-                    descriptor
-                }],
-            ),
-            (
-                "alignment",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[9] = 4;
-                    descriptor
-                }],
-            ),
-            (
-                "flags",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[10..12].copy_from_slice(&1u16.to_le_bytes());
-                    descriptor
-                }],
-            ),
-            (
-                "header sizes",
-                vec![{
-                    let mut descriptor = good.clone();
-                    descriptor[12..16].copy_from_slice(&64u32.to_le_bytes());
-                    descriptor
-                }],
-            ),
-        ];
-
-        for (expected, descriptors) in cases {
-            let bytes = wasm_fork_artifact(4, 4, 4, true, &imports, &exports, &descriptors);
-            let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-            assert!(
-                failures.iter().any(|failure| failure.contains(expected)),
-                "descriptor case {expected:?} was not reported: {failures:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_every_unsafe_activation_capability_shape() {
-        use wasm_posix_shared::abi;
-
-        let imports = abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let safe = vec![
-            abi::WPK_FORK_CAPABILITIES_VERSION,
-            abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-        ];
-        let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
-            ("missing required", vec![]),
-            ("expected exactly one", vec![safe.clone(), safe]),
-            (
-                "bytes, expected 2",
-                vec![vec![abi::WPK_FORK_CAPABILITIES_VERSION]],
-            ),
-            (
-                "version",
-                vec![vec![
-                    abi::WPK_FORK_CAPABILITIES_VERSION + 1,
-                    abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-                ]],
-            ),
-            (
-                "unknown flags",
-                vec![vec![
-                    abi::WPK_FORK_CAPABILITIES_VERSION,
-                    abi::WPK_FORK_CAP_KNOWN_MASK | 0x80,
-                ]],
-            ),
-            (
-                "omit required flags",
-                vec![vec![abi::WPK_FORK_CAPABILITIES_VERSION, 0]],
-            ),
-        ];
-
-        for (expected, capabilities) in cases {
-            let bytes = wasm_fork_artifact_with_capabilities(
-                4,
-                4,
-                4,
-                true,
-                &imports,
-                &exports,
-                &[linked_frame_descriptor(4)],
-                &capabilities,
-                false,
-            );
-            let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-            assert!(
-                failures.iter().any(|failure| failure.contains(expected)),
-                "capability case {expected:?} was not reported: {failures:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_native_start_claims() {
-        use wasm_posix_shared::abi;
-
-        let imports = abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let bytes = wasm_fork_artifact_with_capabilities(
-            4,
-            4,
-            4,
-            true,
-            &imports,
-            &exports,
-            &[linked_frame_descriptor(4)],
-            &[vec![
-                abi::WPK_FORK_CAPABILITIES_VERSION,
-                abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-            ]],
-            true,
-        );
-        let failures =
-            wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-        assert!(
-            failures.iter().any(|failure| {
-                failure.contains("native Wasm start section")
-                    && failure.contains("wpk_fork_module_bootstrap")
-            }),
-            "got: {failures:?}",
-        );
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_pointer_width_signature_drift() {
-        let imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let bytes = wasm_fork_artifact(
-            8,
-            4,
-            8,
-            true,
-            &imports,
-            &exports,
-            &[linked_frame_descriptor(8)],
-        );
-        let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-        assert!(
-            failures.iter().any(|failure| {
-                failure.contains("wpk_fork_abort_begin") && failure.contains("expected (i64) -> ()")
-            }),
-            "got: {failures:?}"
-        );
-        assert!(
-            failures.iter().any(|failure| {
-                failure.contains("__wpk_fork_frame_reserve")
-                    && failure.contains("expected (i64) -> (i64)")
-            }),
-            "got: {failures:?}"
-        );
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_descriptor_memory_pointer_width_drift() {
-        let imports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = wasm_posix_shared::abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let bytes = wasm_fork_artifact(
-            8,
-            8,
-            4,
-            true,
-            &imports,
-            &exports,
-            &[linked_frame_descriptor(8)],
-        );
-        let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-        assert!(
-            failures.iter().any(|failure| {
-                failure.contains("descriptor declares an 8-byte pointer")
-                    && failure.contains("module memory uses 4-byte addresses")
-            }),
-            "got: {failures:?}"
-        );
+        assert_eq!(failures.len(), 1, "got: {failures:?}");
+        assert!(failures[0].contains("omits the side-entry capability"), "got: {failures:?}");
     }
 
     #[test]

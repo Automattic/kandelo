@@ -19,8 +19,8 @@ pub(super) struct Cli {
 
     #[arg(long, requires = "output", conflicts_with_all = [
         "original_store", "reprepare_from_original", "retain_uninstrumented", "original_reference",
-        "verify_original", "discover_only", "sink_report", "contract_inventory", "artifact_identity",
-        "fork_capability_hex", "linked_frame_descriptor_hex", "reserved_env_imports", "streaming_scan",
+        "verify_original", "discover_only", "sink_report", "fork_support", "artifact_identity",
+        "reserved_env_imports", "streaming_scan",
         "legacy_asyncify_exports",
     ], help = "Bind the raw input's content identity without storing it; ignore the ambient original store")]
     pub(super) bind_original: bool,
@@ -28,8 +28,8 @@ pub(super) struct Cli {
     /// Retain the exact uninstrumented input in STORE/originals and bind its
     /// content identity into the output for explicit future re-preparation.
     #[arg(long, value_name = "STORE", requires = "output", conflicts_with_all = [
-        "discover_only", "sink_report", "contract_inventory", "artifact_identity",
-        "fork_capability_hex", "linked_frame_descriptor_hex", "reserved_env_imports", "streaming_scan",
+        "discover_only", "sink_report", "fork_support", "artifact_identity",
+        "reserved_env_imports", "streaming_scan",
         "legacy_asyncify_exports",
     ])]
     pub(super) original_store: Option<PathBuf>,
@@ -41,21 +41,21 @@ pub(super) struct Cli {
 
     #[arg(long, help = "Print the retained original's byte length and SHA-256, or none, without writes", conflicts_with_all = [
         "output", "original_store", "reprepare_from_original", "discover_only",
-        "sink_report", "contract_inventory", "artifact_identity", "fork_capability_hex",
-        "linked_frame_descriptor_hex", "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
+        "sink_report", "fork_support", "artifact_identity",
+        "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
     ])]
     pub(super) original_reference: bool,
 
     #[arg(long, value_name = "ORIGINAL", help = "Verify INPUT's retained original bytes and immutable file mode without writes", conflicts_with_all = [
         "output", "original_store", "reprepare_from_original", "original_reference", "retain_uninstrumented",
-        "discover_only", "sink_report", "contract_inventory", "artifact_identity", "fork_capability_hex",
-        "linked_frame_descriptor_hex", "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
+        "discover_only", "sink_report", "fork_support", "artifact_identity",
+        "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
     ])]
     pub(super) verify_original: Option<PathBuf>,
 
     #[arg(long, help = "Retain and bind a raw module without instrumenting it", requires_all = ["output", "original_store"], conflicts_with_all = [
         "reprepare_from_original", "original_reference", "verify_original", "discover_only", "sink_report",
-        "contract_inventory", "artifact_identity", "fork_capability_hex", "linked_frame_descriptor_hex",
+        "fork_support", "artifact_identity",
         "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
     ])]
     pub(super) retain_uninstrumented: bool,
@@ -133,8 +133,8 @@ pub(super) struct Cli {
     /// Optimize a raw wasm32 fork executable before planning, using its rewritten Wasm.
     #[arg(long, value_parser = ["O2", "Oz"], conflicts_with_all = [
         "require_facts", "retain_uninstrumented", "debug_map", "streaming_scan",
-        "contract_inventory", "artifact_identity", "original_reference", "verify_original",
-        "debug_location", "fork_capability_hex", "linked_frame_descriptor_hex",
+        "fork_support", "artifact_identity", "original_reference", "verify_original",
+        "debug_location",
         "reserved_env_imports", "legacy_asyncify_exports",
     ])]
     pub(super) pre_optimize: Option<String>,
@@ -164,8 +164,8 @@ pub(super) struct Cli {
     /// location, without opening source files. Decimal or 0x hexadecimal.
     #[arg(long, value_name = "OFFSET", conflicts_with_all = [
         "output", "original_store", "reprepare_from_original", "original_reference", "verify_original",
-        "discover_only", "sink_report", "contract_inventory", "artifact_identity", "fork_capability_hex",
-        "linked_frame_descriptor_hex", "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
+        "discover_only", "sink_report", "fork_support", "artifact_identity",
+        "reserved_env_imports", "streaming_scan", "legacy_asyncify_exports",
     ])]
     pub(super) debug_location: Option<String>,
 
@@ -180,14 +180,15 @@ pub(super) struct Cli {
     /// instrumented artifact. Reports compact
     /// summary counts and definition binding, not a complete sink/fork plan.
     #[arg(long, conflicts_with_all = [
-        "output", "discover_only", "sink_report", "contract_inventory",
-        "artifact_identity", "fork_capability_hex", "linked_frame_descriptor_hex",
+        "output", "discover_only", "sink_report", "fork_support",
+        "artifact_identity",
         "reserved_env_imports",
     ])]
     pub(super) streaming_scan: bool,
 
-    /// Print the fork-artifact structural inventory as one TSV row.
-    /// This mode performs no instrumentation and emits no output file.
+    /// Print what INPUT has of the support for fork: `object` (not linked),
+    /// `none` (it does not need it), `missing`, `incomplete` or `complete`.
+    /// Then one line for each thing that is wrong.
     #[arg(
         long,
         conflicts_with_all = [
@@ -197,7 +198,7 @@ pub(super) struct Cli {
             "output"
         ]
     )]
-    pub(super) contract_inventory: bool,
+    pub(super) fork_support: bool,
 
     /// Print relocatable, memory, and strict ABI-export identity as one TSV row.
     /// This mode performs no instrumentation and emits no output file.
@@ -205,52 +206,20 @@ pub(super) struct Cli {
         long,
         conflicts_with_all = [
             "discover_only",
-            "contract_inventory",
-            "fork_capability_hex",
-            "linked_frame_descriptor_hex",
+            "fork_support",
             "reserved_env_imports",
             "output"
         ]
     )]
     pub(super) artifact_identity: bool,
 
-    /// Print the unique fork-capability custom section as lowercase hex.
-    #[arg(
-        long,
-        conflicts_with_all = [
-            "discover_only",
-            "contract_inventory",
-            "artifact_identity",
-            "linked_frame_descriptor_hex",
-            "reserved_env_imports",
-            "output"
-        ]
-    )]
-    pub(super) fork_capability_hex: bool,
-
-    /// Print the unique linked-frame descriptor custom section as lowercase hex.
-    #[arg(
-        long,
-        conflicts_with_all = [
-            "discover_only",
-            "contract_inventory",
-            "artifact_identity",
-            "fork_capability_hex",
-            "reserved_env_imports",
-            "output"
-        ]
-    )]
-    pub(super) linked_frame_descriptor_hex: bool,
-
     /// Print reserved env imports as `<kind>\t<module>.<name>` rows.
     #[arg(
         long,
         conflicts_with_all = [
             "discover_only",
-            "contract_inventory",
+            "fork_support",
             "artifact_identity",
-            "fork_capability_hex",
-            "linked_frame_descriptor_hex",
             "output"
         ]
     )]
@@ -262,10 +231,8 @@ pub(super) struct Cli {
         long,
         conflicts_with_all = [
             "discover_only",
-            "contract_inventory",
+            "fork_support",
             "artifact_identity",
-            "fork_capability_hex",
-            "linked_frame_descriptor_hex",
             "reserved_env_imports",
             "output"
         ]

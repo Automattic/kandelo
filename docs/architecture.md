@@ -2470,7 +2470,9 @@ such as one in a host directory that has just changed, is checked on every
 launch. A compile failure is reported to every caller waiting on it and is
 never cached.
 
-One reader judges programs: `crates/wasm-artifact`. The kernel links it for the
+One reader judges programs: `crates/wasm-artifact`. The build tools ask it
+before they install or cache a file, scripts through
+`wasm-fork-instrument --fork-support`. The kernel links it for the
 files that it launches, and carries it as a Wasm module for the host
 (`host/src/program/program-facts.ts`). The kernel worker runs that module once for each
 program it compiles, while the engine compiles. The answer is a few kilobytes of

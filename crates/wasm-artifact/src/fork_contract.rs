@@ -28,6 +28,7 @@ use wasm_posix_program_abi::program_extensions::{
 };
 use wasmparser::ExternalKind;
 
+use crate::fork_support::{ForkSupport, fork_support};
 use crate::facts::{
     ArtifactFacts, BinaryValueType, GlobalImport, TableImport, describe_required_signature,
     read_artifact_facts,
@@ -61,17 +62,7 @@ pub fn describe_fork_artifact_contract_failures(bytes: &[u8]) -> Vec<String> {
 
 /// Whether `bytes` is fork-instrumented and satisfies the whole contract.
 pub fn has_complete_fork_instrumentation(bytes: &[u8]) -> bool {
-    let Ok(facts) = read_artifact_facts(bytes) else {
-        return false;
-    };
-    let has_fork_surface = abi::WPK_FORK_REQUIRED_EXPORTS
-        .iter()
-        .any(|export| facts.function_exports.contains_key(export.name))
-        || !facts.linked_frame_descriptors.is_empty()
-        || !facts.exception_codec_descriptors.is_empty()
-        || !facts.imported_globals_descriptors.is_empty()
-        || !facts.imported_tables_descriptors.is_empty();
-    has_fork_surface && describe_facts_fork_contract_failures(&facts).is_empty()
+    read_artifact_facts(bytes).is_ok_and(|facts| fork_support(&facts).0 == ForkSupport::Complete)
 }
 
 /// Judge a module whose facts have already been read.
