@@ -14,13 +14,16 @@ use kandelo_shared::mode;
 
 const USAGE: &str = "usage: xtask vfs-image check-ci-base-guest <image> --programs <out>\n\
 Checks the CI base image's guest root: no deferred files or archives, /etc/os-release\n\
-with ID=kandelo, /bin/sh resolving to dash, and /usr/local holding only directories\n\
-owned by the guest user. Writes every program path in /bin, /sbin, /usr/bin and\n\
+with ID=kandelo, /bin/sh resolving to dash, /usr/local holding only directories\n\
+owned by the guest user, and that user's groups in /etc/group being those in\n\
+images/ci-base/guest-daemon.json.in. Writes every program path in /bin, /sbin, /usr/bin and\n\
 /usr/sbin to <out>, one per line, sorted: executable regular files and symlinks that\n\
 resolve to one.";
 
 /// The guest user: Kandelo's `maker`, as in upstream Homebrew's image.
 const GUEST_OWNER: (u32, u32) = (1000, 1000);
+/// The daemon's settings, whose `groups` its programs start with.
+const DAEMON_CONFIG: &str = include_str!("../../../../images/ci-base/guest-daemon.json.in");
 const PROGRAM_DIRS: [&str; 4] = ["/bin", "/sbin", "/usr/bin", "/usr/sbin"];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -81,6 +84,15 @@ fn check() -> Result<(), String> {
             String::from_utf8_lossy(&shell)
         ));
     }
+    // The daemon gives programs the guest user's groups, as `login` would.
+    // Without `audio`, for example, they couldn't open /dev/dsp.
+    let group = edit::read_resident_file("/etc/group", 64 << 10)?;
+    let (image, daemon) = (maker_groups(&group), daemon_groups()?);
+    if image != daemon {
+        return Err(format!(
+            "maker has the groups {image:?} in /etc/group, but {daemon:?} in images/ci-base/guest-daemon.json.in"
+        ));
+    }
     // The daemon serves the container's /usr/local to the guest user, seeded
     // from this tree, which must have that one owner. Shipped images install
     // no files there (docs/filesystem-layout.md).
@@ -103,6 +115,34 @@ fn check() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The groups that list `maker` as a member, sorted.
+fn maker_groups(group: &[u8]) -> Vec<u64> {
+    let text = String::from_utf8_lossy(group);
+    let mut groups: Vec<u64> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':').skip(2);
+            let gid = fields.next()?.parse().ok()?;
+            fields
+                .next()?
+                .split(',')
+                .any(|member| member == "maker")
+                .then_some(gid)
+        })
+        .collect();
+    groups.sort_unstable();
+    groups
+}
+
+fn daemon_groups() -> Result<Vec<u64>, String> {
+    let config: serde_json::Value = serde_json::from_str(DAEMON_CONFIG)
+        .map_err(|error| format!("images/ci-base/guest-daemon.json.in: {error}"))?;
+    let mut groups: Vec<u64> = serde_json::from_value(config["groups"].clone())
+        .map_err(|error| format!("images/ci-base/guest-daemon.json.in: groups: {error}"))?;
+    groups.sort_unstable();
+    Ok(groups)
 }
 
 fn executable_file(stat: &kandelo_shared::WasmStat) -> bool {
@@ -157,6 +197,7 @@ mod tests {
 
     const GUEST: &str = "/bin d 0755\n/sbin d 0755\n/usr d 0755\n/usr/bin d 0755\n/usr/sbin d 0755\n\
         /etc d 0755\n/etc/os-release f 0644 src=os-release\n\
+        /etc/group f 0644 src=group\n\
         /usr/bin/dash f 0755 src=program\n/bin/sh l 0777 target=/usr/bin/dash\n\
         /usr/bin/env f 0755 src=program\n/usr/bin/data f 0644 src=program\n\
         /bin/env l 0777 target=../usr/bin/env\n/bin/dangling l 0777 target=/usr/bin/missing\n\
@@ -171,6 +212,15 @@ mod tests {
         let dir = dir.path();
         fs::write(dir.join("program"), b"\0asm").unwrap();
         fs::write(dir.join("os-release"), "NAME=Kandelo\nID=kandelo\n").unwrap();
+        let group = |gids: &[u64]| {
+            let mut text = "root:x:0:\nmaker:x:1000:\n".to_owned();
+            for gid in gids {
+                text += &format!("g{gid}:x:{gid}:maker\n");
+            }
+            fs::write(dir.join("group"), text).unwrap();
+        };
+        let groups = daemon_groups().unwrap();
+        group(&groups);
         let out = dir.join("programs.txt");
         let check = |manifest: &str| {
             let image = image(dir, manifest);
@@ -185,6 +235,11 @@ mod tests {
             fs::read_to_string(&out).unwrap(),
             "/bin/env\n/bin/sh\n/usr/bin/dash\n/usr/bin/env\n/usr/sbin/tool\n"
         );
+
+        group(&groups[1..]);
+        let error = check(GUEST).unwrap_err();
+        assert!(error.contains("maker has the groups"), "{error}");
+        group(&groups);
 
         let error =
             check(&GUEST.replace("/usr/local/bin d 0755 1000 1000", "/usr/local/lib d 0755"))

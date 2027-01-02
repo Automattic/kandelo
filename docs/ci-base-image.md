@@ -109,7 +109,8 @@ See "Verify Kandelo bottles' build attestations" in
 The first shim starts the daemon (`/opt/kandelo/bin/kandelo-guest-daemon`)
 under a lock and connects to its socket; later shims connect to the same
 daemon. The daemon boots one Kandelo computer and runs every program in it
-as uid 1000 (`maker`, home `/home/maker`), whatever the native user is.
+as uid 1000 (`maker`, home `/home/maker`) with `maker`'s groups, whatever
+the native user is.
 The shim relays its arguments, environment, working directory, terminal
 size, stdin and signals, writes the program's stdout and stderr, and
 exits with the program's status. A program killed by a signal the shim
