@@ -47,6 +47,15 @@ static double clock_ms(clockid_t clock)
 
 static double now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 
+/* WHY whole nanoseconds: two times in milliseconds that are exactly 200 us
+ * apart can differ by less than 0.2 as doubles. */
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
+}
+
 static struct timespec ms(long count)
 {
     struct timespec ts = { count / 1000, (count % 1000) * 1000000L };
@@ -145,10 +154,10 @@ int main(int argc, char **argv)
     struct timespec request = { 0, 200 * 1000 };
     double started = now_ms();
     for (int i = 0; i < 200; i++) {
-        double before = now_ms();
+        int64_t before = now_ns();
         if (nanosleep(&request, NULL)) return fail(20, "short sleep", i);
-        double took = now_ms() - before;
-        if (took < 0.2) return fail(21, "short sleep ended early", took);
+        int64_t took = now_ns() - before;
+        if (took < request.tv_nsec) return fail(21, "short sleep ended early", took / 1e6);
     }
     double sleep_us = (now_ms() - started) * 1e3 / 200;
 

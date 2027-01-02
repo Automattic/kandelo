@@ -6,6 +6,7 @@ import {
   computerAppPrefix,
   previewFrame,
 } from "./support/kandelo-computer";
+import { fillWordPressLogin } from "./support/wordpress-login";
 
 // The computer's own identity.title from its image's /etc/kandelo/demo.json.
 const COMPUTER_TITLE = "WordPress MariaDB";
@@ -86,8 +87,7 @@ async function loginToWpAdmin(page: Page) {
 
   await gotoInPreview(frame, appPrefix, "wp-login.php");
   await expect(frame.locator("#loginform")).toBeVisible({ timeout: 120_000 });
-  await frame.locator("#user_login").fill("admin");
-  await frame.locator("#user_pass").fill("password");
+  await fillWordPressLogin(frame);
   await dismissDockPopover(page);
   await frame.locator("#user_pass").press("Enter");
   await expect(frame.locator("#wpadminbar, #adminmenu, body.wp-admin").first()).toBeVisible({
@@ -177,8 +177,7 @@ test("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", asy
   await gotoInPreview(frame, appPrefix, "wp-login.php");
 
   await expect(frame.locator("#loginform")).toBeVisible({ timeout: 120_000 });
-  await frame.locator("#user_login").fill("admin");
-  await frame.locator("#user_pass").fill("password");
+  await fillWordPressLogin(frame);
   await frame.locator("#wp-submit").click();
   await expect(frame.locator("#wpadminbar, #adminmenu, body.wp-admin").first()).toBeVisible({
     timeout: 180_000,
