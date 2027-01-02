@@ -39,6 +39,7 @@ export interface GuestExecHost {
       cwd: string;
       uid: number;
       gid: number;
+      groups?: readonly number[];
       pty?: boolean;
       ptyRows?: number;
       ptyCols?: number;
@@ -56,6 +57,8 @@ export interface GuestExecDaemonOptions {
   /** The guest user every program runs as. */
   uid: number;
   gid: number;
+  /** That user's other groups, which `login` would give its programs. */
+  groups: readonly number[];
   /** One line per session start and end, for the daemon's log. */
   log?: (line: string) => void;
 }
@@ -188,6 +191,7 @@ export class GuestExecDaemon {
       cwd: text(request.cwd),
       uid: this.options.uid,
       gid: this.options.gid,
+      groups: this.options.groups,
       pty: session.pty,
       ptyRows: request.tty?.rows,
       ptyCols: request.tty?.cols,

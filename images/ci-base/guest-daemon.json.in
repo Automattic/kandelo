@@ -3,6 +3,7 @@
   "kernel": "/opt/kandelo/guest/kernel.wasm",
   "uid": 1000,
   "gid": 1000,
+  "groups": [10, 23, 29, 44, 120],
   "maxWorkers": 8,
   "udpNetwork": true,
   "env": {
