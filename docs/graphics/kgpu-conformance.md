@@ -1750,6 +1750,11 @@ These are open limits of the stack or of this record, not results.
   edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b
   Task 6, above).
+- **The five Firefox gaps below** were recorded up to Firefox 159.0. Their
+  standalone pages do not reproduce on Playwright Firefox 162.0, probably
+  because Firefox 160 moved WebGL on macOS to Metal
+  ([details](../browser-support.md#firefox-webgl-on-macos)). These suites
+  have not been rerun on it.
 - **Firefox ignores `invariant gl_Position`** on macOS with an Apple GPU
   (Firefox 155.0 and 159.0; confirmed,
   [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)),

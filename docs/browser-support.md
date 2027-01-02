@@ -5173,6 +5173,18 @@ The old WebGL bridge worked around this engine defect. The Rust GPU switch
 deleted that code, so the workaround is retired; [`FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM`](../tests/runtime-workarounds/FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM/entry.md) keeps the
 reproduction and its history.
 
+### Firefox WebGL on macOS
+
+Firefox 160 and later draw WebGL on most Macs with Metal; older versions use
+Apple's OpenGL. Five defects described below were recorded on Firefox 159 or
+older and did not appear on Playwright Firefox 162.0 on an Apple M5 Max. The
+change to Metal is the likely cause; nobody has tested that yet. If it is,
+Firefox still has them where it uses OpenGL: in ESR 153, on macOS before 12,
+and on Macs with several GPUs or an NVIDIA GPU.
+[`FIREFOX-INVARIANT-POSITION-IGNORED`](../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md#firefox-160-and-later)
+has the sources. The OpenGL ES conformance suites have not been rerun on
+Firefox 162.
+
 ### Firefox invariant gl_Position
 
 On Playwright Firefox 155.0 and 159.0 on macOS (WebGL renderer "Apple M1,
@@ -5189,6 +5201,7 @@ each fail 12 cases on Firefox only
 that relies on invariance (a depth pre-pass then `GL_EQUAL`) can show
 gaps. There is no workaround. A released Firefox, Linux, Windows and
 other GPUs have not been checked.
+Playwright Firefox 162.0 does not show this ([why](#firefox-webgl-on-macos)).
 
 ### Firefox projected mipmap level of detail
 
@@ -5206,6 +5219,7 @@ dEQP-GLES2 cases on Firefox only
 mipmapped surfaces can show aliased texels along each quad's diagonal.
 There is no workaround. A released Firefox, Linux, Windows and other GPUs
 have not been checked.
+Playwright Firefox 162.0 does not show this ([why](#firefox-webgl-on-macos)).
 
 ### Firefox SAMPLE_COVERAGE_INVERT
 
@@ -5222,6 +5236,7 @@ coverage-invert cases fail on Firefox only
 a pixel's samples between two draws with inverted coverage draws the same
 samples twice. There is no workaround. A released Firefox, Linux, Windows
 and other GPUs have not been checked.
+Playwright Firefox 162.0 does not show this ([why](#firefox-webgl-on-macos)).
 
 ### Firefox cube-map textureGrad
 
@@ -5238,6 +5253,7 @@ Guest OpenGL ES programs on the kgpu stack meet it: four dEQP-GLES3
 ([kgpu conformance](graphics/kgpu-conformance.md)). There is no
 workaround. A released Firefox, Linux, Windows and other GPUs have not
 been checked.
+Playwright Firefox 162.0 does not show this ([why](#firefox-webgl-on-macos)).
 
 ### Firefox minifying NEAREST blits
 
@@ -5255,6 +5271,7 @@ that no standalone page reproduces yet; they remain suspected
 ([kgpu conformance](graphics/kgpu-conformance.md)). There is no
 workaround. A released Firefox, Linux, Windows and other GPUs have not
 been checked.
+Playwright Firefox 162.0 does not show this ([why](#firefox-webgl-on-macos)).
 
 ### Chromium and WebKit sRGB uploads from a pixel unpack buffer
 

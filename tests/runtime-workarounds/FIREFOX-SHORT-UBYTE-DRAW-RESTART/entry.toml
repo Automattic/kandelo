@@ -20,3 +20,14 @@ reproduced = true
 date = 2026-12-08
 source = "suite"
 released = false
+
+# Playwright firefox-1586. Firefox draws WebGL with Metal here since version
+# 160 (see entry.md).
+[[observed]]
+runtime = "firefox"
+version = "162.0"
+os = "macos"
+reproduced = false
+date = 2027-01-01
+source = "suite"
+released = false
