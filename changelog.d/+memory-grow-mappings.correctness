@@ -1,0 +1,1 @@
+**Memory from `memory.grow` stays yours.** A program in a memory group that gets memory with the WebAssembly instruction `memory.grow` no longer loses it to a later `mmap`. Before, a new mapping could be placed on top of those pages.

@@ -736,68 +736,35 @@ impl MemoryManager {
 
     /// Find the first gap in [mmap_base, max_addr) that can fit `needed` bytes.
     fn find_gap(&self, needed: usize) -> Option<usize> {
-        let mut cursor = self.mmap_base.max(self.program_break);
+        self.gaps().find(|(start, end)| end - start >= needed).map(|(start, _)| start)
+    }
 
-        // Both collections are maintained in address order. Merge them as two
-        // sorted streams so the first-fit decision is identical to scanning a
-        // combined sorted list without materializing that temporary list.
-        let mut mapping_idx = 0;
-        let mut reserved_idx = 0;
-        loop {
-            let next_mapping = self
-                .mappings
-                .get(mapping_idx)
-                .map(|mapping| (mapping.addr, mapping.len, true));
-            let next_reserved = self
-                .reserved_regions
-                .get(reserved_idx)
-                .map(|reserved| (reserved.addr, reserved.len, false));
-            let Some((addr, len, is_mapping)) = (match (next_mapping, next_reserved) {
-                (Some(mapping), Some(reserved)) => {
-                    // The old stable address sort saw mappings before reserved
-                    // regions at an equal start address.
-                    if mapping.0 <= reserved.0 {
-                        Some(mapping)
-                    } else {
-                        Some(reserved)
-                    }
-                }
-                (Some(mapping), None) => Some(mapping),
-                (None, Some(reserved)) => Some(reserved),
-                (None, None) => None,
-            }) else {
-                break;
+    /// The free ranges of [mmap_base, max_addr), as start and end, in order.
+    fn gaps(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        // All three are kept in address order. Merging them as streams gives
+        // the order of one sorted list without allocating it.
+        let mut mappings = self.mappings.iter().map(|m| (m.addr, m.addr.saturating_add(m.len))).peekable();
+        let mut reserved = self.reserved_regions.iter().map(|r| (r.addr, r.addr.saturating_add(r.len))).peekable();
+        let mut linear = self.linear_regions().iter().map(|r| (r.start, r.end)).peekable();
+        let mut cursor = Some(self.mmap_base.max(self.program_break));
+        core::iter::from_fn(move || loop {
+            let start = cursor?;
+            let Some(next) = [mappings.peek(), reserved.peek(), linear.peek()].into_iter().flatten().copied().min() else {
+                cursor = None;
+                return (start < self.max_addr).then_some((start, self.max_addr));
             };
+            mappings.next_if_eq(&next).or_else(|| reserved.next_if_eq(&next)).or_else(|| linear.next_if_eq(&next));
+            cursor = Some(start.max(next.1));
+            if next.0 > start {
+                return Some((start, next.0));
+            }
+        })
+    }
 
-            if is_mapping {
-                mapping_idx += 1;
-            } else {
-                reserved_idx += 1;
-            }
-            if addr < cursor {
-                let end = addr.saturating_add(len);
-                if end > cursor {
-                    cursor = end;
-                }
-                continue;
-            }
-            if addr >= cursor {
-                let gap = addr - cursor;
-                if gap >= needed {
-                    return Some(cursor);
-                }
-            }
-            let end = addr.saturating_add(len);
-            if end > cursor {
-                cursor = end;
-            }
-        }
-        // Check gap after last mapping
-        if cursor.saturating_add(needed) <= self.max_addr {
-            Some(cursor)
-        } else {
-            None
-        }
+    /// What a grouped program has apart from its mappings: its image and what
+    /// it got with `memory.grow`. Empty for every other program.
+    fn linear_regions(&self) -> &[linear::LinearRegion] {
+        self.grouped_linear.as_deref().map_or(&[], |linear| &linear.regions)
     }
 
     fn overlaps_host_control(&self, addr: usize, len: usize) -> bool {
@@ -1159,6 +1126,9 @@ impl MemoryManager {
             return false;
         }
         if self.reserved_until != 0 && self.overlaps_brk_heap(addr, len) {
+            return false;
+        }
+        if self.linear_regions().iter().any(|region| addr < region.end && end > region.start) {
             return false;
         }
         for m in &self.mappings {
