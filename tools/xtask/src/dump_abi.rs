@@ -3527,10 +3527,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::process_memory::THREAD_START_EXPORT
     ));
     out.push_str(&format!(
-        "export const PROCESS_MEMORY_LEGACY_MMAP_BASE = {} as const;\n",
-        shared::process_memory::LEGACY_MMAP_BASE
-    ));
-    out.push_str(&format!(
         "export const PROCESS_MEMORY_FALLBACK_BRK_BASE = {} as const;\n",
         shared::process_memory::FALLBACK_BRK_BASE
     ));
@@ -6549,10 +6545,8 @@ fn process_memory_layout() -> Value {
     defaults.insert("initial_pages".into(), json!(pm::DEFAULT_INITIAL_PAGES));
     defaults.insert("max_pages".into(), json!(pm::DEFAULT_MAX_PAGES));
     defaults.insert("thread_slots".into(), json!(pm::DEFAULT_THREAD_SLOTS));
+    defaults.insert("fallback_brk_base".into(), json!(pm::FALLBACK_BRK_BASE));
 
-    let mut legacy: JsonMap = BTreeMap::new();
-    legacy.insert("mmap_base".into(), json!(pm::LEGACY_MMAP_BASE));
-    legacy.insert("fallback_brk_base".into(), json!(pm::FALLBACK_BRK_BASE));
 
     let mut main_control: JsonMap = BTreeMap::new();
     main_control.insert(
@@ -6626,7 +6620,6 @@ fn process_memory_layout() -> Value {
         "defaults".into(),
         Value::Object(defaults.into_iter().collect()),
     );
-    m.insert("legacy".into(), Value::Object(legacy.into_iter().collect()));
     Value::Object(m.into_iter().collect())
 }
 

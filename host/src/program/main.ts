@@ -2443,21 +2443,6 @@ export function __testCreateProcessTableReplicationOwner(
   );
 }
 
-/** Report a legacy marker omission after the inspected artifact instantiated. */
-function warnMissingProgramAbiMarker(pid: number, abiMarkerMissing: boolean): void {
-  if (!abiMarkerMissing || abiMissingWarned) return;
-  abiMissingWarned = true;
-  console.warn(
-    `[worker] pid=${pid}: user program lacks __abi_version export — ` +
-      "legacy binary predates ABI marker rollout. Rebuild against the " +
-      "current glue (channel_syscall.c) to pick up the check. " +
-      "See docs/abi-versioning.md.",
-  );
-}
-
-/** Warn once per worker process, not once per program load. */
-let abiMissingWarned = false;
-
 /**
  * Main process worker entry point.
  */
@@ -2911,7 +2896,6 @@ export async function centralizedWorkerMain(
           throw error;
         }
       }
-      warnMissingProgramAbiMarker(pid, facts.abiMarkerMissing);
 
       if (initData.isForkChild) {
         // Every side activation must exist before the process transaction is
@@ -3066,9 +3050,7 @@ export async function centralizedWorkerMain(
       grouped?.bind(instance, 1);
       // Only here: a thread finds the memory in use, and no such program forks.
       (instance.exports[INIT_MEMORY_EXPORT] as (() => void) | undefined)?.();
-      // Kandelo's libc, with its ABI marker, is not in a WASI program.
-      if (wasi) wasi.start();
-      else warnMissingProgramAbiMarker(pid, facts.abiMarkerMissing);
+      wasi?.start();
 
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 

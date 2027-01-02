@@ -639,12 +639,6 @@ export class KernelInstance {
    * the browser has no host-backed mounts beneath the kernel-owned `/`.
    */
   #publishHostDirectoryRoots(): void {
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    // A kernel that predates the export simply has no host directory
-    // capability, which is a real boundary rather than something to patch.
-    if (typeof exports?.kernel_rootfs_set_foreign_mount_roots !== "function") {
-      return;
-    }
     const roots = this.io.foreignMountRoots?.() ?? [];
     if (roots.length === 0) return;
 
@@ -675,7 +669,7 @@ export class KernelInstance {
       throw new Error("The kernel refused a host mount. Each needs a canonical absolute path of its own, "
         + `outside the kernel's scratch directories: ${roots.map((root) => root.prefix).join(", ")}`);
     }
-    const setAttributes = exports.kernel_set_mount_root_attributes as
+    const setAttributes = this.#instance?.exports.kernel_set_mount_root_attributes as
       ((handle: bigint, mode: number, uid: number, gid: number) => number) | undefined;
     for (const { handle, attributes, prefix } of roots) {
       if (attributes === undefined) continue;

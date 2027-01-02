@@ -11098,29 +11098,6 @@ pub fn sys_raise(proc: &mut Process, sig: u32) -> Result<(), Errno> {
     sys_kill(proc, proc.pid as i32, sig)
 }
 
-/// Reject the legacy path-only exec dispatch.
-///
-/// Executable selection and image commit require a prepared target token;
-/// callers must use the target-aware Wasm interface instead.
-pub fn sys_execve(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let _ = (proc, host, path);
-    Err(Errno::ENOSYS)
-}
-
-/// Reject the legacy path/fd-only exec dispatch.
-///
-/// `execveat` target selection is authorized only by a prepared target token.
-pub fn sys_execveat(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    dirfd: i32,
-    path: &[u8],
-    flags: u32,
-) -> Result<(), Errno> {
-    let _ = (proc, host, dirfd, path, flags);
-    Err(Errno::ENOSYS)
-}
-
 /// Schedule a SIGALRM signal after `seconds` seconds.
 /// Returns the number of seconds remaining from a previously scheduled alarm, or 0.
 /// If `seconds` is 0, any pending alarm is cancelled.
@@ -45395,18 +45372,6 @@ pub(crate) mod tests {
         let n = sys_realpath(&mut proc, &mut host, b"child", &mut deep_exact).unwrap();
         assert_eq!(n, deep_result.len());
         assert_eq!(deep_exact, deep_result);
-    }
-
-    #[test]
-    fn test_direct_exec_dispatch_has_no_path_authority() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-
-        assert_eq!(sys_execve(&mut proc, &mut host, b""), Err(Errno::ENOSYS));
-        assert_eq!(
-            sys_execve(&mut proc, &mut host, b"/bin/ls"),
-            Err(Errno::ENOSYS),
-        );
     }
 
     #[test]
