@@ -1,17 +1,62 @@
-# Kandelo patch rationale (S20)
-# Judgment: Supported. Keep shared engine stop state because a separate
-# bridge flag can disagree with termination and cancellation during engine
-# reentry.
+# Purpose: keep one record in the context of whether execution has been
+# stopped, and let an embedding request a stop from any thread, cancel it and
+# read it (js/src/vm/JSContext.h, JSContext.cpp, Runtime.cpp). An embedding
+# option, JS::ContextOptions::setUncatchableErrorTerminates(true) in
+# js/public/ContextOptions.h, also records a stop when the engine itself
+# reports an uncatchable error. It is off by default.
 #
-# Node cleanup, exception scopes and engine interrupts need one shared
-# record of whether execution was stopped or later allowed again. A
-# separate bridge flag can disagree with engine state during nested calls
-# or cancellation. Keep engine-owned stop state; the bridge owns native
-# save/restore policy. OS interruption alone does not express the
-# JavaScript cancellation contract.
+# Reason: V8 has Isolate::TerminateExecution, which unwinds all running
+# JavaScript and keeps new script from starting until the embedding cancels it.
+# Node's worker.terminate(), vm timeouts and native catch scopes rely on that.
+# SpiderMonkey's interrupt callback unwinds the running script once and keeps
+# no record.
 #
-# Retained provisionally; see README.md: Future work: platform omissions.
+# Justification: a flag in the bridge can disagree with the engine during
+# nested calls or a cancellation from another thread; the interpreter has to
+# read the same record. Nothing differs until an embedding requests a stop or
+# turns the option on. With the option off, an uncatchable error unwinds the
+# running script and the next script runs, as in SpiderMonkey.
+#
+# Exit: drop when SpiderMonkey has a termination request that stays in effect
+# until it is canceled.
 
+--- a/js/public/ContextOptions.h
++++ b/js/public/ContextOptions.h
+@@ -30,6 +30,7 @@
+         disableEvalSecurityChecks_(false),
+         disableFilenameSecurityChecks_(false),
+         asyncStack_(true),
++        uncatchableErrorTerminates_(false),
+         asyncStackCaptureDebuggeeOnly_(false),
+         throwOnDebuggeeWouldRun_(true),
+         dumpStackOnDebuggeeWouldRun_(false),
+@@ -141,6 +142,18 @@
+     return *this;
+   }
+
++  // Whether an uncatchable error that the engine reports also keeps new script
++  // from starting until the embedding cancels the termination
++  // (JSContext::cancelNativeTermination). Otherwise the error unwinds the
++  // running script and the next one runs.
++  bool uncatchableErrorTerminates() const {
++    return uncatchableErrorTerminates_;
++  }
++  ContextOptions& setUncatchableErrorTerminates(bool flag) {
++    uncatchableErrorTerminates_ = flag;
++    return *this;
++  }
++
+   bool asyncStackCaptureDebuggeeOnly() const {
+     return asyncStackCaptureDebuggeeOnly_;
+   }
+@@ -200,6 +213,7 @@
+   bool disableEvalSecurityChecks_ : 1;
+   bool disableFilenameSecurityChecks_ : 1;
+   bool asyncStack_ : 1;
++  bool uncatchableErrorTerminates_ : 1;
+   bool asyncStackCaptureDebuggeeOnly_ : 1;
+   bool throwOnDebuggeeWouldRun_ : 1;
+   bool dumpStackOnDebuggeeWouldRun_ : 1;
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
 @@ -496,6 +496,35 @@
@@ -50,13 +95,15 @@
    /*
     * Stack of debuggers that currently disallow debuggee execution.
     *
-@@ -700,7 +729,8 @@
+@@ -700,7 +729,10 @@
      hadResourceExhaustion_ = true;
  #endif
    }
 -  void reportUncatchableException() {
 +  void reportUncatchableException(bool recordNativeTermination = true) {
-+    if (recordNativeTermination) markNativeExecutionTerminated();
++    if (recordNativeTermination && options().uncatchableErrorTerminates()) {
++      markNativeExecutionTerminated();
++    }
      // Make sure the context has no pending exception. See also the comment for
      // JS::ReportUncatchableException.
      clearPendingException();
@@ -122,10 +169,9 @@
      interruptBits_ = 0;
      resetJitStackLimit();
 -    return HandleInterrupt(this, invokeCallback, oomStackTrace);
--  }
--  return true;
 +    if (!HandleInterrupt(this, invokeCallback, oomStackTrace)) return false;
-+  }
+   }
+-  return true;
 +  return checkNativeTermination();
  }
 

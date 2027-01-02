@@ -57,7 +57,7 @@
 
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
-@@ -1092,6 +1092,27 @@
+@@ -1094,6 +1094,27 @@
    bool nativeCellHeapLimitRunning = false;
    void (*nativeMinorGCObserver)(JSContext*, bool, void*) = nullptr;
    void* nativeMinorGCObserverData = nullptr;

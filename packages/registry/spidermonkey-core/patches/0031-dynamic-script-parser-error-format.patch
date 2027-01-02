@@ -13,7 +13,7 @@
  #include "js/WasmFeatures.h"
  
  struct JS_PUBLIC_API JSContext;
-@@ -191,6 +192,15 @@
+@@ -204,6 +205,15 @@
      setWasmBaseline(false);
    }
  
@@ -29,7 +29,7 @@
    PrefableCompileOptions& compileOptions() { return compileOptions_; }
    const PrefableCompileOptions& compileOptions() const {
      return compileOptions_;
-@@ -220,6 +230,7 @@
+@@ -234,6 +244,7 @@
  
    // Compile options.
    PrefableCompileOptions compileOptions_;

@@ -22,7 +22,7 @@
 # interpreter again.
 --- a/js/public/ContextOptions.h
 +++ b/js/public/ContextOptions.h
-@@ -33,6 +33,7 @@
+@@ -34,6 +34,7 @@
          asyncStackCaptureDebuggeeOnly_(false),
          throwOnDebuggeeWouldRun_(true),
          dumpStackOnDebuggeeWouldRun_(false),
@@ -30,7 +30,7 @@
          fuzzing_(false) {
    }
    // clang-format on
-@@ -170,6 +171,17 @@
+@@ -183,6 +184,17 @@
      return *this;
    }
  
@@ -48,7 +48,7 @@
    bool fuzzing() const { return fuzzing_; }
    // Defined out-of-line because it depends on a compile-time option
    ContextOptions& setFuzzing(bool flag);
-@@ -203,6 +215,7 @@
+@@ -217,6 +229,7 @@
    bool asyncStackCaptureDebuggeeOnly_ : 1;
    bool throwOnDebuggeeWouldRun_ : 1;
    bool dumpStackOnDebuggeeWouldRun_ : 1;

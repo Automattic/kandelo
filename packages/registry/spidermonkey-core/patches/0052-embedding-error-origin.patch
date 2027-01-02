@@ -291,7 +291,7 @@
  class AutoMaybeLeaveAtomsZone;
  class AutoRealm;
  struct PortableBaselineStack;
-@@ -822,6 +823,9 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
+@@ -824,6 +825,9 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
    /* True if generating an error, to prevent runaway recursion. */
    js::ContextData<bool> generatingError;
  
@@ -301,7 +301,7 @@
   private:
    /* State for object and array toSource conversion. */
    js::ContextData<js::AutoCycleDetector::Vector> cycleDetectorVector_;
-@@ -1290,6 +1294,42 @@ inline JSContext* JSRuntime::mainContextFromOwnThread() {
+@@ -1292,6 +1296,42 @@ inline JSContext* JSRuntime::mainContextFromOwnThread() {
  
  namespace js {
  

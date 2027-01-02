@@ -1,17 +1,21 @@
-# Kandelo patch rationale (S36)
-# Judgment: Supported. Keep precisely timed allocator and GC hooks because
-# the stock callbacks do not provide the required retry opportunity and
-# heap-idle notification.
+# Purpose: let an embedding act when the heap reaches its limit, before the
+# engine reports that it is out of memory, and tell it when a nursery
+# collection starts and ends (js/public/MemoryCallbacks.h,
+# js/src/gc/Allocator.cpp, js/src/gc/GC.cpp, js/src/vm/JSContext.h).
 #
-# Node memory policy needs a retry at the real heap-limit failure and GC
-# notifications when the heap is safe for native callbacks. Stock OOM
-# callbacks do not provide that retry protocol, and nursery callbacks occur
-# at a different GC phase. The bridge cannot recreate those opportunities
-# after they pass; the OS only sees memory, not JS collector phases. Keep
-# narrowly timed hooks, with callback lists, reentry rules and cleanup
-# owned by the bridge.
+# Reason: V8's near-heap-limit callback may raise the limit or stop execution,
+# and the allocation is then tried again. Node's resource limits for workers
+# and its heap snapshot near the limit need this. SpiderMonkey's out-of-memory
+# callbacks run after the failure and cannot retry, and its nursery callbacks
+# run while the heap is being collected, when native code may not allocate.
 #
-# Retained provisionally; see README.md: Future work: platform omissions.
+# Justification: only the allocator can retry the allocation, and only the
+# collector knows when it is done. An embedding that installs neither callback
+# keeps the engine's behavior, including the report for an allocation that
+# fails while an exception is pending.
+#
+# Exit: drop when SpiderMonkey has a callback at the heap limit that can
+# retry, and one after a nursery collection.
 
 --- a/js/src/gc/Allocator.cpp
 +++ b/js/src/gc/Allocator.cpp
@@ -23,7 +27,7 @@
  #include "threading/CpuCount.h"
  #include "util/Poison.h"
  #include "vm/BigIntType.h"
-@@ -227,12 +228,37 @@
+@@ -227,7 +228,20 @@
    runtime->gc.attemptLastDitchGC();
 
    void* ptr = AllocTenuredCellUnchecked<NoGC>(zone, kind);
@@ -36,16 +40,18 @@
 +    ptr = AllocTenuredCellUnchecked<NoGC>(zone, kind);
 +  }
    if (!ptr) {
-+    if (cx->isNativeExecutionTerminating() || cx->isExceptionPending()) {
++    // The callback's embedding keeps a failure that is already on its way.
++    if (cx->nativeCellHeapLimitCallback &&
++        (cx->isNativeExecutionTerminating() || cx->isExceptionPending())) {
 +      return nullptr;
 +    }
      ReportOutOfMemory(runtime->mainContextFromOwnThread());
      return nullptr;
    }
-
+@@ -235,6 +249,20 @@
    return ptr;
-+}
-+
+ }
+
 +JS_PUBLIC_API void JS::SetNativeCellHeapLimitCallback(
 +    JSContext* cx, NativeCellHeapLimitCallback callback, void* data) {
 +  MOZ_RELEASE_ASSERT(cx == js::TlsContext.get());
@@ -58,9 +64,11 @@
 +  MOZ_RELEASE_ASSERT(cx == js::TlsContext.get());
 +  cx->nativeMinorGCObserver = observer;
 +  cx->nativeMinorGCObserverData = observer ? data : nullptr;
- }
-
++}
++
  void GCRuntime::attemptLastDitchGC() {
+   // Either there was no memory available for a new chunk or the heap hit its
+   // size limit. Try to perform an all-compartments, non-incremental, shrinking
 --- a/js/src/gc/GC.cpp
 +++ b/js/src/gc/GC.cpp
 @@ -5516,6 +5516,23 @@
@@ -114,7 +122,7 @@
  #endif  // js_MemoryCallbacks_h
 --- a/js/src/vm/JSContext.h
 +++ b/js/src/vm/JSContext.h
-@@ -1087,6 +1087,22 @@
+@@ -1089,6 +1089,22 @@
    // Set by an embedding before creating realms. Ordinary Then results remain
    // real objects so a hook enabled after registration can observe their jobs.
    bool embedderPromiseLifecycleCapable = false;

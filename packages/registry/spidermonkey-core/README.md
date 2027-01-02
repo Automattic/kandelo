@@ -55,6 +55,7 @@ The Node bridge turns these options on in `engine-process.cpp`:
 | `PrefableCompileOptions::setSingletonLiterals(false)` | Run-once code creates a fresh object for each evaluation of a literal | 0055 |
 | `PrefableCompileOptions::setOperationPositions(true)` | Property reads, calls, throws and awaits keep their own source position | 0027, 0028, 0029, 0059 |
 | `ContextOptions::setInlineForwardedCalls(true)` | `Reflect.apply`, `apply`, `call` and spread calls run on the current interpreter activation, so recursion through them goes deeper | 0026, 0034, 0048 |
+| `ContextOptions::setUncatchableErrorTerminates(true)` | After an uncatchable error, no script starts until the embedding cancels the termination | base 0059 |
 
 ## Patch justifications
 
