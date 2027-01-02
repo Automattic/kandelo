@@ -7,7 +7,8 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SRC/../../../.." && pwd)"
 OUT="$1"
 mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible" "$OUT/run-path"
-STATIC_CC=${KANDELO_FIXTURE_ARCH:-wasm32}posix-cc
+STATIC_CC=wasm32posix-cc
+if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm64 ]; then STATIC_CC=wasm64posix-cc; fi
 # Not named CC: the dev shell exports that, and cargo below would use it.
 LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -O2"
 # The programs read library variables, whose addresses are known at start.

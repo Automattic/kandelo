@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sdkTool } from "./sdk-tool";
 import { stampFixtureAbiContract } from "./stamp-abi-contract";
 
 export { stampFixtureAbiContract };
@@ -37,7 +38,7 @@ export function compileSdkFixture(
   const programPath = join(scratch, "probe.wasm");
   try {
     const linked = forkInstrument ? `${programPath}.linked` : programPath;
-    execFileSync(join(root, `sdk/bin/${arch}posix-cc`), [
+    execFileSync(join(root, "sdk/bin", sdkTool(arch, "cc")), [
       fileURLToPath(source), "-O2", ...linkArgs, "-o", linked,
     ], { cwd: root, stdio: "pipe", timeout });
     if (forkInstrument) execFileSync("bash", [

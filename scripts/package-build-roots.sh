@@ -703,12 +703,11 @@ kandelo_package_prepare_build_roots() {
     local repo_root sysroot_name
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || return
     KANDELO_PACKAGE_TARGET_ARCH="$selected"
-    KANDELO_PACKAGE_SDK_TARGET="${selected}posix"
-    KANDELO_PACKAGE_MESON_CROSS_FILE="$repo_root/sdk/meson/${KANDELO_PACKAGE_SDK_TARGET}.ini"
     case "$selected" in
-        wasm32) sysroot_name=sysroot ;;
-        wasm64) sysroot_name=sysroot64 ;;
+        wasm32) KANDELO_PACKAGE_SDK_TARGET=wasm32posix sysroot_name=sysroot ;;
+        wasm64) KANDELO_PACKAGE_SDK_TARGET=wasm64posix sysroot_name=sysroot64 ;;
     esac
+    KANDELO_PACKAGE_MESON_CROSS_FILE="$repo_root/sdk/meson/${KANDELO_PACKAGE_SDK_TARGET}.ini"
     KANDELO_PACKAGE_SYSROOT="${WASM_POSIX_SYSROOT:-$repo_root/$sysroot_name}"
 }
 

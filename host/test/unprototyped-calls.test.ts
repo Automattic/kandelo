@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SIGILL, SIGSEGV, signalExitStatus } from "../src/program/trap-signals";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { sdkTool } from "./support/sdk-tool";
 
 // A C call through a function pointer without a prototype may pass more
 // arguments than the function takes. macOS, Linux and the BSDs run it; a
@@ -29,7 +30,7 @@ function program(arch: "32" | "64", opt: string, flags: string[] = []) {
     const raw = join(dir, `${key}.raw.wasm`);
     const path = join(dir, `${key}.wasm`);
     // Absolute path: a bare name can resolve to another worktree's SDK.
-    execFileSync(join(repoRoot, `sdk/bin/wasm${arch}posix-cc`),
+    execFileSync(join(repoRoot, "sdk/bin", sdkTool(`wasm${arch}`, "cc")),
       ["-std=gnu17", opt, "-Wno-deprecated-non-prototype", ...flags, fixture, "-o", raw], { cwd: repoRoot, stdio: "pipe" });
     // As the package installer does; the fixture forks.
     const instrumenter = execFileSync("bash", ["-c", '"$0" "$@" 2>&1', forkInstrument, raw, "-o", path],
@@ -103,7 +104,7 @@ describe.each([["32"], ["64"]] as const)("wasm%s calls through unprototyped poin
       void lib_none (void) { puts ("lib_none"); }
       void call (Function *f, char *s) { (*f) (s); }
     `);
-    execFileSync(join(repoRoot, `sdk/bin/wasm${arch}posix-cc`),
+    execFileSync(join(repoRoot, "sdk/bin", sdkTool(`wasm${arch}`, "cc")),
       ["-std=gnu17", "-shared", "-fPIC", "-O2", "-Wno-deprecated-non-prototype", source, "-o", library], { cwd: repoRoot, stdio: "pipe" });
     execFileSync(forkInstrument, ["--entry", "env.fork", library, "-o", library], { cwd: repoRoot, stdio: "pipe" });
     const { path } = program(arch, "-O2", ["-DLIBRARY", "-ldl", "-Wl,--export-dynamic"]);
@@ -136,7 +137,7 @@ describe.each([["32"], ["64"]] as const)("wasm%s calls with -fkandelo-drop-extra
   const test = arch === "64" && !hasSysroot64 ? it.skip : it;
   const build = (name: string, ...flags: string[]) => {
     const path = join(dir, `${name}${arch}.wasm`);
-    const built = spawnSync(join(repoRoot, `sdk/bin/wasm${arch}posix-cc`),
+    const built = spawnSync(join(repoRoot, "sdk/bin", sdkTool(`wasm${arch}`, "cc")),
       ["-O2", ...flags, join(repoRoot, "host/test/fixtures/extra-arguments.c"), "-o", path], { cwd: repoRoot, encoding: "utf8" });
     expect(built.status, built.stderr).toBe(0);
     return { path, warnings: built.stderr.match(/traps on WebAssembly/g)?.length ?? 0 };

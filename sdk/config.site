@@ -598,8 +598,8 @@ ac_cv_sizeof_unsigned_int=${ac_cv_sizeof_unsigned_int=4}
 # gnulib's host-os module bakes HOST_OPERATING_SYSTEM into programs at
 # configure time from the host tuple's OS field; GNU coreutils prints it for
 # `uname -o`. Derived from linux-musl it would claim "GNU/Linux". The
-# operating system is Kandelo (the name the CMake platform also uses); the
-# kernel reports its own name, "wasm-posix", through uname(2) sysname.
+# operating system is Kandelo, the name that uname(2) reports as sysname and
+# that the CMake platform uses.
 gl_cv_host_operating_system=${gl_cv_host_operating_system=Kandelo}
 
 # ─── Type sizes ───────────────────────────────────────────────────────────────

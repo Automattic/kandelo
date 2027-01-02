@@ -30,13 +30,13 @@ INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the reso
 TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
 
 case "$TARGET_ARCH" in
-    wasm32) DEFAULT_SYSROOT="$REPO_ROOT/sysroot" ;;
-    wasm64) DEFAULT_SYSROOT="$REPO_ROOT/sysroot64" ;;
+    wasm32) SDK_TARGET=wasm32posix DEFAULT_SYSROOT="$REPO_ROOT/sysroot" ;;
+    wasm64) SDK_TARGET=wasm64posix DEFAULT_SYSROOT="$REPO_ROOT/sysroot64" ;;
     *) echo "ERROR: unsupported libdrm target architecture: $TARGET_ARCH" >&2; exit 1 ;;
 esac
 export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$DEFAULT_SYSROOT}"
-CC="${TARGET_ARCH}posix-cc"
-AR="${TARGET_ARCH}posix-ar"
+CC="$SDK_TARGET-cc"
+AR="$SDK_TARGET-ar"
 for tool in "$CC" "$AR" curl tar shasum python3; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: required build tool not found: $tool" >&2

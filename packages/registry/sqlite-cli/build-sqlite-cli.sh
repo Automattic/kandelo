@@ -23,7 +23,7 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR/sqlite-cli-work" "$TARGET_ARCH"
 # Worktree-local SDK on PATH.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-CC="${TARGET_ARCH}posix-cc"
+CC="$KANDELO_PACKAGE_SDK_TARGET-cc"
 if ! command -v "$CC" &>/dev/null; then
     echo "ERROR: $CC not found after sourcing sdk/activate.sh." >&2
     exit 1

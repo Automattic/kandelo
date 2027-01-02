@@ -50,8 +50,8 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     esac
 fi
 
-CC="${TARGET_ARCH}posix-cc"
-AR="${TARGET_ARCH}posix-ar"
+CC="$KANDELO_PACKAGE_SDK_TARGET-cc"
+AR="$KANDELO_PACKAGE_SDK_TARGET-ar"
 if ! command -v "$CC" &>/dev/null || ! command -v "$AR" &>/dev/null; then
     echo "ERROR: $TARGET_ARCH Kandelo SDK tools are unavailable." >&2
     exit 1

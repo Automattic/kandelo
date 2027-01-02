@@ -10,7 +10,7 @@
 //!                                         building it if needed (used by
 //!                                         builds that call clang directly)
 
-use kandelo_cc::arch::{Language, WasmArch, detect};
+use kandelo_cc::arch::{Language, WasmArch, detect, split_tool_name};
 use kandelo_cc::driver::compiler_main;
 use kandelo_cc::flags::CallTypesPlugin;
 use kandelo_cc::plugin::ensure_calltypes_plugin;
@@ -24,10 +24,7 @@ fn exit(code: i32) -> ExitCode {
 
 /// The tool a program name selects, without its arch prefix.
 fn tool_name(name: &str) -> &str {
-    if let Some(tool) = name
-        .strip_prefix("wasm32posix-")
-        .or_else(|| name.strip_prefix("wasm64posix-"))
-    {
+    if let Some((_, tool)) = split_tool_name(name) {
         return tool;
     }
     match name {

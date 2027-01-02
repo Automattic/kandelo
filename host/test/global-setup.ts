@@ -24,6 +24,7 @@ import {
   stampProgramFixture,
   type ProgramFixtureBuildContract,
 } from "./program-fixture-freshness";
+import { sdkTool } from "./support/sdk-tool";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../..");
@@ -359,7 +360,7 @@ function fixtureBuildContract(
   arch: "wasm32" | "wasm64",
   forkInstrumented: boolean,
 ): ProgramFixtureBuildContract {
-  const compiler = `${arch}posix-cc`;
+  const compiler = sdkTool(arch, "cc");
   const compilerVersion = execFileSync(compiler, ["--version"], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -454,7 +455,7 @@ export async function setup() {
     console.log(
       `[global-setup] Compiling ${src.slice(repoRoot.length + 1)} (${arch})...`,
     );
-    execFileSync(`${arch}posix-cc`, [src, "-o", out], {
+    execFileSync(sdkTool(arch, "cc"), [src, "-o", out], {
       cwd: repoRoot,
       stdio: "pipe",
     });
