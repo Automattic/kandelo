@@ -245,15 +245,15 @@ fn nullable_zero_length_dispatch_paths_never_construct_null_raw_slices() {
 
     let utimensat = item_body(source, "kernel_utimensat(");
     let path_guard = utimensat
-        .find("let path = if path_len == 0 {")
-        .expect("zero-length utimensat path guard");
-    let empty_slice = utimensat
-        .find("&[]")
-        .expect("zero-length utimensat path must select a valid empty slice");
+        .find("if path_ptr.is_null() {")
+        .expect("null utimensat path guard");
+    let no_path = utimensat
+        .find("None\n")
+        .expect("a null utimensat path must become no path");
     let path_raw_slice = utimensat
         .find("slice::from_raw_parts(path_ptr, path_len as usize)")
         .expect("positive-length utimensat path must retain the bounded slice");
-    assert!(path_guard < empty_slice && empty_slice < path_raw_slice);
+    assert!(path_guard < no_path && no_path < path_raw_slice);
 
     for function in ["kernel_getsockname(", "kernel_getpeername("] {
         let body = item_body(source, function);

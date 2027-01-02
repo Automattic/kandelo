@@ -187,7 +187,7 @@ fn readonly_views_refuse_metadata_and_data_mutations_and_sync_the_image() {
         Err(Errno::EPERM)
     );
     assert_eq!(
-        sys_utimensat(&mut proc, &mut NoopHost, fd, b"", None, 0),
+        sys_utimensat(&mut proc, &mut NoopHost, fd, None, None, 0),
         Err(Errno::EPERM)
     );
     sys_fsync(&mut proc, &mut NoopHost, fd).unwrap();

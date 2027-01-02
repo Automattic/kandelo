@@ -8501,21 +8501,17 @@ pub fn kernel_utimensat(
     flags: u32,
 ) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    // WHY: a null path with length zero is the futimens form of utimensat.
-    // Rust still requires raw slice pointers to be non-null when empty.
-    if path_ptr.is_null() && path_len == 0 {
-        if let Err(e) = syscalls::check_utimensat_null_path(dirfd) {
-            return -(e as i32);
+    // WHY: a null path is the futimens form of utimensat, and an empty one is
+    // not. Rust requires raw slice pointers to be non-null when empty.
+    let path: Option<&[u8]> = if path_ptr.is_null() {
+        if path_len != 0 {
+            return -(Errno::EFAULT as i32);
         }
-    }
-    let path = if path_len == 0 {
-        &[]
-    } else if path_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
+        None
     } else {
         // SAFETY: the host staged the complete NUL-terminated caller path in
         // capacity-checked kernel scratch and supplied its measured length.
-        unsafe { slice::from_raw_parts(path_ptr, path_len as usize) }
+        Some(unsafe { slice::from_raw_parts(path_ptr, path_len as usize) })
     };
     let times = if times_ptr.is_null() {
         None

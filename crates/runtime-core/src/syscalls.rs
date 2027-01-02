@@ -11679,27 +11679,37 @@ fn resolve_file_time(seconds: i64, nanos: i64, current: (i64, u32), now: (i64, u
     }
 }
 
-/// Set file timestamps. Delegates to host.
-/// `utimensat(dirfd, NULL, ...)` is the futimens form: it names `dirfd`
-/// itself. musl implements `futimens(fd, ...)` this way, so
-/// `futimens(AT_FDCWD, ...)` arrives as `(AT_FDCWD, NULL)`. POSIX gives
-/// futimens on a value that is not an open descriptor EBADF. An empty,
-/// non-NULL path is a different call, and POSIX makes it ENOENT.
-pub fn check_utimensat_null_path(dirfd: i32) -> Result<(), Errno> {
-    if dirfd == kandelo_shared::flags::AT_FDCWD {
-        return Err(Errno::EBADF);
-    }
-    Ok(())
-}
-
+/// Set file timestamps.
+///
+/// Without a path this is `futimens(dirfd, ...)`, which musl and glibc send as
+/// `utimensat(dirfd, NULL, ...)`. An empty path names nothing, unless
+/// `AT_EMPTY_PATH` says that it means `dirfd` itself.
 pub fn sys_utimensat(
     proc: &mut Process,
     host: &mut dyn HostIO,
     dirfd: i32,
-    path: &[u8],
+    path: Option<&[u8]>,
     times: Option<&[WasmTimespec; 2]>,
     flags: u32,
 ) -> Result<(), Errno> {
+    use kandelo_shared::flags::AT_FDCWD;
+
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let path: &[u8] = match path {
+        // POSIX gives futimens EBADF for a value that is no open descriptor.
+        None if dirfd == AT_FDCWD => return Err(Errno::EBADF),
+        None => {
+            if proc.ofd_table.get(resolve_io_ofd(proc, dirfd)?).ok_or(Errno::EBADF)?.is_path_only() {
+                return Err(Errno::EBADF);
+            }
+            b""
+        }
+        Some(b"") if flags & AT_EMPTY_PATH == 0 => return Err(Errno::ENOENT),
+        Some(b"") if dirfd == AT_FDCWD => b".",
+        Some(path) => path,
+    };
     // Default: set both to current time
     let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) = if let Some(ts) = times {
         (ts[0].tv_sec, ts[0].tv_nsec, ts[1].tv_sec, ts[1].tv_nsec)
@@ -11709,14 +11719,9 @@ pub fn sys_utimensat(
         (sec, nsec, sec, nsec)
     };
 
-    // When path is empty (NULL from userspace), operate on dirfd directly.
-    // This is how futimens(fd, times) works: utimensat(fd, NULL, times, 0).
-    if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
+    if path.is_empty() {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
-        if ofd.is_path_only() {
-            return Err(Errno::EBADF);
-        }
         if ofd.file_type == FileType::Regular && crate::executable_backing::is_executable_handle(ofd.host_handle) {
             if !check_utimens_permissions(proc, &crate::executable_backing::stat(ofd.host_handle, host)?, times)? {
                 return Ok(());
@@ -11809,7 +11814,7 @@ pub fn sys_utimensat(
 
     // WHY by handle: the file may have another name by now, or none, and its
     // old name may belong to another file.
-    if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
+    if path.is_empty() {
         let ofd = proc.ofd_table.get(resolve_io_ofd(proc, dirfd)?).ok_or(Errno::EBADF)?;
         if matches!(ofd.file_type, FileType::Regular | FileType::Directory) && ofd.host_handle >= 0 {
             let st = crate::hostdir::fstat(host, ofd.host_handle)?;
@@ -11824,7 +11829,7 @@ pub fn sys_utimensat(
     }
 
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
-    let (resolved, found) = if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
+    let (resolved, found) = if path.is_empty() {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
         (ofd.path.to_vec(), None)
@@ -21434,10 +21439,22 @@ pub fn sys_fchmod(
     mode: u32,
 ) -> Result<(), Errno> {
     let ofd_idx = resolve_io_ofd(proc, fd)?;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if ofd.is_path_only() {
+    if proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.is_path_only() {
         return Err(Errno::EBADF);
     }
+    set_open_mode(proc, host, fd, mode)
+}
+
+/// [`sys_fchmod`] for any descriptor, also one opened with `O_PATH`, which
+/// `AT_EMPTY_PATH` allows.
+fn set_open_mode(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    mode: u32,
+) -> Result<(), Errno> {
+    let ofd_idx = resolve_io_ofd(proc, fd)?;
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
     if ofd.file_type == FileType::Regular && crate::executable_backing::is_executable_handle(ofd.host_handle) {
         return Err(Errno::EPERM);
     }
@@ -21526,10 +21543,23 @@ pub fn sys_fchown(
     gid: u32,
 ) -> Result<(), Errno> {
     let ofd_idx = resolve_io_ofd(proc, fd)?;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if ofd.is_path_only() {
+    if proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.is_path_only() {
         return Err(Errno::EBADF);
     }
+    set_open_owner(proc, host, fd, uid, gid)
+}
+
+/// [`sys_fchown`] for any descriptor, also one opened with `O_PATH`, which
+/// `AT_EMPTY_PATH` allows.
+fn set_open_owner(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    uid: u32,
+    gid: u32,
+) -> Result<(), Errno> {
+    let ofd_idx = resolve_io_ofd(proc, fd)?;
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
     if ofd.file_type == FileType::Regular && crate::executable_backing::is_executable_handle(ofd.host_handle) {
         return Err(Errno::EPERM);
     }
@@ -22278,10 +22308,26 @@ pub fn sys_faccessat(
     if amode & !(R_OK | W_OK | X_OK) != 0 {
         return Err(Errno::EINVAL);
     }
-    if flags & !(AT_EACCESS | kandelo_shared::flags::AT_SYMLINK_NOFOLLOW) != 0 {
+    if flags & !(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(Errno::EINVAL);
     }
-    let mut options = if flags & kandelo_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
+    let (uid, gid) = if flags & AT_EACCESS != 0 {
+        (proc.effective_uid(), proc.effective_gid())
+    } else {
+        (proc.real_uid(), proc.real_gid())
+    };
+    let path = match path {
+        b"" if flags & AT_EMPTY_PATH == 0 => return Err(Errno::ENOENT),
+        b"" if dirfd == AT_FDCWD => b".",
+        b"" => {
+            let st = sys_fstat(proc, host, dirfd)?;
+            let ofd = proc.ofd_table.get(resolve_io_ofd(proc, dirfd)?).ok_or(Errno::EBADF)?;
+            check_mount_writable(&ofd.path, &st, amode)?;
+            return check_access_for_ids(uid, gid, proc.supplementary_groups(), &st, amode);
+        }
+        path => path,
+    };
+    let mut options = if flags & AT_SYMLINK_NOFOLLOW != 0 {
         PathResolveOptions::NOFOLLOW
     } else {
         PathResolveOptions::FOLLOW
@@ -22297,11 +22343,6 @@ pub fn sys_faccessat(
     }
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
     check_mount_writable(&resolved.path, &st, amode)?;
-    let (uid, gid) = if flags & AT_EACCESS != 0 {
-        (proc.effective_uid(), proc.effective_gid())
-    } else {
-        (proc.real_uid(), proc.real_gid())
-    };
     check_access_for_ids(uid, gid, proc.supplementary_groups(), &st, amode)
 }
 
@@ -22314,11 +22355,15 @@ pub fn sys_fchmodat(
     mode: u32,
     flags: u32,
 ) -> Result<(), Errno> {
-    use kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
-
-    if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(Errno::EINVAL);
     }
+    let path = match path {
+        b"" if flags & AT_EMPTY_PATH == 0 => return Err(Errno::ENOENT),
+        b"" if dirfd == AT_FDCWD => b".",
+        b"" => return set_open_mode(proc, host, dirfd, mode),
+        path => path,
+    };
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let options = if nofollow {
         PathResolveOptions::NOFOLLOW
@@ -22364,11 +22409,15 @@ pub fn sys_fchownat(
     gid: u32,
     flags: u32,
 ) -> Result<(), Errno> {
-    use kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
-
-    if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(Errno::EINVAL);
     }
+    let path = match path {
+        b"" if flags & AT_EMPTY_PATH == 0 => return Err(Errno::ENOENT),
+        b"" if dirfd == AT_FDCWD => b".",
+        b"" => return set_open_owner(proc, host, dirfd, uid, gid),
+        path => path,
+    };
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let options = if nofollow {
         PathResolveOptions::NOFOLLOW
@@ -28690,7 +28739,7 @@ pub(crate) mod tests {
             Err(Errno::EBADF),
         );
         assert_eq!(
-            sys_utimensat(&mut proc, &mut host, fd, b"", Some(&times), 0),
+            sys_utimensat(&mut proc, &mut host, fd, None, Some(&times), 0),
             Err(Errno::EBADF),
         );
 
@@ -28740,7 +28789,7 @@ pub(crate) mod tests {
             Err(Errno::EBADF),
         );
         assert_eq!(
-            sys_utimensat(&mut proc, &mut host, fd, b"", Some(&times), 0),
+            sys_utimensat(&mut proc, &mut host, fd, None, Some(&times), 0),
             Err(Errno::EBADF),
         );
         sys_close(&mut proc, &mut host, fd).unwrap();
@@ -28771,7 +28820,7 @@ pub(crate) mod tests {
                     sys_rmdir(&mut proc, &mut host, moved).unwrap();
                 }
                 let times = [WasmTimespec { tv_sec: seconds, tv_nsec: 0 }; 2];
-                sys_utimensat(&mut proc, &mut host, duplicate, b"", Some(&times), 0).unwrap();
+                sys_utimensat(&mut proc, &mut host, duplicate, None, Some(&times), 0).unwrap();
                 let held = sys_fstat(&proc, &mut host, duplicate).unwrap();
                 assert_eq!(held.st_ino, inode);
                 assert_eq!(held.st_mtime_sec, seconds);
@@ -28789,6 +28838,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_empty_path_names_the_descriptor_only_with_at_empty_path() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::mkdir(b"/tmp", 0o1777, 0, 0).unwrap();
+        let mut proc = Process::new(100);
+        let mut host = MockHostIO::new();
+        let times = |seconds| [WasmTimespec { tv_sec: seconds, tv_nsec: 0 }; 2];
+        for path in [b"/tmp/file".as_slice(), b"/file".as_slice()] {
+            let made = sys_open(&mut proc, &mut host, path, O_RDWR | O_CREAT, 0o644).unwrap();
+            sys_close(&mut proc, &mut host, made).unwrap();
+            for flags in [O_RDONLY, O_PATH] {
+                let fd = sys_open(&mut proc, &mut host, path, flags, 0).unwrap();
+                let before = sys_fstat(&proc, &mut host, fd).unwrap();
+                assert_eq!(sys_utimensat(&mut proc, &mut host, fd, Some(b""), Some(&times(1)), 0), Err(Errno::ENOENT));
+                assert_eq!(sys_fchmodat(&mut proc, &mut host, fd, b"", 0o600, 0), Err(Errno::ENOENT));
+                assert_eq!(sys_fchownat(&mut proc, &mut host, fd, b"", 1, 2, 0), Err(Errno::ENOENT));
+                assert_eq!(sys_faccessat(&mut proc, &mut host, fd, b"", 0, 0), Err(Errno::ENOENT));
+                let after = sys_fstat(&proc, &mut host, fd).unwrap();
+                assert_eq!((before.st_mtime_sec, before.st_mode, before.st_uid), (after.st_mtime_sec, after.st_mode, after.st_uid));
+
+                let seconds = 1000 + i64::from(flags);
+                sys_utimensat(&mut proc, &mut host, fd, Some(b""), Some(&times(seconds)), AT_EMPTY_PATH).unwrap();
+                sys_fchmodat(&mut proc, &mut host, fd, b"", 0o640, AT_EMPTY_PATH).unwrap();
+                sys_fchownat(&mut proc, &mut host, fd, b"", 5, 6, AT_EMPTY_PATH).unwrap();
+                sys_faccessat(&mut proc, &mut host, fd, b"", W_OK, AT_EMPTY_PATH).unwrap();
+                let changed = sys_fstat(&proc, &mut host, fd).unwrap();
+                assert_eq!((changed.st_mtime_sec, changed.st_mode & 0o7777), (seconds, 0o640));
+                assert_eq!((changed.st_uid, changed.st_gid), (5, 6));
+                sys_fchownat(&mut proc, &mut host, fd, b"", 0, 0, AT_EMPTY_PATH).unwrap();
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+        // Without a descriptor it is the working directory, and futimens has none.
+        sys_chdir(&mut proc, &mut host, b"/tmp").unwrap();
+        let cwd = kandelo_shared::flags::AT_FDCWD;
+        sys_utimensat(&mut proc, &mut host, cwd, Some(b""), Some(&times(77)), AT_EMPTY_PATH).unwrap();
+        sys_fchmodat(&mut proc, &mut host, cwd, b"", 0o700, AT_EMPTY_PATH).unwrap();
+        sys_fchownat(&mut proc, &mut host, cwd, b"", 7, 8, AT_EMPTY_PATH).unwrap();
+        sys_faccessat(&mut proc, &mut host, cwd, b"", X_OK, AT_EMPTY_PATH).unwrap();
+        let directory = sys_stat(&mut proc, &mut host, b"/tmp").unwrap();
+        assert_eq!((directory.st_mtime_sec, directory.st_mode & 0o7777, directory.st_uid), (77, 0o700, 7));
+        assert_eq!(sys_utimensat(&mut proc, &mut host, cwd, None, None, 0), Err(Errno::EBADF));
+        assert_eq!(sys_utimensat(&mut proc, &mut host, cwd, Some(b"/tmp"), None, 0x400), Err(Errno::EINVAL));
+    }
+
+    #[test]
     fn fifo_futimens_uses_posix_permission_modes() {
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
@@ -28803,7 +28899,7 @@ pub(crate) mod tests {
         set_test_credentials(&mut proc, 0, 1000, 0, 1000, &[]);
         host.clock_time = (1_500_000_010, 123_456_789);
         assert_eq!(
-            sys_utimensat(&mut proc, &mut host, fd, b"", None, 0),
+            sys_utimensat(&mut proc, &mut host, fd, None, None, 0),
             Ok(())
         );
         let updated = sys_fstat(&mut proc, &mut host, fd).unwrap();
@@ -28821,7 +28917,7 @@ pub(crate) mod tests {
             },
         ];
         assert_eq!(
-            sys_utimensat(&mut proc, &mut host, fd, b"", Some(&explicit), 0),
+            sys_utimensat(&mut proc, &mut host, fd, None, Some(&explicit), 0),
             Err(Errno::EPERM),
         );
 
@@ -28836,7 +28932,7 @@ pub(crate) mod tests {
             },
         ];
         assert_eq!(
-            sys_utimensat(&mut proc, &mut host, fd, b"", Some(&omitted), 0),
+            sys_utimensat(&mut proc, &mut host, fd, None, Some(&omitted), 0),
             Ok(()),
         );
         let unchanged = sys_fstat(&mut proc, &mut host, fd).unwrap();
@@ -28977,7 +29073,7 @@ pub(crate) mod tests {
                 tv_nsec: 22,
             },
         ];
-        sys_utimensat(&mut proc, &mut host, fd, b"", Some(&first_times), 0).unwrap();
+        sys_utimensat(&mut proc, &mut host, fd, None, Some(&first_times), 0).unwrap();
         sys_rename(&mut proc, &mut host, old, new).unwrap();
 
         let renamed = sys_fstat(&mut proc, &mut host, fd).unwrap();
@@ -29012,7 +29108,7 @@ pub(crate) mod tests {
                 tv_nsec: 42,
             },
         ];
-        sys_utimensat(&mut proc, &mut host, fd, b"", Some(&second_times), 0).unwrap();
+        sys_utimensat(&mut proc, &mut host, fd, None, Some(&second_times), 0).unwrap();
         let unlinked = sys_fstat(&mut proc, &mut host, fd).unwrap();
         assert_eq!(unlinked.st_nlink, 0);
         assert_eq!(unlinked.st_mode & 0o7777, 0o600);
