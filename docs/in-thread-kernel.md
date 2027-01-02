@@ -612,6 +612,13 @@ waits for rings nothing, and neither does an idle thread's futex wait. After its
 own entries the kernel Worker asks the same (`kernel_direct_owes_settle`), under
 the lock.
 
+Some steps end with work for the whole computer: descriptors that were on their
+way through a socket which is gone are closed, and noted display records go to
+the GPU worker. That needs the host's files, the computer's storage or the GPU
+worker, which only the kernel Worker reaches. So it finishes this work before
+each of its entries gives the lock back (`finish_leftovers`), and no program's
+Worker finds any. A direct call that leaves some itself rings the doorbell.
+
 ## Failure rules
 
 A thread that dies inside kernel code leaves kernel state half-updated, and

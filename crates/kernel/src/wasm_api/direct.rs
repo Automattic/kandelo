@@ -677,11 +677,13 @@ pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
     held as u32
 }
 
-/// Whether the kernel Worker's entry changed something that a call in the
-/// kernel waits for, or left something for the host: the Worker then settles
-/// soon. Called with the kernel lock held, as the last step of its entries.
+/// Finish what the kernel Worker's entry left (`finish_leftovers`), and answer
+/// whether it changed something that a call in the kernel waits for, or left
+/// something for the host: the Worker then settles soon. Called with the kernel
+/// lock held, as the last step of its entries.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_owes_settle() -> u32 {
+    finish_leftovers();
     let settles = crate::wait_park::with(|parks| parks.awaits_settle());
     let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
     (settles || group_calls || crate::wakeup::host_work() != 0 || !crate::device_notice::is_empty()).into()
@@ -2975,11 +2977,11 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
 fn leave_to_kernel_workers_settle(s: &mut LockedStep) {
     // Leave the kernel Worker what it must settle: calls that wait for what
     // changed, answers for their channels (a `FUTEX_WAKE` ends such waits),
-    // pending exits, and notices for the host. A wait that nothing has touched,
+    // pending exits, notices for the host, and what it alone can finish. A wait that nothing has touched,
     // such as those of a program's idle threads, is no reason to wake it, and
     // neither is a transfer or a lock release that nobody waits for.
     let waits = crate::wait_park::with(|parks| parks.has_answers(&is_stopped) || parks.awaits_settle());
-    if waits || crate::wakeup::host_work() != 0 || crate::process_table::has_pending_exits() {
+    if waits || crate::wakeup::host_work() != 0 || crate::process_table::has_pending_exits() || has_leftovers() {
         bump_doorbell(s);
     }
 }

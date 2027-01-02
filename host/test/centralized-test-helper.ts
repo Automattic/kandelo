@@ -140,6 +140,9 @@ export interface RunProgramOptions {
   stdin?: string;
   /** Binary data to provide on stdin (alternative to stdin string) */
   stdinBytes?: Uint8Array;
+  /** Worker-thread mode only: called with each piece of text that a program
+   * writes, and the computer, which a test can then ask for something. */
+  onOutput?: (text: string, computer: NodeComputer) => void;
   /** Callback invoked after the process starts.
    *  Use this to call appendStdinData() for interactive stdin testing. */
   onStarted?: (kernelProxy: KernelStdinProxy, pid: number) => void | Promise<void>;
@@ -296,7 +299,9 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     // (Rust GPU slice 6 ruling H10).
     ...(options.memoryGroups === undefined ? {} : { memoryGroups: options.memoryGroups }),
     onStdout: (_pid: number, data: Uint8Array) => {
-      stdout += new TextDecoder().decode(data);
+      const text = new TextDecoder().decode(data);
+      stdout += text;
+      options.onOutput?.(text, host);
       stdoutChunks.push(new Uint8Array(data));
     },
     onStderr: (_pid: number, data: Uint8Array) => {
