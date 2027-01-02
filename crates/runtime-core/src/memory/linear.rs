@@ -253,6 +253,23 @@ mod tests {
         assert_eq!(mm.group_virtual_extent(), Some(10));
     }
     #[test]
+    fn memory_that_the_program_grew_itself_is_not_given_to_a_later_mapping() {
+        let mut mm = configured(); mm.observe_group_virtual_growth(10).unwrap();
+        let map = |mm: &mut MemoryManager, hint, flags| {
+            let change = MemoryChange::Map { hint, len: PAGE, prot: 3, flags: mmap::MAP_PRIVATE | mmap::MAP_ANONYMOUS | flags };
+            let MemoryChangeEffect::Map { addr, .. } = apply(mm, change) else { panic!() };
+            addr / PAGE
+        };
+        assert_eq!(map(&mut mm, 0, 0), 10);
+        // A hint asks, MAP_FIXED takes.
+        assert_eq!(map(&mut mm, 9 * PAGE, 0), 11);
+        assert_eq!(rights(&mm, 8 * PAGE), Some(3)); assert_eq!(rights(&mm, 9 * PAGE), Some(3));
+        assert_eq!(map(&mut mm, 9 * PAGE, mmap::MAP_FIXED), 9); assert_eq!(rights(&mm, 9 * PAGE), None);
+        // What the program gives back can be used again.
+        apply(&mut mm, MemoryChange::Unmap { addr: 8 * PAGE, len: PAGE });
+        assert_eq!(map(&mut mm, 0, 0), 8);
+    }
+    #[test]
     fn layout_and_growth_budget_refusal_leave_the_live_model_unchanged() {
         let mut mm = MemoryManager::new(); let old = mm.get_brk(); let held = crate::io_buffer::IO_MEMORY.usage().0;
         { let _limit = crate::io_buffer::test_budget(held);
