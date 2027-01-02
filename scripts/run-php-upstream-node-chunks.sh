@@ -144,6 +144,7 @@ metadata="$out_dir/metadata.env"
 } > "$metadata"
 
 total=$(find "$PHP_SRC" -path '*/.git' -prune -o -path '*/.deps' -prune -o -path '*/.libs' -prune -o -name '*.phpt' -type f -print | wc -l | tr -d ' ')
+[ "$total" -gt 0 ] || die "no PHPT under $PHP_SRC"
 echo "$total" > "$out_dir/total-tests.txt"
 
 echo "PHP source: $PHP_SRC"

@@ -301,6 +301,13 @@ if [ "$REPORT" -eq 1 ]; then
   echo "Report written to: $REPORT_FILE"
 fi
 
+# Tests that skip themselves say nothing. All of them do when the guest lacks
+# what they look for.
+if [ $((PASS + XFAIL)) -eq 0 ]; then
+  echo "ERROR: none of $TOTAL nginx tests gave a result ($SKIP skipped)" >&2
+  exit 1
+fi
+
 # Treat an unexpected timeout as a failed suite.
 if [ "$FAIL" -gt 0 ] || [ "$XPASS" -gt 0 ] || [ "$TIMED_OUT" -gt 0 ]; then
   exit 1

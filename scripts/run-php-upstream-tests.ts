@@ -2468,6 +2468,10 @@ async function main() {
       console.error(`TOTAL       ${results.length}`);
     }
 
+    if (results.length === 0) {
+      console.error("ERROR: no PHPT was selected, so none ran");
+      process.exitCode = 1;
+    }
     if (
       counts.fail > 0 ||
       counts.bork > 0 ||

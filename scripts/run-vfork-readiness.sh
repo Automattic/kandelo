@@ -33,11 +33,9 @@ bash scripts/build-programs.sh
 )
 
 host_tests=(
-  test/vfork-lifetime.test.ts
   test/fork-references.test.ts
   test/vfork-production-mechanism.test.ts
   test/vfork-mechanism-trace.test.ts
-  test/fork-mechanism-trace.test.ts
   test/vfork-side-module-fixture.test.ts
   test/worker-quiescence.test.ts
   test/vfork-lifecycle-guest.test.ts
@@ -60,6 +58,12 @@ if $integration; then
   )
 fi
 
+# Vitest and Playwright pass over a name that matches no file, as long as
+# another one does.
+for file in "${host_tests[@]/#/host/}" "${browser_tests[@]/#/apps/browser-demos/}"; do
+  [ -f "$file" ] || { echo "$file is gone; take it out of this script or name what replaced it" >&2; exit 2; }
+done
+
 (
   cd host
   KANDELO_REQUIRE_SIDE_MODULE_FORK_E2E=1 npx vitest run "${host_tests[@]}"
@@ -73,8 +77,9 @@ fi
 cargo test -p fork-instrument --target "$host_target"
 
 if $integration; then
-  cargo test -p kandelo --target "$host_target" \
-    credentials -- --nocapture
+  cargo test -p runtime-core --lib --target "$host_target" credentials:: -- --list | grep -q ': test$' ||
+    { echo "no test of credentials in runtime-core" >&2; exit 1; }
+  cargo test -p runtime-core --lib --target "$host_target" credentials::
 fi
 
 (
