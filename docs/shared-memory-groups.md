@@ -190,7 +190,7 @@ table, including holes beyond the live extent, before allocating child frames.
 [Grouped fork measurement](measurements/2026-11-26-grouped-fork-scan.md)
 `xtask dump-abi` generates/checks the embedded scanner, including a read-only
 instruction check. Host adapter 40 introduced the scanner. The kernel manifest
-requires an exact adapter version. The program ABI remains 56.
+requires an exact adapter version.
 
 Mapping setup and reclamation read the backing size once for each root-locked
 page-table scan. Physical WebAssembly memory can only grow. When checking a

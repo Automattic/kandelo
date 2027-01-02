@@ -1125,6 +1125,18 @@ without device storage is `EGL_BAD_MATCH`. Direct YUV scanout, as used by
 
 ## Browser
 
+### Say that a site was built without its downloads
+
+`npm run build` in `apps/browser-demos` makes a site without the asset group,
+the files that programs need only later. The build says nothing. On such a site
+a program like `sort` or `grep` fails with "I/O error" when it is started.
+`./run.sh build-browser` builds the group
+([browser support](browser-support.md)). Let the plain build print that the
+downloads are missing, or let the page say it when one fails.
+
+**Files:** `apps/browser-demos/vite.config.ts` (`vfsProductsPlugin`),
+`host/src/vfs/deferred-fetch.ts`
+
 ### Keep the dock still while somebody clicks it
 
 The dock's buttons are centered. "Shortcuts" appears in it once the computer's
