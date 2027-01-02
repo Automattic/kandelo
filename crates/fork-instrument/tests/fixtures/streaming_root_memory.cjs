@@ -40,7 +40,7 @@ function instantiate(channel) {
   return new WebAssembly.Instance(moduleUnderTest, imports).exports;
 }
 const parent = instantiate(777);
-parent.wpk_fork_module_bootstrap();
+parent.__wasm_init_memory();
 assert.equal(parent.verify(), 1);
 parent.wpk_fork_unwind_begin(pointer(512));
 parent.wpk_fork_unwind_end();
@@ -58,5 +58,5 @@ child.restore_roots(7);
 child.finish_roots(7);
 assert.equal(child.verify(), 1);
 assert.equal(child.channel(), 999);
-child.wpk_fork_module_bootstrap();
-assert.equal(child.starts.value, 1, 'copied root state suppresses parent start');
+child.__wasm_init_memory();
+assert.equal(child.starts.value, 1, 'copied root state says that the memory is filled');

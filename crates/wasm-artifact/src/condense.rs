@@ -154,26 +154,10 @@ pub(crate) fn put_var_u32(mut value: u32, out: &mut Vec<u8>) {
     out.push(value as u8);
 }
 
-fn count_bytes(contents: &[u8]) -> usize {
-    1 + contents.iter().take_while(|byte| **byte & 0x80 != 0).count()
-}
-
-fn put_section(id: u8, contents: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn put_section(id: u8, contents: &[u8], out: &mut Vec<u8>) {
     out.push(id);
     put_var_u32(contents.len() as u32, out);
     out.extend_from_slice(contents);
-}
-
-/// Where a section is in the file.
-#[derive(Debug)]
-pub(crate) struct Section {
-    pub id: u8,
-    pub start: usize,
-    pub contents: usize,
-    pub end: usize,
-    /// The length of the number of entries that the contents begin with, for a
-    /// section that is copied whole.
-    pub count_bytes: usize,
 }
 
 #[derive(Debug, Default)]
@@ -185,8 +169,6 @@ pub(crate) struct Condensed {
     /// WHY: LLVM's library exports about 100,000 names, and the facts keep each
     /// of them five times.
     pub exports: Vec<u8>,
-    /// All but the custom sections.
-    pub sections: Vec<Section>,
 }
 
 /// Copy what this crate reads of the program `source`.
@@ -228,9 +210,8 @@ fn copy(source: &(impl Source + ?Sized), is_read: impl Fn(&[u8]) -> bool, librar
     }
     let mut out = Vec::new();
     cursor.append(8, &mut out)?;
-    let (mut sections, mut exports) = (Vec::new(), Vec::new());
+    let mut exports = Vec::new();
     while cursor.at < source.len() {
-        let start = cursor.at;
         let id = cursor.peek(1)?[0];
         cursor.at += 1;
         let length = cursor.var_u32()?;
@@ -262,24 +243,19 @@ fn copy(source: &(impl Source + ?Sized), is_read: impl Fn(&[u8]) -> bool, librar
             }
             EXPORT if library => {
                 cursor.append(length, &mut exports)?;
-                let count_bytes = count_bytes(&exports);
-                sections.push(Section { id, start, contents, end, count_bytes });
                 put_section(EXPORT, &toolchain_exports(&exports)?, &mut out);
             }
             _ if TYPE_TO_EXPORT.contains(&id) || matches!(id, START | DATA_COUNT | TAG) => {
                 out.push(id);
                 put_var_u32(length, &mut out);
-                let copied = out.len();
                 cursor.append(length, &mut out)?;
-                let count_bytes = count_bytes(&out[copied..]);
-                sections.push(Section { id, start, contents, end, count_bytes });
             }
             // Elements. Nothing here reads them.
             _ => {}
         }
         cursor.at = end;
     }
-    Ok(Condensed { module: out, exports, sections })
+    Ok(Condensed { module: out, exports })
 }
 
 /// The functions whose bodies hold a program's declarations, and how many

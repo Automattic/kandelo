@@ -192,17 +192,14 @@ Helper function/type declarations can be frozen before emission; their bodies
 are generated and spooled one at a time. The source table barrier and segment
 drop rewrites also have a native implementation: they consume frozen hook
 indices and visit all functions, without filtering by fork activation.
-For pthread replicas, the bootstrap also invokes wasm-ld's instance-local PIC
-address initializer when its complete body can be proven to assign only local
-scalar globals from immutable imported `env.__memory_base`/`env.__table_base`
-addresses plus constants. Recognition requires the first direct call in the
-original start body and does not depend on function names. It rejects memory
-writes, calls, control flow, imported/shared-global writes and other effects.
-The original helper body is retained. Shared data, relocations, constructors
-and arbitrary original-start effects are not repeated. Fork restoration keeps
-its captured globals and does not run this pthread-only initializer. This is a
-producer correction with unchanged bootstrap signatures and saved-state layout;
-existing binaries remain valid, while affected side modules need re-preparation.
+The link step has taken out wasm-ld's start section, and exports what it did as
+`__wasm_init_memory` and, for a library whose addresses depend on its place, as
+`__wasm_init_addresses`. The instrumenter refuses a module that still has a start
+section. Its output exports one `__wasm_init_memory`, which it always has: the
+instrumenter's, which calls the source's functions. `__wasm_init_addresses` only
+sets globals of the instance, so the thread bootstrap calls it, too, and the output
+does not export it. Shared data, relocations and constructors are not repeated.
+Fork restoration writes the captured globals and calls neither.
 The source hook also composes with already-lowered indirect transports: it
 preserves the selected direct/tail route and reconciles its physical table
 before invocation. A separate guard lookup supports generated call sites.
@@ -541,9 +538,10 @@ V8 then makes function objects only for the slots a program uses. Segments of
 expressions are converted, because a fork takes the identity of the objects
 they create from the live segment. `FrozenModuleBootstrap` freezes three
 initialization phases. Parent
-bootstrap applies elements, then data, then the original start, once. Thread
+bootstrap (`__wasm_init_memory`) applies elements, then data, then calls the
+source's `__wasm_init_addresses` and `__wasm_init_memory`, once. Thread
 bootstrap applies local table baselines and consumes converted active segments
-without copying data or calling start. Fork restore applies only table baselines
+without copying data or filling memory. Fork restore applies only table baselines
 after globals have been restored; it keeps constructor segments physically live
 until the later module-state finish phase. Offset expressions become immutable
 globals, preserving the VM's extended-constant evaluation. Logical initial drop
@@ -1197,9 +1195,9 @@ activation/function order.
 
 One request opens a library ([architecture](architecture.md)): the host makes the
 instance, registers it for fork, and runs its bootstrap and its relocations. Both
-are generated code that cannot fork. Instrumentation has turned the native start
-section and the active segments into the bootstrap, so making the instance runs no
-code. Admission refuses an instrumented module that still has a start section.
+are generated code that cannot fork. The link step has
+taken out the start section and instrumentation has moved the active segments into
+the bootstrap, so making the instance runs no code. Admission refuses an instrumented module that still has a start section.
 Constructors are the program's code. Libc runs them after the request, so one that
 calls `fork()` has an ordinary Wasm call chain, with no host function on it.
 
@@ -1249,12 +1247,9 @@ the suspended parent can still go on from the original stack.
 
 Dynamic-linker reconstruction has a matching fail-closed mode. It accepts
 only shared Memory and passive data segments.
-For ordinary wasm-ld modules it suppresses only a start function exported as
-`__wasm_init_memory`; an arbitrary start or active data segment is rejected
-before instantiation. It does not invoke relocations or
-constructors because the borrowed address space already contains the parent's
-live initialized bytes. ABI 43 instrumented side modules already lower their
-start and active segments into the explicit bootstrap described above.
+An active data segment is rejected before instantiation. It does not call
+`__wasm_init_memory`, relocations or constructors, because the borrowed address
+space already contains the parent's live initialized bytes.
 
 An ordinary fork child has a copy of the memory and owns its address space.
 ABI 43 distinguishes `kernel_fork(FORK)` from
@@ -1837,9 +1832,7 @@ same way: the accessors, node links and cursors are 64-bit, and generated
 code addresses memory with the program's pointer type. A pthread that forks
 resumes the same way in its own Worker, with its start function as the
 outermost frame, and so does the child, whose only thread it is: when the
-start function returns, the child exits with status 0. A thread Worker's
-generator reads the program's original bytes, because the thread variant
-blanks the constructor body and so moves every code offset after it. A
+start function returns, the child exits with status 0. A
 vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
 or _exit.

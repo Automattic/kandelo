@@ -1,15 +1,17 @@
 //! Move original instantiation work into explicit parent/thread/restore phases.
+//! The link step has taken out the start section (`wasm_artifact::explicit_start`),
+//! so what filled the memory is in exports. The bootstrap calls these functions.
 //! Segment indices and bytes stay original; only active segment modes change.
 //! Active segments of plain functions stay as they are (`fills_table`).
 use super::{FrozenDeclarations, FrozenImports, ModuleDeclarationBuilder, Scan};
 use anyhow::{Context, Result, ensure};
+use wasm_posix_program_abi::abi::{INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT};
 use wasm_encoder::{
     ConstExpr, ExportKind, FuncType, Function, GlobalType, ValType, reencode::Reencode,
 };
-use wasmparser::{DataKind, ElementItems, ElementKind, Parser, Payload};
+use wasmparser::{DataKind, ElementItems, ElementKind, ExternalKind, Parser, Payload};
 
 mod emit;
-mod instance_globals;
 #[cfg(test)]
 mod tests;
 
@@ -44,8 +46,8 @@ pub struct ModuleBootstrapPlan<'a> {
     data: Vec<ActiveSegment<'a>>,
     element_dropped: Vec<bool>,
     data_dropped: Vec<bool>,
-    start: Option<u32>,
-    thread_globals: Option<u32>,
+    init_memory: Option<u32>,
+    init_addresses: Option<u32>,
     source: [u8; 32],
     limits: BootstrapLimits,
 }
@@ -55,8 +57,8 @@ pub struct FrozenModuleBootstrap {
     data: Vec<Initializer>,
     element_dropped: Vec<bool>,
     data_dropped: Vec<bool>,
-    start: Option<u32>,
-    thread_globals: Option<u32>,
+    init_memory: Option<u32>,
+    init_addresses: Option<u32>,
     declarations: FrozenDeclarations,
     /// Module-state restore sets this after restoring globals/table baselines.
     pub done_global: u32,
@@ -73,14 +75,13 @@ impl<'a> ModuleBootstrapPlan<'a> {
             data: Vec::new(),
             element_dropped: Vec::new(),
             data_dropped: Vec::new(),
-            start: scan.start,
-            thread_globals: None,
+            init_memory: exported_step(scan, INIT_MEMORY_EXPORT)?,
+            init_addresses: exported_step(scan, INIT_ADDRESSES_EXPORT)?,
             source: scan.source_fingerprint(),
             limits,
         };
         let mut metadata = limits.metadata_bytes;
         let mut work = limits.work;
-        output.thread_globals = instance_globals::discover(scan, &mut metadata, &mut work)?;
         for payload in Parser::new(0).parse_all(scan.input()) {
             match payload? {
                 Payload::ElementSection(section) => {
@@ -227,7 +228,7 @@ impl<'a> ModuleBootstrapPlan<'a> {
         )?;
         for (name, index) in [
             (
-                wasm_posix_program_abi::abi::WPK_FORK_EXPORT_MODULE_BOOTSTRAP,
+                INIT_MEMORY_EXPORT,
                 first_function,
             ),
             (
@@ -249,12 +250,12 @@ impl<'a> ModuleBootstrapPlan<'a> {
             data,
             element_dropped: self.element_dropped,
             data_dropped: self.data_dropped,
-            start: self
-                .start
-                .map(|start| map.function_index(start))
+            init_memory: self
+                .init_memory
+                .map(|function| map.function_index(function))
                 .transpose()?,
-            thread_globals: self
-                .thread_globals
+            init_addresses: self
+                .init_addresses
                 .map(|function| map.function_index(function))
                 .transpose()?,
             declarations: FrozenDeclarations::new(
@@ -309,6 +310,24 @@ impl FrozenModuleBootstrap {
 pub(super) fn fills_table(element: &wasmparser::Element<'_>) -> bool {
     matches!(element.kind, ElementKind::Active { .. })
         && !matches!(element.items, ElementItems::Functions(_))
+}
+/// Whether the bootstrap does the work of the source's export of this name, so
+/// that the output must not have that export.
+pub(super) fn replaces_export(name: &str) -> bool {
+    matches!(name, INIT_MEMORY_EXPORT | INIT_ADDRESSES_EXPORT)
+}
+/// The function that the source exports as `name`, one of [`replaces_export`].
+fn exported_step(scan: &Scan<'_>, name: &str) -> Result<Option<u32>> {
+    let Some((_, kind, index)) = scan.exports.iter().find(|(export, _, _)| export == name) else {
+        return Ok(None);
+    };
+    let types = scan.types.as_ref();
+    let takes_nothing = *kind == ExternalKind::Func && {
+        let ty = types.get(types.core_function_at(*index)).unwrap().composite_type.unwrap_func();
+        ty.params().is_empty() && ty.results().is_empty()
+    };
+    ensure!(takes_nothing, "{name} must be a function without parameters or results");
+    Ok(Some(*index))
 }
 fn charge(metadata: &mut usize, bytes: usize) -> Result<()> {
     *metadata = metadata

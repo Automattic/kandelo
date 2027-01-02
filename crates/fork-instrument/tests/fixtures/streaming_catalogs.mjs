@@ -7,11 +7,15 @@ const callback = value => value + 10;
 const host = createForkHost(wide, { bind(imports) { Object.assign(imports.h, { callback }); } });
 function catalogued(run) {
   const entries = run.instance.exports;
-  assert.equal(entries.starts.value, 0, 'native start is deferred');
+  assert.equal(entries.starts.value, 0, 'an instance does not fill its memory');
   const functions = entries.__wpk_fork_function_catalog;
   assert.equal(functions.length, originalCount + 1, 'private helpers have no source function ordinal');
-  for (const [ordinal, name] of exports) assert.equal(functions.get(Number(ordinal)), entries[name], name);
-  assert.equal(functions.get(originalCount), entries.wpk_fork_module_bootstrap);
+  for (const [ordinal, name] of exports) {
+    // The bootstrap has taken the name, and calls the source's function.
+    if (name === '__wasm_init_memory') assert.notEqual(functions.get(Number(ordinal)), entries[name]);
+    else assert.equal(functions.get(Number(ordinal)), entries[name], name);
+  }
+  assert.equal(functions.get(originalCount), entries.__wasm_init_memory);
   assert.throws(() => functions.grow(1), RangeError);
   return run;
 }

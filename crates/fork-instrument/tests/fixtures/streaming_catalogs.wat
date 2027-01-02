@@ -15,4 +15,4 @@
     local.get $held ref.cast (ref $answer) call_ref $answer i32.const 42 i32.eq)
   (type $answer (func (result i32)))
   (func $start global.get $starts i32.const 1 i32.add global.set $starts)
-  (start $start))
+  (export "__wasm_init_memory" (func $start)))

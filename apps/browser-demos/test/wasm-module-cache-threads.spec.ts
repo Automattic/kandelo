@@ -6,15 +6,13 @@ import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import type { HostDiagnostic } from "../../../host/src/shared/host-diagnostic";
 import type { WasmModuleCacheStats } from "../../../host/src/kernel/wasm-module-cache";
 
-// The kernel worker compiles a program's thread-patched module once and
-// shares it with every thread of every process running those bytes. This
+// The kernel worker compiles a program once and shares the module with every
+// thread of every process running those bytes. This
 // runs that path in a real browser: a shell starts three concurrent
 // test-pthread processes, each of which creates and joins one thread.
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dashPath = resolveBinary("programs/dash.wasm");
-// test-pthread has a start section, so the thread patch rewrites its bytes
-// and its threads run a module compiled separately from the program's.
 const pthreadPath = resolve(__dirname, "../../../examples/test-pthread.wasm");
 
 type TestResult = {
@@ -48,7 +46,7 @@ const SCRIPT = [
   "wait $c || exit 13",
 ].join("\n");
 
-test("processes running the same bytes share one thread module", async ({
+test("the threads of processes running the same bytes share one module", async ({
   page,
 }) => {
   const dashBytes = Array.from(await readFile(dashPath));
@@ -77,13 +75,7 @@ test("processes running the same bytes share one thread module", async ({
   expect(result.stdout.match(/^PASS$/gm), result.combined).toHaveLength(3);
 
   const stats = result.wasmModuleCacheStats!;
-  // dash, test-pthread, and test-pthread's thread module: one compilation
-  // each. Forks inherit dash's module, the second and third exec reuse the
-  // program module, and their threads reuse the first process's thread module.
-  expect(stats).toMatchObject({
-    compiles: 3,
-    compileFailures: 0,
-    threadCompiles: 1,
-  });
-  expect(stats.threadHits + stats.threadJoins).toBe(2);
+  // dash and test-pthread: one compilation each. Forks inherit dash's module,
+  // the second and third exec reuse the other one, and so do the threads.
+  expect(stats).toMatchObject({ compiles: 2, compileFailures: 0 });
 });

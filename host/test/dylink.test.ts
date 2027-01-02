@@ -63,11 +63,10 @@ function hasCompiler(compiler = "wasm32posix-cc"): boolean {
 }
 
 /**
- * Build a shared Wasm library from C source, with a Wasm export for each symbol.
+ * Build a shared Wasm library from C source, to read its facts.
  *
- * WHY it runs the linker itself: the SDK's libraries name their symbols only in
- * the index that libc reads. Without libc, these tests look them up among the
- * exports.
+ * WHY it runs the linker itself: the SDK adds the index that libc reads and its
+ * table slots, which would be among the facts.
  */
 function buildSharedLib(
   source: string,
@@ -434,15 +433,14 @@ describe.skipIf(!hasCompiler())("the reader's facts of a library", () => {
 
 describe("a new library", () => {
   it("gets cleared memory and slots of its own, and is relocated once", () => {
-    // Its start fills memory, and its relocations add an address.
+    // One export fills its memory, and its relocations add an address.
     const bytes = buildDylinkWat(`(module
       (import "env" "memory" (memory 1 100 shared))
       (import "env" "__memory_base" (global $memory i32))
       (import "env" "__table_base" (global $table i32))
       (import "env" "__indirect_function_table" (table 1 funcref))
-      (func $start (export "__wasm_init_memory")
+      (func (export "__wasm_init_memory")
         global.get $memory global.get $memory i32.load i32.const 7 i32.add i32.store)
-      (start $start)
       (func (export "__wasm_apply_data_relocs")
         global.get $memory global.get $memory i32.load i32.const 100 i32.add i32.store)
       (func (export "read") (result i32) global.get $memory i32.load)
@@ -718,8 +716,7 @@ describe("a library in a vfork child, on its parent's memory", () => {
   it("writes nothing there", () => {
     const { library } = takeOver("borrowed-no-writes", `(module ${memory}
       (func $write (param i32) global.get $base local.get 0 i32.store)
-      (func $start (export "__wasm_init_memory") i32.const 91 call $write)
-      (start $start)
+      (func (export "__wasm_init_memory") i32.const 91 call $write)
       (func (export "__wasm_apply_data_relocs") i32.const 92 call $write)
       (func (export "read") (result i32) global.get $base i32.load))`);
     expect(call(library!, "read")).toBe(77);
@@ -728,14 +725,14 @@ describe("a library in a vfork child, on its parent's memory", () => {
   it("is refused if it would", () => {
     expect(takeOver("borrowed-active-data", `(module ${memory} (data (i32.const 4096) "\\01\\00\\00\\00"))`).caught)
       .toContain("borrowed replay requires passive data segments");
-    expect(takeOver("borrowed-unknown-start", `(module ${memory}
+    expect(takeOver("borrowed-start", `(module ${memory}
       (func $start global.get $base i32.const 93 i32.store) (start $start))`).caught)
-      .toContain("cannot suppress unrecognized start function");
+      .toContain("it has a start section");
   });
 });
 
 describe("thread-local variables", () => {
-  /** Like wasm-ld's: the start puts the loading thread's block at 8. */
+  /** Like wasm-ld's: what fills the memory puts the loading thread's block at 8. */
   const library = (name: string, ptr: "i32" | "i64", at = 8) => buildDylinkWat(`(module
     (import "env" "memory" (memory ${ptr === "i64" ? "i64 " : ""}1 100 shared))
     (import "env" "__memory_base" (global $memory ${ptr}))
@@ -744,13 +741,12 @@ describe("thread-local variables", () => {
     (global (export "__tls_align") ${ptr} (${ptr}.const 4))
     (func $init (export "__wasm_init_tls") (param ${ptr})
       local.get 0 global.set $base local.get 0 i32.const 42 i32.store)
-    (func $start
+    (func (export "__wasm_init_memory")
       global.get $memory i32.load i32.eqz
       if
         global.get $memory i32.const 2 i32.store
         global.get $memory ${ptr}.const ${at} ${ptr}.add call $init
       end)
-    (start $start)
     (func (export "get") (result i32) global.get $base i32.load)
     (func (export "set") (param i32) global.get $base local.get 0 i32.store))`,
   name, undefined, 0, 16, ptr === "i64" ? ["--enable-memory64"] : []);
@@ -825,7 +821,7 @@ describe("a program that can fork", () => {
     const owner = createTestForkActivationOwner(), process = loaderProcess();
     const { load } = process.thread(withOwner(owner.owner));
     expect(() => load("failed.so", instrumented("registered-failed",
-      '(func $start (export "trap") unreachable) (start $start)', 16))).toThrow(WebAssembly.RuntimeError);
+      '(func (export "__wasm_init_memory") unreachable)', 16))).toThrow(WebAssembly.RuntimeError);
     expect(owner.registered).toHaveLength(1);
     expect([owner.unregistered, process.mapped.size]).toEqual([[1], 0]);
   });
@@ -965,9 +961,9 @@ describe("side modules loaded while another thread grows the memory", () => {
     }
   }
 
-  // The start adds to memory and to a global no export shows, so a second
+  // What fills the memory adds to it and to a global no export shows, so a second
   // run, or a run in an instance that is not the kept one, would be seen.
-  const startModule = (name: string, start: string, more = "") => buildDylinkWat(`
+  const fillingModule = (name: string) => buildDylinkWat(`
     (module
       (import "env" "memory" (memory 1 100 shared))
       (import "env" "tick" (func $tick (result i32)))
@@ -975,58 +971,50 @@ describe("side modules loaded while another thread grows the memory", () => {
       (import "env" "__indirect_function_table" (table 1 funcref))
       (import "env" "__table_base" (global $table i32))
       (global $private (mut i32) (i32.const 0))
-      (func ${start}
+      (func (export "__wasm_init_memory")
         global.get $base global.get $base i32.load i32.const 1 i32.add i32.store
         global.get $private i32.const 1 i32.add global.set $private)
-      (start $start)
-      (func $private_value ${more} (result i32) global.get $private)
+      (func $private_value (export "private_value") (result i32) global.get $private)
       (elem (global.get $table) $private_value))
   `, name, undefined, 1, 4);
 
-  for (const [name, start] of [
-    ["wasm-ld's exported start", `$start (export "__wasm_init_memory")`],
-    ["a start that is not exported", "$start"],
-  ] as const) {
-    for (const overlaps of [0, 1, PAGES - 1]) {
-      it(`runs ${name} once, in the kept instance, after ${overlaps} overlapping grows`, async () => {
-        const bytes = startModule(`raced-${start.length}-${overlaps}`, start, `(export "private_value")`);
-        const { library, exports, options, resolved, pages } = await load(bytes, overlaps);
-        expect(resolved).toBeGreaterThan(overlaps);
-        expect(pages).toBe(1 + overlaps);
-        expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
-        expect(exports.private_value!()).toBe(1);
-        expect(options.table.get(library.tableBase)).toBe(exports.private_value);
-      });
-    }
-  }
-
-  it("defers the start of a module that exports nothing", async () => {
-    const { library, options } = await load(startModule("raced-no-exports", "$start"), 1);
+  it.each([0, 1, PAGES - 1])("fills the memory once, in the kept instance, after %i overlapping grows", async (overlaps) => {
+    const { library, exports, options, resolved, pages } = await load(fillingModule(`raced-${overlaps}`), overlaps);
+    expect(resolved).toBeGreaterThan(overlaps);
+    expect(pages).toBe(1 + overlaps);
     expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
+    expect(exports.private_value!()).toBe(1);
+    expect(options.table.get(library.tableBase)).toBe(exports.private_value);
   });
 
-  it("still fails when the start function traps", async () => {
+  it("still fails when filling the memory traps", async () => {
     const bytes = buildDylinkWat(`
       (module (import "env" "memory" (memory 1 100 shared))
         (import "env" "tick" (func (result i32)))
-        (func $start unreachable) (start $start))
-    `, "raced-trapping-start");
+        (func (export "__wasm_init_memory") unreachable))
+    `, "raced-trapping");
     await expect(load(bytes, 1)).rejects.toThrow(WebAssembly.RuntimeError);
   });
 
   it.skipIf(!hasCompiler())("initializes a compiled library's data and thread-local storage once", async () => {
-    const bytes = buildSharedLib(`
+    const source = join(tmpdir(), "wasm-dylink-test", "raced-compiled-side.c"), out = source.replace(".c", ".so");
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, `
       extern int tick(void);
       static int counter = 41;
       __thread int per_thread = 7;
       int next(void) { return ++counter + tick(); }
       int thread_value(void) { return ++per_thread; }
-    `, "raced-compiled-side");
-    const { exports, resolved, pages } = await load(bytes, PAGES - 1);
+    `);
+    execFileSync("wasm32posix-cc", ["-shared", "-fPIC", "-O2", source, "-o", out], { stdio: "pipe" });
+    const { library, options, resolved, pages } = await load(new Uint8Array(readFileSync(out)), PAGES - 1);
     expect(resolved).toBeGreaterThan(PAGES - 1);
     expect(pages).toBe(PAGES);
-    expect(exports.next!()).toBe(47);
-    expect(exports.thread_value!()).toBe(8);
+    // The SDK's library offers its functions in table slots: these two and the
+    // one that would run constructors.
+    const answers = Array.from({ length: library.tableSize }, (_, slot) =>
+      (options.table.get(library.tableBase + slot) as () => unknown)());
+    expect(new Set(answers)).toEqual(new Set([undefined, 47, 8]));
   });
 
   it("wraps a fork-instrumented module's imports again for each instance", async () => {

@@ -195,16 +195,7 @@ describe("the rewriter Worker", () => {
     // Everything else about the program keeps to its own bytes.
     expect(new Uint8Array(bytes)).toEqual(PROGRAM);
     expect(wasmModuleImports(module).map(({ name }) => name)).toEqual(["memory", "__channel_base"]);
-    // Threads run the same module when there is nothing to patch for them.
-    expect(await cache.threadModule(cache.sharedProgramImage(bytes), (same) => same)).toBe(module);
     expect(cache.stats().compiles).toBe(1);
-  });
-
-  it("rewrites the thread module of a program that has one", async () => {
-    const { service: checks } = service();
-    const cache = new WasmModuleCache({ rewrite: (image) => checks.rewrite(image) });
-    const thread = await cache.threadModule(LIBRARY.slice().buffer, () => PROGRAM.slice().buffer);
-    spinRetired(thread);
   });
 
   it("rewrites a shared library for the channel of whoever runs it", async () => {

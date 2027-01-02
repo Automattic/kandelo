@@ -6091,6 +6091,13 @@ way to do each of these:
   named the owner of a library that was half open (`DLOPEN_OWNER_OFFSET_*`). A
   library that has constructors and no row for them in its symbol index is
   refused.
+- **Filling memory:** a module has no start section. Its export
+  `__wasm_init_memory` fills its memory, and the host calls it once, when a
+  program starts or a library is new in a process. Fork instrumentation puts its
+  version under the same name, in place of `wpk_fork_module_bootstrap`. A library
+  whose addresses have to be computed exports `__wasm_init_addresses`, which the
+  host calls for every instance. A program or library with a start section is
+  refused.
 - **The kernel's list of libraries** (request 608): a library is added or taken
   away with one request, and never changes. A Worker reads only what is newer
   than what it knows. Names, needed libraries and bindings are not in it: every

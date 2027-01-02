@@ -36,7 +36,7 @@ fn frames(module: &std::path::Path) -> serde_json::Value {
             else throw new Error(`unexpected ${entry.kind} ${entry.name}`);
         }
         const instance = new WebAssembly.Instance(module, imports);
-        instance.exports.wpk_fork_module_bootstrap?.();
+        instance.exports.__wasm_init_memory?.();
         instance.exports.outer();
         const frames = [...stack.matchAll(/at (?:[^\s]+\.)?(inner|outer) .*wasm-function\[\d+\]:0x([a-f0-9]+)/g)]
             .map(([,name,pc]) => ({ name, pc: parseInt(pc, 16) }));
@@ -586,7 +586,7 @@ fn outer_pc(module: &std::path::Path) -> u64 {
             else throw new Error(`unexpected ${entry.kind} ${entry.name}`);
         }
         const instance = new WebAssembly.Instance(module, imports);
-        instance.exports.wpk_fork_module_bootstrap?.();
+        instance.exports.__wasm_init_memory?.();
         instance.exports.outer();
         const frame = /at (?:[^\s]+\.)?outer .*wasm-function\[\d+\]:0x([a-f0-9]+)/.exec(stack);
         if (!frame) throw new Error(stack);

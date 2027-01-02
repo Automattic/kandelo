@@ -911,7 +911,24 @@ pub mod abi {
     pub const WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE: &str = "__wpk_fork_ref_exn_throw_recipe";
     pub const WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT: &str = "__wpk_fork_ref_exn_throw_slot";
 
-    pub const WPK_FORK_EXPORT_MODULE_BOOTSTRAP: &str = "wpk_fork_module_bootstrap";
+    /// Fills the memory of a program or library: its data, and what wasm-ld's
+    /// start function did. The host calls it once, before anything else runs:
+    /// after a program started (`spawn`, `exec`), or when a library is new in a
+    /// process. Never in a thread, a forked child or a `vfork` child: their memory
+    /// is in use. No guard in the program can know that, so it is the host's rule.
+    ///
+    /// Fork instrumentation puts its own version under this name, which also
+    /// fills the function table: the host has to see every change of the table.
+    ///
+    /// A module without such data has no such export. None has a start section,
+    /// which an engine would run for every instance.
+    pub const INIT_MEMORY_EXPORT: &str = "__wasm_init_memory";
+    /// Computes the addresses in the globals of a library, which depend on where
+    /// it was put. The host calls it for every instance, before the one above.
+    /// Fork instrumentation does this in the exports for the instances that need
+    /// it.
+    pub const INIT_ADDRESSES_EXPORT: &str = "__wasm_init_addresses";
+
     pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
     /// Applies only the module's table baseline (its converted element
     /// segments), once, as fork restore does. A fork child calls it before
@@ -1147,6 +1164,8 @@ pub mod abi {
         },
     ];
 
+    /// The exports that only fork instrumentation makes, so any of them shows it.
+    /// Such a module also has [`INIT_MEMORY_EXPORT`], which others have too.
     pub const WPK_FORK_REQUIRED_EXPORTS: &[ProgramArtifactExport] = &[
         ProgramArtifactExport {
             name: WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE,
@@ -1186,11 +1205,6 @@ pub mod abi {
         ProgramArtifactExport {
             name: WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT,
             params: &[I32],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_MODULE_BOOTSTRAP,
-            params: &[],
             results: &[],
         },
         ProgramArtifactExport {

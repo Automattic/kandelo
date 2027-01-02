@@ -64,7 +64,7 @@ fn a_library_says_where_it_goes_and_what_it_needs() {
     // By import: a direct weak one, data, and a provided module's.
     assert_eq!(facts["bindings"], json!([[1, 1 | 0x80], [2, 3], [3, 1]]));
     assert_eq!(facts["exports"], json!([["f", 0, 1], ["again", 0, 0], ["tls", 3, 0]]));
-    assert_eq!((&facts["activeSegment"], &facts["start"]), (&Value::Null, &Value::Null));
+    assert_eq!(facts["activeSegment"], Value::Null);
     assert_eq!((&facts["program"]["ptrWidth"], &facts["program"]["canFork"]), (&json!(4), &json!(false)));
 }
 
@@ -100,44 +100,11 @@ fn a_file_that_no_loader_can_map_is_refused() {
     assert!(read(&b"\x7fELF"[..], None).is_err());
 }
 
-/// Apply the edits as the host does.
-fn edited(module: &[u8], start: &Value) -> Vec<u8> {
-    let (mut out, mut at) = (Vec::new(), 0);
-    for edit in start["edits"].as_array().unwrap() {
-        let place = |index: usize| edit[index].as_u64().unwrap() as usize;
-        out.extend(&module[at..place(0)]);
-        out.extend(edit[2].as_array().unwrap().iter().map(|byte| byte.as_u64().unwrap() as u8));
-        at = place(1);
-    }
-    out.extend(&module[at..]);
-    out
-}
-
 #[test]
-fn a_start_function_becomes_an_export() {
-    let body = r#"(memory 1) (func $init) (func $other) (start $init) (data "ab")"#;
-    for (exports, export, initializes, deferred) in [
-        (r#"(export "first" (func $init)) (export "__wasm_init_memory" (func $init))"#, json!("first"), true, "first"),
-        (r#"(export "x" (func $other)) (export "__kandelo_deferred_start" (func $other))"#, Value::Null, false,
-            "__kandelo_deferred_start_"),
-        ("", Value::Null, false, "__kandelo_deferred_start"),
-    ] {
-        let module = library(&[], &format!("{body} {exports}"));
-        let start = &facts(&module)["start"];
-        assert_eq!((&start["export"], &start["initializesMemory"]), (&export, &json!(initializes)));
-        assert_eq!((&start["function"], &start["deferred"]), (&json!(0), &json!(deferred)));
-        let without = edited(&module, start);
-        let mut names = Vec::new();
-        for payload in wasmparser::Parser::new(0).parse_all(&without) {
-            match payload.unwrap() {
-                wasmparser::Payload::StartSection { .. } => panic!("a start section is left"),
-                wasmparser::Payload::ExportSection(section) => names.extend(
-                    section.into_iter().map(|export| export.unwrap()).filter(|export| export.index == 0)
-                        .map(|export| export.name.to_owned())),
-                _ => {}
-            }
-        }
-        assert!(names.contains(&deferred.to_owned()), "{names:?}");
+fn a_start_section_is_refused() {
+    let refusals = facts(&library(&[], &format!("(func $init) (start $init) {INDEX}")))["refusals"].clone();
+    for refusal in refusals.as_array().unwrap() {
+        assert!(refusal.as_str().unwrap().contains("rebuild it with the current SDK"));
     }
 }
 

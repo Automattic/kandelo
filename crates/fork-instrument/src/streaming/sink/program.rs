@@ -441,9 +441,6 @@ impl<'s, 'a> Program<'s, 'a> {
                 store.execute("UPDATE sink_function SET escaping=1 WHERE id=?", [function])?;
             }
         }
-        if let Some(function) = scan.start {
-            store.execute("UPDATE sink_function SET escaping=1 WHERE id=?", [function])?;
-        }
         let mut query = store
             .db
             .prepare("SELECT id,escaping FROM sink_function ORDER BY id")?;

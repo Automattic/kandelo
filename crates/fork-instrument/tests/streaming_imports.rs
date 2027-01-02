@@ -70,7 +70,6 @@ const SOURCE: &str = r#"(module
     end
     call $value global.get $localGlobal i32.add
     memory.size $localMemory i32.add table.size $localTable i32.add)
-  (func $start call $work drop) (start $start)
   (export "work" (func $work)) (export "oldValue" (func $value))
   (export "table" (table $localTable)) (export "oldTable" (table 0))
   (export "memory" (memory $localMemory)) (export "oldMemory" (memory 0))
@@ -101,7 +100,6 @@ fn frozen_imports_preserve_import_prefixes_and_shift_every_defined_space() {
         let expected = if name.starts_with("old") { 0 } else { 2 };
         assert_eq!(*index, expected, "{name}: {kind:?}");
     }
-    assert_eq!(scan.start, Some(3));
     assert_eq!(scan.functions[2].name.as_deref(), Some("work"));
     assert_eq!(scan.elements[0].items, [ValueProof::Function(2)]);
     assert_eq!(scan.elements[0].active, Some((2, Some(0))));
@@ -207,14 +205,14 @@ fn frozen_imports_reject_wrong_original_input_and_invalid_indices() {
 }
 
 #[test]
-fn frozen_function_imports_execute_with_the_original_export_and_start_indices() {
+fn frozen_function_imports_execute_with_the_original_export_indices() {
     let input = wat::parse_str(
         r#"(module
       (type $t (func (result i32))) (type (func))
       (import "old" "value" (func $old (type $t)))
       (global $state (mut i32) (i32.const 0))
       (func $work (export "work") (result i32) call $old global.get $state i32.add)
-      (func $start i32.const 7 global.set $state) (start $start))"#,
+      (func (export "set") i32.const 7 global.set $state))"#,
     )
     .unwrap();
     let scan = scan(&input).unwrap();
@@ -224,7 +222,7 @@ fn frozen_function_imports_execute_with_the_original_export_and_start_indices() 
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), bytes).unwrap();
     let result=std::process::Command::new("node").arg("-e").arg(
-      "const fs=require('fs'); const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const i=new WebAssembly.Instance(m,{old:{value:()=>35},new:{function:()=>1000}});if(i.exports.work()!==42)process.exit(1);"
+      "const fs=require('fs'); const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const i=new WebAssembly.Instance(m,{old:{value:()=>35},new:{function:()=>1000}});i.exports.set();if(i.exports.work()!==42)process.exit(1);"
     ).arg(file.path()).output().unwrap();
     assert!(
         result.status.success(),

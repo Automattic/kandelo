@@ -220,6 +220,9 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 expected_abi_contract_digest: contract,
                 required_exports: &[],
                 forbidden_exports: &[],
+                // A file without an ABI version is no program of Kandelo, but may be
+                // data of one, such as a module in an npm package.
+                allows_start_section: wasm_artifact::read_abi_version(&bytes).is_none(),
                 forbid_fork_instrumentation: disabled,
                 fork_contract: wasm_artifact::policy::ForkContractCheck::Skip,
             };
@@ -665,6 +668,17 @@ mod tests {
     fn an_image_with_no_wasm_and_no_declarations_passes() {
         let fs = image_with(&[(b"/readme", b"not a module")]);
         assert_eq!(check_wasm_artifacts(&fs, 44, None, &[]), Ok(()));
+    }
+
+    #[test]
+    fn only_a_program_of_kandelo_must_have_no_start_section() {
+        // A start function, and in the program also `__abi_version`, which is 57.
+        let data = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x08\x01\0\x0a\x04\x01\x02\0\x0b";
+        let program = b"\0asm\x01\0\0\0\x01\x08\x02\x60\0\0\x60\0\x01\x7f\x03\x03\x02\0\x01\
+            \x07\x11\x01\x0d__abi_version\0\x01\x08\x01\0\x0a\x09\x02\x02\0\x0b\x04\0\x41\x39\x0b";
+        assert_eq!(check_wasm_artifacts(&image_with(&[(b"/module.wasm", data)]), 57, None, &[]), Ok(()));
+        let error = check_wasm_artifacts(&image_with(&[(b"/program", program)]), 57, None, &[]).unwrap_err();
+        assert!(failures_of(&error)[0].contains("start section"), "{error:?}");
     }
 
     /// A declaration naming a path the image does not contain is a failure,

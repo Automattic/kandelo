@@ -1,0 +1,79 @@
+cmd/link: Let Kandelo fill the memory of a Go program
+
+The linker wrote a start section, which copies a program's data into its
+memory. An engine runs that for each instance, so also for the instance
+of each new thread, whose memory is in use. Kandelo therefore took the
+start section out of a copy of the program, and compiled that a second
+time for threads.
+
+Export the same function as __wasm_init_memory instead. Kandelo calls it
+once, when the program starts, as it does for all programs of ABI 57. It
+refuses a program that has a start section.
+
+This patch lives with the rest of the Kandelo port and goes when the
+port does.
+
+diff --git a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
+index 9e715930..228d3ca1 100644
+--- a/src/cmd/link/internal/wasm/asm.go
++++ b/src/cmd/link/internal/wasm/asm.go
+@@ -882,9 +882,8 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 	segments := collectDataSegments()
+ 	var initMemoryFuncIdx uint32
+ 	if buildcfg.GOOS == "kandelo" {
+-		// The normal Kandelo thread loader strips Start before attaching to
+-		// live process memory. Use passive data so instantiation never
+-		// replays the initializer when spawning a secondary worker.
++		// Use passive data, so that a thread's instance, which attaches to
++		// live process memory, writes nothing there.
+ 		var body bytes.Buffer
+ 		writeUleb128(&body, 0) // locals
+ 		for i, seg := range segments {
+@@ -922,12 +921,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		writeMemorySec(ctxt, ldr)
+ 	}
+ 	writeGlobalSec(ctxt, ldr, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, dataAddressGlobals)
+-	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initTLSFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, cExports)
+-	if buildcfg.GOOS == "kandelo" {
+-		sizeOffset := writeSecHeader(ctxt, sectionStart)
+-		writeUleb128(ctxt.Out, uint64(initMemoryFuncIdx))
+-		writeSecSize(ctxt, sizeOffset)
+-	}
++	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initMemoryFuncIdx, initTLSFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, cExports)
+ 	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
+ 	if buildcfg.GOOS == "kandelo" {
+ 		sizeOffset := writeSecHeader(ctxt, sectionDataCount)
+@@ -1231,7 +1225,7 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ // writeExportSec writes the section that declares exports.
+ // Exports can be accessed by the WebAssembly host, usually JavaScript.
+ // The wasm_export_* functions and the linear memory get exported.
+-func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initTLSFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, cExports []wasmCExport) {
++func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initMemoryFuncIdx uint32, initTLSFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, cExports []wasmCExport) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionExport)
+ 	funcIndex := func(s loader.Sym) uint32 {
+ 		idx, ok := funcIndexes[ldr.SymValue(s)]
+@@ -1278,10 +1272,10 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		// table as __indirect_function_table. Linear memory is NOT exported
+ 		// here; it is imported from env.memory (see writeImportSec).
+ 		// The export count is entry(1) + WasmExports + __abi_version(1) +
+-		// __wasm_posix_thread_slots(1) +
++		// __wasm_posix_thread_slots(1) + __wasm_init_memory(1) +
+ 		// __heap_base(1) +
+ 		// __indirect_function_table(1).
+-		exportCount := 5 + len(ldr.WasmExports) + len(cExports)
++		exportCount := 6 + len(ldr.WasmExports) + len(cExports)
+ 		bootstrap := ldr.Lookup("wasm_export_cgo_thread_bootstrap", 0)
+ 		if bootstrap != 0 && ldr.AttrReachable(bootstrap) {
+ 			exportCount++
+@@ -1346,6 +1340,11 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		writeName(ctxt.Out, "__wasm_posix_thread_slots")   // pthread slot declaration
+ 		ctxt.Out.WriteByte(0x00)                           // func export
+ 		writeUleb128(ctxt.Out, uint64(threadSlotsFuncIdx)) // funcidx
++		// Kandelo calls this once, when the program starts. Not a start
++		// section: an engine runs that for each thread's instance too.
++		writeName(ctxt.Out, "__wasm_init_memory")
++		ctxt.Out.WriteByte(0x00)
++		writeUleb128(ctxt.Out, uint64(initMemoryFuncIdx))
+ 		if initTLSFuncIdx != 0 {
+ 			writeName(ctxt.Out, "__wasm_init_tls")
+ 			ctxt.Out.WriteByte(0x00)

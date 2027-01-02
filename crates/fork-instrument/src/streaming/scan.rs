@@ -98,7 +98,6 @@ pub struct Scan<'a> {
     pub elements: Vec<ElementSummary>,
     pub table_initializers: Vec<ValueProof>,
     pub exports: Vec<(String, ExternalKind, u32)>,
-    pub start: Option<u32>,
     pub data_segments: u32,
     pub custom_sections: Vec<(&'a str, Range<usize>)>,
     pub code_range: Option<Range<usize>>,
@@ -157,7 +156,6 @@ pub fn scan(input: &[u8]) -> Result<Scan<'_>> {
     let mut exports = Vec::new();
     let mut names = BTreeMap::new();
     let mut custom_sections = Vec::new();
-    let mut start = None;
     let mut data_segments = 0;
     let mut code_range = None;
     let mut operators = 0;
@@ -269,7 +267,10 @@ pub fn scan(input: &[u8]) -> Result<Scan<'_>> {
                     exports.push((e.name.into(), e.kind, e.index));
                 }
             }
-            Payload::StartSection { func, .. } => start = Some(func),
+            Payload::StartSection { .. } => bail!(
+                "the module has a start section, which would fill its memory again in every thread \
+                 and forked child; link it again with the current SDK"
+            ),
             Payload::DataSection(section) => data_segments = section.count(),
             Payload::CodeSectionStart { range, .. } => code_range = Some(range),
             Payload::CustomSection(section) => {
@@ -308,7 +309,6 @@ pub fn scan(input: &[u8]) -> Result<Scan<'_>> {
         elements,
         table_initializers,
         exports,
-        start,
         data_segments,
         custom_sections,
         code_range,

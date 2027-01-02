@@ -15859,7 +15859,8 @@ fn wasm_artifact_policy_failures_with_extensions(
     // The kernel is a host-adapter module, not a user process. Every other
     // executable/side module uses the shared process import audit, including
     // cache admission and direct installation, before publication.
-    if required_exports != wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS {
+    let is_kernel = required_exports == wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
+    if !is_kernel {
         match crate::package_imports::failures_with_extensions(bytes, &crate::repo_root(), supported) {
             Ok(import_failures) => failures.extend(import_failures),
             Err(error) => failures.push(format!("process import audit: {error}")),
@@ -15909,6 +15910,15 @@ fn wasm_artifact_policy_failures_with_extensions(
                 "could not validate the side-module __abi_version export: {error}"
             )),
         }
+    }
+
+    // WHY not the kernel: its instances share one memory from the start, and
+    // wasm-ld's guard in it lets the first one fill it.
+    if facts.native_start_count != 0 && !is_kernel && !facts.has_fork_artifact_surface() {
+        failures.push(format!(
+            "has a start section instead of the export {}",
+            wasm_posix_shared::abi::INIT_MEMORY_EXPORT,
+        ));
     }
 
     if !disabled {

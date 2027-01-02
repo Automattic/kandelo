@@ -219,7 +219,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     // Restarts the module's retention window from here.
     wasmModules.released(image.programModule);
     sharedLibraries.released(image.libraries);
-    this.threads.forgetModule(pid);
   }
 
   /**
@@ -353,7 +352,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         return lifecycle.respondError(
           requestId, `failed to unregister unknown pid ${pid}: ${formatHostErrorDiagnostic(error)}`);
       }
-      this.threads.forgetModule(pid);
     }
     lifecycle.respond(requestId, true);
   }

@@ -29,7 +29,7 @@ import {
   MEMORY_GROUP_MODULE,
 } from "../generated/program-extensions";
 import { LIBRARY_ROLES, type LibraryContract, type LibraryRole } from "./program-facts";
-import { WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../generated/abi";
+import { INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT, WPK_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../generated/abi";
 import type { WasmFunctionImportType } from "../shared/constants";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -40,11 +40,11 @@ import {
   libraryFacts, libraryImageOf, registerLibraryImageReflection, releaseLibraryFacts,
 } from "./library-image";
 import {
-  libraryRefusal, registerLibraryReflection, withoutStart,
+  libraryRefusal, registerLibraryReflection,
   type LibraryBinding, type LibraryFacts,
 } from "./library-facts";
 import { wasmModuleImports } from "./wasm-module-reflection";
-import { instancesCanMissGrows, instantiateOnProcessMemory } from "./instance-memory-size";
+import { instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 // The SDK's stack guard shares the executable's Wasm globals and trampoline,
@@ -197,26 +197,20 @@ function bindGroupedSideModule(
   name: string,
   instance: WebAssembly.Instance,
   binding: ResolvedGroupedSideModule,
-  replay: boolean,
 ): void {
   const root = instance.exports.__vm_root;
   const scratch = instance.exports.__vm_scratch;
   const replica = instance.exports.__vm_replica;
-  const sideInit = instance.exports.__vm_side_initialize;
   if (
     !(root instanceof WebAssembly.Global) || typeof root.value !== "number"
     || !(scratch instanceof WebAssembly.Global) || typeof scratch.value !== "number"
     || !(replica instanceof WebAssembly.Global) || typeof replica.value !== "number"
-    || typeof sideInit !== "function"
   ) {
     throw new Error(`${name}: grouped side module is missing its replica binding`);
   }
   root.value = binding.root;
   scratch.value = binding.scratch;
   replica.value = binding.replica;
-  // Replay already holds the parent's initialized bytes. Calling the original
-  // start again would rewrite passive data and TLS over that snapshot.
-  if (!replay) (sideInit as () => void)();
 }
 
 type WasmAddress = number | bigint;
@@ -627,13 +621,12 @@ function loadLibrary(
   const { metadata, functionImports, definedFunctionExports, instrumented } = facts;
   // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
   // here and wherever this file calls `compileGuestModule`.
-  const sourceModule = image?.module ?? compiled ?? compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
+  const module = image?.module ?? compiled ?? compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an exnref table; answer from its bytes.
   if (image) registerLibraryImageReflection(image);
-  else registerLibraryReflection(sourceModule, facts);
-  const borrowsMemory = memoryOwnership === "borrowed";
-  if (borrowsMemory) {
+  else registerLibraryReflection(module, facts);
+  if (memoryOwnership === "borrowed") {
     if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
       throw new Error(`${name}: borrowed replay requires Shared Memory`);
     }
@@ -644,20 +637,7 @@ function loadLibrary(
         `${name}: borrowed replay requires passive data segments; segment ${facts.activeSegment} is not`,
       );
     }
-    // So does a start function. The process already has the memory that
-    // wasm-ld's `__wasm_init_memory` made, so that one is left out. Any other
-    // is refused, because its effects are not known.
-    if (facts.start && !facts.start.initializesMemory) {
-      throw new Error(
-        `${name}: borrowed replay cannot suppress unrecognized start function `
-        + `${facts.start.function}; expected exported __wasm_init_memory`,
-      );
-    }
   }
-  const borrowsStart = borrowsMemory && facts.start !== null;
-  const module = borrowsStart ? compileGuestModule(withoutStart(wasmBytes, facts.start!), name) : sourceModule;
-  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
-  if (borrowsStart) registerLibraryReflection(module, facts);
   const moduleImports = wasmModuleImports(module);
   const needed = options.dependencies(name, metadata.neededDynlibs.length);
   const bindings = options.bindings(name, facts.bindings, place !== undefined, metadata.weakImports);
@@ -914,27 +894,16 @@ function loadLibrary(
         return link(created);
       }
     };
-    const instantiate = (): WebAssembly.Instance => {
-      // A group's memory has its whole extent from the start on affected engines.
-      if (!(memory instanceof WebAssembly.Memory)) return create(module);
-      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
-      // The process's other threads may grow its memory meanwhile, and the
-      // instance is then created again. That fills the module's own table
-      // slots again, now from the instance that is kept, and only that one
-      // runs the start function. Fork instrumentation and a borrowed replay
-      // leave no start section.
-      const deferred = instancesCanMissGrows && !borrowsStart ? facts.start : null;
-      const repeatable = deferred ? compileGuestModule(withoutStart(wasmBytes, deferred), name) : module;
-      const created = instantiateOnProcessMemory(memory, ptrWidth, () => create(repeatable));
-      if (deferred) {
-        noteProcessMemoryInstance(created);
-        (created.exports[deferred.deferred] as () => void)();
-      }
-      return created;
-    };
-    const instance = instantiate();
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+    // The process's other threads may grow its memory meanwhile, and the
+    // instance is then created again. That fills the module's own table slots
+    // again, now from the instance that is kept, and runs nothing: no module has
+    // a start section. A group's memory has its whole extent from the start on
+    // affected engines.
+    const instance = memory instanceof WebAssembly.Memory
+      ? instantiateOnProcessMemory(memory, ptrWidth, () => create(module)) : create(module);
     self.instance = instance;
-    if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, place !== undefined);
+    if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding);
     noteProcessMemoryInstance(instance);
     activation?.register(instance);
     const run = (exportName: string): void => {
@@ -942,16 +911,13 @@ function loadLibrary(
       if (typeof entry === "function") (entry as () => void)();
     };
     if (activation?.restoresTable) run(WPK_FORK_EXPORT_MODULE_TABLE_BASELINE);
+    // With fork instrumentation, the exports for each kind of instance do this.
+    if (!activation) run(INIT_ADDRESSES_EXPORT);
     // No program code runs in these two functions, so nothing in them can fork,
     // start a thread or open a library. WHY only for a new library: the memory
     // of a known one has what they wrote, and what the program wrote since.
     if (!place) {
-      if (activation) {
-        if (typeof instance.exports[WPK_FORK_EXPORT_MODULE_BOOTSTRAP] !== "function") {
-          throw new Error(`${name}: fork activation is missing its module bootstrap`);
-        }
-        run(WPK_FORK_EXPORT_MODULE_BOOTSTRAP);
-      }
+      run(INIT_MEMORY_EXPORT);
       for (const [importModule, functions] of bindings.localFunctions) {
         for (const [importName, { address, exportName }] of functions) {
           if (definedFunctionExports.has(exportName)
@@ -997,8 +963,8 @@ function loadLibrary(
  * Give the instance its thread's thread-local block, and return the block's
  * address, or undefined for a library that has no thread-local variables.
  *
- * The start function of a threaded library, or its bootstrap, puts the block of
- * the thread that loads it into the library's own memory. A fork child's copied
+ * What fills the memory of a new library also puts the block of the thread that
+ * loads it there, into the library's own memory. A fork child's copied
  * memory says that this was done, so there the address comes from the list. WHY
  * not `__wasm_init_tls` in that child: it would write the first values over live
  * variables, the C++ unwinder's among them.

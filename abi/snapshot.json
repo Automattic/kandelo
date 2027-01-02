@@ -7694,12 +7694,6 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_bootstrap",
-          "params": [],
-          "results": []
-        },
-        {
-          "kind": "func",
           "name": "wpk_fork_module_state_finish_restore",
           "params": [
             "i32"

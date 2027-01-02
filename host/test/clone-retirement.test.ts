@@ -293,13 +293,12 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.retire();
   });
 
-  it(`${host} actual clone of a later thread asks the kernel only when it may answer (${ptrWidth})`, async () => {
+  it(`${host} actual clone asks the kernel only when it may answer (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     const { simulateMessage } = r.createWorker.mock.results[0].value;
     simulateMessage.call(r.createWorker.mock.results[0].value, { type: "thread_ready", pid: 41, tid: 73 });
     await r.pending;
-    // The program's module for threads is there now, so nothing has to be waited for.
     void r.launch(74, 2);
     await vi.waitFor(() => expect(r.createWorker).toHaveBeenCalledTimes(2));
     expect(r.refusedEntries).toBe(0);

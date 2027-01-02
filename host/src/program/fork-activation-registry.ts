@@ -1,4 +1,5 @@
 import {
+  INIT_MEMORY_EXPORT,
   WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
   WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
   WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
@@ -30,7 +31,6 @@ import type {
 } from "./process-libraries";
 import { ForkReferences } from "./fork-references";
 
-export const FORK_MODULE_BOOTSTRAP_EXPORT = "wpk_fork_module_bootstrap";
 export const FORK_MODULE_STATE_SAVE_EXPORT = "wpk_fork_module_state_save";
 export const FORK_MODULE_STATE_RESTORE_EXPORT = "wpk_fork_module_state_restore";
 export const FORK_MODULE_STATE_FINISH_RESTORE_EXPORT =
@@ -154,7 +154,7 @@ export function forkActivationRegistrationFromInstance(options: {
 }): ForkActivationRegistration {
   const { activationId, instance, exceptionProvider } = options;
   assertActivationId(activationId);
-  const bootstrap = requireExportFunction(instance, FORK_MODULE_BOOTSTRAP_EXPORT);
+  const bootstrap = requireExportFunction(instance, INIT_MEMORY_EXPORT);
   // The core asks for these by name, first when the program forks.
   for (const name of [
     FORK_MODULE_STATE_SAVE_EXPORT, FORK_MODULE_STATE_RESTORE_EXPORT, FORK_MODULE_STATE_FINISH_RESTORE_EXPORT,

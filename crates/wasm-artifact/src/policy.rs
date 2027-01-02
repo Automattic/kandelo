@@ -65,6 +65,11 @@ pub struct ArtifactPolicy<'a> {
     pub expected_abi_contract_digest: Option<&'a [u8]>,
     pub required_exports: &'a [&'a str],
     pub forbidden_exports: &'a [&'a str],
+    /// Whether the file may have a start section, which no program of Kandelo has
+    /// ([`crate::fork_contract::start_failure`]). Kandelo's kernel has one: its
+    /// instances share one memory from the start, and wasm-ld's guard lets the
+    /// first one fill it.
+    pub allows_start_section: bool,
     /// Whether *any* fork-instrumentation surface is itself a failure, used for
     /// artifacts that must be free of the transform.
     pub forbid_fork_instrumentation: bool,
@@ -243,6 +248,11 @@ pub fn describe_facts_policy_failures_with_extensions(
         ));
     }
 
+    // A WASI program has no threads and no fork, and other toolchains make it.
+    if !has_fork_surface && !policy.allows_start_section && !facts.is_relocatable_object && !crate::host_imports::is_wasi(facts) {
+        report.failures.extend(crate::fork_contract::start_failure(facts).map(|why| format!("the program cannot run: {why}")));
+    }
+
     let judge_contract = match policy.fork_contract {
         ForkContractCheck::Skip => false,
         ForkContractCheck::UnlessRelocatableObject => !facts.is_relocatable_object,
@@ -306,6 +316,17 @@ mod tests {
         assert!(report.is_acceptable(), "{:?}", report.failures);
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].contains("__abi_version"));
+    }
+
+    #[test]
+    fn a_start_section_must_be_allowed() {
+        // A function without parameters or results, which is the start.
+        let module = [&empty_module()[..], &[1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 4, 1, 2, 0, 0x0b]].concat();
+        for allows_start_section in [false, true] {
+            let policy = ArtifactPolicy { allows_start_section, ..ArtifactPolicy::default() };
+            let report = describe_artifact_policy_failures(&module, &policy);
+            assert_eq!(report.is_acceptable(), allows_start_section, "{:?}", report.failures);
+        }
     }
 
     #[test]

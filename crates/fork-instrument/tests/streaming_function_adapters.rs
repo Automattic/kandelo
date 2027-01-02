@@ -42,7 +42,6 @@ const INPUT: &str = r#"(module
   (global (export "boot_ref") funcref (ref.func $boot))
   (global (export "value_ref") funcref (ref.func $value))
   (func (export "work") (result i32) call $value call $keep i32.add global.get $state i32.add)
-  (start $boot)
   (export "boot" (func $boot)) (export "keep" (func $keep)) (export "value" (func $value)))"#;
 fn redirects() -> Vec<FunctionAdapter> {
     vec![
@@ -58,7 +57,7 @@ fn redirects() -> Vec<FunctionAdapter> {
 }
 
 #[test]
-fn removed_imports_preserve_start_exports_elements_and_constant_function_references() {
+fn removed_imports_preserve_exports_elements_and_constant_function_references() {
     let input = wat::parse_str(INPUT).unwrap();
     let scan = scan(&input).unwrap();
     for count in 0..5 {
@@ -97,7 +96,7 @@ fn removed_imports_preserve_start_exports_elements_and_constant_function_referen
           const module = new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));
           const instance = new WebAssembly.Instance(module, {old: {keep: () => 0}, new: Object.fromEntries(Array.from({length:4}, (_,i)=>['extra'+i,()=>1000]))});
           const x = instance.exports;
-          assert.equal(x.state.value, 7); assert.equal(x.work(), 42);
+          x.boot(); assert.equal(x.state.value, 7); assert.equal(x.work(), 42);
           assert.equal(x.table.get(0), x.boot); assert.equal(x.table.get(1), x.keep); assert.equal(x.table.get(2), x.value);
           assert.equal(x.boot_ref.value, x.boot); assert.equal(x.value_ref.value, x.value);
           assert(!WebAssembly.Module.imports(module).some(imported => ['boot','value'].includes(imported.name)));

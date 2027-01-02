@@ -40,7 +40,7 @@ const store = createReferenceStore(module, false, {
 });
 const run = store.instantiate();
 const exports = run.instance.exports;
-(exports.wpk_fork_module_bootstrap as () => void)();
+(exports.__wasm_init_memory as () => void)();
 // Arithmetic fixtures have no source exports. Their first local function
 // comes after the imports, whose number the instrumenter changed.
 const imported = WebAssembly.Module.imports(module).filter(({ kind }) => kind === "function").length;

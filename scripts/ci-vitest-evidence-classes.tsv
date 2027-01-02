@@ -401,7 +401,6 @@ host/test/owned-jobs.test.ts	source-only
 host/test/package-runtime-file.test.ts	prepared-product
 host/test/pango-cairo-smoke.test.ts	prepared-product
 host/test/partial-image.test.ts	prepared-product
-host/test/patch-wasm-for-thread-gc.test.ts	source-only
 host/test/pathconf.test.ts	prepared-product
 host/test/pcm-audio-worklet.test.ts	source-only
 host/test/pcm-transport.test.ts	source-only
@@ -614,7 +613,6 @@ host/test/thread-limit.test.ts	prepared-product
 host/test/thread-name-guest.test.ts	prepared-product
 host/test/thread-slots.test.ts	source-only
 host/test/thread-vararg-alignment.test.ts	prepared-product
-host/test/thread-wasm-patch.test.ts	source-only
 host/test/time-provider.test.ts	source-only
 host/test/timerfd-signalfd-scratch.test.ts	prepared-product
 host/test/timerfd-wake-latency.test.ts	prepared-product

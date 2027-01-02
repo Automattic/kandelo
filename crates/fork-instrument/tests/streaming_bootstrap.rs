@@ -159,11 +159,9 @@ fn parent_thread_and_fork_bootstrap_preserve_initialization_ownership() {
 }
 
 #[test]
-fn pthread_initializes_pic_addresses_without_replaying_shared_start_effects() {
+fn pthread_computes_addresses_without_filling_the_shared_memory_again() {
     for wide in [false, true] {
         let pointer = if wide { "i64" } else { "i32" };
-        // Function zero deliberately has no name or export: stripped side
-        // modules must work, and a name alone must not authorize startup.
         let source = format!(
             r#"(module
           (import "env" "__memory_base" (global $memory_base {pointer}))
@@ -171,13 +169,11 @@ fn pthread_initializes_pic_addresses_without_replaying_shared_start_effects() {
           (import "env" "memory" (memory 1))
           (global $address (export "address") (mut {pointer}) ({pointer}.const 8))
           (global $callback (export "callback") (mut i32) (i32.const 3))
-          (func
+          (func (export "__wasm_init_addresses")
             global.get $memory_base {pointer}.const 8 {pointer}.add global.set $address
             global.get $table_base i32.const 3 i32.add global.set $callback)
-          (func $start
-            call 0
-            i32.const 0 i32.const 0 i32.load i32.const 1 i32.add i32.store)
-          (start $start))"#
+          (func (export "__wasm_init_memory")
+            i32.const 0 i32.const 0 i32.load i32.const 1 i32.add i32.store))"#
         );
         let output = emit(&wat::parse_str(source).unwrap());
         let directory = tempfile::tempdir().unwrap();
@@ -199,8 +195,9 @@ fn pthread_initializes_pic_addresses_without_replaying_shared_start_effects() {
               memory: new WebAssembly.Memory({initial: 1}),
             },
           }).exports;
+          assert(!WebAssembly.Module.exports(module).some(({ name }) => name === '__wasm_init_addresses'));
           const parent = create();
-          parent.wpk_fork_module_bootstrap();
+          parent.__wasm_init_memory();
           assert.equal(parent.address.value, address(264));
           assert.equal(parent.callback.value, 67);
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
@@ -210,7 +207,7 @@ fn pthread_initializes_pic_addresses_without_replaying_shared_start_effects() {
           assert.equal(thread.callback.value, 67);
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
           thread.wpk_fork_module_thread_bootstrap();
-          thread.wpk_fork_module_bootstrap();
+          thread.__wasm_init_memory();
           assert.equal(new Uint32Array(memory.buffer)[0], 1);
           assert.equal(parent.address.value, address(264));
         "#;
@@ -270,7 +267,7 @@ fn deferred_data_count_is_inserted_before_original_or_helper_only_code() {
             table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
             memory: new WebAssembly.Memory({ initial: 1 }) } }).exports;
           assert.equal(new Uint8Array(e.memory.buffer)[0], 0);
-          e.wpk_fork_module_bootstrap();
+          e.__wasm_init_memory();
           assert.equal(new Uint8Array(e.memory.buffer)[0], 120);
         "#,
             ])

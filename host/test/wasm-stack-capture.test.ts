@@ -124,7 +124,7 @@ describe("stack capture", () => {
       else throw new Error(`unexpected import ${entry.kind}`);
     }
     const instance = new WebAssembly.Instance(module, imports);
-    (instance.exports.wpk_fork_module_bootstrap as () => void)();
+    (instance.exports.__wasm_init_memory as () => void)();
     (instance.exports.outer as () => void)();
     expect(length).toBeGreaterThan(wire.STACK_HEADER_BYTES);
     const view = new DataView(memory.buffer, 1024, length);

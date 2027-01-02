@@ -47,7 +47,6 @@ import {
 } from "./library-image";
 import { LIBRARY_NAMES, libraryName, LibraryReplica, ProcessLibraries, recordOfLibrary, type LibraryList } from "./process-libraries";
 import {
-  readWasmImportDescriptors,
   WASM_PAGE_SIZE,
 } from "../shared/constants";
 import {
@@ -75,6 +74,7 @@ import {
   MEMGROUP_OP_ARG_SIZES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
+  INIT_MEMORY_EXPORT,
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
   type ProcessForkMode,
@@ -383,7 +383,6 @@ interface ContinuationResume {
 async function continuationResumeAlone(options: {
   readonly label: string;
   readonly facts: ProgramFacts;
-  /** The original program, not a thread variant, whose code offsets move. */
   readonly programBytes: ProgramBytes;
   readonly templateId: Uint8Array | undefined;
   readonly memory: ProcessMemorySource;
@@ -3224,7 +3223,9 @@ export async function centralizedWorkerMain(
       noteProcessMemoryInstance(instance);
       processInstance = instance;
       continuationResume?.bind(instance);
-      grouped?.bind(instance, initData.isForkChild ? 0 : 1);
+      grouped?.bind(instance, 1);
+      // Only here: a thread finds the memory in use, and no such program forks.
+      (instance.exports[INIT_MEMORY_EXPORT] as (() => void) | undefined)?.();
       // Kandelo's libc, with its ABI marker, is not in a WASI program.
       if (wasi) wasi.start();
       else warnMissingProgramAbiMarker(pid, facts.abiMarkerMissing);
@@ -3242,15 +3243,6 @@ export async function centralizedWorkerMain(
     forgetToLeave(grouped?.source ?? initData.memory, initData.channelOffset);
   }
 }
-
-// [RUNTIME-WORKAROUND: WEBKIT-TEXTDECODER-WRAPPER-CRASH] One decoder for
-// every export name: a PHP binary has about 22,000 exports. Constructing a
-// TextDecoder per name made each process start create thousands of DOM
-// wrappers, and WebKit's page process crashed in cacheWrapper<TextDecoder>
-// during those bursts. The cause is suspected, not a confirmed WebKit
-// defect: there is no standalone reduction (docs/browser-support.md,
-// "WebKit page-process crash while creating TextDecoders").
-const EXPORT_NAME_DECODER = new TextDecoder();
 
 /**
  * Send SYS_FORK through the channel and wait for the result.
@@ -3305,410 +3297,11 @@ function sendThreadExit(
 }
 
 /**
- * Patch a Wasm binary for use in a thread instance (shared memory).
- *
- * In LLVM's shared-memory Wasm model:
- * - The Start function (section id=8) is `__wasm_init_memory` — it initializes
- *   passive data segments with an atomic guard. Threads must NOT re-run this.
- * - A separate constructor function (`__wasm_call_ctors`) runs C++ global
- *   constructors. LLVM inserts a `call` to this function at the beginning of
- *   every exported function. Threads must NOT re-run constructors either, as
- *   they would clobber shared global state (e.g. resetting LOGGER::file_log_handler
- *   to NULL in MariaDB).
- *
- * This function:
- * 1. Removes the Start section so `__wasm_init_memory` doesn't auto-run.
- * 2. Finds the constructor function by scanning the known LLVM helper exports
- *    for their common call target and replaces that function body with a no-op.
- */
-export function patchWasmForThread(bytes: ArrayBuffer): ArrayBuffer {
-  const src = new Uint8Array(bytes);
-  if (src.length < 8) return bytes;
-
-  function readLEB128(buf: Uint8Array, off: number): [number, number] {
-    let result = 0;
-    let shift = 0;
-    let pos = off;
-    for (;;) {
-      const byte = buf[pos++];
-      result |= (byte & 0x7f) << shift;
-      if ((byte & 0x80) === 0) break;
-      shift += 7;
-    }
-    return [result, pos - off];
-  }
-
-  function encodeLEB128(value: number): number[] {
-    const result: number[] = [];
-    do {
-      let byte = value & 0x7f;
-      value >>>= 7;
-      if (value !== 0) byte |= 0x80;
-      result.push(byte);
-    } while (value !== 0);
-    return result;
-  }
-
-  // Parse all sections
-  interface Section {
-    id: number;
-    offset: number;
-    totalSize: number;
-    contentOffset: number;
-    contentSize: number;
-  }
-  const sections: Section[] = [];
-  let numFuncImports = 0;
-  let hasStartSection = false;
-  let offset = 8;
-
-  while (offset < src.length) {
-    const sectionId = src[offset];
-    const [sectionSize, sizeBytes] = readLEB128(src, offset + 1);
-    const contentOffset = offset + 1 + sizeBytes;
-    const totalSize = 1 + sizeBytes + sectionSize;
-    sections.push({
-      id: sectionId,
-      offset,
-      totalSize,
-      contentOffset,
-      contentSize: sectionSize,
-    });
-    if (sectionId === 8) hasStartSection = true;
-    offset += totalSize;
-  }
-
-  if (!hasStartSection) return bytes;
-
-  // WHY: import descriptors can contain recursive GC types, multi-byte
-  // concrete references, table64 limits, and tags. Use the same exact binary
-  // parser as ABI admission: WebKit can compile these modules while refusing
-  // to expose their import descriptors through engine reflection.
-  numFuncImports = readWasmImportDescriptors(bytes)
-    .filter((entry) => entry.kind === "function").length;
-
-  // Find the constructor function from executable linker evidence. Custom
-  // name sections are optional debug metadata and cannot authorize a body
-  // rewrite.
-  // Plain lld output puts `call $__wasm_call_ctors` first. After
-  // wasm-fork-instrument, wrappers have a rewind prolog before the original
-  // body, so scan instructions and choose the call target shared by the known
-  // helper exports instead of assuming opcode 0 is the constructor call.
-  let ctorFuncIndex = -1;
-  let exportedFuncIndices: number[] = [];
-  const exportFuncIndicesByName = new Map<string, number>();
-
-  // Collect exported function indices from Export section (id=7)
-  for (const sec of sections) {
-    if (sec.id === 7) {
-      let pos = sec.contentOffset;
-      const [exportCount, countBytes] = readLEB128(src, pos);
-      pos += countBytes;
-      for (let i = 0; i < exportCount; i++) {
-        const [nameLen, nameLenBytes] = readLEB128(src, pos);
-        pos += nameLenBytes;
-        const name = EXPORT_NAME_DECODER.decode(src.subarray(pos, pos + nameLen));
-        pos += nameLen;
-        const kind = src[pos++];
-        const [idx, idxBytes] = readLEB128(src, pos);
-        pos += idxBytes;
-        if (kind === 0) {
-          // function export
-          exportedFuncIndices.push(idx);
-          exportFuncIndicesByName.set(name, idx);
-        }
-      }
-      break;
-    }
-  }
-
-  function skipLEB(pos: number): number {
-    const [, n] = readLEB128(src, pos);
-    return pos + n;
-  }
-
-  function skipMemArg(pos: number): number {
-    pos = skipLEB(pos); // alignment
-    return skipLEB(pos); // offset
-  }
-
-  function skipValueType(pos: number): number {
-    const kind = src[pos++];
-    // `(ref null <heaptype>)` and `(ref <heaptype>)` carry a signed
-    // heap-type/type-index LEB. Abstract shorthand references and all numeric
-    // value types are single-byte encodings.
-    return kind === 0x63 || kind === 0x64 ? skipLEB(pos) : pos;
-  }
-
-  function skipBlockType(pos: number): number {
-    const kind = src[pos];
-    if (kind === 0x40) return pos + 1; // empty
-    if (
-      (kind >= 0x7b && kind <= 0x7f) ||
-      (kind >= 0x65 && kind <= 0x70) ||
-      kind === 0x63 ||
-      kind === 0x64
-    ) {
-      return skipValueType(pos);
-    }
-    return skipLEB(pos); // signed type index
-  }
-
-  function getInstructionStartAndEnd(
-    codeSection: Section,
-    funcIndex: number,
-  ): { start: number; end: number } | null {
-    const codeEntry = funcIndex - numFuncImports;
-    if (codeEntry < 0) return null;
-
-    let pos = codeSection.contentOffset;
-    const [funcCount, funcCountBytes] = readLEB128(src, pos);
-    pos += funcCountBytes;
-    if (codeEntry >= funcCount) return null;
-
-    for (let i = 0; i < codeEntry; i++) {
-      const [bodySize, bodySizeBytes] = readLEB128(src, pos);
-      pos += bodySizeBytes + bodySize;
-    }
-
-    const [bodySize, bodySizeBytes] = readLEB128(src, pos);
-    pos += bodySizeBytes;
-    const bodyEnd = pos + bodySize;
-
-    const [localCount, localCountBytes] = readLEB128(src, pos);
-    pos += localCountBytes;
-    for (let i = 0; i < localCount; i++) {
-      pos = skipLEB(pos); // count
-      pos = skipValueType(pos);
-    }
-
-    return { start: pos, end: bodyEnd };
-  }
-
-  function scanCallTargets(codeSection: Section, funcIndex: number): number[] {
-    const bounds = getInstructionStartAndEnd(codeSection, funcIndex);
-    if (!bounds) return [];
-
-    const calls: number[] = [];
-    let pos = bounds.start;
-    while (pos < bounds.end) {
-      const op = src[pos++];
-      if (op === 0x10) {
-        // call
-        const [target, n] = readLEB128(src, pos);
-        pos += n;
-        calls.push(target);
-      } else if (op === 0x11 || op === 0x13) {
-        // call_indirect / return_call_indirect
-        pos = skipLEB(pos);
-        pos = skipLEB(pos);
-      } else if (op === 0x12 || op === 0x14 || op === 0x15) {
-        pos = skipLEB(pos);
-      } else if (op === 0x02 || op === 0x03 || op === 0x04) {
-        pos = skipBlockType(pos);
-      } else if (
-        op === 0x0c ||
-        op === 0x0d ||
-        (op >= 0x20 && op <= 0x26) ||
-        op === 0xd0 ||
-        op === 0xd2
-      ) {
-        pos = skipLEB(pos);
-      } else if (op === 0x0e) {
-        // br_table
-        const [count, n] = readLEB128(src, pos);
-        pos += n;
-        for (let i = 0; i <= count; i++) pos = skipLEB(pos);
-      } else if (op >= 0x28 && op <= 0x3e) {
-        pos = skipMemArg(pos);
-      } else if (op === 0x3f || op === 0x40) {
-        pos++;
-      } else if (op === 0x41 || op === 0x42) {
-        pos = skipLEB(pos);
-      } else if (op === 0x43) {
-        pos += 4;
-      } else if (op === 0x44) {
-        pos += 8;
-      } else if (op === 0xfc) {
-        const [subop, n] = readLEB128(src, pos);
-        pos += n;
-        if (subop === 8 || subop === 10 || subop === 12 || subop === 14) {
-          pos = skipLEB(skipLEB(pos));
-        } else if (subop >= 9 && subop <= 17) {
-          pos = skipLEB(pos);
-        }
-      } else if (op === 0xfe) {
-        pos = skipLEB(pos);
-        pos = skipMemArg(pos);
-      } else if (op === 0xfd) {
-        // SIMD is not expected in the helper wrappers. Stop before treating
-        // SIMD immediates as opcodes and collecting false call targets.
-        break;
-      } else {
-        // Most numeric, parametric, and control opcodes have no immediates.
-      }
-    }
-    return calls;
-  }
-
-  const ctorCandidates = new Map<number, string[]>();
-  const addCtorCandidate = (index: number | undefined, source: string): void => {
-    if (index === undefined) return;
-    const sources = ctorCandidates.get(index) ?? [];
-    sources.push(source);
-    ctorCandidates.set(index, sources);
-  };
-  addCtorCandidate(
-    exportFuncIndicesByName.get("__wasm_call_ctors"),
-    "function export",
-  );
-
-  // Find the Code section and identify a call target shared by LLVM helper
-  // exports. Instrumented wrappers can have a rewind prolog, so a shared
-  // executable target is stronger evidence than a fixed instruction offset.
-  for (const sec of sections) {
-    if (sec.id === 10 && exportedFuncIndices.length > 0) {
-      const helperNames = [
-        "__wasm_init_tls",
-        "__abi_version",
-        "__get_channel_base_addr",
-        "_start",
-        "__wasm_thread_init",
-      ];
-      const counts = new Map<number, { count: number; firstOrder: number }>();
-      let order = 0;
-      for (const name of helperNames) {
-        const funcIndex = exportFuncIndicesByName.get(name);
-        if (funcIndex === undefined) continue;
-        const perFunction = new Set(
-          scanCallTargets(sec, funcIndex).filter(
-            (target) => target >= numFuncImports,
-          ),
-        );
-        for (const target of perFunction) {
-          const entry = counts.get(target);
-          if (entry) {
-            entry.count++;
-          } else {
-            counts.set(target, { count: 1, firstOrder: order++ });
-          }
-        }
-      }
-
-      let best: { target: number; count: number; firstOrder: number } | null =
-        null;
-      for (const [target, value] of counts) {
-        if (
-          value.count >= 2 &&
-          (!best ||
-            value.count > best.count ||
-            (value.count === best.count && value.firstOrder < best.firstOrder))
-        ) {
-          best = { target, count: value.count, firstOrder: value.firstOrder };
-        }
-      }
-
-      if (best) addCtorCandidate(best.target, "shared linker wrappers");
-
-      // An ABI marker that calls a function and then gives a constant is
-      // itself a linker wrapper in small legacy modules. Its leading direct
-      // call is authoritative even when there is no second helper export with
-      // which to intersect it.
-      const abiMarkerIndex = exportFuncIndicesByName.get("__abi_version");
-      if (abiMarkerIndex !== undefined) {
-        const bounds = getInstructionStartAndEnd(sec, abiMarkerIndex);
-        if (bounds && src[bounds.start] === 0x10) {
-          const [target, targetBytes] = readLEB128(src, bounds.start + 1);
-          if (src[bounds.start + 1 + targetBytes] === 0x41) addCtorCandidate(target, "__abi_version linker wrapper");
-        }
-      }
-      break;
-    }
-  }
-
-  if (ctorCandidates.size > 1) {
-    const evidence = [...ctorCandidates]
-      .map(([index, sources]) => `${index} (${sources.join(", ")})`)
-      .join("; ");
-    throw new Error(`Conflicting __wasm_call_ctors evidence: ${evidence}`);
-  }
-  ctorFuncIndex = ctorCandidates.keys().next().value ?? -1;
-
-  const ctorCodeEntry =
-    ctorFuncIndex >= 0 ? ctorFuncIndex - numFuncImports : -1;
-  if (ctorFuncIndex >= 0) {
-    if (ctorCodeEntry < 0) {
-      throw new Error(
-        `__wasm_call_ctors function ${ctorFuncIndex} has no defined function body`,
-      );
-    }
-  }
-
-  // Build output: always skip Start section; optionally neuter constructor function
-  const chunks: Uint8Array[] = [];
-  chunks.push(src.subarray(0, 8)); // Wasm header
-
-  for (const sec of sections) {
-    if (sec.id === 8) {
-      continue; // Skip start section
-    }
-
-    if (sec.id === 10 && ctorCodeEntry >= 0) {
-      // Code section: replace constructor function body with no-op
-      let pos = sec.contentOffset;
-      const [, funcCountBytes] = readLEB128(src, pos);
-      pos += funcCountBytes;
-
-      // Locate the constructor function body
-      let targetBodyStart = pos;
-      for (let i = 0; i < ctorCodeEntry; i++) {
-        const [bodySize, bodySizeBytes] = readLEB128(src, targetBodyStart);
-        targetBodyStart += bodySizeBytes + bodySize;
-      }
-      const [origBodySize, origBodySizeBytes] = readLEB128(
-        src,
-        targetBodyStart,
-      );
-      const origBodyEnd = targetBodyStart + origBodySizeBytes + origBodySize;
-
-      // New body: size=2, content = 0x00 (0 locals) + 0x0B (end)
-      const newBody = new Uint8Array([2, 0, 0x0b]);
-
-      // Compute new section content size
-      const beforeTarget = targetBodyStart - sec.contentOffset;
-      const afterTarget = sec.contentOffset + sec.contentSize - origBodyEnd;
-      const newContentSize = beforeTarget + newBody.length + afterTarget;
-      const newSectionSizeBytes = encodeLEB128(newContentSize);
-
-      chunks.push(new Uint8Array([10])); // section id
-      chunks.push(new Uint8Array(newSectionSizeBytes));
-      chunks.push(src.subarray(sec.contentOffset, targetBodyStart)); // func count + bodies before target
-      chunks.push(newBody); // patched function body
-      chunks.push(
-        src.subarray(origBodyEnd, sec.contentOffset + sec.contentSize),
-      ); // bodies after target
-    } else {
-      // Copy section as-is
-      chunks.push(src.subarray(sec.offset, sec.offset + sec.totalSize));
-    }
-  }
-
-  // Concatenate chunks
-  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
-  const out = new Uint8Array(totalLen);
-  let pos = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, pos);
-    pos += chunk.length;
-  }
-  return out.buffer;
-}
-
-/**
  * Thread worker entry point.
  *
  * Threads share the parent process's Memory. This function:
- * 1. Instantiates the same Wasm module with shared memory (start section stripped)
+ * 1. Instantiates the same Wasm module with the shared memory, which has
+ *    everything already
  * 2. Allocates TLS for the thread
  * 3. Sets the channel base and stack pointer
  * 4. Calls the thread function via the indirect function table
@@ -3852,16 +3445,11 @@ export async function centralizedThreadWorkerMain(
   try {
     const facts = decodeProgramFacts(initData.programFacts);
     useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, initData.memory);
-    // Strip the start section AND neuter the constructor function body to prevent
-    // constructors from re-running. Thread instances share memory with the main
-    // thread; re-running constructors would clobber global state.
-    // A prepared module was compiled from bytes the kernel patched the same way.
     const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
     const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(facts);
-    const programBytes = usesPrepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
     const module = usesPrepared
       ? prepared
-      : compileGuestModule(new Uint8Array(programBytes!), `pid=${pid} tid=${tid}`);
+      : compileGuestModule(new Uint8Array(privateProgramBytes(initData.programBytes)), `pid=${pid} tid=${tid}`);
     // The thread's module has the imports of the program.
     bindProgramFacts(module, initData.programFacts);
 
@@ -4076,7 +3664,7 @@ export async function centralizedThreadWorkerMain(
       undefined,
       facts.libraryContract,
       stackNamer(port, initData,
-        () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes))),
+        () => privateProgramBytes(initData.programBytes)),
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),
@@ -4186,9 +3774,8 @@ export async function centralizedThreadWorkerMain(
     let threadMainImports: PreparedForkImports | undefined;
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
     // The process's other threads run and may grow its memory while this one
-    // starts. The thread module has no start section (patchWasmForThread), so
-    // creating it again repeats no program code; each prepared import object
-    // serves one instantiation.
+    // starts. No module has a start section, so creating it again runs no
+    // program code; each prepared import object serves one instantiation.
     const instance = instantiateOnProcessMemory(physicalMemory, ptrWidth, () => {
       threadMainImports = threadActivationRegistry
         ? threadModuleImports.prepare(0, module, guardedThreadImports as unknown as ForkWasmImports)
@@ -4309,16 +3896,8 @@ export async function centralizedThreadWorkerMain(
 
     const threadArgs = buildThreadEntryArgs(threadFn, argPtr, ptrWidth);
     // A forking thread resumes through generated code rooted at its start
-    // function, as the process's main entry does. The
-    // generator reads the program's original bytes: the thread patch above
-    // blanks the constructor body, which moves every code offset after it,
-    // while function indices, which the generated code links by, are
-    // unchanged. Modules stay in this Worker: the kernel worker's cache is
-    // keyed by the main program module, which this thread-variant Worker
-    // does not run.
+    // function, as the process's main entry does.
     if (hasForkInstrumentation) {
-      // The original program's key and bytes: the generator reads the
-      // original, since the thread variant moves code offsets (D15).
       threadResumePrograms.add(0, {
         key: forkResumeProgramKey(threadTemplateId!),
         bytes: new Uint8Array(initData.programBytes),

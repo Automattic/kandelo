@@ -195,8 +195,9 @@ impl<'s, 'a> ModuleDeclarationBuilder<'s, 'a> {
     }
     pub fn export(&mut self, name: &str, kind: ExportKind, index: u32) -> Result<()> {
         ensure!(
-            !self.scan.exports.iter().any(|(n, _, _)| n == name)
-                && !self.export_names.contains(name),
+            !self.export_names.contains(name)
+                && (super::bootstrap::replaces_export(name)
+                    || !self.scan.exports.iter().any(|(n, _, _)| n == name)),
             "duplicate module export {name}"
         );
         self.charge(

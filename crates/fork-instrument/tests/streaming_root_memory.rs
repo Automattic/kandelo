@@ -9,7 +9,7 @@ fn memoryless_modules_use_the_planned_process_memory_for_controls_and_roots() {
       (global $starts (export "starts") (mut i32) (i32.const 0))
       (global $counter (mut i32) (i32.const 123))
       (global $wide (mut i64) (i64.const 0x102030405060708))
-      (func $start global.get $starts i32.const 1 i32.add global.set $starts) (start $start)
+      (func $start global.get $starts i32.const 1 i32.add global.set $starts) (export "__wasm_init_memory" (func $start))
       (func (export "verify") (result i32)
         global.get $starts i32.const 1 i32.eq
         global.get $counter i32.const 123 i32.eq i32.and

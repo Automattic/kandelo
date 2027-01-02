@@ -12,7 +12,7 @@ const store = createReferenceStore(provider, wide, {
     initial: wide ? 2n : 2, maximum: wide ? 2n : 2, shared }),
 });
 const parent = store.instantiate();
-parent.instance.exports.wpk_fork_module_bootstrap();
+parent.instance.exports.__wasm_init_memory();
 const parentToken = Object.freeze({ owner: 'parent' });
 parent.instance.exports.prepare(parentToken);
 assert.equal(parent.instance.exports.verify(), 1);

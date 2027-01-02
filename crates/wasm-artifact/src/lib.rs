@@ -28,8 +28,10 @@
 extern crate alloc;
 
 mod abi_contract;
+mod explicit_start;
 pub mod condense;
 pub use abi_contract::stamp as stamp_abi_contract;
+pub use explicit_start::with_explicit_start;
 
 pub mod facts;
 pub mod fork_contract;

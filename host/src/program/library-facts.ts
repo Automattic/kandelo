@@ -48,21 +48,6 @@ export interface LibraryBinding {
   readonly kind: number;
 }
 
-/** What stands in place of a part of the file: from, to, and the bytes. */
-type Edit = readonly [from: number, to: number, bytes: readonly number[]];
-
-/** The start function of a library that has one. */
-export interface LibraryStart {
-  readonly function: number;
-  /** The first name it is exported under. */
-  readonly export: string | null;
-  /** Whether it is wasm-ld's `__wasm_init_memory`. */
-  readonly initializesMemory: boolean;
-  /** Its export once the edits have taken the start section away. */
-  readonly deferred: string;
-  readonly edits: readonly Edit[];
-}
-
 export interface LibraryFacts {
   readonly ptrWidth: 4 | 8;
   readonly metadata: DylinkMetadata;
@@ -83,7 +68,6 @@ export interface LibraryFacts {
   readonly refusals: readonly (string | null)[];
   /** The first data segment that the engine would copy by itself. */
   readonly activeSegment: number | null;
-  readonly start: LibraryStart | null;
 }
 
 interface EncodedLibraryFacts {
@@ -100,7 +84,6 @@ interface EncodedLibraryFacts {
   readonly extensionFailures: readonly string[];
   readonly refusals: readonly (string | null)[];
   readonly activeSegment: number | null;
-  readonly start: LibraryStart | null;
 }
 
 /** Decode the facts, which must not be shared memory. Throws what is wrong
@@ -128,7 +111,6 @@ export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
     extensionFailures: encoded.extensionFailures,
     refusals: encoded.refusals,
     activeSegment: encoded.activeSegment,
-    start: encoded.start,
   };
 }
 
@@ -144,25 +126,6 @@ export function registerLibraryReflection(module: WebAssembly.Module, facts: Lib
 export const libraryRefusal = (
   { refusals }: LibraryFacts, role: LibraryRole, suspendsContinuations: boolean,
 ): string | null => refusals[role + (suspendsContinuations ? 3 : 0)]!;
-
-/** The library without its start section. Its start function is the export
- * `start.deferred`. */
-export function withoutStart(bytes: Uint8Array, start: LibraryStart): Uint8Array<ArrayBuffer> {
-  const parts: Uint8Array[] = [];
-  let at = 0;
-  for (const [from, to, replacement] of start.edits) {
-    parts.push(bytes.subarray(at, from), Uint8Array.from(replacement));
-    at = to;
-  }
-  parts.push(bytes.subarray(at));
-  const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  at = 0;
-  for (const part of parts) {
-    result.set(part, at);
-    at += part.length;
-  }
-  return result;
-}
 
 // The answer to a `library_read` message: three words, then the facts and the
 // record. The first word is 0 until the answer is there.

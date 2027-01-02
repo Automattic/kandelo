@@ -45,11 +45,15 @@ pub trait FunctionTransform: Reencode {
     fn place_function(&mut self, _code_relative_body_start: u64) -> Result<()> {
         Ok(())
     }
-    /// Module bootstrap owns active segments and the original start. Segment
+    /// Module bootstrap owns active segments and `__wasm_init_memory`. Segment
     /// indices stay unchanged; data payloads still pass through the disk spool.
     /// The caller must install the corresponding frozen bootstrap helpers.
     fn defer_module_initializers(&self) -> bool {
         false
+    }
+    /// Whether the output has the source's export of this name, too.
+    fn keeps_export(&self, name: &str) -> bool {
+        !(self.defer_module_initializers() && super::bootstrap::replaces_export(name))
     }
     /// Runtime imports are frozen before emission. The transform's Reencode
     /// mapping must use this plan (or a complete mapping derived from it).
@@ -238,7 +242,6 @@ where
             Payload::TagSection(_) => Some(6),
             Payload::GlobalSection(_) => Some(7),
             Payload::ExportSection(_) => Some(8),
-            Payload::StartSection { .. } => Some(9),
             Payload::ElementSection(_) => Some(10),
             Payload::DataCountSection { .. } => Some(11),
             Payload::CodeSectionStart { .. } => Some(12),
@@ -426,13 +429,22 @@ where
                 )
             }
             Payload::ExportSection(s) => {
-                section!(
-                    s,
-                    wasm_encoder::ExportSection,
-                    parse_export_section,
-                    4,
-                    append_exports
-                )
+                ensure!(
+                    s.range().len() <= limits.max_metadata_section_bytes,
+                    "export section exceeds streaming input budget"
+                );
+                let mut section = wasm_encoder::ExportSection::new();
+                for export in s {
+                    let export = export?;
+                    if transform.keeps_export(export.name) {
+                        transform.parse_export(&mut section, export)?;
+                    }
+                }
+                if let Some(declarations) = &module_declarations {
+                    declarations.append_exports(&mut section);
+                }
+                write_encoded_section(output, &section, limits.max_metadata_section_bytes)?;
+                module_written[4] = true;
             }
             Payload::ElementSection(s) => {
                 if defer_initializers {
@@ -461,14 +473,6 @@ where
                         5,
                         append_elements
                     )
-                }
-            }
-            Payload::StartSection { func, .. } => {
-                if !defer_initializers {
-                    let encoded = wasm_encoder::StartSection {
-                        function_index: transform.start_section(func)?,
-                    };
-                    write_encoded_section(output, &encoded, limits.max_metadata_section_bytes)?;
                 }
             }
             Payload::DataCountSection { count, .. } => {

@@ -347,6 +347,26 @@ fn a_file_for_another_abi_or_that_is_no_module_is_passed_over() {
 }
 
 #[test]
+fn only_modules_of_hosts_may_have_a_start_section_whatever_tree_they_are_asked_for_in() {
+    let starting = |exports: &[&str]| {
+        let exports: String = exports.iter().map(|name| format!("(export {name:?} (func 0))")).collect();
+        wat::parse_str(format!("(module (func (result i32) i32.const {ABI_VERSION}) (func $start) (start $start) {exports})")).unwrap()
+    };
+    let checkout = Checkout::new();
+    let tree = checkout.local().join("source-only-v1");
+    let path = write(&tree.join("kernel.wasm"), &starting(HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS), 0o644);
+    write(&tree.join("programs/wasm32/test.wasm"), &starting(&["__abi_version", "_start"]), 0o644);
+    let executor = write(&tree.join("kandelo_gpu_executor32.wasm"), &starting(&[]), 0o644);
+    for prefix in ["", "source-only-v1/"] {
+        assert_eq!(checkout.resolve(&format!("{prefix}kernel.wasm")).unwrap(), path);
+        assert_eq!(checkout.resolve(&format!("{prefix}kandelo_gpu_executor32.wasm")).unwrap(), executor);
+        failed(checkout.resolve(&format!("{prefix}programs/wasm32/test.wasm")), "it has a start section");
+    }
+    write(&tree.join("kernel.wasm"), &wasm(ABI_VERSION, &HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS[1..]), 0o644);
+    failed(checkout.resolve("source-only-v1/kernel.wasm"), "missing required exports");
+}
+
+#[test]
 fn a_kernel_must_export_what_the_host_calls_and_nothing_retired() {
     let mut retired = HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS.to_vec();
     retired.push("kernel_execve");

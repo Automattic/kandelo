@@ -1,0 +1,1 @@
+**Large programs with threads start their first thread sooner.** Kandelo no longer rewrites and compiles such a program a second time for its threads. That took 24 to 37 ms for MariaDB and FFmpeg on Node, and kept a second compiled copy in memory.

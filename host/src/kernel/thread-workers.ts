@@ -37,7 +37,6 @@ import {
 } from "../program/trap-signals";
 import type { WorkerHandle } from "../shared/worker-adapter";
 import type { WorkerFailure } from "../program/worker-failure";
-import { patchWasmForThread } from "../program/main";
 import type {
   CentralizedThreadInitMessage,
   WorkerToHostMessage,
@@ -99,9 +98,6 @@ export interface ThreadWorkersHost<Image extends ThreadedImage> {
 export class ThreadWorkers<Image extends ThreadedImage> {
   readonly #host: ThreadWorkersHost<Image>;
   readonly #threads = new Map<number, ThreadWorker[]>();
-  /** The thread module of the image that runs as a pid, for all its threads.
-   * It also keeps the module reachable in the shared cache. */
-  readonly #modules = new Map<number, WebAssembly.Module>();
 
   constructor(host: ThreadWorkersHost<Image>) {
     this.#host = host;
@@ -126,14 +122,8 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     return threads;
   }
 
-  /** Another image runs as `pid` now, or none. */
-  forgetModule(pid: number): void {
-    this.#modules.delete(pid);
-  }
-
   clear(): void {
     this.#threads.clear();
-    this.#modules.clear();
   }
 
   /**
@@ -169,15 +159,12 @@ export class ThreadWorkers<Image extends ThreadedImage> {
      * program must then not get a thread in the new one. */
     const isCurrentImage = () =>
       isCurrentProcessGeneration(host.images, pid, image, memory, kernel.isExecHandoffActive(pid));
-    // WHY await what may be there already: this begins in the turn in which the
-    // kernel made the thread, and that turn refuses another kernel entry. It
-    // would be tried again after a timer, on Node a millisecond later.
-    const threadModule = await (this.#modules.get(pid)
-      // Threads of every process that runs these exact bytes share one module.
-      ?? kernel.wasmModules.threadModule(image.programBytes, patchWasmForThread));
+    // WHY: this begins in the turn in which the kernel made the thread, and that
+    // turn refuses another kernel entry. The question below would be asked again
+    // after a timer, on Node a millisecond later.
+    await undefined;
     const state = (): Promise<"runs" | "gone" | number> => retryKernelEntryResult(() => kernel.programState(pid, space));
     if (await state() !== "runs") throw new Error(`Process ${pid} changed generation during clone`);
-    this.#modules.set(pid, threadModule);
 
     const startupPermit = createProcessWorkerStartupPermit();
     const init = {
@@ -193,7 +180,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       startupPermit,
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
-      programModule: threadModule,
+      programModule: image.programModule,
       programFacts: sharedProgramFacts(image.programModule),
       // The Worker finds the memory with what it hears of its place.
       ...(place ? { grouped: place } : { memory }),

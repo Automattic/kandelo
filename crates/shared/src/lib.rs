@@ -5174,7 +5174,7 @@ pub mod abi {
                 previous_import = current;
             }
 
-            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 20);
+            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 19);
             let mut previous_export = "";
             for requirement in WPK_FORK_REQUIRED_EXPORTS {
                 assert!(

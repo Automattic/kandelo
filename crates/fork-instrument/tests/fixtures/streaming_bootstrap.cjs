@@ -37,6 +37,7 @@ function assertInitialized(owner) {
   assert.equal(owner.exports.read_local_table(), 7);
 }
 const original = instantiate(load('original.wasm'));
+original.exports.__wasm_init_memory();
 assertInitialized(original);
 assert.deepEqual(original.observations, [155]);
 assert.throws(() => original.exports.probe_active_data(), WebAssembly.RuntimeError);
@@ -48,12 +49,12 @@ function verifyBackend(backend) {
   assert.deepEqual(parent.observations, []);
   assert.equal(parent.table.get(index(1))(), 9, 'instantiation places plain functions');
   assert.equal(new Uint8Array(parent.memory.buffer)[9], 0);
-  parent.exports.wpk_fork_module_bootstrap();
+  parent.exports.__wasm_init_memory();
   assertInitialized(parent);
   assert.deepEqual(parent.observations, [155]);
-  parent.exports.wpk_fork_module_bootstrap();
+  parent.exports.__wasm_init_memory();
   assert.equal(parent.exports.starts.value, 1);
-  assert.deepEqual(parent.observations, [155], 'start runs once');
+  assert.deepEqual(parent.observations, [155], 'the source function runs once');
   if (backend === 'native.wasm') {
     // The oracle also installs source table journal barriers. This fixture
     // compares its bootstrap phases; native source lifetime checks compare
@@ -89,7 +90,7 @@ function verifyBackend(backend) {
       assert.equal(new Uint8Array(owner.memory.buffer)[32], 65,
         'fork restore keeps constructor segments physically available');
     }
-    owner.exports.wpk_fork_module_bootstrap();
+    owner.exports.__wasm_init_memory();
     assert.deepEqual(owner.observations, [], 'restored instances cannot run parent bootstrap later');
     assert.equal(new Uint8Array(owner.memory.buffer)[9], 123);
   }

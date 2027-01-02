@@ -543,7 +543,7 @@ fn shifted_helper_imports_preserve_normal_execution_on_node() {
       (tag $tag (export "tag") (param i32))
       (data (i32.const 0) "\2a\00\00\00")
       (func $leaf (type $value) i32.const 3)
-      (func $start i32.const 9 global.set $g) (start $start)
+      (func (export "set") i32.const 9 global.set $g)
       (func $run (export "run") (result i32)
         i32.const 0 i32.load global.get $g i32.add
         i32.const 0 call_indirect (type $value) i32.add call $value i32.add)
@@ -578,6 +578,7 @@ fn shifted_helper_imports_preserve_normal_execution_on_node() {
             tag: new WebAssembly.Tag({ parameters: [] }),
           },
         });
+        instance.exports.set();
         if (instance.exports.run() !== 59) throw Error('remapped execution diverged');
         try { instance.exports.thrower(); throw Error('thrower returned'); }
         catch (error) {

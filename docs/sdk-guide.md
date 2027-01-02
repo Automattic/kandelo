@@ -3198,9 +3198,8 @@ barrier while physical cursors remain live.
 
 Passive data initialization also accepts fragmented ranges larger than scratch.
 It validates the whole destination and source before page-sized writes, using
-the native data segment to check bounds and dropped state. Active segments are
-dropped before the original start function runs; attaching a replica replays
-neither active data nor start.
+the native data segment to check bounds and dropped state. Attaching a replica
+fills no memory.
 
 The mechanism fixture covers compiled C scalar, split-page, SIMD, atomic, bulk,
 growth, alias, initialization and stop behavior in disposable Workers. The
