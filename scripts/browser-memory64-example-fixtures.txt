@@ -8,7 +8,6 @@ examples/epoll_semantics_test.c
 examples/kernel_scratch_browser_test.c
 examples/mremap_madvise_test.c
 examples/process_native_layout_test.c
-examples/putenv_test.c
 examples/select_signal_test.c
 examples/sysv_ipc_test.c
 examples/terminal_attributes_api_test.c

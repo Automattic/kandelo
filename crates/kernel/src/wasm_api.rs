@@ -4533,26 +4533,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         49 => mapping_calls::mprotect(process_address!(0), memory_length!(1), a3 as u32), // SYS_MPROTECT
         128 => kernel_madvise(process_address!(0), memory_length!(1), a3 as u32), // SYS_MADVISE
 
-        // Environment — musl: name/value are null-terminated strings
         42 => kernel_isatty(a1), // SYS_ISATTY
-        43 => {
-            // SYS_GETENV: (name, buf, buf_len)
-            let p = channel_const_ptr!(0, u8);
-            let len = channel_cstr_len!(p);
-            kernel_getenv(p, len, channel_mut_ptr!(1, u8), process_size_u32!(2))
-        }
-        44 => {
-            // SYS_SETENV: (name, value, overwrite)
-            let n = channel_const_ptr!(0, u8);
-            let v = channel_const_ptr!(1, u8);
-            kernel_setenv(n, channel_cstr_len!(n), v, channel_cstr_len!(v), a3 as u32)
-        }
-        45 => {
-            // SYS_UNSETENV: (name)
-            let p = channel_const_ptr!(0, u8);
-            let len = channel_cstr_len!(p);
-            kernel_unsetenv(p, len)
-        }
         74 => kernel_umask(a1 as u32) as i32, // SYS_UMASK
         75 => kernel_uname(channel_mut_ptr!(0, u8), 390), // SYS_UNAME (musl passes 1 arg; struct utsname = 6x65 = 390)
         76 => kernel_sysconf(a1) as i32,                  // SYS_SYSCONF
@@ -9252,61 +9233,6 @@ pub fn kernel_isatty(fd: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_isatty(proc, fd) {
         Ok(v) => v,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Get an environment variable by name.
-/// Returns the length of the value on success, or negative errno on error.
-pub fn kernel_getenv(
-    name_ptr: *const u8,
-    name_len: u32,
-    buf_ptr: *mut u8,
-    buf_len: u32,
-) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let name = unsafe { slice::from_raw_parts(name_ptr, name_len as usize) };
-    let buf = unsafe { slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_getenv(proc, name, buf) {
-        Ok(n) => n as i32,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Set an environment variable.
-/// Returns 0 on success, or negative errno on error.
-pub fn kernel_setenv(
-    name_ptr: *const u8,
-    name_len: u32,
-    val_ptr: *const u8,
-    val_len: u32,
-    overwrite: u32,
-) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let name = unsafe { slice::from_raw_parts(name_ptr, name_len as usize) };
-    let value = unsafe { slice::from_raw_parts(val_ptr, val_len as usize) };
-    let result = match syscalls::sys_setenv(proc, name, value, overwrite != 0) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Remove an environment variable.
-/// Returns 0 on success, or negative errno on error.
-pub fn kernel_unsetenv(name_ptr: *const u8, name_len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let name = unsafe { slice::from_raw_parts(name_ptr, name_len as usize) };
-    let result = match syscalls::sys_unsetenv(proc, name) {
-        Ok(()) => 0,
         Err(e) => -(e as i32),
     };
     let mut host = WasmHostIO;

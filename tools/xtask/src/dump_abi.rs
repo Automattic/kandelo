@@ -180,7 +180,6 @@ fn render_platform_limits_header() -> String {
          #define KANDELO_POSIX_ARG_MAX_BYTES {arg_max}u\n\
          #define KANDELO_POSIX_PATH_MAX_BYTES {path_max}u\n\
          #define KANDELO_POSIX_IOV_MAX {iov_max}u\n\
-         #define KANDELO_PROCESS_METADATA_ENTRY_MAX_BYTES {metadata_entry_max}u\n\
          #define KANDELO_PROCESS_STARTUP_MAX_ARGV_COUNT {startup_argv_max}u\n\
          #define KANDELO_PROCESS_STARTUP_MAX_ENVP_COUNT {startup_envp_max}u\n\
          #define KANDELO_MAX_REPORTABLE_TRANSFER_BYTES {reportable_max}u\n\
@@ -189,7 +188,6 @@ fn render_platform_limits_header() -> String {
         arg_max = platform_limits::ARG_MAX_BYTES,
         path_max = platform_limits::PATH_MAX_BYTES,
         iov_max = platform_limits::IOV_MAX,
-        metadata_entry_max = platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES,
         startup_argv_max = platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT,
         startup_envp_max = platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
         reportable_max = platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,

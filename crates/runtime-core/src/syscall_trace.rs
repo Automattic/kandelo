@@ -278,9 +278,6 @@ pub fn syscall_log_name(nr: u32) -> Option<String> {
     };
     Some(match name.as_str() {
         "Seek" => "lseek".to_string(),
-        "GetEnv" => "getenv".to_string(),
-        "SetEnv" => "setenv".to_string(),
-        "UnsetEnv" => "unsetenv".to_string(),
         "Statfs" => "statfs64".to_string(),
         "Fstatfs" => "fstatfs64".to_string(),
         "Llseek" => "_llseek".to_string(),

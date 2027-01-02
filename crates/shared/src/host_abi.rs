@@ -431,44 +431,6 @@ pub const SYSCALL_ARG_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         Syscall::ClockGettime as u32,
         [desc!(1, Out, fixed!(WASM_TIMESPEC_SIZE), required)]
     ),
-    entry!(
-        Syscall::GetEnv as u32,
-        [
-            desc!(
-                0,
-                In,
-                cstring!(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1, E2BIG),
-                required
-            ),
-            desc!(1, Out, arg!(2), required),
-        ]
-    ),
-    entry!(
-        Syscall::SetEnv as u32,
-        [
-            desc!(
-                0,
-                In,
-                cstring!(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1, E2BIG),
-                required
-            ),
-            desc!(
-                1,
-                In,
-                cstring!(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1, E2BIG),
-                required
-            ),
-        ]
-    ),
-    entry!(
-        Syscall::UnsetEnv as u32,
-        [desc!(
-            0,
-            In,
-            cstring!(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1, E2BIG),
-            required
-        )]
-    ),
     entry!(Syscall::Bind as u32, [desc!(1, In, arg!(2), required)]),
     entry!(
         Syscall::Accept as u32,
@@ -1392,26 +1354,6 @@ mod tests {
 
     #[test]
     fn cstring_bounds_include_the_terminator_without_lowering_content_limits() {
-        let metadata_bound = (platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1) as u32;
-        for (syscall, argument_indexes) in [
-            (Syscall::GetEnv as u32, &[0u8][..]),
-            (Syscall::SetEnv as u32, &[0u8, 1][..]),
-            (Syscall::UnsetEnv as u32, &[0u8][..]),
-        ] {
-            for argument_index in argument_indexes {
-                let descriptor = find(syscall)
-                    .args
-                    .iter()
-                    .find(|descriptor| descriptor.arg_index == *argument_index)
-                    .expect("missing process-metadata string descriptor");
-                assert_eq!(
-                    descriptor.size,
-                    cstring!(metadata_bound, E2BIG),
-                    "metadata content cap excludes its required NUL"
-                );
-            }
-        }
-
         for syscall in [extra_syscalls::SYS_MQ_OPEN, extra_syscalls::SYS_MQ_UNLINK] {
             assert_eq!(
                 find(syscall).args[0].size,

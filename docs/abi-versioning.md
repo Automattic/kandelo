@@ -6140,6 +6140,10 @@ way to do each of these:
   `kernel_environ_get` and `kernel_get_secure_exec`, with which startup code
   copied string by string, are gone. Startup code sets no limits of its own any
   more; `ARG_MAX` is the kernel's.
+- **The environment of a running program:** its own memory, as on other systems.
+  libc told the kernel of every `setenv()`, `putenv()` and `unsetenv()`, with
+  system calls 43 to 45, and refused a variable of more than 64 KiB. Those calls
+  are gone. `/proc/<pid>/environ` shows what the program started with.
 - **A language runtime's time limit:** `__wasm_posix_vm_interrupt_after`, which
   PHP calls, is a function of libc and makes system call 416. It was an import
   that a host had to serve with a timer of its own, so it worked only in
