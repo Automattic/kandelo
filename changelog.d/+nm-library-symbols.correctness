@@ -1,0 +1,1 @@
+**`nm` in Kandelo lists a shared library's functions and variables again.** Since program ABI 57 they are only in the library's symbol index, which `nm` did not read, so it showed almost nothing for any library, with or without `-D`. OpenSSL's tests, among others, use `nm` to see what a library offers.

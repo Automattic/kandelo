@@ -119,18 +119,20 @@ async function checkCompilerCase(host: NodeComputer, run: GuestRun, sample: Comp
 }
 
 // strip removes symbols and debugging data, not what the loader needs to find
-// a program's libraries and to run it.
+// a program's libraries and to run it. nm lists what the library offers, as on
+// ELF systems also after strip.
 async function checkStrippedProgram(run: GuestRun): Promise<void> {
   const result = await run([
     "set -eu", "mkdir /tmp/strip-test", "cd /tmp/strip-test",
-    `printf 'const char *greeting(void) { return "stripped program OK"; }\\n' > greet.c`,
+    `printf 'int greetings = 1; const char *greeting(void) { return "stripped program OK"; }\\n' > greet.c`,
     `printf '#include <stdio.h>\\nconst char *greeting(void);\\nint main(void) { puts(greeting()); return 0; }\\n' > use.c`,
     "cc -g -fPIC -shared -o libgreet.so greet.c",
     "cc -g use.c -L. -lgreet -Wl,-rpath,/tmp/strip-test -o use",
     "strip use", "./use", "strip libgreet.so", "./use",
+    "nm -D -j libgreet.so",
   ].join("\n"));
   expect(result.exitCode, `${result.stderr}\n${result.stdout}`).toBe(0);
-  expect(result.stdout).toBe("stripped program OK\nstripped program OK\n");
+  expect(result.stdout).toBe("stripped program OK\nstripped program OK\ngreeting\ngreetings\n");
 }
 
 describe.skipIf(!available)("base shell in-guest compiler", () => {
