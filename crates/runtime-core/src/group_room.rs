@@ -6,7 +6,11 @@
 //! macOS, Linux and the BSDs that is all free by the time `wait` returns, and
 //! programs count on it. The same goes for a thread and `pthread_join`. So
 //! whatever finds a group full asks here whether an ended program or thread is
-//! about to leave it, and then tries again instead of failing.
+//! about to leave it, and then waits instead of failing.
+//!
+//! Each group counts what can end such a wait (`MemoryGroups::room_changes`). A
+//! waiting call keeps the count from before it looked, and looks again in the
+//! kernel entry that makes it another one.
 //!
 //! That ends: a host waits for a Worker only so long, and then says that it may
 //! still be there (`Gone::Perhaps`). Nobody waits for the place of such a
@@ -20,12 +24,24 @@ use kandelo_shared::memory_group::ReceiptRecord;
 use kandelo_shared::process_memory::WASM_PAGE_SIZE;
 use kandelo_shared::{Errno, Syscall, memgroup};
 
+// How often this thread's tests looked for room for an operation.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static LOOKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 impl ProcessTable {
     /// Whether a program or a thread that has ended is about to leave `group`.
     pub(crate) fn room_is_coming(&self, group: MemoryGroupId) -> bool {
         let groups = self.memory_groups_ref();
         groups.has_stopping_task(group)
             || groups.returnable_images(group).any(|(pid, generation)| self.has_ended(pid, generation))
+    }
+
+    /// `MemoryGroups::room_changes` of the group of `caller`.
+    pub(crate) fn group_room_changes(&self, caller: ReceiptRecord) -> u64 {
+        let groups = self.memory_groups_ref();
+        groups.resolve_group(caller.group).map_or(0, |group| groups.room_changes(group))
     }
 
     /// Whether every program of `group` has ended and is about to leave it, so
@@ -91,6 +107,8 @@ impl ProcessTable {
     pub(crate) fn group_operation_awaits_room(
         &mut self, caller: ReceiptRecord, request: &Request, host: &mut dyn HostIO,
     ) -> Result<bool, Errno> {
+        #[cfg(test)]
+        LOOKS.with(|looks| looks.set(looks.get() + 1));
         let group = self.memory_groups().resolve_group(caller.group)?;
         if !self.room_is_coming(group) {
             return Ok(false);

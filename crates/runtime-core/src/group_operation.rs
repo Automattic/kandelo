@@ -430,13 +430,17 @@ impl ProcessTable {
                         step.wait_token = blocker;
                         return Ok(step);
                     }
+                    // Before the look, so that room which comes after it counts.
+                    let changes = self.group_room_changes(receipt);
                     match self.group_operation_awaits_room(receipt, &operation.request, host) {
                         Ok(false) => {}
-                        Ok(true) | Err(Errno::EAGAIN) => {
-                            let mut step = Self::group_operation_step(operation, Effect::Yield);
-                            step.delay = 1;
+                        Ok(true) => {
+                            let mut step = Self::group_operation_step(operation, Effect::WaitRoom);
+                            step.wait_token = changes;
                             return Ok(step);
                         }
+                        // A Worker has the page allocator just now.
+                        Err(Errno::EAGAIN) => return self.group_operation_wait(operation, ProgressTarget::Pool, host),
                         Err(error) => return Err(error),
                     }
                     if operation.request.kind == Kind::Clone && operation.child.is_none() {

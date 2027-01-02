@@ -496,18 +496,28 @@ and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 
-### Wake a program that waits for room when the room is there
+### Look less often at what the kernel knows about memory groups
 
-A parent hears that its child has ended before the child has left their memory
-group. If the group is full until then, a fork, a new thread or more memory
-waits (`group_room.rs`). The kernel looks again every millisecond. It knows the
-moment when the child's place comes back (`group_place`, `release_group_thread`),
-so it could make the waiting call due then. A look after a time would still be
-needed for a Worker that never leaves. Test: `room` in
-`host/test/support/grouped-programs.ts`, and a count of the looks.
+Whoever waits for room in a memory group goes on in the kernel entry that makes
+the room (`group_room.rs`). Three waits beside it still look again after a time,
+although the kernel knows the moment:
+
+- **`spawn` and `exec` into a full group.** The kernel answers `EINTR` and the
+  host asks again after 1 to 16 ms (`#persist` in
+  `host/src/kernel/memory-groups.ts`). The launch could wait in the kernel, as a
+  `fork` does. That changes the protocol between kernel and host. `#persist` also
+  serves a busy page allocator, which only the group's Workers free.
+- **A change of a program's memory** while one of its threads is being made or is
+  leaving, or while another pause is on: `begin_operation_pause` answers `EBUSY`,
+  and the kernel looks again after 1 ms (`group_operation.rs`). Only the kernel
+  changes any of that.
+- **The same while the caller is stopped:** every 10 ms, until `SIGCONT` or its
+  end.
+
+Test: count the looks, as the tests of `group_operation` do for room.
 
 **Files:** `crates/runtime-core/src/group_operation.rs`,
-`crates/runtime-core/src/group_room.rs`
+`crates/runtime-core/src/group_place.rs`, `host/src/kernel/memory-groups.ts`
 
 ### Publish files from the host atomically
 

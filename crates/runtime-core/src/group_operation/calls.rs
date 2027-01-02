@@ -25,6 +25,8 @@ pub(super) enum Look {
     Word(u64),
     /// Once this earlier operation on the same program is over.
     After(u64),
+    /// Once the group's `MemoryGroups::room_changes` is another number.
+    Room(u64),
     /// It is over, and made a thread that the host has yet to come for
     /// (`ProcessTable::create_group_thread`).
     Claim,
@@ -220,6 +222,7 @@ impl ProcessTable {
                 Effect::Yield if step.delay == 0 => Look::Now,
                 Effect::Yield => later(host, step.delay),
                 Effect::WaitOperation => Look::After(step.wait_token),
+                Effect::WaitRoom => Look::Room(step.wait_token),
                 Effect::WaitWord => {
                     let store = self.memory_groups().storage_owner(receipt).expect("it has an operation").0;
                     let resource = store.resource();
@@ -273,11 +276,11 @@ impl ProcessTable {
         if self.group_operations().entries.first_key().is_none() {
             return answer;
         }
-        let looks = self.group_operations().entries.values().map(|operation| operation.look);
-        looks.filter_map(|look| match look {
+        self.group_operations_ref().entries.values().filter_map(|operation| match operation.look {
             Look::Now => Some(MonotonicNs::MIN),
             Look::At(at) => Some(at),
-            _ => None,
+            Look::Room(changes) => (changes != self.group_room_changes(operation.receipt)).then_some(MonotonicNs::MIN),
+            Look::Word(_) | Look::After(_) | Look::Claim => None,
         }).chain(answer).min()
     }
 
@@ -314,10 +317,11 @@ impl ProcessTable {
     pub fn settle_group_calls(&mut self, now: MonotonicNs, forks: &mut dyn Forks, host: &mut dyn HostIO) {
         // One that is over lets the next go on, but none gets two turns.
         let mut after = Key { group: 0, token: 0 };
-        while let Some((key, receipt)) = self.group_operations().entries.iter().find_map(|(key, operation)| {
+        while let Some((key, receipt)) = self.group_operations_ref().entries.iter().find_map(|(key, operation)| {
             let due = match operation.look {
                 Look::Now => true,
                 Look::At(at) => at <= now,
+                Look::Room(changes) => changes != self.group_room_changes(operation.receipt),
                 Look::Word(_) | Look::After(_) | Look::Claim => false,
             };
             (due && *key > after).then_some((*key, operation.receipt))
@@ -344,6 +348,13 @@ impl ProcessTable {
         }) {
             self.end_group_operation(receipt, token);
         }
+        // The dead need no room, and nobody else would tell them.
+        self.group_operations().entries.for_each_mut(|operation| {
+            let of_it = operation.receipt.pid == pid && operation.receipt.generation == generation;
+            if of_it && matches!(operation.look, Look::Room(_)) {
+                operation.look = Look::Now;
+            }
+        });
         self.settle_group_calls(now, forks, host);
     }
 

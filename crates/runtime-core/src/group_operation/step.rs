@@ -23,6 +23,9 @@ pub enum Effect {
     WaitWord,
     /// Let others go on for `delay` milliseconds.
     Yield,
+    /// Wait for room in the group, until its `MemoryGroups::room_changes` is no
+    /// longer `wait_token`.
+    WaitRoom,
     /// Wait for the earlier operation `wait_token` on the same program.
     WaitOperation,
     /// Make the child of `fork`, hand it over to its launch, or remove it

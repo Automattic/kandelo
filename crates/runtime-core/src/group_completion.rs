@@ -116,6 +116,9 @@ pub enum Effect {
     },
     WaitStopped,
     Retry { delay: u32 },
+    /// Wait for room in the group, until its `MemoryGroups::room_changes` is no
+    /// longer this.
+    WaitRoom(u64),
     Observe {
         resource: u64,
         wait: ProgressWait,
@@ -881,6 +884,8 @@ impl ProcessTable {
         }
         if call.syscall == kandelo_shared::extension_requests::MEMORY_GROUP_GROW_V1 {
             use kandelo_shared::channel as CH;
+            // Before the look, so that room which comes after it counts.
+            let changes = self.group_room_changes(receipt);
             let (store, admission) = self.memory_groups().storage_owner(receipt)?;
             let resource = store.resource();
             let mut memory = HostMemory { resource, host };
@@ -892,7 +897,7 @@ impl ProcessTable {
             let value = match grown {
                 Ok(old) => i64::from(old),
                 Err(Errno::ENOMEM) if self.group_growth_awaits_room(receipt, delta) =>
-                    return Ok(Effect::Retry { delay: 1 }),
+                    return Ok(Effect::WaitRoom(changes)),
                 Err(Errno::ENOMEM | Errno::EINVAL) => -1,
                 Err(Errno::EAGAIN) => return Ok(Effect::Retry { delay: 1 }),
                 Err(Errno::EIO) => return self.fail_group_completion_image(receipt, host),

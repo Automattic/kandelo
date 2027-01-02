@@ -209,6 +209,9 @@ struct Group {
     snapshot: MemoryGroupSnapshot,
     storage: Option<crate::IoBox<storage::Storage>>,
     identity: MemoryGroupIdentity,
+    /// How often a place in the group came back, or was given up for good
+    /// ([`MemoryGroups::room_changes`]).
+    place_changes: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -674,7 +677,7 @@ impl MemoryGroups {
             backings: 0,
             images: 0,
         };
-        let entry = slot.finish(raw, Group { snapshot, storage: None, identity })?;
+        let entry = slot.finish(raw, Group { snapshot, storage: None, identity, place_changes: 0 })?;
         self.groups.publish_io(entry);
         self.reserved_pages = reserved;
         Ok(id)
@@ -800,6 +803,19 @@ impl MemoryGroups {
             }))
     }
 
+    /// How often `group` got room back, or lost the hope of it: the place of a
+    /// program or a thread, or pages. Whoever finds the group full looks again
+    /// once this is another number (`group_room`).
+    pub(crate) fn room_changes(&self, group: MemoryGroupId) -> u64 {
+        self.groups.get(&group.0).map_or(0, |group| {
+            group.place_changes + group.storage.as_deref().map_or(0, storage::Storage::page_returns)
+        })
+    }
+
+    fn note_place_change(&mut self, group: MemoryGroupId) {
+        self.groups.get_mut(&group.0).expect("owned group vanished").place_changes += 1;
+    }
+
     /// Whether a thread of `group` has ended while its Worker has yet to stop.
     pub(crate) fn has_stopping_task(&self, group: MemoryGroupId) -> bool {
         self.tasks.values().any(|task| task.receipt.group == group && task.phase == Phase::Stopping)
@@ -875,6 +891,7 @@ impl MemoryGroups {
         if last_process_owner {
             snapshot.processes -= 1;
         }
+        self.note_place_change(group);
         hold::request_settle();
         Ok(())
     }
@@ -1098,6 +1115,7 @@ impl MemoryGroups {
             Ok(())
         })?;
         self.groups.get_mut(&group.0).ok_or(Errno::ESRCH)?.snapshot.quarantined_tasks += added;
+        self.note_place_change(group);
         Ok(())
     }
 
@@ -1116,6 +1134,7 @@ impl MemoryGroups {
             .unwrap()
             .snapshot
             .quarantined_tasks += 1;
+        self.note_place_change(receipt.group);
         Ok(())
     }
 
@@ -1146,6 +1165,7 @@ impl MemoryGroups {
         if task.phase == Phase::Quarantined {
             snapshot.quarantined_tasks -= 1;
         }
+        self.note_place_change(receipt.group);
         hold::request_settle();
         Ok(())
     }

@@ -245,8 +245,9 @@ impl ProcessTable {
                 proc.group_place = None;
             }
         }
-        // Whoever waits for the group's room looks again: some comes back, or
-        // none ever will.
+        // Whoever waits to make a group looks again: this one gets room back or
+        // ends, or never will. Calls inside the group count the changes
+        // themselves (`group_room`).
         crate::wakeup::push_device_readable();
         let Some(root) = self.group_place_root(pid, generation)? else {
             // It got no pages, or they went back before.

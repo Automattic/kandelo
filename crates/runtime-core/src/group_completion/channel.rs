@@ -19,6 +19,8 @@ pub(super) enum Look {
     At(MonotonicNs),
     /// When this wait on a word of the group's memory is over.
     Word(u64),
+    /// When the group's `MemoryGroups::room_changes` is another number.
+    Room(u64),
 }
 
 /// How far a request got.
@@ -123,6 +125,7 @@ impl ProcessTable {
                     Look::Rest
                 }
                 Effect::Retry { delay } => later(host, delay),
+                Effect::WaitRoom(changes) => Look::Room(changes),
                 Effect::Observe { wait, .. } | Effect::CancelObservation { wait, .. }
                     if self.group_request_look(receipt)? == Look::Word(wait.token) => Look::Word(wait.token),
                 Effect::Observe { resource, wait } => {
@@ -224,6 +227,7 @@ impl ProcessTable {
         self.group_completions_ref().bindings.values().filter_map(|binding| match binding.call?.look {
             Look::Now => Some(MonotonicNs::MIN),
             Look::At(at) => Some(at),
+            Look::Room(changes) => (changes != self.group_room_changes(binding.receipt)).then_some(MonotonicNs::MIN),
             Look::Rest | Look::Word(_) => None,
         }).min()
     }
@@ -238,6 +242,7 @@ impl ProcessTable {
             let due = match binding.call.map(|call| call.look) {
                 Some(Look::Now) => true,
                 Some(Look::At(at)) => at <= now,
+                Some(Look::Room(changes)) => changes != self.group_room_changes(binding.receipt),
                 _ => false,
             };
             if due {
