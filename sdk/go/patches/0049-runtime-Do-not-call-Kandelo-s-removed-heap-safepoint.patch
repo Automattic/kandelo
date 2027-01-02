@@ -1,0 +1,83 @@
+runtime: Do not call Kandelo's removed heap safepoint
+
+A thread that waited in the program itself, not in a syscall, called the
+host's kernel_heap_safepoint import after each 100 ms, so that
+JavaScriptCore could finish a garbage collection meanwhile. Waits of the
+runtime go through the submit call since then, which does this for
+them, and usleep sleeps in the kernel. One wait is left, in needm on a C
+thread that has no syscall channel yet. It takes at most 100
+microseconds, so it never came to the call.
+
+Program ABI 57 has no such import, and Kandelo refuses a program that
+asks for it. Wait without it.
+
+This patch lives with the rest of the Kandelo port and goes when the
+port does.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index cf635938..60afba1f 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -52,37 +52,6 @@ const (
+ func atomicStore32(addr *uint32, val uint32)
+ func atomicWait32(addr *uint32, expected uint32, timeout int64) uint32
+ 
+-// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Match libc's
+-// bounded wait and host allocation checkpoint. The suspected JSC collection
+-// starvation is documented in Kandelo's runtime-workaround registry. The
+-// host returns a negative bound on engines that do not need the checkpoint.
+-var kandeloHeapSafepointBound uint64 = 100_000_000
+-
+-//go:wasmimport kernel kernel_heap_safepoint
+-func kernelHeapSafepoint() int64
+-
+-// kandeloWait32Step performs one host-bounded wait interval. A timeout may
+-// identify an intermediate checkpoint, so callers retain their condition and
+-// full timeout. The returned interval is spent only when result is timed out.
+-// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The runtime's wait
+-// outside a syscall (usleepInProgram) cooperates with the host heap checkpoint
+-// that the submit import applies to syscall waits. This import allocates only
+-// in the host, not in Go's heap.
+-//
+-//go:nosplit
+-func kandeloWait32Step(addr *uint32, expected uint32, timeout int64) (result uint32, interval int64) {
+-	bound := int64(atomic.Load64(&kandeloHeapSafepointBound))
+-	interval = timeout
+-	if bound >= 0 && (interval < 0 || interval > bound) {
+-		interval = bound
+-	}
+-	result = atomicWait32(addr, expected, interval)
+-	if bound >= 0 && result == 2 {
+-		atomic.Store64(&kandeloHeapSafepointBound, uint64(kernelHeapSafepoint()))
+-	}
+-	return
+-}
+-
+ // kandeloSyscallSubmit delivers the request written into a syscall channel
+ // to the kernel (kandelo.syscall-submit.v2, docs/program-extensions.md in the
+ // Kandelo repository) and returns 0 once the channel holds the result. libc
+diff --git a/src/runtime/os_kandelo.go b/src/runtime/os_kandelo.go
+index 5f4f17f4..c35dbacf 100644
+--- a/src/runtime/os_kandelo.go
++++ b/src/runtime/os_kandelo.go
+@@ -134,18 +134,11 @@ var kandeloSleepWord uint32
+ 
+ // usleepInProgram waits without a syscall, for a thread with no syscall
+ // channel of its own yet: needm waits for an extra M through usleep_no_g on
+-// a C thread that has no g.
++// a C thread that has no g. Its callers wait for at most 100 microseconds.
+ //
+ //go:nosplit
+ func usleepInProgram(usec uint32) {
+-	remaining := int64(usec) * 1000
+-	for {
+-		result, interval := kandeloWait32Step(&kandeloSleepWord, 0, remaining)
+-		if result != 2 || remaining <= interval {
+-			return
+-		}
+-		remaining -= interval
+-	}
++	atomicWait32(&kandeloSleepWord, 0, int64(usec)*1000)
+ }
+ 
+ // readRandom fills r with random bytes via the channel getrandom(2) syscall.

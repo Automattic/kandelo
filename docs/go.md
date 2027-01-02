@@ -3,13 +3,13 @@
 The experimental Go SDK builds pure-Go programs for `kandelo/wasm32` on a
 development machine. The setup script checks out a pinned revision of upstream
 Go and applies the [Go patches](../sdk/go/patches/) in order. It then adds
-the files in [`sdk/go/generated`](../sdk/go/generated/), such as the runtime's
-syscall channel layout and the rt_sigreturn values its signal code passes the
-kernel, which `cargo xtask dump-abi` generates from Kandelo's Rust ABI
-definitions; the ABI check fails when they drift. The toolchain
-version identifies the patched source tree. The compiler writes the program
-ABI version and contract digest when it links, so build with the toolchain
-pinned by the Kandelo checkout that will run your program.
+the files in [`sdk/go/generated`](../sdk/go/generated/), which
+`cargo xtask dump-abi` generates from Kandelo's Rust ABI definitions: the
+runtime's syscall channel layout, the rt_sigreturn values its signal code passes
+the kernel, and the program ABI version and contract digest that the linker
+writes into every program. The ABI check fails when they drift. The toolchain
+version identifies the patched source tree. Build with the toolchain of the
+Kandelo checkout that will run your program: another ABI is refused.
 
 Go executables use the existing Kandelo process and thread entry points. The
 linker emits passive static data for the process initializer, and new Go threads

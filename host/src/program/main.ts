@@ -206,8 +206,6 @@ import {
   STACK_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
-  SYSCALL_SUBMIT_MODULE,
-  SYSCALL_SUBMIT2_MODULE,
   FORK_TABLES_GC_TRANSIT_GET,
   FORK_TABLES_GC_TRANSIT_SET,
   FORK_TABLES_MODULE,
@@ -282,24 +280,6 @@ function forgetToLeave(memory: ProcessMemorySource, channelOffset: number): void
 function needsOwnRetirementChecks({ imports }: ProgramFacts): boolean {
   return addsRetirementChecks() && !imports.some((entry) =>
     entry.module === "env" && entry.name === "__channel_base" && entry.kind === "global");
-}
-
-/**
- * Write the channel's address where a program of Kandelo's Go reads it: in its
- * memory, at the address that `__tls_base` holds. Such a program makes system
- * calls itself and does not import `env.__channel_base`, unlike all that use
- * Kandelo's libc. Programs of ABI 57 import it, and then this can go.
- */
-function tellGoItsChannel(
-  instance: WebAssembly.Instance, { imports }: ProgramFacts, memory: ProcessMemorySource, channelOffset: number,
-): void {
-  const base = instance.exports.__tls_base;
-  if (
-    !(base instanceof WebAssembly.Global) || Number(base.value) === 0
-    || imports.some((entry) => entry.module === "env" && entry.name === "__channel_base")
-    || !imports.some((entry) => entry.module === SYSCALL_SUBMIT_MODULE || entry.module === SYSCALL_SUBMIT2_MODULE)
-  ) return;
-  processDataView(memory).setUint32(Number(base.value), channelOffset, true);
 }
 
 /** @internal Exported so the teardown decision is tested without a live channel. */
@@ -4639,7 +4619,6 @@ export async function centralizedWorkerMain(
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
       noteProcessMemoryInstance(instance);
-      tellGoItsChannel(instance, facts, memory, channelOffset);
       processInstance = instance;
       continuationResume?.bind(instance);
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
@@ -5762,7 +5741,6 @@ export async function centralizedThreadWorkerMain(
       return new WebAssembly.Instance(module, (threadMainImports?.imports ?? guardedThreadImports) as WebAssembly.Imports);
     });
     noteProcessMemoryInstance(instance);
-    tellGoItsChannel(instance, facts, memory, channelOffset);
     threadInstance = instance;
     threadContinuationResume?.bind(instance);
     grouped?.bind(instance, 2);
