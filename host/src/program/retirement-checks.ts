@@ -9,7 +9,10 @@
  * around its own atomic waits, and traps once the kernel has cleared it
  * (`kernel_channel_retire`). The Worker then
  * drains and ends as any other does (docs/in-thread-kernel.md, "Ending
- * Workers on JavaScriptCore").
+ * Workers on JavaScriptCore"). Now and then a check also waits for no time at
+ * all: there the engine itself ends a Worker whose page was reloaded, when no
+ * kernel is left to clear the word. A program in a memory group has safe
+ * points of its own and only gets these waits.
  *
  * Main programs are rewritten once, by the kernel's rewriter Worker
  * (`kernel/retirement-checks-service.ts`), and find their channel through
@@ -24,6 +27,7 @@
 import {
   RETIREMENT_CHECKS_BASE_ADDRESS,
   RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL,
+  RETIREMENT_CHECKS_BASE_GROUPED,
   RETIREMENT_CHECKS_BASE_IMPORT,
   RETIREMENT_CHECKS_BASE_MEMORY64,
   RETIREMENT_CHECKS_INITIAL_PAGES,
@@ -39,10 +43,12 @@ import {
 /**
  * Where a module's checks find the channel: in its `env.__channel_base`, in
  * an import the rewriter adds, or at an address. `wide` says the process
- * memory is memory64.
+ * memory is memory64. `grouped` code has no channel word; a module that names
+ * its memory group is treated so whatever is asked for.
  */
 export type RetirementChecksBase =
   | "channel-global"
+  | "grouped"
   | { readonly wide: boolean; readonly channelOffset?: number };
 
 export type RetirementChecksResult =
@@ -139,7 +145,7 @@ export class RetirementChecksRewriter {
     try {
       const [kind, address] = base === "channel-global"
         ? [RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL, 0]
-        : [
+        : base === "grouped" ? [RETIREMENT_CHECKS_BASE_GROUPED, 0] : [
             (base.channelOffset === undefined ? RETIREMENT_CHECKS_BASE_IMPORT : RETIREMENT_CHECKS_BASE_ADDRESS)
               + (base.wide ? RETIREMENT_CHECKS_BASE_MEMORY64 : 0),
             base.channelOffset ?? 0,
@@ -189,8 +195,8 @@ export function reportMissingRetirementChecks(what: string, why: unknown): void 
  * on an engine that needs no checks, whose modules never import them.
  */
 export function retirementImports(): Record<string, Record<string, WebAssembly.ImportValue>> {
-  if (current === undefined) return {};
-  const { channelOffset, wide, memory } = current;
+  if (current === undefined || current.base === "grouped") return {};
+  const { base: { channelOffset, wide }, memory } = current;
   return {
     [RETIREMENT_IMPORT_MODULE]: {
       [RETIREMENT_IMPORT_CHANNEL]: wide
@@ -201,22 +207,22 @@ export function retirementImports(): Record<string, Record<string, WebAssembly.I
   };
 }
 
+/** What checks to add to generated fork resume code. */
+export type ResumeCodeChecks = "grouped" | { readonly wide: boolean };
+
 /**
  * What to add to fork resume code generated for this Worker: checks that
  * import {@link retirementImports}, or none. The requesting Worker says so,
- * because it is the one that supplies the imports: a program in a memory
- * group gets none, on any engine.
+ * because it is the one that supplies the imports.
  */
-export function resumeCodeChecks(): { readonly wide: boolean } | undefined {
-  return current && { wide: current.wide };
+export function resumeCodeChecks(): ResumeCodeChecks | undefined {
+  return current && (current.base === "grouped" ? "grouped" : { wide: current.base.wide });
 }
 
 /** The process or pthread this Worker runs, when its host adds checks. */
 let current: {
   readonly rewriter: RetirementChecksRewriter;
-  readonly channelOffset: number;
-  /** The program's memory is memory64. */
-  readonly wide: boolean;
+  readonly base: "grouped" | { readonly channelOffset: number; readonly wide: boolean };
   readonly memory: WebAssembly.Memory;
 } | undefined;
 
@@ -229,9 +235,11 @@ export function useRetirementChecks(
   channelOffset: number,
   ptrWidth: 4 | 8,
   memory: WebAssembly.Memory,
+  grouped = false,
 ): void {
   current = module && {
-    rewriter: new RetirementChecksRewriter(module), channelOffset, wide: ptrWidth === 8, memory,
+    rewriter: new RetirementChecksRewriter(module), memory,
+    base: grouped ? "grouped" : { channelOffset, wide: ptrWidth === 8 },
   };
 }
 
@@ -252,7 +260,8 @@ export function compileGuestModule(
   if (current === undefined) return new WebAssembly.Module(bytes);
   let checked: Uint8Array<ArrayBuffer> | undefined;
   try {
-    const result = current.rewriter.rewrite(bytes, shared ? { wide: current.wide } : current);
+    const { base } = current;
+    const result = current.rewriter.rewrite(bytes, shared && base !== "grouped" ? { wide: base.wide } : base);
     checked = result.bytes;
     if (result.bytes && result.skippedFunctions > 0) {
       reportMissingRetirementChecks(what, `${result.skippedFunctions} functions are too large to add checks to`);

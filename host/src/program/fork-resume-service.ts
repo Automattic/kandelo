@@ -32,7 +32,7 @@
  * resume is decided by the program's frames.
  */
 import type { ProgramBytes } from "../shared/program-bytes.ts";
-import { resumeCodeChecks } from "./retirement-checks.ts";
+import { resumeCodeChecks, type ResumeCodeChecks } from "./retirement-checks.ts";
 import type {
   ForkResumeGeneratorProgram,
   ForkResumeGeneratorSite,
@@ -120,14 +120,14 @@ export type ForkResumeClientMessage =
       readonly continuationSites: boolean;
       /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Add retirement
        * checks (`resumeCodeChecks` in program/retirement-checks.ts). */
-      readonly checks: { readonly wide: boolean } | undefined;
+      readonly checks: ResumeCodeChecks | undefined;
       readonly label: string;
     }
   | {
       readonly type: "prepare";
       readonly stack: readonly string[];
       readonly sites: readonly ForkResumeGeneratorSite[];
-      readonly checks: { readonly wide: boolean } | undefined;
+      readonly checks: ResumeCodeChecks | undefined;
       readonly label: string;
     }
   | {

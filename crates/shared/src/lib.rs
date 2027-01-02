@@ -2520,6 +2520,10 @@ pub mod retirement {
     /// at the word again. It matches the bound on waits for system calls on
     /// JavaScriptCore, and only delays retirement, never decides it.
     pub const WAIT_SLICE_NS: i64 = 100_000_000;
+    /// After how many checks a thread waits for no time at all. That is where
+    /// JavaScriptCore ends a Worker that its page left behind, when no host is
+    /// there any more to clear the word. A power of two.
+    pub const CHECKS_PER_WAIT: u32 = 1 << 16;
     /// The module of the imports the rewriter adds.
     pub const IMPORT_MODULE: &str = "kandelo.retirement";
     /// The channel's address, an immutable global: for generated fork resume
@@ -2533,7 +2537,7 @@ pub mod retirement {
     /// instantiate on a private memory. All its functions take and return
     /// i32.
     pub mod module {
-        pub const VERSION: u32 = 1;
+        pub const VERSION: u32 = 2;
         pub const IMPORT_MODULE: &str = "env";
         pub const IMPORT_MEMORY: &str = "memory";
         pub const IMPORT_READ: &str = "rc_read";
@@ -2566,6 +2570,9 @@ pub mod retirement {
         pub const BASE_ADDRESS: u32 = 1;
         /// Add an import for it ([`super::IMPORT_CHANNEL`]).
         pub const BASE_IMPORT: u32 = 2;
+        /// It runs in a memory group and has no channel word. A module that
+        /// names its group needs no base of its own.
+        pub const BASE_GROUPED: u32 = 3;
         /// Added to `BASE_ADDRESS` or `BASE_IMPORT` when the process memory
         /// is memory64.
         pub const BASE_MEMORY64: u32 = 0x100;
@@ -2573,10 +2580,8 @@ pub mod retirement {
         pub const PLAN_REWRITE: i32 = 0;
         /// Unchanged: it does not import its channel's address.
         pub const PLAN_NO_CHANNEL_BASE: i32 = 1;
-        /// Unchanged: it runs in a memory group and has safe points already.
-        pub const PLAN_GROUPED: i32 = 2;
         /// Unchanged: it has nothing to check.
-        pub const PLAN_NOTHING: i32 = 3;
+        pub const PLAN_NOTHING: i32 = 2;
     }
 
     const PAGE: usize = 65536;
@@ -3957,7 +3962,9 @@ pub mod abi {
     ///     (`device_groups`).
     /// 218: a computer can start with its devices open to everyone
     ///     (`DEVICES_OPEN`).
-    pub const HOST_ADAPTER_VERSION: u32 = 218;
+    /// 219: the rewriter for WebKit counts its checks and waits for no time now
+    ///     and then, also in programs of memory groups.
+    pub const HOST_ADAPTER_VERSION: u32 = 219;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

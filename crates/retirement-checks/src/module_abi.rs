@@ -132,6 +132,7 @@ mod module {
             abi::BASE_CHANNEL_GLOBAL => Base::ChannelGlobal,
             abi::BASE_ADDRESS => Base::Address { channel, memory64 },
             abi::BASE_IMPORT => Base::Import { memory64 },
+            abi::BASE_GROUPED => Base::Grouped,
             _ => return fail(anyhow::Error::msg("unknown base")),
         };
         match Plan::new(&Host { length }, &base) {
@@ -140,7 +141,6 @@ mod module {
                 abi::PLAN_REWRITE
             }
             Ok(Err(Skip::NoChannelBase)) => abi::PLAN_NO_CHANNEL_BASE,
-            Ok(Err(Skip::Grouped)) => abi::PLAN_GROUPED,
             Ok(Err(Skip::Nothing)) => abi::PLAN_NOTHING,
             Err(error) => fail(error),
         }

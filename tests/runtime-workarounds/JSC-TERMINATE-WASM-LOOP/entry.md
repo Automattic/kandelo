@@ -11,6 +11,11 @@ WebAssembly loop. The worker's thread keeps running, with its CPU time and
 memory. HTML's "terminate a worker" aborts the script the worker is running.
 WebKit does stop a JavaScript loop, and Chromium and Firefox stop both.
 
+The same happens when nobody calls `terminate()`. A page that is reloaded, or
+left for another page of the same site, leaves its Workers' Wasm loops running.
+They end when the tab is closed or goes to another site, because the page's
+process ends then.
+
 ## Why Kandelo is affected
 
 Each guest process and pthread runs in its own Worker. When a process is
@@ -25,6 +30,12 @@ the computer was destroyed
 ([#2127](https://github.com/Automattic/kandelo/issues/2127)). A thread left
 computing by `exec`, or by another thread's `exit`, stayed the same way.
 
+A reload ends the kernel's Worker and the supervisor with the page, so nobody
+is left to tell a program anything. One that computed at that moment ran on
+with a CPU and its memory until the tab was closed, and each reload could add
+another. People reload just when a program hangs. The same happened when the
+kernel's Worker failed and the host ended the computer by force.
+
 ## Workaround and its cost
 
 The thread leaves Wasm by itself. Beside the thread's channel is a
@@ -38,7 +49,14 @@ it loads to read that word and trap when it is clear
   repeat;
 - before each 100 ms slice of a program's own atomic wait.
 
-The Worker then ends as any other does. The word says the thread is retired;
+Now and then a check also waits in `memory.atomic.wait32` for no time at all:
+every 65,536 checks (`CHECKS_PER_WAIT`), counted in a global that the rewriter
+adds to the module. In such a wait JavaScriptCore looks whether its Worker was
+terminated, and ends it. So a program leaves also when no kernel is there to
+clear the word. A program in a memory group has safe points of its own instead
+of the checks, and gets only these waits.
+
+With the word, the Worker then ends as any other does. The word says the thread is retired;
 no timing decides it. A slice's length only bounds how long a waiting thread
 takes to look.
 
@@ -57,11 +75,14 @@ which slowed PHP by 11 to 13%.
   (`host/src/program/retirement-checks.ts`).
 - **Generated fork resume code** is rewritten by the Worker that generates it
   (`host/src/program/fork-resume-service-worker.ts`).
-- **Programs in shared-memory groups** already have safe points and are left
-  alone.
+- **Programs in shared-memory groups** already have safe points for the word.
+  They get only the counted waits.
 
 If a program cannot be rewritten it runs without checks, and the console says
 so.
+
+The counted waits came later than these measurements, and **their cost has not
+been measured yet**.
 
 Cost, on WebKit only (webkit-2405, Apple silicon, other work running on the
 machine). Other engines run programs as built. The full benchmark suites have
@@ -146,6 +167,23 @@ CPU and resident size are those of the page's own process:
 a pthread, an atomic wait, a fork child, a side module, `exec` and `exit`. It
 fails on WebKit without the checks.
 
+Which step in a loop lets `terminate()` end the Worker (webkit-2405,
+2026-12-31, one run each, a loop with the check and the step every 65,536
+rounds):
+
+| Step | Worker ended |
+|---|---|
+| none; a call of an imported function; `memory.atomic.notify`; `memory.grow` by 0 | not within 8 s |
+| `memory.atomic.wait32` that finds another value | not within 8 s |
+| `memory.atomic.wait32` that finds its value, for 0 or 1 ns | after 0.5 and 0.4 ms |
+
+After a reload, Kandelo without the counted waits (webkit-2405, 2026-12-31): a
+loop, recursion, a pthread, a side module and a program in a memory group each
+still used a CPU after 30 seconds. Three reloads, each with such a program, kept
+three CPUs busy. A program in `memory.atomic.wait`, one in `read`, and one that
+makes system calls between computations were gone. Chromium 160.0.8195.19 and
+Firefox 162.0 left nothing. The spec's reload cases cover this.
+
 ## Why this is not a Kandelo defect
 
 `repro.html` contains no Kandelo code: a worker, a Web Lock and a six-byte
@@ -165,7 +203,8 @@ Steps: serve `repro/` from `http://127.0.0.1` and open `repro.html`.
 Expected: each worker's lock is released soon after `terminate()`.
 
 Actual: the lock of the worker in the Wasm loop is never released, and its
-thread keeps a CPU busy. A JavaScript loop is stopped at once.
+thread keeps a CPU busy. A JavaScript loop is stopped at once. The page then
+starts such a worker again and reloads itself: that worker, too, goes on.
 
 ## Removal criteria
 
