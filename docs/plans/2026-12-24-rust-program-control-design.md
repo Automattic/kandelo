@@ -1,8 +1,9 @@
 # Program Control in Rust: Design and Plan
 
-Status: **approved by the maintainer on 2026-12-25; steps 1, 3 and 4 are
-implemented. Step 2 follows #2079.**
-See [Decisions](#decisions). It continues Frontier D of the
+Status: **approved by the maintainer on 2026-12-25; steps 1 to 6 are
+implemented, and step 7 is in review.**
+See [Decisions](#decisions). The [whole plan](2026-12-25-host-typescript-to-rust.md)
+extends it to the rest of the host. It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.
 
@@ -224,6 +225,20 @@ What step 4 settled:
   for them together. Each is listed in its PR with the choice made.
 - **WebKit and lost facts.** If a Worker never reports, only a timer can move
   the operation on. Every wait for a fact therefore has a deadline in Rust.
+
+### What the later steps settled
+
+- **Memory (2).** The kernel decides when a program gets memory, grows and
+  clears it, and fills mappings, so `mmap`, `mremap` and `shmat` finish in one
+  call.
+- **Exec, spawn, first program (5).** One `ProgramLauncher` starts every program
+  on Node and in browsers, and the kernel issues the ids. Browsers no longer
+  make a launch wait for ended programs: the memory budget holds it back when
+  too many memories pile up.
+- **Fork and vfork (6).** The Wasmtime host forks and vforks programs too.
+- **Memory groups (7).** A group has no launch, thread or exit code of its own.
+  It does only what is special there: it finds a place for the program, lets the
+  other threads stand still, and copies or maps pages.
 
 ## Second track: Rust inside each program's Worker
 
