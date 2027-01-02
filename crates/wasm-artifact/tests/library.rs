@@ -42,7 +42,7 @@ fn dylink() -> Vec<u8> {
 }
 
 fn facts(module: &[u8]) -> Value {
-    serde_json::from_str(&read(module).unwrap().facts).unwrap()
+    serde_json::from_str(&read(module, None).unwrap().facts).unwrap()
 }
 
 #[test]
@@ -88,16 +88,16 @@ fn libc_gets_a_record_with_a_row_for_each_import() {
         word(2), word(9), word(1), text("liba.so"),
         word(1), text("napi"), text("x"), word(1), text("env"), text("y"), b"KDS1index".to_vec(),
     ].concat();
-    assert_eq!(read(&module[..]).unwrap().record, Ok(record));
+    assert_eq!(read(&module[..], None).unwrap().record, Ok(record));
 }
 
 #[test]
 fn a_file_that_no_loader_can_map_is_refused() {
-    assert_eq!(read(&library(&[], "")[..]).unwrap().record, Err(Refusal::NotExecutable));
-    assert_eq!(read(&library(&[], &format!("{INDEX}{INDEX}"))[..]).unwrap().record, Err(Refusal::Invalid));
+    assert_eq!(read(&library(&[], "")[..], None).unwrap().record, Err(Refusal::NotExecutable));
+    assert_eq!(read(&library(&[], &format!("{INDEX}{INDEX}"))[..], None).unwrap().record, Err(Refusal::Invalid));
     let program = wat::parse_str("(module)").unwrap();
-    assert_eq!(read(&program[..]).unwrap_err().0, "not a shared library (no dylink.0 section)");
-    assert!(read(&b"\x7fELF"[..]).is_err());
+    assert_eq!(read(&program[..], None).unwrap_err().0, "not a shared library (no dylink.0 section)");
+    assert!(read(&b"\x7fELF"[..], None).is_err());
 }
 
 /// Apply the edits as the host does.
@@ -161,7 +161,7 @@ fn built_libraries_answer_the_same() {
     }
     for path in found {
         let bytes = std::fs::read(&path).unwrap();
-        let Ok(library) = read(&bytes[..]) else { continue };
+        let Ok(library) = read(&bytes[..], None) else { continue };
         let name = path.display();
         let library: Value = serde_json::from_str(&library.facts).unwrap();
         let whole = wasm_artifact::read_artifact_facts(&bytes).unwrap();
@@ -216,7 +216,7 @@ fn memory_to_read_built_libraries() {
         let before = NOW.load(Relaxed);
         PEAK.store(before, Relaxed);
         let start = std::time::Instant::now();
-        if let Ok(library) = read(&bytes[..]) {
+        if let Ok(library) = read(&bytes[..], None) {
             println!("{:>10} bytes: facts {:>8}, record {:>8}, peak {:>9}, {:?} {}", bytes.len(), library.facts.len(),
                 library.record.map_or(0, |record| record.len()), PEAK.load(Relaxed) - before, start.elapsed(),
                 path.file_name().unwrap().to_string_lossy());
@@ -259,4 +259,25 @@ fn a_program_says_what_it_was_linked_against() {
     assert_eq!(linked(0, "liba.so\\00"), expected("liba.so", ""));
     assert_eq!(linked(4000, "liba.so\\00"), expected("liba.so", ""));
     assert_eq!(linked(24, ""), expected("", ""));
+}
+
+#[test]
+fn a_library_of_another_version_or_of_none_is_refused_for_every_program() {
+    let refusals = |module: &[u8]| -> Value {
+        serde_json::from_str::<Value>(&read(module, Some(&[1; 32])).unwrap().facts).unwrap()["refusals"].clone()
+    };
+    let every = |module: &[u8], beginning: &str| {
+        for refusal in refusals(module).as_array().unwrap() {
+            assert!(refusal.as_str().unwrap().starts_with(beginning), "{refusal}");
+        }
+    };
+    let plain = library(&[], INDEX);
+    every(&plain, "the library has no digest of the program ABI");
+    let stamp = |contract: &str| wasm_artifact::stamp_abi_contract(&plain, &contract.repeat(32)).unwrap().unwrap();
+    every(&stamp("02"), "the library was built for another version of Kandelo (its program ABI has the same number");
+    // With the right one, it is judged as without a contract.
+    assert_eq!(refusals(&stamp("01")), facts(&plain)["refusals"]);
+    // The number comes first: it says what to do.
+    let old = library(&[], &format!("{INDEX}(func (export \"__abi_version\") (result i32) i32.const 56)"));
+    every(&old, "the library was built for another version of Kandelo (program ABI 56, this one has 57)");
 }

@@ -12,7 +12,7 @@ interface ReaderExports {
   wr_contract(): number;
   wr_program(length: number, stamped: number): number;
   wr_facts(): number;
-  wr_library(length: number): number;
+  wr_library(length: number, stamped: number): number;
   wr_record(): number;
   wr_record_length(): number;
   wr_debug(length: number): number;

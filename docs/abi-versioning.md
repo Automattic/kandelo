@@ -6131,5 +6131,13 @@ way to do each of these:
   in a list in the thread's memory, and libc unmaps them when the thread
   ends. Before, the host kept them and unmapped them in the thread's exit call.
 
+- **The contract digest is required.** A program that names an ABI version, and
+  every shared library, must have the running kernel's `kandelo.abi.contract`
+  digest. Before, one without a digest ran with a warning, and a library's was
+  not compared. The SDK now stamps the libraries it links, too. A program for
+  WASI names no version and has no digest.
+
 Every program, library and disk image must be built again. Kandelo refuses
-older programs before they run, and says so.
+older programs before they run, and says so. This includes programs that were
+built while ABI 57 was in development: they have the number 57, but another
+digest.

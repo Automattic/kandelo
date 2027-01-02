@@ -17,8 +17,8 @@
 //!   is 0. Returns the length of the facts (`host_facts::judge`). A file that
 //!   is no program is a failure in them.
 //! - `wr_facts()`: where they are.
-//! - `wr_library(length)`: read a shared library of `length` bytes. Returns the
-//!   length of its facts (`library::Library::facts`), or of
+//! - `wr_library(length, stamped)`: read a shared library of `length` bytes,
+//!   and judge its contract unless `stamped` is 0. Returns the length of its facts (`library::Library::facts`), or of
 //!   `{"error":"why it is no library"}`.
 //! - `wr_record()` and `wr_record_length()`: the record that libc reads of it.
 //!   The length is a negative errno for a library that libc cannot map.
@@ -144,9 +144,13 @@ mod module {
         CONTRACT.get().as_ptr() as usize
     }
 
+    fn contract(stamped: u32) -> Option<&'static [u8]> {
+        (stamped != 0).then(|| &CONTRACT.get()[..])
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn wr_program(length: usize, stamped: u32) -> usize {
-        let contract = (stamped != 0).then(|| &CONTRACT.get()[..]);
+        let contract = contract(stamped);
         *FACTS.get() = condense(&Host { length })
             .map(|module| host_facts::judge(&module, contract))
             .unwrap_or_else(host_facts::refused);
@@ -154,10 +158,10 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn wr_library(length: usize) -> usize {
+    pub extern "C" fn wr_library(length: usize, stamped: u32) -> usize {
         // Free what is left of the library before.
         (*FACTS.get(), *RECORD.get()) = (String::new(), Ok(Vec::new()));
-        (*FACTS.get(), *RECORD.get()) = match library::read(&Host { length }) {
+        (*FACTS.get(), *RECORD.get()) = match library::read(&Host { length }, contract(stamped)) {
             Ok(library) => (library.facts, library.record),
             Err(error) => (host_facts::error(&error), Err(library::Refusal::Invalid)),
         };

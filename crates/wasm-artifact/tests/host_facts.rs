@@ -44,11 +44,13 @@ fn the_contract_is_checked_when_it_is_given() {
     let judged = |bytes: &[u8]| -> Value {
         serde_json::from_str(&judge(bytes, Some(&[1; 32]))).unwrap()
     };
-    assert_eq!((&judged(&program)["contractMissing"], &judged(&program)["failures"]), (&json!(true), &json!([])));
+    assert!(judged(&program)["failures"][0].as_str().unwrap().starts_with("the program has no digest of the program ABI"));
     let right = wasm_artifact::stamp_abi_contract(&program, &"01".repeat(32)).unwrap().unwrap();
-    assert_eq!((&judged(&right)["contractMissing"], &judged(&right)["failures"]), (&json!(false), &json!([])));
+    assert_eq!(judged(&right)["failures"], json!([]));
     let wrong = wasm_artifact::stamp_abi_contract(&program, &"02".repeat(32)).unwrap().unwrap();
     assert!(judged(&wrong)["failures"][0].as_str().unwrap().starts_with("the program was built for another version of Kandelo"));
+    // A program for WASI has neither.
+    assert_eq!(judged(&wat::parse_str("(module)").unwrap())["failures"], json!([]));
 }
 
 #[test]

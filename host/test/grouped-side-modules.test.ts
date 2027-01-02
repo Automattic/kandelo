@@ -20,8 +20,7 @@
 // (runtime_core::side_module_variant, Task 9 review I1): the variant's
 // recorded source digest names the bytes dlopen read, and it is a regular
 // file at its content address with no symbolic link on the way. The
-// refusal cases plant a variant that names other bytes (an unstamped
-// library, whose translator input was the stamped copy), reach a variant
+// refusal cases plant a variant that names other bytes, reach a variant
 // through a symbolic link, and dlopen bytes that are already translated.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -84,18 +83,24 @@ function withoutCustomSection(bytes: Uint8Array, name: string): Uint8Array {
   if (!removed) throw new Error(`no ${name} section to remove`);
   return Buffer.concat(kept);
 }
+/** `bytes` with another digest in its section `kandelo.abi.contract`. */
+function withOtherContract(bytes: Uint8Array): Uint8Array {
+  const [own] = WebAssembly.Module.customSections(new WebAssembly.Module(new Uint8Array(bytes)), 'kandelo.abi.contract');
+  const other = Buffer.from(bytes), at = other.indexOf(Buffer.from(own!));
+  other.fill(2, at, at + own!.byteLength);
+  return new Uint8Array(other);
+}
 const GUEST_MAIN = '/usr/bin/grouped-side-module';
 const GUEST_LIB = '/usr/lib/libgrouped-side.so';
 const GUEST_NO_VARIANT = '/usr/lib/libno-variant.so';
 const GUEST_UNSTAMPED = '/usr/lib/libunstamped.so';
+/** Of an earlier step of this ABI: its digest and its variant's differ from the kernel's, and nothing else does. */
+const GUEST_OTHER_CONTRACT = '/usr/lib/libother-contract.so';
 const GUEST_PLANTED = '/usr/lib/libplanted.so';
 const GUEST_SYMLINKED = '/usr/lib/libsymlinked.so';
 const GUEST_SYMLINKED_DIR = '/usr/lib/libsymlinked-dir.so';
 const GUEST_PRE_GROUPED = '/usr/lib/libpre-grouped.so';
 const GUEST_NO_DYLINK_VARIANT = '/usr/lib/libno-dylink-variant.so';
-/** The unstamped library's digest differs from its variant's recorded
- *  source digest: the review's gap, measured here, not assumed. */
-let unstampedGap: { library: string; recorded: string } | undefined;
 
 beforeAll(() => {
   if (kernelPath === null) return;
@@ -114,16 +119,14 @@ beforeAll(() => {
     join(libcxx, 'lib/libc++-pic.a'), join(libcxx, 'lib/libc++abi-pic.a'),
     '-o', `${library}.linked`], { cwd: root, stdio: 'pipe' });
   execFileSync('bash', [instrument, `${library}.linked`, '-o', library], { cwd: root, stdio: 'pipe' });
-  // The unstamped copy is what the Task 9 fixture installed.
-  writeFileSync(`${library}.unstamped`, readFileSync(library));
-  stampFixtureAbiContract(library);
+  // The SDK stamps what it links, so the unstamped copy has to be made.
+  writeFileSync(`${library}.unstamped`, withoutCustomSection(readFileSync(library), 'kandelo.abi.contract'));
   const cLibrary = (stem: string, value: number) => {
     const path = join(build, `${stem}.so`);
     writeFileSync(join(build, `${stem}.c`), `int ${stem.replace(/-/g, '_')}(void) { return ${value}; }\n`);
     execFileSync(cc, ['-shared', '-fPIC', '-O2', join(build, `${stem}.c`), '-o', `${path}.linked`],
       { cwd: root, stdio: 'pipe' });
     execFileSync('bash', [instrument, `${path}.linked`, '-o', path], { cwd: root, stdio: 'pipe' });
-    stampFixtureAbiContract(path);
     return path;
   };
   const noVariant = cLibrary('libno-variant', 1);
@@ -154,16 +157,6 @@ beforeAll(() => {
   stampFixtureAbiContract(main);
   execFileSync(translate, [main, '-o', `${main}.grouped`], { cwd: root, stdio: 'pipe' });
   execFileSync(translate, ['--side-module', library, '-o', `${library}.grouped`], { cwd: root, stdio: 'pipe' });
-  // The translator stamps its staged copy, so the variant records the
-  // stamped library's digest whatever its input was.
-  execFileSync(translate, ['--side-module', `${library}.unstamped`, '-o', `${library}.unstamped.grouped`],
-    { cwd: root, stdio: 'pipe' });
-  const recorded = Buffer.from(WebAssembly.Module.customSections(
-    new WebAssembly.Module(readFileSync(`${library}.unstamped.grouped`)), 'kandelo.memory-group')[0]!).toString();
-  unstampedGap = {
-    library: sha256(readFileSync(`${library}.unstamped`)),
-    recorded: (JSON.parse(recorded) as { sourceSha256: string }).sourceSha256,
-  };
 
   const fs = KandeloImageFs.create();
   try {
@@ -181,7 +174,13 @@ beforeAll(() => {
     install(GUEST_MAIN, main, read(`${main}.grouped`));
     install(GUEST_LIB, library, read(`${library}.grouped`));
     install(GUEST_NO_VARIANT, noVariant);
-    install(GUEST_UNSTAMPED, `${library}.unstamped`, read(`${library}.unstamped.grouped`));
+    install(GUEST_UNSTAMPED, `${library}.unstamped`);
+    writeFileSync(`${library}.other`, withOtherContract(readFileSync(library)));
+    const variantOfOther = Buffer.from(withOtherContract(read(`${library}.grouped`)));
+    const source = variantOfOther.indexOf(sha256(read(library)));
+    expect(source, 'the variant names its source').toBeGreaterThan(0);
+    variantOfOther.write(sha256(read(`${library}.other`)), source);
+    install(GUEST_OTHER_CONTRACT, `${library}.other`, new Uint8Array(variantOfOther));
     // Another library's variant planted at this library's content address.
     install(GUEST_PLANTED, planted, read(`${library}.grouped`));
     // A valid variant, reached through a symbolic link.
@@ -417,18 +416,25 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   }, 300_000);
 
   it('grouped_dlopen_refuses_a_variant_naming_other_bytes', async () => {
-    // Measured gap: the Task 9 fixture's unstamped library has a digest
-    // its variant does not record, and the loader then loaded it.
-    expect(unstampedGap!.library).not.toBe(unstampedGap!.recorded);
-    for (const [path, errno] of [[GUEST_UNSTAMPED, 8], [GUEST_PLANTED, 8]] as const) {
-      const ordinary = await run('ordinary', path);
-      const grouped = await run('memory-group', path);
-      expect(ordinary.stdout, path).toContain('no-variant loaded\n');
-      expect(grouped.status, path).toBe(0);
-      // The kernel refuses it (errno ${errno}), and dlerror says so.
-      expect(grouped.stdout, `${path} errno ${errno}`).toContain(refusal(path, `refused (errno ${errno})`));
-    }
+    const ordinary = await run('ordinary', GUEST_PLANTED);
+    const grouped = await run('memory-group', GUEST_PLANTED);
+    expect(ordinary.stdout).toContain('no-variant loaded\n');
+    expect(grouped.status).toBe(0);
+    // The kernel refuses it with ENOEXEC (8), and dlerror says so.
+    expect(grouped.stdout).toContain(refusal(GUEST_PLANTED, 'refused (errno 8)'));
   }, 600_000);
+
+  // In a group, one without a digest has no variant: the translator stamps
+  // its input, so the variant names other bytes.
+  it.each([
+    ['ordinary', GUEST_UNSTAMPED, 'the library has no digest of the program ABI it was built for'],
+    ['ordinary', GUEST_OTHER_CONTRACT, 'the library was built for another version of Kandelo'],
+    ['memory-group', GUEST_OTHER_CONTRACT, 'the library was built for another version of Kandelo'],
+  ] as const)('refuses a library by its contract digest (%s, %s)', async (mode, library, reason) => {
+    const { status, stdout } = await run(mode, library);
+    expect(status).toBe(0);
+    expect(stdout).toContain(`no-variant ${library}: ${reason}`);
+  }, 300_000);
 
   it('grouped_dlopen_refuses_a_variant_behind_a_symbolic_link', async () => {
     // The final component: O_NOFOLLOW refuses it at open (ELOOP, 40).

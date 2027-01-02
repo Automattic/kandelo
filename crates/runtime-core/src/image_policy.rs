@@ -126,9 +126,14 @@ const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 /// validated at registration and materialization instead. Reading one here
 /// would either fail or, worse, inspect a zero-length stub and pronounce it
 /// fine. The TypeScript original skips them for the same reason.
+///
+/// `contract` is the digest of the program ABI. An archive in a package can hold
+/// programs that the package installer did not stamp, and the kernel refuses
+/// them.
 pub fn check_wasm_artifacts<S: BlockSource>(
     fs: &ImageReader<'_, S>,
     kernel_abi: u32,
+    contract: Option<&[u8]>,
     declarations: &[WasmArtifactDeclaration<'_>],
 ) -> Result<(), PolicyViolation> {
     let mut failures: Vec<String> = Vec::new();
@@ -212,7 +217,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 .unwrap_or(false);
             let policy = wasm_artifact::ArtifactPolicy {
                 expected_abi: Some(kernel_abi),
-                expected_abi_contract_digest: None,
+                expected_abi_contract_digest: contract,
                 required_exports: &[],
                 forbidden_exports: &[],
                 forbid_fork_instrumentation: disabled,
@@ -659,7 +664,7 @@ mod tests {
     #[test]
     fn an_image_with_no_wasm_and_no_declarations_passes() {
         let fs = image_with(&[(b"/readme", b"not a module")]);
-        assert_eq!(check_wasm_artifacts(&fs, 44, &[]), Ok(()));
+        assert_eq!(check_wasm_artifacts(&fs, 44, None, &[]), Ok(()));
     }
 
     /// A declaration naming a path the image does not contain is a failure,
@@ -672,7 +677,7 @@ mod tests {
             path: b"/usr/bin/absent",
             fork_instrumentation_disabled: true,
         }];
-        let err = check_wasm_artifacts(&fs, 44, &decls).expect_err("must fail");
+        let err = check_wasm_artifacts(&fs, 44, None, &decls).expect_err("must fail");
         assert_eq!(err.breached(), alloc::vec!["wasm artifacts"]);
         assert_eq!(failures_of(&err).len(), 1);
         assert!(
@@ -689,7 +694,7 @@ mod tests {
             path: b"/readme",
             fork_instrumentation_disabled: false,
         }];
-        let err = check_wasm_artifacts(&fs, 44, &decls).expect_err("must fail");
+        let err = check_wasm_artifacts(&fs, 44, None, &decls).expect_err("must fail");
         assert!(
             failures_of(&err)[0].contains("names a non-Wasm file"),
             "got {:?}",
@@ -703,7 +708,7 @@ mod tests {
     #[test]
     fn a_malformed_wasm_artifact_is_reported_against_its_path() {
         let fs = image_with(&[(b"/bin-prog.wasm", b"\0asm\x01\x00\x00\x00garbage")]);
-        let err = check_wasm_artifacts(&fs, 44, &[]).expect_err("must fail");
+        let err = check_wasm_artifacts(&fs, 44, None, &[]).expect_err("must fail");
         assert!(
             failures_of(&err)[0].starts_with("/bin-prog.wasm:"),
             "the failure must name the path it came from, got {:?}",
@@ -726,12 +731,28 @@ mod tests {
         image.file(bin, b"prog.wasm", 0o755, b"\0asm\x01\x00\x00\x00garbage");
         let fs = open(image.finish());
 
-        let err = check_wasm_artifacts(&fs, 44, &[]).expect_err("a stale nested artifact must fail");
+        let err = check_wasm_artifacts(&fs, 44, None, &[]).expect_err("a stale nested artifact must fail");
         assert!(
             failures_of(&err)[0].starts_with("/usr/bin/prog.wasm:"),
             "the walk must reach nested paths and name them in full, got {:?}",
             failures_of(&err)[0]
         );
+    }
+
+    /// A package's archive can hold a program that nothing stamped.
+    #[test]
+    fn a_program_without_the_contract_digest_is_found() {
+        let program = wat::parse_str(r#"(module (func (export "__abi_version") (result i32) i32.const 44))"#).unwrap();
+        let stamped = wasm_artifact::stamp_abi_contract(&program, &"01".repeat(32)).unwrap().unwrap();
+        // It names no ABI version: a program for WASI, or data.
+        let other = b"\0asm\x01\x00\x00\x00";
+        let fs = image_with(&[(b"/helper", &program), (b"/main", &stamped), (b"/other", other)]);
+        assert_eq!(check_wasm_artifacts(&fs, 44, None, &[]), Ok(()));
+        let err = check_wasm_artifacts(&fs, 44, Some(&[1; 32]), &[]).expect_err("must fail");
+        assert_eq!(failures_of(&err).len(), 1);
+        assert!(failures_of(&err)[0].starts_with("/helper: the program has no digest"), "{:?}", failures_of(&err));
+        let err = check_wasm_artifacts(&fs, 44, Some(&[2; 32]), &[]).expect_err("must fail");
+        assert_eq!(failures_of(&err).len(), 2);
     }
 
     /// Every failing path is reported from ONE run. An image with several
@@ -746,7 +767,7 @@ mod tests {
             path: b"/absent",
             fork_instrumentation_disabled: false,
         }];
-        let err = check_wasm_artifacts(&fs, 44, &decls).expect_err("must fail");
+        let err = check_wasm_artifacts(&fs, 44, None, &decls).expect_err("must fail");
         assert_eq!(
             failures_of(&err).len(),
             3,

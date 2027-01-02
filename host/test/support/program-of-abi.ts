@@ -3,13 +3,13 @@ const section = (id: number, body: number[]) => [id, body.length, ...body];
 
 /** `(func (export "__abi_version") (result i32) i32.const <abi>)`, with
  * functions that it imports from `module`, a memory of its own, and a stamp of
- * an ABI contract whose bytes are all `contract`. */
+ * the ABI `contract`; a number stands for 32 such bytes. */
 export function programOfAbi(abi: number, { imports = [], module = "env", memory = false, contract }: {
-  imports?: string[]; module?: string; memory?: boolean; contract?: number;
+  imports?: string[]; module?: string; memory?: boolean; contract?: number | Uint8Array;
 } = {}): Uint8Array {
   return Uint8Array.from([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    ...contract === undefined ? [] : section(0, [...text("kandelo.abi.contract"), ...Array(32).fill(contract)]),
+    ...contract === undefined ? [] : section(0, [...text("kandelo.abi.contract"), ...typeof contract === "number" ? Array(32).fill(contract) : contract]),
     0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
     ...imports.length === 0 ? [] : section(2, [imports.length, ...imports.flatMap((name) => [...text(module), ...text(name), 0, 0])]),
     0x03, 0x02, 0x01, 0x00,

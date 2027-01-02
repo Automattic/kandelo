@@ -43,7 +43,7 @@ impl ProcessTable {
                     return Ok(target);
                 }
                 Ok((target, Admission::Refused(reasons))) => {
-                    match self.refusal_for_person(pid, token, target, expected_abi) {
+                    match self.refusal_for_person(pid, token, target) {
                         Some(refusal) => {
                             self.tell_person(host, pid, &refusal);
                             // As for an image that was built for another version:
@@ -97,23 +97,14 @@ impl ProcessTable {
     /// What a person should know about a program that was built for another
     /// version of Kandelo, or asks for what this one cannot give, or `None`
     /// for any other.
-    fn refusal_for_person(&self, pid: u32, token: u32, target: u32, expected_abi: u32) -> Option<String> {
+    fn refusal_for_person(&self, pid: u32, token: u32, target: u32) -> Option<String> {
         let proc = self.get(pid)?;
         let bytes = exec_target::artifact_bytes(proc, pid, target).ok()?;
-        let why = if let Some(built_for) = wasm_artifact::read_abi_version(bytes)
-            && i64::from(built_for) != i64::from(expected_abi)
-        {
-            format!(
-                "was built for another version of Kandelo (program ABI {built_for}, this one has \
-                 {expected_abi}). Build it again, or install a current copy."
-            )
-        } else if exec_target::program_contract().is_some_and(|contract| {
-            wasm_artifact::read_custom_section(bytes, wasm_artifact::ABI_CONTRACT_SECTION)
-                .is_some_and(|stamp| stamp != &contract[..])
-        }) {
-            wasm_artifact::policy::OTHER_CONTRACT.into()
-        } else {
-            wasm_artifact::host_imports::refusal(&wasm_artifact::read_artifact_facts(bytes).ok()?)?
+        let built_for = wasm_artifact::read_abi_version(bytes);
+        let contract = built_for.and(exec_target::program_contract());
+        let why = match wasm_artifact::policy::version_failure(bytes, built_for, contract.as_ref().map(|contract| &contract[..])) {
+            Some(why) => why,
+            None => wasm_artifact::host_imports::refusal(&wasm_artifact::read_artifact_facts(bytes).ok()?)?,
         };
         // The name of a file, or of an import, may hold what a terminal takes
         // for a command.

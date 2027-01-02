@@ -519,10 +519,8 @@ export async function setup() {
 
   // WHY: the package build engine stamps every wasm it installs with this
   // checkout's kandelo.abi.contract digest. These fixtures are compiled here
-  // instead, so without this step the host reports a fixture built seconds ago
-  // as a "legacy binary [that] predates the ABI-contract-digest rollout"
-  // (host/src/shared/constants.ts) and writes that to stderr — which breaks the tests
-  // asserting the host stays quiet on an ordinary guest exit. The stamp is
+  // instead, some of them from text without the SDK's linker, and the kernel
+  // refuses a program without the digest. The stamp is
   // additive and lives outside the freshness fingerprint above, so restamping
   // an already-current fixture is a no-op rather than a rebuild trigger.
   const abiContractStampTargets = [

@@ -410,15 +410,14 @@ boundary first. Package builds derive the variants
 ([shared-memory groups](shared-memory-groups.md#side-modules)). For a
 library built by hand:
 
-1. stamp it: `cargo xtask stamp-abi-contract libfoo.so`;
-2. translate it: `wasm32posix-shared-memory --side-module libfoo.so -o libfoo.grouped`;
-3. install both: the stamped `libfoo.so` where programs `dlopen` it, and
+1. translate it: `wasm32posix-shared-memory --side-module libfoo.so -o libfoo.grouped`;
+2. install both: `libfoo.so` where programs `dlopen` it, and
    `libfoo.grouped` at
-   `/usr/libexec/kandelo/memory-group/<sha256 of the stamped libfoo.so>/program.wasm`,
+   `/usr/libexec/kandelo/memory-group/<sha256 of libfoo.so>/program.wasm`,
    as a regular file with no symbolic link on the way.
 
-The translator records the digest of its stamped input, so an unstamped
-library installed beside its variant is refused. A
+The translator records the SHA-256 of its input, so a library that was
+changed afterwards is refused. A
 library built inside Kandelo with its own clang has no variant, so only
 ordinary processes can load it.
 
@@ -1170,10 +1169,10 @@ use so little memory that a later one of its threads finds no room for a stack;
 patched, it goes on with one thread. See the registry entry
 [`BINARYEN-THREAD-POOL-DEADLOCK`](../tests/runtime-workarounds/BINARYEN-THREAD-POOL-DEADLOCK/entry.md).
 
-Last, the SDK stamps every executable it links (not shared libraries)
-with the `kandelo.abi.contract` digest from the glue
-directory's `kandelo-abi-contract.txt`, which the host compares with the
-running kernel's before it runs the program
+Last, the SDK stamps every program and shared library it links with the
+`kandelo.abi.contract` digest from the glue directory's
+`kandelo-abi-contract.txt`. The running kernel's must be the same before it
+runs the program or a program loads the library
 ([ABI versioning](abi-versioning.md)). `wasm-opt`, the fork instrumenter
 and `strip` keep the section. A link whose output already carries another
 digest fails rather than restamping it.
@@ -2182,8 +2181,7 @@ a stripped program or shared library loads as before. The build machine's own
 `llvm-strip` removes them; pass it `--strip-debug`.
 `wasm-tools strip` removes every custom section except `name` by default,
 including the ABI stamp and the fork-instrumentation metadata. The kernel
-then runs the program as an unstamped legacy binary, with a warning. Use
-`strip` unless you mean to remove Kandelo's sections.
+then refuses the program. Use `strip`.
 
 There is no plain `readelf`. On Wasm, `llvm-readobj` answers ELF questions
 such as `readelf -d` (`NEEDED`, `SONAME`) with empty output and exit 0, so a
@@ -2344,12 +2342,10 @@ compilers-extra`; see
 [Optional shell packages](package-management.md#optional-shell-packages).
 
 Programs linked here carry the `kandelo.abi.contract` digest, as programs
-linked by the build machine's SDK do: `cc` stamps it on every executable
-it links, from `kandelo-abi-contract.txt` in the SDK's glue directory. The
-host refuses a program whose digest differs from the running kernel's.
-A program built by an SDK that predates link-time stamping lacks the
-digest; the host still accepts it with a warning during the digest
-rollout.
+linked by the build machine's SDK do: `cc` stamps it on every program and
+shared library it links, from `kandelo-abi-contract.txt` in the SDK's glue
+directory. Kandelo refuses one whose digest differs from the running
+kernel's, or that has none.
 
 ### Default search directories
 

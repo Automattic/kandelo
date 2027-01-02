@@ -45,22 +45,20 @@ pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
         crate::policy::describe_facts_policy_failures(module, &facts, &policy)
     };
     report.failures.extend(crate::host_imports::refusal(&facts).map(|why| alloc::format!("the program {why}")));
-    let contract_missing = contract.is_some()
-        && crate::read_custom_section(module, crate::ABI_CONTRACT_SECTION).is_none();
-    program(&facts, &report, contract_missing, grouped)
+    program(&facts, &report, grouped)
 }
 
 /// The answer for a file that cannot be read as a module.
 pub fn refused(error: FactsError) -> String {
     let report = ArtifactPolicyReport { failures: alloc::vec![error.0], ..ArtifactPolicyReport::default() };
-    program(&ArtifactFacts::default(), &report, false, false)
+    program(&ArtifactFacts::default(), &report, false)
 }
 
 /// The same facts about a shared library, which is judged when a program maps
 /// it.
 pub(crate) fn library(facts: &ArtifactFacts, abi: Option<i32>, grouped: bool) -> String {
     let report = ArtifactPolicyReport { declared_abi: abi, ..ArtifactPolicyReport::default() };
-    program(facts, &report, false, grouped)
+    program(facts, &report, grouped)
 }
 
 /// `{"error":"…"}`.
@@ -72,7 +70,7 @@ pub fn error(error: &FactsError) -> String {
 }
 
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
-/// "contractMissing":false,"grouped":false,"canFork":true,
+/// "grouped":false,"canFork":true,
 /// "loadsLibraries":true,"savedFrames":[prefix,largest] or null,"boundaries":[place,…],"libraryRole":0,
 /// "refusesLibraries":false,"libraryContract":{"all":text or null,
 /// "names":[name,…],"because":text} or null,
@@ -87,7 +85,7 @@ pub fn error(error: &FactsError) -> String {
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
 /// `kind` is the code of the binary format.
 fn program(
-    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool,
+    facts: &ArtifactFacts, report: &ArtifactPolicyReport, grouped: bool,
 ) -> String {
     let mut out = String::new();
     let _ = write!(out, "{{\"ptrWidth\":{},\"abi\":", facts.pointer_width());
@@ -98,7 +96,7 @@ fn program(
     out.push_str(",\"failures\":");
     list(&mut out, &report.failures, |out, failure| text(out, failure));
     let _ = write!(
-        out, ",\"abiMarkerMissing\":{},\"contractMissing\":{contract_missing},\"grouped\":{grouped},\"canFork\":{},\"loadsLibraries\":",
+        out, ",\"abiMarkerMissing\":{},\"grouped\":{grouped},\"canFork\":{},\"loadsLibraries\":",
         report.abi_marker_missing, has_fork_runtime(facts),
     );
     let _ = write!(
