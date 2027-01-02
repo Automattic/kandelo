@@ -760,10 +760,13 @@ kandelo_package_require_existing_regular_file() {
 # transient failures against a single origin; it restarts every attempt from
 # the declared URL, so it cannot escape an origin that is deterministically
 # broken.
+#
+# HTTP/1.1, as xtask's own downloads use: for one file HTTP/2 gains nothing,
+# and codeberg.org at times breaks such streams off, in every retry.
 kandelo_package_download_source_archive() {
     local url="$1"
     local output="$2"
-    curl --retry 10 --retry-delay 5 --retry-max-time 300 --retry-all-errors \
+    curl --http1.1 --retry 10 --retry-delay 5 --retry-max-time 300 --retry-all-errors \
         -fsSL "$url" -o "$output"
 }
 
