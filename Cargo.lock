@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "artifact-resolver"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-shared",
  "rustix",
@@ -861,7 +861,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fork-instrument"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "fork-instrument-capi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fork-instrument",
  "tempfile",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "fork-resume"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dlmalloc",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "host-wasmtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "fork-resume",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "kandelo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dlmalloc",
  "kandelo-shared",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "kandelo-cc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fork-instrument",
  "kandelo-program-abi",
@@ -1351,11 +1351,11 @@ dependencies = [
 
 [[package]]
 name = "kandelo-continuation"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "kandelo-ffi-adapter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fork-instrument",
  "fork-instrument-capi",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "kandelo-gl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-glsl",
  "kandelo-gpu-executor",
@@ -1379,14 +1379,14 @@ dependencies = [
 
 [[package]]
 name = "kandelo-glsl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "kandelo-gpu-executor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dlmalloc",
  "kandelo-shared",
@@ -1395,14 +1395,14 @@ dependencies = [
 
 [[package]]
 name = "kandelo-guest-shim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kandelo-image-module"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dlmalloc",
  "kandelo-shared",
@@ -1414,14 +1414,14 @@ dependencies = [
 
 [[package]]
 name = "kandelo-memgroup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-shared",
 ]
 
 [[package]]
 name = "kandelo-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -1437,11 +1437,11 @@ dependencies = [
 
 [[package]]
 name = "kandelo-program-abi"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "kandelo-rustc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-program-abi",
  "libc",
@@ -1454,28 +1454,28 @@ dependencies = [
 
 [[package]]
 name = "kandelo-shared"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-program-abi",
 ]
 
 [[package]]
 name = "kandelo-syscall-submit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-shared",
 ]
 
 [[package]]
 name = "kandelo-wasi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-shared",
 ]
 
 [[package]]
 name = "kgpu-stream"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "leb128"
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "process-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-shared",
 ]
@@ -1892,7 +1892,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
 name = "retirement-checks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dlmalloc",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-net",
  "kandelo-shared",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "shared-memory-instrument"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2244,7 +2244,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stack-check"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gimli 0.32.3",
  "wasm-encoder 0.247.0",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-artifact"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kandelo-program-abi",
  "serde",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-debug-info"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "kandelo-program-abi",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-local-root-spill"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-reader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dlmalloc",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "artifact-resolver",
  "base64",
