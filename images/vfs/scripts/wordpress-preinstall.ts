@@ -25,6 +25,7 @@ import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 import { WORDPRESS_SECRET_NAMES } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
 
 export const WORDPRESS_DEFAULT_SITE_TITLE = "WordPress on Kandelo";
+// The images' kandelo-admin-rehash.php names this user and password too.
 export const WORDPRESS_DEFAULT_ADMIN_USER = "admin";
 export const WORDPRESS_DEFAULT_ADMIN_PASSWORD = "password";
 export const WORDPRESS_DEFAULT_ADMIN_EMAIL = "admin@example.com";

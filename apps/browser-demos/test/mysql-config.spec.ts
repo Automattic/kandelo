@@ -1,13 +1,14 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { MYSQL_BENCHMARK_PHP } from "../lib/init/mysql-benchmark";
-import {
-  patchWordPressMysqliPersistentSource,
-  wordpressConfig,
-} from "../lib/init/wordpress-runtime-config";
+import { patchWordPressMysqliPersistentSource } from "../lib/init/wordpress-runtime-config";
 
 test("wordpress mariadb config uses Unix sockets with persistent mysqli", () => {
-  const config = wordpressConfig("mariadb");
+  const products = new URL("../../../images/vfs/manifests/products/", import.meta.url);
+  const config = [
+    "lamp/files/etc/kandelo/wordpress-database.php",
+    "wordpress-source/files/srv/www/html/wp-config.php",
+  ].map((path) => readFileSync(new URL(path, products), "utf8")).join("\n");
 
   expect(config).toContain("define('DB_HOST', 'localhost');");
   expect(config).toContain("define('KANDELO_MYSQLI_PERSISTENT', true);");

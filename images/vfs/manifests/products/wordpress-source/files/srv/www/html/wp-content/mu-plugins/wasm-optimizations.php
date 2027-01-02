@@ -1,12 +1,8 @@
-/** Must match --port in images/vfs/manifests/products/smtp-capture/files/usr/bin/start-msmtpd. */
-export const SMTP_CAPTURE_PORT = 1025;
-
-export function wordpressSmtpCaptureMuPlugin(): string {
-  return `<?php
+<?php
 add_action('phpmailer_init', function($phpmailer) {
     $phpmailer->isSMTP();
     $phpmailer->Host = '127.0.0.1';
-    $phpmailer->Port = ${SMTP_CAPTURE_PORT};
+    $phpmailer->Port = 1025;
     $phpmailer->SMTPAuth = false;
     $phpmailer->SMTPAutoTLS = false;
     $phpmailer->Timeout = 5;
@@ -53,5 +49,3 @@ add_filter('wp_admin_canonical_url', function($url) {
     return $rebuilt;
 });
 if (!defined('DISALLOW_FILE_MODS')) define('DISALLOW_FILE_MODS', true);
-`;
-}

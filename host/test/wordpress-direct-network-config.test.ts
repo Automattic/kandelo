@@ -1,10 +1,22 @@
 import { it, expect } from "vitest";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { wordpressConfig } from "../../apps/browser-demos/lib/init/wordpress-runtime-config";
+import { readFileSync } from "node:fs";
+
+const products = new URL("../../images/vfs/manifests/products/", import.meta.url);
+const phpBody = (path: string) => readFileSync(new URL(path, products), "utf8").replace(/^<\?php/, "");
+
+/** `wp-config.php` with the database file that an image's product adds to it. */
+function wordpressConfig(product: string): string {
+  const database = phpBody(`${product}/files/etc/kandelo/wordpress-database.php`);
+  const config = phpBody("wordpress-source/files/srv/www/html/wp-config.php");
+  const combined = config.replace("require '/etc/kandelo/wordpress-database.php';", () => database);
+  expect(combined).not.toBe(config);
+  return combined;
+}
 
 it("takes the site address from the request: the server root for a direct client, the forwarded one in a preview", async () => {
-  const config = wordpressConfig("sqlite").replace(/^<\?php/, "");
+  const config = wordpressConfig("wp");
   const body = config.replace("require_once ABSPATH . 'wp-settings.php';", "echo json_encode([WP_HOME, WP_SITEURL]);");
   expect(body).not.toBe(config);
   for (const [server, expected] of [
@@ -24,7 +36,7 @@ it("takes the site address from the request: the server root for a direct client
 }, 120_000);
 
 it("selects independent WordPress data directories through request context while sharing the core", async () => {
-  const config = wordpressConfig("selectable").replace(/^<\?php/, "");
+  const config = wordpressConfig("wordpress-family");
   const body = config.replace("require_once ABSPATH . 'wp-settings.php';", "echo json_encode([DB_HOST, defined('DB_DIR') ? DB_DIR : null, WP_CONTENT_DIR, WP_CONTENT_URL]);");
   expect(body).not.toBe(config);
   for (const backend of ["sqlite", "mariadb"]) {

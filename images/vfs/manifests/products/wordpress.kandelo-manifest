@@ -24,14 +24,11 @@
 /usr/sbin/php-fpm f 0755 artifact=php-fpm package=php
 /usr/sbin/msmtpd f 0755 artifact=msmtpd package=msmtpd
 
+# @include wordpress-source.kandelo-manifest#config
+
 # @section app-config
-/srv/www/html d 0755
-/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress
+/etc/kandelo/wordpress-database.php f 0644 src=images/vfs/manifests/products/wp/files/etc/kandelo/wordpress-database.php package=wordpress
 /var/lib/wordpress/sqlite d 0775 65534 65534
-/srv/www/html/wp-content/mu-plugins d 0755
-/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php f 0644 artifact=smtp-plugin package=wordpress
-/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php f 0644 artifact=admin-email-plugin package=wordpress
-/srv/www/html/wp-content/mu-plugins/kandelo-url.php f 0644 artifact=url-plugin package=wordpress
 
 # @include wordpress-source.kandelo-manifest#core
 
