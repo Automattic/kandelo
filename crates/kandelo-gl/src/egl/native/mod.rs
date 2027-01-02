@@ -11,7 +11,7 @@
 //! fake ring, which the EGL tests drive.
 //!
 //! Window leases are released through retirement capsules
-//! (`wpk_gbm_window_retirement`), which `gbm_window.h` requires to stay
+//! (`kandelo_gbm_window_retirement`), which `gbm_window.h` requires to stay
 //! globally reachable until both of their fields clear: one actor per
 //! process may own each, and a fork child adopts its parent's. So every
 //! capsule lives in a leaked, lock-free, process-global list (`Capsules`)
@@ -34,12 +34,12 @@
 //! and that entry's sweep releases them, before the driver answers as
 //! uninitialized.
 //!
-//! Wayland window leases (`_wpk_wlegl_acquire`) need no capsule:
-//! `_wpk_wlegl_release` drops one reference. They are kept in a second
+//! Wayland window leases (`_kandelo_wlegl_acquire`) need no capsule:
+//! `_kandelo_wlegl_release` drops one reference. They are kept in a second
 //! leaked list (`WlNode`) and released by the same sweep, outside the
 //! lock, since the last release lets libwayland-egl free the window's
 //! allocations; a fork child, whose driver state is forgotten, releases
-//! each it inherited with `_wpk_wlegl_release_inherited`. Two
+//! each it inherited with `_kandelo_wlegl_release_inherited`. Two
 //! process-global flags complete the Wayland contract: the retarget epoch
 //! (`note_retarget`), which libwayland-egl's resize advances and each
 //! window compares at its next use, and the drain request
@@ -61,7 +61,7 @@ pub const EBUSY: i32 = 16;
 pub const ENOSYS: i32 = 38;
 pub const ENOMEM: i32 = 12;
 
-/// What `_wpk_gbm_surface_metadata` reports of a live `gbm_surface`.
+/// What `_kandelo_gbm_surface_metadata` reports of a live `gbm_surface`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceMetadata {
     pub width: u32,
@@ -73,8 +73,8 @@ pub struct SurfaceMetadata {
 }
 
 /// libgbm's private window hooks (`libc/glue/gbm_window.h`, and the
-/// definitions of `_wpk_gbm_device_metadata` and
-/// `_wpk_gbm_surface_metadata` in `libc/glue/libgbm_stub.c`), with the
+/// definitions of `_kandelo_gbm_device_metadata` and
+/// `_kandelo_gbm_surface_metadata` in `libc/glue/libgbm_stub.c`), with the
 /// Wayland hooks as a supertrait. Every default answers as a program that
 /// links no libgbm. Errors are positive errnos.
 pub trait Native: WaylandNative {
@@ -82,34 +82,34 @@ pub trait Native: WaylandNative {
     fn gbm_linked(&mut self) -> bool {
         false
     }
-    /// `_wpk_gbm_device_metadata`: the device's own fd and its identity,
+    /// `_kandelo_gbm_device_metadata`: the device's own fd and its identity,
     /// if `native` is a live `gbm_device` of this process.
     fn gbm_device_metadata(&mut self, _native: usize) -> Option<(i32, u64)> {
         None
     }
-    /// `_wpk_gbm_device_acquire_fd`: a caller-owned close-on-exec alias of
+    /// `_kandelo_gbm_device_acquire_fd`: a caller-owned close-on-exec alias of
     /// the device's file, sharing its GEM handle namespace, while that
     /// exact device (`native`, `identity`) is live.
     fn gbm_device_acquire_fd(&mut self, _native: usize, _identity: u64) -> Result<i32, i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_gbm_surface_metadata`, if `window` is a live `gbm_surface`.
+    /// `_kandelo_gbm_surface_metadata`, if `window` is a live `gbm_surface`.
     fn gbm_surface_metadata(&mut self, _window: usize) -> Option<SurfaceMetadata> {
         None
     }
-    /// `_wpk_gbm_window_acquire`: the window lease and its idle back frame.
+    /// `_kandelo_gbm_window_acquire`: the window lease and its idle back frame.
     fn gbm_window_acquire(&mut self, _window: usize) -> Result<(usize, GbmFrame), i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_gbm_window_prepare`: reserves a free GPU slot as the frame's
+    /// `_kandelo_gbm_window_prepare`: reserves a free GPU slot as the frame's
     /// buffer (`EBUSY` when none is free).
     fn gbm_window_prepare(&mut self, _lease: usize) -> Result<GbmFrame, i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_gbm_window_finish`: the reserved frame becomes the front
+    /// `_kandelo_gbm_window_finish`: the reserved frame becomes the front
     /// `gbm_surface_lock_front_buffer` returns (`accepted`), or is dropped.
     fn gbm_window_finish(&mut self, _lease: usize, _accepted: bool) {}
-    /// `_wpk_gbm_window_release_pending`: releases the lease in
+    /// `_kandelo_gbm_window_release_pending`: releases the lease in
     /// `capsule.live`, clearing it (and `retired` once the ring is gone).
     /// `capsule` is a node of the process-global list.
     fn gbm_window_release_pending(&mut self, _capsule: *mut GbmRetirement) {}
@@ -126,62 +126,62 @@ pub trait WaylandNative {
     fn wl_linked(&mut self) -> bool {
         false
     }
-    /// `_wpk_wl_display_metadata`: the connection's identity, if `native`
+    /// `_kandelo_wl_display_metadata`: the connection's identity, if `native`
     /// is a live `wl_display` of this process.
     fn wl_display_metadata(&mut self, _native: usize) -> Option<u64> {
         None
     }
-    /// `_wpk_wlegl_acquire`: a lease on the `wl_egl_window` and its idle
+    /// `_kandelo_wlegl_acquire`: a lease on the `wl_egl_window` and its idle
     /// back frame. The window is then active until `wlegl_finish(lease,
     /// false)`.
     fn wlegl_acquire(&mut self, _window: usize, _display: usize, _identity: u64) -> Result<(usize, WlEglFrame), i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_wlegl_prepare`: the current allocation's idle back. The window
+    /// `_kandelo_wlegl_prepare`: the current allocation's idle back. The window
     /// is then active until `wlegl_finish(lease, false)`.
     fn wlegl_prepare(&mut self, _lease: usize) -> Result<WlEglFrame, i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_wlegl_prepare_present`: reserves a front, dispatching the
+    /// `_kandelo_wlegl_prepare_present`: reserves a front, dispatching the
     /// window's private queue until the compositor releases one. Called
     /// without the driver lock.
     fn wlegl_prepare_present(&mut self, _lease: usize) -> Result<WlEglFrame, i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_wlegl_finish`: presents the reserved front (attach and
+    /// `_kandelo_wlegl_finish`: presents the reserved front (attach and
     /// commit), or drops it, and ends the window's active frame.
     fn wlegl_finish(&mut self, _lease: usize, _present: bool) -> bool {
         false
     }
-    /// `_wpk_wlegl_release_pending` (`libc/glue/wayland-retirement.h`):
+    /// `_kandelo_wlegl_release_pending` (`libc/glue/wayland-retirement.h`):
     /// drops the lease in `capsule.live`, clearing it in the same critical
     /// section as the reference it drops, and finishes any continuation
     /// in `retired`; both clear once it is complete. `capsule` is a node
     /// of the process-global list, so a fork child that inherits it in any
     /// state can call this again without dropping the reference twice
-    /// (Task 10 review M4). Returns the hook's `enum wpk_wl_retire_result`
+    /// (Task 10 review M4). Returns the hook's `enum kandelo_wl_retire_result`
     /// (`WL_RETIRE_ERROR` when it is not linked).
     fn wlegl_release_pending(&mut self, _capsule: *mut WlEglRetirement) -> i32 {
         WL_RETIRE_ERROR
     }
-    /// `_wpk_wl_surface_acquire`: a hold on the `wl_surface` of the
+    /// `_kandelo_wl_surface_acquire`: a hold on the `wl_surface` of the
     /// `wl_egl_window` `window`, which the fork child's discard hooks
     /// need (Task 10 review M5).
     fn wl_surface_hold(&mut self, _window: usize) -> Result<usize, i32> {
         Err(ENOSYS)
     }
-    /// `_wpk_wl_surface_release_pending`: drops the hold in `capsule.live`,
+    /// `_kandelo_wl_surface_release_pending`: drops the hold in `capsule.live`,
     /// as `wlegl_release_pending` drops a lease, and returns its result.
     fn wl_surface_release_pending(&mut self, _capsule: *mut WlSurfaceRetirement) -> i32 {
         WL_RETIRE_ERROR
     }
     /// In a fork child: discards the inherited frame callback `callback`
     /// (a token, or 0) and queue `queue` through
-    /// `_wpk_wl_proxy_discard_inherited` and
-    /// `_wpk_wl_queue_discard_inherited` with the inherited `hold`, which
+    /// `_kandelo_wl_proxy_discard_inherited` and
+    /// `_kandelo_wl_queue_discard_inherited` with the inherited `hold`, which
     /// touch none of the parent's state.
     fn wl_discard_inherited(&mut self, _hold: usize, _callback: usize, _queue: usize) {}
-    /// `_wpk_wlegl_drain_deferred` then `_wpk_wl_log_drain_deferred`, with
+    /// `_kandelo_wlegl_drain_deferred` then `_kandelo_wl_log_drain_deferred`, with
     /// no driver lock held. True if libwayland-egl asks for another pass.
     fn wl_drain_deferred(&mut self) -> bool {
         false
@@ -232,7 +232,7 @@ const RELEASING: u8 = 3;
 /// never retried or reused (Task 11 review M5).
 const FAILED: u8 = 4;
 
-/// `WPK_WL_RETIRE_ERROR` of `enum wpk_wl_retire_result`
+/// `KANDELO_WL_RETIRE_ERROR` of `enum kandelo_wl_retire_result`
 /// (`libc/glue/wayland-retirement.h`): the hook found no such hold or
 /// lease, or no reference left to drop, and changed nothing, so a retry
 /// cannot succeed.
@@ -387,7 +387,7 @@ fn release_marked(dev: &mut impl Native) {
         // M5). It should not happen; the node and its reference leak.
         if held == WL_RETIRE_ERROR || leased == WL_RETIRE_ERROR {
             crate::diag(format_args!(
-                "Wayland window release failed for good (WPK_WL_RETIRE_ERROR from the {}); its reference leaks",
+                "Wayland window release failed for good (KANDELO_WL_RETIRE_ERROR from the {}); its reference leaks",
                 if leased == WL_RETIRE_ERROR { "wl_egl_window lease" } else { "wl_surface hold" }
             ));
             node.state.store(FAILED, Ordering::Release);
@@ -436,7 +436,7 @@ pub(crate) fn adopt_inherited() {
 }
 
 /// One Wayland lease of the process-global list, in a retirement capsule
-/// (`struct wpk_wlegl_retirement`), in the same states as a GBM capsule.
+/// (`struct kandelo_wlegl_retirement`), in the same states as a GBM capsule.
 /// Nodes are leaked, never freed, so a capsule stays reachable.
 struct WlNode {
     capsule: UnsafeCell<WlEglRetirement>,
@@ -541,7 +541,7 @@ pub(crate) fn wl_node_set_callback(node: usize, callback: usize) {
     unsafe { &*(node as *const WlNode) }.callback.store(callback, Ordering::Release);
 }
 
-/// Marks the lease in `node` for release (`_wpk_wlegl_release_pending`)
+/// Marks the lease in `node` for release (`_kandelo_wlegl_release_pending`)
 /// by the next sweep, outside the lock. Calls nothing.
 pub(crate) fn wl_lease_request_release(node: usize) {
     // SAFETY: `node` came from `wl_lease_claim`; nodes are leaked.
@@ -551,7 +551,7 @@ pub(crate) fn wl_lease_request_release(node: usize) {
     }
 }
 
-/// A fork that lands in a sweep right after `_wpk_wlegl_release_pending`
+/// A fork that lands in a sweep right after `_kandelo_wlegl_release_pending`
 /// returned, for tests: the parent's call completes, but the node keeps
 /// the state the child copies (RELEASING), as a fork before the sweep's
 /// next store would leave it.
@@ -564,7 +564,7 @@ pub(crate) fn wl_release_then_fork_for_test(dev: &mut impl Native) {
 }
 
 /// A fork that lands in a sweep after it took a node marked for release
-/// (RELEASING) and before it called `_wpk_wlegl_release_pending`, for
+/// (RELEASING) and before it called `_kandelo_wlegl_release_pending`, for
 /// tests: the child copies the node with its lease still in `live`.
 #[cfg(test)]
 pub(crate) fn wl_fork_before_release_for_test() {
@@ -580,7 +580,7 @@ pub(crate) fn wl_leases_for_test() -> alloc::vec::Vec<usize> {
     wl_nodes().filter(|n| !matches!(n.state.load(Ordering::Acquire), FREE | FAILED)).map(|n| unsafe { (*n.capsule.get()).live as usize }).collect()
 }
 
-/// libwayland-egl resized a window (`_wpk_egl_window_retarget`).
+/// libwayland-egl resized a window (`_kandelo_egl_window_retarget`).
 pub(crate) fn note_retarget() {
     wl().retargets.fetch_add(1, Ordering::AcqRel);
 }
@@ -592,7 +592,7 @@ pub(crate) fn retarget_epoch() -> u32 {
 }
 
 /// libwayland-egl asked for its deferred work to be drained
-/// (`_wpk_egl_request_native_drain`).
+/// (`_kandelo_egl_request_native_drain`).
 pub(crate) fn request_drain() {
     wl().drain.store(true, Ordering::Release);
 }

@@ -38,8 +38,8 @@
 #include <linux/input-event-codes.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #define WIN_W 640           /* initial requested size; a tiler overrides it */
 #define WIN_H 420
@@ -50,17 +50,17 @@
 #define SWATCH_STEP 32
 #define BRUSH_R 4
 
-static const wpk_color palette[] = {
-    WPK_RGB(0x20, 0x22, 0x28),   /* ink */
-    WPK_RGB(0xd8, 0x4a, 0x3a),   /* red */
-    WPK_RGB(0xe8, 0xa3, 0x2e),   /* amber */
-    WPK_RGB(0x3f, 0x9e, 0x4d),   /* green */
-    WPK_RGB(0x3a, 0x76, 0xd0),   /* blue */
-    WPK_RGB(0x8a, 0x4f, 0xc9),   /* violet */
-    WPK_RGB(0xf4, 0xf4, 0xf0),   /* eraser (canvas bg) */
+static const kandelo_color palette[] = {
+    KANDELO_RGB(0x20, 0x22, 0x28),   /* ink */
+    KANDELO_RGB(0xd8, 0x4a, 0x3a),   /* red */
+    KANDELO_RGB(0xe8, 0xa3, 0x2e),   /* amber */
+    KANDELO_RGB(0x3f, 0x9e, 0x4d),   /* green */
+    KANDELO_RGB(0x3a, 0x76, 0xd0),   /* blue */
+    KANDELO_RGB(0x8a, 0x4f, 0xc9),   /* violet */
+    KANDELO_RGB(0xf4, 0xf4, 0xf0),   /* eraser (canvas bg) */
 };
 #define N_COLORS ((int)(sizeof(palette) / sizeof(palette[0])))
-#define CANVAS_BG WPK_RGB(0xf4, 0xf4, 0xf0)
+#define CANVAS_BG KANDELO_RGB(0xf4, 0xf4, 0xf0)
 
 #define CLEAR_X (SWATCH_X0 + N_COLORS * SWATCH_STEP + 12)
 #define CLEAR_W 56
@@ -124,26 +124,26 @@ static void stroke(int x0, int y0, int x1, int y1) {
         stamp(x0 + dx * t / steps, y0 + dy * t / steps);
 }
 
-static void render(struct wpk_surface *s, struct wpk_font *font) {
+static void render(struct kandelo_surface *s, struct kandelo_font *font) {
     /* Toolbar spans the full surface width. */
-    wpk_rect(s, 0, 0, s->w, TOOLBAR_H, WPK_RGB(0x2e, 0x33, 0x42));
+    kandelo_rect(s, 0, 0, s->w, TOOLBAR_H, KANDELO_RGB(0x2e, 0x33, 0x42));
     for (int i = 0; i < N_COLORS; i++) {
         int x = SWATCH_X0 + i * SWATCH_STEP;
         int y = (TOOLBAR_H - SWATCH_SZ) / 2;
         if (i == cur_color)
-            wpk_rect(s, x - 3, y - 3, SWATCH_SZ + 6, SWATCH_SZ + 6,
-                     WPK_RGB(0xd8, 0xdd, 0xe8));
-        wpk_rect(s, x, y, SWATCH_SZ, SWATCH_SZ, palette[i]);
+            kandelo_rect(s, x - 3, y - 3, SWATCH_SZ + 6, SWATCH_SZ + 6,
+                     KANDELO_RGB(0xd8, 0xdd, 0xe8));
+        kandelo_rect(s, x, y, SWATCH_SZ, SWATCH_SZ, palette[i]);
     }
-    wpk_rect(s, CLEAR_X, (TOOLBAR_H - CLEAR_H) / 2, CLEAR_W, CLEAR_H,
-             WPK_RGB(0x44, 0x4b, 0x5e));
+    kandelo_rect(s, CLEAR_X, (TOOLBAR_H - CLEAR_H) / 2, CLEAR_W, CLEAR_H,
+             KANDELO_RGB(0x44, 0x4b, 0x5e));
     if (font) {
-        wpk_text(s, font, CLEAR_X + 10,
-                 (TOOLBAR_H + wpk_font_ascent_px(font)) / 2 - 1, "clear",
-                 WPK_RGB(0xd8, 0xdd, 0xe8));
-        wpk_text(s, font, CLEAR_X + CLEAR_W + 16,
-                 (TOOLBAR_H + wpk_font_ascent_px(font)) / 2 - 1,
-                 "drag to paint", WPK_RGB(0x8a, 0x93, 0xaa));
+        kandelo_text(s, font, CLEAR_X + 10,
+                 (TOOLBAR_H + kandelo_font_ascent_px(font)) / 2 - 1, "clear",
+                 KANDELO_RGB(0xd8, 0xdd, 0xe8));
+        kandelo_text(s, font, CLEAR_X + CLEAR_W + 16,
+                 (TOOLBAR_H + kandelo_font_ascent_px(font)) / 2 - 1,
+                 "drag to paint", KANDELO_RGB(0x8a, 0x93, 0xaa));
     }
 
     /* Canvas fills the area below the toolbar. Paint the background first so
@@ -152,7 +152,7 @@ static void render(struct wpk_surface *s, struct wpk_font *font) {
      * painting clipped to the overlap. */
     int area_h = s->h - TOOLBAR_H;
     if (area_h < 0) area_h = 0;
-    wpk_rect(s, 0, TOOLBAR_H, s->w, area_h, CANVAS_BG);
+    kandelo_rect(s, 0, TOOLBAR_H, s->w, area_h, CANVAS_BG);
     int cw = s->w < canvas_w ? s->w : canvas_w;
     int ch = area_h < canvas_h ? area_h : canvas_h;
     /* The canvas holds one entry per LOGICAL pixel, while s->pixels is the
@@ -205,11 +205,11 @@ int main(int argc, char **argv) {
     }
     struct kwl_window *win = kwl_window_create("wlpaint", WIN_W, WIN_H);
     if (!win) { fprintf(stderr, "kwl_window_create failed\n"); return 1; }
-    struct wpk_font *font = wpk_font_load_default(14);
+    struct kandelo_font *font = kandelo_font_load_default(14);
 
     /* Size the canvas from the surface the compositor actually gave us: 640×420
      * floating, or the tile size a tiler dictated before the first frame. */
-    struct wpk_surface *s0 = kwl_window_surface(win);
+    struct kandelo_surface *s0 = kwl_window_surface(win);
     if (canvas_resize(s0->w, s0->h - TOOLBAR_H) != 0) {
         fprintf(stderr, "canvas alloc failed\n");
         return 1;
@@ -297,7 +297,7 @@ int main(int argc, char **argv) {
 
     printf("WLPAINT_EXIT\n");
     fflush(stdout);
-    if (font) wpk_font_destroy(font);
+    if (font) kandelo_font_destroy(font);
     kwl_window_destroy(win);
     free(canvas);
     return 0;

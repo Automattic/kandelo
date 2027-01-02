@@ -39,8 +39,8 @@
 #include <unistd.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #include "wlcompositor/runtime-path.h"
 /* Theme root; KANDELO_THEME_DIR overrides it for tests. */
@@ -54,13 +54,13 @@
 /* The palette, read from the live theme's theme.conf. The defaults match the
  * compositor's unthemed look, so kbar renders sanely with no theme installed. */
 static struct {
-    wpk_color bar, foreground, muted, accent, occupied;
+    kandelo_color bar, foreground, muted, accent, occupied;
 } palette = {
-    .bar = WPK_RGB(0x16, 0x18, 0x22),
-    .foreground = WPK_RGB(0xc8, 0xce, 0xdc),
-    .muted = WPK_RGB(0x6a, 0x72, 0x8a),
-    .accent = WPK_RGB(0x4f, 0x8f, 0xdf),
-    .occupied = WPK_RGB(0x2a, 0x31, 0x44),
+    .bar = KANDELO_RGB(0x16, 0x18, 0x22),
+    .foreground = KANDELO_RGB(0xc8, 0xce, 0xdc),
+    .muted = KANDELO_RGB(0x6a, 0x72, 0x8a),
+    .accent = KANDELO_RGB(0x4f, 0x8f, 0xdf),
+    .occupied = KANDELO_RGB(0x2a, 0x31, 0x44),
 };
 
 /* What the bar draws: which workspaces exist, which is active, what has focus. */
@@ -70,7 +70,7 @@ static struct {
     char focus[64];
 } st = { .active_ws = 1 };
 
-static int parse_color(const char *s, wpk_color fallback) {
+static int parse_color(const char *s, kandelo_color fallback) {
     if (*s == '#') s++;
     char *end = NULL;
     unsigned long v = strtoul(s, &end, 16);
@@ -248,28 +248,28 @@ static int apply_event(char *line) {
 
 /* ---- rendering ---------------------------------------------------------- */
 
-static void render(struct wpk_surface *s, struct wpk_font *font) {
-    wpk_clear(s, palette.bar);
+static void render(struct kandelo_surface *s, struct kandelo_font *font) {
+    kandelo_clear(s, palette.bar);
 
     int x = 8;
     for (int ws = 1; ws <= N_WORKSPACES; ws++) {
         int active = ws == st.active_ws;
         if (!active && !st.occupied[ws]) continue;
-        wpk_rect(s, x, 5, PILL_W, s->h - 10,
+        kandelo_rect(s, x, 5, PILL_W, s->h - 10,
                  active ? palette.accent : palette.occupied);
         char label[4];
         snprintf(label, sizeof(label), "%d", ws);
-        int tw = wpk_text_width(font, label);
-        wpk_text(s, font, x + (PILL_W - tw) / 2,
-                 (s->h + wpk_font_ascent_px(font)) / 2 - 1, label,
+        int tw = kandelo_text_width(font, label);
+        kandelo_text(s, font, x + (PILL_W - tw) / 2,
+                 (s->h + kandelo_font_ascent_px(font)) / 2 - 1, label,
                  active ? palette.bar : palette.foreground);
         x += PILL_W + PILL_GAP;
     }
 
-    int baseline = (s->h + wpk_font_ascent_px(font)) / 2 - 1;
+    int baseline = (s->h + kandelo_font_ascent_px(font)) / 2 - 1;
     if (st.focus[0]) {
-        int tw = wpk_text_width(font, st.focus);
-        wpk_text(s, font, (s->w - tw) / 2, baseline, st.focus,
+        int tw = kandelo_text_width(font, st.focus);
+        kandelo_text(s, font, (s->w - tw) / 2, baseline, st.focus,
                  palette.foreground);
     }
 
@@ -279,16 +279,16 @@ static void render(struct wpk_surface *s, struct wpk_font *font) {
     char clock[16];
     snprintf(clock, sizeof(clock), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min,
              tm.tm_sec);
-    int cw = wpk_text_width(font, clock);
-    wpk_text(s, font, s->w - cw - 12, baseline, clock, palette.foreground);
+    int cw = kandelo_text_width(font, clock);
+    kandelo_text(s, font, s->w - cw - 12, baseline, clock, palette.foreground);
 
     struct timespec up;
     clock_gettime(CLOCK_MONOTONIC, &up);
     char uptime[24];
     snprintf(uptime, sizeof(uptime), "up %ld:%02ld",
              (long)(up.tv_sec / 3600), (long)(up.tv_sec / 60 % 60));
-    int uw = wpk_text_width(font, uptime);
-    wpk_text(s, font, s->w - cw - uw - 32, baseline, uptime, palette.muted);
+    int uw = kandelo_text_width(font, uptime);
+    kandelo_text(s, font, s->w - cw - uw - 32, baseline, uptime, palette.muted);
 }
 
 int main(void) {
@@ -302,12 +302,12 @@ int main(void) {
     struct kwl_window *win = kwl_layer_create("bar", &opts);
     if (!win) { fprintf(stderr, "kbar: no layer shell\n"); return 1; }
 
-    struct wpk_font *font = wpk_font_load_default(FONT_PX);
+    struct kandelo_font *font = kandelo_font_load_default(FONT_PX);
     if (!font) { fprintf(stderr, "kbar: no font\n"); return 1; }
 
     int ctl = kwlctl_listen();
     sync_state();
-    struct wpk_surface *surf = kwl_window_surface(win);
+    struct kandelo_surface *surf = kwl_window_surface(win);
     render(surf, font);
     kwl_window_commit(win);
     printf("KBAR_READY w=%d h=%d\n", surf->w, surf->h);
@@ -348,7 +348,7 @@ int main(void) {
     printf("KBAR_EXIT\n");
     fflush(stdout);
     if (ctl >= 0) close(ctl);
-    wpk_font_destroy(font);
+    kandelo_font_destroy(font);
     kwl_window_destroy(win);
     return 0;
 }

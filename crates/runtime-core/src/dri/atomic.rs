@@ -333,7 +333,7 @@ fn cursor_now() -> (StagedPlane, (i32, i32)) {
 
 /// Timings two modes must share to be the same mode (`drm_mode_equal`
 /// without the picture-aspect bits).
-fn mode_timing(m: &WpkDrmModeModeinfo) -> [u32; 12] {
+fn mode_timing(m: &KandeloDrmModeModeinfo) -> [u32; 12] {
     [
         m.clock, u32::from(m.hdisplay), u32::from(m.hsync_start), u32::from(m.hsync_end),
         u32::from(m.htotal), u32::from(m.hskew), u32::from(m.vdisplay),
@@ -342,7 +342,7 @@ fn mode_timing(m: &WpkDrmModeModeinfo) -> [u32; 12] {
     ]
 }
 
-pub fn modes_equal(a: Option<&WpkDrmModeModeinfo>, b: Option<&WpkDrmModeModeinfo>) -> bool {
+pub fn modes_equal(a: Option<&KandeloDrmModeModeinfo>, b: Option<&KandeloDrmModeModeinfo>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => mode_timing(a) == mode_timing(b),
@@ -353,7 +353,7 @@ pub fn modes_equal(a: Option<&WpkDrmModeModeinfo>, b: Option<&WpkDrmModeModeinfo
 /// `drm_mode_convert_umode` + `drm_mode_validate_basic`: ERANGE for a clock
 /// or refresh beyond `INT_MAX`, EINVAL for undefined flags or inconsistent
 /// timings.
-pub fn umode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
+pub fn umode_valid(mode: &KandeloDrmModeModeinfo) -> Result<(), Errno> {
     if mode.clock > i32::MAX as u32 || mode.vrefresh > i32::MAX as u32 {
         return Err(Errno::ERANGE);
     }
@@ -380,7 +380,7 @@ pub fn umode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
 /// The virtual connector's `mode_valid`: the host presents only the modes
 /// its connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
-pub fn connector_mode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
+pub fn connector_mode_valid(mode: &KandeloDrmModeModeinfo) -> Result<(), Errno> {
     let wanted = mode_timing(mode);
     if crate::dri::modes::connector_modes(kms::preferred_mode())
         .iter().any(|m| mode_timing(m) == wanted)
@@ -391,16 +391,16 @@ pub fn connector_mode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
     }
 }
 
-pub fn mode_from_bytes(data: &[u8]) -> WpkDrmModeModeinfo {
-    debug_assert_eq!(data.len(), core::mem::size_of::<WpkDrmModeModeinfo>());
-    unsafe { core::ptr::read_unaligned(data.as_ptr() as *const WpkDrmModeModeinfo) }
+pub fn mode_from_bytes(data: &[u8]) -> KandeloDrmModeModeinfo {
+    debug_assert_eq!(data.len(), core::mem::size_of::<KandeloDrmModeModeinfo>());
+    unsafe { core::ptr::read_unaligned(data.as_ptr() as *const KandeloDrmModeModeinfo) }
 }
 
-pub fn mode_bytes(mode: &WpkDrmModeModeinfo) -> alloc::vec::Vec<u8> {
+pub fn mode_bytes(mode: &KandeloDrmModeModeinfo) -> alloc::vec::Vec<u8> {
     let bytes = unsafe {
         core::slice::from_raw_parts(
-            mode as *const WpkDrmModeModeinfo as *const u8,
-            core::mem::size_of::<WpkDrmModeModeinfo>(),
+            mode as *const KandeloDrmModeModeinfo as *const u8,
+            core::mem::size_of::<KandeloDrmModeModeinfo>(),
         )
     };
     bytes.to_vec()
@@ -527,7 +527,7 @@ impl Commit {
             return Ok(());
         }
         let data = kms::blob(id).ok_or(Errno::EINVAL)?;
-        if data.len() != core::mem::size_of::<WpkDrmModeModeinfo>() {
+        if data.len() != core::mem::size_of::<KandeloDrmModeModeinfo>() {
             return Err(Errno::EINVAL);
         }
         let mode = mode_from_bytes(&data);
@@ -1116,7 +1116,7 @@ pub fn waits_uninterruptibly(proc: &crate::process::Process, tid: u32) -> bool {
 fn parse_request(
     ctx: &mut CommitContext<'_>,
     files: &crate::process::Process,
-    req: &WpkDrmModeAtomic,
+    req: &KandeloDrmModeAtomic,
     commit: &mut Commit,
 ) -> Result<(), Errno> {
     let count = u64::from(req.count_objs);
@@ -1154,7 +1154,7 @@ pub fn atomic_ioctl(
     ofd_idx: usize,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    let req: WpkDrmModeAtomic = crate::dri::ioctl_kms::read_dri_struct(buf)?;
+    let req: KandeloDrmModeAtomic = crate::dri::ioctl_kms::read_dri_struct(buf)?;
     let pid = proc.pid;
     let tid = crate::syscalls::current_tid_for_process(proc);
     let file_id = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.ofd_id;

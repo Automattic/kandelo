@@ -4,7 +4,7 @@
  * evdev consumer — e.g. SDL's Linux input backend — compiles). This file
  * carries the marshalled structs, the bus-type IDs, and the `EVIOC*`
  * ioctl numbers. `struct input_event` uses kandelo's wasm32-musl layout
- * (see crates/shared/src/lib.rs::input::WpkInputEvent).
+ * (see crates/shared/src/lib.rs::input::KandeloInputEvent).
  *
  * The kernel only *implements* a subset of the evdev surface at runtime:
  * a keyboard and a pointer, and the read-only EVIOCG* queries grouped
@@ -51,7 +51,7 @@ typedef int32_t  __s32;
  *   struct timeval (i64 tv_sec + i32 tv_usec + 4B trailing pad to
  *                   re-align to 8) = 16 bytes,
  *   __u16 type + __u16 code + __s32 value                          = 8.
- * Matches `shared::input::WpkInputEvent`. */
+ * Matches `shared::input::KandeloInputEvent`. */
 struct input_event {
     struct timeval time;
     __u16 type;

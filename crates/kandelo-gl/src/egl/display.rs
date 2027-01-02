@@ -5,12 +5,12 @@
 //!
 //! Ownership: `EGL_DEFAULT_DISPLAY` and `EGL_PLATFORM_SURFACELESS_MESA` name
 //! the surfaceless display. A `gbm_device` libgbm's
-//! `_wpk_gbm_device_metadata` accepts names a GBM display, the same one
+//! `_kandelo_gbm_device_metadata` accepts names a GBM display, the same one
 //! for the same device (by identity), through `eglGetPlatformDisplay` or
 //! `eglGetDisplay`; each has its own initialized state, contexts and
 //! surfaces. Without libgbm linked the GBM platform is
 //! `EGL_BAD_PARAMETER`. A `wl_display` libwayland-client's
-//! `_wpk_wl_display_metadata` accepts names a Wayland display the same way;
+//! `_kandelo_wl_display_metadata` accepts names a Wayland display the same way;
 //! without libwayland-client and libwayland-egl linked that platform is
 //! `EGL_BAD_PARAMETER`. Initializing a display probes the device once: it creates one
 //! kgpu context, waits for an empty submission on it, and destroys it. A

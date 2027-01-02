@@ -114,8 +114,8 @@ describe("libevdev — capability probe + event decode", () => {
 
         // libevdev_new_from_fd's EVIOCG* probe surfaces the kernel device
         // names and the advertised capabilities.
-        expect(stdout.value).toContain("kbd_name=wpk virtual keyboard");
-        expect(stdout.value).toContain("ptr_name=wpk virtual pointer");
+        expect(stdout.value).toContain("kbd_name=Kandelo virtual keyboard");
+        expect(stdout.value).toContain("ptr_name=Kandelo virtual pointer");
         expect(stdout.value).toContain("kbd_has_type=1 kbd_has_code=1");
         expect(stdout.value).toContain("ptr_has_type=1 ptr_has_code=1");
 

@@ -21,8 +21,8 @@
 #include <unistd.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #include "wlcompositor/runtime-path.h"
 /* Theme root; KANDELO_THEME_DIR overrides it for tests. */
@@ -34,15 +34,15 @@
 #define FONT_PX            15
 
 static struct {
-    wpk_color bar, foreground, muted, accent;
+    kandelo_color bar, foreground, muted, accent;
 } palette = {
-    .bar = WPK_RGB(0x16, 0x18, 0x22),
-    .foreground = WPK_RGB(0xc8, 0xce, 0xdc),
-    .muted = WPK_RGB(0x6a, 0x72, 0x8a),
-    .accent = WPK_RGB(0x4f, 0x8f, 0xdf),
+    .bar = KANDELO_RGB(0x16, 0x18, 0x22),
+    .foreground = KANDELO_RGB(0xc8, 0xce, 0xdc),
+    .muted = KANDELO_RGB(0x6a, 0x72, 0x8a),
+    .accent = KANDELO_RGB(0x4f, 0x8f, 0xdf),
 };
 
-static int parse_color(const char *s, wpk_color fallback) {
+static int parse_color(const char *s, kandelo_color fallback) {
     if (*s == '#') s++;
     char *end = NULL;
     unsigned long v = strtoul(s, &end, 16);
@@ -133,16 +133,16 @@ int main(int argc, char **argv) {
     struct kwl_window *win = kwl_layer_create("notify", &opts);
     if (!win) { fprintf(stderr, "knotify: no layer shell\n"); return 1; }
 
-    struct wpk_font *font = wpk_font_load_default(FONT_PX);
+    struct kandelo_font *font = kandelo_font_load_default(FONT_PX);
     if (!font) { fprintf(stderr, "knotify: no font\n"); return 1; }
 
-    struct wpk_surface *s = kwl_window_surface(win);
-    wpk_clear(s, palette.bar);
-    wpk_rect(s, 0, 0, 4, s->h, palette.accent);
-    wpk_text(s, font, 16, 6 + wpk_font_ascent_px(font), title,
+    struct kandelo_surface *s = kwl_window_surface(win);
+    kandelo_clear(s, palette.bar);
+    kandelo_rect(s, 0, 0, 4, s->h, palette.accent);
+    kandelo_text(s, font, 16, 6 + kandelo_font_ascent_px(font), title,
              palette.foreground);
     if (body[0])
-        wpk_text(s, font, 16, s->h - 12, body, palette.muted);
+        kandelo_text(s, font, 16, s->h - 12, body, palette.muted);
     kwl_window_commit(win);
     printf("KNOTIFY_READY title=%s\n", title);
     fflush(stdout);
@@ -165,7 +165,7 @@ int main(int argc, char **argv) {
 
     printf("KNOTIFY_EXIT\n");
     fflush(stdout);
-    wpk_font_destroy(font);
+    kandelo_font_destroy(font);
     kwl_window_destroy(win);
     return 0;
 }

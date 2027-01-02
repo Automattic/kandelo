@@ -24,14 +24,14 @@ sed -e 's/@WAYLAND_VERSION_MAJOR@/1/g' -e 's/@WAYLAND_VERSION_MINOR@/26/g' \
     -e 's/@WAYLAND_VERSION_MICRO@/0/g' -e 's/@WAYLAND_VERSION@/1.26.0/g' \
     "$source_root/src/wayland-version.h.in" > "$output_dir/include/wayland-version.h"
 cat > "$output_dir/util-owned.c" <<EOF
-#define wl_log _wpk_upstream_wl_log
+#define wl_log _kandelo_upstream_wl_log
 #include "$source_root/src/wayland-util.c"
 #include "$repo_root/libc/glue/wayland-owned-log.inc"
 EOF
 read -r -a ffi_flags <<< "$(pkg-config --cflags --libs libffi)"
 clang -g -O1 -pthread -fsanitize="${KANDELO_GRAPHICS_SANITIZERS:-undefined}" \
     -fno-sanitize-recover=all -fno-omit-frame-pointer -DHAVE_CONFIG_H -DKANDELO_WAYLAND_NATIVE_EPOCH_DOUBLE \
-    "-DWPK_WAYLAND_CLIENT_SOURCE=\"$source_root/src/wayland-client.c\"" \
+    "-DKANDELO_WAYLAND_CLIENT_SOURCE=\"$source_root/src/wayland-client.c\"" \
     ${KANDELO_WAYLAND_CUSTODY_FLAGS:-} \
     -I"$output_dir/include" -I"$source_root/src" -I"$source_root" -I"$repo_root/libc/glue" \
     "$repo_root/tests/graphics/libc/wayland-constructor-custody.c" \

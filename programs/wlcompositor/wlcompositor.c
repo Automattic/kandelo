@@ -129,8 +129,8 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #include "runtime-path.h"
 
@@ -1681,7 +1681,7 @@ static struct shm_buffer *dmabuf_make_buffer(struct wl_client *c,
      * create_immed), rather than accepting it and never showing it: a plane
      * outside its dma-buf, or a GPU-tier buffer made in storage the claimed
      * format does not name. gbm_bo_import applies both checks (the second
-     * through the kernel's DRM_IOCTL_WPK_CHECK_BO_FORMAT), as the GL and
+     * through the kernel's DRM_IOCTL_KANDELO_CHECK_BO_FORMAT), as the GL and
      * CPU imports of the buffer later do. */
     if (g.gbm) {
         struct gbm_import_fd_modifier_data probe_data = {
@@ -6068,39 +6068,39 @@ static void render_wallpaper(void) {
         for (uint32_t x = 0; x < g.pw; x++) row[x] = px;
     }
 
-    struct wpk_surface wp =
-        wpk_surface_wrap(g.wallpaper, (int)g.pw, (int)g.ph, 0);
+    struct kandelo_surface wp =
+        kandelo_surface_wrap(g.wallpaper, (int)g.pw, (int)g.ph, 0);
 
     /* The wallpaper is drawn straight into the scanout, which is device
      * pixels, so every measurement here is multiplied by the output scale by
-     * hand. wlcompositor must not call wpk_set_scale(): that setting is
-     * process-wide and captured by wpk_surface_wrap / wpk_font_load_default at
+     * hand. wlcompositor must not call kandelo_set_scale(): that setting is
+     * process-wide and captured by kandelo_surface_wrap / kandelo_font_load_default at
      * call time, and the compositor wraps client buffers with the same
      * library. The font is loaded at the scaled size, so the glyphs rasterize
      * sharp rather than being magnified. */
     const int scale = (int)g.scale;
 
     /* Faint 120 logical-px grid. */
-    const wpk_color grid = 0x0affffffu;   /* ~4% white */
+    const kandelo_color grid = 0x0affffffu;   /* ~4% white */
     for (uint32_t x = 0; x < g.pw; x += 120 * (uint32_t)scale)
-        wpk_rect(&wp, (int)x, 0, scale, (int)g.ph, grid);
+        kandelo_rect(&wp, (int)x, 0, scale, (int)g.ph, grid);
     for (uint32_t y = 0; y < g.ph; y += 120 * (uint32_t)scale)
-        wpk_rect(&wp, 0, (int)y, (int)g.pw, scale, grid);
+        kandelo_rect(&wp, 0, (int)y, (int)g.pw, scale, grid);
 
-    struct wpk_font *big = wpk_font_load_default(56 * scale);
-    struct wpk_font *small = wpk_font_load_default(20 * scale);
+    struct kandelo_font *big = kandelo_font_load_default(56 * scale);
+    struct kandelo_font *small = kandelo_font_load_default(20 * scale);
     if (big) {
-        wpk_text(&wp, big, 96 * scale, (int)g.ph - 150 * scale, "Kandelo",
-                 WPK_RGB(0x3e, 0x4a, 0x66));
-        wpk_font_destroy(big);
+        kandelo_text(&wp, big, 96 * scale, (int)g.ph - 150 * scale, "Kandelo",
+                 KANDELO_RGB(0x3e, 0x4a, 0x66));
+        kandelo_font_destroy(big);
     }
     if (small) {
-        wpk_text(&wp, small, 98 * scale, (int)g.ph - 112 * scale,
-                 "Wayland on a wasm32 POSIX kernel", WPK_RGB(0x36, 0x40, 0x58));
-        wpk_text(&wp, small, 98 * scale, (int)g.ph - 84 * scale,
+        kandelo_text(&wp, small, 98 * scale, (int)g.ph - 112 * scale,
+                 "Wayland on a wasm32 POSIX kernel", KANDELO_RGB(0x36, 0x40, 0x58));
+        kandelo_text(&wp, small, 98 * scale, (int)g.ph - 84 * scale,
                  "click to focus - drag title bars to move windows",
-                 WPK_RGB(0x2e, 0x37, 0x4c));
-        wpk_font_destroy(small);
+                 KANDELO_RGB(0x2e, 0x37, 0x4c));
+        kandelo_font_destroy(small);
     }
     printf("WALLPAPER gradient\n");
     fflush(stdout);

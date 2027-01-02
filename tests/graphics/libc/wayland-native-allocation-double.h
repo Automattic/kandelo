@@ -1,6 +1,6 @@
-#ifndef WPK_WAYLAND_NATIVE_ALLOCATION_DOUBLE_H
-#define WPK_WAYLAND_NATIVE_ALLOCATION_DOUBLE_H
+#ifndef KANDELO_WAYLAND_NATIVE_ALLOCATION_DOUBLE_H
+#define KANDELO_WAYLAND_NATIVE_ALLOCATION_DOUBLE_H
 #include <stdlib.h>
-void *wpk_native_calloc(size_t,size_t);
-#define calloc wpk_native_calloc
+void *kandelo_native_calloc(size_t,size_t);
+#define calloc kandelo_native_calloc
 #endif

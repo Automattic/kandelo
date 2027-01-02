@@ -3,18 +3,18 @@
 //! and 10, rulings G9, G11 and G12).
 //!
 //! Ownership: a window surface holds libgbm's window lease
-//! (`_wpk_gbm_window_acquire`) from its creation until it is destroyed and
+//! (`_kandelo_gbm_window_acquire`) from its creation until it is destroyed and
 //! no longer current, and releases it through a retirement capsule
 //! (`native::request_release`, swept without the lock). The acquire's back frame is the window's
 //! anchor: never rendered to, it is the window's identity, which keys its
 //! depth and stencil in the executor (`SurfaceBo`), and binding the window
 //! lists it READ. Each frame's color buffer is a free GPU slot of the
-//! window's GBM ring, reserved by `_wpk_gbm_window_prepare` at the frame's
+//! window's GBM ring, reserved by `_kandelo_gbm_window_prepare` at the frame's
 //! first command that needs the color buffer (a draw, clear, read or copy
 //! with the window bound, or the swap itself), and attached with
 //! `SurfaceColor`; the driver renders straight into it, y-flipped (the
 //! lowering in `gles`), and the swap hands it over with
-//! `_wpk_gbm_window_finish(lease, 1)`. Nothing is copied.
+//! `_kandelo_gbm_window_finish(lease, 1)`. Nothing is copied.
 //!
 //! The frame state (`Window`) moves into the context while the window is
 //! current with it, so the GL calls that reserve a frame reach it through
@@ -33,16 +33,16 @@
 //! reserved if no command did (`EBUSY`: `EGL_BAD_ALLOC`, Review focus 2);
 //! the frame detached from the window (`SURFACE_COLOR_NONE`), so no later
 //! bind lists the front KMS may scan out as a write (ruling F19); the
-//! submission; then `_wpk_gbm_window_finish(lease, 1)`, or 0 if the
+//! submission; then `_kandelo_gbm_window_finish(lease, 1)`, or 0 if the
 //! submission failed. `EGL_SWAP_BEHAVIOR` is `EGL_BUFFER_DESTROYED`, and
 //! the swap interval is stored with no effect, as on Mesa's GBM platform.
 //!
 //! A Wayland window (Task 10) is a `wl_egl_window`. Its lease comes from
-//! `_wpk_wlegl_acquire`, whose idle back is the anchor; its frames are
+//! `_kandelo_wlegl_acquire`, whose idle back is the anchor; its frames are
 //! fronts of libwayland-egl's GBM ring, listed with the ring's own DRM file
 //! and handles, which the driver never imports or closes. Two hooks can
 //! block for as long as the compositor holds buffers: reserving a front
-//! (`_wpk_wlegl_prepare_present`, which dispatches until a
+//! (`_kandelo_wlegl_prepare_present`, which dispatches until a
 //! `wl_buffer.release`) and the frame-callback wait of swap interval 1. So
 //! both run without the driver lock (`Gpu::unlocked`): a thread whose
 //! current surface is a Wayland window reserves the frame before each GL
@@ -57,14 +57,14 @@
 //! interval 1, a wait for the previous present's frame callback; the frame
 //! reserved if no command did; the detach and submission; a
 //! `wl_surface.frame` request through a wrapper of the window's surface,
-//! set to the driver's own queue for the request alone; then `_wpk_wlegl_finish(lease, 1)`,
+//! set to the driver's own queue for the request alone; then `_kandelo_wlegl_finish(lease, 1)`,
 //! which attaches and commits. A failure is `EGL_BAD_SURFACE`, with
-//! `_wpk_wlegl_finish(lease, 0)`.
+//! `_kandelo_wlegl_finish(lease, 0)`.
 //!
 //! A resize between frames makes libwayland-egl call
-//! `_wpk_egl_window_retarget`, which advances a process-wide epoch. The
+//! `_kandelo_egl_window_retarget`, which advances a process-wide epoch. The
 //! window's next use (make-current, or the next frame's reservation)
-//! re-reads its idle back (`_wpk_wlegl_prepare`, then `_wpk_wlegl_finish(
+//! re-reads its idle back (`_kandelo_wlegl_prepare`, then `_kandelo_wlegl_finish(
 //! lease, 0)`); a new back is a new anchor, so every context's executor
 //! surface is replaced (`SurfaceDestroy`, then `SurfaceBo` with new depth
 //! storage) and the surface takes the new size. A resize between a
@@ -81,7 +81,7 @@ use kgpu_stream::{Command, SURFACE_COLOR_NONE};
 
 /// `GBM_BO_USE_CURSOR`, `GBM_BO_USE_WRITE` and `GBM_BO_USE_LINEAR`: flags
 /// that make libgbm's prepare allocate a CPU-tier front
-/// (`libgbm_stub.c` `_wpk_gbm_window_prepare`), which a kgpu window cannot
+/// (`libgbm_stub.c` `_kandelo_gbm_window_prepare`), which a kgpu window cannot
 /// render into (G12, review I8).
 pub const GBM_BO_USE_CURSOR: u32 = 1 << 1;
 pub const GBM_BO_USE_WRITE: u32 = 1 << 3;
@@ -713,11 +713,11 @@ impl Driver {
         self.contexts.get(&r.handle)?.window.as_ref().map(|w| w.lease)
     }
 
-    /// Under the lock, after `_wpk_wlegl_prepare_present` returned
+    /// Under the lock, after `_kandelo_wlegl_prepare_present` returned
     /// without it: the front becomes the frame of the window `lease`, if
     /// the calling thread's context still holds that window with no frame
     /// and the front belongs to the window's current allocation. Otherwise
-    /// it is dropped (`_wpk_wlegl_finish(lease, 0)`), and a front of
+    /// it is dropped (`_kandelo_wlegl_finish(lease, 0)`), and a front of
     /// another allocation (a resize the driver had not seen) makes the
     /// next reservation re-read the anchor.
     ///
@@ -820,8 +820,8 @@ impl Driver {
 }
 
 /// If libwayland-egl resized the window since its anchor was last read (a
-/// retarget), reads its idle back again (`_wpk_wlegl_prepare`, then
-/// `_wpk_wlegl_finish(lease, 0)` to end that metadata frame). Returns the
+/// retarget), reads its idle back again (`_kandelo_wlegl_prepare`, then
+/// `_kandelo_wlegl_finish(lease, 0)` to end that metadata frame). Returns the
 /// new size if the anchor changed. GBM windows never change.
 fn refresh_anchor(dev: &mut impl Device, w: &mut Window) -> Option<(u32, u32)> {
     let Window { kind, lease, alias, anchor, .. } = w;
@@ -847,7 +847,7 @@ fn refresh_anchor(dev: &mut impl Device, w: &mut Window) -> Option<(u32, u32)> {
 
 /// Before a GL call that may need the draw target's color buffer: if the
 /// calling thread's current surface is a Wayland window with no frame,
-/// reserves one without the driver lock (`_wpk_wlegl_prepare_present`,
+/// reserves one without the driver lock (`_kandelo_wlegl_prepare_present`,
 /// which may dispatch until the compositor releases a front), then
 /// installs it under the lock, where the call attaches it. One
 /// thread-local read on every other surface.

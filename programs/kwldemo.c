@@ -2,7 +2,7 @@
  * kwldemo — the PR7 Phase-2 gate for libkwl (examples/libs/libkwl).
  *
  * A minimal toolkit client: one libkwl window with a full-window button
- * drawn via libwpkdraw, driven against the wlcompositor server (same
+ * drawn via libkandelodraw, driven against the wlcompositor server (same
  * two-process harness as the PR6 wlclient-test). It proves the toolkit
  * end-to-end — connect + map + composite + input:
  *
@@ -25,8 +25,8 @@
 #include <string.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 #define WIN_W 320
 #define WIN_H 240
@@ -52,14 +52,14 @@ int main(void) {
     /* Draw the initial frame: a non-black background (so the compositor's
      * one-shot COMPOSITE_SAMPLE is visibly our pixels), a button rect, and
      * a label. */
-    struct wpk_surface *s = kwl_window_surface(win);
-    wpk_clear(s, WPK_RGB(30, 30, 40));
-    wpk_rect(s, BTN_X, BTN_Y, BTN_W, BTN_H, WPK_RGB(70, 90, 160));
+    struct kandelo_surface *s = kwl_window_surface(win);
+    kandelo_clear(s, KANDELO_RGB(30, 30, 40));
+    kandelo_rect(s, BTN_X, BTN_Y, BTN_W, BTN_H, KANDELO_RGB(70, 90, 160));
 
-    struct wpk_font *font = wpk_font_load_default(16);
+    struct kandelo_font *font = kandelo_font_load_default(16);
     if (font) {
-        int baseline = BTN_Y + BTN_H / 2 + wpk_font_ascent_px(font) / 2;
-        wpk_text(s, font, BTN_X + 16, baseline, "Click me", WPK_RGB(240, 240, 240));
+        int baseline = BTN_Y + BTN_H / 2 + kandelo_font_ascent_px(font) / 2;
+        kandelo_text(s, font, BTN_X + 16, baseline, "Click me", KANDELO_RGB(240, 240, 240));
     }
 
     kwl_window_commit(win);
@@ -94,7 +94,7 @@ int main(void) {
             break;
         case KWL_CLOSE:
             fprintf(stderr, "window closed before input\n");
-            if (font) wpk_font_destroy(font);
+            if (font) kandelo_font_destroy(font);
             kwl_window_destroy(win);
             return 1;
         default:
@@ -105,7 +105,7 @@ int main(void) {
     printf("KWLDEMO_OK\n");
     fflush(stdout);
 
-    if (font) wpk_font_destroy(font);
+    if (font) kandelo_font_destroy(font);
     kwl_window_destroy(win);
     return 0;
 }

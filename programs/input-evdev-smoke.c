@@ -22,7 +22,7 @@
 #define EVIOCGNAME(len)  (EVIOC_DIR_READ | (((unsigned)(len) & 0x3fffu) << 16) | EVIOC_MAGIC | 0x06u)
 #define EVIOCGABS(axis)  (EVIOC_DIR_READ | ((24u) << 16) | EVIOC_MAGIC | (0x40u + ((unsigned)(axis) & 0x3fu)))
 
-struct wpk_event {
+struct kandelo_event {
     int64_t tv_sec;
     int32_t tv_usec;
     int32_t _pad;
@@ -31,19 +31,19 @@ struct wpk_event {
     int32_t value;
 };
 
-struct wpk_absinfo {
+struct kandelo_absinfo {
     int32_t value, minimum, maximum, fuzz, flat, resolution;
 };
 
-_Static_assert(sizeof(struct wpk_event) == 24, "WpkInputEvent must be 24 bytes");
-_Static_assert(sizeof(struct wpk_absinfo) == 24, "WpkInputAbsinfo must be 24 bytes");
+_Static_assert(sizeof(struct kandelo_event) == 24, "KandeloInputEvent must be 24 bytes");
+_Static_assert(sizeof(struct kandelo_absinfo) == 24, "KandeloInputAbsinfo must be 24 bytes");
 
 static void wait_sync(void) {
     char c;
     while (read(0, &c, 1) <= 0) { }
 }
 
-static void print_event(const char *tag, int idx, const struct wpk_event *e) {
+static void print_event(const char *tag, int idx, const struct kandelo_event *e) {
     printf("%s_ev%d type=%u code=%u value=%d tv_sec=%lld tv_usec=%d\n",
            tag, idx, (unsigned)e->ev_type, (unsigned)e->code, (int)e->value,
            (long long)e->tv_sec, (int)e->tv_usec);
@@ -66,7 +66,7 @@ int main(void) {
     char buf0[48];
     ssize_t n0 = read(fd0, buf0, sizeof(buf0));
     if (n0 != 48) { fprintf(stderr, "kbd read returned %zd\n", n0); return 1; }
-    struct wpk_event ke0, ke1;
+    struct kandelo_event ke0, ke1;
     memcpy(&ke0, buf0,      sizeof(ke0));
     memcpy(&ke1, buf0 + 24, sizeof(ke1));
     print_event("kbd", 0, &ke0);
@@ -77,7 +77,7 @@ int main(void) {
     int fd1 = open("/dev/input/event1", O_RDONLY);
     if (fd1 < 0) { perror("open event1"); return 1; }
 
-    struct wpk_absinfo abs_x;
+    struct kandelo_absinfo abs_x;
     if (ioctl(fd1, EVIOCGABS(0 /* ABS_X */), &abs_x) < 0) {
         perror("EVIOCGABS ABS_X"); return 1;
     }
@@ -89,7 +89,7 @@ int main(void) {
     char buf1[48];
     ssize_t n1 = read(fd1, buf1, sizeof(buf1));
     if (n1 != 48) { fprintf(stderr, "ptr read returned %zd\n", n1); return 1; }
-    struct wpk_event pe0, pe1;
+    struct kandelo_event pe0, pe1;
     memcpy(&pe0, buf1,      sizeof(pe0));
     memcpy(&pe1, buf1 + 24, sizeof(pe1));
     print_event("ptr", 0, &pe0);
@@ -104,13 +104,13 @@ int main(void) {
     /* An empty ring ends the drain with EAGAIN. */
     if (fcntl(fd0, F_SETFL, O_NONBLOCK) < 0) { perror("F_SETFL"); return 1; }
     int count = 0, syn_dropped_at = -1, non_syn_dropped = 0;
-    struct wpk_event last = {0};
+    struct kandelo_event last = {0};
     for (;;) {
         char rec[24];
         ssize_t n = read(fd0, rec, sizeof(rec));
         if (n < 0 && errno == EAGAIN) break;
         if (n != 24) { fprintf(stderr, "drain short read %zd\n", n); return 1; }
-        struct wpk_event ev;
+        struct kandelo_event ev;
         memcpy(&ev, rec, sizeof(ev));
         if (ev.ev_type == EV_SYN && ev.code == SYN_DROPPED) {
             if (syn_dropped_at < 0) syn_dropped_at = count;

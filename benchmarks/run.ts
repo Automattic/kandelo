@@ -302,7 +302,7 @@ function inspectForkBench(gitHead: string): ForkBenchSymbolReport {
   const forkBenchPath = resolve(repoRoot, "benchmarks/wasm/fork-bench.wasm");
   if (!existsSync(forkBenchPath)) {
     return {
-      hasWpkForkSymbols: false,
+      hasKandeloForkSymbols: false,
       hasLegacyForkSymbols: false,
       matchedSymbols: [],
       expected: expectedForkBenchSymbols(gitHead),
@@ -314,15 +314,15 @@ function inspectForkBench(gitHead: string): ForkBenchSymbolReport {
   const matchedSymbols = Array.from(new Set(
     text.match(/[A-Za-z0-9_$./:-]*(?:kandelo_fork|asyncify)[A-Za-z0-9_$./:-]*/g) ?? [],
   )).sort();
-  const hasWpkForkSymbols = matchedSymbols.some((symbol) => symbol.includes("kandelo_fork"));
+  const hasKandeloForkSymbols = matchedSymbols.some((symbol) => symbol.includes("kandelo_fork"));
   const hasLegacyForkSymbols = matchedSymbols.some((symbol) => symbol.includes("asyncify"));
   const expected = expectedForkBenchSymbols(gitHead);
   const passed = expected === "kandelo_fork_without_legacy"
-    ? hasWpkForkSymbols && !hasLegacyForkSymbols
+    ? hasKandeloForkSymbols && !hasLegacyForkSymbols
     : null;
 
   return {
-    hasWpkForkSymbols,
+    hasKandeloForkSymbols,
     hasLegacyForkSymbols,
     matchedSymbols,
     expected,
@@ -608,7 +608,7 @@ function logArtifacts(artifacts: BenchmarkArtifacts) {
   }
   console.log(
     `  fork-bench symbols: expected=${artifacts.forkBench.expected} ` +
-    `kandelo_fork=${artifacts.forkBench.hasWpkForkSymbols} ` +
+    `kandelo_fork=${artifacts.forkBench.hasKandeloForkSymbols} ` +
     `legacy_fork=${artifacts.forkBench.hasLegacyForkSymbols} ` +
     `passed=${artifacts.forkBench.passed}`,
   );

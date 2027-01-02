@@ -4,7 +4,7 @@
 # wlpaint, wlterm and klauncher clients, notify-send, and stage the
 # wldesktop launcher.
 #
-# The in-tree libraries these link (libwpkdraw, libkwl) have no upstream
+# The in-tree libraries these link (libkandelodraw, libkwl) have no upstream
 # tarball, so the resolver does not own them — it walks packages/registry/
 # only. They are compiled here into this package's PRIVATE sysroot, which
 # also keeps the worktree sysroot untouched, as the package contract
@@ -23,7 +23,7 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 for f in programs/wlcompositor/wlcompositor.c programs/wlterm/wlterm.c \
          programs/wlterm/vt100.c programs/wlclock.c programs/wlpaint.c \
          programs/klauncher.c programs/notify-send.c programs/kclipd.c \
-         examples/libs/wpkdraw/src/wpkdraw.c examples/libs/wpkdraw/src/wpkfont.c \
+         examples/libs/kandelodraw/src/kandelodraw.c examples/libs/kandelodraw/src/kandelofont.c \
          examples/libs/libkwl/src/kwl.c; do
     if [ ! -f "$SOURCE_ROOT/$f" ] || [ -L "$SOURCE_ROOT/$f" ]; then
         echo "ERROR: source must be a regular file: $SOURCE_ROOT/$f" >&2
@@ -107,12 +107,12 @@ wayland-scanner client-header "$HYPR_XML" "$GEN/hyprland-global-shortcuts-v1-cli
 # --- In-tree libraries into the private sysroot -----------------------
 LLVM_AR="$(command -v llvm-ar || command -v ar)"
 CC_BIN="$(command -v wasm32posix-cc)"
-echo "==> Building libwpkdraw..."
+echo "==> Building libkandelodraw..."
 # BUILD_DIR keeps their objects and generated headers in this build's work
 # dir: the source root may be the live checkout (repository provider), which
 # a package build must not write into.
-CC="$CC_BIN" AR="$LLVM_AR" BUILD_DIR="$WORK_DIR/wpkdraw" \
-    bash "$SOURCE_ROOT/examples/libs/wpkdraw/build.sh" "$SYSROOT"
+CC="$CC_BIN" AR="$LLVM_AR" BUILD_DIR="$WORK_DIR/kandelodraw" \
+    bash "$SOURCE_ROOT/examples/libs/kandelodraw/build.sh" "$SYSROOT"
 echo "==> Building libkwl..."
 CC="$CC_BIN" AR="$LLVM_AR" XDG_SHELL_INCLUDE="$GEN" BUILD_DIR="$WORK_DIR/libkwl" \
     bash "$SOURCE_ROOT/examples/libs/libkwl/build.sh" "$SYSROOT"
@@ -140,7 +140,7 @@ wasm32posix-cc "${CFLAGS[@]}" -I"$GEN" -I"$LIBINPUT/include" $PKG_CFLAGS \
     "$GEN/ext-idle-notify-v1-protocol.c" \
     "$GEN/hyprland-global-shortcuts-v1-protocol.c" \
     "$SYSROOT/lib/libwayland-server.a" \
-    "$SYSROOT/lib/libwpkdraw.a" \
+    "$SYSROOT/lib/libkandelodraw.a" \
     "$SYSROOT/lib/libxkbcommon.a" \
     "$SYSROOT/lib/libinput.a" \
     "$SYSROOT/lib/libevdev.a" \
@@ -161,7 +161,7 @@ build_kwl_client() {
         "$GEN/xdg-decoration-v1-protocol.c" \
         "$GEN/wlr-layer-shell-v1-protocol.c" \
         "$SYSROOT/lib/libkwl.a" \
-        "$SYSROOT/lib/libwpkdraw.a" \
+        "$SYSROOT/lib/libkandelodraw.a" \
         "$SYSROOT/lib/libwayland-client.a" \
         "$SYSROOT/lib/libxkbcommon.a" \
         "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a" \
@@ -213,7 +213,7 @@ for launcher in wldesktop desktops/hyprdesktop desktops/omarchydesktop; do
     chmod 0755 "$WORK_DIR/$(basename "$launcher")"
 done
 # Deterministic: sorted entries, fixed timestamps and modes, so the archive's
-# bytes depend only on its inputs. The font is the one libwpkdraw vendors.
+# bytes depend only on its inputs. The font is the one libkandelodraw vendors.
 python3.14 - "$HERE/desktops/data" "$SOURCE_ROOT/third_party/Inconsolata-Regular.ttf" \
     "$WORK_DIR/kandelo-desktop-data.zip" <<'PY'
 import os, sys, zipfile

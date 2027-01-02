@@ -464,7 +464,7 @@ fn native_drain_runs_outside_lock() {
 }
 
 fn window_drain_request() {
-    native::wayland::_wpk_egl_request_native_drain();
+    native::wayland::_kandelo_egl_request_native_drain();
 }
 
 #[test]
@@ -662,7 +662,7 @@ fn fork_before_the_release_call_drops_the_child_reference_once() {
 
 #[test]
 fn a_release_refused_for_good_is_said_once_and_not_retried() {
-    // Task 11 review M5: a release hook that answers WPK_WL_RETIRE_ERROR
+    // Task 11 review M5: a release hook that answers KANDELO_WL_RETIRE_ERROR
     // (the lease is not found, or holds no reference) changes nothing, so
     // retrying it at every EGL entry could never succeed. The driver says
     // so once and stops retrying the node.
@@ -678,7 +678,7 @@ fn a_release_refused_for_good_is_said_once_and_not_retried() {
     }
     let releases = l.wl_calls()[before.0..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).count();
     assert_eq!(releases, 1);
-    let said: Vec<String> = diags()[before.1..].iter().filter(|d| d.contains("WPK_WL_RETIRE_ERROR")).cloned().collect();
+    let said: Vec<String> = diags()[before.1..].iter().filter(|d| d.contains("KANDELO_WL_RETIRE_ERROR")).cloned().collect();
     assert_eq!(said.len(), 1, "{:?}", diags());
     assert!(native::wl_leases_for_test().is_empty());
 }

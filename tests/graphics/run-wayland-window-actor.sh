@@ -28,8 +28,8 @@ wayland-scanner client-header "$protocol_xml" "$output_dir/include/linux-dmabuf-
 clang -g -O1 -pthread -fsanitize="${KANDELO_GRAPHICS_SANITIZERS:-undefined}" -fno-sanitize-recover=all -fno-omit-frame-pointer \
     -I"$repo_root/libc/glue" -include "$repo_root/tests/graphics/libc/wayland-window-double.h" \
     -c "$repo_root/libc/glue/drm_owned.c" -o "$output_dir/owned.o"
-flags=();if [ "${KANDELO_WAYLAND_WINDOW_BEFORE_DRAIN:-0}" = 1 ];then flags+=(-DWPK_WAYLAND_WINDOW_BEFORE_HAS_DRAIN);fi
-if [ -n "${KANDELO_WAYLAND_WINDOW_BEFORE:-}" ];then flags+=(-DWPK_WAYLAND_WINDOW_BEFORE "-DWPK_WAYLAND_WINDOW_SOURCE=\"$KANDELO_WAYLAND_WINDOW_BEFORE\"");fi
+flags=();if [ "${KANDELO_WAYLAND_WINDOW_BEFORE_DRAIN:-0}" = 1 ];then flags+=(-DKANDELO_WAYLAND_WINDOW_BEFORE_HAS_DRAIN);fi
+if [ -n "${KANDELO_WAYLAND_WINDOW_BEFORE:-}" ];then flags+=(-DKANDELO_WAYLAND_WINDOW_BEFORE "-DKANDELO_WAYLAND_WINDOW_SOURCE=\"$KANDELO_WAYLAND_WINDOW_BEFORE\"");fi
 clang -g -O1 -pthread -fsanitize="${KANDELO_GRAPHICS_SANITIZERS:-undefined}" -fno-sanitize-recover=all -fno-omit-frame-pointer \
     ${flags[@]+"${flags[@]}"} -I"$output_dir/include" -I"$repo_root/libc/glue" \
     "$repo_root/tests/graphics/libc/wayland-window-actor.c" "$output_dir/owned.o" \

@@ -1,7 +1,7 @@
 /*
  * Native unit test for the VT100 core in programs/wlterm/vt100.c: UTF-8
  * carried across reads, CSI parameter parsing, erasure, and scrolling regions. The
- * core depends on wpkdraw only for vt100_render, which
+ * core depends on kandelodraw only for vt100_render, which
  * programs/wlterm/test/vt100_test.c stubs, so it compiles for the host
  * and runs here — no wasm/kernel/compositor needed. The wasm smoke
  * (wlterm-smoke.test.ts) sees only whole shell lines and cannot observe
@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
 const WLTERM_DIR = join(REPO_ROOT, "programs/wlterm");
-const WPKDRAW_INCLUDE = join(REPO_ROOT, "examples/libs/wpkdraw/include");
+const KANDELODRAW_INCLUDE = join(REPO_ROOT, "examples/libs/kandelodraw/include");
 
 import { describe, expect, it } from "vitest";
 
@@ -54,7 +54,7 @@ describe("wlterm VT100 core (native unit test)", () => {
         [
           "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
           "-fsanitize=undefined", "-fno-sanitize-recover=all",
-          `-I${WPKDRAW_INCLUDE}`,
+          `-I${KANDELODRAW_INCLUDE}`,
           vt100C, testC, "-o", bin,
         ],
         { stdio: "pipe" },

@@ -6,7 +6,7 @@
  * Runs `fontstack_smoke.wasm` (programs/fontstack_smoke.c) under the
  * centralized kernel with FONTCONFIG_FILE pointing at a staged
  * fonts.conf whose <dir> holds the in-tree Inconsolata TTF (the same
- * face wpkdraw embeds). "monospace" resolves through the alias, foot's
+ * face kandelodraw embeds). "monospace" resolves through the alias, foot's
  * exact lookup path (docs/plans/2026-07-14-build-hyprland-class-
  * compositor-plan.md §4).
  *

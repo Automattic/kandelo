@@ -260,6 +260,7 @@ host/test/ioctl-arg-size.test.ts	source-only
 host/test/jq-smoke.test.ts	prepared-product
 host/test/kandelo-image-fs.test.ts	prepared-product
 host/test/kandelo-image-module-bytes.test.ts	prepared-product
+host/test/kandelodraw-smoke.test.ts	prepared-product
 host/test/kclipd-smoke.test.ts	prepared-product
 host/test/keep-reachable.test.ts	source-only
 host/test/kernel-allocator-churn.test.ts	prepared-product
@@ -698,7 +699,6 @@ host/test/worker-stack-depth.test.ts	prepared-product
 host/test/worker-supervisor-boot-area.test.ts	prepared-product
 host/test/worker-supervisor-dead-holder.test.ts	prepared-product
 host/test/worker-supervisor-lifecycle.test.ts	source-only
-host/test/wpkdraw-smoke.test.ts	prepared-product
 host/test/xattr-unsupported.test.ts	prepared-product
 host/test/zip.test.ts	source-only
 host/test/zlib-shared.test.ts	prepared-product

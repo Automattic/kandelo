@@ -11,18 +11,18 @@
 //! nothing, as it does on Linux.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wasm_posix_shared::input::{WpkInputEvent, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
+use wasm_posix_shared::input::{KandeloInputEvent, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
 
 use crate::ofd::INPUT_RING_MAX_BYTES;
 
-const RECORD_SIZE: usize = core::mem::size_of::<WpkInputEvent>();
+const RECORD_SIZE: usize = core::mem::size_of::<KandeloInputEvent>();
 static LAST_DELIVERY_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Per device (0 = keyboard, 1 = pointer): whether an event has passed
 /// since the last delivered `SYN_REPORT`. Linux's `dev->num_vals`.
 static FRAME_OPEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
-/// Push one `WpkInputEvent` onto every open OFD bound to `device`
+/// Push one `KandeloInputEvent` onto every open OFD bound to `device`
 /// (0 = keyboard, 1 = pointer). Other device numbers are dropped.
 ///
 /// Returns the count of OFDs that accepted the record (drops do not
@@ -61,7 +61,7 @@ pub fn push_event(
     } else {
         frame_open.store(true, Ordering::Relaxed);
     }
-    let ev = WpkInputEvent {
+    let ev = KandeloInputEvent {
         tv_sec,
         tv_usec,
         _pad: 0,
@@ -107,9 +107,9 @@ pub fn push_event(
     delivered
 }
 
-fn push_record(ring: &mut crate::ofd::InputEventRing, ev: &WpkInputEvent) {
+fn push_record(ring: &mut crate::ofd::InputEventRing, ev: &KandeloInputEvent) {
     let bytes: [u8; RECORD_SIZE] = unsafe {
-        core::mem::transmute::<WpkInputEvent, [u8; RECORD_SIZE]>(*ev)
+        core::mem::transmute::<KandeloInputEvent, [u8; RECORD_SIZE]>(*ev)
     };
     for &b in bytes.iter() {
         ring.push_back(b);
@@ -169,7 +169,7 @@ mod tests {
         proc.ofd_table.get(ofd_idx).unwrap().input().unwrap().ring.borrow().dropped
     }
 
-    // `value` (the `i32` tail of `WpkInputEvent`) is the last 4 bytes of each
+    // `value` (the `i32` tail of `KandeloInputEvent`) is the last 4 bytes of each
     // 24-byte record; return it for the oldest / newest buffered record.
     fn record_value_at(proc: &Process, ofd_idx: usize, record_start: usize) -> i32 {
         let ofd = proc.ofd_table.get(ofd_idx).unwrap();

@@ -117,7 +117,7 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
         ).toBe(0);
 
         // The path backend recovered the kernel-supplied device name.
-        expect(stdout.value).toContain("dev_name=wpk virtual keyboard");
+        expect(stdout.value).toContain("dev_name=Kandelo virtual keyboard");
 
         // add_device queued exactly one DEVICE_ADDED before READY:key.
         const added = stdout.value.match(/added_count=(\d+)/);

@@ -718,7 +718,7 @@ impl DriOfdState {
 
 /// Per-OFD ring cap: 1024 `struct input_event` records (24 KiB).
 pub const INPUT_RING_MAX_RECORDS: usize = 1024;
-/// Per-OFD ring cap in bytes — `INPUT_RING_MAX_RECORDS * size_of::<WpkInputEvent>()`.
+/// Per-OFD ring cap in bytes — `INPUT_RING_MAX_RECORDS * size_of::<KandeloInputEvent>()`.
 pub const INPUT_RING_MAX_BYTES: usize = INPUT_RING_MAX_RECORDS * 24;
 
 /// Per-fd state for `/dev/input/event{0,1}` opens.
@@ -769,7 +769,7 @@ pub struct InputFdState {
 /// handle so the ring stays shared.
 #[derive(Debug)]
 pub struct InputRing {
-    /// Ring of 24-byte `WpkInputEvent` records. Bounded at
+    /// Ring of 24-byte `KandeloInputEvent` records. Bounded at
     /// [`INPUT_RING_MAX_BYTES`].
     pub event_ring: InputEventRing,
 

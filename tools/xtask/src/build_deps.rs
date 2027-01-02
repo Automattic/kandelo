@@ -22484,7 +22484,7 @@ revision = {revision}
     }
 
     fn tempdir(label: &str) -> PathBuf {
-        let parent = std::env::temp_dir().join("wpk-xtask-test");
+        let parent = std::env::temp_dir().join("kandelo-xtask-test");
         fs::create_dir_all(&parent).unwrap();
         let directory = tempfile::Builder::new()
             .prefix(&format!("{label}-"))
@@ -24020,7 +24020,7 @@ wasm = "second.wasm"
         wasm_exporting_names(&["kernel_fork"])
     }
 
-    fn wasm_importing_kernel_fork_with_wpk_exports() -> Vec<u8> {
+    fn wasm_importing_kernel_fork_with_kandelo_exports() -> Vec<u8> {
         instrumented_wasm(4, false)
     }
 
@@ -31616,7 +31616,7 @@ wasm = "bad.wasm"
     }
 
     #[test]
-    fn program_output_validation_rejects_fork_without_wpk_exports() {
+    fn program_output_validation_rejects_fork_without_kandelo_exports() {
         let out = tempdir("prog-out-fork-policy");
         fs::write(out.join("bad.wasm"), wasm_importing_kernel_fork(&[])).unwrap();
         let m = DepsManifest::parse(
@@ -31797,11 +31797,11 @@ fork_instrumentation = "disabled"
     }
 
     #[test]
-    fn program_output_validation_rejects_wpk_exports_when_policy_disabled() {
-        let out = tempdir("prog-out-fork-disabled-wpk");
+    fn program_output_validation_rejects_kandelo_exports_when_policy_disabled() {
+        let out = tempdir("prog-out-fork-disabled-kandelo");
         fs::write(
             out.join("js.wasm"),
-            wasm_importing_kernel_fork_with_wpk_exports(),
+            wasm_importing_kernel_fork_with_kandelo_exports(),
         )
         .unwrap();
         let m = DepsManifest::parse(

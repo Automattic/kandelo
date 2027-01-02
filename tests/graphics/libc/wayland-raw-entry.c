@@ -5,7 +5,7 @@
 #include "wayland-connection.c"
 #undef main
 #include <sys/mman.h>
-void _wpk_egl_request_native_drain(void){}
+void _kandelo_egl_request_native_drain(void){}
 static void check_all_poison_entries(void *poison){
     errno=0;wl_event_queue_destroy(poison);assert(errno==ECHILD);
     errno=0;assert(wl_display_create_queue(poison)==NULL);assert(errno==ECHILD);
@@ -59,9 +59,9 @@ static void check_all_poison_entries(void *poison){
 }
 int main(void){
     alarm(15);int pair[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
-    struct wl_display *parent=wl_display_connect_to_fd(pair[0]);assert(parent&&!wpk_wl_native_ranges);
-    atomic_store(&wpk_native_fixture_multithread,1);pid_t child=fork();assert(child>=0);
-    if(child)atomic_store(&wpk_native_fixture_multithread,0);
+    struct wl_display *parent=wl_display_connect_to_fd(pair[0]);assert(parent&&!kandelo_wl_native_ranges);
+    atomic_store(&kandelo_native_fixture_multithread,1);pid_t child=fork();assert(child>=0);
+    if(child)atomic_store(&kandelo_native_fixture_multithread,0);
     if(!child){
         void *poison=mmap(NULL,4096,PROT_NONE,MAP_ANON|MAP_PRIVATE,-1,0);assert(poison!=MAP_FAILED);
         check_all_poison_entries(poison);
@@ -83,12 +83,12 @@ int main(void){
         struct pollfd pfd={.fd=fresh[1],.events=POLLIN};assert(poll(&pfd,1,0)==0);
         wl_proxy_set_queue(proxy,queue);assert(wl_proxy_get_queue(proxy)==queue);
         wl_proxy_destroy(proxy);wl_event_queue_destroy(queue);wl_display_disconnect(display);close(fresh[1]);
-        assert(!wpk_wl_native_ranges);assert(!munmap(poison,4096));
+        assert(!kandelo_wl_native_ranges);assert(!munmap(poison,4096));
         wl_display_disconnect(parent);assert(errno==ECHILD&&fcntl(pair[0],F_GETFD)>=0);_exit(0);
     }
     int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status));
     char c;assert(write(pair[1],"a",1)==1&&read(pair[0],&c,1)==1&&c=='a');
     assert(write(pair[0],"b",1)==1&&read(pair[1],&c,1)==1&&c=='b');
-    assert(!wpk_wl_native_ranges);wl_display_disconnect(parent);close(pair[1]);
+    assert(!kandelo_wl_native_ranges);wl_display_disconnect(parent);close(pair[1]);
     puts("PASS actual 49 raw guards before poison dereference, secondary queue/object, fresh child and parent transport");return 0;
 }

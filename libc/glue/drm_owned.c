@@ -17,8 +17,8 @@
 extern long __syscall_cp(long,long long,long long,long long,long long,long long,long long);
 #endif
 
-struct wpk_drm_owner {
-    struct wpk_drm_mutex mutex;
+struct kandelo_drm_owner {
+    struct kandelo_drm_mutex mutex;
     uint64_t creation_nonce, transaction, acknowledge;
     _Atomic uint32_t token;
     uint32_t release_action;
@@ -29,12 +29,12 @@ struct wpk_drm_owner {
     uint64_t retirement_claim_epoch;
     uint32_t pending_action,pending_token,pending_request,pending_length,pending_flags;
     uint64_t pending_transaction;
-    struct wpk_drm_owner *capture, *creation_parent, *retirement_next;
-    struct wpk_drm_mapping *mapping;
-    struct wpk_drm_owned_packet request, recovery;
+    struct kandelo_drm_owner *capture, *creation_parent, *retirement_next;
+    struct kandelo_drm_mapping *mapping;
+    struct kandelo_drm_owned_packet request, recovery;
 };
-static _Atomic(struct wpk_drm_owner *) retired_owners;
-static void unlink_retirement_published(struct wpk_drm_owner *owner);
+static _Atomic(struct kandelo_drm_owner *) retired_owners;
+static void unlink_retirement_published(struct kandelo_drm_owner *owner);
 static _Atomic uint64_t resource_nonce;
 static _Atomic uint64_t resource_process_epoch;
 static pthread_once_t resource_once=PTHREAD_ONCE_INIT;
@@ -67,7 +67,7 @@ static void resource_initialize(void) {
     if(pthread_atfork(NULL,NULL,resource_forked)==0)
         atomic_store_explicit(&resource_process_epoch,1,memory_order_relaxed);
 }
-uint64_t _wpk_owned_resource_nonce(void) {
+uint64_t _kandelo_owned_resource_nonce(void) {
     uint64_t value=atomic_load_explicit(&resource_nonce,memory_order_relaxed);
     do {
         if(value==UINT64_MAX){errno=EOVERFLOW;return 0;}
@@ -78,7 +78,7 @@ static uint64_t process_epoch(void) {
     pthread_once(&resource_once,resource_initialize);
     return atomic_load_explicit(&resource_process_epoch,memory_order_relaxed);
 }
-uint64_t _wpk_drm_process_generation(void) {return process_epoch();}
+uint64_t _kandelo_drm_process_generation(void) {return process_epoch();}
 #if defined(__wasm__)
 extern uint64_t __kandelo_native_fork_epoch(void);
 #else
@@ -86,15 +86,15 @@ extern uint64_t __kandelo_native_fork_epoch(void);
  * D-59. This is a fixture hook, not a production missing-capability fallback. */
 extern uint64_t __kandelo_native_fork_epoch(void) __attribute__((weak));
 #endif
-uint64_t _wpk_drm_native_fork_epoch(void) {
+uint64_t _kandelo_drm_native_fork_epoch(void) {
 #if defined(__wasm__)
     return __kandelo_native_fork_epoch();
 #else
     return __kandelo_native_fork_epoch?__kandelo_native_fork_epoch():0;
 #endif
 }
-static struct wpk_wl_boundary_hold *wayland_boundary_roots;
-void _wpk_wl_boundary_transfer_locked(struct wpk_wl_boundary_hold *hold) {
+static struct kandelo_wl_boundary_hold *wayland_boundary_roots;
+void _kandelo_wl_boundary_transfer_locked(struct kandelo_wl_boundary_hold *hold) {
     if(!hold||!hold->owner)abort();
     if(hold->transferred)return;
     /* WHY: replaying cleanup could traverse a torn inherited native graph or
@@ -104,21 +104,21 @@ void _wpk_wl_boundary_transfer_locked(struct wpk_wl_boundary_hold *hold) {
     hold->next=wayland_boundary_roots;
     hold->transferred=1;wayland_boundary_roots=hold;
 }
-static struct wpk_drm_owner *reserve_owner(void) {
+static struct kandelo_drm_owner *reserve_owner(void) {
     uint64_t epoch=process_epoch();
     if(!epoch){errno=ENOMEM;return NULL;}
     /* Register before any kernel effect. Void cleanup cannot discover a
      * missing fork-publication guard after custody is already unavoidable. */
     if(!prepare_capture_publication())return NULL;
-    struct wpk_drm_owner *owner=calloc(1,sizeof *owner);
+    struct kandelo_drm_owner *owner=calloc(1,sizeof *owner);
     if(!owner)return NULL;
-    owner->references=1;owner->release_action=WPK_DRM_OWNED_RELEASE;owner->publication_tracked=1;
+    owner->references=1;owner->release_action=KANDELO_DRM_OWNED_RELEASE;owner->publication_tracked=1;
     return owner;
 }
-static void free_owner(struct wpk_drm_owner *owner) {
+static void free_owner(struct kandelo_drm_owner *owner) {
     free(owner);
 }
-static int lock_owner(struct wpk_drm_owner *owner,int *cancel_state) {
+static int lock_owner(struct kandelo_drm_owner *owner,int *cancel_state) {
     uint64_t epoch=process_epoch();
     if(!owner||!epoch){errno=EACCES;return 0;}
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,cancel_state);
@@ -126,41 +126,41 @@ static int lock_owner(struct wpk_drm_owner *owner,int *cancel_state) {
      * new lock generation, never an inherited pthread owner. The copied
      * pending key is reconciled read-only before another operation enters;
      * it cannot authorize replay of the parent's native mutation. */
-    _wpk_drm_mutex_lock(&owner->mutex);
+    _kandelo_drm_mutex_lock(&owner->mutex);
     return 1;
 }
-static void unlock_owner(struct wpk_drm_owner *owner,int cancel_state) {
-    _wpk_drm_mutex_unlock(&owner->mutex);
+static void unlock_owner(struct kandelo_drm_owner *owner,int cancel_state) {
+    _kandelo_drm_mutex_unlock(&owner->mutex);
     pthread_setcancelstate(cancel_state,NULL);
 }
-static void initialize_packet(struct wpk_drm_owned_packet *packet,uint32_t action,uint64_t transaction,uint32_t token) {
+static void initialize_packet(struct kandelo_drm_owned_packet *packet,uint32_t action,uint64_t transaction,uint32_t token) {
     memset(packet,0,sizeof *packet);
-    packet->version=WPK_DRM_OWNED_VERSION;packet->action=action;
+    packet->version=KANDELO_DRM_OWNED_VERSION;packet->action=action;
     packet->transaction=transaction;packet->token=token;packet->fd=-1;
 }
-static int send_packet(struct wpk_drm_owned_packet *packet) {
+static int send_packet(struct kandelo_drm_owned_packet *packet) {
     packet->result=0;packet->state=0;packet->magic=0;
-    if(packet->action==WPK_DRM_OWNED_POLL){
+    if(packet->action==KANDELO_DRM_OWNED_POLL){
 #if defined(__wasm__)
-        long result=__syscall_cp(SYS_ioctl,-1,WPK_DRM_IOCTL_OWNED_RESOURCE,
+        long result=__syscall_cp(SYS_ioctl,-1,KANDELO_DRM_IOCTL_OWNED_RESOURCE,
             (long long)(uintptr_t)packet,0,0,0);
         if(result<0&&result>=-4095){errno=(int)-result;return -1;}return (int)result;
 #else
         /* The native peer exercises the same cleanup scope around its
          * blocking transport; actual channel cancellation is a Wasm gate. */
-        pthread_testcancel();int result=ioctl(-1,WPK_DRM_IOCTL_OWNED_RESOURCE,packet);
+        pthread_testcancel();int result=ioctl(-1,KANDELO_DRM_IOCTL_OWNED_RESOURCE,packet);
         pthread_testcancel();return result;
 #endif
     }
-    return ioctl(-1,WPK_DRM_IOCTL_OWNED_RESOURCE,packet);
+    return ioctl(-1,KANDELO_DRM_IOCTL_OWNED_RESOURCE,packet);
 }
-static int valid_packet(const struct wpk_drm_owned_packet *packet) {
-    return packet->version==WPK_DRM_OWNED_VERSION&&packet->magic==WPK_DRM_OWNED_MAGIC&&
-        !packet->reserved&&packet->length<=WPK_DRM_OWNED_BODY_BYTES;
+static int valid_packet(const struct kandelo_drm_owned_packet *packet) {
+    return packet->version==KANDELO_DRM_OWNED_VERSION&&packet->magic==KANDELO_DRM_OWNED_MAGIC&&
+        !packet->reserved&&packet->length<=KANDELO_DRM_OWNED_BODY_BYTES;
 }
-static int completed_packet(const struct wpk_drm_owned_packet *packet,uint32_t action,
+static int completed_packet(const struct kandelo_drm_owned_packet *packet,uint32_t action,
                             uint64_t transaction,uint32_t token,int creation) {
-    return valid_packet(packet)&&packet->state==WPK_DRM_OWNED_COMPLETE&&
+    return valid_packet(packet)&&packet->state==KANDELO_DRM_OWNED_COMPLETE&&
         packet->action==action&&packet->transaction==transaction&&
         (creation?(packet->result<0||packet->token!=0):packet->token==token)&&
         packet->result>=-4095;
@@ -168,44 +168,44 @@ static int completed_packet(const struct wpk_drm_owned_packet *packet,uint32_t a
 /* Recover only the exact retained transaction. A missing record proves
  * nonentry in this synchronous protocol; a failed read proves nothing.
  * Never issue the original mutation again after its first attempt. */
-static int recover_pending(struct wpk_drm_owner *owner) {
-    struct wpk_drm_owned_packet *request=&owner->request,*reply=&owner->recovery;
+static int recover_pending(struct kandelo_drm_owner *owner) {
+    struct kandelo_drm_owned_packet *request=&owner->request,*reply=&owner->recovery;
     const uint32_t action=owner->pending_action,token=owner->pending_token;
     const uint64_t tx=owner->pending_transaction;
-    initialize_packet(reply,WPK_DRM_OWNED_READ_LAST,tx,token);
+    initialize_packet(reply,KANDELO_DRM_OWNED_READ_LAST,tx,token);
     if(send_packet(reply)!=0)return -1;
     if(completed_packet(reply,action,tx,owner->token,owner->creation)){
         if(reply->request!=owner->pending_request||reply->length!=owner->pending_length||reply->flags!=owner->pending_flags){errno=EIO;return -1;}
-        if((owner->pending_flags&(WPK_DRM_OWNED_CAPTURE_FD|WPK_DRM_OWNED_CAPTURE_BO))&&
+        if((owner->pending_flags&(KANDELO_DRM_OWNED_CAPTURE_FD|KANDELO_DRM_OWNED_CAPTURE_BO))&&
            reply->result>=0&&reply->source_token==0){errno=EIO;return -1;}
-        if(action==WPK_DRM_OWNED_MMAP_EXACT&&reply->result>=0){
+        if(action==KANDELO_DRM_OWNED_MMAP_EXACT&&reply->result>=0){
             uint64_t identity;memcpy(&identity,reply->body+32,8);
             if(!identity){errno=EIO;return -1;}
         }
         *request=*reply;return 1;
     }
-    if(valid_packet(reply)&&reply->action==WPK_DRM_OWNED_READ_LAST&&reply->transaction==tx&&reply->token==token&&
-       reply->state==WPK_DRM_OWNED_ABSENT&&reply->result==-ENOENT){
+    if(valid_packet(reply)&&reply->action==KANDELO_DRM_OWNED_READ_LAST&&reply->transaction==tx&&reply->token==token&&
+       reply->state==KANDELO_DRM_OWNED_ABSENT&&reply->result==-ENOENT){
         return 0;
     }
     errno=EIO;return -1;
 }
-static int captures_valid(const struct wpk_drm_owner *owner,const struct wpk_drm_owned_packet *packet) {
-    if(owner->pending_action==WPK_DRM_OWNED_MMAP_EXACT&&packet->result>=0){
+static int captures_valid(const struct kandelo_drm_owner *owner,const struct kandelo_drm_owned_packet *packet) {
+    if(owner->pending_action==KANDELO_DRM_OWNED_MMAP_EXACT&&packet->result>=0){
         uint64_t identity;memcpy(&identity,packet->body+32,8);
         if(!identity)return 0;
     }
-    if(!(owner->pending_flags&(WPK_DRM_OWNED_CAPTURE_FD|WPK_DRM_OWNED_CAPTURE_BO)))return 1;
+    if(!(owner->pending_flags&(KANDELO_DRM_OWNED_CAPTURE_FD|KANDELO_DRM_OWNED_CAPTURE_BO)))return 1;
     return packet->result<0||packet->source_token!=0;
 }
-static void stage_request(struct wpk_drm_owner *owner) {
-    struct wpk_drm_owned_packet *packet=&owner->request;
+static void stage_request(struct kandelo_drm_owner *owner) {
+    struct kandelo_drm_owned_packet *packet=&owner->request;
     owner->pending_action=packet->action;owner->pending_token=owner->creation?0:owner->token;
     owner->pending_transaction=packet->transaction;owner->pending_request=packet->request;
     owner->pending_length=packet->length;owner->pending_flags=packet->flags;
 }
-static int enter_request(struct wpk_drm_owner *owner) {
-    struct wpk_drm_owned_packet *packet=&owner->request;
+static int enter_request(struct kandelo_drm_owner *owner) {
+    struct kandelo_drm_owned_packet *packet=&owner->request;
     const uint32_t action=packet->action,token=owner->token;
     const uint64_t tx=packet->transaction;
     stage_request(owner);
@@ -221,20 +221,20 @@ static int enter_request(struct wpk_drm_owner *owner) {
 /* ACK has deliberately idempotent semantics: retrying it cannot execute a
  * device operation or release a resource twice. Keep the C receiver until
  * the kernel acknowledges removal of its final immutable receipt. */
-static int acknowledge(struct wpk_drm_owner *owner,uint32_t token,uint64_t transaction) {
-    struct wpk_drm_owned_packet *reply=&owner->recovery;
-    initialize_packet(reply,WPK_DRM_OWNED_ACK,transaction,token);
-    if(send_packet(reply)!=0||!completed_packet(reply,WPK_DRM_OWNED_ACK,transaction,token,0)||reply->result){errno=EIO;return 0;}
+static int acknowledge(struct kandelo_drm_owner *owner,uint32_t token,uint64_t transaction) {
+    struct kandelo_drm_owned_packet *reply=&owner->recovery;
+    initialize_packet(reply,KANDELO_DRM_OWNED_ACK,transaction,token);
+    if(send_packet(reply)!=0||!completed_packet(reply,KANDELO_DRM_OWNED_ACK,transaction,token,0)||reply->result){errno=EIO;return 0;}
     return 1;
 }
-static void publish_creation_receipt(struct wpk_drm_owner *owner) {
+static void publish_creation_receipt(struct kandelo_drm_owner *owner) {
     /* Cold acknowledgement may remove the kernel receipt before fork. Make
      * the verified token/result durable first; ACK never recreates a file. */
     capture_publication_begin();
     owner->token=owner->request.token;owner->creation_receipt_known=1;
     capture_publication_end();
 }
-static int finish_creation(struct wpk_drm_owner *owner) {
+static int finish_creation(struct kandelo_drm_owner *owner) {
     if(!owner->creation_receipt_known){
         owner->pending=1;
         int recovered=recover_pending(owner);
@@ -257,10 +257,10 @@ static int finish_creation(struct wpk_drm_owner *owner) {
     return owner->request.result<0?0:1;
 }
 
-static int create_owner(uint32_t action,int fd,uint32_t request,uint32_t flags,struct wpk_drm_owner **result) {
+static int create_owner(uint32_t action,int fd,uint32_t request,uint32_t flags,struct kandelo_drm_owner **result) {
     if(!result){errno=EINVAL;return -1;}*result=NULL;
-    struct wpk_drm_owner *owner=reserve_owner();if(!owner)return -1;
-    uint64_t nonce=_wpk_owned_resource_nonce();
+    struct kandelo_drm_owner *owner=reserve_owner();if(!owner)return -1;
+    uint64_t nonce=_kandelo_owned_resource_nonce();
     if(!nonce){free_owner(owner);return -1;}
     owner->creation=1;owner->creation_nonce=nonce;
     initialize_packet(&owner->request,action,nonce,0);
@@ -275,7 +275,7 @@ static int create_owner(uint32_t action,int fd,uint32_t request,uint32_t flags,s
     int error=owner->request.result<0?-owner->request.result:errno;
     if(entered==0&&owner->token==0){
         *result=NULL;
-        _wpk_drm_mutex_unlock(&owner->mutex);free_owner(owner);
+        _kandelo_drm_mutex_unlock(&owner->mutex);free_owner(owner);
         pthread_setcancelstate(cancel_state,NULL);errno=error?error:EIO;return -1;
     }
     unlock_owner(owner,cancel_state);
@@ -283,11 +283,11 @@ static int create_owner(uint32_t action,int fd,uint32_t request,uint32_t flags,s
     if(entered==0){errno=error?error:EIO;return -1;}
     return 0;
 }
-int _wpk_drm_owned_open(uint32_t node,struct wpk_drm_owner **owner) {
-    return create_owner(WPK_DRM_OWNED_OPEN,-1,node,0,owner);
+int _kandelo_drm_owned_open(uint32_t node,struct kandelo_drm_owner **owner) {
+    return create_owner(KANDELO_DRM_OWNED_OPEN,-1,node,0,owner);
 }
-int _wpk_drm_owned_acquire(int fd,uint32_t flags,struct wpk_drm_owner **owner) {
-    return create_owner(WPK_DRM_OWNED_ACQUIRE,fd,0,flags,owner);
+int _kandelo_drm_owned_acquire(int fd,uint32_t flags,struct kandelo_drm_owner **owner) {
+    return create_owner(KANDELO_DRM_OWNED_ACQUIRE,fd,0,flags,owner);
 }
 /* A known child capability owns its
  * exact kernel file/storage independently; retaining its C parent would make
@@ -296,13 +296,13 @@ int _wpk_drm_owned_acquire(int fd,uint32_t flags,struct wpk_drm_owner **owner) {
  * cleanup can retire that last parent without losing a reachable C owner. */
 /* The publication guard, not a parent receiver lock, serializes this edge.
  * Atomic counts also make concurrent receiver-side observations well-defined. */
-static void drop_capture_parent_published(struct wpk_drm_owner *owner,struct wpk_drm_owner *capture) {
+static void drop_capture_parent_published(struct kandelo_drm_owner *owner,struct kandelo_drm_owner *capture) {
     if(capture->creation_parent!=owner||!owner->references)abort();
     if(owner->references>1){capture->creation_parent=NULL;--owner->references;}
 }
 /* The parent receiver is locked before native completion is published. */
-static void finish_capture(struct wpk_drm_owner *owner,uint32_t token) {
-    struct wpk_drm_owner *capture=owner->capture;
+static void finish_capture(struct kandelo_drm_owner *owner,uint32_t token) {
+    struct kandelo_drm_owner *capture=owner->capture;
     if(!capture)return;
     capture_publication_begin();
     capture->token=token;
@@ -318,10 +318,10 @@ static void finish_capture(struct wpk_drm_owner *owner,uint32_t token) {
 /* An unresolved child has one C receiver reference: retaining token zero
  * fails until guarded completion publishes its independent capability. One
  * recovery claim therefore protects its sole parent edge, not anonymous refs. */
-static struct wpk_drm_owner *claim_capture_parent(struct wpk_drm_owner *capture) {
+static struct kandelo_drm_owner *claim_capture_parent(struct kandelo_drm_owner *capture) {
     if(!capture->publication_tracked)return NULL;
     capture_publication_begin();
-    struct wpk_drm_owner *parent=capture->creation_parent;
+    struct kandelo_drm_owner *parent=capture->creation_parent;
     if(parent){
         if(!capture->capture_resolved)capture->parent_recovery_claimed=1;
         else{
@@ -334,30 +334,30 @@ static struct wpk_drm_owner *claim_capture_parent(struct wpk_drm_owner *capture)
     }
     capture_publication_end();return parent;
 }
-static void unclaim_capture_parent_locked(struct wpk_drm_owner *parent,struct wpk_drm_owner *capture) {
+static void unclaim_capture_parent_locked(struct kandelo_drm_owner *parent,struct kandelo_drm_owner *capture) {
     capture_publication_begin();
     capture->parent_recovery_claimed=0;
     if(capture->capture_resolved)drop_capture_parent_published(parent,capture);
     capture_publication_end();
 }
 
-static void publish_request_result(struct wpk_drm_owner *owner,int accepted) {
+static void publish_request_result(struct kandelo_drm_owner *owner,int accepted) {
     if(owner->mapping){
-        struct wpk_drm_mapping *mapping=owner->mapping;
+        struct kandelo_drm_mapping *mapping=owner->mapping;
         /* A later FILE request may ACK this receipt. Publish its exact mapping
          * custody under the same fork guard before making that ACK possible;
          * otherwise a vanished caller could leave an unrecoverable map. */
         capture_publication_begin();
         if(accepted){owner->transaction=owner->request.transaction;owner->acknowledge=owner->transaction;}
-        if(owner->pending_action==WPK_DRM_OWNED_MMAP_EXACT){
+        if(owner->pending_action==KANDELO_DRM_OWNED_MMAP_EXACT){
             if(accepted&&owner->request.result>=0){
                 memcpy(&mapping->address,owner->request.body,8);
                 memcpy(&mapping->identity,owner->request.body+32,8);
-                atomic_store_explicit(&mapping->phase,WPK_DRM_MAPPING_LIVE,memory_order_release);
-            }else atomic_store_explicit(&mapping->phase,WPK_DRM_MAPPING_EMPTY,memory_order_release);
-        }else if(owner->pending_action==WPK_DRM_OWNED_UNMAP_EXACT){
+                atomic_store_explicit(&mapping->phase,KANDELO_DRM_MAPPING_LIVE,memory_order_release);
+            }else atomic_store_explicit(&mapping->phase,KANDELO_DRM_MAPPING_EMPTY,memory_order_release);
+        }else if(owner->pending_action==KANDELO_DRM_OWNED_UNMAP_EXACT){
             atomic_store_explicit(&mapping->phase,accepted&&owner->request.result>=0
-                ?WPK_DRM_MAPPING_EMPTY:WPK_DRM_MAPPING_LIVE,memory_order_release);
+                ?KANDELO_DRM_MAPPING_EMPTY:KANDELO_DRM_MAPPING_LIVE,memory_order_release);
         }else abort();
         owner->mapping=NULL;owner->pending=0;
         capture_publication_end();return;
@@ -365,7 +365,7 @@ static void publish_request_result(struct wpk_drm_owner *owner,int accepted) {
     if(accepted){
         owner->transaction=owner->request.transaction;owner->acknowledge=owner->transaction;
         finish_capture(owner,owner->request.source_token);
-        if((owner->request.action==WPK_DRM_OWNED_RELEASE||owner->request.action==WPK_DRM_OWNED_BO_RELEASE)&&owner->request.source_token==1){
+        if((owner->request.action==KANDELO_DRM_OWNED_RELEASE||owner->request.action==KANDELO_DRM_OWNED_BO_RELEASE)&&owner->request.source_token==1){
             owner->released=1;owner->release_error=owner->request.result<0?-owner->request.result:0;
         }
     }else if(owner->capture)finish_capture(owner,0);
@@ -375,7 +375,7 @@ static void publish_request_result(struct wpk_drm_owner *owner,int accepted) {
     owner->pending=0;
 }
 
-static int resolve_owner(struct wpk_drm_owner *owner) {
+static int resolve_owner(struct kandelo_drm_owner *owner) {
     if(owner->creation)return finish_creation(owner)==1;
     /* Native completion can precede publication of the captured C token.
      * A copied child receiver recovers that exact snapshot, not a prior
@@ -390,51 +390,51 @@ static int resolve_owner(struct wpk_drm_owner *owner) {
     }
     return owner->token&&!owner->released;
 }
-static int begin_request(struct wpk_drm_owner *owner,uint32_t action) {
+static int begin_request(struct kandelo_drm_owner *owner,uint32_t action) {
     if(!resolve_owner(owner)){errno=EIO;return 0;}
     if(owner->transaction==UINT64_MAX){errno=EOVERFLOW;return 0;}
     initialize_packet(&owner->request,action,owner->transaction+1,owner->token);
     owner->request.acknowledge=owner->acknowledge;
     return 1;
 }
-static int complete_request(struct wpk_drm_owner *owner,int entered) {
+static int complete_request(struct kandelo_drm_owner *owner,int entered) {
     if(entered<0){errno=EIO;return -1;}
     publish_request_result(owner,entered!=0);
     if(!entered){errno=EIO;return -1;}
     if(owner->request.result<0){errno=-owner->request.result;return -1;}
     return owner->request.result;
 }
-int _wpk_drm_owned_ioctl_bo(struct wpk_drm_owner *owner,uint32_t request,void *body,uint32_t length,
-                         struct wpk_drm_owner *source,uint32_t flags,struct wpk_drm_owner **capture_result,
-                         const struct wpk_drm_bo_binding *bindings,uint32_t count) {
+int _kandelo_drm_owned_ioctl_bo(struct kandelo_drm_owner *owner,uint32_t request,void *body,uint32_t length,
+                         struct kandelo_drm_owner *source,uint32_t flags,struct kandelo_drm_owner **capture_result,
+                         const struct kandelo_drm_bo_binding *bindings,uint32_t count) {
     uint32_t proof_bytes=count?4+count*8:0;
-    if(count>WPK_DRM_OWNED_MAX_BO_BINDINGS||(!bindings&&count)||
-       length>WPK_DRM_OWNED_BODY_BYTES-proof_bytes||(!body&&length)||
-       (flags&WPK_DRM_OWNED_BO_BINDINGS)||
-       (flags&(WPK_DRM_OWNED_CAPTURE_FD|WPK_DRM_OWNED_CAPTURE_BO))==(WPK_DRM_OWNED_CAPTURE_FD|WPK_DRM_OWNED_CAPTURE_BO)||
-       (!!(flags&(WPK_DRM_OWNED_CAPTURE_FD|WPK_DRM_OWNED_CAPTURE_BO))!=!!capture_result)){
+    if(count>KANDELO_DRM_OWNED_MAX_BO_BINDINGS||(!bindings&&count)||
+       length>KANDELO_DRM_OWNED_BODY_BYTES-proof_bytes||(!body&&length)||
+       (flags&KANDELO_DRM_OWNED_BO_BINDINGS)||
+       (flags&(KANDELO_DRM_OWNED_CAPTURE_FD|KANDELO_DRM_OWNED_CAPTURE_BO))==(KANDELO_DRM_OWNED_CAPTURE_FD|KANDELO_DRM_OWNED_CAPTURE_BO)||
+       (!!(flags&(KANDELO_DRM_OWNED_CAPTURE_FD|KANDELO_DRM_OWNED_CAPTURE_BO))!=!!capture_result)){
         errno=EINVAL;return -1;
     }
     if(capture_result)*capture_result=NULL;
     for(uint32_t i=0;i<count;i++){
-        struct wpk_drm_owner *bo=bindings[i].owner;
+        struct kandelo_drm_owner *bo=bindings[i].owner;
         if(length<4||bindings[i].byte_offset>length-4||
            !bo||!bo->token||bo->released||
-           bo->release_action!=WPK_DRM_OWNED_BO_RELEASE){
+           bo->release_action!=KANDELO_DRM_OWNED_BO_RELEASE){
             errno=EINVAL;return -1;
         }
         for(uint32_t j=0;j<i;j++)if(bindings[i].byte_offset==bindings[j].byte_offset){errno=EINVAL;return -1;}
     }
     if(source&&(!source->token||source->released)){errno=EACCES;return -1;}
-    struct wpk_drm_owner *capture=capture_result?reserve_owner():NULL;
+    struct kandelo_drm_owner *capture=capture_result?reserve_owner():NULL;
     if(capture_result&&!capture)return -1;
     int cancel_state;if(!lock_owner(owner,&cancel_state)){if(capture)free_owner(capture);return -1;}
-    if(!begin_request(owner,WPK_DRM_OWNED_IOCTL)|| (capture&&owner->references==UINT32_MAX)){
+    if(!begin_request(owner,KANDELO_DRM_OWNED_IOCTL)|| (capture&&owner->references==UINT32_MAX)){
         if(capture&&owner->references==UINT32_MAX)errno=EOVERFLOW;
         unlock_owner(owner,cancel_state);if(capture)free_owner(capture);return -1;
     }
     owner->request.request=request;owner->request.length=length+proof_bytes;
-    owner->request.flags=flags|(count?WPK_DRM_OWNED_BO_BINDINGS:0);
+    owner->request.flags=flags|(count?KANDELO_DRM_OWNED_BO_BINDINGS:0);
     owner->request.source_token=source?source->token:0;
     if(length)memcpy(owner->request.body,body,length);
     if(count){
@@ -453,7 +453,7 @@ int _wpk_drm_owned_ioctl_bo(struct wpk_drm_owner *owner,uint32_t request,void *b
         capture_publication_begin();
         owner->publication_tracked=capture->publication_tracked=1;
         ++owner->references;capture->creation_parent=owner;
-        capture->release_action=flags&WPK_DRM_OWNED_CAPTURE_BO?WPK_DRM_OWNED_BO_RELEASE:WPK_DRM_OWNED_RELEASE;
+        capture->release_action=flags&KANDELO_DRM_OWNED_CAPTURE_BO?KANDELO_DRM_OWNED_BO_RELEASE:KANDELO_DRM_OWNED_RELEASE;
         owner->capture=capture;*capture_result=capture;
         capture_publication_end();
     }
@@ -468,17 +468,17 @@ int _wpk_drm_owned_ioctl_bo(struct wpk_drm_owner *owner,uint32_t request,void *b
     }
     unlock_owner(owner,cancel_state);return rc;
 }
-int _wpk_drm_owned_ioctl(struct wpk_drm_owner *owner,uint32_t request,void *body,uint32_t length,
-                         struct wpk_drm_owner *source,uint32_t flags,struct wpk_drm_owner **capture) {
-    return _wpk_drm_owned_ioctl_bo(owner,request,body,length,source,flags,capture,NULL,0);
+int _kandelo_drm_owned_ioctl(struct kandelo_drm_owner *owner,uint32_t request,void *body,uint32_t length,
+                         struct kandelo_drm_owner *source,uint32_t flags,struct kandelo_drm_owner **capture) {
+    return _kandelo_drm_owned_ioctl_bo(owner,request,body,length,source,flags,capture,NULL,0);
 }
-int _wpk_drm_owned_map_bo(struct wpk_drm_owner *owner,struct wpk_drm_owner *bo,
+int _kandelo_drm_owned_map_bo(struct kandelo_drm_owner *owner,struct kandelo_drm_owner *bo,
                        uint64_t address,uint64_t length,int64_t offset,
                        uint32_t prot,uint32_t flags,uint64_t *mapped) {
     if(!mapped||(bo&&(!bo->token||bo->released||
-       bo->release_action!=WPK_DRM_OWNED_BO_RELEASE))){errno=EINVAL;return -1;}
+       bo->release_action!=KANDELO_DRM_OWNED_BO_RELEASE))){errno=EINVAL;return -1;}
     int cancel_state;if(!lock_owner(owner,&cancel_state))return -1;
-    if(!begin_request(owner,WPK_DRM_OWNED_MMAP)){unlock_owner(owner,cancel_state);return -1;}
+    if(!begin_request(owner,KANDELO_DRM_OWNED_MMAP)){unlock_owner(owner,cancel_state);return -1;}
     owner->request.length=32;owner->request.source_token=bo?bo->token:0;
     memcpy(owner->request.body,&address,8);memcpy(owner->request.body+8,&length,8);
     memcpy(owner->request.body+16,&offset,8);memcpy(owner->request.body+24,&prot,4);memcpy(owner->request.body+28,&flags,4);
@@ -486,26 +486,26 @@ int _wpk_drm_owned_map_bo(struct wpk_drm_owner *owner,struct wpk_drm_owner *bo,
     if(rc>=0)memcpy(mapped,owner->request.body,8);
     unlock_owner(owner,cancel_state);return rc;
 }
-int _wpk_drm_owned_map(struct wpk_drm_owner *owner,uint64_t address,uint64_t length,int64_t offset,
+int _kandelo_drm_owned_map(struct kandelo_drm_owner *owner,uint64_t address,uint64_t length,int64_t offset,
                        uint32_t prot,uint32_t flags,uint64_t *mapped) {
-    return _wpk_drm_owned_map_bo(owner,NULL,address,length,offset,prot,flags,mapped);
+    return _kandelo_drm_owned_map_bo(owner,NULL,address,length,offset,prot,flags,mapped);
 }
-static int mapping_arguments_match(const struct wpk_drm_mapping *mapping,
-    struct wpk_drm_owner *file,struct wpk_drm_owner *bo,uint64_t address,
+static int mapping_arguments_match(const struct kandelo_drm_mapping *mapping,
+    struct kandelo_drm_owner *file,struct kandelo_drm_owner *bo,uint64_t address,
     uint64_t length,int64_t offset,uint32_t prot,uint32_t flags) {
     return mapping->file==file&&mapping->bo==bo&&mapping->requested_address==address&&
         mapping->length==length&&mapping->offset==offset&&mapping->prot==prot&&mapping->flags==flags;
 }
-int _wpk_drm_owned_map_exact(struct wpk_drm_mapping *mapping,
-    struct wpk_drm_owner *file,struct wpk_drm_owner *bo,uint64_t address,
+int _kandelo_drm_owned_map_exact(struct kandelo_drm_mapping *mapping,
+    struct kandelo_drm_owner *file,struct kandelo_drm_owner *bo,uint64_t address,
     uint64_t length,int64_t offset,uint32_t prot,uint32_t flags) {
     if(!mapping||!length||(bo&&(!bo->token||bo->released||
-       bo->release_action!=WPK_DRM_OWNED_BO_RELEASE))){errno=EINVAL;return -1;}
+       bo->release_action!=KANDELO_DRM_OWNED_BO_RELEASE))){errno=EINVAL;return -1;}
     int cancel_state;if(!lock_owner(file,&cancel_state))return -1;
-    int was_pending=_wpk_drm_mapping_phase(mapping)==WPK_DRM_MAPPING_MAP_PENDING;
+    int was_pending=_kandelo_drm_mapping_phase(mapping)==KANDELO_DRM_MAPPING_MAP_PENDING;
     if(!resolve_owner(file)){unlock_owner(file,cancel_state);errno=EIO;return -1;}
-    if(_wpk_drm_mapping_phase(mapping)!=WPK_DRM_MAPPING_EMPTY){
-        int match=_wpk_drm_mapping_phase(mapping)==WPK_DRM_MAPPING_LIVE&&
+    if(_kandelo_drm_mapping_phase(mapping)!=KANDELO_DRM_MAPPING_EMPTY){
+        int match=_kandelo_drm_mapping_phase(mapping)==KANDELO_DRM_MAPPING_LIVE&&
             mapping_arguments_match(mapping,file,bo,address,length,offset,prot,flags);
         unlock_owner(file,cancel_state);if(!match)errno=EBUSY;return match?0:-1;
     }
@@ -513,54 +513,54 @@ int _wpk_drm_owned_map_exact(struct wpk_drm_mapping *mapping,
      * caller's mutation. A fresh caller may explicitly retry after observing
      * EMPTY, but this invocation reports the original failure. */
     if(was_pending){unlock_owner(file,cancel_state);errno=EIO;return -1;}
-    if(!begin_request(file,WPK_DRM_OWNED_MMAP_EXACT)){unlock_owner(file,cancel_state);return -1;}
+    if(!begin_request(file,KANDELO_DRM_OWNED_MMAP_EXACT)){unlock_owner(file,cancel_state);return -1;}
     file->request.length=40;file->request.source_token=bo?bo->token:0;
     memcpy(file->request.body,&address,8);memcpy(file->request.body+8,&length,8);
     memcpy(file->request.body+16,&offset,8);memcpy(file->request.body+24,&prot,4);memcpy(file->request.body+28,&flags,4);
     capture_publication_begin();
     mapping->file=file;mapping->bo=bo;mapping->requested_address=address;
     mapping->length=length;mapping->offset=offset;mapping->prot=prot;mapping->flags=flags;
-    mapping->address=0;mapping->identity=0;atomic_store_explicit(&mapping->phase,WPK_DRM_MAPPING_MAP_PENDING,memory_order_release);
+    mapping->address=0;mapping->identity=0;atomic_store_explicit(&mapping->phase,KANDELO_DRM_MAPPING_MAP_PENDING,memory_order_release);
     file->mapping=mapping;stage_request(file);file->pending=1;
     capture_publication_end();
     int entered=enter_request(file),rc=complete_request(file,entered);
     unlock_owner(file,cancel_state);return rc;
 }
-int _wpk_drm_owned_unmap_exact(struct wpk_drm_mapping *mapping) {
+int _kandelo_drm_owned_unmap_exact(struct kandelo_drm_mapping *mapping) {
     if(!mapping){errno=EINVAL;return -1;}
-    if(_wpk_drm_mapping_phase(mapping)==WPK_DRM_MAPPING_EMPTY)return 0;
-    struct wpk_drm_owner *file=mapping->file;
+    if(_kandelo_drm_mapping_phase(mapping)==KANDELO_DRM_MAPPING_EMPTY)return 0;
+    struct kandelo_drm_owner *file=mapping->file;
     int cancel_state;if(!lock_owner(file,&cancel_state))return -1;
     if(!resolve_owner(file)){unlock_owner(file,cancel_state);errno=EIO;return -1;}
-    if(_wpk_drm_mapping_phase(mapping)==WPK_DRM_MAPPING_EMPTY){unlock_owner(file,cancel_state);return 0;}
-    if(_wpk_drm_mapping_phase(mapping)!=WPK_DRM_MAPPING_LIVE||!mapping->identity){unlock_owner(file,cancel_state);errno=EIO;return -1;}
-    if(!begin_request(file,WPK_DRM_OWNED_UNMAP_EXACT)){unlock_owner(file,cancel_state);return -1;}
+    if(_kandelo_drm_mapping_phase(mapping)==KANDELO_DRM_MAPPING_EMPTY){unlock_owner(file,cancel_state);return 0;}
+    if(_kandelo_drm_mapping_phase(mapping)!=KANDELO_DRM_MAPPING_LIVE||!mapping->identity){unlock_owner(file,cancel_state);errno=EIO;return -1;}
+    if(!begin_request(file,KANDELO_DRM_OWNED_UNMAP_EXACT)){unlock_owner(file,cancel_state);return -1;}
     file->request.length=8;file->request.source_token=mapping->bo?mapping->bo->token:0;
     memcpy(file->request.body,&mapping->identity,8);
     capture_publication_begin();
-    atomic_store_explicit(&mapping->phase,WPK_DRM_MAPPING_UNMAP_PENDING,memory_order_release);file->mapping=mapping;
+    atomic_store_explicit(&mapping->phase,KANDELO_DRM_MAPPING_UNMAP_PENDING,memory_order_release);file->mapping=mapping;
     stage_request(file);file->pending=1;
     capture_publication_end();
     int entered=enter_request(file),rc=complete_request(file,entered);
     unlock_owner(file,cancel_state);return rc;
 }
-int _wpk_drm_owned_bo_info(struct wpk_drm_owner *owner,struct wpk_drm_bo_info *info) {
-    if(!info||!owner||owner->release_action!=WPK_DRM_OWNED_BO_RELEASE){errno=EINVAL;return -1;}
+int _kandelo_drm_owned_bo_info(struct kandelo_drm_owner *owner,struct kandelo_drm_bo_info *info) {
+    if(!info||!owner||owner->release_action!=KANDELO_DRM_OWNED_BO_RELEASE){errno=EINVAL;return -1;}
     int cancel_state;if(!lock_owner(owner,&cancel_state))return -1;
-    if(!begin_request(owner,WPK_DRM_OWNED_BO_INFO)){unlock_owner(owner,cancel_state);return -1;}
+    if(!begin_request(owner,KANDELO_DRM_OWNED_BO_INFO)){unlock_owner(owner,cancel_state);return -1;}
     owner->request.length=32;
     int entered=enter_request(owner),rc=complete_request(owner,entered);
     if(rc>=0)memcpy(info,owner->request.body,32);
     unlock_owner(owner,cancel_state);return rc;
 }
-static void cancel_poll_locked(struct wpk_drm_owner *owner) {
-    if(!owner->pending||owner->pending_action!=WPK_DRM_OWNED_POLL)return;
+static void cancel_poll_locked(struct kandelo_drm_owner *owner) {
+    if(!owner->pending||owner->pending_action!=KANDELO_DRM_OWNED_POLL)return;
     int recovered=recover_pending(owner);
     if(recovered<0){
-        struct wpk_drm_owned_packet *reply=&owner->recovery;
-        initialize_packet(reply,WPK_DRM_OWNED_CANCEL_POLL,owner->pending_transaction,owner->token);
+        struct kandelo_drm_owned_packet *reply=&owner->recovery;
+        initialize_packet(reply,KANDELO_DRM_OWNED_CANCEL_POLL,owner->pending_transaction,owner->token);
         int sent=send_packet(reply);
-        if(sent==0&&completed_packet(reply,WPK_DRM_OWNED_POLL,owner->pending_transaction,owner->token,0)&&
+        if(sent==0&&completed_packet(reply,KANDELO_DRM_OWNED_POLL,owner->pending_transaction,owner->token,0)&&
            reply->length==16&&reply->request==0&&reply->flags==0){
             owner->request=*reply;recovered=1;
         }else recovered=recover_pending(owner);
@@ -569,17 +569,17 @@ static void cancel_poll_locked(struct wpk_drm_owner *owner) {
 }
 
 static void poll_canceled(void *pointer) {
-    struct wpk_drm_owner *owner=pointer;
+    struct kandelo_drm_owner *owner=pointer;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
     /* Cancel only this read-only wait. A generic retry/cancel operation
      * could execute or discard an unrelated mutating driver request. */
     cancel_poll_locked(owner);
-    _wpk_drm_mutex_unlock(&owner->mutex);
+    _kandelo_drm_mutex_unlock(&owner->mutex);
 }
-int _wpk_drm_owned_poll(struct wpk_drm_owner *owner,uint32_t events,int32_t timeout_ms,uint32_t *revents) {
+int _kandelo_drm_owned_poll(struct kandelo_drm_owner *owner,uint32_t events,int32_t timeout_ms,uint32_t *revents) {
     if(!revents){errno=EINVAL;return -1;}
     int cancel_state;if(!lock_owner(owner,&cancel_state))return -1;
-    if(!begin_request(owner,WPK_DRM_OWNED_POLL)){unlock_owner(owner,cancel_state);return -1;}
+    if(!begin_request(owner,KANDELO_DRM_OWNED_POLL)){unlock_owner(owner,cancel_state);return -1;}
     owner->request.length=16;
     memcpy(owner->request.body,&events,4);memcpy(owner->request.body+8,&timeout_ms,4);
     int rc;
@@ -592,17 +592,17 @@ int _wpk_drm_owned_poll(struct wpk_drm_owner *owner,uint32_t events,int32_t time
     pthread_cleanup_pop(0);
     unlock_owner(owner,cancel_state);return rc;
 }
-int _wpk_drm_owned_fd(struct wpk_drm_owner *owner,int previous,uint32_t flags) {
+int _kandelo_drm_owned_fd(struct kandelo_drm_owner *owner,int previous,uint32_t flags) {
     int cancel_state;if(!lock_owner(owner,&cancel_state))return -1;
-    if(!begin_request(owner,WPK_DRM_OWNED_DUP_FD)){unlock_owner(owner,cancel_state);return -1;}
-    owner->request.fd=previous;owner->request.flags=flags|WPK_DRM_OWNED_REUSE_EXACT;
+    if(!begin_request(owner,KANDELO_DRM_OWNED_DUP_FD)){unlock_owner(owner,cancel_state);return -1;}
+    owner->request.fd=previous;owner->request.flags=flags|KANDELO_DRM_OWNED_REUSE_EXACT;
     int entered=enter_request(owner),rc=complete_request(owner,entered);
     unlock_owner(owner,cancel_state);return rc;
 }
 /* Resolve before taking the fork guard. The caller may then publish the new
  * C edge and its facade root without native I/O or another lock acquisition;
  * splitting retain from publication would strand a copied reference at fork. */
-int _wpk_drm_owned_retain_begin(struct wpk_drm_owner *owner, int *cancel_state) {
+int _kandelo_drm_owned_retain_begin(struct kandelo_drm_owner *owner, int *cancel_state) {
     if (!cancel_state) { errno = EINVAL; return -1; }
     if (!lock_owner(owner, cancel_state)) return -1;
     if (owner->references == UINT32_MAX || !resolve_owner(owner)) {
@@ -613,11 +613,11 @@ int _wpk_drm_owned_retain_begin(struct wpk_drm_owner *owner, int *cancel_state) 
     ++owner->references;
     return 0;
 }
-void _wpk_drm_owned_retain_end(struct wpk_drm_owner *owner, int cancel_state) {
+void _kandelo_drm_owned_retain_end(struct kandelo_drm_owner *owner, int cancel_state) {
     capture_publication_end();
     unlock_owner(owner, cancel_state);
 }
-int _wpk_drm_owned_retain(struct wpk_drm_owner *owner) {
+int _kandelo_drm_owned_retain(struct kandelo_drm_owner *owner) {
     int cancel_state;if(!lock_owner(owner,&cancel_state))return -1;
     if(owner->references==UINT32_MAX||!resolve_owner(owner)){
         errno=owner->references==UINT32_MAX?EOVERFLOW:EIO;unlock_owner(owner,cancel_state);return -1;
@@ -627,16 +627,16 @@ int _wpk_drm_owned_retain(struct wpk_drm_owner *owner) {
     if(owner->publication_tracked)capture_publication_end();
     unlock_owner(owner,cancel_state);return 0;
 }
-static int release_owned_receiver(struct wpk_drm_owner **pointer,int retirement_claim);
-int _wpk_drm_owned_release(struct wpk_drm_owner **pointer) {return release_owned_receiver(pointer,0);}
-static int release_owned_receiver(struct wpk_drm_owner **pointer,int retirement_claim) {
+static int release_owned_receiver(struct kandelo_drm_owner **pointer,int retirement_claim);
+int _kandelo_drm_owned_release(struct kandelo_drm_owner **pointer) {return release_owned_receiver(pointer,0);}
+static int release_owned_receiver(struct kandelo_drm_owner **pointer,int retirement_claim) {
     if(!pointer||!*pointer)return 0;
-    struct wpk_drm_owner *owner=*pointer;
+    struct kandelo_drm_owner *owner=*pointer;
     // A child capability can be unknown while its parent's exact receipt is
     // unresolved. Reconcile the parent before touching this cold receiver.
     int recovery_cancel;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&recovery_cancel);
-    struct wpk_drm_owner *parent=claim_capture_parent(owner);
+    struct kandelo_drm_owner *parent=claim_capture_parent(owner);
     if(parent){
         int parent_cancel;
         if(!lock_owner(parent,&parent_cancel)){pthread_setcancelstate(recovery_cancel,NULL);return -1;}
@@ -666,7 +666,7 @@ static int release_owned_receiver(struct wpk_drm_owner **pointer,int retirement_
         if(!initialized&&!owner->token)owner->released=1;
     }
     if(owner->capture&&!owner->capture->capture_resolved&&!owner->pending)owner->pending=1;
-    if(owner->pending&&!owner->creation&&owner->pending_action==WPK_DRM_OWNED_POLL)cancel_poll_locked(owner);
+    if(owner->pending&&!owner->creation&&owner->pending_action==KANDELO_DRM_OWNED_POLL)cancel_poll_locked(owner);
     if(owner->pending&&!owner->creation){
         int recovered=recover_pending(owner);
         if(recovered<0){unlock_owner(owner,cancel_state);return -1;}
@@ -692,13 +692,13 @@ static int release_owned_receiver(struct wpk_drm_owner **pointer,int retirement_
     /* A recovery-only last parent remains reachable through this child until
      * its exact cleanup finishes. Clearing/freeing the child first would leave
      * a fork snapshot with an orphan parent pin on a vanished thread's stack. */
-    if(owner->creation_parent&&_wpk_drm_owned_release(&owner->creation_parent)!=0){
+    if(owner->creation_parent&&_kandelo_drm_owned_release(&owner->creation_parent)!=0){
         int error=errno;
         if(owner->creation_parent){unlock_owner(owner,cancel_state);errno=error;return -1;}
         if(!release_error)release_error=error;
     }
     int tracked=owner->publication_tracked;
-    _wpk_drm_mutex_unlock(&owner->mutex);
+    _kandelo_drm_mutex_unlock(&owner->mutex);
     if(tracked)capture_publication_begin();
     if(retirement_claim)unlink_retirement_published(owner);
     else if(owner->retirement_queued)abort();
@@ -710,21 +710,21 @@ static int release_owned_receiver(struct wpk_drm_owner **pointer,int retirement_
 
 /* All list/claim/pointer publications below require the cold guard. No
  * receiver lock, device operation, or driver futex wake occurs inside it. */
-static void unlink_retirement_published(struct wpk_drm_owner *owner) {
+static void unlink_retirement_published(struct kandelo_drm_owner *owner) {
     if(!owner->retirement_queued)abort();
-    struct wpk_drm_owner *prior=NULL;
-    struct wpk_drm_owner *entry=atomic_load_explicit(&retired_owners,memory_order_relaxed);
+    struct kandelo_drm_owner *prior=NULL;
+    struct kandelo_drm_owner *entry=atomic_load_explicit(&retired_owners,memory_order_relaxed);
     while(entry&&entry!=owner){prior=entry;entry=entry->retirement_next;}
     if(!entry)abort();
     if(prior)prior->retirement_next=entry->retirement_next;
     else atomic_store_explicit(&retired_owners,entry->retirement_next,memory_order_release);
     entry->retirement_next=NULL;entry->retirement_queued=0;entry->retirement_claim_epoch=0;
 }
-void _wpk_drm_owned_publication_begin(void){capture_publication_begin();}
-void _wpk_drm_owned_publication_end(void){capture_publication_end();}
-void _wpk_drm_owned_defer_locked(struct wpk_drm_owner **pointer) {
+void _kandelo_drm_owned_publication_begin(void){capture_publication_begin();}
+void _kandelo_drm_owned_publication_end(void){capture_publication_end();}
+void _kandelo_drm_owned_defer_locked(struct kandelo_drm_owner **pointer) {
     if(!pointer||!*pointer)return;
-    struct wpk_drm_owner *owner=*pointer;
+    struct kandelo_drm_owner *owner=*pointer;
     if(!owner->publication_tracked)abort();
     if(owner->retirement_queued){
         /* The existing queue edge retains custody; surrender only this
@@ -737,7 +737,7 @@ void _wpk_drm_owned_defer_locked(struct wpk_drm_owner **pointer) {
     }
     *pointer=NULL;
 }
-static void unclaim_retirement(struct wpk_drm_owner *owner,uint64_t epoch) {
+static void unclaim_retirement(struct kandelo_drm_owner *owner,uint64_t epoch) {
     capture_publication_begin();
     if(!owner->retirement_queued||owner->retirement_claim_epoch!=epoch)abort();
     owner->retirement_claim_epoch=0;
@@ -752,7 +752,7 @@ static void drain_retirements(int diagnose) {
     if(!atomic_load_explicit(&retired_owners,memory_order_acquire))return;
     uint64_t epoch=process_epoch();size_t budget=0;
     capture_publication_begin();
-    for(struct wpk_drm_owner *entry=atomic_load_explicit(&retired_owners,memory_order_relaxed);
+    for(struct kandelo_drm_owner *entry=atomic_load_explicit(&retired_owners,memory_order_relaxed);
         entry;entry=entry->retirement_next)budget++;
     capture_publication_end();
     /* Keep every receiver globally reachable during native cleanup. A fork
@@ -760,8 +760,8 @@ static void drain_retirements(int diagnose) {
      * can adopt an old-epoch claim by reconciling the exact copied receipt. */
     while(budget--){
         capture_publication_begin();
-        struct wpk_drm_owner *head=atomic_load_explicit(&retired_owners,memory_order_relaxed);
-        struct wpk_drm_owner *prior=NULL,*owner=head;
+        struct kandelo_drm_owner *head=atomic_load_explicit(&retired_owners,memory_order_relaxed);
+        struct kandelo_drm_owner *prior=NULL,*owner=head;
         while(owner&&owner->retirement_claim_epoch==epoch){prior=owner;owner=owner->retirement_next;}
         if(owner){
             owner->retirement_claim_epoch=epoch;
@@ -769,7 +769,7 @@ static void drain_retirements(int diagnose) {
              * unresolved receipt from spinning forever in this cold call. */
             if(owner->retirement_next){
                 if(prior)prior->retirement_next=owner->retirement_next;else head=owner->retirement_next;
-                struct wpk_drm_owner *tail=head;while(tail->retirement_next)tail=tail->retirement_next;
+                struct kandelo_drm_owner *tail=head;while(tail->retirement_next)tail=tail->retirement_next;
                 tail->retirement_next=owner;owner->retirement_next=NULL;
                 atomic_store_explicit(&retired_owners,head,memory_order_release);
             }
@@ -783,20 +783,20 @@ static void drain_retirements(int diagnose) {
         }
     }
 }
-void _wpk_drm_owned_drain(void) {
+void _kandelo_drm_owned_drain(void) {
     int prior_errno=errno,cancel_state;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
     drain_retirements(1);
     errno=prior_errno;pthread_setcancelstate(cancel_state,NULL);
 }
-void _wpk_drm_owned_retire(struct wpk_drm_owner **pointer) {
+void _kandelo_drm_owned_retire(struct kandelo_drm_owner **pointer) {
     if(!pointer||!*pointer)return;
     int prior_errno=errno,cancel_state;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
     uint64_t epoch=process_epoch();
     capture_publication_begin();
-    struct wpk_drm_owner *owner=*pointer;
-    _wpk_drm_owned_defer_locked(pointer);
+    struct kandelo_drm_owner *owner=*pointer;
+    _kandelo_drm_owned_defer_locked(pointer);
     /* Publish custody before even the first native cleanup attempt. The
      * first call can block too; a vanished thread's stack is never a root. */
     if(owner->retirement_claim_epoch!=epoch)owner->retirement_claim_epoch=epoch;
@@ -825,7 +825,7 @@ static uint64_t metadata_epoch(void) {
      * this process-local fork generation could use the reserved lock bits. */
     if(!epoch||epoch>(UINT64_MAX>>2))abort();return epoch<<2;
 }
-static void metadata_wait(struct wpk_drm_mutex *mutex,uint64_t expected) {
+static void metadata_wait(struct kandelo_drm_mutex *mutex,uint64_t expected) {
 #if defined(__wasm__)
     /* Public syscall() consumes long-width varargs on both guest widths;
      * raw int constants would misalign wasm64's following operands. Futex
@@ -838,14 +838,14 @@ static void metadata_wait(struct wpk_drm_mutex *mutex,uint64_t expected) {
     (void)mutex;(void)expected;sched_yield();
 #endif
 }
-static void metadata_wake(struct wpk_drm_mutex *mutex) {
+static void metadata_wake(struct kandelo_drm_mutex *mutex) {
 #if defined(__wasm__)
     if(syscall(SYS_futex,(long)(uintptr_t)&mutex->state,(long)1,(long)INT_MAX,(long)0,(long)0,(long)0)<0)abort();
 #else
     (void)mutex;
 #endif
 }
-void _wpk_drm_mutex_lock(struct wpk_drm_mutex *mutex) {
+void _kandelo_drm_mutex_lock(struct kandelo_drm_mutex *mutex) {
     uint64_t epoch=metadata_epoch();
     uint64_t state=atomic_load_explicit(&mutex->state,memory_order_relaxed);
     for(;;){
@@ -864,7 +864,7 @@ void _wpk_drm_mutex_lock(struct wpk_drm_mutex *mutex) {
         state=atomic_load_explicit(&mutex->state,memory_order_relaxed);
     }
 }
-void _wpk_drm_mutex_unlock(struct wpk_drm_mutex *mutex) {
+void _kandelo_drm_mutex_unlock(struct kandelo_drm_mutex *mutex) {
     uint64_t epoch=metadata_epoch();
     uint64_t prior=atomic_exchange_explicit(&mutex->state,epoch,memory_order_release);
     if((prior&~UINT64_C(3))!=epoch||!(prior&3))abort();
@@ -877,27 +877,27 @@ void _wpk_drm_mutex_unlock(struct wpk_drm_mutex *mutex) {
 /* Heap scopes outlive their thread whenever a published cleanup claim still
  * names them. TLS addresses and process epochs cannot distinguish a vanished
  * peer from the fork caller whose callback stack continues in the child. */
-struct wpk_drm_actor_scope {
-    struct wpk_drm_actor_scope *next;
+struct kandelo_drm_actor_scope {
+    struct kandelo_drm_actor_scope *next;
     size_t references;
     int alive;
 };
-static struct wpk_drm_actor_scope *actor_scopes;
-static _Thread_local struct wpk_drm_actor_scope *actor_current_scope;
+static struct kandelo_drm_actor_scope *actor_scopes;
+static _Thread_local struct kandelo_drm_actor_scope *actor_current_scope;
 static pthread_key_t actor_scope_key;
 static pthread_once_t actor_scope_once=PTHREAD_ONCE_INIT;
 static int actor_scope_status=EAGAIN;
-static void actor_drop_locked(struct wpk_drm_actor_scope *scope) {
+static void actor_drop_locked(struct kandelo_drm_actor_scope *scope) {
     if(!scope->references)abort();
     if(--scope->references)return;
     if(scope->alive)abort();
-    struct wpk_drm_actor_scope **link=&actor_scopes;
+    struct kandelo_drm_actor_scope **link=&actor_scopes;
     while(*link&&*link!=scope)link=&(*link)->next;
     if(!*link)abort();
     *link=scope->next;free(scope);
 }
 static void actor_scope_ended(void *opaque) {
-    struct wpk_drm_actor_scope *scope=opaque;
+    struct kandelo_drm_actor_scope *scope=opaque;
     capture_publication_begin();
     /* The key argument is authoritative during thread teardown. A native
      * libc may already have torn down compiler TLS before invoking keys. */
@@ -914,8 +914,8 @@ static void actor_child_fork(void) {
      * deliberately performs no free, I/O, key mutation or receiver locking. */
     /* Read an already-installed key, not first-use compiler TLS. There is
      * no prepare snapshot to allocate storage or race another fork caller. */
-    struct wpk_drm_actor_scope *caller=pthread_getspecific(actor_scope_key);
-    for(struct wpk_drm_actor_scope *scope=actor_scopes;scope;scope=scope->next){
+    struct kandelo_drm_actor_scope *caller=pthread_getspecific(actor_scope_key);
+    for(struct kandelo_drm_actor_scope *scope=actor_scopes;scope;scope=scope->next){
         if(scope->alive&&scope!=caller){
             if(!scope->references)abort();
             scope->alive=0;--scope->references; /* vanished TLS reference */
@@ -935,16 +935,16 @@ static int actor_prepare_failed(int error) {
     errno=error;return 0;
 }
 static void actor_sweep_locked(void) {
-    struct wpk_drm_actor_scope **link=&actor_scopes;
+    struct kandelo_drm_actor_scope **link=&actor_scopes;
     while(*link){
-        struct wpk_drm_actor_scope *scope=*link;
+        struct kandelo_drm_actor_scope *scope=*link;
         if(!scope->references){
             if(scope->alive)abort();
             *link=scope->next;free(scope);
         }else link=&scope->next;
     }
 }
-int _wpk_drm_actor_prepare(void) {
+int _kandelo_drm_actor_prepare(void) {
     int cancel_state,error=0;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
     if(actor_current_scope){
@@ -959,7 +959,7 @@ int _wpk_drm_actor_prepare(void) {
         /* Child handlers leave zero-ref vanished scopes for ordinary code.
          * Reclaiming here keeps atfork free of allocator/native cleanup work. */
         actor_sweep_locked();
-        struct wpk_drm_actor_scope *scope=calloc(1,sizeof *scope);
+        struct kandelo_drm_actor_scope *scope=calloc(1,sizeof *scope);
         if(!scope)error=ENOMEM;
         else {
             /* Key installation and list publication form one pure metadata
@@ -977,26 +977,26 @@ int _wpk_drm_actor_prepare(void) {
     pthread_setcancelstate(cancel_state,NULL);
     return error?actor_prepare_failed(error):1;
 }
-int _wpk_drm_actor_claim_live_locked(const struct wpk_drm_actor_claim *claim) {
+int _kandelo_drm_actor_claim_live_locked(const struct kandelo_drm_actor_claim *claim) {
     return claim&&claim->scope&&claim->scope->alive;
 }
-int _wpk_drm_actor_claim_current_locked(const struct wpk_drm_actor_claim *claim) {
+int _kandelo_drm_actor_claim_current_locked(const struct kandelo_drm_actor_claim *claim) {
     /* Metadata only: callers already hold publication and retain the claim.
      * Preparing an actor here could allocate or recurse under that guard. */
     return claim&&claim->scope&&claim->scope==actor_current_scope&&
         claim->scope->alive;
 }
-int _wpk_drm_actor_try_claim_locked(struct wpk_drm_actor_claim *claim) {
+int _kandelo_drm_actor_try_claim_locked(struct kandelo_drm_actor_claim *claim) {
     if(!claim||!actor_current_scope||!actor_current_scope->alive)abort();
-    if(_wpk_drm_actor_claim_live_locked(claim))return 0;
-    struct wpk_drm_actor_scope *prior=claim->scope;
+    if(_kandelo_drm_actor_claim_live_locked(claim))return 0;
+    struct kandelo_drm_actor_scope *prior=claim->scope;
     if(actor_current_scope->references==SIZE_MAX)abort();
     ++actor_current_scope->references;claim->scope=actor_current_scope;
     if(prior)actor_drop_locked(prior);
     return 1;
 }
-void _wpk_drm_actor_release_locked(struct wpk_drm_actor_claim *claim) {
+void _kandelo_drm_actor_release_locked(struct kandelo_drm_actor_claim *claim) {
     if(!claim||!claim->scope)return;
-    struct wpk_drm_actor_scope *scope=claim->scope;
+    struct kandelo_drm_actor_scope *scope=claim->scope;
     claim->scope=NULL;actor_drop_locked(scope);
 }

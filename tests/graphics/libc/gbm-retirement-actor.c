@@ -9,18 +9,18 @@ static int actor_prepare_phase(void);
 static void actor_free_phase(void *);
 #define calloc owned_calloc
 #define free actor_free_phase
-#define _wpk_drm_actor_prepare actor_prepare_phase
+#define _kandelo_drm_actor_prepare actor_prepare_phase
 #include "libgbm_stub.c"
 #undef calloc
 #undef free
-#undef _wpk_drm_actor_prepare
+#undef _kandelo_drm_actor_prepare
 static void finish_actor_scope(void){
     if(actor_current_scope){
-        struct wpk_drm_actor_scope *scope=actor_current_scope;
+        struct kandelo_drm_actor_scope *scope=actor_current_scope;
         assert(!pthread_setspecific(actor_scope_key,NULL));actor_scope_ended(scope);
     }
 }
-static struct wpk_gbm_window_retirement state;
+static struct kandelo_gbm_window_retirement state;
 static struct gbm_device *device;
 static struct gbm_surface *ordinary_surface;
 static int ordinary_last_buffer;
@@ -42,7 +42,7 @@ static int actor_prepare_phase(void){
         pthread_mutex_lock(&gate);admission_ready=1;pthread_cond_broadcast(&changed);
         while(!admission_resume)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
     }
-    return _wpk_drm_actor_prepare();
+    return _kandelo_drm_actor_prepare();
 }
 static void actor_free_phase(void *pointer){if(pointer&&pointer==admission_object)admission_freed=1;owned_free(pointer);}
 static void *admission_withdraw(void *unused){(void)unused;admission_thread=pthread_self();gbm_bo_destroy(admission_bo);return NULL;}
@@ -85,28 +85,28 @@ static void destructor(struct gbm_bo *bo,void *data) {
         pthread_mutex_unlock(&gate);
     }
 }
-static struct wpk_drm_owner *capture_bo(struct wpk_drm_owner *owner) {
-    uint32_t value=5;struct wpk_drm_owner *bo=NULL;
-    assert(!_wpk_drm_owned_ioctl(owner,0x1234,&value,4,NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo));
+static struct kandelo_drm_owner *capture_bo(struct kandelo_drm_owner *owner) {
+    uint32_t value=5;struct kandelo_drm_owner *bo=NULL;
+    assert(!_kandelo_drm_owned_ioctl(owner,0x1234,&value,4,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo));
     assert(bo);return bo;
 }
 static void release_pending(void) {
-#ifdef WPK_GBM_RETIREMENT_BEFORE
-    if(destroy_public)gbm_surface_destroy(state.live);else _wpk_gbm_window_release(state.live);
+#ifdef KANDELO_GBM_RETIREMENT_BEFORE
+    if(destroy_public)gbm_surface_destroy(state.live);else _kandelo_gbm_window_release(state.live);
     state.live=NULL;
 #else
-    if(destroy_public)_wpk_gbm_surface_destroy_pending(&state);
-    else _wpk_gbm_window_release_pending(&state);
+    if(destroy_public)_kandelo_gbm_surface_destroy_pending(&state);
+    else _kandelo_gbm_window_release_pending(&state);
 #endif
 }
 static void *withdraw(void *unused){(void)unused;release_pending();return NULL;}
 static void *public_withdraw(void *unused){(void)unused;gbm_bo_destroy(live_bos);return NULL;}
-#ifndef WPK_GBM_RETIREMENT_MAIN
-#define WPK_GBM_RETIREMENT_MAIN main
+#ifndef KANDELO_GBM_RETIREMENT_MAIN
+#define KANDELO_GBM_RETIREMENT_MAIN main
 #endif
-int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
+int KANDELO_GBM_RETIREMENT_MAIN(int argc,char **argv) {
     assert(argc==2);assert(!pthread_atfork(snapshot_prepare,snapshot_end,snapshot_end));
-    struct wpk_drm_owner *owner=NULL;assert(!_wpk_drm_owned_open(1,&owner));
+    struct kandelo_drm_owner *owner=NULL;assert(!_kandelo_drm_owned_open(1,&owner));
     device=owned_calloc(1,sizeof *device);assert(device);
     device->owner=owner;device->references=4;device->fd=device->public_fd=-1;live_devices=device;
     struct gbm_surface *surface=owned_calloc(1,sizeof *surface);assert(surface);
@@ -123,10 +123,10 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
     if(strcmp(argv[1],"device"))gbm_device_destroy(device);
     state.live=surface;
     if(!strcmp(argv[1],"public-admission")){
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         for(unsigned i=0;i<2;i++)surface->bos[i]->surface=NULL;
         assert(!release_device_published(device));live_surfaces=NULL;state.live=NULL;
-        _wpk_drm_owned_publication_end();owned_free(surface);
+        _kandelo_drm_owned_publication_end();owned_free(surface);
         admission_bo=live_bos;admission_object=admission_bo;admission_pause=1;
         pthread_t worker;assert(!pthread_create(&worker,NULL,admission_withdraw,NULL));
         pthread_mutex_lock(&gate);while(!admission_ready)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
@@ -139,10 +139,10 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
         puts("PASS public BO publication and caller claim are inseparable");return 0;
     }
     if(!strcmp(argv[1],"public-preparation-failure")){
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         for(unsigned i=0;i<2;i++)surface->bos[i]->surface=NULL;
         assert(!release_device_published(device));live_surfaces=NULL;state.live=NULL;
-        _wpk_drm_owned_publication_end();owned_free(surface);
+        _kandelo_drm_owned_publication_end();owned_free(surface);
         deny_allocation=1;gbm_bo_destroy(live_bos);
         assert(retired_bos&&callbacks==0);deny_allocation=0;drain_retired_bos();
         while(live_bos)gbm_bo_destroy(live_bos);
@@ -167,7 +167,7 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
         pid_t child=fork();assert(child>=0);
         if(!child){
             alarm(5);admission_pause=0;gbm_surface_destroy(ordinary_surface);
-            drain_retired_surfaces();drain_retired_bos();_wpk_drm_owned_drain();finish_actor_scope();
+            drain_retired_surfaces();drain_retired_bos();_kandelo_drm_owned_drain();finish_actor_scope();
             if(live_caps()||allocations){fprintf(stderr,"FAIL surface withdrawal escaped queue publication\n");_exit(43);}
             _exit(0);
         }
@@ -190,7 +190,7 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
             alarm(5);pause_at=0;proceed=1;
             /* Re-enter only normal cold public paths: no private capsule or
              * lost worker stack is available to the surviving caller. */
-            gbm_surface_destroy(ordinary_surface);drain_retired_bos();_wpk_drm_owned_drain();
+            gbm_surface_destroy(ordinary_surface);drain_retired_bos();_kandelo_drm_owned_drain();
             finish_actor_scope();
             if(live_bos||live_caps()||allocations){
                 fprintf(stderr,"FAIL ordinary public surface lost its ring/finalizer actor\n");_exit(41);
@@ -215,11 +215,11 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
         if(public_bo_mode){
             /* Fixture setup transfers the already-created BOs to ordinary
              * public destruction; the production list publishes each actor. */
-            _wpk_drm_owned_publication_begin();
+            _kandelo_drm_owned_publication_begin();
             for(unsigned i=0;i<2;i++)surface->bos[i]->surface=NULL;
             assert(!release_device_published(device));
             live_surfaces=NULL;state.live=NULL;
-            _wpk_drm_owned_publication_end();owned_free(surface);
+            _kandelo_drm_owned_publication_end();owned_free(surface);
         }
         if(callback_mode==2){
             pthread_t worker;
@@ -246,10 +246,10 @@ int WPK_GBM_RETIREMENT_MAIN(int argc,char **argv) {
         if(!strcmp(argv[1],"device")) {
             assert(live_devices==device&&caps[device->owner->token].live);
             struct gbm_device *receiver=device;
-#ifdef WPK_GBM_RETIREMENT_BEFORE
+#ifdef KANDELO_GBM_RETIREMENT_BEFORE
             gbm_device_destroy(receiver);receiver=NULL;
 #else
-            _wpk_gbm_device_destroy_pending(&receiver);
+            _kandelo_gbm_device_destroy_pending(&receiver);
 #endif
             assert(!receiver&&!live_devices);
         }

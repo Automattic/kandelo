@@ -1988,9 +1988,8 @@ and step by line. They cannot show inlined frames or local variables.
 
 ## Reference and table-state ownership
 
-ABI 43 retires `_wpk_fork_funcref_stash`,
-`_wpk_fork_externref_stash`, and `_wpk_fork_exnref_stash`. The tool never
-emits them. Static slots were unsafe twice over: recursive/reentrant
+The tool keeps no references in tables of fixed slots, as it did before ABI 43.
+Such slots were unsafe twice over: recursive/reentrant
 activations could alias, and every fork child starts from a fresh module
 instance whose tables are empty. JavaScript cannot generically transfer
 `funcref`/`externref` across workers or Stores, and the Table API cannot copy
@@ -2431,10 +2430,8 @@ its non-null and indexed-probe assumptions.
 - **Exception context.** A fork inside a catch handler resumes in the handler,
   and an exception it holds is made again in the child's instance
   ([catch-handler resume](#catch-handler-resume)).
-- **No stale roots.** The instrumenter emits none of the historical
-  `_wpk_fork_*ref_stash` tables. Temporary codec slots, retained caught
-  exceptions are cleared
-  on normal completion, a finished resume, a cancelled capture, process-image
+- **No stale roots.** Temporary codec slots and retained caught exceptions are
+  cleared on normal completion, a finished resume, a cancelled capture, process-image
   replacement,
   and worker teardown.
 - **Frame-pressure bounds.** Ordinary reference recipes add no source-function

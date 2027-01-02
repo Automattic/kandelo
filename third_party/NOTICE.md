@@ -50,11 +50,11 @@ directory. The package build (`packages/registry/sdl2-demo`) generates
 `inconsolata_ttf.h` into its work directory; `scripts/build-programs.sh`
 generates it into `programs/sdl2/third_party/` for the local fixture.
 
-**wpkdraw** (`examples/libs/wpkdraw/`), the font engine behind `libkwl` and
-the Wayland desktop's `wlterm`. `build.sh` generates `wpk_stb_impl.c`, the
+**kandelodraw** (`examples/libs/kandelodraw/`), the font engine behind `libkwl` and
+the Wayland desktop's `wlterm`. `build.sh` generates `kandelo_stb_impl.c`, the
 one translation unit that defines `STB_TRUETYPE_IMPLEMENTATION`, and
-`gen/wpk_font_ttf.h` in its build directory (`BUILD_DIR`: the package
-build's work dir, or the git-ignored `examples/libs/wpkdraw/build/` for a
+`gen/kandelo_font_ttf.h` in its build directory (`BUILD_DIR`: the package
+build's work dir, or the git-ignored `examples/libs/kandelodraw/build/` for a
 local build) whenever this `.ttf` is newer.
 
 

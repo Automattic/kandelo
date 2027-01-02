@@ -344,7 +344,7 @@ pub struct PrimaryPlaneState {
 #[derive(Clone, Copy, Default)]
 pub struct CrtcState {
     pub active: bool,
-    pub mode: Option<WpkDrmModeModeinfo>,
+    pub mode: Option<KandeloDrmModeModeinfo>,
     pub mode_blob: u32,
     pub gamma_lut: u32,
 }
@@ -657,7 +657,7 @@ pub fn crtc_fb() -> u32 {
     dev().primary.fb_id
 }
 
-pub fn crtc_mode() -> Option<WpkDrmModeModeinfo> {
+pub fn crtc_mode() -> Option<KandeloDrmModeModeinfo> {
     dev().crtc.mode
 }
 
@@ -669,7 +669,7 @@ pub fn set_crtc_fb(fb_id: u32) {
 
 /// Test fixture: light the CRTC with `mode` without a commit.
 #[cfg(test)]
-pub fn set_crtc_mode(mode: Option<WpkDrmModeModeinfo>) {
+pub fn set_crtc_mode(mode: Option<KandeloDrmModeModeinfo>) {
     let device = dev();
     device.crtc.mode = mode;
     device.crtc.active = mode.is_some();
@@ -779,7 +779,7 @@ pub fn drawn_size() -> Option<(u32, u32)> {
 }
 
 /// The connector's preferred mode, derived from the reported display.
-pub fn preferred_mode() -> WpkDrmModeModeinfo {
+pub fn preferred_mode() -> KandeloDrmModeModeinfo {
     crate::dri::modes::preferred_mode(dev().display.as_ref())
 }
 

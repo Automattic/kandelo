@@ -28,7 +28,7 @@ owned_log_source="${KANDELO_WAYLAND_OWNED_LOG_SOURCE:-$repo_root/libc/glue/wayla
 lifetime_source="${KANDELO_WAYLAND_LIFETIME_SOURCE:-$repo_root/libc/glue/wayland-client-lifetime.inc}"
 callback_source="${KANDELO_WAYLAND_CALLBACK_SOURCE:-$repo_root/libc/glue/wayland-client-callback-retirement.inc}"
 cat > "$output_dir/util-owned.c" <<EOF
-#define wl_log _wpk_upstream_wl_log
+#define wl_log _kandelo_upstream_wl_log
 #include "$source_root/src/wayland-util.c"
 #include "$owned_log_source"
 EOF
@@ -61,9 +61,9 @@ fi
 read -r -a ffi_flags <<< "$(pkg-config --cflags --libs libffi)"
 clang -g -O1 -pthread -fsanitize="${KANDELO_GRAPHICS_SANITIZERS:-undefined}" \
     -fno-sanitize-recover=all -fno-omit-frame-pointer -DHAVE_CONFIG_H -DKANDELO_WAYLAND_NATIVE_EPOCH_DOUBLE \
-    "-DWPK_WAYLAND_CLIENT_SOURCE=\"$output_dir/client-native-allocated.c\"" \
-    "-DWPK_WAYLAND_LIFETIME_SOURCE=\"$lifetime_source\"" \
-    "-DWPK_WAYLAND_CALLBACK_SOURCE=\"$callback_source\"" \
+    "-DKANDELO_WAYLAND_CLIENT_SOURCE=\"$output_dir/client-native-allocated.c\"" \
+    "-DKANDELO_WAYLAND_LIFETIME_SOURCE=\"$lifetime_source\"" \
+    "-DKANDELO_WAYLAND_CALLBACK_SOURCE=\"$callback_source\"" \
     -I"$output_dir/include" -I"$source_root/src" -I"$source_root" -I"$repo_root/libc/glue" \
     "$repo_root/tests/graphics/libc/wayland-callback-retirement.c" \
     "$output_dir/util-owned.c" "$connection_source" "$output_dir/protocol.c" \

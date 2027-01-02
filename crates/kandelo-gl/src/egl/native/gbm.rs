@@ -4,7 +4,7 @@
 //! links no libgbm leaves null).
 //!
 //! Ownership: the layouts here mirror `libc/glue/gbm_window.h`
-//! (`wpk_gbm_frame`, `wpk_gbm_window_retirement`); size and offset
+//! (`kandelo_gbm_frame`, `kandelo_gbm_window_retirement`); size and offset
 //! asserts pin them for wasm32 (review M5), and the link test compiles
 //! the same numbers against the header. The hooks belong to libgbm and do
 //! not change; their contracts are `gbm_window.h` and, for the two
@@ -16,10 +16,10 @@
 
 use core::ffi::c_void;
 
-/// `struct wpk_gbm_frame`: one buffer of a GBM window's ring. `fd` is the
+/// `struct kandelo_gbm_frame`: one buffer of a GBM window's ring. `fd` is the
 /// GBM device's own file, in whose namespace `handle` names the BO; the
 /// driver lists the BO through its alias of that file instead
-/// (`_wpk_gbm_device_acquire_fd`, ruling G9) and never closes `handle`.
+/// (`_kandelo_gbm_device_acquire_fd`, ruling G9) and never closes `handle`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GbmFrame {
@@ -46,7 +46,7 @@ impl GbmFrame {
     };
 }
 
-/// `struct wpk_gbm_window_retirement`: the lease being released (`live`)
+/// `struct kandelo_gbm_window_retirement`: the lease being released (`live`)
 /// and the ring it retired (`retired`). It must stay globally reachable
 /// until both clear (`native::Capsules`).
 #[repr(C)]
@@ -60,7 +60,7 @@ impl GbmRetirement {
     pub const EMPTY: GbmRetirement = GbmRetirement { live: core::ptr::null_mut(), retired: core::ptr::null_mut() };
 }
 
-/// The wasm32 layouts of `gbm_window.h` (review M5): `wpk_gbm_frame` is
+/// The wasm32 layouts of `gbm_window.h` (review M5): `kandelo_gbm_frame` is
 /// six 4-byte fields then two pointers; the retirement capsule is two
 /// pointers. `gbm_frame_layout_matches_c` in the link test compiles the
 /// same numbers against the header.
@@ -87,21 +87,21 @@ mod hooks {
 
     unsafe extern "C" {
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_device_metadata: Option<unsafe extern "C" fn(*const c_void, *mut c_int, *mut u64) -> c_int>;
+        pub static _kandelo_gbm_device_metadata: Option<unsafe extern "C" fn(*const c_void, *mut c_int, *mut u64) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_device_acquire_fd: Option<unsafe extern "C" fn(*const c_void, u64) -> c_int>;
+        pub static _kandelo_gbm_device_acquire_fd: Option<unsafe extern "C" fn(*const c_void, u64) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_surface_metadata:
+        pub static _kandelo_gbm_surface_metadata:
             Option<unsafe extern "C" fn(*const c_void, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_window_acquire:
+        pub static _kandelo_gbm_window_acquire:
             Option<unsafe extern "C" fn(*const c_void, *mut *mut c_void, *mut GbmFrame) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_window_prepare: Option<unsafe extern "C" fn(*mut c_void, *mut GbmFrame) -> c_int>;
+        pub static _kandelo_gbm_window_prepare: Option<unsafe extern "C" fn(*mut c_void, *mut GbmFrame) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_window_finish: Option<unsafe extern "C" fn(*mut c_void, c_int)>;
+        pub static _kandelo_gbm_window_finish: Option<unsafe extern "C" fn(*mut c_void, c_int)>;
         #[linkage = "extern_weak"]
-        pub static _wpk_gbm_window_release_pending: Option<unsafe extern "C" fn(*mut GbmRetirement)>;
+        pub static _kandelo_gbm_window_release_pending: Option<unsafe extern "C" fn(*mut GbmRetirement)>;
     }
 
     unsafe extern "C" {
@@ -120,18 +120,18 @@ impl super::Native for crate::kgpu::KgpuDevice {
     fn gbm_linked(&mut self) -> bool {
         // SAFETY: reading a weak import's address.
         unsafe {
-            hooks::_wpk_gbm_device_metadata.is_some()
-                && hooks::_wpk_gbm_device_acquire_fd.is_some()
-                && hooks::_wpk_gbm_surface_metadata.is_some()
-                && hooks::_wpk_gbm_window_acquire.is_some()
-                && hooks::_wpk_gbm_window_prepare.is_some()
-                && hooks::_wpk_gbm_window_finish.is_some()
-                && hooks::_wpk_gbm_window_release_pending.is_some()
+            hooks::_kandelo_gbm_device_metadata.is_some()
+                && hooks::_kandelo_gbm_device_acquire_fd.is_some()
+                && hooks::_kandelo_gbm_surface_metadata.is_some()
+                && hooks::_kandelo_gbm_window_acquire.is_some()
+                && hooks::_kandelo_gbm_window_prepare.is_some()
+                && hooks::_kandelo_gbm_window_finish.is_some()
+                && hooks::_kandelo_gbm_window_release_pending.is_some()
         }
     }
 
     fn gbm_device_metadata(&mut self, native: usize) -> Option<(i32, u64)> {
-        let hook = unsafe { hooks::_wpk_gbm_device_metadata }?;
+        let hook = unsafe { hooks::_kandelo_gbm_device_metadata }?;
         let (mut fd, mut identity) = (-1, 0u64);
         // SAFETY: the hook compares `native` against libgbm's live devices
         // before it dereferences anything.
@@ -140,14 +140,14 @@ impl super::Native for crate::kgpu::KgpuDevice {
     }
 
     fn gbm_device_acquire_fd(&mut self, native: usize, identity: u64) -> Result<i32, i32> {
-        let hook = unsafe { hooks::_wpk_gbm_device_acquire_fd }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_gbm_device_acquire_fd }.ok_or(super::ENOSYS)?;
         // SAFETY: as `gbm_device_metadata`.
         let fd = unsafe { hook(native as *const c_void, identity) };
         if fd < 0 { Err(hooks::errno()) } else { Ok(fd) }
     }
 
     fn gbm_surface_metadata(&mut self, window: usize) -> Option<super::SurfaceMetadata> {
-        let hook = unsafe { hooks::_wpk_gbm_surface_metadata }?;
+        let hook = unsafe { hooks::_kandelo_gbm_surface_metadata }?;
         let (mut width, mut height, mut format, mut flags) = (0, 0, 0, 0);
         // SAFETY: the hook looks `window` up among libgbm's live surfaces.
         let found = unsafe { hook(window as *const c_void, &mut width, &mut height, &mut format, &mut flags) };
@@ -155,7 +155,7 @@ impl super::Native for crate::kgpu::KgpuDevice {
     }
 
     fn gbm_window_acquire(&mut self, window: usize) -> Result<(usize, GbmFrame), i32> {
-        let hook = unsafe { hooks::_wpk_gbm_window_acquire }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_gbm_window_acquire }.ok_or(super::ENOSYS)?;
         let (mut lease, mut frame) = (core::ptr::null_mut(), GbmFrame::EMPTY);
         // SAFETY: as `gbm_surface_metadata`; the outputs are ours.
         let accepted = unsafe { hook(window as *const c_void, &mut lease, &mut frame) };
@@ -163,7 +163,7 @@ impl super::Native for crate::kgpu::KgpuDevice {
     }
 
     fn gbm_window_prepare(&mut self, lease: usize) -> Result<GbmFrame, i32> {
-        let hook = unsafe { hooks::_wpk_gbm_window_prepare }.ok_or(super::ENOSYS)?;
+        let hook = unsafe { hooks::_kandelo_gbm_window_prepare }.ok_or(super::ENOSYS)?;
         let mut frame = GbmFrame::EMPTY;
         // SAFETY: the hook looks the lease up before using it.
         let accepted = unsafe { hook(lease as *mut c_void, &mut frame) };
@@ -171,14 +171,14 @@ impl super::Native for crate::kgpu::KgpuDevice {
     }
 
     fn gbm_window_finish(&mut self, lease: usize, accepted: bool) {
-        if let Some(hook) = unsafe { hooks::_wpk_gbm_window_finish } {
+        if let Some(hook) = unsafe { hooks::_kandelo_gbm_window_finish } {
             // SAFETY: as `gbm_window_prepare`.
             unsafe { hook(lease as *mut c_void, accepted as core::ffi::c_int) };
         }
     }
 
     fn gbm_window_release_pending(&mut self, capsule: *mut GbmRetirement) {
-        if let Some(hook) = unsafe { hooks::_wpk_gbm_window_release_pending } {
+        if let Some(hook) = unsafe { hooks::_kandelo_gbm_window_release_pending } {
             // SAFETY: `capsule` is a node of the leaked process-global list
             // (`native::capsule_for`), reachable for the process's life.
             unsafe { hook(capsule) };

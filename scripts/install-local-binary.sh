@@ -571,7 +571,7 @@ install_local_binary() {
                 fi
                 echo "  applying wasm-fork-instrument to $(basename "$src")"
                 local instrumented
-                instrumented="$(mktemp "${TMPDIR:-/tmp}/wpk-fork-instrument.XXXXXX.wasm")"
+                instrumented="$(mktemp "${TMPDIR:-/tmp}/kandelo-fork-instrument.XXXXXX.wasm")"
                 local instrument_args=("$src" -o "$instrumented")
                 if [ "$pre_optimize" != none ]; then
                     instrument_args+=(--pre-optimize "$pre_optimize")
@@ -623,7 +623,7 @@ install_local_binary() {
         reference="$("$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" --original-reference)" || return 1
         if [ "$reference" = "none" ]; then
             local retained
-            retained="$(mktemp "${TMPDIR:-/tmp}/wpk-retained-original.XXXXXX.wasm")" || return 1
+            retained="$(mktemp "${TMPDIR:-/tmp}/kandelo-retained-original.XXXXXX.wasm")" || return 1
             if ! "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" -o "$retained" \
                 --original-store "$WASM_POSIX_BUILD_ORIGINAL_STORE" --retain-uninstrumented \
                 || ! mv -f "$retained" "$src"; then

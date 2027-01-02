@@ -9,8 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <wpkdraw/wpkdraw.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelodraw.h>
+#include <kandelodraw/kandelofont.h>
 
 struct cell {
     uint32_t codepoint;   /* UTF-32; 0 = blank */
@@ -451,12 +451,12 @@ static int encode_utf8(uint32_t cp, char *out) {
     return 4;
 }
 
-void vt100_render(struct vt100 *t, struct wpk_surface *s, struct wpk_font *f,
+void vt100_render(struct vt100 *t, struct kandelo_surface *s, struct kandelo_font *f,
                   int x, int y) {
     /* Inconsolata is monospace; use a representative glyph's advance. */
-    int cell_w = wpk_text_width(f, "M");
-    int cell_h = wpk_font_height_px(f);
-    int ascent = wpk_font_ascent_px(f);
+    int cell_w = kandelo_text_width(f, "M");
+    int cell_h = kandelo_font_height_px(f);
+    int ascent = kandelo_font_ascent_px(f);
     if (cell_w <= 0) cell_w = 1;
     if (cell_h <= 0) cell_h = 1;
 
@@ -470,21 +470,21 @@ void vt100_render(struct vt100 *t, struct wpk_surface *s, struct wpk_font *f,
             uint8_t fg = c->fg <= 16 ? c->fg : 7;
             uint8_t bg = c->bg <= 16 ? c->bg : 16;
             if (c->flags & 2) { uint8_t tmp = fg; fg = bg; bg = tmp; }
-            wpk_rect(s, px, py, cell_w, cell_h,
-                     WPK_RGB(palette[bg][0], palette[bg][1], palette[bg][2]));
+            kandelo_rect(s, px, py, cell_w, cell_h,
+                     KANDELO_RGB(palette[bg][0], palette[bg][1], palette[bg][2]));
             if (c->codepoint && c->codepoint != ' ') {
                 char utf8[5];
                 int n = encode_utf8(c->codepoint, utf8);
                 utf8[n] = 0;
-                wpk_text(s, f, px, py + ascent, utf8,
-                         WPK_RGB(palette[fg][0], palette[fg][1], palette[fg][2]));
+                kandelo_text(s, f, px, py + ascent, utf8,
+                         KANDELO_RGB(palette[fg][0], palette[fg][1], palette[fg][2]));
             }
         }
     }
     /* Cursor: a thin underline in the current cell. */
     int cx_px = x + t->cx * cell_w;
     int cy_px = y + (t->cy + 1) * cell_h - 2;
-    wpk_rect(s, cx_px, cy_px, cell_w, 2, WPK_RGB(220, 220, 220));
+    kandelo_rect(s, cx_px, cy_px, cell_w, 2, KANDELO_RGB(220, 220, 220));
 }
 
 /* ---- input ------------------------------------------------------------- */

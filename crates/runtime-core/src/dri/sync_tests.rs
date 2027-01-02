@@ -210,7 +210,7 @@ fn syncobj_caps_are_advertised_on_render_and_primary_nodes() {
     use wasm_posix_shared::dri::*;
     let mut d = drm();
     for capability in [DRM_CAP_SYNCOBJ, DRM_CAP_SYNCOBJ_TIMELINE] {
-        let cap = d.io(d.fd, DRM_IOCTL_GET_CAP, WpkDrmGetCap { capability, value: 7 }).unwrap();
+        let cap = d.io(d.fd, DRM_IOCTL_GET_CAP, KandeloDrmGetCap { capability, value: 7 }).unwrap();
         assert_eq!(cap.value, 1, "capability {capability:#x}");
     }
     // Render-node allowed: the whole family works on renderD128.
@@ -1015,7 +1015,7 @@ fn sync_file_info_and_deadline_follow_sync_file_c() {
     assert_eq!(file.fence().deadline_ns(), Some(5));
     // Unknown request: ENOTTY.
     assert_eq!(d.io(fd, wasm_posix_shared::dri::DRM_IOCTL_GET_CAP,
-        wasm_posix_shared::dri::WpkDrmGetCap::default()).map(drop), Err(Errno::ENOTTY));
+        wasm_posix_shared::dri::KandeloDrmGetCap::default()).map(drop), Err(Errno::ENOTTY));
 }
 
 #[test]
@@ -1084,9 +1084,9 @@ fn syncobj_handles_are_shared_by_fork_and_scm_rights() {
 
 fn prime_fd(d: &mut Drm) -> i32 {
     use wasm_posix_shared::dri::*;
-    let created = d.io(d.fd, DRM_IOCTL_MODE_CREATE_DUMB, WpkDrmModeCreateDumb { width: 4,
+    let created = d.io(d.fd, DRM_IOCTL_MODE_CREATE_DUMB, KandeloDrmModeCreateDumb { width: 4,
         height: 4, bpp: 32, ..Default::default() }).unwrap();
-    d.io(d.fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, WpkDrmPrimeHandle { handle: created.handle,
+    d.io(d.fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, KandeloDrmPrimeHandle { handle: created.handle,
         flags: wasm_posix_shared::flags::O_RDWR, fd: -1 }).unwrap().fd
 }
 

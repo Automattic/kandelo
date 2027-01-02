@@ -4,7 +4,7 @@ import { recordComparisonMemoryShape } from "../src/program/process-snapshot-com
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
+  STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO,
 } from "../src/generated/abi";
 import {
   createKernelInstanceTestHarness,
@@ -897,25 +897,25 @@ describe("Rust-owned host import ranges", () => {
       env: Record<string, (...args: any[]) => any>;
     };
     const exactPointer =
-      memory.buffer.byteLength - STRUCT_SIZE_WPK_DRM_MODE_MODEINFO;
+      memory.buffer.byteLength - STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO;
     const pointer = (value: number): number | bigint =>
       pointerWidth === 4 ? value : BigInt(value);
 
     // host_getrandom: a lent-destination import with no display or
     // filesystem state (the KMS mode import it replaced moved into Rust).
     expect(
-      imports.env.host_getrandom(pointer(exactPointer), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
-    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
+      imports.env.host_getrandom(pointer(exactPointer), STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         memory.buffer,
         exactPointer,
-        STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
+        STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO,
       ).some((byte) => byte !== 0),
     ).toBe(true);
     let outside: unknown;
     try {
-      outside = imports.env.host_getrandom(pointer(exactPointer + 1), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
+      outside = imports.env.host_getrandom(pointer(exactPointer + 1), STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO);
     } catch (error) {
       outside = error;
     }
@@ -937,13 +937,13 @@ describe("Rust-owned host import ranges", () => {
 
     expect(signedImportPointer).toBeLessThan(0);
     expect(
-      imports.env.host_getrandom(signedImportPointer, STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
-    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
+      imports.env.host_getrandom(signedImportPointer, STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         highMemory.buffer,
         unsignedPointer,
-        STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
+        STRUCT_SIZE_KANDELO_DRM_MODE_MODEINFO,
       ).some((byte) => byte !== 0),
     ).toBe(true);
   });

@@ -68,12 +68,12 @@ impl Igt {
 
     fn set_cap(&mut self, capability: u64, value: u64) -> Result<(), Errno> {
         kms_ioctl(&mut self.proc, &mut self.host, self.fd, DRM_IOCTL_SET_CLIENT_CAP,
-            WpkDrmSetClientCap { capability, value }).map(|_| ())
+            KandeloDrmSetClientCap { capability, value }).map(|_| ())
     }
 
     fn properties(&mut self, obj: u32, obj_type: u32) -> Vec<(u32, u64)> {
         let reply = kms_ioctl(&mut self.proc, &mut self.host, self.fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES,
-            WpkDrmModeObjGetProperties { props_ptr: QUERY_IDS, prop_values_ptr: QUERY_VALUES,
+            KandeloDrmModeObjGetProperties { props_ptr: QUERY_IDS, prop_values_ptr: QUERY_VALUES,
                 count_props: 64, obj_id: obj, obj_type, pad: 0 }).unwrap();
         (0..reply.count_props as usize).map(|i| {
             let id = le_u32(&self.host.proc_memory, QUERY_IDS as usize + i * 4);
@@ -82,9 +82,9 @@ impl Igt {
         }).collect()
     }
 
-    fn property(&mut self, prop: u32) -> WpkDrmModeGetProperty {
+    fn property(&mut self, prop: u32) -> KandeloDrmModeGetProperty {
         kms_ioctl(&mut self.proc, &mut self.host, self.fd, DRM_IOCTL_MODE_GETPROPERTY,
-            WpkDrmModeGetProperty { prop_id: prop, ..Default::default() }).unwrap()
+            KandeloDrmModeGetProperty { prop_id: prop, ..Default::default() }).unwrap()
     }
 
     fn name_of(&mut self, prop: u32) -> alloc::string::String {
@@ -183,7 +183,7 @@ impl Igt {
     fn mode_blob(&mut self) -> u32 {
         let mode = kms_test_mode();
         let bytes = unsafe { core::slice::from_raw_parts(&mode as *const _ as *const u8,
-            core::mem::size_of::<WpkDrmModeModeinfo>()) }.to_vec();
+            core::mem::size_of::<KandeloDrmModeModeinfo>()) }.to_vec();
         self.blob(&bytes)
     }
 
@@ -211,14 +211,14 @@ impl Igt {
         (fb, mode)
     }
 
-    fn getcrtc(&mut self) -> WpkDrmModeGetCrtc {
+    fn getcrtc(&mut self) -> KandeloDrmModeGetCrtc {
         kms_ioctl(&mut self.proc, &mut self.host, self.fd, DRM_IOCTL_MODE_GETCRTC,
-            WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap()
+            KandeloDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap()
     }
 
-    fn getplane(&mut self, plane: u32) -> WpkDrmModeGetPlane {
+    fn getplane(&mut self, plane: u32) -> KandeloDrmModeGetPlane {
         kms_ioctl(&mut self.proc, &mut self.host, self.fd, DRM_IOCTL_MODE_GETPLANE,
-            WpkDrmModeGetPlane { plane_id: plane, ..Default::default() }).unwrap()
+            KandeloDrmModeGetPlane { plane_id: plane, ..Default::default() }).unwrap()
     }
 
     fn primary_state(&mut self) -> Vec<(u32, u64)> {
@@ -617,7 +617,7 @@ fn kms_atomic_plane_primary_legacy() {
     assert_eq!(igt.value(plane, DRM_MODE_OBJECT_PLANE, "SRC_W"), 640 << 16);
     assert_eq!(igt.value(kms::CRTC_ID, DRM_MODE_OBJECT_CRTC, "ACTIVE"), 1);
     // Universal SETPLANE.
-    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_SETPLANE, WpkDrmModeSetPlane {
+    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_SETPLANE, KandeloDrmModeSetPlane {
         plane_id: plane, crtc_id: kms::CRTC_ID, fb_id: fb2, crtc_w: 640, crtc_h: 480,
         src_w: 640 << 16, src_h: 480 << 16, ..Default::default() }).unwrap();
     assert_eq!(igt.value(plane, DRM_MODE_OBJECT_PLANE, "FB_ID"), u64::from(fb2));
@@ -652,18 +652,18 @@ fn kms_atomic_plane_cursor_legacy() {
     assert_eq!(crate::dri::atomic::presented_cursor().0.1, 0, "hidden");
     // The legacy cursor API, verified through atomic.
     let dumb = kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CREATE_DUMB,
-        WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
-    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+        KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
+    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor {
         flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x: 100, y: 50,
         width: 64, height: 64, handle: dumb.handle }).unwrap();
     assert_ne!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "FB_ID"), 0);
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "CRTC_ID"), crtc);
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "CRTC_X"), 100);
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "SRC_W"), 64 << 16);
-    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor {
         flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x: 84, y: 34, ..Default::default() }).unwrap();
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "CRTC_Y"), 34);
-    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor {
         flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "FB_ID"), 0);
     // The cursor plane neither scales nor crops (D-12).
@@ -806,7 +806,7 @@ fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
         (DRM_EVENT_FLIP_COMPLETE, 7));
     // The legacy DPMS value follows ACTIVE; DPMS On lights it again.
     assert_eq!(igt.value(kms::CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR, "DPMS"), DRM_MODE_DPMS_OFF);
-    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, WpkDrmModeObjSetProperty {
+    kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, KandeloDrmModeObjSetProperty {
         value: DRM_MODE_DPMS_ON, prop_id: kms::PROP_DPMS, obj_id: kms::CONNECTOR_ID,
         obj_type: DRM_MODE_OBJECT_CONNECTOR, pad: 0 }).unwrap();
     assert_eq!(igt.value(kms::CRTC_ID, DRM_MODE_OBJECT_CRTC, "ACTIVE"), 1);
@@ -854,7 +854,7 @@ fn kms_atomic_needs_the_client_cap_and_master() {
     assert_eq!(kms_ioctl(&mut proc, &mut host, fd, IOCTL_MODE_ATOMIC, empty).map(|_| ()), Err(Errno::EINVAL),
         "atomic cap not enabled");
     let cap = |proc: &mut Process, host: &mut MockHostIO, fd, capability, value| {
-        kms_ioctl(proc, host, fd, DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability, value }).map(|_| ())
+        kms_ioctl(proc, host, fd, DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability, value }).map(|_| ())
     };
     assert_eq!(cap(&mut proc, &mut host, fd, CLIENT_CAP_WRITEBACK_CONNECTORS, 1), Err(Errno::EINVAL));
     assert_eq!(cap(&mut proc, &mut host, fd, CLIENT_CAP_ATOMIC, 3), Err(Errno::EINVAL));
@@ -863,7 +863,7 @@ fn kms_atomic_needs_the_client_cap_and_master() {
     assert_eq!(cap(&mut proc, &mut host, fd, CLIENT_CAP_WRITEBACK_CONNECTORS, 2), Err(Errno::EINVAL));
     // Atomic implies universal planes.
     let planes = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-        WpkDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 }).unwrap();
+        KandeloDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 }).unwrap();
     assert_eq!(planes.count_planes, 1);
     assert_eq!(kms_ioctl(&mut proc, &mut host, fd, IOCTL_MODE_ATOMIC, empty).map(|_| ()), Ok(()));
     // DRM_MASTER on the primary node, refused on the render node.
@@ -875,7 +875,7 @@ fn kms_atomic_needs_the_client_cap_and_master() {
     // Clearing the cap clears universal planes too.
     assert_eq!(cap(&mut proc, &mut host, fd, CLIENT_CAP_ATOMIC, 0), Ok(()));
     let planes = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-        WpkDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 }).unwrap();
+        KandeloDrmModeGetPlaneRes { plane_id_ptr: 0x1000, count_planes: 4, pad: 0 }).unwrap();
     assert_eq!(planes.count_planes, 0);
     kms::reset_for_test();
 }
@@ -949,7 +949,7 @@ fn kms_atomic_legacy_property_updates_take_the_atomic_check() {
     let sw = igt.plane("SRC_W");
     let fb_id = igt.plane("FB_ID");
     let setprop = |igt: &mut Igt, prop_id, value| kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd,
-        DRM_IOCTL_MODE_OBJ_SETPROPERTY, WpkDrmModeObjSetProperty { value, prop_id,
+        DRM_IOCTL_MODE_OBJ_SETPROPERTY, KandeloDrmModeObjSetProperty { value, prop_id,
             obj_id: kms::PRIMARY_PLANE_ID, obj_type: DRM_MODE_OBJECT_PLANE, pad: 0 }).map(|_| ());
     assert_eq!(setprop(&mut igt, sw, 320 << 16), Err(Errno::ERANGE));
     assert_eq!(igt.value(kms::PRIMARY_PLANE_ID, DRM_MODE_OBJECT_PLANE, "SRC_W"), 640 << 16);
@@ -970,7 +970,7 @@ fn kms_connector_reports_a_kandelo_edid() {
     let edid = igt.value(kms::CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR, "EDID") as u32;
     assert_ne!(edid, 0, "the connector has an EDID");
     let reply = kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_GETPROPBLOB,
-        WpkDrmModeGetBlob { blob_id: edid, length: 128, data: BLOB_DATA }).unwrap();
+        KandeloDrmModeGetBlob { blob_id: edid, length: 128, data: BLOB_DATA }).unwrap();
     assert_eq!(reply.length, 128);
     let bytes = igt.host.proc_memory[BLOB_DATA as usize..][..128].to_vec();
     assert_eq!(&bytes[..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
@@ -986,7 +986,7 @@ fn kms_connector_reports_a_kandelo_edid() {
     let vactive = u16::from(bytes[59]) | u16::from(bytes[61] >> 4) << 8;
     assert_eq!((hactive, vactive), (mode.hdisplay, mode.vdisplay));
     let _ = kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_GETCONNECTOR,
-        WpkDrmModeGetConnector { connector_id: kms::CONNECTOR_ID, ..Default::default() }).unwrap();
+        KandeloDrmModeGetConnector { connector_id: kms::CONNECTOR_ID, ..Default::default() }).unwrap();
     assert_eq!(igt.value(kms::CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR, "EDID") as u32, edid,
         "an unchanged display keeps its EDID blob");
     // The EDID is immutable to clients.

@@ -25,12 +25,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-int _wpk_gbm_surface_metadata(const void *, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
-int _wpk_gbm_device_metadata(const void *, int *, uint64_t *);
+int _kandelo_gbm_surface_metadata(const void *, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
+int _kandelo_gbm_device_metadata(const void *, int *, uint64_t *);
 
 #define MAX_HANDLES 64
-static struct wpk_drm_bo_info bo_metadata[64];
-int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct wpk_drm_bo_info *info){(void)fd;assert(handle<64);*info=bo_metadata[handle];return 0;}
+static struct kandelo_drm_bo_info bo_metadata[64];
+int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct kandelo_drm_bo_info *info){(void)fd;assert(handle<64);*info=bo_metadata[handle];return 0;}
 static unsigned created;              /* last allocated GEM handle */
 static unsigned live[MAX_HANDLES];    /* GEM handle reference: 1 while open */
 static unsigned closes[MAX_HANDLES];  /* drmCloseBufferHandle calls per handle */
@@ -54,7 +54,7 @@ static uint32_t storage_of(uint32_t format) {
     }
 }
 static unsigned map_dumb_calls, allocations, gpu_allocations;
-static int gpu_context;               /* WPK_CREATE_GPU_BO succeeds */
+static int gpu_context;               /* KANDELO_CREATE_GPU_BO succeeds */
 static uint32_t last_gpu_format, last_dumb_bpp, last_dumb_width, last_dumb_height;
 static struct { int fd; uint32_t handle; } primes[8];
 
@@ -93,11 +93,11 @@ int drmIoctl(int fd, unsigned long request, void *data) {
         /* The kernel's dumb rule: any nonzero bpp, rows rounded to 4 bytes. */
         d->handle = new_handle(0); d->pitch = ((d->width * d->bpp + 7) / 8 + 3) & ~3u;
         d->size = (uint64_t)d->pitch * d->height;
-        bo_metadata[d->handle]=(struct wpk_drm_bo_info){d->size,d->width,d->height,d->pitch,0,0,0};
+        bo_metadata[d->handle]=(struct kandelo_drm_bo_info){d->size,d->width,d->height,d->pitch,0,0,0};
         return 0;
     }
     if (request == 0xc01064e0u) {
-        /* WPK_CREATE_GPU_BO: no shared GL context unless a case provides
+        /* KANDELO_CREATE_GPU_BO: no shared GL context unless a case provides
          * one. The kernel strides GPU storage by the format's cpp. */
         if (!gpu_context) { errno = ENOSYS; return -1; }
         uint32_t *words = data, cpp = 0;
@@ -113,7 +113,7 @@ int drmIoctl(int fd, unsigned long request, void *data) {
         words[2] = new_handle(1);
         gpu_format[words[2]] = last_gpu_format;
         words[3] = (words[0] * cpp + 3) & ~3u;
-        bo_metadata[words[2]]=(struct wpk_drm_bo_info){(uint64_t)words[3]*height,width,height,words[3],last_gpu_format,1,0};
+        bo_metadata[words[2]]=(struct kandelo_drm_bo_info){(uint64_t)words[3]*height,width,height,words[3],last_gpu_format,1,0};
         return 0;
     }
     if (request == DRM_IOCTL_PRIME_FD_TO_HANDLE) {
@@ -129,7 +129,7 @@ int drmIoctl(int fd, unsigned long request, void *data) {
         }
         errno = EBADF; return -1;
     }
-    if (request == 0xc00864e4u) { /* WPK_CHECK_BO_FORMAT */
+    if (request == 0xc00864e4u) { /* KANDELO_CHECK_BO_FORMAT */
         uint32_t *words = data;
         ++format_checks;
         if (!words[0] || words[0] >= MAX_HANDLES || !live[words[0]]) { errno = ENOENT; return -1; }
@@ -338,15 +338,15 @@ struct egl_image_double { uint32_t handle; off_t size; struct egl_image_plane pl
 static const void *egl_device;
 static uint64_t egl_identity;
 static int egl_export_error, last_export_fd = -1;
-int _wpk_egl_image_export_gbm(const void *image, const void *device, uint64_t identity,
-                              struct wpk_gbm_image *planes) {
+int _kandelo_egl_image_export_gbm(const void *image, const void *device, uint64_t identity,
+                              struct kandelo_gbm_image *planes) {
     const struct egl_image_double *source = image;
     if (egl_export_error) { errno = egl_export_error; return -1; }
     if (!source || device != egl_device || identity != egl_identity || !source->handle) {
         errno = EINVAL;
         return -1;
     }
-    *planes = (struct wpk_gbm_image){.width = source->plane.width, .height = source->plane.height,
+    *planes = (struct kandelo_gbm_image){.width = source->plane.width, .height = source->plane.height,
         .format = source->plane.format, .num_planes = source->chroma ? 2 : 1, .fds = {-1, -1, -1, -1},
         .strides = {source->plane.stride, source->chroma_stride},
         .offsets = {source->plane.offset, source->chroma_offset}};
@@ -361,7 +361,7 @@ int _wpk_egl_image_export_gbm(const void *image, const void *device, uint64_t id
 static void import_egl_image(void) {
     struct gbm_device *device = open_device();
     int device_fd;
-    assert(_wpk_gbm_device_metadata(device, &device_fd, &egl_identity));
+    assert(_kandelo_gbm_device_metadata(device, &device_fd, &egl_identity));
     egl_device = device;
     struct egl_image_double gpu = {new_handle(1), 48,
         {.width = 4, .height = 3, .format = GBM_FORMAT_ABGR8888, .stride = 16}};
@@ -470,7 +470,7 @@ static void legacy_formats(void) {
             GBM_BO_USE_SCANOUT);
         assert(surface);
         uint32_t width, height, format = 0, flags;
-        assert(_wpk_gbm_surface_metadata(surface, &width, &height, &format, &flags));
+        assert(_kandelo_gbm_surface_metadata(surface, &width, &height, &format, &flags));
         assert(format == fourcc[i]);
         gbm_surface_destroy(surface);
         uint32_t handle = new_handle(0);

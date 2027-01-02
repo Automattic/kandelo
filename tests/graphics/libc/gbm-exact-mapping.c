@@ -10,7 +10,7 @@
 #include "libgbm_stub.c"
 static struct gbm_bo *mapped_bo;
 static struct gbm_device *mapped_device;
-static struct wpk_gbm_window_retirement retirement;
+static struct kandelo_gbm_window_retirement retirement;
 static int surface_mode;
 static int still_mapped(uint64_t address){
 #if defined(__APPLE__)
@@ -27,11 +27,11 @@ static int still_mapped(uint64_t address){
 #endif
 }
 static void setup(void){
-    page=sysconf(_SC_PAGESIZE);assert(!_wpk_drm_owned_open(1,&file));
-    assert(!_wpk_drm_owned_acquire(10,0,&other));uint8_t request[32]={0};
-    assert(!_wpk_drm_owned_ioctl(file,UINT32_C(0xc02064b2),request,32,NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo));
+    page=sysconf(_SC_PAGESIZE);assert(!_kandelo_drm_owned_open(1,&file));
+    assert(!_kandelo_drm_owned_acquire(10,0,&other));uint8_t request[32]={0};
+    assert(!_kandelo_drm_owned_ioctl(file,UINT32_C(0xc02064b2),request,32,NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo));
     mapped_device=calloc(1,sizeof *mapped_device);mapped_bo=calloc(1,sizeof *mapped_bo);assert(mapped_device&&mapped_bo);
-    assert(!_wpk_drm_owned_retain(file)&&!_wpk_drm_owned_retain(bo));
+    assert(!_kandelo_drm_owned_retain(file)&&!_kandelo_drm_owned_retain(bo));
     mapped_device->owner=file;mapped_device->references=2;mapped_device->fd=mapped_device->public_fd=-1;
     live_devices=mapped_device;mapped_bo->dev=mapped_device;mapped_bo->plane_count=1;mapped_bo->planes[0].owner=bo;
     live_bos=mapped_bo;map_cell(&mapped_bo->mapping,file,0,page,0);
@@ -45,7 +45,7 @@ static void setup(void){
     }
 }
 static void *cleanup_phase(void *unused){(void)unused;
-    if(surface_mode)_wpk_gbm_window_release_pending(&retirement);
+    if(surface_mode)_kandelo_gbm_window_release_pending(&retirement);
     else gbm_bo_unmap(mapped_bo,(void *)(uintptr_t)1);return NULL;
 }
 int main(int argc,char **argv){
@@ -54,19 +54,19 @@ int main(int argc,char **argv){
     if(!strcmp(argv[1],"ordinary")){
         gbm_bo_unmap(mapped_bo,(void *)(uintptr_t)1);assert(!still_mapped(address));
     }else if(!strcmp(argv[1],"lost-reply")){
-        graphics_peer_lose_action=WPK_DRM_OWNED_UNMAP_EXACT;graphics_peer_lose_reads=1;
+        graphics_peer_lose_action=KANDELO_DRM_OWNED_UNMAP_EXACT;graphics_peer_lose_reads=1;
         gbm_bo_unmap(mapped_bo,(void *)(uintptr_t)1);
-        assert(mapped_bo->mappings&&mapped_bo->mapping.phase==WPK_DRM_MAPPING_UNMAP_PENDING);
+        assert(mapped_bo->mappings&&mapped_bo->mapping.phase==KANDELO_DRM_MAPPING_UNMAP_PENDING);
         map_cell(&replacement,other,address,page,1);memset((void *)(uintptr_t)address,0x5a,page);
         gbm_bo_unmap(mapped_bo,(void *)(uintptr_t)1);assert(*(unsigned char *)(uintptr_t)address==0x5a);
     }else{
-        assert(surface_mode||!strcmp(argv[1],"replacement"));phase_action=WPK_DRM_OWNED_UNMAP_EXACT;phase_after=!surface_mode;
+        assert(surface_mode||!strcmp(argv[1],"replacement"));phase_action=KANDELO_DRM_OWNED_UNMAP_EXACT;phase_after=!surface_mode;
         pthread_t worker;assert(!pthread_create(&worker,NULL,cleanup_phase,NULL));
         pthread_mutex_lock(&phase_lock);while(!phase_ready)pthread_cond_wait(&phase_changed,&phase_lock);pthread_mutex_unlock(&phase_lock);
         if(phase_after){assert(!still_mapped(address));map_cell(&replacement,other,address,page,1);memset((void *)(uintptr_t)address,0x5a,page);}
         pid_t child=fork();assert(child>=0);
         if(!child){alarm(5);phase_action=0;
-            if(surface_mode){_wpk_gbm_window_release_pending(&retirement);assert(!still_mapped(address)&&!retirement.retired&&!live_bos);}
+            if(surface_mode){_kandelo_gbm_window_release_pending(&retirement);assert(!still_mapped(address)&&!retirement.retired&&!live_bos);}
             else {gbm_bo_unmap(mapped_bo,(void *)(uintptr_t)1);assert(still_mapped(address)&&*(unsigned char *)(uintptr_t)address==0x5a);}
             _exit(0);
         }

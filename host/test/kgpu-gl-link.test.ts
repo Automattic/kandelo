@@ -167,13 +167,13 @@ describe('kandelo-gl link', () => {
     // for one becomes an import: its imports are an ordinary program's
     // and the kgpu extension.
     const names = importNames(linked);
-    expect(names.filter(name => /_wpk_|GOT\./.test(name))).toEqual([]);
+    expect(names.filter(name => /\._kandelo_|GOT\./.test(name))).toEqual([]);
     const ordinary = new Set(importNames(control));
     expect(names.filter(name => !ordinary.has(name))).toEqual([KGPU_IMPORT]);
   });
 
   it('gbm_frame_layout_matches_c', () => {
-    // Review M5: the driver's mirrors of wpk_gbm_frame and the retirement
+    // Review M5: the driver's mirrors of kandelo_gbm_frame and the retirement
     // capsule have gbm_window.h's wasm32 layout; the fixture's static
     // asserts state the numbers the driver asserts, so it compiles only
     // if they agree.
@@ -186,12 +186,12 @@ describe('kandelo-gl link', () => {
     // hooks and client calls, and wl_callback_interface, are extern_weak
     // too, so the same surfaceless program links with none of them
     // defined and imports none of them.
-    expect(importNames(linked).filter(name => /\.(_wpk_wl|wl_)/.test(name))).toEqual([]);
+    expect(importNames(linked).filter(name => /\.(_kandelo_wl|wl_)/.test(name))).toEqual([]);
   });
 
   it('wlegl_frame_layout_matches_c', () => {
-    // Review M5: the driver's mirror of wpk_wlegl_frame (no format or
-    // pitch, unlike wpk_gbm_frame) and the wl_egl_window field it reads.
+    // Review M5: the driver's mirror of kandelo_wlegl_frame (no format or
+    // pitch, unlike kandelo_gbm_frame) and the wl_egl_window field it reads.
     compileSdkFixture(new URL('./fixtures/kgpu-wlegl-frame-layout.c', import.meta.url),
       [`-I${join(root, 'libc/glue')}`]).cleanup();
   });

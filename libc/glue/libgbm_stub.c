@@ -67,49 +67,49 @@
 
 /* libEGL's half of GBM_BO_IMPORT_EGL_IMAGE; absent when EGL is not linked,
  * which leaves no EGLImage to import. */
-__attribute__((weak)) int _wpk_egl_image_export_gbm(const void *, const void *, uint64_t,
-                                                    struct wpk_gbm_image *);
+__attribute__((weak)) int _kandelo_egl_image_export_gbm(const void *, const void *, uint64_t,
+                                                    struct kandelo_gbm_image *);
 #include <unistd.h>
 #include <pthread.h>
 
-/* WPK GPU-tier bo allocator (mirrors wasm_posix_shared::dri). A GPU-tier
+/* Kandelo GPU-tier bo allocator (mirrors wasm_posix_shared::dri). A GPU-tier
  * bo is backed by a host WebGLTexture (+FBO) on the compositor's shared
  * context — unmappable on the CPU side, sampled/rendered zero-copy via
- * the multiplexer. See DRM_IOCTL_WPK_CREATE_GPU_BO in shared. On return
+ * the multiplexer. See DRM_IOCTL_KANDELO_CREATE_GPU_BO in shared. On return
  * the `format` slot carries the per-fd handle and `usage` carries the
  * stride (the 16-byte encoding is preserved). */
-#define WPK_DRM_IOCTL_CREATE_GPU_BO 0xc01064e0u  /* _IOWR('d', 0xE0, 16) */
-struct wpk_drm_gpu_bo_create {
+#define KANDELO_DRM_IOCTL_CREATE_GPU_BO 0xc01064e0u  /* _IOWR('d', 0xE0, 16) */
+struct kandelo_drm_gpu_bo_create {
     uint32_t width;
     uint32_t height;
     uint32_t format;   /* in: fourcc.  out: per-fd handle */
     uint32_t usage;    /* in: GBM_BO_USE_*.  out: stride (bytes) */
 };
 
-/* WPK_CHECK_BO_FORMAT (mirrors wasm_posix_shared::dri): EINVAL when a
+/* KANDELO_CHECK_BO_FORMAT (mirrors wasm_posix_shared::dri): EINVAL when a
  * GPU-tier bo's texture storage cannot be named by `format`. */
-#define WPK_DRM_IOCTL_CHECK_BO_FORMAT 0xc00864e4u  /* _IOWR('d', 0xE4, 8) */
-struct wpk_drm_check_bo_format { uint32_t handle, format; };
+#define KANDELO_DRM_IOCTL_CHECK_BO_FORMAT 0xc00864e4u  /* _IOWR('d', 0xE4, 8) */
+struct kandelo_drm_check_bo_format { uint32_t handle, format; };
 
 /* Kernel capabilities retain the exact open description. A real alias is
  * exposed only by APIs which promise a descriptor; rendering and cleanup do
  * not consult that recyclable name. BO capabilities independently retain
  * storage even if a caller closes its public GEM handle through another fd. */
 struct gbm_device {
-    struct wpk_drm_owner *owner;
+    struct kandelo_drm_owner *owner;
     int fd, public_fd;
     unsigned references;
     uint64_t identity;
     struct gbm_device *live_next;
 };
 
-static struct wpk_drm_mutex device_mutex = WPK_DRM_MUTEX_INITIALIZER;
+static struct kandelo_drm_mutex device_mutex = KANDELO_DRM_MUTEX_INITIALIZER;
 static struct gbm_device *live_devices;
 static uint64_t next_device_identity = 1;
 
 static int retain_device(struct gbm_device *device) {
     int retained = 0;
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     for (struct gbm_device *p = live_devices; p; p = p->live_next) {
         if (p == device && p->references != UINT_MAX) {
             ++p->references;
@@ -117,16 +117,16 @@ static int retain_device(struct gbm_device *device) {
             break;
         }
     }
-    _wpk_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_mutex_unlock(&device_mutex);
     if (!retained) errno = EINVAL;
     return retained;
 }
 
 static int retain_owned_device(struct gbm_device *device) {
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     int retained = device->references != UINT_MAX;
     if (retained) ++device->references;
-    _wpk_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_mutex_unlock(&device_mutex);
     if (!retained) errno = EOVERFLOW;
     return retained;
 }
@@ -139,25 +139,25 @@ static int retain_owned_device(struct gbm_device *device) {
 static int release_device_published(struct gbm_device *device) {
     if(!device->references)abort();
     int retired=--device->references==0;
-    if(retired)_wpk_drm_owned_defer_locked(&device->owner);
+    if(retired)_kandelo_drm_owned_defer_locked(&device->owner);
     return retired;
 }
 static void release_device(struct gbm_device *device) {
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    _wpk_drm_mutex_lock(&device_mutex);
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_owned_publication_begin();
     int retired=release_device_published(device);
-    _wpk_drm_owned_publication_end();
-    _wpk_drm_mutex_unlock(&device_mutex);
-    if(retired){free(device);_wpk_drm_owned_drain();}
+    _kandelo_drm_owned_publication_end();
+    _kandelo_drm_mutex_unlock(&device_mutex);
+    if(retired){free(device);_kandelo_drm_owned_drain();}
     pthread_setcancelstate(cancel_state,NULL);
 }
 
 /* EGL receives an opaque native handle. Resolve only our live devices;
  * neither a foreign pointer nor a recycled allocation selects an old display. */
-int _wpk_gbm_device_metadata(const void *native, int *fd, uint64_t *identity) {
+int _kandelo_gbm_device_metadata(const void *native, int *fd, uint64_t *identity) {
     int found = 0;
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     for (struct gbm_device *d = live_devices; d; d = d->live_next) {
         if (d == native) {
             *fd = d->fd;
@@ -166,31 +166,31 @@ int _wpk_gbm_device_metadata(const void *native, int *fd, uint64_t *identity) {
             break;
         }
     }
-    _wpk_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_mutex_unlock(&device_mutex);
     return found;
 }
 
-int _wpk_gbm_device_acquire_fd(const void *native, uint64_t identity) {
+int _kandelo_gbm_device_acquire_fd(const void *native, uint64_t identity) {
     int fd = -1;
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     errno = EINVAL;
     for (struct gbm_device *d = live_devices; d; d = d->live_next) {
         if (d == native && d->identity == identity) {
-            fd = _wpk_drm_owned_fd(d->owner,-1,O_CLOEXEC);
+            fd = _kandelo_drm_owned_fd(d->owner,-1,O_CLOEXEC);
             break;
         }
     }
-    _wpk_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_mutex_unlock(&device_mutex);
     return fd;
 }
 
-int _wpk_gbm_device_acquire_owner(const void *native,uint64_t identity,struct wpk_drm_owner **owner) {
+int _kandelo_gbm_device_acquire_owner(const void *native,uint64_t identity,struct kandelo_drm_owner **owner) {
     if(!owner){errno=EINVAL;return -1;}*owner=NULL;
-    _wpk_drm_mutex_lock(&device_mutex);int rc=-1;errno=EINVAL;
+    _kandelo_drm_mutex_lock(&device_mutex);int rc=-1;errno=EINVAL;
     for(struct gbm_device *d=live_devices;d;d=d->live_next)if(d==native&&d->identity==identity){
-        rc=_wpk_drm_owned_retain(d->owner);if(!rc)*owner=d->owner;break;
+        rc=_kandelo_drm_owned_retain(d->owner);if(!rc)*owner=d->owner;break;
     }
-    _wpk_drm_mutex_unlock(&device_mutex);return rc;
+    _kandelo_drm_mutex_unlock(&device_mutex);return rc;
 }
 
 struct gbm_bo {
@@ -208,16 +208,16 @@ struct gbm_bo {
     /* Every plane (drm_format_info.h); plane 0 repeats handle/stride/offset.
      * A plane's object may be another plane's or its own. */
     unsigned plane_count;
-    struct { uint32_t handle, stride, offset; struct wpk_drm_owner *owner; } planes[GBM_MAX_PLANES];
+    struct { uint32_t handle, stride, offset; struct kandelo_drm_owner *owner; } planes[GBM_MAX_PLANES];
     uint64_t modifier;        /* DRM_FORMAT_MOD_LINEAR for v1 */
     int is_gpu;               /* 1 = GPU-tier (unmappable WebGLTexture bo) */
     struct gbm_mapping *mappings;
     void *map_addr;           /* shared by this BO's active CPU map leases */
     size_t map_len;
-    struct wpk_drm_mapping mapping;
+    struct kandelo_drm_mapping mapping;
     void *user_data;
     void (*user_data_destroy)(struct gbm_bo *, void *);
-    struct wpk_drm_actor_claim callback_claim, destruction_claim;
+    struct kandelo_drm_actor_claim callback_claim, destruction_claim;
     int callback_started, retiring;
     uint64_t drain_visit_nonce;
     struct gbm_bo *retirement_next;
@@ -228,17 +228,17 @@ struct gbm_bo {
 /* Metadata registration is independent of kernel storage custody. Each
  * imported plane has a capability before registration, so removing a peer
  * cannot revoke an accepted allocation or a later recycled numeric name. */
-static struct wpk_drm_mutex handle_mutex = WPK_DRM_MUTEX_INITIALIZER;
+static struct kandelo_drm_mutex handle_mutex = KANDELO_DRM_MUTEX_INITIALIZER;
 static struct gbm_bo *live_bos, *retired_bos;
-static struct wpk_drm_actor_claim bo_drain_claim;
+static struct kandelo_drm_actor_claim bo_drain_claim;
 static _Atomic int bo_retire_pending;
 static void drain_retired_bos(void);
 static void drain_retired_surfaces(void);
 static void register_bo(struct gbm_bo *bo) {
-    _wpk_drm_mutex_lock(&handle_mutex);
+    _kandelo_drm_mutex_lock(&handle_mutex);
     bo->handle_next = live_bos;
     live_bos = bo;
-    _wpk_drm_mutex_unlock(&handle_mutex);
+    _kandelo_drm_mutex_unlock(&handle_mutex);
 }
 
 struct gbm_mapping {
@@ -246,19 +246,19 @@ struct gbm_mapping {
     uintptr_t token;
     int internal_release_pending;
 };
-static struct wpk_drm_mutex mapping_mutex = WPK_DRM_MUTEX_INITIALIZER;
+static struct kandelo_drm_mutex mapping_mutex = KANDELO_DRM_MUTEX_INITIALIZER;
 static uintptr_t next_mapping_token = 1;
 
-#define WPK_GBM_SURFACE_BO_COUNT 4
-#define WPK_GBM_SURFACE_INITIAL_BO_COUNT 2
+#define KANDELO_GBM_SURFACE_BO_COUNT 4
+#define KANDELO_GBM_SURFACE_INITIAL_BO_COUNT 2
 
 struct gbm_surface {
     struct gbm_device *dev;
     uint32_t width, height, format, flags;
-    struct gbm_bo *bos[WPK_GBM_SURFACE_BO_COUNT];
-    int in_use[WPK_GBM_SURFACE_BO_COUNT];
+    struct gbm_bo *bos[KANDELO_GBM_SURFACE_BO_COUNT];
+    int in_use[KANDELO_GBM_SURFACE_BO_COUNT];
     int public_live, window_owned, device_retired;
-    struct wpk_drm_actor_claim retirement_claim;
+    struct kandelo_drm_actor_claim retirement_claim;
     uint64_t drain_visit_nonce;
     struct gbm_surface *retirement_next;
     int back, front, pending;
@@ -267,15 +267,15 @@ struct gbm_surface {
 
 /* EGL native windows are opaque. Look up our own live handles rather than
  * interpreting another backend's pointer using the GBM structure layout. */
-static struct wpk_drm_mutex surface_mutex = WPK_DRM_MUTEX_INITIALIZER;
+static struct kandelo_drm_mutex surface_mutex = KANDELO_DRM_MUTEX_INITIALIZER;
 static struct gbm_surface *live_surfaces, *retired_surfaces;
-static struct wpk_drm_actor_claim surface_drain_claim;
+static struct kandelo_drm_actor_claim surface_drain_claim;
 static _Atomic int surface_retire_pending;
 
-int _wpk_gbm_surface_metadata(const void *window, uint32_t *width, uint32_t *height,
+int _kandelo_gbm_surface_metadata(const void *window, uint32_t *width, uint32_t *height,
                               uint32_t *format, uint32_t *flags) {
     int found = 0;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     for (struct gbm_surface *s = live_surfaces; s; s = s->live_next) {
         if (s == window && s->public_live) {
             *width = s->width;
@@ -286,12 +286,12 @@ int _wpk_gbm_surface_metadata(const void *window, uint32_t *width, uint32_t *hei
             break;
         }
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     return found;
 }
-int _wpk_gbm_surface_dimensions(const void *window, uint32_t *width, uint32_t *height) {
+int _kandelo_gbm_surface_dimensions(const void *window, uint32_t *width, uint32_t *height) {
     uint32_t format, flags;
-    return _wpk_gbm_surface_metadata(window, width, height, &format, &flags);
+    return _kandelo_gbm_surface_metadata(window, width, height, &format, &flags);
 }
 
 /* The formats a Kandelo buffer holds, and the planes and windows that can
@@ -312,8 +312,8 @@ int _wpk_gbm_surface_dimensions(const void *window, uint32_t *width, uint32_t *h
  *   change, and no texture format stores YUV planes to render into.
  * CREATE_DUMB accepts any bpp, so every format has CPU-tier (dumb) storage;
  * a YUV buffer is one dumb object holding all of its planes. */
-struct wpk_gbm_format { uint32_t fourcc; int scanout, window, render; };
-static const struct wpk_gbm_format k_formats[] = {
+struct kandelo_gbm_format { uint32_t fourcc; int scanout, window, render; };
+static const struct kandelo_gbm_format k_formats[] = {
     {DRM_FORMAT_R8, 1, 0, 1},
     {DRM_FORMAT_GR88, 1, 0, 1},
     {DRM_FORMAT_RGB565, 1, 0, 1},
@@ -336,26 +336,26 @@ static const struct wpk_gbm_format k_formats[] = {
     {DRM_FORMAT_P010, 0, 0, 0},
 };
 
-static const struct wpk_gbm_format *format_info(uint32_t fourcc) {
+static const struct kandelo_gbm_format *format_info(uint32_t fourcc) {
     for (unsigned i = 0; i < sizeof k_formats / sizeof k_formats[0]; i++)
         if (k_formats[i].fourcc == fourcc) return &k_formats[i];
     return NULL;
 }
 
 /* The memory layout of a format a Kandelo buffer holds, or NULL. */
-static const struct wpk_drm_format_info *format_layout(uint32_t fourcc) {
-    return format_info(fourcc) ? wpk_drm_format_info(fourcc) : NULL;
+static const struct kandelo_drm_format_info *format_layout(uint32_t fourcc) {
+    return format_info(fourcc) ? kandelo_drm_format_info(fourcc) : NULL;
 }
 
 /* Mesa's gbm_bo_get_bpp: bits per pixel of a packed RGB format; YUV has no
  * single value and reports 0. */
-static uint32_t layout_bpp(const struct wpk_drm_format_info *layout) {
+static uint32_t layout_bpp(const struct kandelo_drm_format_info *layout) {
     return layout->is_yuv ? 0 : layout->cpp[0] * 8;
 }
 
 /* A buffer of a sample-only (YUV) format is no render target, cursor or
  * scanout buffer. */
-static int usage_serves_format(const struct wpk_gbm_format *info, uint32_t flags) {
+static int usage_serves_format(const struct kandelo_gbm_format *info, uint32_t flags) {
     if ((flags & GBM_BO_USE_SCANOUT) && !info->scanout) return 0;
     if ((flags & (GBM_BO_USE_RENDERING | GBM_BO_USE_CURSOR)) && !info->render) return 0;
     return 1;
@@ -363,7 +363,7 @@ static int usage_serves_format(const struct wpk_gbm_format *info, uint32_t flags
 
 /* A gbm_surface exists to back an EGL window surface. */
 static int format_surface(uint32_t fourcc) {
-    const struct wpk_gbm_format *info = format_info(fourcc);
+    const struct kandelo_gbm_format *info = format_info(fourcc);
     return info && info->window;
 }
 
@@ -378,7 +378,7 @@ static int format_surface(uint32_t fourcc) {
  * compression metadata, and the host presents the scanout buffer's current
  * storage on vblanks without needing a flip, so every buffer already
  * satisfies it. */
-#define WPK_GBM_SUPPORTED_USAGE (GBM_BO_USE_SCANOUT | GBM_BO_USE_CURSOR | \
+#define KANDELO_GBM_SUPPORTED_USAGE (GBM_BO_USE_SCANOUT | GBM_BO_USE_CURSOR | \
     GBM_BO_USE_RENDERING | GBM_BO_USE_WRITE | GBM_BO_USE_LINEAR | \
     GBM_BO_USE_FRONT_RENDERING)
 
@@ -390,7 +390,7 @@ static uint32_t canonical_format(uint32_t format) {
 
 int gbm_device_get_format_modifier_plane_count(struct gbm_device *gbm,
                                                uint32_t format, uint64_t modifier) {
-    const struct wpk_drm_format_info *layout = format_layout(canonical_format(format));
+    const struct kandelo_drm_format_info *layout = format_layout(canonical_format(format));
     if (!gbm || !layout || modifier != DRM_FORMAT_MOD_LINEAR) {
         errno = EINVAL;
         return -1;
@@ -405,28 +405,28 @@ char *gbm_format_get_name(uint32_t format, struct gbm_format_name_desc *desc) {
     return desc->name;
 }
 
-static struct gbm_device *publish_owned_device(struct wpk_drm_owner *owner,int public_fd) {
+static struct gbm_device *publish_owned_device(struct kandelo_drm_owner *owner,int public_fd) {
     struct gbm_device *d=calloc(1,sizeof *d);if(!d)return NULL;
-    if(_wpk_drm_owned_retain(owner)!=0){free(d);return NULL;}
+    if(_kandelo_drm_owned_retain(owner)!=0){free(d);return NULL;}
     d->owner=owner;
-    d->fd=_wpk_drm_owned_fd(d->owner,-1,O_CLOEXEC|WPK_DRM_OWNED_BORROW_ALIAS);
-    if(d->fd<0){_wpk_drm_owned_retire(&d->owner);free(d);return NULL;}
-    _wpk_drm_mutex_lock(&device_mutex);
+    d->fd=_kandelo_drm_owned_fd(d->owner,-1,O_CLOEXEC|KANDELO_DRM_OWNED_BORROW_ALIAS);
+    if(d->fd<0){_kandelo_drm_owned_retire(&d->owner);free(d);return NULL;}
+    _kandelo_drm_mutex_lock(&device_mutex);
     if(!next_device_identity){
-        _wpk_drm_mutex_unlock(&device_mutex);_wpk_drm_owned_retire(&d->owner);free(d);errno=EOVERFLOW;return NULL;
+        _kandelo_drm_mutex_unlock(&device_mutex);_kandelo_drm_owned_retire(&d->owner);free(d);errno=EOVERFLOW;return NULL;
     }
     d->public_fd=public_fd>=0?public_fd:d->fd;d->references=1;d->identity=next_device_identity;
     next_device_identity=next_device_identity==UINT64_MAX?0:next_device_identity+1;
     d->live_next=live_devices;live_devices=d;
-    _wpk_drm_mutex_unlock(&device_mutex);return d;
+    _kandelo_drm_mutex_unlock(&device_mutex);return d;
 }
 struct gbm_device *gbm_create_device(int fd) {
     drain_retired_bos();drain_retired_surfaces();
-    struct wpk_drm_owner *owner=NULL;
-    if(_wpk_drm_owned_acquire(fd,0,&owner)!=0){_wpk_drm_owned_retire(&owner);return NULL;}
-    struct gbm_device *device=publish_owned_device(owner,fd);_wpk_drm_owned_retire(&owner);return device;
+    struct kandelo_drm_owner *owner=NULL;
+    if(_kandelo_drm_owned_acquire(fd,0,&owner)!=0){_kandelo_drm_owned_retire(&owner);return NULL;}
+    struct gbm_device *device=publish_owned_device(owner,fd);_kandelo_drm_owned_retire(&owner);return device;
 }
-struct gbm_device *_wpk_gbm_device_from_owner(struct wpk_drm_owner *owner) {
+struct gbm_device *_kandelo_gbm_device_from_owner(struct kandelo_drm_owner *owner) {
     /* Internal window allocation starts with atomic owned OPEN. Exporting a
      * raw fd and reacquiring it here would recreate the close/reuse window. */
     return publish_owned_device(owner,-1);
@@ -436,17 +436,17 @@ void gbm_device_destroy(struct gbm_device *gbm) {
     drain_retired_bos();drain_retired_surfaces();
     int retired=0,cancel_state;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     struct gbm_device **slot = &live_devices;
     while (*slot && *slot != gbm) slot = &(*slot)->live_next;
     if (*slot) {
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         *slot = gbm->live_next;
         retired=release_device_published(gbm);
-        _wpk_drm_owned_publication_end();
+        _kandelo_drm_owned_publication_end();
     }
-    _wpk_drm_mutex_unlock(&device_mutex);
-    if(retired){free(gbm);_wpk_drm_owned_drain();}
+    _kandelo_drm_mutex_unlock(&device_mutex);
+    if(retired){free(gbm);_kandelo_drm_owned_drain();}
     pthread_setcancelstate(cancel_state,NULL);
 }
 
@@ -488,15 +488,15 @@ static int modifier_usage_wants_gpu_tier(uint32_t flags) {
  * rounded up, a packed YUYV/UYVY row ending with a whole pixel pair),
  * rounded to 4 bytes like a dumb buffer's, one plane after another. Fails
  * (0) when the layout does not fit 32-bit strides and offsets. */
-static int plane_layout(const struct wpk_drm_format_info *layout, uint32_t width, uint32_t height,
+static int plane_layout(const struct kandelo_drm_format_info *layout, uint32_t width, uint32_t height,
                         uint32_t strides[3], uint32_t offsets[3], uint64_t *size) {
     uint64_t total = 0;
     for (unsigned plane = 0; plane < layout->num_planes; plane++) {
-        uint64_t stride = (wpk_drm_row_bytes(layout, width, plane) + 3) & ~(uint64_t)3;
+        uint64_t stride = (kandelo_drm_row_bytes(layout, width, plane) + 3) & ~(uint64_t)3;
         if (stride > UINT32_MAX || total > UINT32_MAX) return 0;
         strides[plane] = (uint32_t)stride;
         offsets[plane] = (uint32_t)total;
-        total += stride * wpk_drm_plane_height(layout, height, plane);
+        total += stride * kandelo_drm_plane_height(layout, height, plane);
     }
     if (total > UINT32_MAX) return 0;
     *size = total;
@@ -508,10 +508,10 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm,
                                 uint32_t format, uint32_t flags,
                                 int gpu_tier, int owned_device) {
     format = canonical_format(format);
-    const struct wpk_drm_format_info *layout = format_layout(format);
+    const struct kandelo_drm_format_info *layout = format_layout(format);
     uint32_t strides[3] = {0}, offsets[3] = {0};
     uint64_t yuv_size = 0;
-    if (!gbm || !layout || !width || !height || (flags & ~WPK_GBM_SUPPORTED_USAGE)
+    if (!gbm || !layout || !width || !height || (flags & ~KANDELO_GBM_SUPPORTED_USAGE)
         || !usage_serves_format(format_info(format), flags)
         || (layout->is_yuv && !plane_layout(layout, width, height, strides, offsets, &yuv_size))) {
         errno = EINVAL;
@@ -539,14 +539,14 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm,
      * compositor's context exists) — fall through to a CPU-tier dumb bo,
      * which BIND_FOREIGN_TEXTURE still samples via a host-side upload. */
     if (gpu_tier) {
-        struct wpk_drm_gpu_bo_create greq;
+        struct kandelo_drm_gpu_bo_create greq;
         memset(&greq, 0, sizeof(greq));
         greq.width  = width;
         greq.height = height;
         greq.format = format;
         greq.usage  = flags;
-        if (_wpk_drm_owned_ioctl(gbm->owner,WPK_DRM_IOCTL_CREATE_GPU_BO,&greq,sizeof greq,
-                NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo->planes[0].owner)==0) {
+        if (_kandelo_drm_owned_ioctl(gbm->owner,KANDELO_DRM_IOCTL_CREATE_GPU_BO,&greq,sizeof greq,
+                NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo->planes[0].owner)==0) {
             bo->handle = greq.format;   /* out: per-fd handle */
             bo->stride = greq.usage;    /* out: stride (bytes) */
             bo->size   = (uint64_t) greq.usage * height;
@@ -557,7 +557,7 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm,
             register_bo(bo);
             return bo;
         }
-        _wpk_drm_owned_retire(&bo->planes[0].owner);
+        _kandelo_drm_owned_retire(&bo->planes[0].owner);
         if (gpu_tier == 2) {
             int save = errno;
             free(bo);
@@ -581,9 +581,9 @@ static struct gbm_bo *bo_create(struct gbm_device *gbm,
         req.height = (uint32_t)((yuv_size + strides[0] - 1) / strides[0]);
         req.bpp = 8;
     }
-    if (_wpk_drm_owned_ioctl(gbm->owner,DRM_IOCTL_MODE_CREATE_DUMB,&req,sizeof req,
-            NULL,WPK_DRM_OWNED_CAPTURE_BO,&bo->planes[0].owner)<0) {
-        _wpk_drm_owned_retire(&bo->planes[0].owner);
+    if (_kandelo_drm_owned_ioctl(gbm->owner,DRM_IOCTL_MODE_CREATE_DUMB,&req,sizeof req,
+            NULL,KANDELO_DRM_OWNED_CAPTURE_BO,&bo->planes[0].owner)<0) {
+        _kandelo_drm_owned_retire(&bo->planes[0].owner);
         int save = errno;
         free(bo);
         release_device(gbm);
@@ -663,23 +663,23 @@ struct gbm_bo *gbm_bo_create_with_modifiers(struct gbm_device *gbm,
 /* A single allocation may supply several planes. Imports each own their
  * own kernel capability, even when PRIME returns the same public GEM name. */
 static void defer_plane_owners_published(struct gbm_bo *bo) {
-    struct wpk_drm_owner *released[GBM_MAX_PLANES]={0};unsigned count=0;
+    struct kandelo_drm_owner *released[GBM_MAX_PLANES]={0};unsigned count=0;
     for(unsigned plane=0;plane<GBM_MAX_PLANES;plane++){
-        struct wpk_drm_owner *owner=bo->planes[plane].owner;int repeated=0;
+        struct kandelo_drm_owner *owner=bo->planes[plane].owner;int repeated=0;
         for(unsigned i=0;i<count;i++)repeated|=released[i]==owner;
-        if(owner&&!repeated){released[count++]=owner;_wpk_drm_owned_defer_locked(&bo->planes[plane].owner);}
+        if(owner&&!repeated){released[count++]=owner;_kandelo_drm_owned_defer_locked(&bo->planes[plane].owner);}
         bo->planes[plane].owner=NULL;
     }
 }
 static void release_plane_owners(struct gbm_bo *bo) {
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     defer_plane_owners_published(bo);
-    _wpk_drm_owned_publication_end();
+    _kandelo_drm_owned_publication_end();
 }
-static int bo_ioctl(struct gbm_device *device,struct wpk_drm_owner *bo,
+static int bo_ioctl(struct gbm_device *device,struct kandelo_drm_owner *bo,
                     uint32_t request,void *body,uint32_t length) {
-    struct wpk_drm_bo_binding binding={0,bo};
-    return _wpk_drm_owned_ioctl_bo(device->owner,request,body,length,NULL,0,NULL,&binding,1);
+    struct kandelo_drm_bo_binding binding={0,bo};
+    return _kandelo_drm_owned_ioctl_bo(device->owner,request,body,length,NULL,0,NULL,&binding,1);
 }
 
 /* Import the linear planes of a dma-buf image, one fd, stride and offset
@@ -695,14 +695,14 @@ static struct gbm_bo *import_planes(struct gbm_device *gbm, unsigned count, cons
                                     uint32_t width, uint32_t height, uint32_t format,
                                     const uint32_t *strides, const uint32_t *offsets, uint32_t usage) {
     format = canonical_format(format);
-    const struct wpk_drm_format_info *layout = format_layout(format);
+    const struct kandelo_drm_format_info *layout = format_layout(format);
     if (!gbm || !width || !height || !layout || count != layout->num_planes
-        || (usage & ~WPK_GBM_SUPPORTED_USAGE) || !usage_serves_format(format_info(format), usage)) {
+        || (usage & ~KANDELO_GBM_SUPPORTED_USAGE) || !usage_serves_format(format_info(format), usage)) {
         errno = EINVAL;
         return NULL;
     }
     for (unsigned plane = 0; plane < count; plane++) {
-        if (fds[plane] < 0 || wpk_drm_row_bytes(layout, width, plane) > strides[plane]) {
+        if (fds[plane] < 0 || kandelo_drm_row_bytes(layout, width, plane) > strides[plane]) {
             errno = EINVAL;
             return NULL;
         }
@@ -716,22 +716,22 @@ static struct gbm_bo *import_planes(struct gbm_device *gbm, unsigned count, cons
     uint32_t handles[GBM_MAX_PLANES] = {0};
     int error = 0, any_gpu = 0;
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    _wpk_drm_mutex_lock(&handle_mutex);
+    _kandelo_drm_mutex_lock(&handle_mutex);
     for (unsigned plane = 0; plane < count && !error; plane++) {
         struct drm_prime_handle req = {.fd = fds[plane]};
-        struct wpk_drm_owner *prime=NULL;
-        if(_wpk_drm_owned_acquire(fds[plane],0,&prime)!=0){
-            error=errno;_wpk_drm_owned_retire(&prime);break;
+        struct kandelo_drm_owner *prime=NULL;
+        if(_kandelo_drm_owned_acquire(fds[plane],0,&prime)!=0){
+            error=errno;_kandelo_drm_owned_retire(&prime);break;
         }
-        int imported=_wpk_drm_owned_ioctl(gbm->owner,DRM_IOCTL_PRIME_FD_TO_HANDLE,&req,sizeof req,
-            prime,WPK_DRM_OWNED_CAPTURE_BO,&bo->planes[plane].owner);
-        int import_error=errno;_wpk_drm_owned_retire(&prime);
+        int imported=_kandelo_drm_owned_ioctl(gbm->owner,DRM_IOCTL_PRIME_FD_TO_HANDLE,&req,sizeof req,
+            prime,KANDELO_DRM_OWNED_CAPTURE_BO,&bo->planes[plane].owner);
+        int import_error=errno;_kandelo_drm_owned_retire(&prime);
         if(imported<0){error=import_error;break;}
         handles[plane] = req.handle;
-        struct wpk_drm_bo_info info;
-        if(_wpk_drm_owned_bo_info(bo->planes[plane].owner,&info)!=0){error=errno;break;}
+        struct kandelo_drm_bo_info info;
+        if(_kandelo_drm_owned_bo_info(bo->planes[plane].owner,&info)!=0){error=errno;break;}
         uint64_t real_size=info.size;
-        uint64_t rows = wpk_drm_plane_height(layout, height, plane);
+        uint64_t rows = kandelo_drm_plane_height(layout, height, plane);
         if ((uint64_t)strides[plane] * rows + offsets[plane] > real_size) {
             error = EINVAL;
             break;
@@ -749,8 +749,8 @@ static struct gbm_bo *import_planes(struct gbm_device *gbm, unsigned count, cons
             /* A texture has no byte addressing: a plane starts at its
              * origin or nowhere. */
             if (layout->is_yuv && offsets[plane] != 0) { error = EINVAL; break; }
-            struct wpk_drm_check_bo_format check = {.handle = req.handle, .format = layout->plane_formats[plane]};
-            if (bo_ioctl(gbm,bo->planes[plane].owner,WPK_DRM_IOCTL_CHECK_BO_FORMAT,&check,sizeof check) != 0) { error = errno; break; }
+            struct kandelo_drm_check_bo_format check = {.handle = req.handle, .format = layout->plane_formats[plane]};
+            if (bo_ioctl(gbm,bo->planes[plane].owner,KANDELO_DRM_IOCTL_CHECK_BO_FORMAT,&check,sizeof check) != 0) { error = errno; break; }
         }
         if (plane == 0) bo->is_gpu = gpu;
         any_gpu |= gpu;
@@ -759,10 +759,10 @@ static struct gbm_bo *import_planes(struct gbm_device *gbm, unsigned count, cons
     if (!error && any_gpu && (usage & GBM_BO_USE_WRITE)) error = EINVAL;
     if (error) {
         release_plane_owners(bo);
-        _wpk_drm_mutex_unlock(&handle_mutex);
+        _kandelo_drm_mutex_unlock(&handle_mutex);
         free(bo);
         release_device(gbm);
-        _wpk_drm_owned_drain();
+        _kandelo_drm_owned_drain();
         pthread_setcancelstate(cancel_state,NULL);
         errno = error;
         return NULL;
@@ -786,7 +786,7 @@ static struct gbm_bo *import_planes(struct gbm_device *gbm, unsigned count, cons
     }
     bo->handle_next = live_bos;
     live_bos = bo;
-    _wpk_drm_mutex_unlock(&handle_mutex);
+    _kandelo_drm_mutex_unlock(&handle_mutex);
     pthread_setcancelstate(cancel_state,NULL);
     return bo;
 }
@@ -838,11 +838,11 @@ struct gbm_bo *gbm_bo_import(struct gbm_device *gbm, uint32_t type,
          * with the image's format, extent and pitch (here through a PRIME
          * descriptor of the image's bo). import_plane validates the usage
          * against that storage as for any dma-buf. */
-        struct wpk_gbm_image image;
+        struct kandelo_gbm_image image;
         if (!retain_device(gbm)) return NULL;
         errno = EINVAL;
-        int exported = _wpk_egl_image_export_gbm &&
-            _wpk_egl_image_export_gbm(buffer, gbm, gbm->identity, &image) == 0;
+        int exported = _kandelo_egl_image_export_gbm &&
+            _kandelo_egl_image_export_gbm(buffer, gbm, gbm->identity, &image) == 0;
         struct gbm_bo *bo = exported && image.num_planes <= GBM_MAX_PLANES
             ? import_planes(gbm, image.num_planes, image.fds, image.width, image.height,
                             image.format, image.strides, image.offsets, flags)
@@ -894,7 +894,7 @@ static int map_bo_locked(struct gbm_bo *bo) {
     if (length > SIZE_MAX) { errno = EOVERFLOW; return -1; }
     struct drm_mode_map_dumb req = {.handle = bo->handle};
     if (bo_ioctl(bo->dev,bo->planes[0].owner,DRM_IOCTL_MODE_MAP_DUMB,&req,sizeof req) < 0) return -1;
-    if(_wpk_drm_owned_map_exact(&bo->mapping,bo->dev->owner,bo->planes[0].owner,0,length,
+    if(_kandelo_drm_owned_map_exact(&bo->mapping,bo->dev->owner,bo->planes[0].owner,0,length,
             req.offset,PROT_READ|PROT_WRITE,MAP_SHARED)!=0)return -1;
     void *addr=(void *)(uintptr_t)bo->mapping.address;
     bo->map_addr = addr;
@@ -922,10 +922,10 @@ void *gbm_bo_map(struct gbm_bo *bo,
     }
     struct gbm_mapping *mapping = calloc(1, sizeof *mapping);
     if (!mapping) { errno = ENOMEM; return NULL; }
-    _wpk_drm_mutex_lock(&mapping_mutex);
+    _kandelo_drm_mutex_lock(&mapping_mutex);
     if (!next_mapping_token || map_bo_locked(bo) < 0) {
         if (!next_mapping_token) errno = ENOMEM;
-        _wpk_drm_mutex_unlock(&mapping_mutex);
+        _kandelo_drm_mutex_unlock(&mapping_mutex);
         free(mapping);
         return NULL;
     }
@@ -949,7 +949,7 @@ void *gbm_bo_map(struct gbm_bo *bo,
         (size_t)(bo->offset + (uint64_t)y * bo->stride + x_bytes);
     *stride = bo->stride;
     *map_data = (void *)mapping->token;
-    _wpk_drm_mutex_unlock(&mapping_mutex);
+    _kandelo_drm_mutex_unlock(&mapping_mutex);
     return address;
 }
 
@@ -960,7 +960,7 @@ static int unmap_bo_locked(struct gbm_bo *bo, void *map_data) {
     struct gbm_mapping *mapping = *link;
     if (link == &bo->mappings && !mapping->next) {
         // Keep the lease and address if the kernel did not accept release.
-        if (_wpk_drm_owned_unmap_exact(&bo->mapping) < 0) return -1;
+        if (_kandelo_drm_owned_unmap_exact(&bo->mapping) < 0) return -1;
         bo->map_addr = NULL;
         bo->map_len = 0;
     }
@@ -971,9 +971,9 @@ static int unmap_bo_locked(struct gbm_bo *bo, void *map_data) {
 
 void gbm_bo_unmap(struct gbm_bo *bo, void *map_data) {
     if (!bo) { errno = EINVAL; return; }
-    _wpk_drm_mutex_lock(&mapping_mutex);
+    _kandelo_drm_mutex_lock(&mapping_mutex);
     unmap_bo_locked(bo, map_data);
-    _wpk_drm_mutex_unlock(&mapping_mutex);
+    _kandelo_drm_mutex_unlock(&mapping_mutex);
 }
 
 /* A published slot keeps BO, FILE, device and mapping custody together.
@@ -983,35 +983,35 @@ void gbm_bo_unmap(struct gbm_bo *bo, void *map_data) {
 static void finish_claimed_bo(struct gbm_bo *bo,struct gbm_bo **receiver) {
     void (*callback)(struct gbm_bo *, void *) = NULL;
     void *data = NULL;
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     bo->surface = NULL;
     if(bo->user_data_destroy&&!bo->callback_started){
-        if(!_wpk_drm_actor_try_claim_locked(&bo->callback_claim))abort();
+        if(!_kandelo_drm_actor_try_claim_locked(&bo->callback_claim))abort();
         bo->callback_started=1;callback=bo->user_data_destroy;data=bo->user_data;
-    }else if(bo->callback_started&&_wpk_drm_actor_claim_live_locked(&bo->callback_claim))abort();
-    _wpk_drm_owned_publication_end();
+    }else if(bo->callback_started&&_kandelo_drm_actor_claim_live_locked(&bo->callback_claim))abort();
+    _kandelo_drm_owned_publication_end();
     if(callback)callback(bo,data);
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     bo->user_data=NULL;bo->user_data_destroy=NULL;
-    _wpk_drm_actor_release_locked(&bo->callback_claim);
-    _wpk_drm_owned_publication_end();
-    _wpk_drm_mutex_lock(&mapping_mutex);
+    _kandelo_drm_actor_release_locked(&bo->callback_claim);
+    _kandelo_drm_owned_publication_end();
+    _kandelo_drm_mutex_lock(&mapping_mutex);
     /* Exact retirement must finish while the capsule and both source edges
      * are still globally rooted. Clearing the BO slot first would orphan an
      * inherited map; retaining only its address would endanger replacements. */
-    if(_wpk_drm_owned_unmap_exact(&bo->mapping)<0){
+    if(_kandelo_drm_owned_unmap_exact(&bo->mapping)<0){
         int error=errno;
-        _wpk_drm_mutex_unlock(&mapping_mutex);
-        _wpk_drm_owned_publication_begin();
-        _wpk_drm_actor_release_locked(&bo->destruction_claim);
-        _wpk_drm_owned_publication_end();
+        _kandelo_drm_mutex_unlock(&mapping_mutex);
+        _kandelo_drm_owned_publication_begin();
+        _kandelo_drm_actor_release_locked(&bo->destruction_claim);
+        _kandelo_drm_owned_publication_end();
         fprintf(stderr,"Kandelo GBM: exact mapping retirement failed (errno=%d); BO custody retained\n",error);
         errno=error;return;
     }
-    _wpk_drm_mutex_lock(&handle_mutex);
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&handle_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     struct gbm_device *device=bo->dev;
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     defer_plane_owners_published(bo);
     struct gbm_bo **link=&live_bos;
     while(*link&&*link!=bo)link=&(*link)->handle_next;
@@ -1026,65 +1026,65 @@ static void finish_claimed_bo(struct gbm_bo *bo,struct gbm_bo **receiver) {
         while(*retired&&*retired!=bo)retired=&(*retired)->retirement_next;
         if(!*retired)abort();*retired=bo->retirement_next;
     }
-    _wpk_drm_actor_release_locked(&bo->destruction_claim);
-    _wpk_drm_owned_publication_end();
-    _wpk_drm_mutex_unlock(&device_mutex);
-    _wpk_drm_mutex_unlock(&handle_mutex);
+    _kandelo_drm_actor_release_locked(&bo->destruction_claim);
+    _kandelo_drm_owned_publication_end();
+    _kandelo_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_mutex_unlock(&handle_mutex);
     while(bo->mappings){struct gbm_mapping *mapping=bo->mappings;bo->mappings=mapping->next;free(mapping);}
-    _wpk_drm_mutex_unlock(&mapping_mutex);
+    _kandelo_drm_mutex_unlock(&mapping_mutex);
     if(device_retired)free(device);
-    free(bo);_wpk_drm_owned_drain();
+    free(bo);_kandelo_drm_owned_drain();
 }
 static void destroy_bo_slot(struct gbm_bo **receiver) {
-    if(!_wpk_drm_actor_prepare()){
+    if(!_kandelo_drm_actor_prepare()){
         fprintf(stderr,"Kandelo GBM: cleanup scope unavailable; BO slot retained\n");return;
     }
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     struct gbm_bo *bo=*receiver;
-    int claimed=bo&&_wpk_drm_actor_try_claim_locked(&bo->destruction_claim);
-    _wpk_drm_owned_publication_end();
+    int claimed=bo&&_kandelo_drm_actor_try_claim_locked(&bo->destruction_claim);
+    _kandelo_drm_owned_publication_end();
     if(claimed)finish_claimed_bo(bo,receiver);
 }
 static void drain_retired_bos(void) {
     if(!atomic_load_explicit(&bo_retire_pending,memory_order_acquire))return;
-    if(!_wpk_drm_actor_prepare())return;
-    uint64_t visit=_wpk_owned_resource_nonce();
+    if(!_kandelo_drm_actor_prepare())return;
+    uint64_t visit=_kandelo_owned_resource_nonce();
     if(!visit){fprintf(stderr,"Kandelo GBM: retirement visit exhausted; queue retained\n");return;}
-    _wpk_drm_owned_publication_begin();
-    int claimed=_wpk_drm_actor_try_claim_locked(&bo_drain_claim);
-    _wpk_drm_owned_publication_end();if(!claimed)return;
+    _kandelo_drm_owned_publication_begin();
+    int claimed=_kandelo_drm_actor_try_claim_locked(&bo_drain_claim);
+    _kandelo_drm_owned_publication_end();if(!claimed)return;
     for(;;){
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         struct gbm_bo *bo=retired_bos;
         while(bo&&bo->drain_visit_nonce==visit)bo=bo->retirement_next;
         int entered=0;
         if(bo){
             bo->drain_visit_nonce=visit;
-            entered=_wpk_drm_actor_try_claim_locked(&bo->destruction_claim);
+            entered=_kandelo_drm_actor_try_claim_locked(&bo->destruction_claim);
         }
-        _wpk_drm_owned_publication_end();
+        _kandelo_drm_owned_publication_end();
         if(!bo)break;
         /* Selection and claim publication are inseparable. Native callbacks
          * may remove other nodes, so retain no list cursor across entry. A
          * failed actor is visited once, with no retired-ID/tombstone list. */
         if(entered)finish_claimed_bo(bo,NULL);
     }
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     if(!retired_bos)atomic_store_explicit(&bo_retire_pending,0,memory_order_release);
-    _wpk_drm_actor_release_locked(&bo_drain_claim);
-    _wpk_drm_owned_publication_end();
+    _kandelo_drm_actor_release_locked(&bo_drain_claim);
+    _kandelo_drm_owned_publication_end();
 }
 void gbm_bo_destroy(struct gbm_bo *bo) {
     if(!bo)return;
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    int prepared=_wpk_drm_actor_prepare();
-    _wpk_drm_owned_publication_begin();
+    int prepared=_kandelo_drm_actor_prepare();
+    _kandelo_drm_owned_publication_begin();
     if(!bo->retiring){bo->retiring=1;bo->retirement_next=retired_bos;retired_bos=bo;atomic_store_explicit(&bo_retire_pending,1,memory_order_release);}
     /* The queued node and this caller's stack claim publish together. A
      * drainer could otherwise free it while scope preparation still runs.
      * Failed preparation publishes custody but never dereferences it again. */
-    int claimed=prepared&&_wpk_drm_actor_try_claim_locked(&bo->destruction_claim);
-    _wpk_drm_owned_publication_end();
+    int claimed=prepared&&_kandelo_drm_actor_try_claim_locked(&bo->destruction_claim);
+    _kandelo_drm_owned_publication_end();
     if(claimed)finish_claimed_bo(bo,NULL);
     if(prepared)drain_retired_bos();
     pthread_setcancelstate(cancel_state,NULL);
@@ -1105,7 +1105,7 @@ int gbm_bo_write(struct gbm_bo *bo, const void *buf, size_t count) {
         GBM_BO_TRANSFER_WRITE, &stride, &token);
     if (!address) return -1;
     memcpy(address, buf, count);
-    _wpk_drm_mutex_lock(&mapping_mutex);
+    _kandelo_drm_mutex_lock(&mapping_mutex);
     int result = unmap_bo_locked(bo, token);
     if (result < 0) {
         for (struct gbm_mapping *mapping = bo->mappings; mapping; mapping = mapping->next) {
@@ -1115,7 +1115,7 @@ int gbm_bo_write(struct gbm_bo *bo, const void *buf, size_t count) {
             }
         }
     }
-    _wpk_drm_mutex_unlock(&mapping_mutex);
+    _kandelo_drm_mutex_unlock(&mapping_mutex);
     return result;
 }
 
@@ -1196,8 +1196,8 @@ int gbm_device_is_format_supported(struct gbm_device *gbm,
                                    uint32_t format, uint32_t flags) {
     (void) gbm;
     format = canonical_format(format);
-    const struct wpk_gbm_format *info = format_info(format);
-    if (!info || (flags & ~WPK_GBM_SUPPORTED_USAGE)) return 0;
+    const struct kandelo_gbm_format *info = format_info(format);
+    if (!info || (flags & ~KANDELO_GBM_SUPPORTED_USAGE)) return 0;
     if (flags & GBM_BO_USE_CURSOR)
         return !(flags & GBM_BO_USE_RENDERING) && format == GBM_FORMAT_ARGB8888;
     return usage_serves_format(info, flags);
@@ -1220,7 +1220,7 @@ struct gbm_surface *gbm_surface_create(struct gbm_device *gbm,
                                        uint32_t format, uint32_t flags) {
     format = canonical_format(format);
     if (!gbm || !width || !height || !format_surface(format) ||
-        (flags & ~WPK_GBM_SUPPORTED_USAGE)) {
+        (flags & ~KANDELO_GBM_SUPPORTED_USAGE)) {
         errno = EINVAL;
         return NULL;
     }
@@ -1238,7 +1238,7 @@ struct gbm_surface *gbm_surface_create(struct gbm_device *gbm,
     s->flags  = flags;
     s->public_live = 1;
     s->back = s->front = s->pending = -1;
-    for (int i = 0; i < WPK_GBM_SURFACE_INITIAL_BO_COUNT; i++) {
+    for (int i = 0; i < KANDELO_GBM_SURFACE_INITIAL_BO_COUNT; i++) {
         s->bos[i] = surface_alloc_bo(s, usage_wants_gpu_tier(flags));
         if (!s->bos[i]) {
             int save = errno;
@@ -1252,10 +1252,10 @@ struct gbm_surface *gbm_surface_create(struct gbm_device *gbm,
             return NULL;
         }
     }
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     s->live_next = live_surfaces;
     live_surfaces = s;
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     return s;
 }
 
@@ -1294,15 +1294,15 @@ static struct gbm_surface *find_surface_locked(const void *window) {
  * before any metadata effect. Fold withdrawal/release into the same guarded
  * publication as queue custody, rather than leaving a dead live-list node. */
 static struct gbm_surface *retire_surface_locked(struct gbm_surface *s,int prepared,
-    int withdraw_public,int withdraw_window,struct gbm_bo *release_bo,struct wpk_gbm_front_hold *consume) {
+    int withdraw_public,int withdraw_window,struct gbm_bo *release_bo,struct kandelo_gbm_front_hold *consume) {
     int retire=(!s->public_live||withdraw_public)&&(!s->window_owned||withdraw_window);
-    for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)
+    for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)
         if(s->in_use[i]&&s->bos[i]!=release_bo)retire=0;
-    if(retire)_wpk_drm_mutex_lock(&device_mutex);
-    _wpk_drm_owned_publication_begin();
+    if(retire)_kandelo_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_owned_publication_begin();
     if(withdraw_public)s->public_live=0;
     if(withdraw_window){s->window_owned=0;s->back=s->front=s->pending=-1;}
-    if(release_bo)for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)
+    if(release_bo)for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)
         if(s->bos[i]==release_bo){s->in_use[i]=0;break;}
     if(consume){consume->surface=NULL;consume->bo=NULL;}
     if(retire){
@@ -1312,27 +1312,27 @@ static struct gbm_surface *retire_surface_locked(struct gbm_surface *s,int prepa
         s->device_retired=release_device_published(s->dev);
         s->retirement_next=retired_surfaces;retired_surfaces=s;
         atomic_store_explicit(&surface_retire_pending,1,memory_order_release);
-        if(prepared&&!_wpk_drm_actor_try_claim_locked(&s->retirement_claim))abort();
+        if(prepared&&!_kandelo_drm_actor_try_claim_locked(&s->retirement_claim))abort();
     }
-    _wpk_drm_owned_publication_end();
-    if(retire)_wpk_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_owned_publication_end();
+    if(retire)_kandelo_drm_mutex_unlock(&device_mutex);
     return retire&&prepared?s:NULL;
 }
 
 static void finish_claimed_surface(struct gbm_surface *s) {
-    for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)destroy_bo_slot(&s->bos[i]);
-    _wpk_drm_owned_publication_begin();
-    for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)if(s->bos[i]){
-        _wpk_drm_actor_release_locked(&s->retirement_claim);
-        _wpk_drm_owned_publication_end();return;
+    for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)destroy_bo_slot(&s->bos[i]);
+    _kandelo_drm_owned_publication_begin();
+    for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)if(s->bos[i]){
+        _kandelo_drm_actor_release_locked(&s->retirement_claim);
+        _kandelo_drm_owned_publication_end();return;
     }
     struct gbm_surface **link=&retired_surfaces;
     while(*link&&*link!=s)link=&(*link)->retirement_next;
     if(!*link)abort();*link=s->retirement_next;
     if(!retired_surfaces)atomic_store_explicit(&surface_retire_pending,0,memory_order_release);
     if(s->device_retired)free(s->dev);
-    _wpk_drm_actor_release_locked(&s->retirement_claim);
-    free(s);_wpk_drm_owned_publication_end();_wpk_drm_owned_drain();
+    _kandelo_drm_actor_release_locked(&s->retirement_claim);
+    free(s);_kandelo_drm_owned_publication_end();_kandelo_drm_owned_drain();
 }
 /* Eligible callers publish their stack claim before dropping surface_mutex.
  * A preparation failure returns NULL after queue publication: another actor
@@ -1344,40 +1344,40 @@ static void free_surface(struct gbm_surface *s) {
 static void drain_retired_surfaces(void) {
     if(!atomic_load_explicit(&surface_retire_pending,memory_order_acquire))return;
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    if(!_wpk_drm_actor_prepare()){pthread_setcancelstate(cancel_state,NULL);return;}
-    uint64_t visit=_wpk_owned_resource_nonce();
+    if(!_kandelo_drm_actor_prepare()){pthread_setcancelstate(cancel_state,NULL);return;}
+    uint64_t visit=_kandelo_owned_resource_nonce();
     if(!visit){fprintf(stderr,"Kandelo GBM: surface retirement visit exhausted; ring retained\n");pthread_setcancelstate(cancel_state,NULL);return;}
-    _wpk_drm_owned_publication_begin();
-    int entered=_wpk_drm_actor_try_claim_locked(&surface_drain_claim);
-    _wpk_drm_owned_publication_end();
+    _kandelo_drm_owned_publication_begin();
+    int entered=_kandelo_drm_actor_try_claim_locked(&surface_drain_claim);
+    _kandelo_drm_owned_publication_end();
     if(entered){
         for(;;){
-            _wpk_drm_owned_publication_begin();
+            _kandelo_drm_owned_publication_begin();
             struct gbm_surface *s=retired_surfaces;
             while(s&&s->drain_visit_nonce==visit)s=s->retirement_next;
             int claimed=0;
-            if(s){s->drain_visit_nonce=visit;claimed=_wpk_drm_actor_try_claim_locked(&s->retirement_claim);}
-            _wpk_drm_owned_publication_end();
+            if(s){s->drain_visit_nonce=visit;claimed=_kandelo_drm_actor_try_claim_locked(&s->retirement_claim);}
+            _kandelo_drm_owned_publication_end();
             if(!s)break;
             if(claimed)finish_claimed_surface(s);
         }
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         if(!retired_surfaces)atomic_store_explicit(&surface_retire_pending,0,memory_order_release);
-        _wpk_drm_actor_release_locked(&surface_drain_claim);
-        _wpk_drm_owned_publication_end();
+        _kandelo_drm_actor_release_locked(&surface_drain_claim);
+        _kandelo_drm_owned_publication_end();
     }
     pthread_setcancelstate(cancel_state,NULL);
 }
 
-static void surface_frame(struct gbm_surface *s, int index, struct wpk_gbm_frame *frame) {
+static void surface_frame(struct gbm_surface *s, int index, struct kandelo_gbm_frame *frame) {
     struct gbm_bo *bo = s->bos[index];
-    *frame = (struct wpk_gbm_frame){s->dev->fd, bo->handle, s->width, s->height,
+    *frame = (struct kandelo_gbm_frame){s->dev->fd, bo->handle, s->width, s->height,
         bo->format, bo->stride,s->dev->owner,bo->planes[0].owner};
 }
-int _wpk_gbm_window_acquire(const void *window, void **lease, struct wpk_gbm_frame *frame) {
-    struct gbm_bo *replaced[WPK_GBM_SURFACE_BO_COUNT] = {0};
+int _kandelo_gbm_window_acquire(const void *window, void **lease, struct kandelo_gbm_frame *frame) {
+    struct gbm_bo *replaced[KANDELO_GBM_SURFACE_BO_COUNT] = {0};
     int accepted = 0;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = find_surface_locked(window);
     if (!s || !s->public_live) errno = EINVAL;
     else if (s->window_owned) errno = EBUSY;
@@ -1387,7 +1387,7 @@ int _wpk_gbm_window_acquire(const void *window, void **lease, struct wpk_gbm_fra
         /* Pick any unlocked slot. Replacing an unexposed CPU allocation is
          * safe; failure leaves every existing slot and owner unchanged. */
         errno = EBUSY;
-        for (int i = 0; i < WPK_GBM_SURFACE_BO_COUNT; ++i) {
+        for (int i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; ++i) {
             if (s->in_use[i]) continue;
             struct gbm_bo *bo = s->bos[i];
             if (!bo || !bo->is_gpu) {
@@ -1406,21 +1406,21 @@ int _wpk_gbm_window_acquire(const void *window, void **lease, struct wpk_gbm_fra
         }
         if (!accepted && !errno) errno = EBUSY;
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
-    for (unsigned i = 0; i < WPK_GBM_SURFACE_BO_COUNT; ++i)
+    _kandelo_drm_mutex_unlock(&surface_mutex);
+    for (unsigned i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; ++i)
         if (replaced[i]) { replaced[i]->surface = NULL; gbm_bo_destroy(replaced[i]); }
     return accepted;
 }
-int _wpk_gbm_window_prepare(void *lease, struct wpk_gbm_frame *frame) {
+int _kandelo_gbm_window_prepare(void *lease, struct kandelo_gbm_frame *frame) {
     int accepted = 0;
     struct gbm_bo *replaced = NULL;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = find_surface_locked(lease);
     if (!s || !s->window_owned || s->pending >= 0) errno = EINVAL;
     else {
         errno = EBUSY;
         int gpu = !(s->flags & (GBM_BO_USE_WRITE | GBM_BO_USE_LINEAR | GBM_BO_USE_CURSOR));
-        for (int i = 0; i < WPK_GBM_SURFACE_BO_COUNT; ++i) {
+        for (int i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; ++i) {
             if (i == s->back || i == s->front || s->in_use[i]) continue;
             struct gbm_bo *bo = s->bos[i];
             if (!bo || bo->is_gpu != gpu) {
@@ -1435,36 +1435,36 @@ int _wpk_gbm_window_prepare(void *lease, struct wpk_gbm_frame *frame) {
             break;
         }
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     if (replaced) { replaced->surface = NULL; gbm_bo_destroy(replaced); }
     return accepted;
 }
-void _wpk_gbm_window_finish(void *lease, int accepted) {
-    _wpk_drm_mutex_lock(&surface_mutex);
+void _kandelo_gbm_window_finish(void *lease, int accepted) {
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = find_surface_locked(lease);
     if (s && s->window_owned && s->pending >= 0) {
         if (accepted) s->front = s->pending;
         s->pending = -1;
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
 }
 /* Keep the removed ring in the caller's published continuation until every
  * BO slot has transferred exact custody. Clearing only the live lease before
  * the old free_surface loop would strand the rest if another thread forks. */
-static void retire_surface_pending(struct wpk_gbm_window_retirement *state, int destroy_public) {
+static void retire_surface_pending(struct kandelo_gbm_window_retirement *state, int destroy_public) {
     if (!state) abort();
     int cancel_state; pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = state->live ? find_surface_locked(state->live) : NULL;
     if (state->live && state->retired) abort();
     if (state->live) {
-        if (s) _wpk_drm_mutex_lock(&device_mutex);
-        _wpk_drm_owned_publication_begin();
+        if (s) _kandelo_drm_mutex_lock(&device_mutex);
+        _kandelo_drm_owned_publication_begin();
         if (s) {
             if (destroy_public) s->public_live = 0;
             else { s->window_owned = 0; s->back = s->front = s->pending = -1; }
             int retire = !s->public_live && !s->window_owned;
-            for (unsigned i = 0; i < WPK_GBM_SURFACE_BO_COUNT; i++)
+            for (unsigned i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; i++)
                 if (s->in_use[i]) retire = 0;
             if (retire) {
                 struct gbm_surface **link = &live_surfaces;
@@ -1475,64 +1475,64 @@ static void retire_surface_pending(struct wpk_gbm_window_retirement *state, int 
             }
         }
         state->live = NULL;
-        _wpk_drm_owned_publication_end();
-        if (s) _wpk_drm_mutex_unlock(&device_mutex);
+        _kandelo_drm_owned_publication_end();
+        if (s) _kandelo_drm_mutex_unlock(&device_mutex);
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     s = state->retired;
     if (s) {
-        for (unsigned i = 0; i < WPK_GBM_SURFACE_BO_COUNT; i++) destroy_bo_slot(&s->bos[i]);
-        for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)if(s->bos[i]){
+        for (unsigned i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; i++) destroy_bo_slot(&s->bos[i]);
+        for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)if(s->bos[i]){
             pthread_setcancelstate(cancel_state,NULL);return;
         }
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         if (s->device_retired) free(s->dev);
         state->retired = NULL; free(s);
-        _wpk_drm_owned_publication_end();
-        _wpk_drm_owned_drain();
+        _kandelo_drm_owned_publication_end();
+        _kandelo_drm_owned_drain();
     }
     pthread_setcancelstate(cancel_state, NULL);
 }
-void _wpk_gbm_window_release_pending(struct wpk_gbm_window_retirement *state) {
+void _kandelo_gbm_window_release_pending(struct kandelo_gbm_window_retirement *state) {
     retire_surface_pending(state, 0);
 }
-void _wpk_gbm_surface_destroy_pending(struct wpk_gbm_window_retirement *state) {
+void _kandelo_gbm_surface_destroy_pending(struct kandelo_gbm_window_retirement *state) {
     retire_surface_pending(state, 1);
 }
 /* Slot consumption and the public device edge are inseparable. Otherwise a
  * fork after withdrawal could retain a pointer to an already consumed device,
  * or lose the only actor that should finish its last FILE reference. */
-void _wpk_gbm_device_destroy_pending(struct gbm_device **receiver) {
+void _kandelo_gbm_device_destroy_pending(struct gbm_device **receiver) {
     if (!receiver) abort();
     int cancel_state; pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
-    _wpk_drm_mutex_lock(&device_mutex);
+    _kandelo_drm_mutex_lock(&device_mutex);
     struct gbm_device *device = *receiver;
     struct gbm_device **link = &live_devices;
     while (*link && *link != device) link = &(*link)->live_next;
-    _wpk_drm_owned_publication_begin();
+    _kandelo_drm_owned_publication_begin();
     if (device && *link) {
         *link = device->live_next;
         if (release_device_published(device)) free(device);
     }
     *receiver = NULL;
-    _wpk_drm_owned_publication_end();
-    _wpk_drm_mutex_unlock(&device_mutex);
-    _wpk_drm_owned_drain();
+    _kandelo_drm_owned_publication_end();
+    _kandelo_drm_mutex_unlock(&device_mutex);
+    _kandelo_drm_owned_drain();
     pthread_setcancelstate(cancel_state, NULL);
 }
-void _wpk_gbm_window_release(void *lease) {
+void _kandelo_gbm_window_release(void *lease) {
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    int prepared=_wpk_drm_actor_prepare();
-    _wpk_drm_mutex_lock(&surface_mutex);
+    int prepared=_kandelo_drm_actor_prepare();
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s=find_surface_locked(lease),*retired=NULL;
     if(s&&s->window_owned)retired=retire_surface_locked(s,prepared,0,1,NULL,NULL);
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     free_surface(retired);pthread_setcancelstate(cancel_state,NULL);
 }
 
 struct gbm_bo *gbm_surface_lock_front_buffer(struct gbm_surface *window) {
     struct gbm_bo *bo = NULL;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = find_surface_locked(window);
     if (s && s->public_live && s->front >= 0) {
         int index = s->front;
@@ -1540,76 +1540,76 @@ struct gbm_bo *gbm_surface_lock_front_buffer(struct gbm_surface *window) {
         s->in_use[index] = 1;
         bo = s->bos[index];
     } else errno = EINVAL;
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     return bo;
 }
 void gbm_surface_release_buffer(struct gbm_surface *window,struct gbm_bo *bo) {
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s=find_surface_locked(window);
     if(s&&bo){
         if(!s->public_live&&!s->window_owned){
             int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-            int prepared=_wpk_drm_actor_prepare();
+            int prepared=_kandelo_drm_actor_prepare();
             struct gbm_surface *retired=retire_surface_locked(s,prepared,0,0,bo,NULL);
-            _wpk_drm_mutex_unlock(&surface_mutex);
+            _kandelo_drm_mutex_unlock(&surface_mutex);
             free_surface(retired);pthread_setcancelstate(cancel_state,NULL);return;
         }
         /* Ordinary frame release keeps the existing metadata-only path; no
          * queue scan, actor preparation or cancellation work runs here. */
-        for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)
+        for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)
             if(s->bos[i]==bo){s->in_use[i]=0;break;}
     }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
 }
 
-int _wpk_gbm_surface_release_buffer_pending(struct wpk_gbm_front_hold *hold) {
+int _kandelo_gbm_surface_release_buffer_pending(struct kandelo_gbm_front_hold *hold) {
     if(!hold){errno=EINVAL;return -1;}
     if(!hold->surface&&!hold->bo)return 0;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s=find_surface_locked(hold->surface);
-    unsigned slot=WPK_GBM_SURFACE_BO_COUNT;
-    if(s&&hold->bo)for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)
+    unsigned slot=KANDELO_GBM_SURFACE_BO_COUNT;
+    if(s&&hold->bo)for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)
         if(s->bos[i]==hold->bo&&s->in_use[i]){slot=i;break;}
-    if(slot==WPK_GBM_SURFACE_BO_COUNT){
-        _wpk_drm_mutex_unlock(&surface_mutex);
+    if(slot==KANDELO_GBM_SURFACE_BO_COUNT){
+        _kandelo_drm_mutex_unlock(&surface_mutex);
         fprintf(stderr,"Kandelo GBM: invalid pending front hold; custody retained\n");errno=EINVAL;return -1;
     }
     int retire=!s->public_live&&!s->window_owned;
-    for(unsigned i=0;i<WPK_GBM_SURFACE_BO_COUNT;i++)if(i!=slot&&s->in_use[i])retire=0;
+    for(unsigned i=0;i<KANDELO_GBM_SURFACE_BO_COUNT;i++)if(i!=slot&&s->in_use[i])retire=0;
     if(!retire){
         /* A live public/window/other-front owner retains the ring. Release is
          * metadata only: no actor allocation, queue scan or device request. */
-        _wpk_drm_owned_publication_begin();
+        _kandelo_drm_owned_publication_begin();
         s->in_use[slot]=0;hold->surface=NULL;hold->bo=NULL;
-        _wpk_drm_owned_publication_end();_wpk_drm_mutex_unlock(&surface_mutex);return 0;
+        _kandelo_drm_owned_publication_end();_kandelo_drm_mutex_unlock(&surface_mutex);return 0;
     }
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    int prepared=_wpk_drm_actor_prepare();
+    int prepared=_kandelo_drm_actor_prepare();
     /* Clearing the capsule before release loses cleanup intent at fork;
      * clearing it afterwards replays a stale BO if userdata exits its thread.
      * Transfer the exact in_use hold and ring actor in one publication. */
     struct gbm_surface *retired=retire_surface_locked(s,prepared,0,0,hold->bo,hold);
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     free_surface(retired);pthread_setcancelstate(cancel_state,NULL);return 0;
 }
 
 int gbm_surface_has_free_buffers(struct gbm_surface *window) {
     int available = 0;
-    _wpk_drm_mutex_lock(&surface_mutex);
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s = find_surface_locked(window);
     if (s && s->public_live)
-        for (unsigned i = 0; i < WPK_GBM_SURFACE_BO_COUNT; ++i)
+        for (unsigned i = 0; i < KANDELO_GBM_SURFACE_BO_COUNT; ++i)
             if (!s->in_use[i] && (int)i != s->back && (int)i != s->front) { available = 1; break; }
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     return available;
 }
 void gbm_surface_destroy(struct gbm_surface *window) {
     drain_retired_surfaces();
     int cancel_state;pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel_state);
-    int prepared=_wpk_drm_actor_prepare();
-    _wpk_drm_mutex_lock(&surface_mutex);
+    int prepared=_kandelo_drm_actor_prepare();
+    _kandelo_drm_mutex_lock(&surface_mutex);
     struct gbm_surface *s=find_surface_locked(window),*retired=NULL;
     if(s&&s->public_live)retired=retire_surface_locked(s,prepared,1,0,NULL,NULL);
-    _wpk_drm_mutex_unlock(&surface_mutex);
+    _kandelo_drm_mutex_unlock(&surface_mutex);
     free_surface(retired);pthread_setcancelstate(cancel_state,NULL);
 }

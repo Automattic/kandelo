@@ -47,7 +47,7 @@
 #include <xkbcommon/xkbcommon-names.h>
 
 #include <kwl.h>
-#include <wpkdraw/wpkfont.h>
+#include <kandelodraw/kandelofont.h>
 
 #define KWL_SOCKET_PATH "/tmp/wayland-0"
 /* Three buffers: the one on screen, the one just committed (released once
@@ -106,7 +106,7 @@ struct kwl_window {
     /* wl_output.scale: device pixels per logical unit. The buffers are this
      * many times larger on each axis and wl_surface.set_buffer_scale tells
      * the compositor so; everything the app sees stays logical, because
-     * libwpkdraw scales each primitive on the way in. */
+     * libkandelodraw scales each primitive on the way in. */
     int scale;
     int out_pw, out_ph;   /* wl_output.mode, device pixels (0 = not reported) */
     int configured;
@@ -118,7 +118,7 @@ struct kwl_window {
     struct gbm_device *gbm;
     struct kwl_buffer bufs[KWL_NUM_BUFFERS];
     int back_index;
-    struct wpk_surface back;   /* stable handle re-pointed on each swap */
+    struct kandelo_surface back;   /* stable handle re-pointed on each swap */
 
     /* xkb keyboard state. */
     struct xkb_context *xkb_ctx;
@@ -588,9 +588,9 @@ static void kwl_buffer_fini(struct kwl_buffer *b) {
 
 /* The app's drawable: the buffer rows below the titlebar (all rows under
  * server-side decoration, where tb_h is 0). */
-static struct wpk_surface content_view(struct kwl_window *w,
+static struct kandelo_surface content_view(struct kwl_window *w,
                                        struct kwl_buffer *b) {
-    return wpk_surface_wrap(
+    return kandelo_surface_wrap(
         b->pixels + (size_t)(w->tb_h * w->scale) * (b->stride / 4),
         w->w, w->h, b->stride);
 }
@@ -598,28 +598,28 @@ static struct wpk_surface content_view(struct kwl_window *w,
 /* Draw the CSD titlebar into one buffer. Called once per buffer at window
  * creation; the app never touches those rows, so no redraws are needed. */
 static void draw_titlebar(struct kwl_window *w, struct kwl_buffer *b,
-                          const char *title, struct wpk_font *font) {
-    struct wpk_surface bar =
-        wpk_surface_wrap(b->pixels, w->w, KWL_TITLEBAR_H, b->stride);
-    wpk_clear(&bar, WPK_RGB(0x2a, 0x30, 0x40));
+                          const char *title, struct kandelo_font *font) {
+    struct kandelo_surface bar =
+        kandelo_surface_wrap(b->pixels, w->w, KWL_TITLEBAR_H, b->stride);
+    kandelo_clear(&bar, KANDELO_RGB(0x2a, 0x30, 0x40));
     /* 1px seam between titlebar and content. */
-    wpk_rect(&bar, 0, KWL_TITLEBAR_H - 1, w->w, 1, WPK_RGB(0x1c, 0x20, 0x2c));
+    kandelo_rect(&bar, 0, KWL_TITLEBAR_H - 1, w->w, 1, KANDELO_RGB(0x1c, 0x20, 0x2c));
 
     if (font && title) {
         int baseline =
-            (KWL_TITLEBAR_H + wpk_font_ascent_px(font)) / 2 - 1;
-        wpk_text(&bar, font, 10, baseline, title, WPK_RGB(0xd8, 0xdd, 0xe8));
+            (KWL_TITLEBAR_H + kandelo_font_ascent_px(font)) / 2 - 1;
+        kandelo_text(&bar, font, 10, baseline, title, KANDELO_RGB(0xd8, 0xdd, 0xe8));
     }
 
     /* Close box: a subtle plate with an X. */
     int bx = w->w - KWL_TB_CLOSE_MARGIN - KWL_TB_CLOSE_SZ;
     int by = (KWL_TITLEBAR_H - KWL_TB_CLOSE_SZ) / 2;
-    wpk_rect(&bar, bx, by, KWL_TB_CLOSE_SZ, KWL_TB_CLOSE_SZ,
-             WPK_RGB(0x3d, 0x34, 0x3c));
+    kandelo_rect(&bar, bx, by, KWL_TB_CLOSE_SZ, KWL_TB_CLOSE_SZ,
+             KANDELO_RGB(0x3d, 0x34, 0x3c));
     for (int i = 4; i < KWL_TB_CLOSE_SZ - 4; i++) {
-        wpk_pixel(&bar, bx + i, by + i, WPK_RGB(0xe8, 0xb0, 0xb8));
-        wpk_pixel(&bar, bx + KWL_TB_CLOSE_SZ - 1 - i, by + i,
-                  WPK_RGB(0xe8, 0xb0, 0xb8));
+        kandelo_pixel(&bar, bx + i, by + i, KANDELO_RGB(0xe8, 0xb0, 0xb8));
+        kandelo_pixel(&bar, bx + KWL_TB_CLOSE_SZ - 1 - i, by + i,
+                  KANDELO_RGB(0xe8, 0xb0, 0xb8));
     }
 }
 
@@ -657,7 +657,7 @@ static struct kwl_window *kwl_open(void) {
 
     /* wl_output.scale has arrived. Publish it before the caller creates any
      * buffer, font or surface, because each captures the scale at creation. */
-    wpk_set_scale(win->scale);
+    kandelo_set_scale(win->scale);
 
     if (!win->compositor || !win->shm || !win->seat) goto fail;
     if (win->wm_base)
@@ -770,10 +770,10 @@ struct kwl_window *kwl_window_create(const char *title, int w, int h) {
     /* Decorate both buffers once (skipped under SSD, tb_h 0); the app only
      * ever draws the content. */
     if (win->tb_h > 0) {
-        struct wpk_font *tb_font = wpk_font_load_default(KWL_TB_FONT_PX);
+        struct kandelo_font *tb_font = kandelo_font_load_default(KWL_TB_FONT_PX);
         for (int i = 0; i < KWL_NUM_BUFFERS; i++)
             draw_titlebar(win, &win->bufs[i], title, tb_font);
-        if (tb_font) wpk_font_destroy(tb_font);
+        if (tb_font) kandelo_font_destroy(tb_font);
     }
     return win;
 
@@ -853,7 +853,7 @@ void kwl_window_destroy(struct kwl_window *win) {
     free(win);
 }
 
-struct wpk_surface *kwl_window_surface(struct kwl_window *win) {
+struct kandelo_surface *kwl_window_surface(struct kwl_window *win) {
     return &win->back;
 }
 
@@ -871,10 +871,10 @@ static void kwl_apply_resize(struct kwl_window *w, int cw, int ch) {
         if (kwl_buffer_init(w, &w->bufs[i]) != 0) return;   /* OOM: leave broken */
 
     if (w->tb_h > 0) {
-        struct wpk_font *tb_font = wpk_font_load_default(KWL_TB_FONT_PX);
+        struct kandelo_font *tb_font = kandelo_font_load_default(KWL_TB_FONT_PX);
         for (int i = 0; i < KWL_NUM_BUFFERS; i++)
             draw_titlebar(w, &w->bufs[i], w->title, tb_font);
-        if (tb_font) wpk_font_destroy(tb_font);
+        if (tb_font) kandelo_font_destroy(tb_font);
     }
 
     w->back_index = 0;

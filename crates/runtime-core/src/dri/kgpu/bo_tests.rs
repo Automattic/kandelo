@@ -51,7 +51,7 @@ fn gpu_bo<H: HostIO>(f: &mut Fixture<H>, fd: i32, format: u32) -> (u32, BoId) {
     for (i, v) in [4u32, 4, format, 5].into_iter().enumerate() {
         buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    ioctl(f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
+    ioctl(f, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &mut buf).unwrap();
     let handle = u32_at(&buf, 8);
     let proc = f.table.get(f.pid).unwrap();
     let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
@@ -513,7 +513,7 @@ fn sized_bo<H: HostIO>(f: &mut Fixture<H>, fd: i32, width: u32, height: u32) -> 
     for (i, v) in [width, height, DRM_FORMAT_ARGB8888, 5].into_iter().enumerate() {
         buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    ioctl(f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf)
+    ioctl(f, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &mut buf)
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn kgpu_bo_budget_is_enomem_until_storage_is_released() {
         for (i, v) in [max, max, DRM_FORMAT_ARGB8888, 5].into_iter().enumerate() {
             buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
-        ioctl(&mut f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
+        ioctl(&mut f, fd, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &mut buf).unwrap();
         handles.push(u32_at(&buf, 8));
     }
     assert_eq!(sized_bo(&mut f, fd, max, max), Err(Errno::ENOMEM));

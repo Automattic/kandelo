@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build libkwl.a (a tiny Wayland toolkit over libwayland-client) and install
-# it into a wasm32 sysroot. Like wpkdraw, libkwl is in-tree source with no
+# it into a wasm32 sysroot. Like kandelodraw, libkwl is in-tree source with no
 # upstream tarball, so it is NOT a `cargo xtask build-deps` package (the
 # resolver only walks packages/registry/). It is built inline by
 # scripts/build-programs.sh, and can also be run by hand:
@@ -15,7 +15,7 @@
 # XDG_SHELL_INCLUDE must point at the directory holding the generated
 # xdg-shell-client-protocol.h (scripts/build-programs.sh generates it into
 # local-binaries/wlcompositor-gen with wayland-scanner). The wayland /
-# xkbcommon / gbm / wpkdraw headers resolve off <sysroot>/include.
+# xkbcommon / gbm / kandelodraw headers resolve off <sysroot>/include.
 #
 # It installs:
 #     <sysroot>/lib/libkwl.a
@@ -31,7 +31,7 @@ XDG_SHELL_INCLUDE="${XDG_SHELL_INCLUDE:?set XDG_SHELL_INCLUDE to the wlcomposito
 WORK="${BUILD_DIR:-$SRC_ROOT/build}"
 mkdir -p "$WORK"
 
-# Compile flags for a wasm32 static archive — same shape as wpkdraw's
+# Compile flags for a wasm32 static archive — same shape as kandelodraw's
 # build.sh (no link flags; these .o files archive into libkwl.a and get
 # linked into the consumer by build-programs.sh). -matomics/-mbulk-memory
 # keep them ABI-compatible with the threaded final link.

@@ -82,7 +82,7 @@ int main(void) {
         _exit(1);
     }
 
-    /* event0 = "wpk virtual keyboard". add_device runs the whole accept
+    /* event0 = "Kandelo virtual keyboard". add_device runs the whole accept
      * chain; NULL means the device was rejected (bad st_rdev, missing
      * ID_INPUT tags, or an empty capability set). */
     struct libinput_device *dev =

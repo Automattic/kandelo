@@ -283,14 +283,14 @@ pub(crate) enum NativeKind {
 /// per live `gbm_device`, or a Wayland display (EGL_KHR_platform_wayland,
 /// Task 10) per live `wl_display`, each by its identity, with its own
 /// initialized state. A GBM display holds the driver's alias of the
-/// device's DRM file (`_wpk_gbm_device_acquire_fd`), through which its
+/// device's DRM file (`_kandelo_gbm_device_acquire_fd`), through which its
 /// window frames are listed (ruling G9); a Wayland display needs none,
 /// since libwayland-egl's frames are listed with their own file.
 pub(crate) struct NativeDisplay {
     pub(crate) kind: NativeKind,
     pub(crate) native: usize,
     pub(crate) identity: u64,
-    /// The GBM device's own fd, as `_wpk_gbm_device_metadata` reported it:
+    /// The GBM device's own fd, as `_kandelo_gbm_device_metadata` reported it:
     /// a window's frames must come from that file. -1 on Wayland.
     pub(crate) device_fd: i32,
     pub(crate) alias: Option<i32>,

@@ -1079,7 +1079,7 @@ What follows describes the compositor as built.
   ioctls. Input arrives through the real libinput stack (libevdev on
   `/dev/input/event*`).
 - **wlclock** — an animated analog clock (paced by `poll` timeouts;
-  hands/ticks drawn with wpkdraw's anti-aliased primitives).
+  hands/ticks drawn with kandelodraw's anti-aliased primitives).
 - **wlpaint** — a pointer-driven painting canvas.
 - **wlterm** — a libkwl VT100 terminal running a forkpty'd `sh` (bash, as in every Kandelo image).
 
@@ -1152,18 +1152,18 @@ The compositor still sends a 0×0 physical size in `wl_output.geometry`
 (see foot below), so the DPI only reaches clients as the integer scale.
 
 The desktop's own clients honour it, and none of them had to change to.
-libwpkdraw carries the scale instead: `wpk_set_scale()` is a
-process-wide setting that `wpk_surface_wrap()` and
-`wpk_font_load_default()` capture at call time, every primitive
+libkandelodraw carries the scale instead: `kandelo_set_scale()` is a
+process-wide setting that `kandelo_surface_wrap()` and
+`kandelo_font_load_default()` capture at call time, every primitive
 multiplies its logical coordinates by it, and glyphs are rasterized at
-`px * scale` rather than magnified. Metrics — `wpk_text_width()`,
-`wpk_font_ascent_px()` — stay logical, so an app's layout is untouched.
-libkwl reads `wl_output.scale`, calls `wpk_set_scale()` before any
+`px * scale` rather than magnified. Metrics — `kandelo_text_width()`,
+`kandelo_font_ascent_px()` — stay logical, so an app's layout is untouched.
+libkwl reads `wl_output.scale`, calls `kandelo_set_scale()` before any
 buffer or font exists, allocates its wl_shm buffers at
 `logical × scale`, and sends `wl_surface.set_buffer_scale`. wlterm,
 wlclock, wlpaint, klauncher and notify-send are sharp on a HiDPI pane
 without a single changed coordinate. wlcompositor never calls
-`wpk_set_scale()` — it composites in device pixels already — so its own
+`kandelo_set_scale()` — it composites in device pixels already — so its own
 drawing multiplies by `g.scale` by hand instead. Its gradient wallpaper
 (the fallback when a theme names no image) does that for the grid pitch,
 the two font sizes and every text offset.
@@ -1412,7 +1412,7 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
   `qtgallery` package, painting one card per installed theme — each a
   miniature desktop rendered from that theme's own `theme.conf` palette —
   through QtGui's raster engine and the wayland QPA plugin onto `wl_shm`,
-  antialiased where the wpkdraw clients are not. Clicking a card (or
+  antialiased where the kandelodraw clients are not. Clicking a card (or
   arrows + Enter) writes `dispatch theme <name>` to the compositor's
   kwlctl socket, and the whole desktop restyles. It reads the same
   `/usr/share/kandelo/fonts/fonts.conf`, which aliases `sans-serif`

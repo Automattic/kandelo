@@ -27,9 +27,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* wasm_posix_shared::dri::DRM_IOCTL_WPK_CREATE_GPU_BO and its argument
- * (WpkDrmGpuBoCreate: format and usage come back as handle and stride). */
-#define DRM_IOCTL_WPK_CREATE_GPU_BO 0xc01064e0u
+/* wasm_posix_shared::dri::DRM_IOCTL_KANDELO_CREATE_GPU_BO and its argument
+ * (KandeloDrmGpuBoCreate: format and usage come back as handle and stride). */
+#define DRM_IOCTL_KANDELO_CREATE_GPU_BO 0xc01064e0u
 #define DRM_FORMAT_ARGB8888 0x34325241u
 #define ROUNDS 4000
 
@@ -76,7 +76,7 @@ int main(void) {
     return 1;
   }
   struct gpu_bo_create bo = {64, 64, DRM_FORMAT_ARGB8888, 5};
-  if (ioctl(drm, DRM_IOCTL_WPK_CREATE_GPU_BO, &bo) != 0) {
+  if (ioctl(drm, DRM_IOCTL_KANDELO_CREATE_GPU_BO, &bo) != 0) {
     printf("bo %d\n", -errno);
     return 1;
   }

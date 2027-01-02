@@ -16,20 +16,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-int _wpk_gbm_surface_metadata(const void *, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
-int _wpk_gbm_surface_dimensions(const void *, uint32_t *, uint32_t *);
-int _wpk_gbm_device_metadata(const void *, int *, uint64_t *);
+int _kandelo_gbm_surface_metadata(const void *, uint32_t *, uint32_t *, uint32_t *, uint32_t *);
+int _kandelo_gbm_surface_dimensions(const void *, uint32_t *, uint32_t *);
+int _kandelo_gbm_device_metadata(const void *, int *, uint64_t *);
 /* No EGL display exists in this process, so no EGLImage either. */
-int _wpk_egl_image_export_gbm(const void *image, const void *device, uint64_t identity,
-                              struct wpk_gbm_image *plane) {
+int _kandelo_egl_image_export_gbm(const void *image, const void *device, uint64_t identity,
+                              struct kandelo_gbm_image *plane) {
     (void)image; (void)device; (void)identity; (void)plane;
     errno = EINVAL;
     return -1;
 }
 static int device_fd;
 static unsigned created, closed, fail_allocation;
-static struct wpk_drm_bo_info bo_metadata[256];
-int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct wpk_drm_bo_info *info){(void)fd;assert(handle<256);*info=bo_metadata[handle];return 0;}
+static struct kandelo_drm_bo_info bo_metadata[256];
+int graphics_gbm_native_bo_info(uint32_t handle,int fd,struct kandelo_drm_bo_info *info){(void)fd;assert(handle<256);*info=bo_metadata[handle];return 0;}
 static uint32_t imported_handle;
 static int imported_fd = -1;
 /* Import validates geometry against the dma-buf size, which PRIME
@@ -61,7 +61,7 @@ int drmIoctl(int fd, unsigned long request, void *data) {
         uint32_t width=words[0],height=words[1],format=words[2];
         uint32_t pitch = words[0]*4;
         words[2] = ++created; words[3] = pitch;
-        bo_metadata[created]=(struct wpk_drm_bo_info){(uint64_t)pitch*height,width,height,pitch,format,1,0};
+        bo_metadata[created]=(struct kandelo_drm_bo_info){(uint64_t)pitch*height,width,height,pitch,format,1,0};
         return 0;
     }
     if (request == DRM_IOCTL_PRIME_HANDLE_TO_FD) {
@@ -74,7 +74,7 @@ int drmIoctl(int fd, unsigned long request, void *data) {
         if (fail_allocation && created+1 == fail_allocation) { errno = ENOMEM; return -1; }
         struct drm_mode_create_dumb *d = data;
         d->handle = ++created; d->pitch = d->width*4; d->size = (uint64_t)d->pitch*d->height;
-        bo_metadata[d->handle]=(struct wpk_drm_bo_info){d->size,d->width,d->height,d->pitch,0,0,0};
+        bo_metadata[d->handle]=(struct kandelo_drm_bo_info){d->size,d->width,d->height,d->pitch,0,0,0};
         return 0;
     }
     if (request == DRM_IOCTL_PRIME_FD_TO_HANDLE && imported_handle) {
@@ -121,43 +121,43 @@ static void rendered_ring_ownership(void) {
         GBM_FORMAT_ABGR8888, GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT);
     assert(window && gbm_surface_has_free_buffers(window) == 1);
     assert(!gbm_surface_lock_front_buffer(window));
-    struct wpk_gbm_frame initial = {0}, candidate = {0}; void *lease = NULL;
+    struct kandelo_gbm_frame initial = {0}, candidate = {0}; void *lease = NULL;
     /* A missing GPU backend must not substitute a CPU BO for the target. */
-    assert(!_wpk_gbm_window_acquire(window, &lease, &initial) && !lease && !initial.handle);
+    assert(!_kandelo_gbm_window_acquire(window, &lease, &initial) && !lease && !initial.handle);
     gpu_enabled = 1;
-    assert(_wpk_gbm_window_acquire(window, &lease, &initial) && lease);
+    assert(_kandelo_gbm_window_acquire(window, &lease, &initial) && lease);
     void *other = NULL;
-    assert(!_wpk_gbm_window_acquire(window, &other, &candidate) && !other);
+    assert(!_kandelo_gbm_window_acquire(window, &other, &candidate) && !other);
     gbm_device_destroy(device); assert(close(input) == 0);
     /* Lazy allocation must use the surface's owned device after withdrawal. */
     fail_allocation = created+1;
-    assert(!_wpk_gbm_window_prepare(lease, &candidate));
+    assert(!_kandelo_gbm_window_prepare(lease, &candidate));
     assert(!gbm_surface_lock_front_buffer(window));
     fail_allocation = 0;
-    assert(_wpk_gbm_window_prepare(lease, &candidate));
+    assert(_kandelo_gbm_window_prepare(lease, &candidate));
     uint32_t next = candidate.handle;
-    _wpk_gbm_window_finish(lease, 0);
+    _kandelo_gbm_window_finish(lease, 0);
     assert(!gbm_surface_lock_front_buffer(window));
-    assert(_wpk_gbm_window_prepare(lease, &candidate) && candidate.handle == next);
-    _wpk_gbm_window_finish(lease, 1);
+    assert(_kandelo_gbm_window_prepare(lease, &candidate) && candidate.handle == next);
+    _kandelo_gbm_window_finish(lease, 1);
     struct gbm_bo *front[3];
     front[0] = gbm_surface_lock_front_buffer(window);
     assert(front[0] && gbm_bo_get_handle(front[0]).u32 == next);
     assert(!gbm_surface_lock_front_buffer(window));
     for (unsigned i = 1; i < 3; ++i) {
-        assert(_wpk_gbm_window_prepare(lease, &candidate));
-        _wpk_gbm_window_finish(lease, 1);
+        assert(_kandelo_gbm_window_prepare(lease, &candidate));
+        _kandelo_gbm_window_finish(lease, 1);
         front[i] = gbm_surface_lock_front_buffer(window);
         assert(front[i] && front[i] != front[i-1] && front[i] != front[0]);
     }
     assert(!gbm_surface_has_free_buffers(window));
-    assert(!_wpk_gbm_window_prepare(lease, &candidate) && errno == EBUSY);
+    assert(!_kandelo_gbm_window_prepare(lease, &candidate) && errno == EBUSY);
     for (unsigned i = 0; i < 3; ++i)
         gbm_bo_set_user_data(front[i], &ring_callbacks, ring_callback);
     retired_ring = window;
     gbm_surface_destroy(window);
     assert(!gbm_surface_lock_front_buffer(window));
-    _wpk_gbm_window_release(lease);
+    _kandelo_gbm_window_release(lease);
     assert(!ring_callbacks && fcntl(initial.fd,F_GETFD) >= 0);
     gbm_surface_release_buffer(window, front[0]);
     gbm_surface_release_buffer(window, front[0]);
@@ -171,9 +171,9 @@ static void rendered_ring_ownership(void) {
 }
 static void rejected(const void *pointer) {
     uint32_t width=101,height=102,format=103,flags=104;
-    assert(!_wpk_gbm_surface_metadata(pointer,&width,&height,&format,&flags));
+    assert(!_kandelo_gbm_surface_metadata(pointer,&width,&height,&format,&flags));
     assert(width == 101 && height == 102 && format == 103 && flags == 104);
-    assert(!_wpk_gbm_surface_dimensions(pointer,&width,&height));
+    assert(!_kandelo_gbm_surface_dimensions(pointer,&width,&height));
     assert(width == 101 && height == 102);
 }
 static void cpu_window_fronts(void) {
@@ -188,10 +188,10 @@ static void cpu_window_fronts(void) {
         struct gbm_surface *window = gbm_surface_create(device, 4, 3,
             GBM_FORMAT_ABGR8888, GBM_BO_USE_RENDERING | usages[i]);
         assert(window);
-        struct wpk_gbm_frame back = {0}, candidate = {0}; void *lease = NULL;
-        assert(_wpk_gbm_window_acquire(window, &lease, &back));
-        assert(_wpk_gbm_window_prepare(lease, &candidate) && candidate.handle != back.handle);
-        _wpk_gbm_window_finish(lease, 1);
+        struct kandelo_gbm_frame back = {0}, candidate = {0}; void *lease = NULL;
+        assert(_kandelo_gbm_window_acquire(window, &lease, &back));
+        assert(_kandelo_gbm_window_prepare(lease, &candidate) && candidate.handle != back.handle);
+        _kandelo_gbm_window_finish(lease, 1);
         struct gbm_bo *front = gbm_surface_lock_front_buffer(window); assert(front);
         assert(gbm_bo_get_handle(front).u32 == candidate.handle);
         uint32_t stride = 0; void *token = NULL;
@@ -204,7 +204,7 @@ static void cpu_window_fronts(void) {
         uint32_t stored = 0;
         assert(pread(device_fd, &stored, 4, offset) == 4 && stored == 0xff123456);
         gbm_surface_destroy(window);
-        _wpk_gbm_window_release(lease);
+        _kandelo_gbm_window_release(lease);
         gbm_surface_release_buffer(window, front);
     }
     gpu_enabled = 0;
@@ -383,7 +383,7 @@ static void modifier_requests(struct gbm_device *device) {
         GBM_FORMAT_ABGR8888, choices, 2, flags);
     assert(surface);
     uint32_t width, height, format, usage;
-    assert(_wpk_gbm_surface_metadata(surface, &width, &height, &format, &usage));
+    assert(_kandelo_gbm_surface_metadata(surface, &width, &height, &format, &usage));
     assert(width == 3 && height == 2 && format == GBM_FORMAT_ABGR8888 && usage == flags);
     gbm_surface_destroy(surface);
     struct gbm_bo *bo = gbm_bo_create_with_modifiers2(device, 3, 2, GBM_FORMAT_ABGR8888,
@@ -401,36 +401,36 @@ int main(void) {
     assert(!gbm_create_device(-1) && errno == EBADF);
     struct gbm_device *device = gbm_create_device(device_fd); assert(device);
     int native_fd = -9; uint64_t identity = 0;
-    assert(_wpk_gbm_device_metadata(device, &native_fd, &identity));
+    assert(_kandelo_gbm_device_metadata(device, &native_fd, &identity));
     same_device_file(native_fd); assert(identity);
     uint64_t first_identity = identity;
-    assert(_wpk_gbm_device_acquire_fd(device, identity + 1) == -1 && errno == EINVAL);
-    int display_fd = _wpk_gbm_device_acquire_fd(device, identity);
+    assert(_kandelo_gbm_device_acquire_fd(device, identity + 1) == -1 && errno == EINVAL);
+    int display_fd = _kandelo_gbm_device_acquire_fd(device, identity);
     assert(display_fd >= 0 && display_fd != native_fd);
     assert(fcntl(display_fd, F_GETFD) & FD_CLOEXEC);
     same_device_file(display_fd);
-    assert(!_wpk_gbm_device_metadata((void *)(uintptr_t)1, &native_fd, &identity));
+    assert(!_kandelo_gbm_device_metadata((void *)(uintptr_t)1, &native_fd, &identity));
     same_device_file(native_fd); assert(identity == first_identity);
     rejected(NULL); rejected((void *)(uintptr_t)1); rejected(device);
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     void *guard = mmap(NULL,page,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); assert(guard != MAP_FAILED);
     rejected(guard);
-    assert(!_wpk_gbm_device_metadata(guard, &native_fd, &identity));
-    assert(_wpk_gbm_device_acquire_fd(guard, first_identity) == -1 && errno == EINVAL);
+    assert(!_kandelo_gbm_device_metadata(guard, &native_fd, &identity));
+    assert(_kandelo_gbm_device_acquire_fd(guard, first_identity) == -1 && errno == EINVAL);
     same_device_file(native_fd); assert(identity == first_identity);
     assert(!munmap(guard,page));
     struct gbm_surface *first = gbm_surface_create(device,32,24,GBM_FORMAT_ABGR8888,GBM_BO_USE_RENDERING);
     struct gbm_surface *second = gbm_surface_create(device,17,9,GBM_FORMAT_XRGB8888,GBM_BO_USE_SCANOUT);
     assert(first && second);
     uint32_t width=0,height=0,format=0,flags=0;
-    assert(_wpk_gbm_surface_metadata(first,&width,&height,&format,&flags));
+    assert(_kandelo_gbm_surface_metadata(first,&width,&height,&format,&flags));
     assert(width == 32 && height == 24 && format == GBM_FORMAT_ABGR8888 && flags == GBM_BO_USE_RENDERING);
-    assert(_wpk_gbm_surface_metadata(second,&width,&height,&format,&flags));
+    assert(_kandelo_gbm_surface_metadata(second,&width,&height,&format,&flags));
     assert(width == 17 && height == 9 && format == GBM_FORMAT_XRGB8888 && flags == GBM_BO_USE_SCANOUT);
-    assert(_wpk_gbm_surface_dimensions(first,&width,&height) && width == 32 && height == 24);
+    assert(_kandelo_gbm_surface_dimensions(first,&width,&height) && width == 32 && height == 24);
     uintptr_t retired = (uintptr_t)first;
     gbm_surface_destroy(first); rejected((void *)retired);
-    assert(_wpk_gbm_surface_metadata(second,&width,&height,&format,&flags) && width == 17);
+    assert(_kandelo_gbm_surface_metadata(second,&width,&height,&format,&flags) && width == 17);
     gbm_surface_destroy(second); rejected((void *)retired);
     assert(created == 4 && closed == 4);
     fail_allocation = created+2;
@@ -448,15 +448,15 @@ int main(void) {
     cpu_window_fronts();
     uintptr_t retired_device = (uintptr_t)device;
     gbm_device_destroy(device);
-    assert(!_wpk_gbm_device_metadata((void *)retired_device, &native_fd, &identity));
-    assert(_wpk_gbm_device_acquire_fd((void *)retired_device, first_identity) == -1 && errno == EINVAL);
+    assert(!_kandelo_gbm_device_metadata((void *)retired_device, &native_fd, &identity));
+    assert(_kandelo_gbm_device_acquire_fd((void *)retired_device, first_identity) == -1 && errno == EINVAL);
     same_device_file(display_fd);
     assert(close(display_fd) == 0);
     assert(fcntl(device_fd, F_GETFD) >= 0); /* The caller still owns its fd. */
     device = gbm_create_device(device_fd); assert(device);
-    assert(_wpk_gbm_device_metadata(device, &native_fd, &identity));
+    assert(_kandelo_gbm_device_metadata(device, &native_fd, &identity));
     same_device_file(native_fd); assert(identity != first_identity);
-    assert(_wpk_gbm_device_acquire_fd(device, first_identity) == -1 && errno == EINVAL);
+    assert(_kandelo_gbm_device_acquire_fd(device, first_identity) == -1 && errno == EINVAL);
     gbm_device_destroy(device);
     assert(!close(device_fd));
     puts("PASS actual GBM metadata, modifiers, formats and retained CPU mappings");

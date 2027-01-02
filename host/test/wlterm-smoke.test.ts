@@ -1,7 +1,7 @@
 /**
  * PR7 Phase-3 gate: wlterm — a real terminal emulator built on the full
  * PR7 stack. A libkwl window (Phase 2) hosts an in-tree VT100 core
- * (programs/wlterm/vt100.c) that renders with libwpkdraw (Phase 1), and a
+ * (programs/wlterm/vt100.c) that renders with libkandelodraw (Phase 1), and a
  * forkpty()'d shell drives the grid. This is the end-to-end wayland demo:
  * cage (the wlroots kiosk compositor) + toolkit client + terminal + child
  * process, all under one NodeComputer, talking over the AF_UNIX socket

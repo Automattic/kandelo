@@ -55,9 +55,9 @@ impl<H: HostIO> Display<H> {
     /// A `width` x `height` kgpu BO on card0 and a framebuffer of it:
     /// (fb, GEM handle, BO).
     fn gpu_fb(&mut self, width: u32, height: u32) -> (u32, u32, BoId) {
-        let created = self.kms(DRM_IOCTL_WPK_CREATE_GPU_BO,
-            WpkDrmGpuBoCreate { width, height, format: DRM_FORMAT_XRGB8888, usage: 5 }).unwrap();
-        let mut request = WpkDrmModeFbCmd2 { width, height, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+        let created = self.kms(DRM_IOCTL_KANDELO_CREATE_GPU_BO,
+            KandeloDrmGpuBoCreate { width, height, format: DRM_FORMAT_XRGB8888, usage: 5 }).unwrap();
+        let mut request = KandeloDrmModeFbCmd2 { width, height, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         request.handles[0] = created.format;
         request.pitches[0] = created.usage;
         let fb = self.kms(DRM_IOCTL_MODE_ADDFB2, request).unwrap().fb_id;
@@ -74,7 +74,7 @@ impl<H: HostIO> Display<H> {
     }
 
     fn flip(&mut self, fb: u32) -> Result<(), Errno> {
-        self.kms(DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
+        self.kms(DRM_IOCTL_MODE_PAGE_FLIP, KandeloDrmModeCrtcPageFlip {
             crtc_id: kms::CRTC_ID, fb_id: fb, flags: DRM_MODE_PAGE_FLIP_EVENT, reserved: 0, user_data: 0x77,
         }).map(drop)
     }
@@ -308,7 +308,7 @@ fn explicit_sync_commit_waits_for_render_fence() {
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(front);
-    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability: 3, value: 1 }).unwrap();
     let context = d.f.create();
     let applied = d.ring().iter().map(|r| r.1).max().unwrap_or(0);
     let card = d.card;
@@ -505,10 +505,10 @@ impl<H: HostIO> Display<H> {
     /// A 64x64 ARGB8888 kgpu BO on card0, set as the cursor with
     /// `DRM_IOCTL_MODE_CURSOR` (Task 8a review C1): (GEM handle, BO).
     fn gpu_cursor(&mut self) -> (u32, BoId) {
-        let created = self.kms(DRM_IOCTL_WPK_CREATE_GPU_BO,
-            WpkDrmGpuBoCreate { width: 64, height: 64, format: DRM_FORMAT_ARGB8888, usage: 5 }).unwrap();
+        let created = self.kms(DRM_IOCTL_KANDELO_CREATE_GPU_BO,
+            KandeloDrmGpuBoCreate { width: 64, height: 64, format: DRM_FORMAT_ARGB8888, usage: 5 }).unwrap();
         let handle = created.format;
-        self.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+        self.kms(DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor {
             flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
             width: 64, height: 64, handle, x: 7, y: 9 }).unwrap();
         let card = self.card;
@@ -537,7 +537,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
     assert_eq!(buffers, vec![(BO_READ, bo)]);
     d.vblank(seq).unwrap();
     // Hide it and drop the handle: only the display hold keeps the BO.
-    d.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+    d.kms(DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor {
         flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
     gem_close_kms(&mut d, handle);
     assert_eq!(d.refcount(bo), Some(1));
@@ -610,7 +610,7 @@ fn undrained_display_records_coalesce_per_plane() {
     d.f.table.kgpu_settle(&d.f.host);
     assert_eq!(d.refcount(b_bo), base.map(|r| r + 1), "B's record holds it");
     for x in 0..50 {
-        d.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x, ..Default::default() }).unwrap();
+        d.kms(DRM_IOCTL_MODE_CURSOR, KandeloDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x, ..Default::default() }).unwrap();
         d.f.table.kgpu_settle(&d.f.host);
     }
     d.modeset(c);
@@ -739,7 +739,7 @@ impl<H: HostIO> Display<H> {
         const BLOB_DATA: usize = 0xc000;
         let mode = crate::syscalls::tests::kms_test_mode();
         let bytes = unsafe { core::slice::from_raw_parts(&mode as *const _ as *const u8,
-            core::mem::size_of::<WpkDrmModeModeinfo>()) }.to_vec();
+            core::mem::size_of::<KandeloDrmModeModeinfo>()) }.to_vec();
         self.m.proc_memory[BLOB_DATA..][..bytes.len()].copy_from_slice(&bytes);
         self.kms(DRM_IOCTL_MODE_CREATEPROPBLOB, [BLOB_DATA as u32, 0, bytes.len() as u32, 0]).unwrap()[3]
     }
@@ -747,8 +747,8 @@ impl<H: HostIO> Display<H> {
     /// A 640x480 XRGB8888 dumb buffer's framebuffer.
     fn dumb_fb(&mut self) -> u32 {
         let created = self.kms(DRM_IOCTL_MODE_CREATE_DUMB,
-            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
-        let mut request = WpkDrmModeFbCmd2 { width: 640, height: 480, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+            KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
+        let mut request = KandeloDrmModeFbCmd2 { width: 640, height: 480, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
         request.handles[0] = created.handle;
         request.pitches[0] = created.pitch;
         self.kms(DRM_IOCTL_MODE_ADDFB2, request).unwrap().fb_id
@@ -769,7 +769,7 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
     use crate::group_test_host::take_kgpu_kicks;
     const ALLOW_MODESET: u32 = 0x0400;
     let (_g, mut d) = computer();
-    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability: 3, value: 1 }).unwrap();
     let fb = d.dumb_fb();
     let mode = d.mode_blob();
     let crtc = u64::from(kms::CRTC_ID);
@@ -868,7 +868,7 @@ fn explicit_sync_in_fence_through_wlroots_timeline_is_the_render_fence() {
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, _, _) = d.gpu_fb(640, 480);
     d.modeset(front);
-    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability: 3, value: 1 }).unwrap();
     // The rendering writes another BO, so the scanned-out BO carries no
     // implicit write fence: only IN_FENCE_FD can give the commit this
     // fence (an implicit fence would stand in for a dropped explicit one
@@ -912,7 +912,7 @@ fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
     let (front, _, _) = d.gpu_fb(640, 480);
     let (back, _, back_bo) = d.gpu_fb(640, 480);
     d.modeset(front);
-    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, KandeloDrmSetClientCap { capability: 3, value: 1 }).unwrap();
     let applied = d.ring().iter().map(|r| r.1).max().unwrap_or(0);
     let mut producer = SwTimeline::new("sw_sync", Timeline::Static("producer"));
     let fence = producer.create_fence(1, 0);

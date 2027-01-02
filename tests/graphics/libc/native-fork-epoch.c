@@ -16,7 +16,7 @@ static int fixture_syscall(long number,void *address){assert(number==17&&address
 #define libc fixture_libc
 #define __pthread_self() (&current)
 #define __syscall fixture_syscall
-#include WPK_POST_FORK_SOURCE
+#include KANDELO_POST_FORK_SOURCE
 #undef pthread_t
 #undef libc
 static void prepare(unsigned threads){
