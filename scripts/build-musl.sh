@@ -387,7 +387,7 @@ static int start(void *p)
         "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
         "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
     ),
-    # Give back the thread's free memory (src/malloc/mallocng/thread_cache.c).
+    # Give back the thread's free memory (src/malloc/mallocng/thread_cache.h).
     (
         "\t__pthread_tsd_run_dtors();\n",
         "\t__pthread_tsd_run_dtors();\n\t__malloc_thread_exit();\n",
@@ -409,8 +409,9 @@ for upstream, kandelo in replacements:
 path.write_text(text)
 PY
 
-# malloc and free are in src/malloc/mallocng/thread_cache.c, which keeps free
-# memory for each thread and gets it from upstream's functions.
+# malloc and free are in src/malloc/mallocng/thread_cache.h, which keeps free
+# memory for each thread and gets it from upstream's functions. It becomes a
+# part of malloc.c, so that no program gets one without the other.
 sed -i.orig 's/^void \*malloc(size_t n)$/hidden void *__malloc_shared(size_t n)/' "$MUSL_DIR/src/malloc/mallocng/malloc.c"
 sed -i.orig 's/^void free(void \*p)$/hidden void __free_shared(void *p)/' "$MUSL_DIR/src/malloc/mallocng/free.c"
 if ! grep -q '^hidden void \*__malloc_shared' "$MUSL_DIR/src/malloc/mallocng/malloc.c" ||
@@ -418,6 +419,7 @@ if ! grep -q '^hidden void \*__malloc_shared' "$MUSL_DIR/src/malloc/mallocng/mal
     echo "build-musl: could not rename mallocng's malloc and free" >&2
     exit 1
 fi
+printf '\n#include "thread_cache.h"\n' >> "$MUSL_DIR/src/malloc/mallocng/malloc.c"
 # The thread's cache. struct pthread is private to libc, so ABI_LIBC_STATE below
 # changes with it.
 sed -i.orig 's/^\tvoid \*stdio_locks;$/&\n\tstruct cache *malloc_cache;/' "$MUSL_DIR/src/internal/pthread_impl.h"

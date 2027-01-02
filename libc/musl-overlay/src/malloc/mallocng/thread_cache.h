@@ -8,7 +8,12 @@
  * To mallocng a slot in a cache is allocated. Its header is invalid, as in
  * mallocng's own free slots, so freeing it again still crashes, and so does
  * freeing a slot whose end was overwritten. A process without threads doesn't
- * use this. */
+ * use this.
+ *
+ * This is the end of malloc.c (scripts/build-musl.sh), and not a file of its
+ * own. WHY: a program that never frees gets musl's simple malloc, unless the
+ * linker takes this one. The functions that work on mallocng's memory, such as
+ * aligned_alloc, need malloc.c, and must get this malloc with it. */
 #include <stdlib.h>
 #include "meta.h"
 #include "pthread_impl.h"

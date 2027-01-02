@@ -3308,7 +3308,7 @@ The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don'
 
 ### Free memory of each thread
 
-musl's malloc takes one lock for every allocation, so threads that allocate a lot spend their time waiting for each other. Kandelo's libc puts a small cache in front of it for each thread ([`thread_cache.c`](../libc/musl-overlay/src/malloc/mallocng/thread_cache.c)), as glibc and the FreeBSD libc do. macOS has one for each processor. A thread takes the lock once for several blocks and keeps the blocks it frees for its next allocations: at most 8 KiB of each of 24 sizes, up to blocks of 4 KiB. It gives them back when it exits. A process without threads doesn't use the cache.
+musl's malloc takes one lock for every allocation, so threads that allocate a lot spend their time waiting for each other. Kandelo's libc puts a small cache in front of it for each thread ([`thread_cache.h`](../libc/musl-overlay/src/malloc/mallocng/thread_cache.h)), as glibc and the FreeBSD libc do. macOS has one for each processor. A thread takes the lock once for several blocks and keeps the blocks it frees for its next allocations: at most 8 KiB of each of 24 sizes, up to blocks of 4 KiB. It gives them back when it exits. A process without threads doesn't use the cache.
 
 To musl's allocator a cached block is in use, with a header that no longer names it. Freeing it a second time therefore still stops the program, as does freeing a block after writing past its end.
 
