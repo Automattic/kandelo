@@ -378,7 +378,7 @@ describe("exec", () => {
 
   // Another thread can enter the kernel between its word and the host's call.
   it.each([
-    ["ended", () => ({ ended: 137 })], ["was reaped", () => ({ ended: undefined })],
+    ["ended", () => ({ ended: true })],
     ["is one the kernel cannot say anything about", () => { throw new Error("no such process"); }],
   ])("gives the new memory back when the process %s just before the start", async (_name, answer) => {
     vi.spyOn(console, "error").mockImplementation(() => {});

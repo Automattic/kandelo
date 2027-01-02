@@ -165,10 +165,9 @@ interface StartHooks<Image> {
   refused(error: unknown, started: Started<Image>): void;
 }
 
-/** A process ended before its program started. The status is missing if it was
- * reaped, too, and nobody here heard of its end. */
+/** A process ended before its program started. */
 interface EndedFirst {
-  readonly ended: number | undefined;
+  readonly ended: true;
 }
 
 /** The first program of a process, once it is its program. */
@@ -280,7 +279,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * Start a program in `fresh`, which the kernel takes in as the memory of its
    * process. All of this is one turn, so whatever ends the process later ends a
    * program that is there, as it ends any other. Nothing here has to ask again
-   * whether the process lives. Resolves to how the process ended if it did
+   * whether the process lives. Resolves to `ended` if the process did
    * before; then the caller gives `fresh` back. `refused` is called if the
    * engine makes no Worker.
    */
@@ -293,7 +292,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     return host.programs.enterKernel(() => {
       // A process that ended has no place in its group any more.
       const state = place && kernel.programState(pid);
-      if (state !== undefined && state !== "runs") return { ended: state === "gone" ? undefined : state };
+      if (state !== undefined && state !== "runs") return { ended: true };
       const opened = place?.open();
       const taken = opened ? kernel.registerGroupProgram(place!, options)
         : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });

@@ -7,8 +7,8 @@
 //! happens to the process happens to a program that is there, and ends it as it
 //! ends any other.
 //!
-//! That a launch starts nothing in a process that has ended does not make these
-//! two answers unnecessary. Between the launch's `START` and this call another
+//! That a launch starts nothing in a process that has ended does not make this
+//! answer unnecessary. Between the launch's `START` and this call another
 //! thread of the computer can enter the kernel and end the process, and its
 //! parent can wait for it. That holds for exec, `posix_spawn`, `fork` and the
 //! first program alike.
@@ -22,10 +22,8 @@ pub enum Taken {
     /// The program of this generation. Exec gives a process another one with
     /// every program.
     Runs(u64),
-    /// The process ended with this status, as a shell reports it.
-    Ended(i32),
-    /// It ended, and somebody waited for it already.
-    Reaped,
+    /// The process ended, and somebody may have waited for it already.
+    Ended,
 }
 
 /// Take in the memory in which the main thread of `pid` has its channel at
@@ -38,12 +36,8 @@ pub fn take_memory(table: &mut ProcessTable, pid: u32, channel: u64, place: u64)
     }
     // No other process ever gets the number of one that is gone
     // (`ProcessTable::allocate_task_id`), so this is the one that was launched.
-    let Some(process) = table.get(pid).filter(|process| process.state != ProcessState::Limbo) else {
-        return Ok(Taken::Reaped);
-    };
-    if process.state == ProcessState::Exited {
-        let status = if process.exit_signal != 0 { 128 + process.exit_signal as i32 } else { process.exit_status };
-        return Ok(Taken::Ended(status));
+    if table.get(pid).is_none_or(|process| matches!(process.state, ProcessState::Exited | ProcessState::Limbo)) {
+        return Ok(Taken::Ended);
     }
     // The memory of another image must not serve this one.
     let expected = table.memory_group_task(pid, pid)?.map_or(0, |task| task.record().serial);
@@ -75,14 +69,12 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_ended_says_how() {
+    fn a_process_that_ended_takes_no_memory() {
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
         let process = table.get_mut(pid).unwrap();
-        (process.state, process.exit_status, process.main_channel_addr) = (ProcessState::Exited, 7, 1);
-        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Ok(Taken::Ended(7)));
-        table.get_mut(pid).unwrap().exit_signal = 9;
-        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Ok(Taken::Ended(137)));
+        (process.state, process.main_channel_addr) = (ProcessState::Exited, 1);
+        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Ok(Taken::Ended));
         assert_eq!(table.get(pid).unwrap().main_channel_addr, 1);
     }
 
@@ -94,7 +86,7 @@ mod tests {
         table.remove_process(other).unwrap();
         // Whichever memory was made for it.
         for (pid, place) in [(leader, 0), (other, 0), (other, 5)] {
-            assert_eq!(take_memory(&mut table, pid, 0x2_0000, place), Ok(Taken::Reaped));
+            assert_eq!(take_memory(&mut table, pid, 0x2_0000, place), Ok(Taken::Ended));
         }
         let next = table.create_process().unwrap();
         assert!(next > other);

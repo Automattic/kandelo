@@ -223,20 +223,17 @@ pub mod fork_launch_contract {
 /// What `kernel_program_take_memory` says about the program of a process
 /// (`runtime_core::program_start`).
 pub mod program_start_contract {
-    pub const RECORD_BYTES: u32 = 16;
+    pub const RECORD_BYTES: u32 = 8;
     pub const RECORD_FIELDS: &[(&str, usize)] = &[
         // u64: exec gives a process another one with every program.
         ("generation", 0),
-        // i32: how the process ended, if the answer is `ENDED`.
-        ("status", 8),
     ];
     /// The process has the memory, and its program may run.
     pub const RUNS: i32 = 0;
-    /// The process ended first. It lived at `START`, but threads of other
-    /// programs enter the kernel between that and this call.
+    /// The process ended first, and its parent may have waited for it already.
+    /// It lived at `START`, but threads of other programs enter the kernel
+    /// between that and this call. How it ended is told as for any other.
     pub const ENDED: i32 = 1;
-    /// It ended first, and was reaped: nobody knows its status here any more.
-    pub const REAPED: i32 = 2;
 }
 
 /// What the kernel and its host say about a saved computer
@@ -3964,7 +3961,9 @@ pub mod abi {
     ///     (`DEVICES_OPEN`).
     /// 219: the rewriter for WebKit counts its checks and waits for no time now
     ///     and then, also in programs of memory groups.
-    pub const HOST_ADAPTER_VERSION: u32 = 219;
+    /// 220: `kernel_program_take_memory` has one answer for a process that ended
+    ///     first, without its status.
+    pub const HOST_ADAPTER_VERSION: u32 = 220;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

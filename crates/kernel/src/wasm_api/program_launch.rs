@@ -465,8 +465,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
 /// receipt), or its own if that is 0. A forked child, which `parent` is for (0
 /// for others), then shares with it what the parent shares.
 ///
-/// Returns `RUNS`, `ENDED` or `REAPED` of `program_start_contract` with a record
-/// in `out`, or a negated errno; then the process has no other memory than before.
+/// Returns `RUNS` of `program_start_contract` with a record in `out`, or `ENDED`,
+/// or a negated errno. Without `RUNS` the process has no other memory than before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_program_take_memory(
     pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
@@ -478,29 +478,25 @@ pub extern "C" fn kernel_program_take_memory(
     }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let (answer, generation, status) = match take_memory(table, pid, channel, place) {
-        Ok(Taken::Runs(generation)) => (contract::RUNS, generation, 0),
-        Ok(Taken::Ended(status)) => (contract::ENDED, 0, status),
-        Ok(Taken::Reaped) => (contract::REAPED, 0, 0),
+    let generation = match take_memory(table, pid, channel, place) {
+        Ok(Taken::Runs(generation)) => generation,
+        Ok(Taken::Ended) => return contract::ENDED,
         Err(error) => return -(error as i32),
     };
     // The kernel answers in the channels of a group by the group's own books.
-    if answer == contract::RUNS && place != 0 {
-        if let Err(error) = channel_request::attach(pid, pid, channel) {
-            return -(error as i32);
-        }
+    if place != 0 && let Err(error) = channel_request::attach(pid, pid, channel) {
+        return -(error as i32);
     }
     // A memory group has copied what the parent maps with its pages.
-    if answer == contract::RUNS && parent != 0 && place == 0 {
+    if parent != 0 && place == 0 {
         let shared = shared_memory::inherit(parent, pid);
         if shared < 0 {
             return shared;
         }
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
-    out[..8].copy_from_slice(&generation.to_le_bytes());
-    out[8..12].copy_from_slice(&status.to_le_bytes());
-    answer
+    out.copy_from_slice(&generation.to_le_bytes());
+    contract::RUNS
 }
 
 /// Launch `request` in process `pid`, which has no program yet, for request

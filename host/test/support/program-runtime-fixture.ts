@@ -127,7 +127,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     registerProcess(pid) {
       // The launch goes on in the same turn.
       setTimeout(startAsked.resolve);
-      return note(`register ${pid}`, answers.reaped ? { ended: undefined } : answers.lives && answers.ended === undefined ? { runs: true } : { ended: answers.ended ?? 137 });
+      return note(`register ${pid}`, answers.lives && !answers.reaped && answers.ended === undefined ? { runs: true } : { ended: true });
     },
     replacedMainWasTold: (pid) => note(`replaced ${pid}`, true),
     programState: (pid) => note(`state of ${pid}`, answers.ended ?? (answers.lives && !answers.reaped ? "runs" : "gone")),

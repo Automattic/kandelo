@@ -1819,7 +1819,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 219,
+      "required_host_adapter_version": 220,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2105,7 +2105,7 @@
       "offset": 65608,
       "rewriter_version": 2
     },
-    "version": 219,
+    "version": 220,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -7994,11 +7994,9 @@
   "program_start_contract": {
     "ended": 1,
     "fields": {
-      "generation": 0,
-      "status": 8
+      "generation": 0
     },
-    "reaped": 2,
-    "record_bytes": 16,
+    "record_bytes": 8,
     "runs": 0
   },
   "select_bitmap_channel": {

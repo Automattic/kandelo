@@ -6099,6 +6099,14 @@ new, for generated code that does not name its group.
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 220
+
+`kernel_program_take_memory` has one answer, `ENDED`, for a process that ended
+before it got the memory. `REAPED` is gone, and so is the status in the record:
+how a process ended is told in one way, whenever it does.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

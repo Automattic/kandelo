@@ -179,22 +179,19 @@ describe("kernel process registration entry authority", () => {
     expect(Reflect.set(registration, "execGeneration", 0n)).toBe(false);
   });
 
-  it("says how a process ended that needs no memory any more", () => {
-    const { worker } = takingMemory(() => ({ ended: 137 }));
-    expect(worker.registerProcess(72, processMemory(), [65_536])).toEqual({ ended: 137 });
-    expect(worker.getProcessMemory(72)).toBeUndefined();
-  });
-
-  it("knows the end of a reaped process only if the kernel told of it before", () => {
-    let answer: {} | { ended: "reaped" } = { ended: "reaped" };
+  it("gives a process that ended no memory", () => {
+    let answer: { ended?: true } = { ended: true };
     const { worker, processes } = takingMemory(() => answer);
-    expect(worker.registerProcess(77, processMemory(), [65_536])).toEqual({ ended: undefined });
-    expect(worker.getProcessMemory(77)).toBeUndefined();
+    expect(worker.registerProcess(72, processMemory(), [65_536])).toEqual({ ended: true });
+    expect(worker.getProcessMemory(72)).toBeUndefined();
+    // It can also end while exec replaces its program, which it then keeps.
     answer = {};
-    worker.registerProcess(78, processMemory(), [65_536]);
-    Object.assign(processes.get(78), { replaced: { mainTold: true }, ended: 143 });
-    answer = { ended: "reaped" };
-    expect(worker.registerProcess(78, processMemory(), [65_536], { preserveProcessState: true })).toEqual({ ended: 143 });
+    const old = processMemory();
+    worker.registerProcess(78, old, [65_536]);
+    Object.assign(processes.get(78), { replaced: { mainTold: true } });
+    answer = { ended: true };
+    expect(worker.registerProcess(78, processMemory(), [65_536], { preserveProcessState: true })).toEqual({ ended: true });
+    expect(worker.getProcessMemory(78)).toBe(old);
   });
 
   it("can try again after the kernel refused", () => {
