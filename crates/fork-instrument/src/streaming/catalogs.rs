@@ -36,48 +36,6 @@ where
     function_table(module, crate::FUNCTION_CATALOG_EXPORT, functions)
 }
 
-pub struct NativeResumeCatalog {
-    pub table: u32,
-    descriptor: Vec<u8>,
-}
-impl NativeResumeCatalog {
-    /// Entries may be a strict ascending subset of the module's dense frame
-    /// ordinals. The host chooses catalog slots; frames retain their ordinals.
-    pub fn declare(
-        entries: impl IntoIterator<Item = (u32, u32)>,
-        module: &mut ModuleDeclarationBuilder<'_, '_>,
-        budget: usize,
-    ) -> Result<Self> {
-        ensure!(budget >= 128, "resume catalog exceeds metadata budget");
-        let mut descriptor = Vec::new();
-        descriptor.extend_from_slice(b"KFRC");
-        descriptor.extend_from_slice(&1u16.to_le_bytes());
-        descriptor.extend_from_slice(&12u16.to_le_bytes());
-        descriptor.extend_from_slice(&0u32.to_le_bytes());
-        let mut functions = Vec::new();
-        let mut previous = None;
-        for (ordinal, function) in entries {
-            ensure!(
-                functions.len() < budget / 128,
-                "resume catalog exceeds metadata budget"
-            );
-            ensure!(
-                previous.is_none_or(|previous| ordinal > previous),
-                "resume ordinals must be strictly ascending"
-            );
-            previous = Some(ordinal);
-            descriptor.extend_from_slice(&ordinal.to_le_bytes());
-            descriptor.extend_from_slice(&u32::try_from(functions.len())?.to_le_bytes());
-            functions.push(function);
-        }
-        descriptor[8..12].copy_from_slice(&u32::try_from(functions.len())?.to_le_bytes());
-        let table = function_table(module, crate::instrument::RESUME_CATALOG_EXPORT, functions)?;
-        Ok(Self { table, descriptor })
-    }
-    pub fn descriptor(&self) -> &[u8] {
-        &self.descriptor
-    }
-}
 pub(super) fn function_table(
     module: &mut ModuleDeclarationBuilder<'_, '_>,
     name: &str,

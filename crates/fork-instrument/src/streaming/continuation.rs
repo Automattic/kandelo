@@ -89,8 +89,6 @@ pub enum ContinuationLandingKind {
     Call(u32),
     Region {
         region: RegionId,
-        /// If arms have distinct call ranges, used to force the replay arm.
-        arms: Vec<SequenceId>,
         inputs: OperandMaterialization,
     },
 }
@@ -105,11 +103,9 @@ pub struct ContinuationLanding {
 #[derive(Debug)]
 pub struct ContinuationSequence {
     pub region: RegionId,
-    /// Zero is the body/then arm; subsequent arms are else/legacy handlers.
-    pub arm: usize,
     pub source: Range<usize>,
     pub calls: Option<Range<u32>>,
-    /// Parameters are temporary: set on every normal and replay region entry.
+    /// Parameters are temporary: set on every region entry.
     pub input_parameters: Vec<LocalKey>,
     pub chunks: Vec<Range<usize>>,
     pub landings: Vec<ContinuationLanding>,
@@ -120,7 +116,6 @@ pub struct ContinuationPlan {
     pub sequences: Vec<ContinuationSequence>,
     pub frame: FrameLayout,
     pub references: FrameReferencePlan,
-    pub condition: Option<LocalKey>,
 }
 
 fn extend(target: &mut Option<Range<u32>>, range: &Range<u32>) {
@@ -132,7 +127,29 @@ fn extend(target: &mut Option<Range<u32>>, range: &Range<u32>) {
     }
 }
 
-/// Plans ordinary call landings, including modern/legacy handler bodies.
+/// Refuse a body with a `try`/`catch` of the older exception syntax, which the
+/// transform does not lower. A module may have one in a function that no saved
+/// frame belongs to.
+fn refuse_legacy_handlers(scan: &Scan<'_>, body: &FunctionIr<'_>) -> Result<()> {
+    let legacy = body.regions.iter().any(|region| {
+        region.kind == RegionKind::LegacyTry
+            && region.opener.is_some_and(|opener| body.instructions[opener].retained)
+    });
+    if legacy {
+        let name = scan
+            .functions
+            .get(body.function as usize)
+            .and_then(|function| function.name.clone())
+            .unwrap_or_else(|| body.function.to_string());
+        anyhow::bail!(
+            "function {name} has a legacy exception handler on a fork path; build it with \
+             -wasm-use-legacy-eh=false"
+        );
+    }
+    Ok(())
+}
+
+/// Plans ordinary call landings, including exception handler bodies.
 /// Tail transfers and exception ownership/normalization are separate rewrites;
 /// this plan alone does not make an executable fork artifact.
 #[allow(clippy::too_many_arguments)]
@@ -183,6 +200,7 @@ pub fn plan_continuations_with<T: Reencode, R>(
 where
     T::Error: std::error::Error + Send + Sync + 'static,
 {
+    refuse_legacy_handlers(scan, body)?;
     // The builder verifies both source identity and signature before any plan.
     let mut frame = FrameBuilder::new(scan, body, source_types, map, environment, limits.frame)?;
     let mut budget = Budget {
@@ -199,25 +217,12 @@ where
     let mut sequences = Vec::new();
     let mut arms = vec![Vec::new(); body.regions.len()];
     for (index, region) in body.regions.iter().enumerate() {
-        let start = region.opener.map_or(0, |i| i + 1);
-        let boundaries = region
-            .alternative
-            .into_iter()
-            .chain(
-                region
-                    .handlers
-                    .iter()
-                    .filter(|h| h.target.is_none())
-                    .map(|h| h.instruction),
-            )
-            .chain(std::iter::once(region.end));
-        let mut start = start;
-        for (arm, end) in boundaries.enumerate() {
+        let mut start = region.opener.map_or(0, |i| i + 1);
+        for end in region.alternative.into_iter().chain([region.end]) {
             budget.charge(512)?;
             arms[index].push(SequenceId(sequences.len()));
             sequences.push(ContinuationSequence {
                 region: RegionId(index),
-                arm,
                 source: start..end,
                 calls: None,
                 input_parameters: Vec::new(),
@@ -241,10 +246,7 @@ where
         if let Some(child) = instruction.opens {
             parents[child.0] = Some(owner);
         }
-        if matches!(
-            instruction.operation,
-            Operator::Else | Operator::Catch { .. } | Operator::CatchAll
-        ) {
+        if matches!(instruction.operation, Operator::Else) {
             cursors[instruction.region.0] += 1;
         }
         let Some(call) = typed_calls.peek().filter(|c| c.instruction == i).copied() else {
@@ -347,18 +349,11 @@ where
             } else if let Some(child) = instruction.opens {
                 let end = body.regions[child.0].end + 1;
                 if let Some(range) = &region_calls[child.0] {
-                    budget.charge(
-                        arms[child.0]
-                            .len()
-                            .checked_mul(32)
-                            .context("continuation arm size overflow")?,
-                    )?;
                     Some((
                         end,
                         range.clone(),
                         ContinuationLandingKind::Region {
                             region: child,
-                            arms: arms[child.0].clone(),
                             inputs: OperandMaterialization::Empty,
                         },
                     ))
@@ -474,8 +469,7 @@ where
             }
         }
     }
-    // Every fork-bearing arm gets distinct temporary entry parameters; handler
-    // parameters come from its tag rather than the surrounding try signature.
+    // Every fork-bearing arm gets distinct temporary entry parameters.
     for sequence in &mut sequences {
         if sequence.calls.is_none() {
             continue;
@@ -483,18 +477,6 @@ where
         let region = &body.regions[sequence.region.0];
         let parameters = if region.kind == RegionKind::Function {
             &[][..]
-        } else if region.kind == RegionKind::LegacyTry && sequence.arm != 0 {
-            region.handlers[sequence.arm - 1]
-                .tag
-                .map(|tag| {
-                    types
-                        .get(types.tag_at(tag))
-                        .unwrap()
-                        .composite_type
-                        .unwrap_func()
-                        .params()
-                })
-                .unwrap_or(&[])
         } else {
             match region.signature {
                 BlockType::FuncType(index) => types
@@ -554,10 +536,6 @@ where
             }
         }
     }
-    let condition = if environment.replays && sequences.iter().flat_map(|s| &s.landings).any(|l| matches!(l.kind,
-        ContinuationLandingKind::Region { region, .. } if body.regions[region.0].kind == RegionKind::If)) {
-        Some(frame.temporary(ValType::I32)?)
-    } else { None };
     let extra = extension(&mut frame, &calls, &sequences, &mut synthetic)?;
     let frame = frame.finish()?;
     let references = frame.reference_plan(&synthetic, &nulls)?;
@@ -568,7 +546,6 @@ where
             sequences,
             frame,
             references,
-            condition,
         },
         extra,
     ))

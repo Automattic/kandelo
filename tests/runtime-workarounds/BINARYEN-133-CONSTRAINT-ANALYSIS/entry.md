@@ -46,7 +46,8 @@ it. The newest release, `version_133` (2026-09-21), predates the fix.
 
 Kandelo runs `wasm-opt` at levels that schedule the pass:
 
-- the fork instrumenter's post-instrumentation pass, `-Os` by default;
+- the pass before fork instrumentation, at the level a package asks for
+  (`--pre-optimize`);
 - the SDK driver's post-link `wasm-opt`, which reruns the job clang
   schedules (`-O<level>` from the compile flags, so `-O3`, `-Os` and `-Oz`
   builds run the pass);
@@ -55,7 +56,7 @@ Kandelo runs `wasm-opt` at levels that schedule the pass:
 
 With LLVM 23, FFmpeg's `ff_spatial_dwt` (`libavcodec/snow_dwt.c`) triggers
 the abort. The ffmpeg package's instrumented `ffplay` failed to build: the
-instrumenter's `wasm-opt -Os` aborted. The same abort happens on the plain,
+instrumenter then ran `wasm-opt -Os` over its own output, which aborted. The same abort happens on the plain,
 uninstrumented `ffplay`, `ffmpeg` and `ffprobe` links at `-O3`, `-Os` and
 `-Oz` (not at `-O1` or `-O2`), so the instrumenter's transform is not
 involved.
@@ -66,9 +67,7 @@ Every `wasm-opt` run Kandelo makes at a level that can schedule the pass
 gets `--skip-pass=constraint-analysis`. Tagged sites:
 
 - `crates/fork-instrument/src/pipeline/optimize.rs`: `SKIP_CONSTRAINT_ANALYSIS`,
-  and its use in `run`, which passes it after the `--post-optimize` level on
-  every run: the CLI's, and the SDK driver's when it instruments a
-  fork-capable program it links for a Kandelo guest.
+  and its use in `run`, which passes it after the `--pre-optimize` level.
 - `crates/kandelo-cc/src/driver.rs`: `SKIP_CONSTRAINT_ANALYSIS` and
   `post_link_wasm_opt_job`, which appends it to clang's scheduled post-link
   job for modules that do not fork, and the call to `post_link_wasm_opt_job`
@@ -76,8 +75,9 @@ gets `--skip-pass=constraint-analysis`. Tagged sites:
 - `crates/kandelo-image-module/build-wasm.sh`: the `wasm-opt -Oz` shrink
   step.
 - `crates/gpu-executor/build-wasm.sh`: the `wasm-opt -Oz` step.
-- Tests: `crates/fork-instrument/tests/cli_post_optimize.rs`
-  (`the_default_level_is_os` checks the flag reaches `wasm-opt`) and
+- Tests: `crates/fork-instrument/tests/cli_output.rs`
+  (`pre_optimization_runs_wasm_opt_at_its_level_and_keeps_the_names`
+  checks the flag reaches `wasm-opt`) and
   `crates/kandelo-cc/tests/driver.rs`
   (`post_link_wasm_opt_skips_constraint_analysis`, and
   `the_driver_runs_the_post_link_job_without_constraint_analysis`, which runs

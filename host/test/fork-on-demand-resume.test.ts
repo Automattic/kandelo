@@ -1,14 +1,12 @@
 /**
- * On-demand fork resume, end to end: fork fixtures built with
- * `wasm-fork-instrument --resume on-demand` run through the kernel's resume
- * generator instead of in-body replay.
+ * Fork, end to end: each fixture runs through the kernel's resume generator.
  *
  * The fixtures are fork-instrument-coverage's P-* and K-03 cases (a child
  * and its parent resuming, a fork from inside generated code, a deep
  * continuation, a fork from a pthread and from its cleanup handler, vfork),
  * a vfork child several frames deep, a pthread-forked child returning from
  * its start routine, a fork the kernel refuses after the frames were
- * saved, and P-11, whose frame storage runs out mid-capture: on demand the
+ * saved, and P-11, whose frame storage runs out mid-capture: the
  * frame it runs out at saves itself into the room kept for it and resumes
  * in place, and the fork returns ENOMEM. Last, fork sinks: the sink saves
  * itself and resumes itself and the frames below it in place after the fork,
@@ -17,12 +15,10 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { readProgramFacts } from "./support/wasm-reader";
 import { WPK_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
-const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;
 /** Ends a program that hangs, and shows its output. Not a measure of speed: a busy host system needs many times the usual second. */
 const HANG_TIMEOUT_MS = 120_000;
@@ -136,24 +132,17 @@ const cases: readonly Case[] = [
   },
 ];
 
-// Replay runs the same fixtures as the baseline: a case that fails there is
-// a fixture problem, not an on-demand one.
-const modes = [
-  { mode: "replay", args: ["--resume", "replay"] },
-  { mode: "on-demand", args: ON_DEMAND },
-] as const;
-
 // A wasm64 program carries 64-bit pointers through the frame accessors, the
 // node links and the generated cursors; these cases cover each of those.
 const wasm64Cases = cases.filter(({ name }) =>
   /^(P-01|P-07|P-10|P-06|P-08|frames of a large function) /.test(name) || name.startsWith("fork sinks"));
 
 const runs = [
-  ...modes.map((mode) => ({ ...mode, arch: "wasm32" as const, cases })),
-  ...modes.map((mode) => ({ ...mode, arch: "wasm64" as const, cases: wasm64Cases })),
+  { arch: "wasm32" as const, cases },
+  { arch: "wasm64" as const, cases: wasm64Cases },
 ];
 
-describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) => {
+describe.each(runs)("fork resume ($arch)", ({ arch, cases }) => {
   it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxProgramMemoryBytes, sinks, stackMb }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
@@ -161,14 +150,12 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
     const fixture = compileSdkFixture(
       url,
       [],
-      { forkInstrument: true, forkInstrumentArgs: args, arch, timeout: BUILD_TIMEOUT_MS },
+      { forkInstrument: true, arch, timeout: BUILD_TIMEOUT_MS },
     );
     if (stackMb !== undefined) vi.stubEnv("KANDELO_NODE_WORKER_STACK_SIZE_MB", String(stackMb));
     try {
-      const bytes = readFileSync(fixture.programPath);
-      const module = new WebAssembly.Module(bytes);
-      expect(readProgramFacts(bytes).resumesOnDemand).toBe(mode === "on-demand");
       if (sinks) {
+        const module = new WebAssembly.Module(readFileSync(fixture.programPath));
         expect(WebAssembly.Module.customSections(module, WPK_FORK_BOUNDARIES_SECTION)).toHaveLength(1);
       }
       const result = await runCentralizedProgram({

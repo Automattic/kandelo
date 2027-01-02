@@ -5,6 +5,9 @@ use wasm_encoder::{
     reencode::{Error, Reencode},
 };
 
+/// How many helpers the runtime declares before the provider's.
+const RUNTIME: u32 = helper_count(false, false);
+
 struct Provider {
     runtime: NativeRuntime,
     codec: NativeExceptionCodec,
@@ -37,10 +40,10 @@ impl FunctionTransform for Provider {
         Some(&self.module)
     }
     fn emit_helper(&mut self, ordinal: u32, limit: usize) -> anyhow::Result<Function> {
-        if ordinal < 7 {
+        if ordinal < RUNTIME {
             self.runtime.emit_control(ordinal, limit)
         } else {
-            self.codec.emit_helper(ordinal - 7, limit)
+            self.codec.emit_helper(ordinal - RUNTIME, limit)
         }
     }
 }
@@ -51,10 +54,10 @@ pub fn emit(input: &[u8]) -> Vec<u8> {
     let mut inputs = RuntimeInputs::default();
     let host = NativeExceptionImports::append(&scan, &mut inputs, 1 << 20).unwrap();
     inputs.helper_codecs.exnref = Some(CodecPair {
-        encode: 7,
-        decode: 8,
+        encode: RUNTIME,
+        decode: RUNTIME + 1,
     });
-    inputs.helper_codecs.cleanup = Some(13);
+    inputs.helper_codecs.cleanup = Some(RUNTIME + 6);
     let mut runtime = NativeRuntime::plan(&scan, inputs, 1 << 20).unwrap();
     let frozen_imports = runtime.imports_plan().clone();
     let mut module = ModuleDeclarationBuilder::from_frozen(
@@ -66,7 +69,7 @@ pub fn emit(input: &[u8]) -> Vec<u8> {
     .unwrap();
     let first_type = scan.types.as_ref().core_type_count_in_module()
         + runtime.function_declarations().type_count();
-    let first_function = frozen_imports.helper_function_base() + 7;
+    let first_function = frozen_imports.helper_function_base() + RUNTIME;
     let references = runtime.indices().codecs;
     let codec = NativeExceptionCodec::plan(
         &scan,

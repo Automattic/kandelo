@@ -97,7 +97,7 @@ fn sparse_helpers_reuse_nine_locals_and_reject_limits() {
 }
 
 #[test]
-fn linker_roles_and_resume_imports_preserve_original_ownership() {
+fn linker_roles_decide_which_tables_have_an_owner() {
     for dynamic in [false, true] {
         let import = if dynamic {
             "(import \"kandelo.loader.v3\" \"__kandelo_map_module_v3\" (func))"
@@ -111,24 +111,6 @@ fn linker_roles_and_resume_imports_preserve_original_ownership() {
         let plan = plan(&input, Default::default()).unwrap();
         assert_eq!(plan.tables.len(), usize::from(dynamic));
     }
-    let input = wat::parse_str(
-        r#"(module
-        (import "env" "__wpk_fork_resume_table" (table 1 funcref))
-        (import "h" "ordinary" (table 1 externref)))"#,
-    )
-    .unwrap();
-    let plan = plan(&input, Default::default()).unwrap();
-    assert_eq!(
-        plan.tables
-            .iter()
-            .map(|table| table.owner)
-            .collect::<Vec<_>>(),
-        [2]
-    );
-    assert_eq!(
-        u32::from_le_bytes(plan.imported_tables[8..12].try_into().unwrap()),
-        1
-    );
 }
 #[test]
 fn table_reservations_reject_changed_memory_and_unknown_sources() {

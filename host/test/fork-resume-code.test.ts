@@ -252,9 +252,9 @@ describe("ForkResumePrograms", () => {
       { program: MAIN, ordinal: 1, call: 0 },
       { program: side, ordinal: 4, call: 1 },
     ]);
-    expect(() => programs.add(3, side, "test")).toThrow(/already has an on-demand program/);
+    expect(() => programs.add(3, side, "test")).toThrow(/already has a program/);
     expect(programs.remove(3)).toBe(side);
-    expect(() => programs.frames(saved, "test")).toThrow(/activation 3 saved a frame but has no on-demand program/);
+    expect(() => programs.frames(saved, "test")).toThrow(/activation 3 saved a frame but has no program/);
   });
 
   it("keys a program by its template ID in hex", () => {

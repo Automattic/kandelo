@@ -4,9 +4,9 @@
 //! through the program's accessors, which translation rewrites. The same
 //! holds for an on-demand side module, which a grouped process translates
 //! when it loads the library.
-use fork_instrument::{Options, ResumeMode, pipeline};
+use fork_instrument::{Options, pipeline};
 use shared_memory_instrument::{translate, translate_side_module};
-use std::{borrow::Cow, ffi::OsStr, fs, path::Path, process::Command};
+use std::{borrow::Cow, fs, path::Path, process::Command};
 use wasm_encoder::{CustomSection, Encode};
 use wasm_posix_program_abi::abi;
 use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
@@ -93,10 +93,7 @@ fn side_source() -> Vec<u8> {
 }
 
 fn instrument(input: &[u8]) -> Vec<u8> {
-    instrument_with(input, Options {
-        resume: ResumeMode::OnDemand,
-        ..Default::default()
-    })
+    instrument_with(input, Options::default())
 }
 
 fn instrument_with(input: &[u8], options: Options) -> Vec<u8> {
@@ -104,8 +101,6 @@ fn instrument_with(input: &[u8], options: Options) -> Vec<u8> {
         input,
         &options,
         pipeline::Settings {
-            optimize: "none",
-            wasm_opt: OsStr::new("wasm-opt"),
             keep_names: false,
             debug_map: false,
             debug_map_if_present: false,
@@ -191,7 +186,7 @@ fn is_memory_access(op: &Operator<'_>) -> bool {
 }
 
 #[test]
-fn translated_on_demand_programs_still_resume() {
+fn translated_programs_still_resume() {
     let directory = tempfile::tempdir().unwrap();
     let source = stamp(instrument(&wat::parse_str(source()).unwrap()));
     let (output, _) = translate(&source, &helpers(directory.path()), &"42".repeat(32)).unwrap();
@@ -199,11 +194,10 @@ fn translated_on_demand_programs_still_resume() {
 }
 
 #[test]
-fn translated_on_demand_side_modules_still_resume() {
+fn translated_side_modules_still_resume() {
     let directory = tempfile::tempdir().unwrap();
     let options = Options {
         entry_import: "env.fork".into(),
-        resume: ResumeMode::OnDemand,
         ..Default::default()
     };
     let source = stamp(instrument_with(&side_source(), options));

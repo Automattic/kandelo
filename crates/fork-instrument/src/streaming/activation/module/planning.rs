@@ -51,7 +51,6 @@ pub(super) fn plan<'a>(
     let mut support = ActivationSupportCatalog::new(
         environment,
         indices,
-        runtime.frames_start_offset(),
         first_type,
         first_function,
         limits.metadata_bytes,
@@ -107,14 +106,11 @@ pub(super) fn plan<'a>(
             limits.continuation,
         )?;
         plan.catches.bind_types(&mut support)?;
-        plan.legacy.bind_types(&mut support)?;
         support.result_block(&plan.results)?;
-        if options.boundaries.contains_key(&function) {
+        if options.boundaries.contains(&function) {
             // A sink always resumes in place, so it does so itself.
-            if options.on_demand {
-                support.nullary_type(&plan.results)?;
-            }
-        } else if options.on_demand {
+            support.nullary_type(&plan.results)?;
+        } else {
             support.capture_end(&plan.results)?;
         }
         for call in &plan.continuation.calls {
@@ -123,37 +119,17 @@ pub(super) fn plan<'a>(
                 signature(scan, &types, runtime, source_type, limits.metadata_bytes)?;
             support.transport(target, &params, &results)?;
         }
-        let (params, _) = signature(
-            scan,
-            &types,
-            runtime,
-            body.type_index,
-            limits.metadata_bytes,
-        )?;
-        let resume = if options.on_demand {
-            None
-        } else {
-            Some(support.resume_thunk_with_references(
-                runtime.function_index(function)?,
-                &params,
-                &plan.results,
-                &plan.continuation.frame,
-                &plan.continuation.references,
-                &kinds,
-            )?)
-        };
         entries.insert(
             function,
             NativeActivationEntry {
                 ordinal: u32::try_from(entries.len())?,
-                resume,
             },
         );
     }
     ensure!(
         options
             .boundaries
-            .keys()
+            .iter()
             .all(|function| entries.contains_key(function)),
         "sink boundary has no native activation"
     );

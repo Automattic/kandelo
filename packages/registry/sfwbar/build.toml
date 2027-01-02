@@ -4,8 +4,6 @@ commit = "UNPUBLISHED"
 revision = 15
 inputs = [
   "packages/registry/sfwbar/build-sfwbar.sh",
-  "packages/registry/sfwbar/wasm-symbols.mjs",
-  "host/src/generated/abi.ts",
   "packages/registry/sfwbar/config",
   "packages/registry/sfwbar/patches",
   "sdk/meson/wasm32posix.ini",

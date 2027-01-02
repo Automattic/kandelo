@@ -57,13 +57,16 @@ fn a_program_may_import_from_env_only_what_a_host_supplies() {
         r#"(module {imports} (func (export "__abi_version") (result i32) i32.const 57))"#))["failures"].clone();
     assert_eq!(failures(r#"(import "env" "re_search" (func))"#),
         json!(["the program needs env.re_search, which this version of Kandelo does not provide. Build it again, or install a current copy."]));
+    // Programs of ABI 56 and before.
+    for retired in ["__wpk_fork_frame_reserve", "__wpk_fork_boundary", "__wpk_fork_resume_peek"] {
+        assert_ne!(failures(&format!(r#"(import "env" "{retired}" (func))"#)), json!([]), "{retired}");
+    }
     let named = |imports: &str| failures(imports)[0].as_str().unwrap().split(", which").next().unwrap().to_owned();
     assert_eq!(named(r#"(import "env" "__wasm_dlopen_main" (global i32))"#), "the program needs env.__wasm_dlopen_main (a global)");
     let five: String = ["a", "b", "c", "d", "e"].map(|name| format!(r#"(import "env" "{name}" (func))"#)).concat();
     assert_eq!(named(&five), "the program needs env.a, env.b, env.c and 2 more");
     for accepted in [
         r#"(import "env" "memory" (memory 1)) (import "env" "__channel_base" (global (mut i32)))"#,
-        r#"(import "env" "__wpk_fork_boundary" (func))"#,
         r#"(import "kernel" "kernel_exit" (func (param i32)))"#,
         r#"(import "wasi_snapshot_preview1" "proc_exit" (func (param i32))) (import "env" "anything" (func))"#,
     ] {

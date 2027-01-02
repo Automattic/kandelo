@@ -5,7 +5,7 @@ import { readWasmImportDescriptors } from "../src/shared/constants";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import {
-  buildForkSideFixture, FORK_ON_DEMAND_ARGS, FORK_SIDE_CASES, FORK_SIDE_LIBRARY_PATH,
+  buildForkSideFixture, FORK_SIDE_CASES, FORK_SIDE_LIBRARY_PATH,
 } from "./support/fork-side-module-fixtures";
 
 // Safari can run modules with two memories since 27.3, Kandelo's programs
@@ -39,7 +39,7 @@ describe("in an engine without multi-memory", () => {
 
   it("a library that a program opened forks", async () => {
     const { library, main, contains } = FORK_SIDE_CASES[0]!;
-    const fixture = buildForkSideFixture(library, main, FORK_ON_DEMAND_ARGS);
+    const fixture = buildForkSideFixture(library, main);
     try {
       const result = await runCentralizedProgram({
         programPath: fixture.programPath, argv: ["fork-side", FORK_SIDE_LIBRARY_PATH],

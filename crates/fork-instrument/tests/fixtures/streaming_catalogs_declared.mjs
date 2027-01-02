@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.meta.url)));
 const original = new WebAssembly.Instance(load('./original.wasm'), { h: { fork: () => 17 } });
 assert.equal(original.exports.checkpoint(), 17);
-const provider = load('./provider.wasm');
+const provider = load('./program.wasm');
 const imports = { h: { fork: () => 17 } };
 for (const entry of WebAssembly.Module.imports(provider)) {
   const namespace = imports[entry.module] ??= {};
@@ -16,15 +16,8 @@ for (const entry of WebAssembly.Module.imports(provider)) {
 }
 const instance = new WebAssembly.Instance(provider, imports);
 const harvest = instance.exports.__wpk_fork_static_root_harvest;
-if (process.argv[4] === 'Walrus') {
-  // The unchanged oracle tries table.init on an already-dropped declared
-  // segment. The root is unobservable in the original module; record its bug.
-  assert.equal(instance.exports.__wpk_fork_static_root_catalog.length, 1);
-  assert.throws(harvest, WebAssembly.RuntimeError);
-} else {
-  assert.equal(instance.exports.__wpk_fork_static_root_catalog.length, 0);
-  harvest();
-  harvest();
-}
+assert.equal(instance.exports.__wpk_fork_static_root_catalog.length, 0);
+harvest();
+harvest();
 instance.exports.wpk_fork_module_bootstrap();
 assert.equal(instance.exports.checkpoint(), 17);

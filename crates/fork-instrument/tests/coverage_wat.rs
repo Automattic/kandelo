@@ -2,7 +2,7 @@
 //! direct C/C++ source surface:
 //!
 //! - **S-04..S-06**: mutable table operations are captured by the
-//!   module-state owner and remain valid across fresh-instance replay.
+//!   module-state owner and remain valid in a fresh instance.
 //! - **S-07**: a dead reference-typed call result needs no continuation
 //!   recipe and remains accepted.
 //! - **F-03/F-04**: abstract and concrete wasm-GC references are encoded as
@@ -98,7 +98,7 @@ fn s_06_table_grow_before_fork() {
 #[test]
 fn s_07_non_nullable_funcref_call_result_before_fork() {
     // The original-IR liveness pass proves the result is dropped before fork,
-    // so this shape must not pay for or be rejected by reference replay.
+    // so this shape must not pay for or be rejected by reference recipes.
     let wat = r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))
@@ -158,7 +158,7 @@ fn f_03_anyref_on_fork_path_uses_generated_codec() {
 #[test]
 fn f_04_struct_ref_on_fork_path_uses_generated_codec() {
     // Concrete GC references encode through the broad anyref codec and are
-    // ref.cast back to `$pair` on replay. Keep an inline allocation live across
+    // ref.cast back to `$pair` on resume. Keep an inline allocation live across
     // fork so the original-IR stack analysis must preserve the producer's
     // precise concrete type rather than relying on a typed helper call.
     let wat = r#"
@@ -186,8 +186,7 @@ fn f_04_struct_ref_on_fork_path_uses_generated_codec() {
 //
 // A reference-bearing tag payload cannot be serialized independently without
 // losing exception identity. The transformed catch therefore captures the
-// complete exception as an exnref recipe and replay reconstructs that exception
-// before `throw_ref` re-enters the original clause.
+// complete exception as an exnref recipe and a resume reconstructs that exception.
 
 #[test]
 fn c_08_funcref_catch_operand_uses_exception_recipe() {

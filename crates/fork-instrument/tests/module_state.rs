@@ -29,7 +29,7 @@ use wasm_posix_program_abi::abi::{
 
 fn instrument_wat(wat: &str) -> Vec<u8> {
     let input = wat::parse_str(wat).expect("parse WAT fixture");
-    instrument(&input, &Options::replay()).expect("instrument fixture")
+    instrument(&input, &Options::default()).expect("instrument fixture")
 }
 
 fn validate(bytes: &[u8]) {
@@ -820,10 +820,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
             0,
           ),
           __wpk_fork_unwind: new WebAssembly.Tag({ parameters: [] }),
-          __wpk_fork_frame_reserve: unreachableFrame,
-          __wpk_fork_frame_commit: unreachableFrame,
-          __wpk_fork_frame_next: unreachableFrame,
-          __wpk_fork_frame_peek: unreachableFrame,
 
           __wpk_fork_module_state_record_reserve:
             mode === "capture" ? reserve : unreachableFrame,
@@ -897,10 +893,25 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           0x0a, 0x11, 0x02, 0x06, 0x00, 0x20, 0x00, 0x25, 0x00, 0x0b,
           0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x26, 0x00, 0x0b,
         )), { t: { t: gcTransit } }).exports;
+        const library = {};
+        for (const entry of WebAssembly.Module.imports(module)) {
+          if (entry.module !== "kandelo.continuation-library.v1") continue;
+          library[entry.name] = entry.kind === "function" ? unreachableFrame
+            : entry.kind === "table" ? new WebAssembly.Table({ element: "anyfunc", initial: 1 })
+            : new WebAssembly.Global({
+              value: "i32",
+              mutable: entry.name !== "__kandelo_continuation_library_activation_v1",
+            }, 0);
+        }
         return new WebAssembly.Instance(module, {
           env,
+          "kandelo.continuation-library.v1": library,
+          "kandelo.fork-resume.v1": {
+            __kandelo_fork_frame_reserve_v1: unreachableFrame,
+            __kandelo_fork_frame_commit_v1: unreachableFrame,
+            __kandelo_fork_resume_in_place_v1: unreachableFrame,
+          },
           "kandelo.fork-tables.v1": {
-            __kandelo_fork_resume_peek_v1: () => 0,
             __kandelo_fork_gc_transit_get_v1: accessors.get,
             __kandelo_fork_gc_transit_set_v1: accessors.set,
           },

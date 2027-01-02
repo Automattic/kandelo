@@ -362,7 +362,7 @@ fn launch(pid: u32, tid: u32, request: Request, nr: u32, raw: &[i64; 6]) -> Resu
         }
         _ => {
             let mode = if nr == host::SYS_VFORK { MODE_VFORK } else { MODE_FORK };
-            program_launch::kernel_launch_fork(pid, tid, mode, word(0), word(1))
+            program_launch::kernel_launch_fork(pid, tid, mode, word(0))
         }
     };
     if begun < 0 {

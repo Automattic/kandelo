@@ -1,10 +1,10 @@
 //! Which libraries a program may load.
 
 use wasm_artifact::fork_contract::describe_facts_fork_contract_failures;
-use wasm_artifact::loading::{CONTRACT_SECTION, Contract, Role, boundaries, contract, refusals, refuses_libraries, resumes_on_demand, role};
+use wasm_artifact::loading::{CONTRACT_SECTION, Contract, Role, boundaries, contract, refusals, refuses_libraries, role};
 use wasm_artifact::{ArtifactFacts, read_artifact_facts};
 use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::{fork_resume_v1 as fork_resume};
+use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
 
 fn facts(body: &str) -> ArtifactFacts {
     read_artifact_facts(&wat::parse_str(format!("(module {body})")).unwrap()).unwrap()
@@ -40,19 +40,6 @@ fn a_threaded_program_without_table_barriers_loads_nothing() {
 }
 
 #[test]
-fn on_demand_resume_is_claimed_and_declared() {
-    let declared = format!(r#"(import "{}" "{}" (func (param i32)))"#, fork_resume::MODULE, fork_resume::FRAME_COMMIT);
-    let on_demand = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-    assert!(resumes_on_demand(&facts(&claims(on_demand, &declared))));
-    assert!(!resumes_on_demand(&facts(&claims(0, ""))));
-    // One without the other is no claim, and the library is refused.
-    for wrong in [claims(on_demand, ""), claims(0, &declared)] {
-        assert!(!resumes_on_demand(&facts(&wrong)));
-        assert!(refusals(&facts(&wrong), None).iter().all(Option::is_some));
-    }
-}
-
-#[test]
 fn a_contract_names_what_no_library_may_import() {
     let read = |text: &str| contract(&with(CONTRACT_SECTION, text.as_bytes()))
         .map(|contract| contract.map(|Contract { refuses_all, names }| (refuses_all, names.join(","))));
@@ -75,14 +62,13 @@ fn a_contract_names_what_no_library_may_import() {
 }
 
 #[test]
-fn boundaries_are_pairs() {
+fn boundaries_are_a_list() {
     let read = |bytes: &[u8]| boundaries(&with(abi::WPK_FORK_BOUNDARIES_SECTION, bytes));
-    let header = |count: u8| [&b"KFSB\x01\0\0\0"[..], &[count, 0, 0, 0]].concat();
+    let header = |count: u8| [&b"KFSB\x02\0\0\0"[..], &[count, 0, 0, 0]].concat();
     assert_eq!(boundaries(&facts("")), Ok(vec![]));
-    assert_eq!(read(&[header(2), vec![5, 0, 0, 0, 1, 0, 0, 0, 7, 1, 0, 0, 255, 255, 255, 255]].concat()),
-        Ok(vec![(5, 1), (263, u32::MAX)]));
+    assert_eq!(read(&[header(2), vec![5, 0, 0, 0, 7, 1, 0, 0]].concat()), Ok(vec![5, 263]));
     for wrong in [b"KFSB".to_vec(), header(1), [header(0), vec![0]].concat(), vec![0; 12],
-        [&b"KFSB\x02\0\0\0"[..], &[0; 4]].concat(), [&b"KFSB\x01\0\0\0"[..], &[255; 4]].concat()] {
+        [&b"KFSB\x01\0\0\0"[..], &[0; 4]].concat(), [&b"KFSB\x02\0\0\0"[..], &[255; 4]].concat()] {
         assert!(read(&wrong).is_err(), "{wrong:?}");
     }
 }
@@ -99,7 +85,6 @@ fn malformed_sections_break_the_fork_contract() {
 const PLAIN: &str = "fork-capable process requires complete ABI 43 side-boundary instrumentation; rebuild the side module with wasm-fork-instrument";
 const FIBERS: &str = "this program uses fibers (guest-local continuations), so it can only load libraries prepared with wasm-fork-instrument; rebuild the library with it";
 const FORKS: &str = "env.fork requires complete side-module instrumentation; rebuild with wasm-fork-instrument --entry env.fork";
-const FRAMES: &str = "incomplete linked fork instrumentation imports; rebuild the module";
 
 /// `dlerror` for programs of each role, first without fibers and then with. The
 /// roles are, in order: none, `fork` fails, `fork` works.
@@ -115,10 +100,6 @@ fn each(texts: [&str; 6]) -> [Option<String>; 6] {
     texts.map(|text| (!text.is_empty()).then(|| text.into()))
 }
 
-fn frames(names: &[&str]) -> String {
-    names.iter().map(|name| format!(r#"(import "{}" "{name}" (func))"#, abi::WPK_FORK_FRAME_IMPORT_MODULE)).collect()
-}
-
 #[test]
 fn a_library_without_instrumentation_needs_a_program_without_fork_and_fibers() {
     assert_eq!(answers("", None), each(["", "", PLAIN, FIBERS, FIBERS, PLAIN]));
@@ -128,13 +109,6 @@ fn a_library_without_instrumentation_needs_a_program_without_fork_and_fibers() {
 fn a_library_that_forks_needs_instrumentation_only_where_fork_works() {
     assert_eq!(answers(r#"(import "env" "fork" (func (result i32)))"#, None),
         each([FORKS, "", PLAIN, FIBERS, FIBERS, PLAIN]));
-}
-
-#[test]
-fn the_imports_that_save_frames_belong_together() {
-    let all = [abi::WPK_FORK_FRAME_IMPORT_RESERVE, abi::WPK_FORK_FRAME_IMPORT_COMMIT, abi::WPK_FORK_FRAME_IMPORT_NEXT];
-    assert_eq!(answers(&frames(&all[..2]), None), each([FRAMES, FRAMES, PLAIN, FIBERS, FIBERS, PLAIN]));
-    assert_eq!(answers(&frames(&all), None)[0], None);
 }
 
 #[test]
@@ -157,7 +131,7 @@ fn a_wrong_claim_of_capabilities_is_refused() {
         (claim("\\01"), format!("malformed {section} custom section")),
         (claim("\\09\\00"), format!("unsupported fork-instrument capability version 9; expected {version}")),
         (claims(0x80, ""), "unknown fork-instrument capability flags 0x80".into()),
-        (claims(on_demand, ""), format!("unknown fork-instrument capability flags 0x{on_demand:x}")),
+        (claims(on_demand, ""), format!("the on-demand resume capability bit 0x{on_demand:x} requires imports from {}", fork_resume::MODULE)),
         (claims(0, &declared), format!("{} requires the on-demand resume capability bit 0x{on_demand:x}", fork_resume::MODULE)),
     ] {
         assert_eq!(answers(&body, None), every(&why));
@@ -169,12 +143,13 @@ fn an_instrumented_library_must_be_whole_and_current() {
     let stubs: String = abi::WPK_FORK_REQUIRED_EXPORTS.iter()
         .map(|required| format!(r#"(func (export "{}"))"#, required.name)).collect();
     let host = wasm_posix_program_abi::ABI_VERSION;
-    let safe = claims(abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE, &stubs);
+    let frames = format!(r#"(import "{}" "{}" (func (param i32))) {stubs}"#, fork_resume::MODULE, fork_resume::FRAME_COMMIT);
+    let safe = claims(abi::WPK_FORK_CAP_REQUIRED_FLAGS, &frames);
     for (body, declared, why) in [
-        (&stubs, Some(host as i32), "wasm-fork-instrument artifact lacks the ABI 43 activation-state-safe capability; rebuild the side module".into()),
+        (&stubs, Some(host as i32), "wasm-fork-instrument artifact lacks a capability that every library needs; rebuild the side module".into()),
         (&safe, None, "ABI 43 fork-instrumented side module is missing __abi_version; the activation-state capability epoch cannot be verified".into()),
         (&safe, Some(12), format!("fork-instrumented side module declares ABI 12, but the host requires ABI {host}")),
-        (&safe, Some(host as i32), format!("invalid ABI 43 fork reconstruction contract: {}",
+        (&safe, Some(host as i32), format!("invalid fork reconstruction contract: {}",
             describe_facts_fork_contract_failures(&facts(&safe)).join("; "))),
     ] {
         assert_eq!(answers(body, declared), every(&why));

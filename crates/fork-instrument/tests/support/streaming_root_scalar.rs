@@ -6,6 +6,9 @@ use wasm_encoder::{
 #[path = "streaming_roots.rs"]
 mod roots;
 
+/// How many helpers the runtime declares before the roots'.
+const RUNTIME: u32 = helper_count(false, false);
+
 struct Module {
     runtime: NativeRuntime,
     roots: roots::Components,
@@ -41,10 +44,10 @@ impl FunctionTransform for Module {
         true
     }
     fn emit_helper(&mut self, ordinal: u32, limit: usize) -> anyhow::Result<Function> {
-        if ordinal < 7 {
+        if ordinal < RUNTIME {
             self.runtime.emit_control(ordinal, limit)
         } else {
-            self.roots.emit_helper(ordinal - 7, limit)
+            self.roots.emit_helper(ordinal - RUNTIME, limit)
         }
     }
 }
@@ -94,7 +97,7 @@ pub fn emit(input: &[u8], wide: bool) -> Vec<u8> {
         &imports,
         &mut module,
         first_type,
-        frozen.helper_function_base() + 7,
+        frozen.helper_function_base() + RUNTIME,
     );
     let declarations = FrozenDeclarations::concatenate(
         &[runtime.function_declarations(), &roots.declarations],

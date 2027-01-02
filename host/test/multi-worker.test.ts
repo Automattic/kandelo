@@ -318,19 +318,19 @@ async function issueDirectKernelOpen(
 describe("KernelDriver Process Management", () => {
 
   it.each([
-    ["fork", HOST_INTERCEPTED_SYSCALLS.SYS_FORK, 0, [0, 0]],
-    ["vfork", HOST_INTERCEPTED_SYSCALLS.SYS_VFORK, PROCESS_FORK_MODE_VFORK, [128, WASM_PAGE_SIZE]],
-  ] as const)("hands a %s to the kernel, which can refuse it at once", async (_name, syscall, mode, args) => {
+    ["fork", HOST_INTERCEPTED_SYSCALLS.SYS_FORK, 0, 0],
+    ["vfork", HOST_INTERCEPTED_SYSCALLS.SYS_VFORK, PROCESS_FORK_MODE_VFORK, WASM_PAGE_SIZE],
+  ] as const)("hands a %s to the kernel, which can refuse it at once", async (_name, syscall, mode, scratchBytes) => {
     const pid = 77, channelOffset = WASM_PAGE_SIZE;
     const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
     const launch = vi.fn(() => BigInt(-ERRNO.EAGAIN));
     const harness = createGatedLifecycleHarness({ kernelExports: { kernel_launch_fork: launch } });
     registerLifecycleProcess(harness, pid, memory, channelOffset);
 
-    writePendingSyscall(memory, channelOffset, syscall, [...args]);
+    writePendingSyscall(memory, channelOffset, syscall, [scratchBytes]);
     await waitForMailboxCompletion(memory, channelOffset);
 
-    expect(launch).toHaveBeenCalledExactlyOnceWith(pid, pid, mode, BigInt(args[0]), BigInt(args[1]));
+    expect(launch).toHaveBeenCalledExactlyOnceWith(pid, pid, mode, BigInt(scratchBytes));
     expect(readMailboxResult(memory, channelOffset)).toEqual({ value: -1, errno: ERRNO.EAGAIN });
   });
 

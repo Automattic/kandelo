@@ -129,23 +129,9 @@ fn declared_dead_roots_are_not_harvested_and_large_data_is_not_retained() {
     );
 }
 #[test]
-fn resume_and_function_catalogs_preflight_metadata_and_ordinal_order() {
+fn the_function_catalog_preflights_its_metadata() {
     let input = wat::parse_str("(module (func))").unwrap();
     let scan = scan(&input).unwrap();
     let mut module = ModuleDeclarationBuilder::new(&scan, None, 1 << 20).unwrap();
     assert!(declare_function_catalog(&scan, &mut RoundtripReencoder, &mut module, 0, 1).is_err());
-    assert!(NativeResumeCatalog::declare([(2, 0), (2, 0)], &mut module, 1 << 20).is_err());
-    assert!(NativeResumeCatalog::declare([(3, 0), (1, 0)], &mut module, 1 << 20).is_err());
-    assert!(NativeResumeCatalog::declare([(0, 0)], &mut module, 1).is_err());
-    assert!(NativeResumeCatalog::declare([], &mut module, 1).is_err());
-    let resume = NativeResumeCatalog::declare([(3, 0), (9, 0)], &mut module, 1 << 20).unwrap();
-    let bytes = resume.descriptor();
-    assert_eq!(
-        &bytes[12..],
-        &[3, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0]
-    );
-    let mut module = ModuleDeclarationBuilder::new(&scan, None, 1 << 20).unwrap();
-    let empty = NativeResumeCatalog::declare([], &mut module, 1 << 20).unwrap();
-    assert_eq!(empty.descriptor().len(), 12);
-    assert_eq!(module.freeze().element_count(), 0);
 }

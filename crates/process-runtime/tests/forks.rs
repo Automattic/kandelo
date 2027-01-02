@@ -1,6 +1,6 @@
 mod common;
 
-use common::{ANCHOR, CHANNEL, Host, Random, identity, module, replaying};
+use common::{ANCHOR, CHANNEL, Host, Random, identity, module};
 use process_runtime::{
     Error, Export, Fault, Forks, Frame, Kind, MODULES, Module, Operation, Phase, Program, RecordCursor,
     References, Step, Width, release_records,
@@ -29,7 +29,7 @@ fn saved(width: Width, modules: &[Module]) -> (Host, Box<Forks>) {
     host.run(&mut forks, Operation::Save).unwrap();
     assert_eq!(forks.phase(), Phase::Saving);
     for (id, function) in [(0, 5), (7, 1), (7, 2), (0, 6)] {
-        assert_eq!(host.save(&mut forks, id, function, 24), Some(false));
+        assert!(!host.save(&mut forks, id, function, 24));
     }
     (host, forks)
 }
@@ -50,7 +50,7 @@ fn a_parent_goes_on_from_its_saved_stack() {
         // The generator is told what is on the stack before the kernel forks.
         assert_eq!(host.frames(&mut forks).unwrap(), STACK);
         host.instances.get_mut(&0).unwrap().globals = vec![0, 0];
-        host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+        host.run(&mut forks, Operation::Resume).unwrap();
         assert_eq!(host.frames(&mut forks).unwrap(), STACK);
         assert_eq!(host.instances[&0].globals, [11, 12]);
         host.run(&mut forks, Operation::Finish).unwrap();
@@ -77,7 +77,7 @@ fn a_loop_of_forks_leaves_nothing_behind() {
             host.save(&mut forks, 0, round as u32, 64);
             host.run(&mut forks, Operation::Seal).unwrap();
             assert_eq!(host.frames(&mut forks).unwrap(), [(0, round as u32), (7, 2)]);
-            host.run(&mut forks, Operation::Resume { failed: round % 5 == 0 }).unwrap();
+            host.run(&mut forks, Operation::Resume).unwrap();
             host.run(&mut forks, Operation::Finish).unwrap();
             assert_eq!((forks.phase(), stack(&host)), (Phase::Idle, 0));
             assert!(host.memory.mapped.is_empty());
@@ -90,49 +90,31 @@ fn a_loop_of_forks_leaves_nothing_behind() {
 #[test]
 fn a_child_finds_everything_in_its_copy_of_the_memory() {
     for width in WIDTHS {
-        for modules in [[module(0), module(7)], [replaying(0), replaying(7)]] {
-            let (mut host, mut forks) = saved(width, &modules);
-            host.run(&mut forks, Operation::Seal).unwrap();
+        let modules = [module(0), module(7)];
+        let (mut host, mut forks) = saved(width, &modules);
+        host.run(&mut forks, Operation::Seal).unwrap();
 
-            let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
-            let mut its = child.thread(&modules);
-            child.instances.get_mut(&0).unwrap().globals = vec![0, 0];
-            child.instances.get_mut(&7).unwrap().globals = vec![0];
-            let operation = Operation::ResumeChild { stack: stack(&host), own: None };
-            child.run(&mut its, operation).unwrap();
-            assert_eq!(child.instances[&0].globals, [11, 12]);
-            assert_eq!(child.instances[&7].globals, [71]);
-            assert_eq!(child.instances[&7].table, host.instances[&7].table);
-            assert_eq!(its.changed_pages(7, 1), 3);
-            if modules[0].largest_frame.is_some() {
-                assert_eq!(child.frames(&mut its).unwrap(), STACK);
-            } else {
-                replay(&mut child, &mut its);
-            }
-            child.run(&mut its, Operation::Finish).unwrap();
-            assert!(child.memory.mapped.is_empty());
-            assert_eq!(child.references, [References::Make, References::Finish]);
+        let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
+        let mut its = child.thread(&modules);
+        child.instances.get_mut(&0).unwrap().globals = vec![0, 0];
+        child.instances.get_mut(&7).unwrap().globals = vec![0];
+        let operation = Operation::ResumeChild { stack: stack(&host), borrowed: false };
+        child.run(&mut its, operation).unwrap();
+        assert_eq!(child.instances[&0].globals, [11, 12]);
+        assert_eq!(child.instances[&7].globals, [71]);
+        assert_eq!(child.instances[&7].table, host.instances[&7].table);
+        assert_eq!(its.changed_pages(7, 1), 3);
+        assert_eq!(child.frames(&mut its).unwrap(), STACK);
+        child.run(&mut its, Operation::Finish).unwrap();
+        assert!(child.memory.mapped.is_empty());
+        assert_eq!(child.references, [References::Make, References::Finish]);
 
-            // It can fork, too.
-            child.run(&mut its, Operation::Save).unwrap();
-            child.save(&mut its, 0, 3, 16);
-            child.run(&mut its, Operation::Seal).unwrap();
-            assert_eq!(child.frames(&mut its).unwrap(), [(0, 3)]);
-        }
+        // It can fork, too.
+        child.run(&mut its, Operation::Save).unwrap();
+        child.save(&mut its, 0, 3, 16);
+        child.run(&mut its, Operation::Seal).unwrap();
+        assert_eq!(child.frames(&mut its).unwrap(), [(0, 3)]);
     }
-}
-
-fn replay(host: &mut Host, forks: &mut Forks) {
-    for expected in STACK {
-        assert_eq!(forks.next_frame(&host.memory).unwrap(), Some(expected));
-        let other = 7 - expected.0;
-        assert_eq!(what(forks.replay_frame(&host.memory, other, 24, true)), "a module replays a frame out of order");
-        assert_eq!(what(forks.replay_frame(&host.memory, expected.0, 16, true)), "a saved frame has another size");
-        let looked = forks.replay_frame(&host.memory, expected.0, 24, false).unwrap();
-        assert_eq!(forks.replay_frame(&host.memory, expected.0, 24, true).unwrap(), looked);
-        assert_eq!(host.memory.word(looked), expected.1);
-    }
-    assert_eq!(forks.next_frame(&host.memory).unwrap(), None);
 }
 
 #[test]
@@ -141,55 +123,33 @@ fn a_vfork_child_leaves_its_parents_memory_as_it_was() {
         let modules = [module(0), module(7)];
         let (mut host, mut forks) = saved(width, &modules);
         host.run(&mut forks, Operation::Seal).unwrap();
-        let (own, bytes) = (PAGE_OF_CHILD, forks.prefix_bytes().unwrap());
-        assert_eq!(bytes, 80);
 
         let before = host.memory.clone();
         let mut child = Host { memory: before.clone(), ..Host::new(width) };
         let mut its = child.thread(&modules);
-        let operation = Operation::ResumeChild { stack: stack(&host), own: Some((own, bytes)) };
+        let operation = Operation::ResumeChild { stack: stack(&host), borrowed: true };
         child.run(&mut its, operation).unwrap();
-        assert_eq!((child.instances[&0].begun, child.instances[&7].begun), (own, own + 40));
         assert_eq!(child.frames(&mut its).unwrap(), STACK);
         child.run(&mut its, Operation::Finish).unwrap();
         assert_eq!(child.memory.mapped, before.mapped);
-        child.memory.bytes[own as usize..][..bytes as usize].fill(0);
         assert!(child.memory.bytes == before.bytes);
-
-        let operation = Operation::ResumeChild { stack: stack(&host), own: Some((own, bytes - 8)) };
-        assert_eq!(what(child.run(&mut its, operation)), "a vfork child has too little memory of its own");
-        assert_eq!(child.memory.mapped, before.mapped);
-        assert_eq!(its.phase(), Phase::Idle);
     }
 }
-const PAGE_OF_CHILD: u64 = common::PAGE;
 
 #[test]
 fn modules_without_frames_are_not_on_the_stack() {
     let mut host = Host::new(Width::W32);
-    let mut forks = host.thread(&[module(0), module(7), replaying(8)]);
+    let mut forks = host.thread(&[module(0), module(7), module(8)]);
     host.run(&mut forks, Operation::Save).unwrap();
     host.save(&mut forks, 7, 1, 32);
     host.run(&mut forks, Operation::Seal).unwrap();
     // A child starts from the first module that is.
     assert_eq!(stack(&host), host.instances[&7].begun);
     host.calls.clear();
-    host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+    host.run(&mut forks, Operation::Resume).unwrap();
     let begun = host.calls.iter().filter(|(_, export)| *export == Export::RewindBegin);
     assert_eq!(begun.map(|(id, _)| *id).collect::<Vec<_>>(), [7]);
     host.run(&mut forks, Operation::Finish).unwrap();
-    assert!(host.memory.mapped.is_empty());
-}
-
-#[test]
-fn modules_that_resume_in_different_ways_cannot_share_a_stack() {
-    let mut host = Host::new(Width::W32);
-    let mut forks = host.thread(&[module(0), replaying(7)]);
-    host.run(&mut forks, Operation::Save).unwrap();
-    host.save(&mut forks, 0, 1, 16);
-    host.save(&mut forks, 7, 1, 16);
-    let error = what(host.run(&mut forks, Operation::Seal));
-    assert_eq!(error, "a stack crosses modules that resume in different ways");
     assert!(host.memory.mapped.is_empty());
 }
 
@@ -203,12 +163,12 @@ fn a_stack_may_be_deeper_than_a_chunk_of_memory_or_of_the_order() {
             host.run(&mut forks, Operation::Save).unwrap();
             let id = |index: u32| if index.is_multiple_of(3) { 7 } else { 0 };
             for index in 0..count {
-                assert_eq!(host.save(&mut forks, id(index), index, 8 + u64::from(index % 57)), Some(false));
+                assert!(!host.save(&mut forks, id(index), index, 8 + u64::from(index % 57)));
             }
             host.run(&mut forks, Operation::Seal).unwrap();
             let expected: Vec<_> = (0..count).rev().map(|index| (id(index), index)).collect();
             assert_eq!(host.frames(&mut forks).unwrap(), expected);
-            host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+            host.run(&mut forks, Operation::Resume).unwrap();
             assert_eq!(host.frames(&mut forks).unwrap(), expected);
             host.run(&mut forks, Operation::Finish).unwrap();
             assert!(host.memory.mapped.is_empty());
@@ -222,7 +182,7 @@ fn a_frame_and_a_record_may_be_larger_than_a_chunk_of_memory() {
     const RECORD: u64 = 70_000;
     let pattern = |bytes: u64| (0..bytes).map(|at| (at * 31 + 5) as u8).collect::<Vec<_>>();
     for width in WIDTHS {
-        let modules = [replaying(0)];
+        let modules = [Module { largest_frame: FRAME as u32, ..module(0) }];
         let mut host = Host::new(width);
         let mut forks = host.thread(&modules);
         forks.begin(Operation::Save).unwrap();
@@ -248,15 +208,17 @@ fn a_frame_and_a_record_may_be_larger_than_a_chunk_of_memory() {
 
         let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
         let mut its = child.thread(&modules);
-        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
+        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
         for (host, forks) in [(&child, &mut its), (&host, &mut forks)] {
             let record = forks.find_record(&host.memory, Kind::ImportedGlobals, 0, 2, 0).unwrap();
             assert_eq!(host.memory.bytes[record as usize..][..RECORD as usize], pattern(RECORD));
         }
-        let frame = its.replay_frame(&child.memory, 0, FRAME, true).unwrap();
-        assert_eq!(child.memory.bytes[frame as usize..][..FRAME as usize], pattern(FRAME));
-        assert_eq!(its.next_frame(&child.memory).unwrap(), Some((0, 1)));
-        its.replay_frame(&child.memory, 0, 24, true).unwrap();
+        let mut frames = [Frame::default(); 3];
+        assert_eq!(its.read_frames(&child.memory, &mut frames).unwrap(), 2);
+        let word = |at: usize| u32::from_le_bytes(pattern(FRAME)[at..][..4].try_into().unwrap());
+        assert_eq!((frames[0].function, frames[0].call), (word(0), word(4)));
+        assert_eq!(child.memory.bytes[frames[0].at as usize..][..FRAME as usize], pattern(FRAME));
+        assert_eq!(frames[1].function, 1);
         child.run(&mut its, Operation::Finish).unwrap();
         host.run(&mut forks, Operation::Cancel).unwrap();
         assert!(child.memory.mapped.is_empty() && host.memory.mapped.is_empty());
@@ -268,77 +230,50 @@ fn a_frame_and_a_record_may_be_larger_than_a_chunk_of_memory() {
 #[test]
 fn a_fork_without_memory_fails_and_the_program_goes_on() {
     for width in WIDTHS {
-        for modules in [[module(0), module(7)], [replaying(0), replaying(7)]] {
-            let on_demand = modules[0].largest_frame.is_some();
-            let mut completed = false;
-            for budget in 0.. {
-                let mut host = Host::new(width);
-                let mut forks = host.thread(&modules);
-                host.memory.budget = budget;
-                if let Err(error) = host.run(&mut forks, Operation::Save) {
-                    assert_eq!(error, Error::Errno(Errno::ENOMEM));
-                    assert!(host.memory.mapped.is_empty() && forks.phase() == Phase::Idle);
-                    assert!(host.instances.values().all(|instance| instance.state == 0));
-                    assert!(host.references.is_empty() || host.references.ends_with(&[References::Abort]));
-                    continue;
-                }
-                let mut saved = Vec::new();
-                let mut ended = false;
-                for index in 0..9000 {
-                    let id = if index % 2 == 0 { 0 } else { 7 };
-                    match host.save(&mut forks, id, index, 8 + u64::from(index % 57)) {
-                        Some(last) => {
-                            saved.insert(0, (id, index));
-                            assert!(on_demand || !last);
-                            ended = last;
-                        }
-                        None => ended = !on_demand,
-                    }
-                    if ended {
-                        break;
-                    }
-                }
-                if !ended {
-                    completed = true;
-                    break;
-                }
-                assert_eq!(forks.exhausted(), Some(Errno::ENOMEM));
-                host.run(&mut forks, Operation::ResumeExhausted).unwrap();
-                if on_demand {
-                    assert_eq!(host.frames(&mut forks).unwrap(), saved);
-                    assert!(host.instances.values().all(|instance| instance.state == 0));
-                } else {
-                    assert!(host.instances.values().all(|instance| instance.state == 3));
-                    for &(id, index) in &saved {
-                        forks.replay_frame(&host.memory, id, 8 + u64::from(index % 57), true).unwrap();
-                    }
-                }
-                host.run(&mut forks, Operation::Finish).unwrap();
+        let modules = [module(0), module(7)];
+        let mut completed = false;
+        for budget in 0.. {
+            let mut host = Host::new(width);
+            let mut forks = host.thread(&modules);
+            host.memory.budget = budget;
+            if let Err(error) = host.run(&mut forks, Operation::Save) {
+                assert_eq!(error, Error::Errno(Errno::ENOMEM));
                 assert!(host.memory.mapped.is_empty() && forks.phase() == Phase::Idle);
                 assert!(host.instances.values().all(|instance| instance.state == 0));
+                assert!(host.references.is_empty() || host.references.ends_with(&[References::Abort]));
+                continue;
             }
-            assert!(completed);
+            let mut saved = Vec::new();
+            let mut ended = false;
+            for index in 0..9000 {
+                let id = if index % 2 == 0 { 0 } else { 7 };
+                ended = host.save(&mut forks, id, index, 8 + u64::from(index % 57));
+                saved.insert(0, (id, index));
+                if ended {
+                    break;
+                }
+            }
+            if !ended {
+                completed = true;
+                break;
+            }
+            assert_eq!(forks.exhausted(), Some(Errno::ENOMEM));
+            host.run(&mut forks, Operation::ResumeExhausted).unwrap();
+            assert_eq!(host.frames(&mut forks).unwrap(), saved);
+            assert!(host.instances.values().all(|instance| instance.state == 0));
+            host.run(&mut forks, Operation::Finish).unwrap();
+            assert!(host.memory.mapped.is_empty() && forks.phase() == Phase::Idle);
+            assert!(host.instances.values().all(|instance| instance.state == 0));
         }
+        assert!(completed);
     }
-}
-
-#[test]
-fn a_replayed_stack_must_be_replayed_to_its_end() {
-    let modules = [replaying(0), replaying(7)];
-    let (mut host, mut forks) = saved(Width::W32, &modules);
-    host.run(&mut forks, Operation::Seal).unwrap();
-    host.run(&mut forks, Operation::Resume { failed: true }).unwrap();
-    assert!(host.instances.values().all(|instance| instance.state == 3));
-    forks.replay_frame(&host.memory, 0, 24, true).unwrap();
-    assert_eq!(what(host.run(&mut forks, Operation::Finish)), "a stack was not read to its end");
-    assert!(host.memory.mapped.is_empty());
 }
 
 #[test]
 fn a_fork_can_be_given_up_at_every_step() {
     let modules = [module(0), module(7)];
     for operations in [
-        &[Operation::Save, Operation::Seal, Operation::Resume { failed: false }, Operation::Finish][..],
+        &[Operation::Save, Operation::Seal, Operation::Resume, Operation::Finish][..],
         &[Operation::Save, Operation::ResumeExhausted, Operation::Finish],
     ] {
         for stop in 0.. {
@@ -390,7 +325,7 @@ fn a_module_that_does_not_follow_ends_the_fork() {
             host.run(&mut forks, Operation::Save)?;
             host.save(&mut forks, 0, 1, 16);
             host.run(&mut forks, Operation::Seal)?;
-            host.run(&mut forks, Operation::Resume { failed: false })
+            host.run(&mut forks, Operation::Resume)
         };
         assert_eq!(what(run()), "a module did not change its state");
         assert!(host.memory.mapped.is_empty());
@@ -435,7 +370,7 @@ fn a_frame_larger_than_its_module_declares_is_refused() {
 fn a_child_needs_the_same_modules() {
     let (mut host, mut forks) = saved(Width::W32, &[module(0), module(7)]);
     host.run(&mut forks, Operation::Seal).unwrap();
-    let operation = Operation::ResumeChild { stack: stack(&host), own: None };
+    let operation = Operation::ResumeChild { stack: stack(&host), borrowed: false };
     let child = |modules: &[Module]| {
         let mut child = Host { memory: host.memory.clone(), ..Host::new(Width::W32) };
         let mut its = child.thread(modules);
@@ -496,57 +431,50 @@ fn records_are_listed_in_the_order_they_were_saved() {
 fn a_changed_memory_never_causes_a_panic() {
     let mut random = Random(1);
     for width in WIDTHS {
-        for modules in [[module(0), module(7)], [replaying(0), replaying(7)]] {
-            let (mut host, mut forks) = saved(width, &modules);
-            host.run(&mut forks, Operation::Seal).unwrap();
-            let start = stack(&host);
-            let used: Vec<_> = (common::MAPPINGS as usize..host.memory.bytes.len())
-                .filter(|&at| host.memory.bytes[at] != 0)
-                .collect();
-            let (mut failed, mut ran) = (0, 0);
-            for round in 0..20_000 {
-                let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
-                for _ in 0..=random.below(3) {
-                    // Near something that is used, so that it matters.
-                    let at = used[random.below(used.len() as u64) as usize] + random.below(8) as usize;
-                    child.memory.bytes[at] = match random.below(4) {
-                        0 => 0,
-                        1 => 0xff,
-                        2 => child.memory.bytes[at] ^ 1 << random.below(8),
-                        _ => random.next() as u8,
-                    };
-                }
-                let own = (round % 2 == 1).then_some((PAGE_OF_CHILD, 80));
-                let mapped = child.memory.mapped.clone();
-                let mut its = child.thread(&modules);
-                child.instances.get_mut(&0).unwrap().globals = vec![0, 0];
-                let result = child.run(&mut its, Operation::ResumeChild { stack: start, own }).and_then(|()| {
-                    if modules[0].largest_frame.is_some() {
-                        // The number of the call is the program's own.
-                        let mut frames = [Frame::default(); 3];
-                        while its.read_frames(&child.memory, &mut frames)? != 0 {}
-                    } else {
-                        while let Some((id, _)) = its.next_frame(&child.memory)? {
-                            its.replay_frame(&child.memory, id, 24, true)?;
-                        }
-                    }
-                    child.run(&mut its, Operation::Finish)
-                });
-                match result {
-                    Ok(()) => ran += 1,
-                    Err(_) => {
-                        failed += 1;
-                        // Reading frames does not give up by itself.
-                        let _ = child.run(&mut its, Operation::Cancel);
-                    }
-                }
-                assert_eq!(its.phase(), Phase::Idle);
-                if own.is_some() {
-                    assert_eq!(child.memory.mapped, mapped, "a vfork child unmapped its parent's memory");
+        let modules = [module(0), module(7)];
+        let (mut host, mut forks) = saved(width, &modules);
+        host.run(&mut forks, Operation::Seal).unwrap();
+        let start = stack(&host);
+        let used: Vec<_> = (common::MAPPINGS as usize..host.memory.bytes.len())
+            .filter(|&at| host.memory.bytes[at] != 0)
+            .collect();
+        let (mut failed, mut ran) = (0, 0);
+        for round in 0..20_000 {
+            let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
+            for _ in 0..=random.below(3) {
+                // Near something that is used, so that it matters.
+                let at = used[random.below(used.len() as u64) as usize] + random.below(8) as usize;
+                child.memory.bytes[at] = match random.below(4) {
+                    0 => 0,
+                    1 => 0xff,
+                    2 => child.memory.bytes[at] ^ 1 << random.below(8),
+                    _ => random.next() as u8,
+                };
+            }
+            let borrowed = round % 2 == 1;
+            let mapped = child.memory.mapped.clone();
+            let mut its = child.thread(&modules);
+            child.instances.get_mut(&0).unwrap().globals = vec![0, 0];
+            let result = child.run(&mut its, Operation::ResumeChild { stack: start, borrowed }).and_then(|()| {
+                // The number of the call is the program's own.
+                let mut frames = [Frame::default(); 3];
+                while its.read_frames(&child.memory, &mut frames)? != 0 {}
+                child.run(&mut its, Operation::Finish)
+            });
+            match result {
+                Ok(()) => ran += 1,
+                Err(_) => {
+                    failed += 1;
+                    // Reading frames does not give up by itself.
+                    let _ = child.run(&mut its, Operation::Cancel);
                 }
             }
-            assert!(failed > 1000 && ran > 1000, "{failed} failed and {ran} ran");
+            assert_eq!(its.phase(), Phase::Idle);
+            if borrowed {
+                assert_eq!(child.memory.mapped, mapped, "a vfork child unmapped its parent's memory");
+            }
         }
+        assert!(failed > 1000 && ran > 1000, "{failed} failed and {ran} ran");
     }
 }
 
@@ -563,7 +491,7 @@ fn a_program_can_have_many_modules_but_not_more_than_there_is_room_for() {
     }
     host.run(&mut forks, Operation::Seal).unwrap();
     assert_eq!(host.frames(&mut forks).unwrap().len(), MODULES);
-    host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+    host.run(&mut forks, Operation::Resume).unwrap();
     host.run(&mut forks, Operation::Finish).unwrap();
     forks.remove_module(9).unwrap();
     forks.add_module(module(1000)).unwrap();

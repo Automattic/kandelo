@@ -709,9 +709,6 @@ pub struct ThreadState {
     pub tidptr: usize, // set_tid_address pointer
     /// The slot the thread runs in (`thread_slots`).
     pub slot: Option<u32>,
-    /// The start routine, as an index into the program's function table, and
-    /// what it was called with. `fork` needs them (`fork_start`).
-    pub entry: Option<(u32, u32)>,
     /// The caller's word that got the thread's id, or 0 (`thread_create`).
     pub parent_tid_ptr: usize,
     /// This task's name (`PR_SET_NAME`/`PR_GET_NAME`), NUL-padded to Linux's
@@ -760,7 +757,6 @@ impl ThreadInfo {
                     tidptr: 0,
                     slot: None,
                     parent_tid_ptr: 0,
-                    entry: None,
                     name: [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
                     signals: PerThreadSignalState::new(),
                 },
@@ -1056,8 +1052,8 @@ pub struct Process {
     pub entropy_reads: crate::entropy_read::EntropyReads,
     /// The memory this image sets aside for its threads.
     pub thread_slots: crate::thread_slots::ThreadSlots,
-    /// Where the main thread's stack begins, if a thread that was not the main
-    /// one made this process by `fork`.
+    /// The slot that the main thread goes on in, if a thread that was not the
+    /// main one made this process by `fork`.
     pub thread_root: Option<crate::fork_start::ThreadRoot>,
     /// What this process's threads asked to exec, while it is carried out.
     pub exec_requests: crate::exec_request::ExecRequests,

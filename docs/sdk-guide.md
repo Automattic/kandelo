@@ -1155,9 +1155,7 @@ saves almost nothing unpacked and makes downloads larger. A link with
 `-Wl,--keep-section=name`, which the Rust SDK passes, keeps its function names
 and gets no Binaryen inlining at all, so that backtraces show every call.
 
-That run, and the one the instrumenter makes when asked for `--resume
-replay`, skip Binaryen's `constraint-analysis` pass, which
-Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133. In 133 the
+That run skips Binaryen's `constraint-analysis` pass, which Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133. In 133 the
 pass aborts on some LLVM 23 output; 134, which the SDK pins, fixes that.
 It measured no worthwhile size or speed win on Kandelo's programs, so it
 stays skipped until it is re-measured. The skip is a decision to revisit,

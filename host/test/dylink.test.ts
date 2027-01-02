@@ -43,7 +43,6 @@ import {
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
-  FORK_TABLES_RESUME_PEEK,
   LOADER_FORK_STAND_IN,
 } from "../src/generated/program-extensions";
 import {
@@ -265,8 +264,8 @@ interface TestForkActivationOwner {
  * The real worker binds state arenas and typed codecs. These fixtures never
  * execute a continuation, so inert functions are sufficient; tables and the
  * private exception tag still use their exact WebAssembly types. The owner
- * serves the `kandelo.fork-tables.v1` namespace and the frame storage each on-demand activation imports from
- * `kandelo.fork-resume.v1`.
+ * serves the `kandelo.fork-tables.v1` namespace, and the frame storage each
+ * activation imports from `kandelo.fork-resume.v1`.
  */
 function createTestForkActivationOwner(): TestForkActivationOwner {
   const prepares: DylinkForkActivationRequest[] = [];
@@ -278,7 +277,6 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
   const wrappedImports: WebAssembly.Imports[] = [];
   const active = new Set<number>();
   const gcTransit = new ForkAnyrefTransitTable();
-  const resumeTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
   const unwindTag = createForkUnwindTag();
   const forkImport = () => -12;
   const emptyProgram = new WebAssembly.Instance(
@@ -288,12 +286,7 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
   const owner: DylinkForkActivationOwner = {
     role: LIBRARY_ROLES.forking,
     programExtensionImports: {
-      [FORK_TABLES_MODULE]: {
-        [FORK_TABLES_RESUME_PEEK]: () => {
-          throw new Error("test fork owner never replays a continuation");
-        },
-        ...gcTransit.accessors,
-      },
+      [FORK_TABLES_MODULE]: { ...gcTransit.accessors },
       ...DECLARATION_IMPORTS,
     },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
@@ -310,10 +303,6 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
         if (imported.module !== "env") continue;
         if (imported.name === "fork") {
           env[imported.name] = forkImport;
-        } else if (imported.name === "__wpk_fork_ref_gc_transit") {
-          env[imported.name] = gcTransit.table;
-        } else if (imported.name === "__wpk_fork_resume_table") {
-          env[imported.name] = resumeTable;
         } else if (
           imported.name === FORK_UNWIND_TAG_IMPORT_NAME
           && (imported.kind as string) === "tag"
@@ -928,7 +917,7 @@ describe("a program that can fork", () => {
     const broken = (name: string, abi: number | null = ABI_VERSION) =>
       buildDylinkWat(`(module ${stubs})`, name, 0, 0, 0, [], [], abi);
     expect(() => load("broken.so", broken("broken-contract")))
-      .toThrow(/invalid ABI 43 fork reconstruction contract: .*exception_codec.*imported_globals/);
+      .toThrow("broken.so: wasm-fork-instrument artifact lacks a capability that every library needs");
     expect(() => load("stale.so", broken("broken-stale", ABI_VERSION - 1)))
       .toThrow(`declares ABI ${ABI_VERSION - 1}, but the host requires ABI ${ABI_VERSION}`);
     expect(() => load("unmarked.so", broken("broken-unmarked", null))).toThrow("missing __abi_version");

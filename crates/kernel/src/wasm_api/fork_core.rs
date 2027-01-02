@@ -197,11 +197,10 @@ pub extern "C" fn kernel_fork_core_open(pointer_bytes: u32, channel: u64, never:
     core_of(thread).map_or(0, |core| unsafe { &raw const (*core).report } as usize)
 }
 
-/// `largest_frame` is negative for a module that replays its frames.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_add_module(id: u32, prefix: u32, largest_frame: i64) -> i64 {
+pub extern "C" fn kernel_fork_core_add_module(id: u32, prefix: u32, largest_frame: u32) -> i64 {
     with(|forks, _, _, _| {
-        forks.add_module(Module { id, prefix, largest_frame: u32::try_from(largest_frame).ok() }).map(|()| 0)
+        forks.add_module(Module { id, prefix, largest_frame }).map(|()| 0)
     })
 }
 
@@ -211,19 +210,17 @@ pub extern "C" fn kernel_fork_core_remove_module(id: u32) -> i64 {
 }
 
 /// Start one of `abi::SAVE` and the like, whose steps
-/// [`kernel_fork_core_step`] gives. What `at`, `own` and `own_bytes` mean
-/// depends on the operation; the others are 0.
+/// [`kernel_fork_core_step`] gives. `at` is where a child finds its stack, or
+/// saved tables are; `borrowed` is 1 in a `vfork` child. Both are 0 otherwise.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_begin(operation: u32, at: u64, own: u64, own_bytes: u64) -> i64 {
+pub extern "C" fn kernel_fork_core_begin(operation: u32, at: u64, borrowed: u32) -> i64 {
     with(|forks, _, _, _| {
         let operation = match operation {
             abi::SAVE => Operation::Save,
             abi::SEAL => Operation::Seal,
-            abi::RESUME => Operation::Resume { failed: at != 0 },
+            abi::RESUME => Operation::Resume,
             abi::RESUME_EXHAUSTED => Operation::ResumeExhausted,
-            abi::RESUME_CHILD => {
-                Operation::ResumeChild { stack: at, own: (own != 0).then_some((own, own_bytes)) }
-            }
+            abi::RESUME_CHILD => Operation::ResumeChild { stack: at, borrowed: borrowed != 0 },
             abi::FINISH => Operation::Finish,
             abi::CANCEL => Operation::Cancel,
             abi::SAVE_TABLES => Operation::SaveTables,
@@ -278,29 +275,6 @@ pub extern "C" fn kernel_fork_core_read_frames() -> i64 {
         let count = forks.read_frames(memory, &mut report.frames)?;
         Ok(count as u64)
     })
-}
-
-/// The frame that is replayed next: its module and function in the high and
-/// low half, or `abi::NO_FRAME`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_next_frame() -> i64 {
-    with(|forks, memory, _, _| {
-        let next = forks.next_frame(memory)?;
-        Ok(next.map_or(abi::NO_FRAME as u64, |(module, function)| u64::from(module) << 32 | u64::from(function)))
-    })
-}
-
-/// A module looks at the frame that is replayed next, or takes it if `take`
-/// is 1.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_replay_frame(module: u32, bytes: u64, take: u32) -> i64 {
-    with(|forks, memory, _, _| forks.replay_frame(memory, module, bytes, take != 0))
-}
-
-/// The memory a `vfork` child needs of its own for the saved stack.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_prefix_bytes() -> i64 {
-    with(|forks, _, _, _| forks.prefix_bytes())
 }
 
 /// The errno for which no more frames can be saved, or 0.

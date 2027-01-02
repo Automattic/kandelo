@@ -10,7 +10,7 @@ use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;
 use runtime_core::fork_start::{self, ForkLaunch};
 use wasm_posix_shared::fork_contract::Mode;
-use wasm_posix_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE};
+use wasm_posix_shared::process_memory::WASM_PAGE_SIZE;
 use runtime_core::memgroup::{Backend as GroupBackend, LaunchTarget};
 
 /// What a program was asked for with. Its order names it.
@@ -31,9 +31,9 @@ enum Asked {
     /// The exchange agent, which has its process and its request already.
     /// Nobody waits for it.
     Agent { pid: u32, request: u32 },
-    /// By `fork` or `vfork`, which keep room for a `vfork` child's own work
+    /// By `fork` or `vfork`, which asks for scratch space for its child
     /// (`fork_launch_contract`).
-    Fork { mode: Mode, room: [u32; 2], launch: Option<ForkLaunch> },
+    Fork { mode: Mode, scratch: u32, launch: Option<ForkLaunch> },
 }
 
 struct AskedFor(UnsafeCell<BTreeMap<u64, Asked>>);
@@ -397,34 +397,32 @@ pub extern "C" fn kernel_launch_exec(
 
 /// Handle SYS_FORK and SYS_VFORK for `caller_tid` of `pid`, which has saved its
 /// stack (`docs/fork-instrumentation.md`). `mode` is one of `fork_contract`. A
-/// `vfork` child builds that stack again in a slot of its parent's memory and
-/// needs `prefix_bytes` for its frame prefixes and `scratch_bytes` there.
+/// `vfork` child goes on from that stack in its parent's memory, where it gets
+/// a slot of its own and needs `scratch_bytes` in it.
 ///
 /// Returns as `kernel_launch_spawn` does; the wait ends with the child's pid.
 /// `vfork` ends once the child has execed or ended.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_launch_fork(
-    pid: u32, caller_tid: u32, mode: u32, prefix_bytes: u64, scratch_bytes: u64,
+    pid: u32, caller_tid: u32, mode: u32, scratch_bytes: u64,
 ) -> i64 {
     let begun = (|| {
         let mode = Mode::from_u32(mode).ok_or(Errno::EINVAL)?;
         if let Some(begun) = if mode == Mode::Fork { group_calls::fork(pid, caller_tid) } else { None } {
             return begun;
         }
-        let (place, room) = match mode {
-            Mode::Fork => (Place::Fork, [0, 0]),
+        let (place, scratch) = match mode {
+            Mode::Fork => (Place::Fork, 0),
             Mode::Vfork => {
-                let within = |bytes: u64, most: u32| u32::try_from(bytes).ok().filter(|&bytes| bytes <= most);
-                let prefix = within(prefix_bytes, FORK_SAVE_BUFFER_SIZE).filter(|&bytes| bytes != 0);
-                let scratch = within(scratch_bytes, WASM_PAGE_SIZE);
-                (Place::Vfork, [prefix.ok_or(Errno::EAGAIN)?, scratch.ok_or(Errno::EAGAIN)?])
+                let scratch = u32::try_from(scratch_bytes).ok().filter(|&bytes| bytes <= WASM_PAGE_SIZE);
+                (Place::Vfork, scratch.ok_or(Errno::EAGAIN)?)
             }
         };
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         if !table.get(pid).ok_or(Errno::ESRCH)?.is_live_explicit_tid(caller_tid) {
             return Err(Errno::ESRCH);
         }
-        begin(place, pid, caller_tid, Asked::Fork { mode, room, launch: None })
+        begin(place, pid, caller_tid, Asked::Fork { mode, scratch, launch: None })
     })();
     if begun.is_ok() {
         note_thread_at(pid, caller_tid, |_| crate::cpu_time::At::Waiting);
@@ -438,7 +436,7 @@ pub extern "C" fn kernel_launch_fork(
 pub(super) fn launch_group_fork(
     caller: wasm_posix_shared::memory_group::ReceiptRecord, token: u64, launch: ForkLaunch,
 ) -> Result<(), Errno> {
-    let asked = Asked::Fork { mode: Mode::Fork, room: [0, 0], launch: Some(launch) };
+    let asked = Asked::Fork { mode: Mode::Fork, scratch: 0, launch: Some(launch) };
     begin_with(Place::Fork, caller.pid, caller.tid, asked, |id| {
         crate::wait_park::with(|parks| parks.turn_into_launch(caller.group, token, id))
     })
@@ -452,15 +450,11 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
     if out_ptr.is_null() || (out_len as usize) < BYTES {
         return -(Errno::EFAULT as i32);
     }
-    let Some(Asked::Fork { room, launch: Some(launch), .. }) = Launches.asked().get(&program) else {
+    let Some(Asked::Fork { scratch, launch: Some(launch), .. }) = Launches.asked().get(&program) else {
         return -(Errno::ESRCH as i32);
     };
-    let (function, argument) = launch.root.map_or((0, 0), |root| (root.function, root.argument));
-    let (address, length) = launch.slot.map_or((0, 0), |slot| (slot.address, slot.length));
-    let fields: [u64; BYTES / 8] = [
-        launch.continuation, launch.root.is_some().into(), function.into(), argument.into(),
-        address as u64, length as u64, room[0].into(), room[1].into(),
-    ];
+    let slot = launch.slot.map_or(0, |slot| slot.address);
+    let fields: [u64; BYTES / 8] = [launch.continuation, slot as u64, (*scratch).into()];
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, BYTES) };
     for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
         bytes.copy_from_slice(&field.to_le_bytes());

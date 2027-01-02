@@ -1,13 +1,13 @@
 //! Reserve import conversions first; then freeze one declaration suffix at a
 //! time. No source body or local continuation plan survives these passes.
-use super::input::{reserve_boundary, validate_closure};
+use super::input::validate_closure;
 use super::*;
 use anyhow::Context;
 use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 
-// NativeRuntime's seven public controls occupy the first helper ordinals.
+// NativeRuntime's public controls occupy the first helper ordinals.
 // Guest-local continuations append their own runtime helpers after them, and
-// on-demand output its memory accessors.
+// the memory accessors come last.
 use super::super::runtime::helper_count;
 
 pub(super) fn plan<'a>(
@@ -21,13 +21,9 @@ pub(super) fn plan<'a>(
     let gc_plan =
         NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
     let mut inputs = RuntimeInputs {
-        on_demand: options.on_demand,
+        combined: options.combined.clone(),
         ..RuntimeInputs::default()
     };
-    let combined_source = options.combined.clone();
-    if let Some(source) = &combined_source {
-        inputs.combined = Some(super::continuations::inputs(source, &reaching)?);
-    }
     if let Some(memory) = options.staging_memory {
         ensure!(
             scan.types.as_ref().memory_count() == 0,
@@ -41,12 +37,10 @@ pub(super) fn plan<'a>(
         });
     }
     inputs.library = options.side_module
-        && options.on_demand
         && inputs
             .process_memory_binding(scan)?
             .is_some_and(|memory| memory.pointer == wasm_encoder::ValType::I32);
-    let controls = helper_count(combined_source.is_some(), inputs.library, options.on_demand);
-    let boundary = reserve_boundary(scan, &mut inputs, &options)?;
+    let controls = helper_count(inputs.combined.is_some(), inputs.library);
     let root_imports = RootStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
     let table_imports = TableStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
     let constructors = GcConstructorPlan::reserve(
@@ -131,22 +125,6 @@ pub(super) fn plan<'a>(
                 .iter()
                 .any(|&function| function >= scan.imported_functions),
     )?;
-    let boundary = boundary
-        .map(|ordinal| {
-            imports
-                .index(ordinal)
-                .context("native pipeline boundary import disappeared")
-        })
-        .transpose()?
-        // An on-demand sink saves its frame and calls the in-place resume
-        // import, which forks and hands back the generated continuation of
-        // the sink and the frames below it.
-        .or_else(|| {
-            options
-                .on_demand
-                .then(|| runtime.indices().resume_in_place)
-                .flatten()
-        });
     let activations = NativeActivations::plan(
         scan,
         &mut runtime,
@@ -161,38 +139,14 @@ pub(super) fn plan<'a>(
                 .copied()
                 .map(|table| (table, state.tables.reconcile))
                 .collect(),
-            boundaries: options
-                .boundaries
-                .iter()
-                .map(|&function| (function, boundary.expect("reserved boundary callback")))
-                .collect(),
-            on_demand: options.on_demand,
+            boundaries: options.boundaries.clone(),
         },
         limits.activations,
     )?;
     cursor.advance(activations.declarations())?;
-    super::continuations::fill_resume_table(&runtime, &activations, &mut module)?;
     let abi_marker = AbiMarker::plan(
         scan,
         options.side_module,
-        &mut module,
-        &mut cursor,
-        limits.metadata_bytes,
-    )?;
-    let entries = EntryBoundaries::plan(
-        scan,
-        &mut runtime,
-        &mut module,
-        &mut cursor,
-        state.tables.reconcile,
-        limits.metadata_bytes,
-    )?;
-    let sinks = SinkEntry::plan(
-        scan,
-        &mut runtime,
-        &options.boundaries,
-        options.on_demand,
-        &activations,
         &mut module,
         &mut cursor,
         limits.metadata_bytes,
@@ -201,11 +155,9 @@ pub(super) fn plan<'a>(
         scan,
         &mut runtime,
         &state.bootstrap,
-        &activations,
         &mut module,
         &mut cursor,
         limits,
-        options.on_demand,
     )?;
     let mut parts = vec![
         runtime.function_declarations(),
@@ -216,16 +168,13 @@ pub(super) fn plan<'a>(
     parts.extend(state.declarations());
     parts.push(activations.declarations());
     parts.push(abi_marker.declarations());
-    parts.push(entries.declarations());
-    parts.push(sinks.declarations());
     parts.push(catalogs.roots.declarations());
     let declarations = FrozenDeclarations::concatenate(&parts, limits.metadata_bytes)?;
+    let sinks = super::sinks::descriptor(&options.boundaries, &activations, limits.metadata_bytes)?;
     Ok(Components {
         runtime,
         activations,
-        nullary_type: None,
         fork: Some(ForkComponents {
-            entries,
             abi_marker,
             sinks,
             gc_plan,

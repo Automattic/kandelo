@@ -8,7 +8,7 @@ use wasm_encoder::{BlockType, Catch, HeapType, Instruction, MemArg};
 mod arrays;
 mod capture;
 mod payload;
-mod replay;
+mod rebuild;
 
 const ARG: u32 = 0;
 const RECIPE: u32 = 1;
@@ -62,9 +62,9 @@ impl Body<'_> {
             Instruction::Call(self.codec.host.transit_set),
         ])
     }
-    fn object(&mut self, layout: &NativeGcLayout, replay: bool) -> Result<()> {
+    fn object(&mut self, layout: &NativeGcLayout, rebuild: bool) -> Result<()> {
         self.emit([Instruction::LocalGet(ARG)])?;
-        if replay {
+        if rebuild {
             self.emit([
                 Instruction::I32Const(1),
                 Instruction::I32Add,
@@ -206,8 +206,8 @@ pub(super) fn helper(
             Instruction::Call(codec.host.transit_get),
             Instruction::Call(indices.encode_anyref),
         ])?,
-        6 => replay::allocate(&mut body, plan)?,
-        7 => replay::fill(&mut body, plan)?,
+        6 => rebuild::allocate(&mut body, plan)?,
+        7 => rebuild::fill(&mut body, plan)?,
         8 => body.emit([
             Instruction::LocalGet(ARG),
             Instruction::I32Const(1),

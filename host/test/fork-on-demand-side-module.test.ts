@@ -1,7 +1,5 @@
 /**
- * On-demand fork resume across dlopened side modules, run in both
- * instrumentation modes like host/test/fork-on-demand-resume.test.ts. Each
- * module instance saves its frames in its own chain; the host generates one
+ * Fork resume across dlopened side modules. Each module instance saves its frames in its own chain; the host generates one
  * module whose continuations span the instances, so a library frame calls
  * the next frame in the main program directly, and the reverse.
  * The grouped cases run the program and library as their shared-memory
@@ -16,13 +14,11 @@ import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { resolveBinary } from "../src/shared/binary-resolver";
-import { readLibrary, readProgramFacts } from "./support/wasm-reader";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { sharedMemoryProgramPath } from "../src/program/shared-memory-program";
 import { makeHostScratchTempRoot, runCentralizedProgram } from "./centralized-test-helper";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 import {
-  FORK_ON_DEMAND_ARGS,
   FORK_SIDE_CASES,
   FORK_SIDE_LIBRARY_PATH,
   buildForkSideFixture,
@@ -94,17 +90,10 @@ function run(fixture: ForkSideFixture) {
   });
 }
 
-const modes = [
-  { mode: "replay", args: ["--resume", "replay"] },
-  { mode: "on-demand", args: FORK_ON_DEMAND_ARGS },
-] as const;
-
-describe.each(modes)("$mode side-module fork resume", ({ mode, args }) => {
+describe("side-module fork resume", () => {
   it.each(FORK_SIDE_CASES)("$name", async ({ library, main, contains }) => {
-    const fixture = buildForkSideFixture(library, main, args, args, scratch);
+    const fixture = buildForkSideFixture(library, main, scratch);
     try {
-      expect(readLibrary(readFileSync(fixture.libraryPath)).resumesOnDemand).toBe(mode === "on-demand");
-      expect(readProgramFacts(readFileSync(fixture.programPath)).resumesOnDemand).toBe(mode === "on-demand");
       const result = await run(fixture);
       expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);
@@ -115,29 +104,11 @@ describe.each(modes)("$mode side-module fork resume", ({ mode, args }) => {
   }, TIMEOUT_MS);
 
   it.each(FORK_SIDE_CASES)("grouped: $name", async ({ library, main, contains }) => {
-    const fixture = buildForkSideFixture(library, main, args, args, scratch);
+    const fixture = buildForkSideFixture(library, main, scratch);
     try {
       const result = await runGrouped(fixture);
       expect(result.status, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);
-    } finally {
-      fixture.cleanup();
-    }
-  }, TIMEOUT_MS);
-});
-
-describe("mixed side-module fork resume", () => {
-  it("refuses to resume a stack that crosses a replay library from an on-demand program", async () => {
-    const { library, main } = FORK_SIDE_CASES[0]!;
-    const fixture = buildForkSideFixture(library, main, FORK_ON_DEMAND_ARGS, ["--resume", "replay"], scratch);
-    try {
-      expect(readLibrary(readFileSync(fixture.libraryPath)).resumesOnDemand).toBe(false);
-      expect(readProgramFacts(readFileSync(fixture.programPath)).resumesOnDemand).toBe(true);
-      const result = await run(fixture);
-      const output = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n${JSON.stringify(result.hostDiagnostics)}`;
-      expect(result.exitCode, output).not.toBe(0);
-      expect(result.stdout, output).not.toContain("SIDE_FORK 1");
-      expect(output).toContain("a stack crosses modules that resume in different ways (0x0, 0x1)");
     } finally {
       fixture.cleanup();
     }

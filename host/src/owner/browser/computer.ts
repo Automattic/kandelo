@@ -33,6 +33,7 @@ import type { BrowserCorsProxyConfig } from "../../networking/web-gateway";
 export type { HttpRequest, HttpResponse };
 import workerEntryUrl from "../../program/browser/program-worker.ts?worker&url";
 import kernelWorkerEntryUrl from "../../kernel/browser/kernel-worker.ts?worker&url";
+import { fetchBrowserForkResumeServiceScript } from "../../kernel/browser/fork-resume-service";
 import {
   DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
@@ -172,6 +173,7 @@ export class PreparedKernelWorkers {
   private state: "waiting" | "taken" | "disposed" = "waiting";
   private failure: string | null = null;
   private readonly kernel = new Worker(kernelWorkerEntryUrl, { type: "module" });
+  private readonly forkResumeScript = fetchBrowserForkResumeServiceScript();
   private readonly supervisor: Worker;
   private readonly supervisorPort: MessagePort;
 
@@ -189,7 +191,7 @@ export class PreparedKernelWorkers {
   }
 
   /** Hand the workers to the one kernel that uses them. */
-  take(): { kernel: Worker; supervisor: Worker; supervisorPort: MessagePort } {
+  take(): { kernel: Worker; supervisor: Worker; supervisorPort: MessagePort; forkResumeScript: Promise<void> } {
     if (this.state !== "waiting") throw new Error("These kernel workers were already used");
     if (this.failure !== null) {
       this.dispose();
@@ -198,7 +200,10 @@ export class PreparedKernelWorkers {
     this.state = "taken";
     this.kernel.onerror = null;
     this.supervisor.onerror = null;
-    return { kernel: this.kernel, supervisor: this.supervisor, supervisorPort: this.supervisorPort };
+    return {
+      kernel: this.kernel, supervisor: this.supervisor, supervisorPort: this.supervisorPort,
+      forkResumeScript: this.forkResumeScript,
+    };
   }
 
   /** Stop the workers, unless a kernel has them. */
@@ -497,6 +502,7 @@ export class BrowserComputerInternals extends ComputerInternals<MainToKernelMess
     const observationRealm = ++this.processGenerationRealm;
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
+    let forkResumeScript: Promise<void>;
     try {
       if (savedComputer !== undefined) {
         const { name, lock = name } = savedComputer;
@@ -514,6 +520,7 @@ export class BrowserComputerInternals extends ComputerInternals<MainToKernelMess
       this.kernelWorkerHandle = workers.kernel;
       this.supervisorHandle = workers.supervisor;
       this.supervisorPort = workers.supervisorPort;
+      forkResumeScript = workers.forkResumeScript;
     } catch (error) {
       try {
         await releaseJournalLease?.();
@@ -618,6 +625,7 @@ export class BrowserComputerInternals extends ComputerInternals<MainToKernelMess
         await this.linuxService;
       }
       if (options.limits !== undefined) await this.setProcessLimits(await options.limits());
+      await forkResumeScript;
     } catch (error) {
       // WHY: an init_error leaves no usable kernel, but the browser worker
       // remains alive unless the host explicitly releases it. Mirror Node:

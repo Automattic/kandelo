@@ -1,10 +1,10 @@
 //! Raw input must not carry a previous activation or private recipe runtime.
 use crate::{
-    instrument, linked_frames, module_exception_codec, module_gc_codec, runtime::names,
+    linked_frames, module_exception_codec, module_gc_codec, runtime::names,
     static_reference_catalog, streaming::Scan,
 };
 use anyhow::{Result, ensure};
-use wasm_posix_program_abi::abi;
+use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{Parser, Payload};
 
 pub(super) fn reject_instrumented(scan: &Scan<'_>) -> Result<()> {
@@ -18,10 +18,6 @@ fn reserved_export(name: &str) -> bool {
         || matches!(
             name,
             crate::FUNCTION_CATALOG_EXPORT
-                | instrument::RESUME_CATALOG_EXPORT
-                | instrument::RESUME_START_EXPORT
-                | instrument::RESUME_THREAD_EXPORT
-                | instrument::RESUME_SINK_EXPORT
                 | static_reference_catalog::EXPORT
                 | static_reference_catalog::HARVEST_EXPORT
         )
@@ -42,9 +38,8 @@ fn reserved_section(name: &str) -> bool {
             // A program with continuations but no fork has only these two.
             | abi::WPK_FORK_RESUME_HEADER_SECTION
             | abi::WPK_FORK_RESUME_MAP_SECTION
-            | instrument::RESUME_CATALOG_SECTION
             | static_reference_catalog::FORMAT_SECTION
-            | instrument::BOUNDARIES_SECTION
+            | abi::WPK_FORK_BOUNDARIES_SECTION
             | crate::UNWIND_TRANSPORT_SECTION
             | crate::DLOPEN_CONTRACT_SECTION
     )
@@ -71,9 +66,10 @@ pub fn reject_instrumented_input(input: &[u8]) -> Result<()> {
             for import in section.into_imports() {
                 let import = import?;
                 ensure!(
-                    !abi::WPK_FORK_REQUIRED_IMPORTS
-                        .iter()
-                        .any(|entry| entry.module == import.module && entry.name == import.name),
+                    import.module != fork_resume_v1::MODULE
+                        && !abi::WPK_FORK_REQUIRED_IMPORTS
+                            .iter()
+                            .any(|entry| entry.module == import.module && entry.name == import.name),
                     "fork-instrument: input already contains wasm-fork-instrument imports; rebuild the raw linker output"
                 );
                 let reserved = import.module == names::IMPORT_UNWIND_TAG_MODULE

@@ -14,8 +14,8 @@ import {
   ABI_VERSION,
   WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION,
-  WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_REQUIRED_FLAGS,
   WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
   WPK_FORK_EXCEPTION_CODEC_SECTION,
   WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
@@ -57,7 +57,9 @@ import {
   WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_REQUIRED_TABLE_IMPORTS,
+  WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+  WPK_FORK_RESUME_HEADER_SECTION,
+  WPK_FORK_RESUME_MAP_SECTION,
   WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
   WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
   WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
@@ -65,6 +67,13 @@ import {
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
+import {
+  FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_IN_PLACE,
+  FORK_RESUME_IN_PLACE_TABLE,
+  FORK_RESUME_MODULE,
+} from "../src/generated/program-extensions";
 import { readWasmImportDescriptors } from "../src/shared/constants";
 import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
 import {
@@ -543,7 +552,6 @@ function completeForkWasm(options: {
   sourceTableImports?: TableImport[];
   includeGlobalCatalog?: boolean;
   includeTableCatalog?: boolean;
-  includeResumeTable?: boolean;
   staticRootPayloads?: number[][];
   includeStaticRootTable?: boolean;
   staticRootCount?: number;
@@ -589,6 +597,9 @@ function completeForkWasm(options: {
         name: requirement.name,
         typeIdx: internType(requirement.params, requirement.results, pointerWidth),
       })),
+    { module: FORK_RESUME_MODULE, name: FORK_RESUME_FRAME_RESERVE, typeIdx: internType(["ptr"], ["ptr"], pointerWidth) },
+    { module: FORK_RESUME_MODULE, name: FORK_RESUME_FRAME_COMMIT, typeIdx: internType(["ptr"], [], pointerWidth) },
+    { module: FORK_RESUME_MODULE, name: FORK_RESUME_IN_PLACE, typeIdx: emptyType },
   ];
   const forkTypeIndices = WPK_FORK_REQUIRED_EXPORTS.map((requirement) =>
     internType(requirement.params, requirement.results, exportPointerWidth)
@@ -597,7 +608,7 @@ function completeForkWasm(options: {
   const firstDefinedFunction = funcImports.length;
   const capabilityFlags =
     options.capabilityFlags === undefined
-      ? WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+      ? WPK_FORK_CAP_REQUIRED_FLAGS
       : options.capabilityFlags;
   const capabilityPayloads = options.capabilityPayloads ??
     (capabilityFlags === null
@@ -612,16 +623,6 @@ function completeForkWasm(options: {
       valType: I32,
       mut: 0,
     }];
-  const requiredTableImports = options.includeResumeTable === false
-    ? []
-    : WPK_FORK_REQUIRED_TABLE_IMPORTS.map((requirement) => ({
-      module: requirement.module,
-      name: requirement.name,
-      elementType: wasmValueType(requirement.element, pointerWidth),
-      table64: requirement.table64,
-      minimum: requirement.minimum,
-      maximum: requirement.maximum,
-    }));
   const staticRootCount = options.staticRootCount ?? 0;
   const nativeStartLocalIndex = WPK_FORK_REQUIRED_EXPORTS.findIndex(
     (requirement) =>
@@ -632,6 +633,9 @@ function completeForkWasm(options: {
   }
   return buildWasm({
     customSections: [
+      // The generator reads these; admission counts them.
+      { name: WPK_FORK_RESUME_HEADER_SECTION, data: [0] },
+      { name: WPK_FORK_RESUME_MAP_SECTION, data: [0] },
       ...capabilityPayloads.map((data) => ({
         name: WPK_FORK_CAPABILITIES_SECTION,
         data,
@@ -677,13 +681,20 @@ function completeForkWasm(options: {
     types,
     funcImports,
     globalImports: [...sourceGlobalImports, ...activationGlobalImports],
-    tableImports: [...sourceTableImports, ...requiredTableImports],
-    tables: options.includeStaticRootTable === false ? [] : [{
-      elementType: wasmValueType("anyref", pointerWidth),
-      table64: false,
-      minimum: staticRootCount,
-      maximum: staticRootCount,
-    }],
+    tableImports: sourceTableImports,
+    tables: [
+      ...[WPK_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map(() => ({
+        elementType: wasmValueType("funcref", pointerWidth),
+        table64: false,
+        minimum: 1,
+      })),
+      ...(options.includeStaticRootTable === false ? [] : [{
+        elementType: wasmValueType("anyref", pointerWidth),
+        table64: false,
+        minimum: staticRootCount,
+        maximum: staticRootCount,
+      }]),
+    ],
     tagImports: options.includeUnwindTag === false ? [] : [{
       module: FORK_UNWIND_TAG_IMPORT_MODULE,
       name: FORK_UNWIND_TAG_IMPORT_NAME,
@@ -716,10 +727,15 @@ function completeForkWasm(options: {
           kind: 1 as const,
           index,
         }))),
+      ...[WPK_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map((name, index) => ({
+        name,
+        kind: 1 as const,
+        index: sourceTableImports.length + index,
+      })),
       ...(options.includeStaticRootTable === false ? [] : [{
         name: WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
         kind: 1 as const,
-        index: sourceTableImports.length + requiredTableImports.length,
+        index: sourceTableImports.length + 2,
       }]),
     ],
     ...(options.includeNativeStart === true
@@ -930,38 +946,13 @@ describe("wasm artifact policy helpers", () => {
     expect(failures).toContain(
       `missing required ${WPK_FORK_LINKED_FRAME_FORMAT_SECTION} descriptor`,
     );
-    // No frame imports at all is consistent (a module with no fork-path
-    // frames of its own); the missing exports above are what fail.
-    expect(failures.some((failure) =>
-      failure.startsWith("incomplete fork linked-frame imports")
-    )).toBe(false);
   });
 
-  it("accepts optional fork-runtime imports that wasm-opt removed, but not the frame core", () => {
-    const optimized = completeForkWasm({
-      omitRuntimeImports: [
-        "__wpk_fork_frame_peek",
-        "__wpk_fork_ref_exn_define",
-        "__wpk_fork_module_state_table_dirty_mark",
-      ],
-    });
-    expect(artifactPolicyFailures(optimized, { expectedAbi: ABI_VERSION }))
-      .toEqual([]);
-
-    const noCommit = completeForkWasm({
-      omitRuntimeImports: ["__wpk_fork_frame_commit"],
-    });
-    expect(artifactPolicyFailures(noCommit, { expectedAbi: ABI_VERSION }))
-      .toContain("incomplete fork linked-frame imports; missing env.__wpk_fork_frame_commit");
-
-    // A module whose fork-path frames were all optimized away keeps no
-    // runtime imports at all; its exports and descriptors prove it was
-    // instrumented.
-    const noFrames = completeForkWasm({
+  it("accepts a program without the optional fork-runtime imports", () => {
+    const wasm = completeForkWasm({
       omitRuntimeImports: WPK_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
     });
-    expect(artifactPolicyFailures(noFrames, { expectedAbi: ABI_VERSION }))
-      .toEqual([]);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: ABI_VERSION })).toEqual([]);
   });
 
   it("accepts the complete ABI 43 contract for wasm32 and wasm64", () => {
@@ -1135,14 +1126,10 @@ describe("wasm artifact policy helpers", () => {
     expect(artifactPolicyFailures(missingTables).join("\n"))
       .toContain(`missing required ${WPK_FORK_IMPORTED_TABLES_SECTION} descriptor`);
 
-    // The activation global and runtime tables are optional when absent:
-    // wasm-opt removes them when no code uses them, and a module cannot use
-    // an import it does not declare. Present ones are checked exactly.
+    // The activation global is optional when absent: a module cannot use an
+    // import it does not declare. A present one is checked exactly.
     const missingActivation = completeForkWasm({ includeActivationImport: false });
     expect(artifactPolicyFailures(missingActivation)).toEqual([]);
-
-    const missingResumeTable = completeForkWasm({ includeResumeTable: false });
-    expect(artifactPolicyFailures(missingResumeTable)).toEqual([]);
   });
 
   it("binds duplicate and table64 import recipes one declaration at a time", () => {
@@ -1451,7 +1438,7 @@ describe("wasm artifact policy helpers", () => {
       {
         label: "unsafe flags",
         options: { capabilityFlags: 0 },
-        diagnostic: "omit required activation-state safety flags",
+        diagnostic: "requires the on-demand resume capability bit",
       },
       {
         label: "short payload",
@@ -1465,7 +1452,7 @@ describe("wasm artifact policy helpers", () => {
         options: {
           capabilityPayloads: [[
             WPK_FORK_CAPABILITIES_VERSION + 1,
-            WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+            WPK_FORK_CAP_REQUIRED_FLAGS,
           ]],
         },
         diagnostic: "version 2 is unsupported",
@@ -1484,8 +1471,8 @@ describe("wasm artifact policy helpers", () => {
         label: "duplicate",
         options: {
           capabilityPayloads: [
-            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_ACTIVATION_STATE_SAFE],
-            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_ACTIVATION_STATE_SAFE],
+            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_REQUIRED_FLAGS],
+            [WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_CAP_REQUIRED_FLAGS],
           ],
         },
         diagnostic: "sections, expected exactly one",
@@ -1540,7 +1527,7 @@ describe("wasm artifact policy helpers", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, exportPointerWidth: 4 });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 wasm-fork-instrument export wpk_fork_abort_begin has the wrong signature; expected (i64) -> ()",
+      "ABI 43 wasm-fork-instrument export wpk_fork_rewind_begin has the wrong signature; expected (i64) -> ()",
     );
   });
 

@@ -1,7 +1,7 @@
 use fork_instrument::streaming::*;
 use std::convert::Infallible;
 use wasm_encoder::{
-    BlockType, Function, Instruction, ValType,
+    Function, Instruction, ValType,
     reencode::{Reencode, RoundtripReencoder},
 };
 
@@ -25,47 +25,26 @@ impl FunctionTransform for CatchFrameFunction {
         output.instruction(&Instruction::I64Const(222));
         layout.emit_set(self.large, &mut output, limit)?;
         layout.emit_catch_scalars(
-            FrameAddress::Global(0),
+            0,
             LocalKey(0),
-            CatchFrameIo::Save,
             &mut output,
             limit,
         )?;
-        output.instruction(&Instruction::I32Const(0));
-        layout.emit_set(self.small, &mut output, limit)?;
-        output.instruction(&Instruction::I64Const(0));
-        layout.emit_set(self.large, &mut output, limit)?;
-        layout.emit_catch_scalars(
-            FrameAddress::Global(0),
-            LocalKey(0),
-            CatchFrameIo::Restore,
-            &mut output,
-            limit,
-        )?;
-        layout.emit_get(LocalKey(0), &mut output, limit)?;
-        output.instruction(&Instruction::I32Const(2));
-        output.instruction(&Instruction::I32Eq);
-        output.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
-        layout.emit_get(self.large, &mut output, limit)?;
-        output.instruction(&Instruction::Else);
-        layout.emit_get(self.small, &mut output, limit)?;
-        output.instruction(&Instruction::I64ExtendI32U);
-        output.instruction(&Instruction::End);
         output.instruction(&Instruction::End);
         Ok(output)
     }
 }
 
 #[test]
-fn selected_catch_payload_round_trips_without_overwriting_inactive_overlays() {
+fn only_the_selected_catch_payload_is_saved() {
     for wide in [false, true] {
         let pointer = if wide { "i64" } else { "i32" };
         let memory = if wide { "i64" } else { "" };
         let input = wat::parse_str(format!(
             r#"(module
           (memory (export "memory") {memory} 1)
-          (global (mut {pointer}) ({pointer}.const 8192))
-          (func (export "io") (param i32) (result i64) i64.const 0))"#
+          (global (mut {pointer}) ({pointer}.const 512))
+          (func (export "save") (param i32)))"#
         ))
         .unwrap();
         let scan = scan(&input).unwrap();
@@ -92,13 +71,7 @@ fn selected_catch_payload_round_trips_without_overwriting_inactive_overlays() {
         let mut short = layout.new_function();
         assert!(
             layout
-                .emit_catch_scalars(
-                    FrameAddress::Global(0),
-                    LocalKey(0),
-                    CatchFrameIo::Save,
-                    &mut short,
-                    1
-                )
+                .emit_catch_scalars(0, LocalKey(0), &mut short, 1)
                 .is_err()
         );
         let mut transform = CatchFrameFunction {
@@ -120,22 +93,24 @@ fn selected_catch_payload_round_trips_without_overwriting_inactive_overlays() {
           const fs = require('node:fs');
           const assert = require('node:assert/strict');
           const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
-          const { memory, io } = new WebAssembly.Instance(module).exports;
+          const { memory, save } = new WebAssembly.Instance(module).exports;
           const bytes = new Uint8Array(memory.buffer);
           const view = new DataView(memory.buffer);
+          // The address of the frame being saved.
+          view.setUint32(512, 8192, true);
           function reset() { bytes.fill(0xaa, 8192, 8224); }
           reset();
-          assert.equal(io(1), 111n);
+          save(1);
           assert.equal(view.getUint32(8212, true), 111);
           assert(bytes.slice(8216, 8224).every(value => value === 0xaa));
           reset();
-          assert.equal(io(2), 222n);
+          save(2);
           assert.equal(view.getBigUint64(8212, true), 222n);
           assert.equal(view.getUint32(8220, true), 111);
           reset();
-          assert.equal(io(0), 0n);
+          save(0);
           assert(bytes.slice(8192, 8224).every(value => value === 0xaa));
-          assert.throws(() => io(3), WebAssembly.RuntimeError);
+          assert.throws(() => save(3), WebAssembly.RuntimeError);
           assert(bytes.slice(8192, 8224).every(value => value === 0xaa));
         "#,
             )

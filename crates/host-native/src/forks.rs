@@ -43,7 +43,7 @@ impl Program {
             return Ok(None);
         };
         let header = read_custom_section(bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)
-            .context("the program resumes its forks by replay, which this host cannot do")?;
+            .context("the program does not say how its forks resume")?;
         ensure!(format.len() == 24 && format[8] == 4, "unknown format of saved frames");
         Ok(Some(Arc::new(Self {
             bytes: bytes.to_vec(),
@@ -51,7 +51,7 @@ impl Program {
             module: ProgramModule {
                 id: PROGRAM,
                 prefix: u32_at(format, 20),
-                largest_frame: Some(fork_resume::map::header_largest_payload(header)?),
+                largest_frame: fork_resume::map::header_largest_payload(header)?,
             },
         })))
     }
@@ -72,10 +72,8 @@ pub struct Forks {
 pub struct Child {
     /// The saved stack.
     pub continuation: u32,
-    /// Whether the stack begins in a thread's start routine.
-    pub in_thread: bool,
-    /// Where a `vfork` child has room for its own copy of the globals.
-    pub prefix: Option<u32>,
+    /// Whether the stack is a `vfork` parent's.
+    pub borrowed: bool,
 }
 
 impl Forks {
@@ -272,14 +270,11 @@ fn enter(store: &mut Store<GuestHost>, entry: Func) -> Result<()> {
 
 /// Run a child from its parent's saved stack.
 pub fn run_child(store: &mut Store<GuestHost>, child: &Child) -> Result<()> {
-    let prefix = forks(store.data_mut())?.program.module.prefix;
-    let own = child.prefix.map(|at| (at.into(), prefix.into()));
-    run(store, Operation::ResumeChild { stack: child.continuation.into(), own })?;
+    run(store, Operation::ResumeChild { stack: child.continuation.into(), borrowed: child.borrowed })?;
     let frames = frames(store)?;
     let entry = resume(store, &frames, 0)?;
     let result = enter(store, entry);
     go_on(store, result)?;
-    ensure!(child.in_thread, "a forked program returned from its start");
     // The child's only thread is done.
     system_call(store, SYS_EXIT_GROUP, [0; 6])?;
     bail!("a program went on after its exit")
@@ -289,13 +284,9 @@ pub fn run_child(store: &mut Store<GuestHost>, child: &Child) -> Result<()> {
 fn ask(store: &mut impl AsContextMut<Data = GuestHost>) -> Result<Func> {
     run(store, Operation::Seal)?;
     let frames = frames(store)?;
-    let value = if forks(store.as_context_mut().data_mut())?.mode == fork_contract::MODE_VFORK {
-        let prefix = with(store, |state, _| state.prefix_bytes())?;
-        system_call(&mut *store, SYS_VFORK, [prefix as i64, 0, 0, 0, 0, 0])? as i32
-    } else {
-        system_call(&mut *store, SYS_FORK, [0; 6])? as i32
-    };
-    run(store, Operation::Resume { failed: value < 0 })?;
+    let vfork = forks(store.as_context_mut().data_mut())?.mode == fork_contract::MODE_VFORK;
+    let value = system_call(&mut *store, if vfork { SYS_VFORK } else { SYS_FORK }, [0; 6])? as i32;
+    run(store, Operation::Resume)?;
     resume(store, &frames, value)
 }
 

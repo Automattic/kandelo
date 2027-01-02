@@ -31,22 +31,16 @@ wasm32posix-cc -O2 -pthread -Isdk/kandelo/continuation program.c \
 scripts/run-wasm-fork-instrument.sh program.linked.wasm -o program.wasm
 ```
 
-With `--resume on-demand`, the default, a program carries no code to rebuild
-a suspended stack, whether or not it can fork; the host generates it the
-first time each saved call site resumes
+A program carries no code to rebuild a suspended stack, whether or not it can
+fork; the host generates it the first time each saved call site resumes
 ([on-demand resume](../../../docs/fork-instrumentation.md#on-demand-resume)).
 A resume brings back the function that suspended, and each of its callers when
-control returns to it, so a switch costs the same at any call depth. With
-`--resume replay`, every switch runs through all of them.
-The same archive serves both.
+control returns to it, so a switch costs the same at any call depth.
 
 A program may call functions of a library it loaded with `dlopen` inside a
 continuation, and suspend while they are running, as when the library calls
 back into code that suspends. Prepare every such library with
-`wasm-fork-instrument` too; `dlopen` refuses one that is not. If the program
-or the library was built with `--resume replay`, or either was built before
-this was supported, suspending inside the library ends the process with an
-error naming it. Do not `dlclose` a library that a suspended continuation will
+`wasm-fork-instrument` too; `dlopen` refuses one that is not. Do not `dlclose` a library that a suspended continuation will
 return to
 ([details](../../../docs/fork-instrumentation.md#on-demand-resume)).
 

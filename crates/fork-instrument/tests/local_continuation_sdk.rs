@@ -17,7 +17,7 @@ fn fixture(fork: bool) -> String {
 }
 
 fn instrument(source: &str) -> anyhow::Result<Vec<u8>> {
-    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &fork_instrument::Options::replay())
+    fork_instrument::instrument(&wat::parse_str(source).unwrap(), &Default::default())
 }
 
 /// Runs `fixtures/sdk_continuation.mjs`; see it for the scenario.
@@ -29,6 +29,15 @@ fn run(bytes: &[u8], scenario: &str) {
         wat::parse_str("(module (table (export \"transit\") 128 anyref))").unwrap(),
     )
     .unwrap();
+    let program = fork_resume::Program::parse(bytes, 1 << 16).unwrap();
+    for site in program.sites() {
+        // The generator refuses the dispatcher's frame, which a suspend does
+        // not save.
+        if let Ok(code) = fork_resume::generate_sites(&program, bytes, &[site]) {
+            let name = format!("site-{}.{}.wasm", site.ordinal, site.call);
+            std::fs::write(directory.path().join(name), code.bytes).unwrap();
+        }
+    }
     for (name, contents) in [
         ("test.mjs", include_str!("fixtures/sdk_continuation.mjs")),
         (
@@ -116,17 +125,16 @@ fn two_suspended_continuations_resume_in_turn() {
 }
 
 /// A suspend in a tail call leaves the caller no frame to save.
-///
-/// This replays only a program without fork. With fork, replay calls such a
-/// caller again from its start (docs/fork-instrumentation.md). `host/test/local-continuation.test.ts` covers both on demand.
 #[test]
 fn continuation_suspends_in_a_tail_call() {
-    run(&instrument(&fixture(false)).unwrap(), "tail");
+    for fork in [true, false] {
+        run(&instrument(&fixture(fork)).unwrap(), "tail");
+    }
 }
 
 /// What instrumentation adds to `source`: import and export names, then
 /// custom sections. LLVM's `target_features` lists what the output uses.
-fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] {
+fn added(source: &[u8]) -> [Vec<String>; 3] {
     let surface = |bytes: &[u8]| {
         let mut names = [Vec::new(), Vec::new(), Vec::new()];
         for payload in wasmparser::Parser::new(0).parse_all(bytes) {
@@ -146,7 +154,7 @@ fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] 
         names
     };
     let before = surface(source);
-    let mut after = surface(&fork_instrument::instrument(source, options).unwrap());
+    let mut after = surface(&fork_instrument::instrument(source, &Default::default()).unwrap());
     for (after, before) in after.iter_mut().zip(&before) {
         after.retain(|name| !before.contains(name) && name != "target_features");
     }
@@ -161,13 +169,9 @@ fn program_without_fork_has_no_fork_surface() {
         abi, program_extensions::{continuation_resume_v3 as resume, fork_functions_v1 as functions},
     };
     let source = wat::parse_str(fixture(false)).unwrap();
-    assert_eq!(
-        added(&source, &fork_instrument::Options::replay()),
-        [vec![], vec![], Vec::<String>::new()]
-    );
-    // On demand, the host generates the resume code, so it needs the site
-    // import, the function lookup's declaration and what generated code reads.
-    let [imports, mut exports, mut sections] = added(&source, &Default::default());
+    // The host generates the resume code, so it needs the site import, the
+    // function lookup's declaration and what generated code reads.
+    let [imports, mut exports, mut sections] = added(&source);
     assert_eq!(imports, [functions::DECLARATION, resume::SITES]);
     exports.retain(|name| !name.starts_with(abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
     exports.sort();
@@ -209,18 +213,16 @@ fn a_program_with_a_loader_exports_its_continuations_to_side_modules() {
     );
     let expected: Vec<String> =
         library_names().into_iter().filter(|name| name != library::ACTIVATION).collect();
-    let exported = |source: &str, options: &fork_instrument::Options| {
-        let [_, mut exports, _] = added(&wat::parse_str(source).unwrap(), options);
+    let exported = |source: &str| {
+        let [_, mut exports, _] = added(&wat::parse_str(source).unwrap());
         exports.retain(|name| expected.contains(name));
         exports.sort();
         exports
     };
-    assert_eq!(exported(&source, &Default::default()), expected);
-    // Resuming by replay cannot continue a side module's function, but the
-    // host must still learn that the program has continuations.
-    assert_eq!(exported(&source, &fork_instrument::Options::replay()), [library::KIND]);
-    // Every on-demand program exports the site table for its own resume code.
-    assert_eq!(exported(&fixture(true), &Default::default()), [library::SITES_TABLE]);
+    assert_eq!(exported(&source), expected);
+    // Every program with continuations exports the site table for its own
+    // resume code.
+    assert_eq!(exported(&fixture(true)), [library::SITES_TABLE]);
 }
 
 /// A side module's functions can be on a continuation's stack, so it imports
@@ -237,9 +239,8 @@ fn a_side_module_imports_the_programs_continuations() {
               (func (export "entry") (result i32) (i32.add (i32.const 1) (call $callback))))"#
         )
     };
-    let imported = |source: &str, options: &fork_instrument::Options| {
-        let output =
-            fork_instrument::instrument(&wat::parse_str(source).unwrap(), options).unwrap();
+    let imported = |source: &str| {
+        let output = instrument(source).unwrap();
         wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
             .validate_all(&output)
             .unwrap();
@@ -257,10 +258,9 @@ fn a_side_module_imports_the_programs_continuations() {
         names.sort();
         names
     };
-    assert_eq!(imported(&source("i32"), &Default::default()), library_names());
+    assert_eq!(imported(&source("i32")), library_names());
     // The continuation provider is wasm32 only.
-    assert!(imported(&source("i64"), &Default::default()).is_empty());
-    assert!(imported(&source("i32"), &fork_instrument::Options::replay()).is_empty());
+    assert!(imported(&source("i64")).is_empty());
 }
 
 /// Its fork-free output still says that it was instrumented.
@@ -311,12 +311,12 @@ fn reserved_link_symbols_are_refused() {
 fn provider_signature_mismatch_is_refused() {
     for fork in [true, false] {
         let source = fixture(fork).replacen(
-            "(func (export \"__kandelo_local_continuation_resume_peek\") (param i32) (result i32)",
-            "(func (export \"__kandelo_local_continuation_resume_peek\") (param i32 i32) (result i32)",
+            "(func (export \"__kandelo_local_continuation_restored\")",
+            "(func (export \"__kandelo_local_continuation_restored\") (param i32)",
             1,
         );
         let error = format!("{:#}", instrument(&source).unwrap_err());
-        assert!(error.contains("resume_peek"), "fork {fork}: {error}");
+        assert!(error.contains("restored has type"), "fork {fork}: {error}");
     }
     // Only generated code calls dispatch_finish, so the module stays valid.
     for fork in [true, false] {

@@ -174,7 +174,7 @@ export type ForkCoreCall =
   | "open" | "add_module" | "remove_module" | "begin" | "step" | "reserve_record" | "commit_record" | "find_record"
   | "next_record" | "take_records" | "release_records" | "mark_table" | "changed_pages" | "changed_page"
   | "saves_table" | "set_saves_table" | "share_table" | "reserve_frame" | "commit_frame" | "read_frames"
-  | "next_frame" | "replay_frame" | "prefix_bytes" | "exhausted" | "records" | "add_reference" | "reference"
+  | "exhausted" | "records" | "add_reference" | "reference"
   | "begin_list" | "append_to_list" | "finish_list" | "in_list" | "has_layouts" | "add_layouts" | "define_object"
   | "value_bytes" | "load_object" | "define_exception" | "load_exception" | "exception_index" | "take_scratch"
   | "give_back_scratch" | "scratch_bytes" | "open_references" | "make_reference";

@@ -49,7 +49,7 @@ pub(super) fn allocate(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
         }
         body.emit([Instruction::Call(body.codec.host.transit_set)])?;
         if layout.requires_provenance {
-            body.replay_provenance(layout)?;
+            body.rebuild_provenance(layout)?;
         }
         body.release()?;
         body.emit([Instruction::Return, Instruction::End])?;

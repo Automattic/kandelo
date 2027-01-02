@@ -1,8 +1,7 @@
 /**
  * Side-module fork fixtures shared by host/test/fork-on-demand-side-module.test.ts
  * and the browser spec apps/browser-demos/test/fork-on-demand-resume.spec.ts:
- * a program that dlopens a library, each built and fork-instrumented in a
- * given resume mode.
+ * a program that dlopens a library, each built and fork-instrumented.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +14,6 @@ const cc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
 const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 const glueDir = join(repoRoot, "libc", "glue");
 
-export const FORK_ON_DEMAND_ARGS = ["--resume", "on-demand", "--post-optimize", "none"] as const;
 /** Where the programs expect the library, passed as their argv[1]. */
 export const FORK_SIDE_LIBRARY_PATH = "/lib/libfork.so";
 
@@ -31,15 +29,10 @@ export interface ForkSideFixture {
   cleanup(): void;
 }
 
-/**
- * Build `library` as a side module and `main` as a program that dlopens it,
- * instrumenting the program with `mode` and the library with `libraryMode`.
- */
+/** Build `library` as a side module and `main` as a program that dlopens it. */
 export function buildForkSideFixture(
   library: string,
   main: string,
-  mode: readonly string[],
-  libraryMode: readonly string[] = mode,
   scratch: string = tmpdir(),
 ): ForkSideFixture {
   mkdirSync(scratch, { recursive: true });
@@ -57,10 +50,10 @@ export function buildForkSideFixture(
       stdio: "pipe",
     });
     execFileSync(cc, ["-O2", "-ldl", join(dir, "main.c"), "-rdynamic", "-o", programPath], { stdio: "pipe" });
-    instrumentInPlace(libraryPath, ["--entry", "env.fork", ...libraryMode]);
+    instrumentInPlace(libraryPath, ["--entry", "env.fork"]);
     // The program loads a plugin that forks and returns, which the default
     // traced-entries contract refuses.
-    instrumentInPlace(programPath, ["--side-modules", "assume-all-entries-fork-returning", ...mode]);
+    instrumentInPlace(programPath, ["--side-modules", "assume-all-entries-fork-returning"]);
     return { libraryPath, programPath, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });

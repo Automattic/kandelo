@@ -1,4 +1,5 @@
-//! Typed recipe-vector frame I/O over frozen host/GC/exception codec identities.
+//! Saves a frame's references as a recipe vector, through frozen host/GC/exception
+//! codec identities.
 use crate::streaming::frame::FRAME_REFERENCE_OFFSET;
 use crate::streaming::runtime::{load, store};
 use crate::streaming::{
@@ -177,46 +178,6 @@ impl NativeReferenceIo {
             .get(index)
             .context("reference slot out of range")?
             .decoder(codecs))
-    }
-    pub fn emit_restore(
-        &self,
-        plan: &FrameReferencePlan,
-        layout: &FrameLayout,
-        environment: FrameEnvironment,
-        runtime: NativeRuntimeIndices,
-        output: &mut Function,
-        limit: usize,
-    ) -> Result<()> {
-        ensure!(
-            self.classes.len() == plan.slots.len(),
-            "reference I/O slot count changed"
-        );
-        for run in &self.runs {
-            let slots = &plan.slots_by_call[run.representative];
-            let nulls = &plan.null_locals_by_call[run.representative];
-            if slots.is_empty() && nulls.is_empty() {
-                continue;
-            }
-            emit_landing_guard(run, runtime, output);
-            for (position, &index) in slots.iter().enumerate() {
-                let slot = plan.slots[index];
-                let class = self.classes[index];
-                emit_frame_address(environment, runtime, output);
-                output.instruction(&load(ValType::I32, reference_field(environment)));
-                output.instruction(&Instruction::I32Const(i32::try_from(position)?));
-                output.instruction(&Instruction::Call(runtime.reference_vector_get));
-                output.instruction(&Instruction::Call(class.decoder(runtime.codecs)));
-                class.emit_narrow(slot.ty, output);
-                layout.emit_set(slot.local, output, limit)?;
-            }
-            for &(local, ty) in nulls {
-                output.instruction(&Instruction::RefNull(ty.heap_type));
-                layout.emit_set(local, output, limit)?;
-            }
-            output.instruction(&Instruction::End);
-            check_output_limit(output, limit)?;
-        }
-        Ok(())
     }
     pub fn emit_save(
         &self,

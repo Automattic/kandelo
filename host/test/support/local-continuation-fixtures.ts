@@ -25,8 +25,6 @@ export interface ContinuationCase {
   readonly stdout: string;
   /** Compiler arguments the source needs. */
   readonly cflags?: readonly string[];
-  /** Why the case does not apply to replay, when it does not. */
-  readonly refusesReplay?: string;
   /** False for vfork, which shared-memory groups do not support. */
   readonly groupable?: false;
 }
@@ -56,7 +54,6 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     name: "suspends in a tail call, also in a forked child",
     source: fixture("local-continuation-tail.c"),
     cflags: ["-mtail-call", "-DFORKS"],
-    refusesReplay: "replay calls a function whose frame a tail call ended again from its start",
     stdout: "child 0 1 0 steps 1\nparent 0 1 0 steps 1\n",
   },
   {
@@ -98,14 +95,12 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
   {
     name: "what the saved callers of a running continuation hold is visited",
     source: fixture("local-continuation-visit-running.c"),
-    refusesReplay: "replay brings every caller back at once, so none is saved while one runs",
     stdout: "suspended 1, running 0 1 0, result 42\n",
   },
   {
     name: "tail calls in a resumed function whose callers are still saved",
     source: fixture("local-continuation-callers-tail.c"),
     cflags: ["-mtail-call"],
-    refusesReplay: "replay calls a function whose frame a tail call ended again from its start",
     stdout: "11101 11205 -105 11107 11212 calls 9 suspends 9\n",
   },
   {
@@ -134,10 +129,9 @@ export function buildContinuationArchive(archive: string): void {
   });
 }
 
-/** Builds `source` with the given extra wasm-fork-instrument arguments. */
+/** Builds and instruments `source`. */
 export function buildContinuationProgram(
   source: string,
-  instrumentArgs: readonly string[],
   cflags: readonly string[] = [],
 ) {
   const base = join(root, "target/host-fs-test-scratch");
@@ -159,7 +153,7 @@ export function buildContinuationProgram(
       "-O2", "-pthread", ...cflags, `-I${provider}`, source, archive, "-o", linked,
     ]);
     run("bash", [
-      join(root, "scripts/run-wasm-fork-instrument.sh"), ...instrumentArgs, linked, "-o", programPath,
+      join(root, "scripts/run-wasm-fork-instrument.sh"), linked, "-o", programPath,
     ]);
     stampFixtureAbiContract(programPath);
     return { programPath, cleanup };

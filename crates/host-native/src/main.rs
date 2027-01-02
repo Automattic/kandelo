@@ -38,7 +38,6 @@ use wasm_posix_shared::{
         self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
-        WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
         WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
         extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
@@ -48,8 +47,7 @@ use wasm_posix_shared::{
 };
 use wasmtime::{
     AsContextMut, Caller, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker,
-    Module, Mutability, Ref, RefType, SharedMemory, Store, Table, TableType, Tag,
-    TagType, TypedFunc, Val, ValType,
+    Module, Mutability, SharedMemory, Store, Tag, TagType, TypedFunc, Val, ValType,
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
@@ -1018,23 +1016,6 @@ fn link_process_objects(
             ) => {
                 let ty = TagType::new(FuncType::new(engine, [], []));
                 Extern::Tag(Tag::new(&mut *store, &ty)?)
-            }
-            (
-                "env",
-                WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT | WPK_FORK_RESUME_IMPORT_TABLE,
-                ExternType::Table(_),
-            ) => {
-                let element = if name == WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT {
-                    RefType::ANYREF
-                } else {
-                    RefType::FUNCREF
-                };
-                let initial = Ref::null(element.heap_type());
-                Extern::Table(Table::new(
-                    &mut *store,
-                    TableType::new(element, 1, None),
-                    initial,
-                )?)
             }
             ("env", WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, ExternType::Global(_)) => {
                 Extern::Global(Global::new(

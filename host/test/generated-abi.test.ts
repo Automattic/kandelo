@@ -111,6 +111,7 @@ import {
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_DYLINK_MAIN,
   WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_REQUIRED_FLAGS,
   WPK_FORK_CAP_SIDE_ENTRY,
   WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
@@ -156,7 +157,6 @@ import {
   WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_REQUIRED_IMPORTS,
-  WPK_FORK_REQUIRED_TABLE_IMPORTS,
   WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
   WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
   WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
@@ -249,6 +249,7 @@ describe("generated host ABI bindings", () => {
         bit: WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
         name: "activation_state_safe",
       },
+      { bit: WPK_FORK_CAP_ON_DEMAND_RESUME, name: "on_demand_resume" },
     ]).toEqual(capabilities.flags);
     expect(WPK_FORK_LINKED_FRAME_FORMAT_SECTION).toBe(descriptor.section);
     expect(WPK_FORK_LINKED_FRAME_FORMAT_VERSION).toBe(descriptor.version);
@@ -397,14 +398,7 @@ describe("generated host ABI bindings", () => {
     );
 
     expect(WPK_FORK_REQUIRED_IMPORTS).toEqual(
-      fork.required_imports
-        .filter(({ kind }: { kind: string }) => kind === "func")
-        .map(({ kind: _kind, ...requirement }: { kind: string }) => requirement),
-    );
-    expect(WPK_FORK_REQUIRED_TABLE_IMPORTS).toEqual(
-      fork.required_imports
-        .filter(({ kind }: { kind: string }) => kind === "table")
-        .map(({ kind: _kind, ...requirement }: { kind: string }) => requirement),
+      fork.required_imports.map(({ kind: _kind, ...requirement }: { kind: string }) => requirement),
     );
     expect(WPK_FORK_REQUIRED_EXPORTS).toEqual(
       fork.required_exports.map(({ kind: _kind, ...requirement }: { kind: string }) =>

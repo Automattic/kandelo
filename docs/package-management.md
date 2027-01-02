@@ -973,9 +973,7 @@ name = "helper"
 wasm = "helper.wasm"
 
 [outputs.fork_optimization]
-resume = "replay"
 pre = "O2"
-post = "Oz"
 ```
 
 `pre` accepts `none` (the default), `O2` and `Oz`. `require_facts` defaults
@@ -987,15 +985,8 @@ refuses it for a program that links the SDK's guest-local continuations, whose
 placeholder functions must reach it as they were linked
 ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 
-`resume` chooses how the output resumes its saved fork frames. `on-demand`
-(the default) emits capture code only and lets the host generate the
-resuming code (the
-[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
-extension; see [on-demand resume](fork-instrumentation.md#on-demand-resume)).
-`replay` compiles the resuming code into the program. `post` chooses the
-optimizer level after replay instrumentation: `Os` (the default), `O2` or
-`Oz`. On-demand output runs no post-optimizer, because its resume map names
-exact offsets in the instrumented code, so `post` needs `resume = "replay"`.
+No optimizer runs after instrumentation, because the program's resume map names
+exact offsets in the instrumented code.
 
 The installer applies nondefault profiles to raw wasm32 main executables
 that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.

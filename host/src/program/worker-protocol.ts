@@ -134,14 +134,10 @@ export interface CentralizedWorkerInitMessage {
    * parent's exact Memory. Borrowed ownership is valid only for vfork.
    */
   forkMemoryOwnership?: ForkMemoryOwnership;
-  /** Address of the fork save-buffer in memory (used for fork child rewind) */
+  /** Where the parent of a fork child saved its stack. */
   forkBufAddr?: number;
   /** Parent process-wide archive/control anchor used read-only by a borrower. */
   forkOwnerControlAddr?: number;
-  /** First byte of the child-private activation-prefix region. */
-  forkPrivatePrefixAddr?: number;
-  /** Exact admitted activation-prefix bytes. */
-  forkPrivatePrefixBytes?: number;
   /** First byte of child-private reference/exception codec scratch. */
   forkScratchAddr?: number;
   /** Exact admitted scratch capacity. */
@@ -152,23 +148,6 @@ export interface CentralizedWorkerInitMessage {
    * then waits here until the kernel host commits the launch.
    */
   forkReplayGate?: SharedArrayBuffer;
-  /**
-   * Entry-point override for fork children created by a non-main thread.
-   *
-   * A pthread worker that calls fork() unwinds through its pthread entry
-   * function, not `_start`. The fork child must therefore enter that function
-   * directly before `wpk_fork_rewind_begin` can replay back to the saved fork
-   * site.
-   */
-  forkChildThreadFnPtr?: number;
-  forkChildThreadArgPtr?: number;
-  /**
-   * The fork caller was a vfork child, which publishes its launch root in its
-   * own borrowed control slot. The copied process anchor still holds the
-   * parked vfork parent's root, so the child adopts `forkBufAddr` instead of
-   * reading that word (as a thread fork does).
-   */
-  forkLaunchRootFromCaller?: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
 }

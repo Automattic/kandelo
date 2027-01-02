@@ -1,6 +1,6 @@
-//! The shape of an on-demand activation. Nothing re-enters it, so it carries
-//! the labels its capture uses and nothing kept for replay: engines read every
-//! block of every fork-capable function when they compile a program.
+//! The shape of an activation. Nothing re-enters it, so it carries only the
+//! labels its capture uses: engines read every block of every fork-capable
+//! function when they compile a program.
 use fork_instrument::streaming::{NativePipeline, PipelineOptions, scan};
 use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
@@ -11,10 +11,7 @@ fn instrument(wat: &str) -> Vec<u8> {
     let mut pipeline = NativePipeline::plan(
         scan,
         reaching,
-        PipelineOptions {
-            on_demand: true,
-            ..Default::default()
-        },
+        PipelineOptions::default(),
         Default::default(),
     )
     .unwrap();
@@ -155,4 +152,38 @@ fn resume_exports_leave_out_address_globals_no_activation_uses() {
     assert_eq!(left_out, ["unused", "2"]);
     // Those the instrumenter adds are all there.
     assert_eq!(exported.len(), globals as usize - 2);
+}
+
+/// The transform does not lower the older exception syntax. A function off
+/// the fork path may use it.
+#[test]
+fn a_legacy_exception_handler_is_refused_only_on_a_fork_path() {
+    let module = |handler: &str, forks: &str| {
+        let text = format!(
+            r#"(module
+            (import "kernel" "kernel_fork" (func $fork (param i32) (result i32)))
+            (memory 1)
+            (tag $failure)
+            (func $forks {forks} (drop (call $fork (i32.const 0))))
+            (func $plain {handler})
+            (func (export "_start") (call $forks) (call $plain)))"#
+        );
+        fork_instrument::instrument(&wat::parse_str(text).unwrap(), &Default::default())
+    };
+    let handlers = [
+        "try throw $failure catch $failure end",
+        "try throw $failure catch_all end",
+        "try try throw $failure delegate 0 catch_all end",
+    ];
+    for handler in handlers {
+        module(handler, "").unwrap();
+        let error = format!("{:#}", module("", handler).unwrap_err());
+        assert!(
+            error.contains(
+                "function forks has a legacy exception handler on a fork path; build it with \
+                 -wasm-use-legacy-eh=false"
+            ),
+            "{error}"
+        );
+    }
 }

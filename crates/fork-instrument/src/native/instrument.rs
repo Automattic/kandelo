@@ -34,8 +34,8 @@ pub struct Artifact {
     /// Source-map v3 for these exact bytes, when explicitly requested. No map
     /// is allocated or parsed in the default instrumentation path.
     pub source_map: Option<MappedArtifact>,
-    /// The resume map of an on-demand artifact, with offsets into `bytes`.
-    /// It is attached as a section once no later rewrite can move code.
+    /// The resume map, with offsets into `bytes`. It is attached as a section
+    /// once no later rewrite can move code. Absent when `bytes` is the input.
     pub resume_map: Option<crate::resume_map::ResumeMap>,
 }
 
@@ -189,9 +189,7 @@ fn instrument_inner(
     let source_map = debug_records
         .map(|records| records.finish(bytes.bytes(), debug.unwrap().0.section_bytes as u64))
         .transpose()?;
-    let resume_map = resume_records
-        .map(|records| records.finish(bytes.bytes(), resume_accessors, continuations))
-        .transpose()?;
+    let resume_map = Some(resume_records.finish(bytes.bytes(), resume_accessors, continuations)?);
     progress.note(format_args!("complete"));
     Ok(Artifact {
         bytes,

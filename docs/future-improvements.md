@@ -1739,12 +1739,8 @@ been measured again with it:
 **Re-measurement procedure.** In the dev shell:
 
 1. Collect the inputs `wasm-opt` sees in real builds: raw links of programs
-   that do not fork (`wasm32posix-cc ... --no-wasm-opt`), instrumenter
-   output before its own pass (`wasm-fork-instrument IN -o OUT --resume replay
-   --post-optimize none`; to capture links from a package build, set
-   `WASM_POSIX_FORK_INSTRUMENT` to a wrapper that copies its input before
-   running the real tool), and installed binaries. Use at least the
-   programs above.
+   that do not fork (`wasm32posix-cc ... --no-wasm-opt`), and installed
+   binaries that cannot fork. Use at least the programs above.
 2. Run `scripts/measure-wasm-opt-pass.sh --runs 3 --out DIR INPUT...`. It
    alternates `wasm-opt -Os` with and without the pass and prints size,
    identical-output and median CPU per input. Repeat with `--level O3` or

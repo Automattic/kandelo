@@ -1,8 +1,5 @@
 use fork_instrument::streaming::{scan as scan_module, *};
-use std::{
-    collections::BTreeSet,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 fn source() -> Vec<u8> {
     wat::parse_str(
@@ -25,7 +22,7 @@ fn plan(input: &[u8], limits: PipelineLimits) -> NativePipeline<'_> {
 fn emit(plan: &mut NativePipeline<'_>) -> Vec<u8> {
     let mut output = Vec::new();
     let report = plan.emit(&mut output).unwrap();
-    assert!(report.helper_functions > 7);
+    assert!(report.helper_functions > helper_count(false, false));
     assert!(report.spooled_code_bytes > 0);
     wasmparser::Validator::new_with_features(features())
         .validate_all(&output)
@@ -44,7 +41,7 @@ fn frozen_plan_repeats_and_does_not_claim_production_certification() {
     for required in [
         "kandelo.wpk_fork.gc_codec",
         "kandelo.wpk_fork.exception_codec",
-        fork_instrument::instrument::RESUME_CATALOG_SECTION,
+        "kandelo.wpk_fork.static_root_catalog",
     ] {
         assert_eq!(output.custom_data(required).count(), 1, "{required}");
     }
@@ -158,32 +155,4 @@ fn closure_boundary_and_process_memory_inputs_are_checked() {
             .unwrap();
         assert!(error.to_string().contains(expected), "{error:#}");
     }
-}
-
-#[test]
-fn selected_sink_boundary_reserves_one_runtime_callback() {
-    let input = source();
-    let scan = scan_module(&input).unwrap();
-    let reaching = scan.reaching_from_seeds([0], false).unwrap();
-    let mut planned = NativePipeline::plan(
-        scan,
-        reaching,
-        PipelineOptions {
-            boundaries: BTreeSet::from([1]),
-            ..Default::default()
-        },
-        Default::default(),
-    )
-    .unwrap();
-    let output = emit(&mut planned);
-    let scan = scan_module(&output).unwrap();
-    assert_eq!(
-        scan.functions
-            .iter()
-            .filter(|f| f.import.as_ref().is_some_and(|(module, name)| module
-                == wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE
-                && name == wasm_posix_program_abi::abi::WPK_FORK_BOUNDARY_IMPORT))
-            .count(),
-        1
-    );
 }

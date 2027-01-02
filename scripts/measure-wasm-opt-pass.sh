@@ -12,8 +12,7 @@
 #       [--runs N] [--out DIR] INPUT.wasm...
 #
 #   --pass   pass to compare (default: constraint-analysis)
-#   --level  wasm-opt level, with or without the dash (default: Os, the
-#            instrumenter's post-optimize level)
+#   --level  wasm-opt level, with or without the dash (default: Os)
 #   --runs   alternating with/without pairs per input, a positive integer
 #            (default: 3)
 #   --out    directory for outputs and runs.tsv (default: a new mktemp dir)
@@ -30,10 +29,9 @@
 # instrumenter and the SDK do.
 #
 # Inputs are the modules wasm-opt sees in a real build: raw wasm-ld links
-# (link with `wasm32posix-cc ... --no-wasm-opt`), instrumenter output before
-# its own pass (`wasm-fork-instrument --resume replay --post-optimize none`;
-# on-demand output must not pass through wasm-opt), and installed binaries
-# under local-binaries/ or a package's output directory.
+# (link with `wasm32posix-cc ... --no-wasm-opt`), and installed binaries that
+# cannot fork under local-binaries/ or a package's output directory (output of
+# wasm-fork-instrument must not pass through wasm-opt).
 #
 # Output: runs.tsv (input, cfg, run, real_s, cpu_s, bytes, exit) and a
 # summary table on stdout. Exit status 1 if any run failed, 2 on bad usage.

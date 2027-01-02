@@ -7482,12 +7482,7 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b"|fork_optimization=");
                     h.update(optimization.pre().as_str().as_bytes());
                     h.update(b",");
-                    h.update(optimization.post().as_str().as_bytes());
-                    h.update([b',', u8::from(optimization.requires_facts())]);
-                    if optimization.resume() != crate::pkg_manifest::ForkResume::default() {
-                        h.update(b",resume=");
-                        h.update(optimization.resume().as_str().as_bytes());
-                    }
+                    h.update([u8::from(optimization.requires_facts())]);
                 }
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
@@ -18106,9 +18101,7 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "mirror_path": m.output_dest_rel_for(output),
         "fork_instrumentation": output.fork_instrumentation.as_str(),
         "fork_pre_optimize": output.fork_optimization.pre().as_str(),
-        "fork_post_optimize": output.fork_optimization.post().as_str(),
         "fork_require_facts": output.fork_optimization.requires_facts(),
-        "fork_resume": output.fork_optimization.resume().as_str(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -25852,12 +25845,12 @@ wasm = "two.wasm"
         let original = std::fs::read_to_string(&path).unwrap();
         let reference = sha_of(&registry, "probe");
         let explicit_defaults = format!(
-            "fork_optimization = {{ pre = \"none\", resume = \"on-demand\", require_facts = false }}\n{original}"
+            "fork_optimization = {{ pre = \"none\", require_facts = false }}\n{original}"
         );
         std::fs::write(&path, explicit_defaults).unwrap();
         assert_eq!(sha_of(&registry, "probe"), reference);
 
-        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\", resume = \"replay\" }";
+        let policy = "fork_optimization = { pre = \"Oz\" }";
         let package_default = format!("{policy}\n{original}");
         std::fs::write(&path, &package_default).unwrap();
         let on_both = sha_of(&registry, "probe");
@@ -25875,22 +25868,10 @@ wasm = "two.wasm"
         let two = output_metadata_value(&manifest, &manifest.program_outputs[1]);
         assert_eq!(one["fork_pre_optimize"], "Oz");
         assert_eq!(two["fork_pre_optimize"], "none");
-        assert_eq!(two["fork_post_optimize"], "O2");
         assert_eq!(two["fork_require_facts"], true);
 
         std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
-
-        // Replay is keyed and reaches the installer; on-demand resume, the
-        // default, refuses a post-optimizer.
-        let replay = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"replay\" }}"));
-        std::fs::write(&path, &replay).unwrap();
-        assert_ne!(sha_of(&registry, "probe"), reference);
-        let manifest = registry.load("probe").unwrap();
-        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "on-demand");
-        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "replay");
-        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ post = \"O2\" }}"))).unwrap();
-        assert!(registry.load("probe").unwrap_err().contains("runs no post-optimizer"));
     }
 
     #[test]

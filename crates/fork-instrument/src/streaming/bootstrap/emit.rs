@@ -33,7 +33,7 @@ pub(super) fn helper(plan: &FrozenModuleBootstrap, ordinal: u32, limit: usize) -
         Instruction::If(BlockType::Empty),
     ])?;
     // Elements precede data, which precedes start, matching native Wasm
-    // instantiation. Fork restore replays only the local table baseline.
+    // instantiation. Fork restore repeats only the local table baseline.
     for active in &plan.elements {
         body.emit([
             Instruction::GlobalGet(active.offset_global),

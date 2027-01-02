@@ -3,12 +3,11 @@
 //! change bytes after they are inspected or published.
 use anyhow::{Context, Result, ensure};
 use crate::artifact_io::MappedArtifact;
-use std::{ffi::OsStr, io::Write, path::Path, process::Command};
+use std::{ffi::OsStr, path::Path, process::Command};
 
 /// [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] Binaryen 133
-/// runs its new `constraint-analysis` pass at -O3, -O4, -Os and -Oz (the
-/// `--post-optimize` level for replay output is Os by default), and the pass aborts on code LLVM
-/// 23 emits (FFmpeg's `ff_spatial_dwt`, instrumented or not). The fix,
+/// runs its new `constraint-analysis` pass at -O3, -O4, -Os and -Oz, and the
+/// pass aborts on code LLVM 23 emits (FFmpeg's `ff_spatial_dwt`). The fix,
 /// WebAssembly/binaryen#9258, is in no release yet. The pass also had a run
 /// of wrong-code fixes before 133, and it measured no worthwhile size or
 /// speed win on Kandelo's programs, so Kandelo skips it. Re-enabling it is
@@ -23,74 +22,32 @@ use std::{ffi::OsStr, io::Write, path::Path, process::Command};
 /// do not schedule it.
 pub const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
 
-/// Run `executable` (a Binaryen `wasm-opt`) at `level` over `input`.
+/// Run `executable` (a Binaryen `wasm-opt`) at `level` over `input`, before it
+/// is instrumented. The names stay, for the instrumenter's diagnostics.
 pub(super) fn run(
     input: &MappedArtifact,
     level: &str,
     executable: &OsStr,
-    keep_names: bool,
     limit: u64,
-    source_map: Option<&MappedArtifact>,
-    before_instrumentation: bool,
-) -> Result<(MappedArtifact, Option<MappedArtifact>)> {
+) -> Result<MappedArtifact> {
     let mut source = tempfile::NamedTempFile::new().context("creating private optimizer input")?;
-    if before_instrumentation {
-        crate::preopt::prepare(input.bytes(), &mut source)?;
-    } else {
-        source.write_all(input.bytes())?;
-    }
+    crate::preopt::prepare(input.bytes(), &mut source)?;
     let output = tempfile::NamedTempFile::new().context("creating private optimizer output")?;
-    let mut command = Command::new(executable);
-    let mut map_input = None;
-    let mut map_output = None;
-    if let Some(map) = source_map {
-        // Generated helper bodies intentionally have no user source rows.
-        // Keep the mapped call sites: inlining a helper would replace that
-        // call with its unmapped body inside the user's function.
-        // The mark covers both full and partial inlining, before -O runs.
-        command.arg("--no-inline=*");
-        let mut source =
-            tempfile::NamedTempFile::new().context("creating private optimizer map input")?;
-        source.write_all(map.bytes())?;
-        let output =
-            tempfile::NamedTempFile::new().context("creating private optimizer map output")?;
-        command
-            .arg("--input-source-map")
-            .arg(source.path())
-            .arg("--output-source-map")
-            .arg(output.path());
-        map_input = Some(source);
-        map_output = Some(output);
-    }
-    command
+    let status = Command::new(executable)
         .arg(source.path())
         .arg(format!("-{level}"))
         // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] at every level.
-        .arg(SKIP_CONSTRAINT_ANALYSIS);
-    if before_instrumentation {
-        command.args(["--partial-inlining-ifs=0", "--no-stack-ir"]);
-    }
-    if keep_names {
-        command.arg("-g");
-    }
-    command.arg("-o").arg(output.path());
-    let status = command.status().with_context(|| format!(
-        "running {} for fork instrumentation (Binaryen is required; run inside scripts/dev-shell.sh or set WASM_OPT)",
-        Path::new(executable).display()))?;
+        .arg(SKIP_CONSTRAINT_ANALYSIS)
+        .args(["--partial-inlining-ifs=0", "--no-stack-ir", "-g", "-o"])
+        .arg(output.path())
+        .status()
+        .with_context(|| format!(
+            "running {} for fork instrumentation (Binaryen is required; run inside scripts/dev-shell.sh or set WASM_OPT)",
+            Path::new(executable).display()))?;
     ensure!(
         status.success(),
         "{} -{level} failed on private optimizer input ({status})",
         Path::new(executable).display()
     );
-    drop(map_input);
-    let map = map_output
-        .map(|map| {
-            MappedArtifact::read(
-                map.path(),
-                crate::debug_info::Limits::default().section_bytes as u64,
-            )
-            .map(|(bytes, _)| bytes)
-        })
-        .transpose()?;
-    Ok((MappedArtifact::read(output.path(), limit)?.0, map))
+    Ok(MappedArtifact::read(output.path(), limit)?.0)
 }

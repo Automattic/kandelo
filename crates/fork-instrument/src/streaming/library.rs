@@ -3,7 +3,7 @@
 //! A side module that forks is instrumented anyway, so its functions already
 //! save frames. A continuation that suspends below them needs those frames in
 //! the continuation's own storage, which belongs to the provider in the main
-//! program. So on-demand side modules import that storage
+//! program. So side modules import that storage
 //! (`kandelo.continuation-library.v1`) next to the host's fork storage, and
 //! the program's capture kind, one global shared by every module of the
 //! process, selects between them. The reference codecs go the same way.
@@ -212,8 +212,6 @@ impl LibraryRuntime {
     pub fn emit(&self, ordinal: u32) -> Function {
         use Instruction::*;
         let (params, result, local, fork) = if ordinal < CODECS {
-            // Fork frames also name the readers of replay output.
-            const FORK: [usize; CODECS as usize] = [0, 1, 5, 6, 7, 8];
             let i = (ordinal - TRANSPORT) as usize;
             let (params, results) = v1::function(STORAGE[i]).expect("a declared function");
             (
@@ -221,7 +219,7 @@ impl LibraryRuntime {
                 params.len() as u32 - u32::from(i == 0),
                 (!results.is_empty()).then_some(ValType::I32),
                 self.storage[i],
-                self.fork.frames[FORK[i]].expect("every program plans this import"),
+                self.fork.frames[i],
             )
         } else {
             let i = (ordinal - CODECS) as usize;
@@ -259,10 +257,6 @@ impl LibraryRuntime {
 /// What the main program exports for its side modules' imports. `indices`
 /// already routes through the program's own helpers, and `reserve` is the
 /// helper that takes the module's ID.
-///
-/// A program that resumes by replay cannot continue a side module's function.
-/// It exports the capture kind alone, which tells the host that it has
-/// continuations, so the host can refuse a side module they would skip.
 pub(super) fn export(
     declarations: &mut ModuleDeclarationBuilder<'_, '_>,
     indices: &NativeRuntimeIndices,
@@ -271,11 +265,8 @@ pub(super) fn export(
     let combined = indices.combined.context("the program has no continuations")?;
     const { assert!(combined::KIND_FORK == 0) };
     declarations.export(v1::KIND, ExportKind::Global, combined.kind_global)?;
-    let Some(on_demand) = combined.on_demand else {
-        return Ok(());
-    };
     declarations.export(v1::RECORD, ExportKind::Global, indices.buf_global)?;
-    declarations.export(v1::CURSOR, ExportKind::Global, on_demand.cursor_global)?;
+    declarations.export(v1::CURSOR, ExportKind::Global, combined.cursor_global)?;
     let mut function = |name, index| declarations.export(name, ExportKind::Func, index);
     for (name, index) in STORAGE.into_iter().zip([
         reserve,
@@ -294,6 +285,6 @@ pub(super) fn export(
         function(encode, pair.encode)?;
         function(decode, pair.decode)?;
     }
-    function(v1::RESTORED, on_demand.restored)?;
-    function(v1::LEAVE, on_demand.leave)
+    function(v1::RESTORED, combined.restored)?;
+    function(v1::LEAVE, combined.leave)
 }

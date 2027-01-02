@@ -40,7 +40,7 @@ impl Fixture {
             static_root_element: "anyref",
             native_start: false,
             abi_marker: true,
-            fork_resume: false,
+            fork_resume: true,
             unwind_tag: true,
         }
     }
@@ -55,7 +55,6 @@ impl Fixture {
                 P::FuncRef => "funcref",
                 P::ExternRef => "externref",
                 P::ExnRef => "exnref",
-                P::AnyRef => "anyref",
             }
         };
         let signature = |params: &[P], results: &[P]| -> String {
@@ -84,20 +83,18 @@ impl Fixture {
                 signature(import.params, import.results)
             ));
         }
-        for table in abi::WPK_FORK_REQUIRED_TABLE_IMPORTS {
-            out.push_str(&format!(
-                "  (import {:?} {:?} (table {} {}))\n",
-                table.module,
-                table.name,
-                table.minimum,
-                value(&table.element)
-            ));
-        }
         if self.fork_resume {
             out.push_str(&format!(
-                "  (import {:?} {:?} (func (param i32) (result i32)))\n",
-                fork_resume::MODULE,
-                fork_resume::FRAME_RESERVE
+                r#"  (import "{module}" "{}" (func {}))
+  (import "{module}" "{}" (func {}))
+  (import "{module}" "{}" (func))
+"#,
+                fork_resume::FRAME_RESERVE,
+                signature(&[P::Pointer], &[P::Pointer]),
+                fork_resume::FRAME_COMMIT,
+                signature(&[P::Pointer], &[]),
+                fork_resume::RESUME_IN_PLACE,
+                module = fork_resume::MODULE,
             ));
         }
         if self.unwind_tag {
@@ -118,6 +115,9 @@ impl Fixture {
             abi::WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
             self.static_root_element
         ));
+        for table in [abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
+            out.push_str(&format!("  (table (export {table:?}) 1 funcref)\n"));
+        }
         for export in abi::WPK_FORK_REQUIRED_EXPORTS {
             out.push_str(&format!(
                 "  (func (export {:?}) {} unreachable)\n",
@@ -138,6 +138,9 @@ impl Fixture {
             let escaped: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
             format!("  (@custom {name:?} \"{escaped}\")\n")
         };
+        // The generator reads these; admission counts them.
+        out.push_str(&custom(abi::WPK_FORK_RESUME_HEADER_SECTION, &[0]));
+        out.push_str(&custom(abi::WPK_FORK_RESUME_MAP_SECTION, &[0]));
         if let Some(capability) = &self.capability {
             out.push_str(&custom(abi::WPK_FORK_CAPABILITIES_SECTION, capability));
         }
@@ -257,22 +260,8 @@ fn accepts_the_complete_contract_for_both_pointer_widths() {
 }
 
 #[test]
-fn optional_runtime_imports_may_be_removed_but_not_part_of_the_frame_core() {
+fn optional_runtime_imports_may_be_removed() {
     let mut fixture = Fixture::new(4);
-    fixture.omit_imports = abi::WPK_FORK_REQUIRED_IMPORTS
-        .iter()
-        .map(|import| import.name)
-        .filter(|name| !wasm_artifact::fork_contract::CORE_FRAME_IMPORT_NAMES.contains(name))
-        .collect();
-    assert_eq!(contract(&fixture), Vec::<String>::new());
-
-    fixture.omit_imports.push(abi::WPK_FORK_FRAME_IMPORT_COMMIT);
-    assert!(contract(&fixture).contains(&format!(
-        "incomplete fork linked-frame imports; missing env.{}",
-        abi::WPK_FORK_FRAME_IMPORT_COMMIT
-    )));
-
-    // A module with no fork-path frame of its own has none of them.
     fixture.omit_imports = abi::WPK_FORK_REQUIRED_IMPORTS.iter().map(|import| import.name).collect();
     assert_eq!(contract(&fixture), Vec::<String>::new());
 }
@@ -306,10 +295,10 @@ fn rejects_repeated_imports_and_another_number_of_memories() {
         edited(fork, &format!("{fork}\n{fork}")),
         "duplicate ABI 43 process-fork import kernel.kernel_fork"
     );
-    let reserve = r#"(import "env" "__wpk_fork_frame_reserve" (func (param i32) (result i32)))"#;
+    let commit = r#"(import "env" "__wpk_fork_module_state_record_commit" (func (param i32) (result )))"#;
     assert_eq!(
-        edited(reserve, &format!("{reserve}\n{reserve}")),
-        "duplicate ABI 43 fork-runtime import env.__wpk_fork_frame_reserve"
+        edited(commit, &format!("{commit}\n{commit}")),
+        "duplicate ABI 43 fork-runtime import env.__wpk_fork_module_state_record_commit"
     );
     for (memories, found) in [("", 0), ("(memory 1) (memory 1)", 2)] {
         assert_eq!(
@@ -334,7 +323,7 @@ fn rejects_each_wrong_field_of_the_linked_frame_descriptor() {
         (with(6, 23), "declares size 23, expected 24"),
         (with(8, 16), "pointer width 16 is unsupported"),
         (with(9, 4), "alignment 4 is unsupported"),
-        (with(10, 1), "flags 0x1 do not equal required flags"),
+        (with(10, 3), "flags 0x3 do not equal required flags"),
         (with(12, 64), "header sizes do not match its 4-byte pointer width"),
         (with(16, 64), "header sizes do not match its 4-byte pointer width"),
     ] {
@@ -413,11 +402,12 @@ fn rejects_capability_shapes_that_omit_the_safety_claim() {
         "missing required {} capability",
         abi::WPK_FORK_CAPABILITIES_SECTION
     )));
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, 0]);
+    let unsafe_state = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, unsafe_state]);
     assert!(
         contract(&fixture)
             .iter()
-            .any(|f| f.contains("omit required activation-state safety flags"))
+            .any(|f| f.contains("omit required flags"))
     );
     fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, 0x80]);
     assert!(
@@ -434,17 +424,8 @@ fn rejects_capability_shapes_that_omit_the_safety_claim() {
 }
 
 #[test]
-fn a_program_resumed_on_demand_claims_and_declares_it() {
-    // The host stores its frames, so it imports none of the `env` core.
-    let mut fixture = Fixture::new(4);
-    fixture.fork_resume = true;
-    fixture.omit_imports = wasm_artifact::fork_contract::CORE_FRAME_IMPORT_NAMES.to_vec();
-    let flags = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
-    let on_demand = flags | abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, on_demand]);
-    assert_eq!(contract(&fixture), Vec::<String>::new());
-
-    let mut without_tag = fixture.clone();
+fn a_program_that_saves_frames_claims_and_declares_it() {
+    let mut without_tag = Fixture::new(4);
     without_tag.unwind_tag = false;
     assert!(
         contract(&without_tag)
@@ -452,19 +433,24 @@ fn a_program_resumed_on_demand_claims_and_declares_it() {
             .any(|f| f.starts_with("missing required private fork-unwind tag import"))
     );
 
-    let mut undeclared = fixture.clone();
-    undeclared.fork_resume = false;
-    assert!(
-        contract(&undeclared)
-            .iter()
-            .any(|f| f.ends_with("has unknown flags 0xc"))
-    );
+    let mut fixture = Fixture::new(4);
+    fixture.fork_resume = false;
+    assert!(contract(&fixture).contains(&format!(
+        "{} claims on-demand resume without imports from {}",
+        abi::WPK_FORK_CAPABILITIES_SECTION,
+        fork_resume::MODULE
+    )));
 
+    let mut fixture = Fixture::new(4);
+    let flags = abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
     fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, flags]);
     assert!(contract(&fixture).contains(&format!(
         "{} requires the on-demand resume capability bit 0x8",
         fork_resume::MODULE
     )));
+    // As every program was before on-demand resume.
+    fixture.fork_resume = false;
+    assert!(contract(&fixture).iter().any(|f| f.contains("omit required flags")));
 }
 
 #[test]
@@ -485,8 +471,8 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
             .any(|f| f.ends_with("pointer width 4 does not match linked frames 8"))
     );
     for reason in [
-        "ABI 43 wasm-fork-instrument export wpk_fork_abort_begin has the wrong signature; expected (i64) -> ()",
-        "ABI 43 fork-runtime import env.__wpk_fork_frame_reserve has the wrong signature; expected (i64) -> (i64)",
+        "ABI 43 wasm-fork-instrument export wpk_fork_unwind_begin has the wrong signature; expected (i64) -> ()",
+        "ABI 43 fork-runtime import env.__wpk_fork_ref_scratch_reserve has the wrong signature; expected (i64) -> (i64)",
     ] {
         assert!(failures.iter().any(|f| f == reason), "{reason}: {failures:?}");
     }
@@ -516,7 +502,7 @@ fn a_retained_native_start_section_fails_the_contract() {
 #[test]
 fn the_policy_judges_the_contract_only_when_asked() {
     let mut fixture = Fixture::new(4);
-    fixture.capability = None;
+    fixture.static_root_element = "eqref";
     let bytes = fixture.bytes();
     let skipped = describe_artifact_policy_failures(&bytes, &ArtifactPolicy::default());
     assert_eq!(skipped.failures, Vec::<String>::new());

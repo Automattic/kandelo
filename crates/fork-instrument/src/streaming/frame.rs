@@ -5,7 +5,6 @@ mod catches;
 mod codecs;
 mod references;
 mod storage;
-pub use catches::*;
 pub use codecs::*;
 pub use references::*;
 pub use storage::*;
@@ -22,8 +21,8 @@ pub const FRAME_CALL_OFFSET: u64 = 4;
 pub const FRAME_CATCH_OFFSET: u64 = 8;
 pub const FRAME_REFERENCE_OFFSET: u64 = 12;
 pub const SCRATCH_SPILL_THRESHOLD: u32 = 256;
-const SPLIT_DISPATCH_SCRATCH_THRESHOLD: u32 = 32;
-const SPLIT_DISPATCH_MAX_LOCAL_ACCESSES: usize = 8;
+const INTERPRETER_SCRATCH_THRESHOLD: u32 = 32;
+const INTERPRETER_MAX_LOCAL_ACCESSES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FrameLimits {
@@ -46,9 +45,6 @@ pub struct FrameEnvironment {
     pub pointer: ValType,
     pub memory: Option<u32>,
     pub stack_pointer: Option<u32>,
-    /// Whether the program's own code re-enters saved frames. On-demand
-    /// output leaves that to generated code, so it needs no replay locals.
-    pub replays: bool,
 }
 impl FrameEnvironment {
     /// Discover once per original module, before loading functions. A named
@@ -118,7 +114,6 @@ impl FrameEnvironment {
             pointer,
             memory,
             stack_pointer,
-            replays: true,
         })
     }
 }
@@ -170,7 +165,7 @@ pub struct FrameBuilder {
     catch_selectors: BTreeSet<u32>,
     /// Saved call operands by scalar type. A call's arguments and carryovers
     /// are written just before that call and read only while it is in flight
-    /// (re-push, capture, or replay of that one landing). At most one call per
+    /// (re-push, capture, or resume of that one landing). At most one call per
     /// activation is in flight, so call sites can share these locals.
     call_pool: Vec<(ValType, Vec<LocalKey>)>,
 }
@@ -392,14 +387,15 @@ impl FrameBuilder {
         });
         Ok(())
     }
-    /// Reduce native frame pressure where ordinary and replay dispatch are
-    /// both compiled into this activation. Keep frequently accessed source
-    /// locals in Wasm locals to limit linear-memory traffic on the hot path.
-    pub(crate) fn use_split_dispatch_scratch(&mut self, body: &FunctionIr<'_>) {
+    /// Reduce the native frame of a large interpreter: keep its saved operands,
+    /// and source locals that it seldom uses, in linear memory. Frequently
+    /// accessed source locals stay in Wasm locals, which limits linear-memory
+    /// traffic on the hot path.
+    pub(crate) fn use_interpreter_scratch(&mut self, body: &FunctionIr<'_>) {
         if self.environment.memory.is_none() || self.environment.stack_pointer.is_none() {
             return;
         }
-        self.scratch_spill_threshold = SPLIT_DISPATCH_SCRATCH_THRESHOLD;
+        self.scratch_spill_threshold = INTERPRETER_SCRATCH_THRESHOLD;
         let mut accesses = BTreeMap::new();
         for instruction in body
             .instructions
@@ -432,7 +428,7 @@ impl FrameBuilder {
             candidates
                 .into_iter()
                 .take(spill_limit)
-                .take_while(|(count, _)| *count <= SPLIT_DISPATCH_MAX_LOCAL_ACCESSES)
+                .take_while(|(count, _)| *count <= INTERPRETER_MAX_LOCAL_ACCESSES)
                 .map(|(_, key)| key),
         );
     }
@@ -462,7 +458,7 @@ impl FrameBuilder {
         let scratch = (has_source_spills || spill_bytes >= self.scratch_spill_threshold)
             && self.environment.memory.is_some()
             && self.environment.stack_pointer.is_some();
-        // WHY the scratch base is saved: replay must give the activation back
+        // WHY the scratch base is saved: a resume must give the activation back
         // the region it reserved before the fork. A base re-reserved below the
         // restored fork-time stack pointer lies in stack the resumed callees
         // reuse, and releasing it lowers the caller's stack pointer on every

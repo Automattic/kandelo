@@ -1,8 +1,4 @@
-use super::{FrozenReferenceKinds, NativeReferenceClass};
-use crate::streaming::FrameReferencePlan;
-use crate::streaming::{
-    FrameEnvironment, FrameLayout, FrozenDeclarations, LocalKey, NativeRuntimeIndices,
-};
+use crate::streaming::{FrameEnvironment, FrozenDeclarations, NativeRuntimeIndices};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, mem::size_of};
 use wasm_encoder::{BlockType, FuncType, ValType};
@@ -30,32 +26,12 @@ struct Transport {
 #[derive(Clone, Debug)]
 enum Recipe {
     Select,
-    /// The end of an on-demand capture: resume in place, or unwind on.
+    /// The end of a frame's capture: resume in place, or unwind on.
     CaptureEnd {
         signature: u32,
     },
     Transport {
         operation: Transport,
-        resume_signature: u32,
-        helper_signature: u32,
-    },
-    Resume {
-        function: u32,
-        arguments: Vec<ResumeArgument>,
-        frame_size: u32,
-        use_zero_arguments: bool,
-    },
-}
-#[derive(Clone, Debug)]
-enum ResumeArgument {
-    Scalar {
-        ty: ValType,
-        offset: u32,
-    },
-    Reference {
-        ty: wasm_encoder::RefType,
-        class: NativeReferenceClass,
-        vector_position: u32,
     },
 }
 
@@ -82,7 +58,6 @@ fn recipe_metadata_cost(values: usize) -> Result<usize> {
 pub struct ActivationSupportCatalog {
     environment: FrameEnvironment,
     runtime: NativeRuntimeIndices,
-    frames_start: u32,
     first_type: u32,
     first_function: u32,
     types: Vec<FuncType>,
@@ -103,7 +78,6 @@ impl ActivationSupportCatalog {
     pub fn new(
         environment: FrameEnvironment,
         runtime: NativeRuntimeIndices,
-        frames_start: u32,
         first_type: u32,
         first_function: u32,
         budget: usize,
@@ -116,7 +90,6 @@ impl ActivationSupportCatalog {
         let mut catalog = Self {
             environment,
             runtime,
-            frames_start,
             first_type,
             first_function,
             types: Vec::new(),
@@ -130,9 +103,7 @@ impl ActivationSupportCatalog {
             budget,
         };
         catalog.charge(2048)?;
-        // On-demand storage never refuses a frame, so nothing is reported.
-        let selected: &[ValType] = if environment.replays { &[ValType::I32] } else { &[] };
-        let signature = catalog.intern_type(&[ValType::I32, environment.pointer], selected)?;
+        let signature = catalog.intern_type(&[ValType::I32, environment.pointer], &[])?;
         catalog.functions.push(signature);
         catalog.recipes.push(Recipe::Select);
         first_function
@@ -174,8 +145,8 @@ impl ActivationSupportCatalog {
     pub fn frame_select(&self) -> u32 {
         self.first_function
     }
-    /// Guard generated source-table transports at entry. The private process
-    /// resume table remains outside this policy. Bind before freezing helpers.
+    /// Guard generated source-table transports at entry. The private in-place
+    /// table remains outside this policy. Bind before freezing helpers.
     pub fn reconcile_table(&mut self, table: u32, guard: u32) -> Result<()> {
         if let Some(&previous) = self.table_guards.get(&table) {
             ensure!(previous == guard, "conflicting transport table guards");
@@ -185,143 +156,11 @@ impl ActivationSupportCatalog {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
-    pub fn resume_thunk_with_references(
-        &mut self,
-        function: u32,
-        parameters: &[ValType],
-        results: &[ValType],
-        frame: &FrameLayout,
-        references: &FrameReferencePlan,
-        kinds: &FrozenReferenceKinds,
-    ) -> Result<u32> {
-        self.plan_resume_thunk(
-            function,
-            parameters,
-            results,
-            frame,
-            Some((references, kinds)),
-        )
-    }
-    /// Its callee consumes and validates the selected frame. Reference
-    /// parameters use `resume_thunk_with_references` to supply valid recipes.
-    pub fn resume_thunk(
-        &mut self,
-        function: u32,
-        parameters: &[ValType],
-        results: &[ValType],
-        frame: &FrameLayout,
-    ) -> Result<u32> {
-        self.plan_resume_thunk(function, parameters, results, frame, None)
-    }
-    fn plan_resume_thunk(
-        &mut self,
-        function: u32,
-        parameters: &[ValType],
-        results: &[ValType],
-        frame: &FrameLayout,
-        reference_context: Option<(&FrameReferencePlan, &FrozenReferenceKinds)>,
-    ) -> Result<u32> {
-        let parameter_count = u32::try_from(parameters.len())?;
-        let cost = recipe_metadata_cost(
-            parameters
-                .len()
-                .checked_add(results.len())
-                .context("resume metadata overflow")?,
-        )?;
-        self.preflight(cost)?;
-        let index = self
-            .first_function
-            .checked_add(u32::try_from(self.recipes.len())?)
-            .context("resume function index overflow")?;
-        index
-            .checked_add(1)
-            .context("resume function index overflow")?;
-        self.first_type
-            .checked_add(u32::try_from(
-                self.types
-                    .len()
-                    .checked_add(1)
-                    .context("resume type count overflow")?,
-            )?)
-            .context("resume type index overflow")?;
-
-        // Index only original parameters. Searching the entire spill catalog
-        // for each argument would become quadratic for large activations.
-        let scalar_fields: BTreeMap<_, _> = frame
-            .fields
-            .iter()
-            .filter(|field| field.local.0 < parameter_count)
-            .map(|field| (field.local, (field.ty, field.offset)))
-            .collect();
-        let reference_slots: BTreeMap<_, _> = reference_context
-            .into_iter()
-            .flat_map(|(references, _)| &references.slots)
-            .filter(|slot| slot.local.0 < parameter_count)
-            .map(|slot| (slot.local, slot))
-            .collect();
-        let mut arguments = Vec::with_capacity(parameters.len());
-        for (ordinal, &ty) in parameters.iter().enumerate() {
-            let key = LocalKey(u32::try_from(ordinal)?);
-            ensure!(
-                frame.local(key)?.source == Some(key.0),
-                "resume parameter is not a source local"
-            );
-            arguments.push(match ty {
-                ValType::Ref(reference) => {
-                    let (_, kinds) = reference_context
-                        .context("reference resume parameters require a recipe decoder")?;
-                    let slot = reference_slots
-                        .get(&key)
-                        .context("resume reference parameter has no recipe slot")?;
-                    ensure!(
-                        slot.ty == reference,
-                        "resume reference parameter type differs from recipe slot"
-                    );
-                    ResumeArgument::Reference {
-                        ty: reference,
-                        class: kinds.class(reference)?,
-                        vector_position: slot.universal_position.context(
-                            "resume reference parameter has no universal vector position",
-                        )?,
-                    }
-                }
-                scalar => {
-                    let &(saved, offset) = scalar_fields
-                        .get(&key)
-                        .context("resume scalar parameter has no frame field")?;
-                    ensure!(
-                        saved == scalar,
-                        "resume scalar parameter type differs from frame field"
-                    );
-                    ResumeArgument::Scalar { ty: scalar, offset }
-                }
-            });
-        }
-        let use_zero_arguments = prefer_zero_arguments(parameters)?;
-        self.charge(cost)?;
-        let signature = self.intern_type(&[], results)?;
-        self.functions.push(signature);
-        self.recipes.push(Recipe::Resume {
-            function,
-            arguments,
-            frame_size: frame.size,
-            use_zero_arguments,
-        });
-        Ok(index)
-    }
-    fn preflight(&self, bytes: usize) -> Result<()> {
-        ensure!(
-            bytes <= self.budget.saturating_sub(self.estimated),
-            "activation support exceeds metadata budget"
-        );
-        Ok(())
-    }
     pub fn result_block(&mut self, results: &[ValType]) -> Result<BlockType> {
         self.block_type(&[], results)
     }
-    /// `() -> results`, the type an on-demand activation calls its in-place
-    /// resume entry through.
+    /// `() -> results`, the type an activation calls its in-place resume entry
+    /// through.
     pub fn nullary_type(&mut self, results: &[ValType]) -> Result<u32> {
         ensure!(
             results.len() <= self.budget / 128,
@@ -338,11 +177,11 @@ impl ActivationSupportCatalog {
         }
         self.intern_type(&[], results)
     }
-    /// The `() -> results` helper an on-demand activation ends its capture
+    /// The `() -> results` helper an activation ends its capture
     /// with once its frame is saved, shared by every activation with those
     /// results. Without fork there is none: the activation only throws.
     pub fn capture_end(&mut self, results: &[ValType]) -> Result<Option<u32>> {
-        if self.runtime.resume_in_place.is_none() {
+        if self.runtime.in_place.is_none() {
             return Ok(None);
         }
         if let Some(&function) = self.capture_ends.get(results) {
@@ -431,7 +270,7 @@ impl ActivationSupportCatalog {
             .checked_add(u32::try_from(
                 self.types
                     .len()
-                    .checked_add(2)
+                    .checked_add(1)
                     .context("transport type count overflow")?,
             )?)
             .context("transport type index overflow")?;
@@ -445,12 +284,9 @@ impl ActivationSupportCatalog {
             ActivationCallTarget::Reference { .. } => arguments.push(ValType::FUNCREF),
         }
         let helper_signature = self.intern_type(&arguments, results)?;
-        let resume_signature = self.intern_type(&[], results)?;
         self.functions.push(helper_signature);
         self.recipes.push(Recipe::Transport {
             operation: key.clone(),
-            resume_signature,
-            helper_signature,
         });
         self.transports.insert(key, index);
         Ok(index)
@@ -461,7 +297,6 @@ impl ActivationSupportCatalog {
             select_function: self.first_function,
             environment: self.environment,
             runtime: self.runtime,
-            frames_start: self.frames_start,
             recipes: self.recipes,
             transports: self.transports,
             capture_ends: self.capture_ends,
@@ -477,7 +312,6 @@ pub struct FrozenActivationSupport {
     declarations: FrozenDeclarations,
     environment: FrameEnvironment,
     runtime: NativeRuntimeIndices,
-    frames_start: u32,
     recipes: Vec<Recipe>,
     transports: BTreeMap<Transport, u32>,
     capture_ends: BTreeMap<Vec<ValType>, u32>,
@@ -532,7 +366,7 @@ impl FrozenActivationSupport {
     /// The helper [`ActivationSupportCatalog::capture_end`] declared, if the
     /// program can fork.
     pub fn lookup_capture_end(&self, results: &[ValType]) -> Result<Option<u32>> {
-        if self.runtime.resume_in_place.is_none() {
+        if self.runtime.in_place.is_none() {
             return Ok(None);
         }
         ensure!(
@@ -571,30 +405,4 @@ impl FrozenActivationSupport {
             .copied()
             .context("transport was not declared before freezing")
     }
-}
-
-/// The activation preamble restores scalar parameters before using them, so
-/// passing zero avoids redundant loads when its encoding is shorter. References
-/// must be decoded first to enter a non-nullable signature; float-heavy scalar
-/// signatures also favor loads. Use the same byte-cost policy at every generated resume entry.
-fn prefer_zero_arguments(parameters: &[ValType]) -> Result<bool> {
-    let mut zero_bytes = 0usize;
-    for &ty in parameters {
-        let bytes = match ty {
-            ValType::I32 | ValType::I64 => 2,
-            ValType::F32 => 5,
-            ValType::F64 => 9,
-            ValType::V128 => 18,
-            ValType::Ref(_) => return Ok(false),
-        };
-        zero_bytes = zero_bytes
-            .checked_add(bytes)
-            .context("resume byte estimate overflow")?;
-    }
-    let load_bytes = parameters
-        .len()
-        .checked_mul(5)
-        .and_then(|bytes| bytes.checked_add(7))
-        .context("resume byte estimate overflow")?;
-    Ok(zero_bytes <= load_bytes)
 }

@@ -1647,11 +1647,10 @@ pub(crate) fn render_ts_module() -> String {
             "/** What the kernel's side of fork and a program's Worker say to each other (wasm_posix_shared::fork_core). */\n\
              export const FORK_CORE_FAULT = {}n;\n\
              export const FORK_CORE_FRAMES = {} as const;\n\
-             export const FORK_CORE_NO_FRAME = {}n;\n\
              export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {}, Save: {}, Seal: {}, Resume: {}, ResumeExhausted: {}, ResumeChild: {}, Finish: {} }} as const;\n\
              export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\
              export const ForkCoreMake = {{ Publish: {}, Allocate: {}, Fill: {}, Exception: {} }} as const;\n\n",
-            f::FAULT, f::FRAMES, f::NO_FRAME, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
+            f::FAULT, f::FRAMES, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
             f::SAVE, f::SEAL, f::RESUME, f::RESUME_EXHAUSTED, f::RESUME_CHILD, f::FINISH,
             f::STEP_DONE, f::STEP_CALL, f::STEP_WRITE_IDENTITY, f::STEP_CHECK_IDENTITY, f::STEP_REFERENCES,
             f::STEP_ADD_RECORDS, f::MAKE_PUBLISH, f::MAKE_ALLOCATE, f::MAKE_FILL, f::MAKE_EXCEPTION,
@@ -2235,38 +2234,6 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
         ),
         (
-            "WPK_FORK_FRAME_IMPORT_COMMIT",
-            shared::abi::WPK_FORK_FRAME_IMPORT_COMMIT,
-        ),
-        (
-            "WPK_FORK_FRAME_IMPORT_NEXT",
-            shared::abi::WPK_FORK_FRAME_IMPORT_NEXT,
-        ),
-        (
-            "WPK_FORK_FRAME_IMPORT_PEEK",
-            shared::abi::WPK_FORK_FRAME_IMPORT_PEEK,
-        ),
-        (
-            "WPK_FORK_FRAME_IMPORT_RESERVE",
-            shared::abi::WPK_FORK_FRAME_IMPORT_RESERVE,
-        ),
-        (
-            "WPK_FORK_RESUME_IMPORT_PEEK",
-            shared::abi::WPK_FORK_RESUME_IMPORT_PEEK,
-        ),
-        (
-            "WPK_FORK_RESUME_IMPORT_TABLE",
-            shared::abi::WPK_FORK_RESUME_IMPORT_TABLE,
-        ),
-        (
-            "WPK_FORK_BOUNDARY_IMPORT",
-            shared::abi::WPK_FORK_BOUNDARY_IMPORT,
-        ),
-        (
-            "WPK_FORK_RESUME_SINK_EXPORT",
-            shared::abi::WPK_FORK_RESUME_SINK_EXPORT,
-        ),
-        (
             "WPK_FORK_BOUNDARIES_SECTION",
             shared::abi::WPK_FORK_BOUNDARIES_SECTION,
         ),
@@ -2630,14 +2597,6 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
         ),
         (
-            "WPK_FORK_EXPORT_RESUME_START",
-            shared::abi::WPK_FORK_EXPORT_RESUME_START,
-        ),
-        (
-            "WPK_FORK_EXPORT_RESUME_THREAD",
-            shared::abi::WPK_FORK_EXPORT_RESUME_THREAD,
-        ),
-        (
             "WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF",
             shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF,
         ),
@@ -2720,10 +2679,6 @@ pub(crate) fn render_ts_module() -> String {
         (
             "WPK_FORK_REFERENCE_IMPORT_GC_ROUTE",
             shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_ROUTE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
         ),
         (
             "WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE",
@@ -2817,21 +2772,6 @@ pub(crate) fn render_ts_module() -> String {
             requirement.name,
             render_ts_program_artifact_types(requirement.params),
             render_ts_program_artifact_types(requirement.results),
-        ));
-    }
-    out.push_str("] as const;\n");
-    out.push_str("export const WPK_FORK_REQUIRED_TABLE_IMPORTS = [\n");
-    for requirement in shared::abi::WPK_FORK_REQUIRED_TABLE_IMPORTS {
-        out.push_str(&format!(
-            "  {{ module: {:?}, name: {:?}, table64: {}, element: {:?}, minimum: {}, maximum: {} }},\n",
-            requirement.module,
-            requirement.name,
-            requirement.table64,
-            program_artifact_type_name(requirement.element),
-            requirement.minimum,
-            requirement
-                .maximum
-                .map_or_else(|| "null".to_owned(), |maximum| maximum.to_string()),
         ));
     }
     out.push_str("] as const;\n");
@@ -4252,7 +4192,6 @@ fn program_artifact_type_name(value: shared::abi::ProgramArtifactValueType) -> &
         ProgramArtifactValueType::FuncRef => "funcref",
         ProgramArtifactValueType::ExternRef => "externref",
         ProgramArtifactValueType::ExnRef => "exnref",
-        ProgramArtifactValueType::AnyRef => "anyref",
     }
 }
 
@@ -8179,7 +8118,7 @@ fn program_artifact() -> Value {
         WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
         WPK_FORK_IMPORTED_TABLES_MAGIC, WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
         WPK_FORK_IMPORTED_TABLES_SECTION, WPK_FORK_IMPORTED_TABLES_VERSION,
-        WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, WPK_FORK_LINKED_FRAME_FLAG_ABORT_UNWINDING,
+        WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
         WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES, WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,
         WPK_FORK_LINKED_FRAME_FORMAT_SECTION, WPK_FORK_LINKED_FRAME_FORMAT_VERSION,
         WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
@@ -8217,7 +8156,7 @@ fn program_artifact() -> Value {
         WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE, WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
         WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
         WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_EXPORTS,
-        WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_REQUIRED_TABLE_IMPORTS, WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
+        WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
         WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE, WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
         WPK_FORK_STATIC_ROOT_CATALOG_SECTION, WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
         WPK_FORK_STATIC_ROOT_HARVEST_EXPORT, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -8239,14 +8178,13 @@ fn program_artifact() -> Value {
                         ProgramArtifactValueType::FuncRef => "funcref",
                         ProgramArtifactValueType::ExternRef => "externref",
                         ProgramArtifactValueType::ExnRef => "exnref",
-                        ProgramArtifactValueType::AnyRef => "anyref",
                     })
                 })
                 .collect(),
         )
     };
 
-    let mut imports: Vec<Value> = WPK_FORK_REQUIRED_IMPORTS
+    let imports: Vec<Value> = WPK_FORK_REQUIRED_IMPORTS
         .iter()
         .map(|requirement| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8258,27 +8196,6 @@ fn program_artifact() -> Value {
             Value::Object(item.into_iter().collect())
         })
         .collect();
-    imports.extend(WPK_FORK_REQUIRED_TABLE_IMPORTS.iter().map(|requirement| {
-        let mut item: JsonMap = BTreeMap::new();
-        item.insert("kind".into(), json!("table"));
-        item.insert("module".into(), json!(requirement.module));
-        item.insert("name".into(), json!(requirement.name));
-        item.insert("table64".into(), json!(requirement.table64));
-        item.insert(
-            "element".into(),
-            Value::from(match requirement.element {
-                ProgramArtifactValueType::FuncRef => "funcref",
-                ProgramArtifactValueType::ExternRef => "externref",
-                ProgramArtifactValueType::ExnRef => "exnref",
-                ProgramArtifactValueType::AnyRef => "anyref",
-                other => panic!("table element requirement is not a reference: {other:?}"),
-            }),
-        );
-        item.insert("minimum".into(), json!(requirement.minimum));
-        item.insert("maximum".into(), json!(requirement.maximum));
-        Value::Object(item.into_iter().collect())
-    }));
-
     let exports = WPK_FORK_REQUIRED_EXPORTS
         .iter()
         .map(|requirement| {
@@ -8339,10 +8256,6 @@ fn program_artifact() -> Value {
     descriptor.insert(
         "flags".into(),
         json!([
-            {
-                "bit": WPK_FORK_LINKED_FRAME_FLAG_ABORT_UNWINDING,
-                "name": "abort_unwinding"
-            },
             {
                 "bit": WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES,
                 "name": "transactional_nodes"
@@ -8835,17 +8748,6 @@ fn program_artifact() -> Value {
     );
     gc_codec.insert("magic_bytes".into(), json!(WPK_FORK_GC_CODEC_MAGIC));
     gc_codec.insert("section".into(), json!(WPK_FORK_GC_CODEC_SECTION));
-    gc_codec.insert(
-        "transit_table".into(),
-        json!({
-            "module": shared::abi::WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            "name": shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
-            "table64": false,
-            "element": "anyref",
-            "minimum": 1,
-            "maximum": null
-        }),
-    );
     gc_codec.insert("version".into(), json!(WPK_FORK_GC_CODEC_VERSION));
 
     let mut unwind_transport: JsonMap = BTreeMap::new();
@@ -8900,6 +8802,10 @@ fn program_artifact() -> Value {
             {
                 "bit": WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
                 "name": "activation_state_safe"
+            },
+            {
+                "bit": shared::abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
+                "name": "on_demand_resume"
             }
         ]),
     );
@@ -10573,18 +10479,19 @@ mod tests {
         assert_eq!(descriptor["magic_bytes"], json!([75, 76, 67, 70]));
         assert_eq!(descriptor["version"], json!(1));
         assert_eq!(descriptor["descriptor_size"], json!(24));
-        assert_eq!(descriptor["required_flags"], json!(3));
+        assert_eq!(descriptor["required_flags"], json!(1));
         assert_eq!(
             fork["capabilities"],
             json!({
                 "section": "kandelo.wpk_fork.capabilities",
                 "version": 1,
-                "known_mask": 7,
-                "required_flags": 4,
+                "known_mask": 15,
+                "required_flags": 12,
                 "flags": [
                     {"bit": 1, "name": "side_entry"},
                     {"bit": 2, "name": "dylink_main"},
-                    {"bit": 4, "name": "activation_state_safe"}
+                    {"bit": 4, "name": "activation_state_safe"},
+                    {"bit": 8, "name": "on_demand_resume"}
                 ]
             })
         );
@@ -10645,19 +10552,15 @@ mod tests {
         assert_eq!(fork["gc_codec"]["magic_bytes"], json!([75, 70, 71, 67]));
         assert_eq!(fork["gc_codec"]["layout_record"]["size"], json!(44));
         assert_eq!(fork["gc_codec"]["field_record"]["size"], json!(12));
-        assert_eq!(
-            fork["gc_codec"]["transit_table"]["element"],
-            json!("anyref")
-        );
 
         let imports = fork["required_imports"].as_array().unwrap();
-        assert_eq!(imports.len(), 47);
+        assert_eq!(imports.len(), 40);
         assert_eq!(
             imports[0],
             json!({
                 "kind": "func",
                 "module": "env",
-                "name": "__wpk_fork_frame_commit",
+                "name": "__wpk_fork_module_state_record_commit",
                 "params": ["ptr"],
                 "results": []
             })
@@ -10684,11 +10587,6 @@ mod tests {
                 && entry["results"] == json!([])
         }));
         assert!(imports.iter().any(|entry| {
-            entry["kind"] == json!("table")
-                && entry["name"] == json!("__wpk_fork_ref_gc_transit")
-                && entry["element"] == json!("anyref")
-        }));
-        assert!(imports.iter().any(|entry| {
             entry["name"] == json!("__wpk_fork_ref_gc_provenance_begin")
                 && entry["params"] == json!(["i32", "i32", "i32", "i32", "i64", "i64", "i32"])
                 && entry["results"] == json!(["i32"])
@@ -10705,7 +10603,7 @@ mod tests {
         }));
 
         let exports = fork["required_exports"].as_array().unwrap();
-        assert_eq!(exports.len(), 28);
+        assert_eq!(exports.len(), 26);
         assert!(exports.iter().any(|entry| {
             entry["name"] == json!("__wpk_fork_exception_materialize")
                 && entry["params"] == json!(["i32"])
@@ -10729,11 +10627,6 @@ mod tests {
         assert!(exports.iter().any(|entry| {
             entry["name"] == json!("__wpk_fork_static_root_harvest")
                 && entry["params"] == json!([])
-                && entry["results"] == json!([])
-        }));
-        assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("wpk_fork_abort_begin")
-                && entry["params"] == json!(["ptr"])
                 && entry["results"] == json!([])
         }));
         assert!(exports.iter().any(|entry| {
@@ -10778,10 +10671,7 @@ mod tests {
             "export const WPK_FORK_EXCEPTION_CODEC_SECTION = \"kandelo.wpk_fork.exception_codec\" as const;",
             "export const WPK_FORK_GC_CODEC_SECTION = \"kandelo.wpk_fork.gc_codec\" as const;",
             "export const WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE = 44 as const;",
-            "export const WPK_FORK_FRAME_IMPORT_COMMIT = \"__wpk_fork_frame_commit\" as const;",
-            "export const WPK_FORK_EXPORT_RESUME_START = \"wpk_fork_resume_start\" as const;",
-            "name: \"__wpk_fork_frame_reserve\", params: [\"ptr\"], results: [\"ptr\"]",
-            "name: \"wpk_fork_abort_end\", params: [], results: []",
+            "name: \"wpk_fork_rewind_end\", params: [], results: []",
         ] {
             assert!(
                 rendered.contains(expected),

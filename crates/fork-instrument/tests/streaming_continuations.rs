@@ -257,7 +257,7 @@ fn nested_landing_ownership_separates_parent_carryovers_and_body_parameters() {
     assert_eq!(plan.calls.len(), 1);
     assert!(matches!(
         plan.calls[0].arguments,
-        OperandMaterialization::Replay(_)
+        OperandMaterialization::Reissue(_)
     ));
     assert_eq!(plan.calls[0].carryovers.len(), 1);
     assert_eq!(
@@ -303,13 +303,14 @@ fn if_arms_and_nonfork_regions_have_distinct_ranges_and_exact_chunks() {
     assert_eq!(root.calls, Some(0..4));
     assert_eq!(root.landings.len(), 2);
     assert_eq!(root.chunks.len(), 3);
-    let ContinuationLandingKind::Region { arms, inputs, .. } = &root.landings[0].kind else {
+    let ContinuationLandingKind::Region { region, inputs } = &root.landings[0].kind else {
         panic!()
     };
+    let arms: Vec<_> = plan.sequences.iter().filter(|s| s.region == *region).collect();
     assert_eq!(arms.len(), 2);
-    assert_eq!(plan.sequences[arms[0].0].calls, Some(0..2));
-    assert_eq!(plan.sequences[arms[1].0].calls, Some(2..3));
-    assert!(matches!(inputs, OperandMaterialization::Replay(_)));
+    assert_eq!(arms[0].calls, Some(0..2));
+    assert_eq!(arms[1].calls, Some(2..3));
+    assert!(matches!(inputs, OperandMaterialization::Reissue(_)));
     assert_eq!(root.landings[0].calls, 0..3);
     assert!(
         root.chunks[0].end > root.chunks[0].start,
@@ -322,7 +323,7 @@ fn if_arms_and_nonfork_regions_have_distinct_ranges_and_exact_chunks() {
 }
 
 #[test]
-fn references_include_replayed_arguments_ancestor_inputs_parameters_and_null_restores() {
+fn references_include_reissued_arguments_ancestor_inputs_parameters_and_null_restores() {
     let plan = plan(
         r#"(module
       (import "h" "fork" (func $fork (param externref)))
@@ -337,11 +338,11 @@ fn references_include_replayed_arguments_ancestor_inputs_parameters_and_null_res
         1,
     );
     let call = &plan.calls[0];
-    assert!(matches!(call.arguments, OperandMaterialization::Replay(_)));
+    assert!(matches!(call.arguments, OperandMaterialization::Reissue(_)));
     let slots: BTreeSet<_> = plan.references.slots.iter().map(|s| s.local).collect();
     assert!(
         slots.contains(&LocalKey(0)),
-        "resume parameter must be in the universal prefix"
+        "a reference parameter is always saved"
     );
     assert!(
         slots.contains(&LocalKey(1)),
@@ -365,16 +366,10 @@ fn references_include_replayed_arguments_ancestor_inputs_parameters_and_null_res
             .collect::<Vec<_>>(),
         [LocalKey(2)]
     );
-    assert!(
-        plan.references
-            .slots
-            .iter()
-            .all(|s| s.universal_position.is_some())
-    );
 }
 
 #[test]
-fn replayed_ancestor_reference_input_is_saved_even_when_dead_at_the_inner_call() {
+fn reissued_ancestor_reference_input_is_saved_even_when_dead_at_the_inner_call() {
     let plan = plan(
         r#"(module (import "h" "fork" (func $fork))
       (func (param externref) (local externref)
@@ -385,16 +380,16 @@ fn replayed_ancestor_reference_input_is_saved_even_when_dead_at_the_inner_call()
     let ContinuationLandingKind::Region { inputs, .. } = &plan.sequences[0].landings[0].kind else {
         panic!()
     };
-    assert!(matches!(inputs, OperandMaterialization::Replay(_)));
+    assert!(matches!(inputs, OperandMaterialization::Reissue(_)));
     assert!(
         plan.references.slots.iter().any(|s| s.local == LocalKey(1)),
-        "the original CFG sees no use after the inner call, but replay reissues local.get 1"
+        "the original CFG sees no use after the inner call, but a resume reissues local.get 1"
     );
 }
 
 #[test]
-fn modern_exception_edges_and_legacy_handler_entry_parameters_are_planned() {
-    let modern = plan(
+fn a_local_live_only_after_a_catch_is_saved() {
+    let plan = plan(
         r#"(module (import "h" "fork" (func $fork))
       (tag $t) (func (param externref) (local externref)
         local.get 0 local.set 1
@@ -405,34 +400,13 @@ fn modern_exception_edges_and_legacy_handler_entry_parameters_are_planned() {
         1,
     );
     assert!(
-        modern
+        plan
             .references
             .slots
             .iter()
             .any(|s| s.local == LocalKey(1)),
         "exception successor needs live local"
     );
-    let legacy = plan(
-        r#"(module (import "h" "fork" (func $fork))
-      (tag $t (param i64))
-      (func try i64.const 42 throw $t catch $t call $fork drop catch_all call $fork end))"#,
-        1,
-    );
-    let arms: Vec<_> = legacy
-        .sequences
-        .iter()
-        .filter(|s| s.region == RegionId(1))
-        .collect();
-    assert_eq!(arms.len(), 3);
-    assert_eq!(arms[0].calls, None);
-    assert_eq!(arms[1].calls, Some(0..1));
-    assert_eq!(arms[2].calls, Some(1..2));
-    assert_eq!(arms[1].input_parameters.len(), 1);
-    assert_eq!(
-        legacy.frame.local(arms[1].input_parameters[0]).unwrap().ty,
-        ValType::I64
-    );
-    assert!(arms[2].input_parameters.is_empty());
 }
 
 #[test]
@@ -450,7 +424,7 @@ fn indirect_reference_calls_and_pure_tail_barriers_preserve_signature_inputs() {
     assert_eq!(plan.calls.len(), 3);
     assert!(matches!(
         plan.calls[0].arguments,
-        OperandMaterialization::Replay(_)
+        OperandMaterialization::Reissue(_)
     ));
     assert!(
         matches!(plan.calls[1].arguments, OperandMaterialization::Spill(_)),
@@ -458,7 +432,7 @@ fn indirect_reference_calls_and_pure_tail_barriers_preserve_signature_inputs() {
     );
     assert!(
         matches!(plan.calls[2].arguments, OperandMaterialization::Spill(_)),
-        "loads must not replay"
+        "loads must not run again"
     );
 }
 

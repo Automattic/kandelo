@@ -4,13 +4,7 @@
 
 import type { ForkActivationRegistration, ForkActivationRegistry } from "./fork-activation-registry";
 import type { ForkCore, ForkCoreFrame, ForkCoreModule, ForkCoreSteps } from "./fork-core";
-import { type ForkReplayEvent, type ForkResumeSource, ForkResumeTable } from "./fork-replay-events";
-import {
-  ForkCoreOperation,
-  WPK_FORK_FRAME_IMPORT_PEEK,
-  WPK_FORK_RESUME_IMPORT_PEEK,
-  WPK_FORK_RESUME_IMPORT_TABLE,
-} from "../generated/abi";
+import { ForkCoreOperation } from "../generated/abi";
 import {
   CONTINUATION_RESUME_MODULE,
   CONTINUATION_RESUME_SITES,
@@ -19,14 +13,8 @@ import {
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
-  FORK_TABLES_RESUME_PEEK,
-  FORK_TABLES_RESUME_TABLE_EXPORT,
 } from "../generated/program-extensions";
 import type { WasmGuestPointer } from "./wasm-guest-pointer";
-
-const FRAME_RESERVE = "__wpk_fork_frame_reserve";
-const FRAME_COMMIT = "__wpk_fork_frame_commit";
-const FRAME_NEXT = "__wpk_fork_frame_next";
 
 /**
  * `kandelo.continuation-resume.v3`'s import: resume code for `count` call
@@ -35,13 +23,11 @@ const FRAME_NEXT = "__wpk_fork_frame_next";
 export type ContinuationSitesImport = (activation: number, sites: number, count: number) => number;
 
 /** Where a Worker's fork is. */
-export type ForkPhase = "idle" | "capture" | "sealed-parent" | "parent-replay" | "child-replay" | "abort-replay";
+export type ForkPhase = "idle" | "capture" | "sealed-parent" | "parent-resume" | "child-resume" | "failed-resume";
 
 export class ForkProcessContinuationCoordinator {
-  readonly resumeTable = new ForkResumeTable();
   /** Modules whose imports exist and whose instance does not yet. */
   private readonly prepared = new Set<number>();
-  private readonly replayed = new Set<number>();
   private phase: ForkPhase = "idle";
   /** Why the fork that is under way failed. */
   private errno = 0;
@@ -66,38 +52,18 @@ export class ForkProcessContinuationCoordinator {
     this.prepared.add(activationId);
   }
 
-  /**
-   * `resumeSource` is the replay resume catalog of an instance whose own code
-   * resumes its frames. Generated code resumes those of others.
-   */
-  registerActivation(
-    registration: ForkActivationRegistration,
-    module: ForkCoreModule,
-    resumeSource: ForkResumeSource | undefined,
-  ): void {
+  registerActivation(registration: ForkActivationRegistration, module: ForkCoreModule): void {
     this.requirePhase("idle", "register a module activation");
-    const { activationId, instance } = registration;
+    const { activationId } = registration;
     if (!this.prepared.has(activationId)) {
       throw new Error(`${this.label}: fork activation ${activationId} was not prepared`);
     }
     this.registry.registerActivation(registration, module);
-    if (resumeSource !== undefined) {
-      const table = instance.exports[FORK_TABLES_RESUME_TABLE_EXPORT];
-      try {
-        this.resumeTable.registerActivation(
-          activationId, resumeSource, table instanceof WebAssembly.Table ? table : undefined);
-      } catch (error) {
-        this.registry.unregisterActivation(activationId);
-        throw error;
-      }
-      this.replayed.add(activationId);
-    }
     this.prepared.delete(activationId);
   }
 
   unregisterActivation(activationId: number): void {
     this.requirePhase("idle", "unregister a module activation");
-    if (this.replayed.delete(activationId)) this.resumeTable.unregisterActivation(activationId);
     this.registry.unregisterActivation(activationId);
   }
 
@@ -107,40 +73,9 @@ export class ForkProcessContinuationCoordinator {
     }
   }
 
-  private frameStorage(activationId: number): {
-    readonly reserve: (size: number | bigint) => WasmGuestPointer;
-    readonly commit: (payload: WasmGuestPointer) => void;
-  } {
-    return {
-      reserve: (size) => {
-        const payload = this.core.reserveFrame(activationId, size);
-        // A module that replays its frames goes back through them at once.
-        if (payload === 0 || payload === 0n) this.beginCaptureAbort();
-        return payload;
-      },
-      commit: (payload) => this.core.commitFrame(activationId, payload),
-    };
-  }
-
-  private readonly resumePeek = (_typeDiagnostic: number): number => this.resumeTable.slotFor(this.core.nextFrame());
-
-  /** The `env` imports of a module whose own code replays its frames. */
-  continuationImports(activationId: number): Record<string, WebAssembly.ImportValue> {
-    const { reserve, commit } = this.frameStorage(activationId);
-    return {
-      [FRAME_RESERVE]: reserve,
-      [FRAME_COMMIT]: commit,
-      [WPK_FORK_FRAME_IMPORT_PEEK]: (size: number | bigint) => this.core.replayFrame(activationId, size, false),
-      [FRAME_NEXT]: (size: number | bigint) => this.core.replayFrame(activationId, size, true),
-      [WPK_FORK_RESUME_IMPORT_PEEK]: this.resumePeek,
-      [WPK_FORK_RESUME_IMPORT_TABLE]: this.resumeTable.table as unknown as WebAssembly.ImportValue,
-    };
-  }
-
   /**
-   * The `kandelo.fork-resume.v1` namespace for one activation: the same
-   * frame storage as the `env` imports, for an on-demand program, whose
-   * frames generated code resumes. It has no replay imports. With it, the
+   * The `kandelo.fork-resume.v1` namespace for one activation: where it saves
+   * its frames, which generated code resumes. With it, the
    * `kandelo.continuation-resume.v3` namespace, which such a program declares
    * beside it for its guest-local continuations.
    */
@@ -149,11 +84,12 @@ export class ForkProcessContinuationCoordinator {
     resumeInPlace?: () => void,
     continuationSites?: ContinuationSitesImport,
   ): WebAssembly.Imports {
-    const { reserve, commit } = this.frameStorage(activationId);
     return {
       [FORK_RESUME_MODULE]: {
-        [FORK_RESUME_FRAME_RESERVE]: reserve,
-        [FORK_RESUME_FRAME_COMMIT]: commit,
+        [FORK_RESUME_FRAME_RESERVE]: (size: number | bigint): WasmGuestPointer =>
+          this.core.reserveFrame(activationId, size),
+        [FORK_RESUME_FRAME_COMMIT]: (payload: WasmGuestPointer): void =>
+          this.core.commitFrame(activationId, payload),
         ...(resumeInPlace ? { [FORK_RESUME_IN_PLACE]: resumeInPlace } : {}),
       },
       ...(continuationSites
@@ -162,23 +98,14 @@ export class ForkProcessContinuationCoordinator {
     };
   }
 
-  /**
-   * The `kandelo.fork-tables.v1` namespace, shared by every activation in
-   * this Worker. The resume slot indexes the caller's own exported table,
-   * which `ForkResumeTable` keeps identical to every other activation's.
-   */
+  /** The `kandelo.fork-tables.v1` namespace, shared by every activation in this Worker. */
   forkTablesImports(): WebAssembly.Imports {
-    return {
-      [FORK_TABLES_MODULE]: {
-        [FORK_TABLES_RESUME_PEEK]: this.resumePeek,
-        ...this.registry.gcTransitAccessors(),
-      },
-    };
+    return { [FORK_TABLES_MODULE]: { ...this.registry.gcTransitAccessors() } };
   }
 
-  private run(operation: number, next: ForkPhase, at = 0, own = 0, ownBytes = 0): void {
+  private run(operation: number, next: ForkPhase, at = 0, borrowed = false): void {
     try {
-      this.core.run(operation, this.steps, at, own, ownBytes);
+      this.core.run(operation, this.steps, at, borrowed);
     } catch (error) {
       this.reset();
       throw error;
@@ -213,23 +140,23 @@ export class ForkProcessContinuationCoordinator {
     this.run(ForkCoreOperation.Seal, "sealed-parent");
   }
 
-  beginParentReplay(): void {
+  beginParentResume(): void {
     this.requirePhase("sealed-parent", "go on after a fork");
-    this.run(ForkCoreOperation.Resume, "parent-replay");
+    this.run(ForkCoreOperation.Resume, "parent-resume");
   }
 
   /** The kernel made no child. */
-  beginAbortReplay(errno: number): void {
+  beginFailedResume(errno: number): void {
     this.requirePhase("sealed-parent", "go on after a failed fork");
-    this.run(ForkCoreOperation.Resume, "abort-replay", 1);
+    this.run(ForkCoreOperation.Resume, "failed-resume");
     this.errno = errno;
   }
 
   /** There is no memory for the next frame, or none after the last one: go on from those that were saved. */
-  beginCaptureAbort(): void {
+  beginExhaustedResume(): void {
     this.requirePhase("capture", "give up saving a stack");
     const errno = this.core.exhausted();
-    this.run(ForkCoreOperation.ResumeExhausted, "abort-replay");
+    this.run(ForkCoreOperation.ResumeExhausted, "failed-resume");
     this.errno = errno;
   }
 
@@ -244,29 +171,25 @@ export class ForkProcessContinuationCoordinator {
 
   /** The errno with which the fork that is resumed failed. */
   abortErrno(): number {
-    this.requirePhase("abort-replay", "read why a fork failed");
+    this.requirePhase("failed-resume", "read why a fork failed");
     return this.errno;
   }
 
   /**
    * Go on in a child from the stack its parent saved at `stack`. A `vfork`
-   * child has `own` memory for the globals and leaves the rest to its parent.
+   * child has `borrowed` it, and leaves it to its parent as it was.
    */
-  attachChild(options: {
-    readonly stack: number;
-    readonly own?: { readonly address: number; readonly bytes: number };
-  }): void {
+  attachChild(options: { readonly stack: number; readonly borrowed: boolean }): void {
     this.requirePhase("idle", "begin a child");
     if (this.prepared.size !== 0) {
       throw new Error(`${this.label}: child has ${this.prepared.size} incomplete activation(s)`);
     }
-    const { stack, own } = options;
-    this.run(ForkCoreOperation.ResumeChild, "child-replay", stack, own?.address, own?.bytes);
+    this.run(ForkCoreOperation.ResumeChild, "child-resume", options.stack, options.borrowed);
   }
 
   /** The program reached the call that forked, in all its frames. */
-  finishReplay(): void {
-    if (this.phase !== "parent-replay" && this.phase !== "child-replay" && this.phase !== "abort-replay") {
+  finishResume(): void {
+    if (this.phase !== "parent-resume" && this.phase !== "child-resume" && this.phase !== "failed-resume") {
       throw new Error(`${this.label}: cannot finish a fork that is ${this.phase}`);
     }
     this.run(ForkCoreOperation.Finish, "idle");
@@ -276,41 +199,21 @@ export class ForkProcessContinuationCoordinator {
     return this.phase;
   }
 
-  private savedFrames(): ForkCoreFrame[] {
+  /**
+   * The saved stack for the generator of its code, from the outermost frame.
+   * The parent reads it before the kernel makes the child too: the code is
+   * made while the child starts.
+   */
+  savedFrames(): readonly ForkCoreFrame[] {
     this.frames ??= this.core.readFrames();
     if (this.frames.length === 0) throw new Error(`${this.label}: a saved stack has no frames`);
     return this.frames;
   }
 
-  /**
-   * The saved stack for the generator of its code, from the outermost frame,
-   * before the kernel makes the child: the code is made while the child
-   * starts. Undefined if the stack's modules replay their frames themselves.
-   */
-  capturedOnDemandSites(): readonly ForkCoreFrame[] | undefined {
-    this.requirePhase("sealed-parent", "read the saved stack");
-    const frames = this.savedFrames();
-    return frames.some(({ activation }) => this.replayed.has(activation)) ? undefined : frames;
-  }
-
-  /** The saved stack for generated code to resume, from the outermost frame. */
-  takeOnDemandFrames(): readonly ForkCoreFrame[] {
-    return this.savedFrames();
-  }
-
-  /**
-   * The outermost frame of a child's stack. A stack that begins at a fork
-   * sink starts there, not at `_start` or a thread's function.
-   */
-  peekReplayRoot(): ForkReplayEvent | null {
-    this.requirePhase("child-replay", "read a child's outermost frame");
-    return this.core.nextFrame();
-  }
-
-  /** What a `vfork` child needs of its own: for the globals, and for the code that makes references. */
-  borrowedReplayWorkspaceRequirements(): { readonly prefixBytes: number; readonly scratchBytes: number } {
+  /** The scratch memory that a `vfork` child needs of its own for the code that makes references. */
+  borrowedScratchBytes(): number {
     this.requirePhase("sealed-parent", "measure what a vfork child needs");
-    return { prefixBytes: this.core.prefixBytes(), scratchBytes: this.core.scratchBytes() };
+    return this.core.scratchBytes();
   }
 
   abort(): void {
@@ -319,8 +222,6 @@ export class ForkProcessContinuationCoordinator {
 
   clear(): void {
     if (this.phase !== "idle") this.abort();
-    this.resumeTable.clear();
-    this.replayed.clear();
     this.prepared.clear();
     this.registry.clear();
   }

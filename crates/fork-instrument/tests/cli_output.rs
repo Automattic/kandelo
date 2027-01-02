@@ -1,6 +1,5 @@
-//! The CLI's wasm-opt pass after replay instrumentation (requires Binaryen's
-//! `wasm-opt` on PATH, as in scripts/dev-shell.sh), and what the output of
-//! either resume mode leaves out.
+//! What the CLI writes, and its wasm-opt pass before instrumentation (requires
+//! Binaryen's `wasm-opt` on PATH, as in scripts/dev-shell.sh).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,9 +16,6 @@ const FORK_WAT: &str = r#"
   (func (export "_start")
     (drop (call $helper (i32.const 7)))))
 "#;
-
-/// What every resume mode's output must hold to.
-const RESUME_MODES: [&[&str]; 2] = [&[], &["--resume", "replay"]];
 
 const PLAIN_WAT: &str = r#"
 (module
@@ -121,7 +117,7 @@ fn requiring_facts_checks_the_actual_plan_before_publication() {
         let result = instrument(
             &input,
             &output,
-            &["--require-facts", "--post-optimize", "none"],
+            &["--require-facts"],
             None,
         );
         assert_eq!(result.status.success(), accepted, "{:?}", result);
@@ -184,7 +180,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
-            "kandelo-fork-post-opt-{name}-{}",
+            "kandelo-fork-cli-output-{name}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
@@ -251,59 +247,12 @@ fn leb128(out: &mut Vec<u8>, mut value: u32) {
     }
 }
 
-#[test]
-fn instrumented_output_is_optimized_and_valid() {
-    let dir = TempDir::new("optimized");
-    let input = dir.join("input.wasm");
-    fs::write(&input, without_names(wat::parse_str(FORK_WAT).unwrap())).unwrap();
-
-    let raw = dir.join("raw.wasm");
-    let result = instrument(&input, &raw, &["--resume", "replay", "--post-optimize", "none"], None);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let optimized = dir.join("optimized.wasm");
-    let result = instrument(&input, &optimized, &["--resume", "replay"], None);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let raw = fs::read(raw).unwrap();
-    let optimized = fs::read(optimized).unwrap();
-    wasmparser::Validator::new()
-        .validate_all(&optimized)
-        .expect("optimized output validates");
-    assert!(
-        optimized.len() < raw.len(),
-        "wasm-opt should shrink the instrumenter's output ({} >= {})",
-        optimized.len(),
-        raw.len()
-    );
-    // Fork metadata survives the pass.
-    for section in [
-        "kandelo.wpk_fork.capabilities",
-        "kandelo.wpk_fork.linked_frames",
-        "kandelo.wpk_fork.module_state",
-    ] {
-        assert_eq!(
-            has_custom_section(&raw, section),
-            has_custom_section(&optimized, section),
-            "{section}"
-        );
-    }
-    assert!(!has_custom_section(&optimized, "name"));
-}
-
 #[cfg(unix)]
 #[test]
-fn the_default_level_for_replay_is_os() {
+fn pre_optimization_runs_wasm_opt_at_its_level_and_keeps_the_names() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = TempDir::new("default");
+    let dir = TempDir::new("level");
     let input = dir.join("input.wasm");
     fs::write(&input, wat::parse_str(FORK_WAT).unwrap()).unwrap();
     let arguments = dir.join("arguments.txt");
@@ -315,7 +264,7 @@ fn the_default_level_for_replay_is_os() {
         .arg(&input)
         .arg("--output")
         .arg(&output)
-        .args(["--resume", "replay"])
+        .args(["--pre-optimize", "Oz"])
         .env("WASM_OPT", &wasm_opt)
         .env("FAKE_OPT_MODE", "copy")
         .env("FAKE_OPT_ARGS", &arguments)
@@ -327,13 +276,15 @@ fn the_default_level_for_replay_is_os() {
         String::from_utf8_lossy(&result.stderr)
     );
     let arguments = fs::read_to_string(arguments).unwrap();
-    assert_eq!(arguments.lines().nth(1), Some("-Os"));
-    // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] -Os schedules
+    assert_eq!(arguments.lines().nth(1), Some("-Oz"));
+    // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] -Oz schedules
     // Binaryen 133's constraint-analysis pass; the CLI skips it.
     assert_eq!(
         arguments.lines().nth(2),
         Some("--skip-pass=constraint-analysis")
     );
+    // Diagnostics name functions, and the sink analysis reads their names.
+    assert!(arguments.lines().any(|line| line == "-g"));
 }
 
 #[test]
@@ -346,18 +297,16 @@ fn names_and_dwarf_are_dropped() {
     assert!(has_custom_section(&bytes, ".debug_str"));
     fs::write(&input, bytes).unwrap();
     let output = dir.join("output.wasm");
-    for resume in RESUME_MODES {
-        let result = instrument(&input, &output, resume, None);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let output = fs::read(&output).unwrap();
-        assert!(!has_custom_section(&output, "name"), "{resume:?}");
-        assert!(!has_custom_section(&output, ".debug_str"), "{resume:?}");
-        wasmparser::Validator::new().validate_all(&output).unwrap();
-    }
+    let result = instrument(&input, &output, &[], None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = fs::read(&output).unwrap();
+    assert!(!has_custom_section(&output, "name"));
+    assert!(!has_custom_section(&output, ".debug_str"));
+    wasmparser::Validator::new().validate_all(&output).unwrap();
 }
 
 #[test]
@@ -366,25 +315,25 @@ fn names_survive_with_keep_names() {
     let input = dir.join("input.wasm");
     fs::write(&input, wat::parse_str(FORK_WAT).unwrap()).unwrap();
     let output = dir.join("output.wasm");
-    for resume in RESUME_MODES {
-        let result = instrument(&input, &output, &[resume, &["--keep-names"]].concat(), None);
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(has_custom_section(&fs::read(&output).unwrap(), "name"), "{resume:?}");
-    }
+    let result = instrument(&input, &output, &["--keep-names"], None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = fs::read(&output).unwrap();
+    assert!(has_custom_section(&output, "name"));
+    // The library function keeps them too.
+    let library = fork_instrument::instrument(&fs::read(&input).unwrap(), &Default::default());
+    assert_eq!(output, library.unwrap());
 }
 
 #[test]
-fn on_demand_output_is_final_as_instrumented() {
-    let dir = TempDir::new("on-demand");
+fn output_runs_no_optimizer_and_carries_its_resume_map() {
+    let dir = TempDir::new("resume-map");
     let input = dir.join("input.wasm");
     fs::write(&input, wat::parse_str(FORK_WAT).unwrap()).unwrap();
     let output = dir.join("output.wasm");
-    // The default needs no optimizer, and its resume map names exact
-    // offsets, so it refuses one.
     let result = instrument(&input, &output, &[], Some("/nonexistent/wasm-opt"));
     assert!(
         result.status.success(),
@@ -392,15 +341,11 @@ fn on_demand_output_is_final_as_instrumented() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(has_custom_section(&fs::read(&output).unwrap(), "kandelo.wpk_fork.resume_map"));
-    let result = instrument(&input, &output, &["--post-optimize", "Os"], None);
-    assert!(!result.status.success());
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(stderr.contains("needs --resume=replay"), "{stderr}");
 }
 
 /// A library a forking program loads keeps its state across fork even when it
 /// never reaches fork itself, so it is instrumented with no activations. The
-/// host still reads the resume header of every on-demand module it loads.
+/// host still reads the resume header of every instrumented module it loads.
 #[test]
 fn a_library_that_never_reaches_fork_carries_an_empty_resume_map() {
     let dir = TempDir::new("inert-library");
@@ -455,7 +400,7 @@ fn missing_wasm_opt_fails_loudly() {
     let input = dir.join("input.wasm");
     fs::write(&input, wat::parse_str(FORK_WAT).unwrap()).unwrap();
     let output = dir.join("output.wasm");
-    let result = instrument(&input, &output, &["--resume", "replay"], Some("/nonexistent/wasm-opt"));
+    let result = instrument(&input, &output, &["--pre-optimize", "O2"], Some("/nonexistent/wasm-opt"));
     assert!(!result.status.success());
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(stderr.contains("Binaryen is required"), "{stderr}");

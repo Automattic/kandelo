@@ -113,23 +113,6 @@ pub(super) struct Cli {
     #[arg(long, hide = true, value_name = "FUNCTION", requires = "sink_report")]
     pub(super) explain: Vec<String>,
 
-    /// wasm-opt level to run over an instrumented output, or `none`.
-    ///
-    /// Runs only when instrumentation changed the module; a module outside
-    /// any fork transaction is written back byte-for-byte. The name section
-    /// is dropped unless `--keep-names` is given. Only `--resume=replay`
-    /// runs it, at `Os` by default; `none` there is for inspecting the
-    /// instrumenter's raw output, not for shipping. On-demand output accepts
-    /// only `none`: its resume map names exact offsets in the output.
-    #[arg(long, value_parser = ["O1", "O2", "O3", "Os", "Oz", "none"])]
-    pub(super) post_optimize: Option<String>,
-
-    /// How saved frames are resumed: `on-demand` emits capture code only and
-    /// a resume map, and the host generates resume code when needed; `replay`
-    /// compiles replay code into every fork-capable function.
-    #[arg(long, default_value = "on-demand", value_parser = ["replay", "on-demand"])]
-    pub(super) resume: String,
-
     /// Optimize a raw wasm32 fork executable before planning, using its rewritten Wasm.
     #[arg(long, value_parser = ["O2", "Oz"], conflicts_with_all = [
         "require_facts", "retain_uninstrumented", "debug_map", "streaming_scan",
@@ -148,8 +131,8 @@ pub(super) struct Cli {
     #[arg(long)]
     pub(super) keep_names: bool,
 
-    /// Preserve source locations from linked DWARF through instrumentation
-    /// and wasm-opt, embedding a bounded map in the output. Missing DWARF is
+    /// Preserve source locations from linked DWARF through instrumentation,
+    /// embedding a bounded map in the output. Missing DWARF is
     /// an error. Source paths are diagnostic metadata; sources are not read.
     #[arg(long, requires = "output", conflicts_with = "retain_uninstrumented")]
     pub(super) debug_map: bool,

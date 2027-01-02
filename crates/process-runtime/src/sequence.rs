@@ -2,11 +2,11 @@
 
 use wasm_posix_shared::abi;
 
-use crate::forks::{Registered, STACKS_OWNER};
+use crate::forks::STACKS_OWNER;
 use crate::frames::Chain;
 use crate::records::Kind;
 use crate::{
-    ALIGNMENT, Error, Forks, Phase, Program, ensure, fault, round_up, u16_at, u32_at, u64_at,
+    Error, Forks, Phase, Program, ensure, fault, u16_at, u32_at, u64_at,
 };
 
 /// An export of an instrumented module.
@@ -22,8 +22,6 @@ pub enum Export {
     UnwindEnd,
     RewindBegin,
     RewindEnd,
-    AbortBegin,
-    AbortEnd,
 }
 
 impl Export {
@@ -38,18 +36,15 @@ impl Export {
             Self::UnwindEnd => abi::WPK_FORK_EXPORT_UNWIND_END,
             Self::RewindBegin => abi::WPK_FORK_EXPORT_REWIND_BEGIN,
             Self::RewindEnd => abi::WPK_FORK_EXPORT_REWIND_END,
-            Self::AbortBegin => abi::WPK_FORK_EXPORT_ABORT_BEGIN,
-            Self::AbortEnd => abi::WPK_FORK_EXPORT_ABORT_END,
         }
     }
 
     /// What the module's `wpk_fork_state` is afterwards.
     const fn state(self) -> Option<u32> {
         match self {
-            Self::UnwindEnd | Self::RewindEnd | Self::AbortEnd => Some(0),
+            Self::UnwindEnd | Self::RewindEnd => Some(0),
             Self::UnwindBegin => Some(1),
             Self::RewindBegin => Some(2),
-            Self::AbortBegin => Some(3),
             _ => None,
         }
     }
@@ -96,15 +91,13 @@ pub enum Operation {
     /// The program has returned to its start: the saved stack is complete, and
     /// the kernel finds it.
     Seal,
-    /// Go on from the saved stack, in the thread that saved it. In a module
-    /// that replays its frames, `failed` says that there is no child.
-    Resume { failed: bool },
+    /// Go on from the saved stack, in the thread that saved it.
+    Resume,
     /// There was no memory for a frame. Go on from those that were saved.
     ResumeExhausted,
     /// Go on in a child from the saved stack whose first globals are at
-    /// `stack`. A `vfork` child leaves all that to its parent, and has `own`
-    /// memory, an address and a size, for the globals.
-    ResumeChild { stack: u64, own: Option<(u64, u64)> },
+    /// `stack`. In a `vfork` child all of that is `borrowed` from its parent.
+    ResumeChild { stack: u64, borrowed: bool },
     /// The program reached the call that forked, in all its frames.
     Finish,
     /// Give up, whatever is under way.
@@ -128,7 +121,6 @@ enum Stage {
     Sealing(usize),
     SaveReferences,
     SealRecords,
-    ResumeReferences,
     CheckIdentities(usize),
     IdentityChecked(usize),
     RestoreReferences,
@@ -136,7 +128,6 @@ enum Stage {
     FinishModules(usize),
     BeginStacks(usize),
     RestoredGlobals(usize),
-    EndStacks(usize),
     FinishReferences,
     Release,
     Cancel(usize),
@@ -151,19 +142,15 @@ pub struct Sequence {
     expected: Option<u32>,
     /// Why it was given up.
     failure: Option<Error>,
-    /// The modules that replay their frames do it for a fork that failed.
-    aborting: bool,
     /// The saved stack is the parent's.
     borrowed: bool,
-    /// What a `vfork` child has left of its own memory.
-    own: (u64, u64),
 }
 
 impl Sequence {
     pub const fn new() -> Self {
         Self {
             operation: Operation::Cancel, stage: Stage::Idle, expected: None, failure: None,
-            aborting: false, borrowed: false, own: (0, 0),
+            borrowed: false,
         }
     }
 }
@@ -179,7 +166,7 @@ impl Forks {
         let phase = match operation {
             Save | SaveTables | ResumeChild { .. } | RestoreTables { .. } => Some(Phase::Idle),
             Seal | ResumeExhausted => Some(Phase::Saving),
-            Resume { .. } => Some(Phase::Saved),
+            Resume => Some(Phase::Saved),
             Finish => Some(Phase::Resuming),
             Cancel => None,
         };
@@ -192,9 +179,9 @@ impl Forks {
             Save | SaveTables => Stage::Identities(0),
             Seal => Stage::Sealing(0),
             ResumeExhausted => Stage::Sealing(self.modules.len()),
-            Resume { .. } => Stage::ResumeReferences,
+            Resume => Stage::RestoreModules(0),
             ResumeChild { .. } | RestoreTables { .. } => Stage::CheckIdentities(0),
-            Finish => Stage::EndStacks(0),
+            Finish => Stage::FinishReferences,
             Cancel => Stage::Cancel(0),
         };
         Ok(())
@@ -258,7 +245,7 @@ impl Forks {
 
             // Save
             Stage::Identities(0) if !self.records.is_active() => {
-                (self.sequence.borrowed, self.sequence.aborting) = (false, false);
+                self.sequence.borrowed = false;
                 self.records.create(program)?;
                 self.references.begin(program, &mut self.records)?;
                 next = Stage::Identities(0);
@@ -327,7 +314,7 @@ impl Forks {
                 self.records.seal(program)?;
                 match self.sequence.operation {
                     Operation::SaveTables => next = Stage::FinishReferences,
-                    Operation::ResumeExhausted => next = Stage::ResumeReferences,
+                    Operation::ResumeExhausted => next = Stage::BeginStacks(0),
                     _ => {
                         let stack = self.first_stack()?;
                         width.write(program, self.anchor, stack)?;
@@ -337,11 +324,6 @@ impl Forks {
             }
 
             // Resume
-            Stage::ResumeReferences => {
-                let exhausted = self.sequence.operation == Operation::ResumeExhausted;
-                self.sequence.aborting = exhausted || self.sequence.operation == Operation::Resume { failed: true };
-                next = if exhausted { Stage::BeginStacks(0) } else { Stage::RestoreModules(0) };
-            }
             Stage::CheckIdentities(0) if !self.records.is_active() => {
                 self.open_records(program)?;
                 next = Stage::CheckIdentities(0);
@@ -367,8 +349,8 @@ impl Forks {
                 match self.sequence.operation {
                     // It may have opened them before its modules existed.
                     Operation::ResumeChild { .. } if self.references.is_open() => {}
-                    Operation::ResumeChild { own, .. } => {
-                        self.read_references(program, self.records.root(), own.map(|_| (0, 0)))?;
+                    Operation::ResumeChild { borrowed, .. } => {
+                        self.read_references(program, self.records.root(), borrowed.then_some((0, 0)))?;
                     }
                     // Another thread's, which others read, too.
                     _ => self.read_references(program, self.records.root(), Some((0, 0)))?,
@@ -397,16 +379,8 @@ impl Forks {
                 next = Stage::BeginStacks(at + 1);
                 if self.modules[at].chain.is_active() {
                     let globals = self.begin_stack(program, at)?;
-                    let on_demand = self.modules[at].module.largest_frame.is_some();
-                    let export = if on_demand || !self.sequence.aborting {
-                        Export::RewindBegin
-                    } else {
-                        Export::AbortBegin
-                    };
-                    if on_demand {
-                        next = Stage::RestoredGlobals(at);
-                    }
-                    step = Some(self.call(at, export, globals));
+                    next = Stage::RestoredGlobals(at);
+                    step = Some(self.call(at, Export::RewindBegin, globals));
                 }
             }
             Stage::RestoredGlobals(at) => {
@@ -424,20 +398,6 @@ impl Forks {
             }
 
             // Finish
-            Stage::EndStacks(at) if at < count => {
-                next = Stage::EndStacks(at + 1);
-                let registered = &self.modules[at];
-                if registered.replays() {
-                    let export = if self.sequence.aborting { Export::AbortEnd } else { Export::RewindEnd };
-                    step = Some(self.call(at, export, 0));
-                }
-            }
-            Stage::EndStacks(_) => {
-                if self.modules.iter().any(Registered::replays) {
-                    self.all_read()?;
-                }
-                next = Stage::FinishReferences;
-            }
             Stage::FinishReferences => {
                 next = Stage::Release;
                 step = Some(Step::References(References::Finish));
@@ -476,20 +436,6 @@ impl Forks {
         Ok(step)
     }
 
-    /// All modules on a stack resume their frames in the same way: a function
-    /// that is replayed would run one of the other kind from its start.
-    fn one_kind(&self) -> Result<(), Error> {
-        let mut on_stack = self.modules.iter().filter(|registered| registered.chain.has_frames());
-        let Some(first) = on_stack.next() else { return Ok(()) };
-        match on_stack.find(|other| other.replays() != first.replays()) {
-            Some(other) => {
-                let (one, other) = (first.module.id.into(), other.module.id.into());
-                Err(fault("a stack crosses modules that resume in different ways", one, other))
-            }
-            None => Ok(()),
-        }
-    }
-
     /// The globals that a child starts from: those of the program itself, if
     /// it is on the stack.
     fn first_stack(&self) -> Result<u64, Error> {
@@ -503,7 +449,6 @@ impl Forks {
     /// may still have callers that are to go on.
     fn save_stacks(&mut self, program: &mut impl Program) -> Result<(), Error> {
         let width = self.width;
-        self.one_kind()?;
         if self.sequence.operation == Operation::ResumeExhausted {
             return Ok(());
         }
@@ -534,12 +479,10 @@ impl Forks {
     }
 
     fn open_records(&mut self, program: &mut impl Program) -> Result<(), Error> {
-        self.sequence.aborting = false;
         let (root, owned) = match self.sequence.operation {
-            Operation::ResumeChild { stack, own } => {
-                self.sequence.borrowed = own.is_some();
-                self.sequence.own = own.unwrap_or((0, 0));
-                (self.width.read(program, crate::end(stack, self.width.bytes())?)?, own.is_none())
+            Operation::ResumeChild { stack, borrowed } => {
+                self.sequence.borrowed = borrowed;
+                (self.width.read(program, crate::end(stack, self.width.bytes())?)?, !borrowed)
             }
             Operation::RestoreTables { records } => (records, false),
             _ => (0, false),
@@ -592,28 +535,16 @@ impl Forks {
         if !self.sequence.borrowed {
             width.write(program, self.anchor, stack)?;
         }
-        self.one_kind()
+        Ok(())
     }
 
     /// Prepare to read a module's frames from the outermost. Returns where its
-    /// globals are.
-    fn begin_stack(&mut self, program: &mut impl Program, at: usize) -> Result<u64, Error> {
-        let (width, registered) = (self.width, &mut self.modules[at]);
-        let globals = registered.chain.globals(width);
-        registered.chain = Chain::open(program, width, globals)?;
-        if !self.sequence.borrowed {
-            return Ok(globals);
-        }
-        // Its parent's globals must stay as they are: a module that replays
-        // its frames writes to them.
-        let (own, room) = self.sequence.own;
-        let (start, prefix) = (round_up(own, ALIGNMENT)?, u64::from(registered.module.prefix));
-        let left = room.checked_sub(start - own).and_then(|room| room.checked_sub(prefix));
-        let left = left.ok_or(fault("a vfork child has too little memory of its own", own, room))?;
-        ensure(start != 0, "a vfork child has no memory of its own", own, room)?;
-        crate::copy(program, globals, start, prefix)?;
-        self.sequence.own = (crate::end(start, prefix)?, left);
-        Ok(start)
+    /// globals are, which it only reads.
+    fn begin_stack(&mut self, program: &impl Program, at: usize) -> Result<u64, Error> {
+        let registered = &mut self.modules[at];
+        let globals = registered.chain.globals(self.width);
+        registered.chain = Chain::open(program, self.width, globals)?;
+        Ok(globals)
     }
 
     /// Unmap what the fork saved, unless it is another process's, and forget

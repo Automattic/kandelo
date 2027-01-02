@@ -84,10 +84,8 @@ fn render() -> Rendered {
         ("MEMORY_GROUP_GROWTH_MODULE", growth::MODULE),
         ("MEMORY_GROUP_GROWTH_IMPORT", growth::IMPORT),
         ("FORK_TABLES_MODULE", fork_tables::MODULE),
-        ("FORK_TABLES_RESUME_PEEK", fork_tables::RESUME_PEEK),
         ("FORK_TABLES_GC_TRANSIT_GET", fork_tables::GC_TRANSIT_GET),
         ("FORK_TABLES_GC_TRANSIT_SET", fork_tables::GC_TRANSIT_SET),
-        ("FORK_TABLES_RESUME_TABLE_EXPORT", fork_tables::RESUME_TABLE_EXPORT),
         ("FORK_RESUME_MODULE", fork_resume::MODULE),
         ("FORK_RESUME_FRAME_RESERVE", fork_resume::FRAME_RESERVE),
         ("FORK_RESUME_FRAME_COMMIT", fork_resume::FRAME_COMMIT),
@@ -294,12 +292,7 @@ fn render() -> Rendered {
                 "module":fork_tables::MODULE,"name":name,"kind":"function",
                 "params":params.iter().map(value).collect::<Vec<_>>(),
                 "results":results.iter().map(value).collect::<Vec<_>>(),
-                "required_exports":if *name == fork_tables::RESUME_PEEK {
-                    serde_json::json!([{
-                        "name":fork_tables::RESUME_TABLE_EXPORT,"kind":"table",
-                        "element":"funcref","table64":false,"maximum":null,
-                    }])
-                } else { serde_json::json!([]) },
+                "required_exports":[],
             })
         }));
     extensions.extend(fork_resume::FUNCTIONS.iter().map(|(name, params, results)| {

@@ -218,13 +218,11 @@ pub mod thread_slot_contract {
 }
 
 /// What a host needs to start a `fork` child (`runtime_core::fork_start`):
-/// eight little-endian u64 values. They are the address of the stack its
-/// parent saved; 1 if that stack begins at a thread's start routine, then the
-/// routine and its argument; for `vfork` the address and length of the slot
-/// that the child works in, and what its parent asked it to keep free there:
-/// the bytes of the frame prefixes and of the scratch space.
+/// three little-endian u64 values. They are the address of the stack its parent
+/// saved; and for `vfork` the address of the slot that the child works in, or
+/// 0, and how many bytes of scratch space its parent asked for there.
 pub mod fork_launch_contract {
-    pub const RECORD_BYTES: u32 = 64;
+    pub const RECORD_BYTES: u32 = 24;
 }
 
 /// What `kernel_program_take_memory` says about the program of a process
@@ -344,18 +342,15 @@ pub mod fork_core {
     pub const RESTORE_TABLES: u32 = 2;
     pub const SAVE: u32 = 3;
     pub const SEAL: u32 = 4;
-    /// With 1 if the fork failed.
     pub const RESUME: u32 = 5;
     pub const RESUME_EXHAUSTED: u32 = 6;
-    /// With the address of the saved stack and, for a `vfork` child, the
-    /// address and size of its own memory.
+    /// With the address of the saved stack, and whether that is a `vfork`
+    /// parent's.
     pub const RESUME_CHILD: u32 = 7;
     pub const FINISH: u32 = 8;
 
     /// Frames that one call reads.
     pub const FRAMES: usize = 64;
-    /// `next_frame` after the last one.
-    pub const NO_FRAME: i64 = -4096;
 
     // Steps.
     pub const STEP_DONE: u32 = 0;
@@ -4996,7 +4991,7 @@ pub mod abi {
             WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
             WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
             WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT, WPK_FORK_REQUIRED_EXPORTS,
-            WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_REQUIRED_TABLE_IMPORTS,
+            WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_IMPORTS,
             extended_syscalls::SYSCALLS, wpk_fork_linked_chunk_header_size,
             wpk_fork_linked_node_header_size, wpk_fork_module_state_chunk_header_size,
         };
@@ -5168,7 +5163,7 @@ pub mod abi {
 
             assert_eq!(WPK_FORK_LINKED_FRAME_FORMAT_MAGIC, *b"KLCF");
             assert_eq!(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE, 24);
-            assert_eq!(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS, 0b11);
+            assert_eq!(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS, 1);
             assert_eq!(WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, &[4, 8]);
             assert_eq!(wpk_fork_linked_chunk_header_size(4), Some(32));
             assert_eq!(wpk_fork_linked_node_header_size(4), Some(24));
@@ -5177,7 +5172,7 @@ pub mod abi {
             assert_eq!(wpk_fork_linked_chunk_header_size(16), None);
             assert_eq!(wpk_fork_linked_node_header_size(16), None);
 
-            assert_eq!(WPK_FORK_REQUIRED_IMPORTS.len(), 45);
+            assert_eq!(WPK_FORK_REQUIRED_IMPORTS.len(), 40);
             let mut previous_import = ("", "");
             for requirement in WPK_FORK_REQUIRED_IMPORTS {
                 let current = (requirement.module, requirement.name);
@@ -5189,17 +5184,7 @@ pub mod abi {
                 previous_import = current;
             }
 
-            assert_eq!(WPK_FORK_REQUIRED_TABLE_IMPORTS.len(), 2);
-            let mut previous_table_import = ("", "");
-            for requirement in WPK_FORK_REQUIRED_TABLE_IMPORTS {
-                let current = (requirement.module, requirement.name);
-                assert!(
-                    previous_table_import < current,
-                    "fork table imports must be sorted and unique"
-                );
-                previous_table_import = current;
-            }
-            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 28);
+            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 26);
             let mut previous_export = "";
             for requirement in WPK_FORK_REQUIRED_EXPORTS {
                 assert!(

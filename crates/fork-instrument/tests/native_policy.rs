@@ -278,7 +278,7 @@ fn partial_runtime_inputs_and_already_rewritten_modules_cannot_be_restamped() {
     for source in [
         "(module (func (export \"wpk_fork_state\") (result i32) i32.const 0))",
         "(module (type (func)) (import \"env\" \"__wpk_fork_unwind\" (tag (type 0))))",
-        "(module (import \"env\" \"__wpk_fork_frame_commit\" (func (param i32))))",
+        "(module (import \"kandelo.fork-resume.v1\" \"__kandelo_fork_frame_commit_v1\" (func (param i32))))",
     ] {
         let input = wat::parse_str(source).unwrap();
         assert!(native::analyze(&input, &Options::default(), Default::default()).is_err());

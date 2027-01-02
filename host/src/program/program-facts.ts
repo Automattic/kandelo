@@ -43,11 +43,8 @@ export interface ProgramFacts {
   readonly grouped: boolean;
   readonly canFork: boolean;
   readonly loadsLibraries: boolean;
-  /** Generated code resumes the frames that a fork saved. */
-  readonly resumesOnDemand: boolean;
-  /** The functions that a fork child never returns through, and how it starts
-   * in one. */
-  readonly boundaries: readonly (readonly [functionOrdinal: number, sinkSignature: number])[];
+  /** The functions that a fork child never returns through. */
+  readonly boundaries: readonly number[];
   /** What the program does with the fork instrumentation of a library. */
   readonly libraryRole: LibraryRole;
   readonly refusesLibraries: boolean;

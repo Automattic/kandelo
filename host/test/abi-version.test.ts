@@ -3,19 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/shared/binary-resolver";
 import { readImportedMemoryLimits } from "../src/shared/constants";
 import { detectPtrWidth } from "./support/pointer-width";
-import {
-  FORK_ANYREF_TRANSIT_IMPORT,
-  ForkAnyrefTransitTable,
-} from "../src/program/fork-anyref-transit";
 import { FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT } from "../src/program/fork-activation-registry";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
 } from "../src/program/fork-unwind-transport";
-import {
-  WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-  WPK_FORK_RESUME_IMPORT_TABLE,
-} from "../src/generated/abi";
+import { WPK_FORK_EXCEPTION_IMPORT_ACTIVATION } from "../src/generated/abi";
 
 /**
  * Coverage for the ABI version surface:
@@ -136,11 +129,6 @@ describe("ABI version marker", () => {
     });
     const importObject: WebAssembly.Imports = { env: { memory } };
     const envImports = importObject.env as Record<string, unknown>;
-    const gcTransit = new ForkAnyrefTransitTable();
-    const resumeTable = new WebAssembly.Table({
-      initial: 1,
-      element: "anyfunc",
-    });
     const unwindTag = createForkUnwindTag();
     for (const imp of WebAssembly.Module.imports(module)) {
       if (imp.module === "env" && imp.name === "memory") continue;
@@ -162,16 +150,6 @@ describe("ABI version marker", () => {
                 },
                 0,
               );
-      } else if (imp.kind === "table") {
-        // WHY: ABI 43's GC transit table has `(ref null any)` element type and
-        // cannot be replaced by the legacy `anyfunc` resume table.
-        if (imp.name === FORK_ANYREF_TRANSIT_IMPORT) {
-          target[imp.name] = gcTransit.table;
-        } else if (imp.name === WPK_FORK_RESUME_IMPORT_TABLE) {
-          target[imp.name] = resumeTable;
-        } else {
-          throw new Error(`unhandled table import ${imp.module}.${imp.name}`);
-        }
       } else if (
         (imp.kind as string) === "tag" &&
         imp.name === FORK_UNWIND_TAG_IMPORT_NAME

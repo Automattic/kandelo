@@ -1,4 +1,4 @@
-//! Tail transfers do not own replay frames. Freeze their transport targets
+//! Tail transfers do not own saved frames. Freeze their transport targets
 //! separately so both activation bodies and transparent tail-only bodies can
 //! preserve the original `return_call` operation.
 use super::{ActivationCallTarget, ActivationSupportCatalog, FrozenActivationSupport};
@@ -243,7 +243,7 @@ impl TailTransferPlan {
     }
 
     /// Transparent functions keep their original locals and structured body.
-    /// They need transport routing even though they never save a replay frame.
+    /// They need transport routing even though they never save a frame.
     pub fn emit_function<T: Reencode>(
         &self,
         body: &FunctionIr<'_>,

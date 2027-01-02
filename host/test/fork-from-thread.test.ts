@@ -1,13 +1,10 @@
 /**
  * Tests fork() called from a pthread_create'd worker thread.
  *
- * The host runtime must (a) drive the wpk_fork state machine from the
- * thread worker so the save buffer contains the thread's frames +
- * saved __tls_base/__stack_pointer; (b) route the child Worker into
- * the thread function via `forkChildThreadFnPtr` so the rewind
- * actually reaches the fork() call site (`_start` isn't in the
- * thread's fork-path call chain); and (c) preserve that entry root and buffer
- * when the child forks again before exec.
+ * The saved stack begins at the thread's start routine, not at `_start`, and
+ * the thread's own channel page names it. The child must go on from there with
+ * the thread's __tls_base and __stack_pointer, and keep the thread's slot when
+ * it forks again before exec.
  *
  * Without those, the child rewinds zero __tls_base/__stack_pointer
  * and crashes on its first shadow-stack frame — and the parent's

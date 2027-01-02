@@ -13,7 +13,7 @@ pub(super) struct Emitter<'s, 'a> {
     pub enter: Option<u32>,
     pub ir: IrLimits,
     pub debug: &'s mut Option<crate::debug_info::Recorder>,
-    pub resume: &'s mut Option<crate::resume_map::Recorder>,
+    pub resume: &'s mut crate::resume_map::Recorder,
 }
 macro_rules! remap {
     ($name:ident, $($field:ident).+) => {
@@ -50,9 +50,7 @@ impl FunctionTransform for Emitter<'_, '_> {
         if let Some(debug) = self.debug {
             debug.place_function(code_relative_body_start)?;
         }
-        if let Some(resume) = self.resume {
-            resume.place_function(code_relative_body_start)?;
-        }
+        self.resume.place_function(code_relative_body_start)?;
         Ok(())
     }
     fn defer_module_initializers(&self) -> bool {
@@ -83,9 +81,8 @@ impl FunctionTransform for Emitter<'_, '_> {
             }
         }
         let components = &mut self.components;
-        if let Some(nullary) = components.nullary_type
-            && self.enter == Some(source.function)
-        {
+        // In a program that can fork it is an ordinary activation.
+        if components.fork.is_none() && self.enter == Some(source.function) {
             let call = source.instructions.iter().find_map(|source| match source.operation {
                 wasmparser::Operator::CallIndirect { type_index, table_index } => {
                     Some((type_index, table_index))
@@ -97,7 +94,6 @@ impl FunctionTransform for Emitter<'_, '_> {
                 &components.runtime.indices(),
                 components.runtime.type_index(ty)?,
                 components.runtime.table_index(table)?,
-                nullary,
             ));
         }
         components.activations.emit_function(
@@ -108,7 +104,7 @@ impl FunctionTransform for Emitter<'_, '_> {
                 fork: components.fork.as_ref(),
                 guards: None,
                 debug: self.debug.as_mut(),
-                resume: self.resume.as_mut(),
+                resume: self.resume,
             },
             limit,
         )
@@ -170,14 +166,6 @@ impl FunctionTransform for Emitter<'_, '_> {
             fork.abi_marker.declarations(),
             fork.abi_marker.emit_helper(ordinal, limit)
         );
-        stage!(
-            fork.entries.declarations(),
-            fork.entries.emit_helper(ordinal, limit)
-        );
-        stage!(
-            fork.sinks.declarations(),
-            fork.sinks.emit_helper(ordinal, limit)
-        );
         fork.catalogs.roots.emit_helper(ordinal, limit)
     }
 }
@@ -188,7 +176,7 @@ struct Sources<'a> {
     /// Set only for a body emitted without continuation code.
     guards: Option<GuardPlan>,
     debug: Option<&'a mut crate::debug_info::Recorder>,
-    resume: Option<&'a mut crate::resume_map::Recorder>,
+    resume: &'a mut crate::resume_map::Recorder,
 }
 impl Reencode for Sources<'_> {
     type Error = ImportIndexError;
@@ -214,12 +202,7 @@ impl NativeSourceHooks for Sources<'_> {
             .runtime
             .function_index(function)
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-        self.resume
-            .as_mut()
-            .ok_or_else(|| {
-                anyhow::anyhow!("on-demand activation emitted without a resume recorder")
-            })?
-            .record(output, record)
+        self.resume.record(output, record)
     }
     fn record_source_range(
         &mut self,

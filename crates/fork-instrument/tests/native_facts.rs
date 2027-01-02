@@ -182,7 +182,6 @@ fn cli_fails_if_writes_to_the_facts_database_fail() {
         .arg(&input)
         .arg("-o")
         .arg(&output)
-        .args(["--post-optimize", "none"])
         .env("TMPDIR", dir.path());
     // Allow the input snapshot and builtin DB to fit. Interning thousands
     // of names and indexing their relations exceeds the per-file limit.

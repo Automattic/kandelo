@@ -104,11 +104,7 @@ pub struct Host {
 }
 
 pub fn module(id: u32) -> Module {
-    Module { id, prefix: 40, largest_frame: Some(64) }
-}
-
-pub fn replaying(id: u32) -> Module {
-    Module { largest_frame: None, ..module(id) }
+    Module { id, prefix: 40, largest_frame: 64 }
 }
 
 pub fn identity(id: u32) -> [u8; 32] {
@@ -236,15 +232,14 @@ impl Host {
                 }
             }
             Export::FinishRestore => {}
-            Export::UnwindBegin | Export::RewindBegin | Export::AbortBegin => instance.begun = argument,
-            Export::UnwindEnd | Export::RewindEnd | Export::AbortEnd => {}
+            Export::UnwindBegin | Export::RewindBegin => instance.begun = argument,
+            Export::UnwindEnd | Export::RewindEnd => {}
         }
         if self.broken != Some(export) {
             instance.state = match export {
                 Export::UnwindBegin => 1,
                 Export::RewindBegin => 2,
-                Export::AbortBegin => 3,
-                Export::UnwindEnd | Export::RewindEnd | Export::AbortEnd => 0,
+                Export::UnwindEnd | Export::RewindEnd => 0,
                 _ => instance.state,
             };
         }
@@ -254,18 +249,15 @@ impl Host {
     }
 
     /// Save a frame as an instrumented function does. Returns whether it was
-    /// the last one there is room for, or `None` if there was none for it.
-    pub fn save(&mut self, forks: &mut Forks, id: u32, function: u32, bytes: u64) -> Option<bool> {
+    /// the last one there is room for.
+    pub fn save(&mut self, forks: &mut Forks, id: u32, function: u32, bytes: u64) -> bool {
         let reserved = forks.reserve_frame(&mut self.memory, id, bytes).unwrap();
-        if reserved == 0 {
-            return None;
-        }
         let at = reserved & !1;
         self.memory.store(at, &function.to_le_bytes());
         self.memory.store(at + 4, &(function * 10).to_le_bytes());
         self.memory.store(at + 8, &vec![function as u8; bytes as usize - 8]);
         forks.commit_frame(&mut self.memory, id, at).unwrap();
-        Some(reserved & 1 != 0)
+        reserved & 1 != 0
     }
 
     pub fn frames(&mut self, forks: &mut Forks) -> Result<Vec<(u32, u32)>, Error> {

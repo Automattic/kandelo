@@ -1,7 +1,9 @@
 # Fork Instrumentation
 
 `wasm-fork-instrument` is an in-tree Rust tool that rewrites wasm user-program
-binaries with save/restore machinery so POSIX `fork()` works. The tool source
+binaries so that POSIX `fork()` works: a program gets the code that saves its
+call stack, and a map from which Kandelo generates the code that continues a
+saved stack ([on-demand resume](#on-demand-resume)). The tool source
 lives at [`crates/fork-instrument/`](../crates/fork-instrument/).
 Build scripts and tests should invoke
 [`scripts/run-wasm-fork-instrument.sh`](../scripts/run-wasm-fork-instrument.sh),
@@ -69,7 +71,7 @@ discarded by the pre-pass.
 The wasm32 SDK continuation provider supplies the active record through
 pthread TLS and owns the saved activation payloads in guest memory. The
 instrumenter generates the shadow stack switch, private exception delimiter,
-resume table, and typed reference tables. The switch follows the SDK's
+table of resume functions, and typed reference tables. The switch follows the SDK's
 shadow-stack window protocol ([sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)):
 the provider's `dispatch_v2` receives the continuation's stack bounds, and
 the dispatcher narrows `[__stack_limit, __stack_base]` to that stack before
@@ -89,9 +91,8 @@ builds and runs.
 The provider and the instrumenter share a fixed contract, versioned by the
 `dispatch_v2` link symbol: the capture record starts with a 16-byte prefix
 holding the active frame pointer at offset 0 and the saved stack pointer at
-offset 8 (a compile-time assertion in the provider checks this); the first word
-of every saved frame is the zero-based activation ordinal; and
-`resume_peek` returns that ordinal plus one, or 0 when no frame remains.
+offset 8 (a compile-time assertion in the provider checks this); and the first
+word of every saved frame is the zero-based activation ordinal.
 Changing any of these requires a new dispatch symbol version. The tool
 refuses a provider whose link symbols have other signatures, naming the
 symbol, and refuses an input that already exports `enter_v3` or the
@@ -99,10 +100,9 @@ generated reference codecs. Saved local frames live in guest memory, which
 fork copies like any other memory, so the host's fork contract is unchanged.
 
 For motivation, tradeoffs, and the rollout plan that led here, read
-[`plans/2026-04-20-fork-instrumentation-design.md`](plans/2026-04-20-fork-instrumentation-design.md);
-for the post-rollout switch-dispatch redesign and non-fork-path-call gating
-that fix the kernel-side-effect re-fire bug, read
-[`plans/2026-04-22-fork-instrument-switch-dispatch-redesign.md`](plans/2026-04-22-fork-instrument-switch-dispatch-redesign.md).
+[`plans/2026-04-20-fork-instrumentation-design.md`](plans/2026-04-20-fork-instrumentation-design.md),
+and for how saved stacks are resumed
+[`plans/2026-12-18-on-demand-fork-resume-design.md`](plans/2026-12-18-on-demand-fork-resume-design.md).
 ABI version: `ABI_VERSION` in
 [`crates/program-abi/src/lib.rs`](../crates/program-abi/src/lib.rs) — see
 [abi-versioning.md](abi-versioning.md) for the policy.
@@ -137,12 +137,12 @@ shared kernel-host-only metadata into every instrumented package's cache key.
   bytes `wasm-fork-instrument` would write. The build machine's own links
   leave instrumentation to `install_local_binary`. See
   [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs).
-- Every value needed after replay must be either activation-owned bytes in the
+- Every value that a resumed frame needs must be either activation-owned bytes in the
   linked continuation or the output of a versioned deterministic
   reconstruction recipe in the fresh child. Module globals and tables are
   instance state, not evidence that a value survived `fork()`.
-- ABI 43 fork artifacts must carry the activation-state-safe capability. The
-  capability means that activation references, exceptions, mutable reference
+- Fork artifacts must carry the activation-state-safe and on-demand-resume
+  capabilities. Activation-state safety means that activation references, exceptions, mutable reference
   globals, and mutable table state have versioned reconstruction owners. An
   incomplete, malformed, or old-ABI ownership contract fails during
   instrumentation or pre-launch artifact validation; it must not become a
@@ -199,7 +199,7 @@ addresses plus constants. Recognition requires the first direct call in the
 original start body and does not depend on function names. It rejects memory
 writes, calls, control flow, imported/shared-global writes and other effects.
 The original helper body is retained. Shared data, relocations, constructors
-and arbitrary original-start effects are not replayed. Fork restoration keeps
+and arbitrary original-start effects are not repeated. Fork restoration keeps
 its captured globals and does not run this pthread-only initializer. This is a
 producer correction with unchanged bootstrap signatures and saved-state layout;
 existing binaries remain valid, while affected side modules need re-preparation.
@@ -491,9 +491,9 @@ in canonical order. Passes may extend a catalog during planning and combine
 helper type/function catalogs, then freeze them before serial emission. Large
 data payloads remain on the writer/spool path.
 
-`NativeRuntime` now generates the seven linked-runtime control exports and
-four private globals, along with frame, resume-table, private-tag and reference
-codec imports. It lays out the source module's mutable scalar snapshot prefix
+`NativeRuntime` generates the five linked-runtime control exports and their
+private globals, along with the frame, private-tag and reference codec
+imports. It lays out the source module's mutable scalar snapshot prefix
 in declaration order, skips reference globals and the child-owned
 `env.__channel_base` binding, and emits one control body at a time. Pointer
 width follows the original primary memory. A memoryless module can instead
@@ -506,7 +506,7 @@ be supplied as already planned final-index overrides or reserved helper
 ordinals relative to the frozen function base. Conflicting overrides and
 index overflow fail during planning; no placeholder codec imports are needed.
 These controls have fixed layout/import-signature expectations and wasm32/wasm64
-Node execution tests for capture, rewind and abort. A composed native fixture also
+Node execution tests for capture and rewind. A composed native fixture also
 executes table/drop tracking outside the fork closure.
 
 These runtime controls alone do not install the continuation, reference or
@@ -571,7 +571,7 @@ externref bridges, allocation and filling one body at a time. Encoding publishes
 identity before recursive edges and gives each recursive activation a separate
 exchange-memory reservation. Allocation installs mutable shells before filling
 their edges; immutable and non-defaultable constructors consume their recorded
-inputs. Replayed values register constructor provenance for a subsequent fork.
+inputs. Rebuilt values register constructor provenance for a subsequent fork.
 Private function and exception seeds inhabit mutable non-null fields until
 filling replaces them. Concrete function seeds retain the original nominal
 function type. Added seeds and tags stay outside original source catalogs.
@@ -627,15 +627,15 @@ loads avoid reading allocator padding at the end of memory. Each root helper
 uses one reusable payload-pointer local, independently of the number of roots.
 Metadata, work, output and optional source-hook maps have explicit limits.
 
-Node fixtures check fresh-instance replay and fixed imported-global descriptor
+Node fixtures check restoring a fresh instance and fixed imported-global descriptor
 expectations on both memory widths. They cover scalar/vector
 bits, function/externref identities, typed and abstract aliases, self-cycles,
 mutual GC/exception cycles and arrays reconstructed from parent-dropped data
 and element segments. Separate memoryless fixtures execute runtime controls
-and scalar/reference replay using planned 32-bit and 64-bit process memories.
+and scalar/reference restore using planned 32-bit and 64-bit process memories.
 
 `NativeTableState` now supplies the sparse table counterpart. Catalog owners
-come only from original tables; generated provider/cache/resume tables are not
+come only from original tables; generated provider, cache and resume tables are not
 captured. Repeated imported table declarations keep distinct descriptor owners,
 while the host selects one canonical owner per physical table. Imported tables,
 source-mutated tables and the exact dynamic-linker process table synchronize;
@@ -751,7 +751,7 @@ cover aliased imports, non-null typed table growth, GC/exception roots,
 externrefs, empty and failed mutations, delayed segment drops, malformed baseline
 and page records, and a generation publication during reconciliation. Additional
 native memoryless fixtures cover both process/table widths; a mixed-width
-module checks table32 and table64 in the same helper. These component checks complement process-level cross-worker replay and
+module checks table32 and table64 in the same helper. These component checks complement process-level cross-worker tests and
 artifact validation; provider/activation composition is described below.
 
 `FrameBuilder` now plans one function's activation storage. It keeps parameters
@@ -766,102 +766,50 @@ Scalar spills of at least 256 bytes use shadow-stack scratch when the primary
 memory and a mutable pointer-width `__stack_pointer` are available. User scalar
 fields remain first, and the spill tail stays contiguous for bulk frame I/O.
 Scratch values have no physical Wasm locals; one base and one temporary per
-scalar type serve their loads/stores. Reserve/release/reseed and bulk save/
-restore primitives support both pointer widths. For a frame with scratch, the
+scalar type serve their loads/stores. Reserving, releasing, reseeding and bulk saving
+support both pointer widths. For a frame with scratch, the
 native activation wrapper installs cleanup for normal, escaping-exception and
 tail exits; modern source
 catch landings reseed scratch before entering user handlers. Discover the frame
 environment and source type catalog once per module, then discard each local
 frame plan.
 
-`NativeCatchPlan` now discovers modern catch selectors and payload types, pools
+`NativeCatchPlan` discovers modern catch selectors and payload types, pools
 typed operand scratch across arms, and assigns one shared retained exception
 slot when complete recipes are required. Its scalar payloads use the existing
-overlaid frame range. `FrameLayout::emit_catch_scalars` saves or restores only
-the selected arm, skips selector zero and traps on unknown selectors before
-accessing payload memory. Its emitted selection has constant nesting. These
-pieces now compose with the native activation wrapper: typed capture blocks
-intercept each modern catch arm, publish its exact selector and forward its
-original operands. A first private-tag clause shields instrumentation unwind
-from user handlers. Replay reconstructs the selected catch inside its original
-try; normal results bypass all capture tails. The dispatcher tracks these
-added labels when remapping source branches and handler destinations.
+overlaid frame range, and `FrameLayout` saves only the selected arm. Typed
+capture blocks intercept each modern catch arm, publish its exact selector and
+forward its original operands. A first private-tag clause shields the
+instrumentation's unwind from user handlers. Normal results bypass all capture
+tails, and the emitter tracks the added labels when it remaps source branches
+and handler destinations.
 
 A catch selection belongs to one dynamic entry of its try. Re-entering that
 try during ordinary execution retires its previous selector and retained
 exception recipe; entering a different try preserves the current selection.
-This matters for input loops using `setjmp`/`longjmp`: a later fork must resume
-the current loop iteration rather than repeatedly replaying an earlier jump.
-The frame format and program ABI are unchanged. Rebuild affected prepared
-programs with the corrected instrumenter through the normal package build.
+This matters for input loops using `setjmp`/`longjmp`: a later fork must save
+the current loop iteration, not an earlier jump.
 
-Nested re-entry fixtures keep two aliases to each of an outer and inner
-exception alive while their tries are re-entered. They capture after a catch,
-after ordinary re-entry, and after rethrowing an alias and re-entering again.
-Fresh-instance replay and live allocation-failure recovery check the exact
-catch selection, alias recipes, vector payloads, externref identity and call
-sequence on both pointer widths with shared and inline frame codecs.
-Successive fresh child generations also restore and recapture these aliases.
+`crates/fork-instrument/tests/resume_node.rs` runs instrumented fixtures and
+the resume modules generated for them, and compares each run with the original
+program. Every fork is resumed in a fresh instance, forks once more from
+generated code, and is repeated with frame storage running out at each frame in
+turn. The fixtures cover all four modern catch kinds with scalar, vector and
+reference payloads, nested and re-entered tries, exception aliases, raw broker
+values, reference locals and shadow-stack scratch, on both pointer widths. The
+real generated Wasm codec owns exception reconstruction; no JavaScript `exnref`
+provider substitutes for it. `crates/fork-resume/tests` compares the resume of
+generated programs with their original run in the same way.
 
-Node component fixtures execute scalar `catch` and `catch_ref` ownership on
-both pointer widths, with shared and inline frame codecs, empty or multi-value
-try inputs, normal try results, and forks inside the try or after its handlers.
-They check exact frame payloads, fresh-instance rewind, live allocation-failure
-restart and invalid-selector traps. All cases have independent Wasm validation and execution checks.
-Reference, vector and catch-all payloads share bounded temporary storage.
+**Legacy exception handling is refused on a fork path.** A function that can be
+on a saved stack must use the current `try_table` instructions. If it has a
+legacy `try`, instrumentation fails and names the function; build it with
+`-wasm-use-legacy-eh=false`, which is the SDK's default. Functions outside the
+fork closure may use either form.
 
-Linked recipe fixtures execute all four modern catch kinds with vector and
-externref payloads, user/synthetic exception aliases, private-tag shielding,
-fresh-instance rewind, allocation-failure restart and invalid selectors.
-They run shared and inline scalar codecs on both pointer widths, with and
-without virtual scratch spills. Catch-all fixtures also capture and replay
-broker-owned raw values. A shared host fixture implements durable recipe IDs,
-disjoint exchange ranges and frame vectors; the real generated Wasm codec
-owns exception reconstruction. No JavaScript `exnref` provider substitutes for
-it. Scratch release is checked against each activation's entry baseline,
-including the restored fork-time stack pointer during replay.
-
-Journal assertions require complete release of activation scratch on normal,
-rewind and live-abort exits, including a `catch_all_ref` that rethrows a raw
-broker value.
-
-`LegacyHandlerPlan` discovers legacy exception ownership in one original
-function. It assigns each attached handler a parent link, resolves named
-rethrows and shares typed cleanup targets across repeated branches. Work
-and metadata limits cover discovery and ancestor walks. Original operator
-coordinates and branch signatures remain unchanged. `NativeLegacyPlan`
-adds typed controls and nullable exception locals while the frame is open,
-then freezes their block signatures with activation support. Emission
-lowers the existing body and handler sequences directly; it does not
-construct another instruction tree. Only handlers active at a call add
-their exceptions to that call's reference vector. Replay throws the
-restored exception before running the try body to re-enter the same arm.
-
-Normal exits, escaping foreign exceptions, branch-table/reference exits
-and modern catch jumps release exited handler ownership. Private unwind
-preserves it until capture. A rethrow intercepted by an inner catch keeps
-the original exception available for later rethrows and forks. Legacy
-delegates become modern exception branches to typed forwarding landings
-in the original target arm. Foreign forwarding clears exited owners;
-private unwind reaches activation capture without clearing them.
-
-Seventeen control fixtures execute original-input baselines, normal runs,
-fresh-instance replay and live allocation-failure restart on both pointer
-widths and scalar codec policies. They include nested/sibling handlers,
-typed inputs, scalar/vector/reference payloads, brokered catch-all values,
-reused rethrow contexts, typed exits and delegates to functions, outer
-tries, loops, if arms and catch arms. A composed GC fixture also exercises
-legacy typed-exception replay with indirect tail transport, module state
-and virtual scratch spills. Emitted activation fixtures contain no legacy
-exception instructions. The native production pipeline uses this lowering.
-
-`FrameCodecCatalog` interns scalar save/restore recipes before output starts.
-It emits each helper serially and shares restores across save-commit policies.
-Restore returns at most one value, including an optional catch selector, to
-preserve recursion stack budgets. Node fixtures additionally exercise header
-preservation, commit ordering, the replay cursor and virtual-spill copying.
-Reference helper generation is separate from these scalar codecs. The
-continuation components below compose call/region replay dispatch.
+`FrameCodecCatalog` interns the recipes that save scalars before output starts
+and emits each helper serially. Reference helper generation is separate from
+these scalar codecs.
 
 Frame planning defaults to 64 MiB of conservatively accounted local metadata,
 1,000,000 logical locals and 1,000,000 reference memberships. These limits are
@@ -871,27 +819,24 @@ calls record their current control-frame floor so inner landings do not spill
 values owned by their parents. Lexical retention is shared with fact matching
 and remains distinct from semantic reachability.
 
-`plan_continuations` now partitions one original function into call and child
-region landings. `if` arms and legacy handler bodies have distinct sequence
-identities; each fork-bearing sequence stores only its contiguous call range.
-An iterative walk propagates these ranges without keeping descendant-call
-lists or recursing on source nesting. Normal chunks and replayable argument
-suffixes are original instruction spans, not copied instruction vectors.
-Call carryovers start at the validator's current control-frame floor; child
-region landings own the parent carryovers, block inputs and `if` condition.
-Entry parameters use temporary storage set on every region entry.
+`plan_continuations` partitions one original function into call and child
+region landings. The two arms of an `if` have distinct sequence identities, and
+each fork-bearing sequence stores only its contiguous call range. An iterative
+walk propagates these ranges without keeping descendant-call lists or recursing
+on source nesting. Chunks and the argument suffixes that are issued again are
+original instruction spans, not copied instruction vectors. Call carryovers
+start at the validator's current control-frame floor; child region landings own
+the parent carryovers and block inputs.
 
-Argument and region-input plans replay only constants, local reads and the
+Argument and region-input plans issue again only constants, local reads and the
 checked whitelist of non-trapping integer operations. A backwards typed walk
 finds the closed suffix without repeatedly simulating overlapping suffixes.
 Other values get frame-backed spills, with all call arguments allocated before
 all call carryovers. Reference plans combine normal/exception-successor
 liveness, direct null restoration, synthetic operands, ancestor region inputs
-and every reference parameter needed by the zero-argument resume thunk.
-Replayed ancestor reference reads remain activation-owned even if the local
-is dead at the original inner call. Defaults add 64 MiB of conservatively
-accounted metadata, 1,000,000 value records and 104,857,600 work units per
-function, independent of frame, IR and reference-analysis limits.
+and every reference parameter. Defaults add 64 MiB of conservatively accounted
+metadata, 1,000,000 value records and 104,857,600 work units per function,
+independent of frame, IR and reference-analysis limits.
 
 Fixed regression expectations cover reference liveness, nullability and
 original call coordinates. Node fixtures exercise generated capture/reload
@@ -899,66 +844,40 @@ operations with compacted user locals, reference identity and both local/scratch
 scalar storage on wasm32 and wasm64. Ordinary unreachable calls are excluded
 from the landing plan; these component APIs do not certify complete artifacts.
 
-`emit_continuation_dispatch` now emits the planned normal/replay control flow.
-An iterative task stack handles source nesting and a 32-way recursive bucket
-topology without native recursion. Buckets drain a boundary call's results
-through the next normal chunk before closing their empty block. The last
-child emits outside all bucket labels so source region results retain their
-original types. Replay gates reject invalid call ordinals, skip preceding
-normal chunks, enter the selected nested region and force the saved `if` arm.
-Gates use a branch table for dense destinations and compare range boundaries
-when many call ordinals share a destination.
-Typed entry-parameter bridges preserve multi-value block and arm inputs.
-
-Original symbolic branch targets are translated through the inserted labels,
-including branch tables, reference branches, typed casts, modern catch targets,
-legacy rethrows and delegates. Source local reads/writes use compacted physical
-or virtual scratch storage; typed reference calls narrow the stored generic
-callee before invocation. Detached source regions remain omitted and retained
-tail-call suffixes remain distinct from semantic reachability. A caller can
-bind the original function label and source returns to a typed common exit
-block, allowing scratch cleanup after normal exits. The dispatcher delegates
-frame restore/capture, escaping exceptions, tail transfers and catch reseeding
-to the function-wide wrapper.
+`emit_continuation_dispatch` emits the source with its own control flow and
+records where a generated function can continue it: the end of each call that
+can fork, and the place where each enclosing region is entered. An iterative
+task stack handles source nesting without native recursion. Original branch
+targets are translated through the labels that the capture wrapper and the catch
+wrappers add, including branch tables, reference branches, typed casts and
+modern catch targets. Source local reads and writes use compacted physical or
+virtual scratch storage; typed reference calls narrow the stored generic callee
+before invocation. Detached source regions remain omitted, and retained
+tail-call suffixes remain distinct from semantic reachability.
 
 The emitter declares no helpers. Hooks supply frozen call routing and module
 state/exit rewriting, and must balance any additional control frames they emit.
 Default limits are 32 MiB output, 64 MiB conservatively accounted emitter
 metadata and 104,857,600 work units per function; branch-table buffers are
-checked separately before allocation. Node fixtures capture through a private
-exception, discard activation locals, restore a test scalar frame and replay
-against the source function's result and call trace. They cover wasm32/wasm64,
-changed arm conditions, multi-value inputs, loops, branch tables, typed catches,
-scratch spill round trips and common exit cleanup. A 4,097-call fixture crosses
-all bucket levels with emitted nesting below 128, and a 1,024-region fixture
-executes without recursive source emission. Reference call/branch fixtures
-and legacy rethrow/delegate fixtures exercise normal execution, not reference
-or owned-exception frame replay. These dispatcher fixtures use a private test
-frame store. Native linked-frame composition, source exception normalization
-and production module-state integration are described below.
+checked separately before allocation.
 
-`NativeActivationPlan` and `emit_native_activation` now compose the dispatcher
-with linked-frame scalar capture/restore, a function-wide private-tag catch,
-live allocation-failure restart and a typed common exit. In a frame with
-shadow-stack scratch, an outer exception reference boundary releases it before
-propagating escaping exceptions. Other frames have no such boundary.
-Scalar frame I/O can use the shared codecs or inline loads/stores; scratch
-payloads use bulk frame copies before commit and after restore. Planning
-extensions reserve wrapper temporaries before the local layout freezes.
+`NativeActivationPlan` and `emit_native_activation` add the wrapper that saves
+the frame ([on-demand resume](#on-demand-resume)). In a frame with shadow-stack
+scratch, an outer exception reference boundary releases it before propagating
+escaping exceptions. Other frames have no such boundary. Scalar frame I/O can
+use the shared codecs or inline stores; scratch payloads use one bulk copy
+before commit. Planning extensions reserve wrapper temporaries before the local
+layout freezes.
 
-`ActivationSupportCatalog` freezes frame-selection, unwind-transport and
-resume-thunk recipes. Frame selection preserves the call index and selects
-module-owned abort scratch when reservation returns zero. Transport helpers
-convert an ordinary unwind return to the private tag and consult the process
-resume table during replay. Direct activation calls can remain lexical.
-Scalar resume arguments follow the existing zero-argument/peek policy;
-reference arguments decode the frame's universal vector prefix before entering
-the source signature, including checked narrowing for non-nullable types.
-Planning and
-per-helper emission are separate; no helper retains source instruction bodies
-or a module-wide activation IR. The frozen catalog retains a bounded transport
-index so the emission pass can resolve existing helpers without declaring new
-ones or retaining all function-local route plans.
+`ActivationSupportCatalog` freezes the frame-selection, capture-end and
+unwind-transport recipes. Frame selection reserves the frame and notes when
+storage has run out. The capture end unwinds to the caller, or resumes the
+frame in place. A transport makes an import, indirect, reference or tail call,
+and turns the return of a host import that began an unwind into the private tag.
+Planning and per-helper emission are separate; no helper retains source
+instruction bodies or a module-wide activation IR. The frozen catalog retains a
+bounded transport index so the emission pass can resolve existing helpers
+without declaring new ones or retaining all function-local route plans.
 
 `TailTransferPlan` consumes selected original tail points from the control
 closure. Local direct tails keep their lexical target; imported, indirect and
@@ -972,42 +891,26 @@ argument stack and tail return. Default planning limits are 64 MiB of
 conservatively accounted metadata and 104,857,600 work units per function;
 function emission has its separate output limit.
 
-Replay finds no frame for a function whose last call before the capture was
-a tail call. It calls that function again from its start, so what the
-function did before the tail call happens twice, and it traps if the
-function can also save a frame at another call. On-demand resume calls the
-leaf directly and has neither problem. The SDK's compiler emits tail calls
-only with `-mtail-call`.
+A function whose last call before the capture was a tail call saves no frame,
+as it is no longer on the stack. The SDK's compiler emits tail calls only with
+`-mtail-call`.
 
 `FrozenReferenceKinds` maps final heap types to frozen reference codec classes
-once per module. `NativeReferenceIo` plans per-function reference save/restore
-guards, sharing adjacent landings that have identical slot/null sets. Saves
+once per module. `NativeReferenceIo` plans how each function saves its
+references, sharing adjacent landings that have identical slot/null sets. Saves
 finish the transient vector builder and write its durable ordinal before frame
-commit. Restores decode only the selected landing's live references and restore
-known-null locals directly. These operations use the supplied frozen codec
-providers; they do not generate the GC or exception reconstruction providers.
+commit. The resume map says which decoder brings each live reference of a call
+back, and which locals are null there. These operations use the supplied frozen
+codec providers; they do not generate the GC or exception reconstruction
+providers.
 
-Focused Node fixtures compose these native pieces with the runtime import ABI
-and a validating test journal. On both pointer widths, with shared and inline
-scalar codecs, they check nested frame reserve/commit order, header selectors,
-rewind consumption, live restart on allocation failure at either activation,
-and nonlexical resume routing while preserving carried values. A separate
-fresh-instance fixture checks externref aliasing, typed function reference
-parameters, universal vector positions and direct null restoration at two
-capture landings. Both fixtures use readable standalone JavaScript journals
-under `tests/fixtures/streaming_*_replay.cjs`.
-Tail fixtures execute journal checks on both memory/table widths. They cover a
-100,000-step direct tail chain, indirect and reference tails, replay that skips
-eliminated callers, and scratch cleanup before normal, private-unwind and
-foreign-exception tail exits. The direct chain retains its self `return_call`
-and eliminated callers neither save nor consume journal frames.
 `NativeActivations` now owns the module-wide declaration schedule without
 retaining these local plans. Its first pass loads one selected original body,
-reserves transports, resume thunks and catch block types, then releases that
+reserves transports and catch block types, then releases that
 body and plan. A separate pass reloads each activation to intern scalar codecs
 after support indices are final. Emission rebuilds one local plan, resolves
 only frozen types/codecs/transports, emits it and releases it. Dense activation
-ordinals and resume entries are the compact per-function state. Source hooks
+ordinals are the compact per-function state. Source hooks
 also run for transparent tails and functions outside the capture closure.
 
 The catalog borrows the original immutable input bytes; emission checks input
@@ -1019,8 +922,8 @@ Unknown source roles, unplanned shapes, changed bytes and resource failures
 reject explicitly. No all-function body or activation-layout cache is retained.
 
 Generated indirect transports now carry the frozen source-table guard policy.
-They reconcile at helper entry, before either normal invocation or private
-resume-table routing. The private resume table remains outside source tracking.
+They reconcile at helper entry, before the call. Generated tables remain
+outside source tracking.
 Constructor provenance and table/drop hooks compose with already-lowered
 source operations, preserving original program points and symbolic branches.
 
@@ -1043,17 +946,9 @@ facts allow the bounded native baseline; storage and solver errors fail the buil
 contract, including automatic full-entry planning for returning function
 pointers. No facts database survives into helper or source emission.
 
-The frozen assembly now includes host `_start` and thread resume boundaries,
-side-module constant ABI markers and sink replay selectors. Thread boundaries
-guard process tables before normal dispatch or private replay; the public i32
-table index is zero-extended for table64. Sink descriptors group equal result
-signatures and preserve dense frame ordinals. Unexpected sink returns go back
-to the host's invariant check, while genuine guest traps remain traps.
-
-The shared full-provider replay fixtures now use this policy and assembly.
-Their helper adds diagnostic exports without owning the activation schedule
-or source rewriting. `NativePipeline` deliberately emits no fork capability
-certificate. The higher-level `native::instrument` now finishes the artifact:
+The frozen assembly also includes side-module constant ABI markers and the list
+of [sinks](#fork-sinks-and-compiler-facts) by frame ordinal. `NativePipeline`
+deliberately emits no fork capability certificate. The higher-level `native::instrument` now finishes the artifact:
 it emits the existing capability, linked-frame, module-state and unwind
 descriptors for the selected role, declares features through a bounded writer,
 then validates functions serially. It releases analysis and pipeline catalogs
@@ -1064,19 +959,14 @@ The CLI, SDK/package builds and library `instrument`, `analyze` and
 `sink_report` use the native pipeline exclusively. There is no backend selector
 or whole-module fallback. Discovery and sink reports name original functions,
 omitting generated helpers. The Vec-returning library convenience API copies
-the final artifact; normal CLI builds retain file-backed output. Entry tests
-execute normal, fresh and failed-capture replay across both pointer and table
-widths, including the table-generation guard.
+the final artifact; normal CLI builds retain file-backed output.
 
-Native direct calls to materialized activations replay lexically when the
-callee has no fork-reaching tail transfer. The callee restores its parameters
-on entry and owns its private unwind postamble. Catalog routing remains for
-imports, indirect/reference calls and possible tail-transparent targets.
-This avoids retaining routing frames for ordinary direct recursion and its
-abort replay, without introducing a new tail-call feature requirement.
+A direct call to a function that saves its own frame stays a direct call: the
+callee throws the private tag itself. Imports, indirect and reference calls, and
+direct calls to functions that can end in a tail call go through a transport.
 
 The CLI snapshots the opened input before analysis and publishes pathname
-output only after transformation, optional Binaryen optimization and validation
+output only after transformation and validation
 succeed. Permissions come from that same opened source. Failures leave the
 destination's bytes and mode intact, including in-place instrumentation. The
 final rename replaces the destination entry: an output symlink is replaced
@@ -1090,49 +980,22 @@ and optimizer files are never mapped. Other platforms use anonymous immutable
 maps. `--max-input-bytes` and `--max-output-bytes` default to 8 GiB each; section
 spools also stop during writes at their configured limit and the Wasm u32
 section-length ceiling. These byte caps cover instrumenter-owned storage and
-validated optimizer results; they do not bound Binaryen's own process memory.
-Optimizer paths remain private, and its result is copied into an immutable
-snapshot before validation and atomic publication.
+the validated result of a `--pre-optimize` run; they do not bound Binaryen's own
+process memory. Optimizer paths remain private, and its result is copied into an
+immutable snapshot before instrumentation.
 
 The shipped CLI uses ordinary input and output paths. Private inherited-file
 descriptor preparation is deferred with the automatic preparation service.
 
-Focused evidence includes file-limit/failure tests, real post-optimization,
-12 main/dynamic/side and memory32/64 artifacts accepted by the production host
-contract checker before/after optimization, and capture/parent replay through
-the production continuation coordinator. These checks also pass through
-Vitest's normal global setup. A separate 16-case native process matrix builds
-existing C probes through the current SDK, compiler-facts path and default
-Binaryen post-optimizer on memory32 and memory64. Real kernel/process workers
-exercise direct/indirect and loop forks, stack carryovers, child/grandchild
-replay, signal handlers, pthread entry replay and root/later continuation
-allocation failures followed by recovery. The fixtures carry the current ABI
-contract stamp and require clean stderr. The ABI snapshot check also passes.
-The latest focused source passed 28 Node and 57 browser checks; broader
-workspace and conformance reruns are part of the default-backend rollout.
-See the dated comparison reports for exact validated revisions.
 The [complete-transform memory comparison](measurements/2026-10-24-native-fork-instrumenter-full.md)
 now covers seven controlled examples, three fresh runs per backend, identical
 inputs, bounded atomic I/O and separate host-contract/normal-execution checks.
-It excludes post-optimization and does not establish large Codex capacity.
-
-A shared Node fixture now composes the real native GC and exact-tag exception
-providers, activation frame vectors, modern reference catches, globals,
-sparse tables and segment lifetimes. The assertions run on both pointer widths with shared and inline scalar
-codecs. Normal execution, fresh-child rewind and allocation failure at either
-activation preserve GC/exception cycles, typed non-null resume parameters,
-function/externref aliases and arrays rebuilt from parent-dropped segments.
-A transparent indirect tail commits no extra frame. Wide mutable-global
-arguments force virtual scratch; changing their source global before replay
-still delivers the captured argument bits. Scratch checks preserve the existing
-ABI's restored fork-time stack-pointer floor for replayed prologues.
+It does not establish large Codex capacity.
 
 `declare_function_catalog` now exports a fixed table containing only original
 functions, in source ordinal order, followed by the explicit bootstrap entry.
 Private runtime, provider, harvest and continuation helpers have no source
-function ordinal. `NativeResumeCatalog` emits the existing descriptor and
-fixed thunk table from strictly ascending frame ordinals; it supports sparse
-entry subsets without changing the ordinals stored in frames.
+function ordinal.
 
 `StaticRootPlan` discovers immutable GC global roots and aliases, allocating
 nonempty table initializers and allocating live element expressions directly
@@ -1142,27 +1005,22 @@ and one helper. That helper reads globals/table slot zero or copies an exact
 segment item, so it never reevaluates an allocation or hoists a permanent
 reference global. The host must harvest before explicit bootstrap, register
 weak coordinates, clear every buffer entry and pin only roots named by the
-current replay transaction before applying overlays or segment drops. Declared
+current restore before applying overlays or segment drops. Declared
 segments are already dropped at instantiation and supply no harvestable root.
 Discovery and emission enforce metadata, work, index and output limits; data
 payloads stay outside retained metadata.
 
-Native output runs catalog/replay assertions on both pointer widths with
-both scalar codec policies. Static-root
-and resume descriptor bytes match on ordinary inputs. Original function exports
-and bootstrap match their catalog slots, helpers stay excluded, and harvest
-adds no reference globals. Fresh replay preserves identity across imported and
-aliased immutable globals, primitive/array roots, table initializers, passive
-and deferred active elements, frame locals and sparse table state. Cleared
-harvest buffers retain no roots. Static aggregate identities use fresh child
-coordinates rather than structural clone recipes. The composed activation
-fixture now resolves function recipes and resume routing through these actual
-catalogs instead of export-name lists.
+Node assertions check the catalogs on both pointer widths. Original function
+exports and bootstrap match their catalog slots, helpers stay excluded, and
+harvest adds no reference globals. A fresh instance keeps identity across
+imported and aliased immutable globals, primitive/array roots, table
+initializers, passive and deferred active elements, frame locals and sparse
+table state. Cleared harvest buffers retain no roots. Static aggregate
+identities use fresh child coordinates rather than structural clone recipes.
 
 Allocating declared element expressions have no observable identity after
 instantiation. Harvest skips those roots rather than attempting `table.init`
-on an already dropped segment. Original-source and native replay assertions
-cover this case.
+on an already dropped segment.
 
 These component fixtures supplement the full-transform and process integration
 checks described above. Their isolated results do not establish production
@@ -1188,10 +1046,10 @@ large-body allocator regression found and corrected during measurement.
 
 ## State machine
 
-Every instrumented module carries a single mutable i32 global, `_wpk_fork_state`,
-and one mutable pointer global, `_wpk_fork_buf` (i32 for wasm32 programs, i64
-for wasm64). The pointer is zero while the state is `NORMAL` and holds the
-address of the active root chunk's module prefix otherwise.
+Every instrumented module carries a mutable i32 global, the state, and a mutable
+pointer global, `_wpk_fork_buf` (i32 for wasm32 programs, i64 for wasm64). The
+pointer is zero while the state is `NORMAL` and holds the address of the active
+root chunk's module prefix otherwise.
 
 ```
                    wpk_fork_unwind_begin(buf)
@@ -1207,26 +1065,23 @@ address of the active root chunk's module prefix otherwise.
                                        └─────────────┘
 ```
 
-- `NORMAL` — ordinary execution. Gated ops and gated calls run normally.
-- `UNWINDING` — the stack is being torn down. Each instrumented function runs
-  its unwind-only call-site bridge, reserves a complete linked node before the
-  first frame write, then runs its postamble to finish the payload, commit the
-  node, and return a default value; the runtime-exported
-  `wpk_fork_unwind_end` is called once the top of the stack is reached.
-- `REWINDING` — the stack is being rebuilt from saved frames. Each
-  instrumented function loads its frame and jumps straight to the matching
-  call site via switch-dispatch. Body chunks before the chosen post-call
-  landing are skipped, so non-fork-path calls and side-effecting operations
-  in those chunks do not re-run.
+- `NORMAL` — ordinary execution. Generated code that continues a saved stack
+  runs in this state too.
+- `UNWINDING` — the stack is being saved. When a call returns in this state, or
+  throws the private tag, the function reserves a node, writes its frame,
+  commits it and throws the tag on to its caller.
+- `REWINDING` — the module's globals are being restored. The host calls
+  `wpk_fork_rewind_begin` and `wpk_fork_rewind_end` one after the other before
+  it resumes the stack, so no program code runs in this state.
 
 The host drives the state machine externally. User code never writes to
-`_wpk_fork_state` directly.
+the state directly.
 
 ## Exported ABI
 
-The tool injects seven exports into every instrumented module. Names are
-exact — they are part of the kernel ABI and tracked by the snapshot check
-(see [abi-versioning.md](abi-versioning.md)).
+The tool injects five exports into every instrumented module that can fork.
+Names are exact — they are part of the kernel ABI and tracked by the snapshot
+check (see [abi-versioning.md](abi-versioning.md)).
 
 ```
 wpk_fork_unwind_begin(buf: ptr) -> ()
@@ -1237,30 +1092,18 @@ wpk_fork_unwind_begin(buf: ptr) -> ()
                  All mutable scalar globals snapshotted into buf.
 
 wpk_fork_unwind_end() -> ()
-  Precondition:  state == UNWINDING and all frames have been drained.
+  Precondition:  state == UNWINDING and the stack has been saved.
   Postcondition: _wpk_fork_buf := 0
                  state := NORMAL
 
 wpk_fork_rewind_begin(buf: ptr) -> ()
-  Precondition:  state == NORMAL (in a freshly-instantiated child)
+  Precondition:  state == NORMAL
   Postcondition: state := REWINDING
                  _wpk_fork_buf := buf
                  All saved mutable scalar globals restored from buf.
 
 wpk_fork_rewind_end() -> ()
-  Precondition:  state == REWINDING and all frames have been reloaded.
-  Postcondition: _wpk_fork_buf := 0
-                 state := NORMAL
-
-wpk_fork_abort_begin(buf: ptr) -> ()
-  Precondition:  state == UNWINDING after a typed frame-allocation failure.
-  Postcondition: state := ABORT_UNWINDING
-                 _wpk_fork_buf := buf
-                 All saved mutable scalar globals restored from buf.
-
-wpk_fork_abort_end() -> ()
-  Precondition:  state == ABORT_UNWINDING and all committed inner frames
-                 have been reloaded.
+  Precondition:  state == REWINDING
   Postcondition: _wpk_fork_buf := 0
                  state := NORMAL
 
@@ -1268,58 +1111,46 @@ wpk_fork_state() -> i32
   Returns current state. Exported for host-side assertions.
 ```
 
-ABI 42 and later modules additionally import three exact `env` functions. A module that
-imports any one of them must import all three and carry the linked-frame custom
-section described below.
+A module that can fork also imports three functions from
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1). A
+module that imports one of them must import all three and carry the linked-frame
+custom section described below.
 
 ```
-__wpk_fork_frame_reserve(frame_size: ptr) -> ptr
+__kandelo_fork_frame_reserve_v1(frame_size: ptr) -> ptr
   Reserves a complete node and returns its payload address before any frame
-  bytes are written.
+  bytes are written. Bit 0 set means that storage has run out and this is the
+  capture's last frame.
 
-__wpk_fork_frame_commit(payload: ptr) -> ()
+__kandelo_fork_frame_commit_v1(payload: ptr) -> ()
   Publishes the pending node after the activation-owned payload is complete.
 
-__wpk_fork_frame_next(expected_frame_size: ptr) -> ptr
-  Returns the next committed payload during rewind and rejects size/order
-  mismatches before generated code reads it.
+__kandelo_fork_resume_in_place_v1() -> ()
+  Ends the capture at the frame just committed and stores the function that
+  resumes it in the table below.
 ```
 
 ### Resume and transit tables
 
-Replay dispatches cross-module and indirect resumes with `call_indirect`
-through a resume table, and Wasm-GC codecs pass references through a
-host-owned transit table. Current output owns the first and reaches the
-second through functions, using the required program extension
+A module exports a one-slot table, `__kandelo_fork_resume_in_place`. The host
+puts the function there that continues a frame in place, at a
+[sink](#fork-sinks-and-compiler-facts) and where frame storage runs out. The
+instrumenter defines the table after every source table.
+
+Wasm-GC codecs pass references through a host-owned transit table, which they
+reach through functions, using the required program extension
 [`kandelo.fork-tables.v1`](program-extensions.md#fork-continuation-tables-version-1):
 
 ```
-kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1(type: i32) -> i32
 kandelo.fork-tables.v1.__kandelo_fork_gc_transit_get_v1(slot: i32) -> anyref
 kandelo.fork-tables.v1.__kandelo_fork_gc_transit_set_v1(slot: i32, value: anyref)
-export __kandelo_fork_resume_table_v1: (table 1 funcref)
 ```
 
-The instrumenter defines the resume table after every source table and
-exports it, so the module imports no table and its own function table stays
-at index 0. Imported tables take the lowest indices; with the older imports
-`env.__wpk_fork_resume_table` and `env.__wpk_fork_ref_gc_transit` the
-program's function table was index 2, and Chromium's baseline tier compiles
-`call_indirect` on a nonzero table much more slowly. Every C function-pointer
-call paid for it, whether or not the program forked.
-
-Resume slots are process-wide. A transport in one module may resume a thunk
-another module exported, so the host mirrors each activation's thunks into
-every activation's exported table at the same slot. The resume table is not
-guest state: it is outside table tracking and module-state capture. Each
-fresh Worker reserves slots from the resume catalogs and fills a slot when
-replay first selects its function, before the peek returns it. Reading a
-funcref out of a table makes the engine create a JavaScript function, and V8
-gives each one an entry in a dispatch table that the whole embedding process
-shares, so filling every slot of a large program in every Worker exhausted
-that table. Programs instrumented before
-this interface import the `env` tables and peek instead, and both hosts
-still run them; a module never mixes the two forms.
+WHY functions and not an imported table: imported tables take the lowest
+indices, so the program's function table would not be table 0, and Chromium's
+baseline tier compiles `call_indirect` on a nonzero table much more slowly.
+Every C function-pointer call would pay for it, whether or not the program
+forks.
 
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
@@ -1339,13 +1170,16 @@ section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
 - bit 2 (`0x04`, `WPK_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
   emitted and validated the complete ABI 43 activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
-  instance.
+  instance;
+- bit 3 (`0x08`, `WPK_FORK_CAP_ON_DEMAND_RESUME`): the module carries only the
+  code that saves its frames, and the resume map from which the code that
+  continues them is generated.
 
-ABI 43 requires exactly one two-byte capability section, version 1, with bit 2
-set. Unknown bits, missing/duplicate/malformed sections, or a missing safety bit
+A module must have exactly one two-byte capability section, version 1, with bits
+2 and 3 set. Unknown bits, missing/duplicate/malformed sections, or a missing safety bit
 fail artifact validation before execution. Role bits retain their existing
-meaning and are still required for side-entry and dynamic-linking replay where
-applicable. The safety bit is not inferred from the seven control exports:
+meaning and are still required for forks from side modules where
+applicable. The safety bit is not inferred from the control exports:
 ABI 42 emitted those exports while still depending on module-instance
 reference tables. A copied safety claim also cannot upgrade a normal ABI 42
 program because the program ABI marker must match 43.
@@ -1386,19 +1220,12 @@ package isolation boundary.
 tool picks the pointer width from the module's primary memory — a memory64
 memory yields `i64`, anything else yields `i32`.
 
-The `wpk_fork_resume_thread` entry keeps its host function-table index
-parameter as `i32` on both targets. Its lexical indirect call widens that
-unsigned index when the original function table uses 64-bit indices.
-Memory pointer width and table index width are independent; all four
-combinations produce valid instrumented modules.
-
 `wpk_fork_unwind_begin` self-initializes `*(buf + 0)` with
-`buf + frames_start_offset` before touching user state. In the linked format,
-that initial address is the 16-byte abort selector inside the fixed prefix.
-During linked unwind and rewind, generated code overwrites the word with the
-payload address returned by the corresponding host hook. The host allocates
-the root chunk and passes `root + chunk_header_size` as `buf`; no caller
-computes or preallocates a worst-case frame-data footprint.
+`buf + frames_start_offset` before touching user state. While the stack unwinds,
+generated code overwrites the word with the payload address of each frame that
+it reserves. The host allocates the root chunk and passes
+`root + chunk_header_size` as `buf`; no caller computes or preallocates a
+worst-case frame-data footprint.
 
 Every end export clears `_wpk_fork_buf` before publishing `NORMAL`. This
 removes the module's stale alias when the host releases or reuses continuation
@@ -1409,12 +1236,12 @@ ordinary-execution path may dereference the buffer global.
 ## Host Threading Contract
 
 The continuation belongs to the channel that issued `SYS_FORK`. For a
-main-thread fork this is the process worker's channel, and the child enters `_start` before
-`wpk_fork_rewind_begin` replays to the saved call site.
+main-thread fork this is the process worker's channel, and `_start` is the
+outermost frame that the child continues.
 
 Each process worker or pthread worker owns a separate host-side continuation
 object. This is load-bearing for pthreads: thread instances share linear
-memory, but separately allocated mappings and per-worker replay cursors prevent
+memory, but separately allocated mappings prevent
 their unwinds from sharing frame storage.
 
 For `fork()` from a pthread worker, the host must preserve the pthread entry
@@ -1423,32 +1250,25 @@ context as well as the buffer:
 - the kernel keeps the start routine and its argument with the thread that
   `clone` made.
 - `centralizedThreadWorkerMain` overrides `kernel_fork` for instrumented modules
-  and drives `wpk_fork_unwind_begin` / `wpk_fork_state` /
-  `wpk_fork_rewind_begin` around the pthread function, using
+  and drives the capture and the resume of the pthread function, using
   a dynamically mapped root chunk. `channelOffset - FORK_BUF_SIZE` now stores
   only the active root address used by the kernel-worker fork handoff.
 - The kernel reads that address when the thread asks to fork and tells the
-  host (`kernel_fork_launch`), with the start routine and argument it has kept
-  since `clone`. The hosts copy both into the child init message rather than
-  deriving an address from the child channel layout.
+  host (`kernel_fork_launch`).
 - The kernel keeps the calling thread's slot in the child's address space, so
   the child retains only that thread's copied TLS/fork-save/channel pages.
-- A fork child created from a pthread enters the saved pthread function from the
-  indirect-function table instead of `_start`, then starts REWIND from the
-  thread's copied buffer. `_start` is not in that call chain and cannot reach
-  the saved fork site.
-- That pthread entry function, argument, and buffer remain the child's
-  continuation root until `exec` replaces the process image. If the child
-  forks again first, the kernel propagates the same root and buffer to the
-  grandchild; launching the grandchild at `_start` or rewinding the main-thread
-  buffer would replay a call chain that was never saved.
+- The saved stack of a pthread begins at its start routine, so a fork child
+  created from a pthread resumes that routine and not `_start`, which is not in
+  the call chain. When the routine returns, the child exits with status 0.
+- That buffer remains the child's continuation root until `exec` replaces the
+  process image. If the child forks again first, the kernel propagates the same
+  root to the grandchild.
 
 The child does not inherit every parent pthread reservation. POSIX fork resumes
 only the calling thread, so dead parent pthread slots become ordinary copied
 memory bytes in the child and can be reused by later child `brk`, `mmap`, or
 `pthread_create()` activity. Retaining the caller's one slot avoids having to
-move the saved `__tls_base`, thread-local state, and fork-save buffer during
-rewind.
+move the saved `__tls_base`, thread-local state, and fork-save buffer.
 
 This path is covered by `host/test/fork-from-thread.test.ts` (including a second
 fork in the child before exec), `host/test/fork-instrument-coverage.test.ts`
@@ -1481,7 +1301,7 @@ kernel's list of the process's libraries ([architecture](architecture.md)) has t
 exact memory and table bases. A fresh child makes the instances in the order in
 which the parent loaded them, pads the table to their exact bases, registers
 their function and exception catalogs, and only then applies the process table
-journal and activation replay. The address cells of a library (`GOT.func`,
+journal and resumes the stack. The address cells of a library (`GOT.func`,
 `GOT.mem`) get the values that libc chose when it opened the library, from libc's
 record in the child's copy of the memory.
 
@@ -1493,13 +1313,13 @@ pthread and `fork()` after dynamic loading; the fork child recreates the
 calling thread's local replica and process module/table state.
 
 For TLS-bearing side modules, each entry of the list also has the live
-positive `__tls_base`. Replay restores only that mutable global using the
+positive `__tls_base`. The child restores only that mutable global using the
 process pointer type. It does not call `__wasm_init_tls`: the child memory copy
 already contains live TLS, and reinitialization would overwrite C++ landing-pad
 and application `thread_local` state. TLS-relative exports relocate from that
 base, while `__tls_size` and `__tls_align` remain scalar constants. A
 pthread Worker, or the process Worker materializing a module another thread
-loaded, does not replay that base: it gets a block of its own
+loaded, does not take that base: it gets a block of its own
 (`threadLocalStorage: "fresh"`, [architecture](architecture.md)), and its
 TLS-relative exports relocate from that block.
 
@@ -1508,15 +1328,14 @@ main nodes may occupy several mappings and may contain a frame larger than one
 WebAssembly page. The coordinator completes and validates both continuations
 before it sends `SYS_FORK`.
 
-### Borrowed vfork replay
+### Resuming a vfork child in borrowed memory
 
-A genuine vfork child cannot run ordinary copied activation or side-module
-replay over the parent's live `Shared WebAssembly.Memory`. The ABI 43 vfork
-path launches a fresh child Worker that reads the parent's records and frames,
-rebuilds the complete activation registry, and gives every active main or side
-activation its own child-private fixed prefix. It never changes or unmaps what
-its parent saved, nor clears the process launch anchor. If it fails midway, the
-suspended parent can still go on from the original stack.
+A genuine vfork child cannot restore its state over the parent's live
+`Shared WebAssembly.Memory` as an ordinary fork child does in its copy. The
+vfork path launches a fresh child Worker that reads the parent's records and
+frames and rebuilds the complete activation registry. It never changes or unmaps
+what its parent saved, nor clears the process launch anchor. If it fails midway,
+the suspended parent can still go on from the original stack.
 
 Dynamic-linker reconstruction has a matching fail-closed mode. It accepts
 only shared Memory and passive data segments.
@@ -1527,9 +1346,9 @@ constructors because the borrowed address space already contains the parent's
 live initialized bytes. ABI 43 instrumented side modules already lower their
 start and active segments into the explicit bootstrap described above.
 
-The ordinary mode remains copied fork replay and retains independent
-address-space ownership. ABI 43 now distinguishes `kernel_fork(FORK)` from
-`kernel_fork(VFORK)`, preserves the mode through unwind and replay, maps it to
+An ordinary fork child has a copy of the memory and owns its address space.
+ABI 43 distinguishes `kernel_fork(FORK)` from
+`kernel_fork(VFORK)`, preserves the mode through capture and resume, maps it to
 `SYS_FORK` or `SYS_VFORK`, and carries it through the kernel and child-launch
 protocol. Libc `vfork()` therefore no longer aliases the `fork()` wrapper or
 runs `pthread_atfork` handlers.
@@ -1537,7 +1356,7 @@ runs `pthread_atfork` handlers.
 The vfork mode connects those borrowed APIs to the production Node and browser
 launch paths. It retains the parent's Memory, parks the calling thread, and
 releases that caller only after successful exec commit or exact child
-teardown. The child owns private replay, loader, channel, and continuation
+teardown. The child owns private loader, channel, and continuation
 control state even though its ordinary guest loads and stores address the
 borrowed bytes. Broad conformance, pristine upstream CRuby selection,
 and real resident-memory growth remain release gates
@@ -1574,64 +1393,46 @@ chunks contain only a chunk header and nodes. Version-1 chunk headers are:
 | `+8+4P` | `P` | used | First unused byte |
 | `+8+5P` | `P` | committed tail | Newest committed node; meaningful on root |
 
-The module prefix retains the runtime's active-frame pointer word, a reserved
-pointer word, saved scalar globals, and a 16-byte abort selector.
-`frames_start_offset = 2P + N` identifies the selector, while the host-visible
-fixed-prefix size is `frames_start_offset + 16`. Frame nodes and
+The module prefix holds the runtime's active-frame pointer word, a reserved
+pointer word, the saved scalar globals, and 16 bytes that nothing uses.
+`frames_start_offset = 2P + N` is where those 16 bytes begin, and the
+host-visible fixed-prefix size is `frames_start_offset + 16`. Frame nodes and
 tagged-catch activation state are not stored in that prefix.
+`fixed_prefix_size` is a module-specific value in the version-1 descriptor, and
+each node declares its function-specific payload size.
 
-The prefix is mutable during rewind. Each generated function preamble stores
-the payload returned by `__wpk_fork_frame_next` in its active-frame word at
-offset zero. A host controller that borrows another instance's frame chain
-must therefore copy all `fixed_prefix_size` bytes to separately reserved
-scratch, pass the scratch address to `wpk_fork_rewind_begin`, and keep frame
-callbacks pointed at the borrowed nodes. Making only the host replay cursor
-read-only is insufficient: passing the owner's prefix would overwrite the
-owner's active-frame word. Borrowed replay must leave node states and mappings
-untouched so the owner can later replay and release them. This is an internal
-host invariant used by the connected ABI 43 `vfork()` path.
+Resuming reads the frames and the prefix and writes to neither, so a vfork child
+resumes from the parent's own frames, and the parent resumes from them later.
 
-This does not introduce a new linked-frame encoding. `fixed_prefix_size` has
-always been a module-specific value in the version-1 descriptor, and each node
-already declares its function-specific payload size. Existing artifacts retain
-and report their larger historical prefix; newly instrumented artifacts report
-the prefix they actually use. Import/export names, descriptor fields, and host
-parsing semantics are unchanged.
-
-After sealing a vfork capture, the process Worker sums the aligned
-`fixed_prefix_size` values for exactly the active activations. The fork core
-also says how much scratch memory the generated code had taken at one time while
-it saved references. `SYS_VFORK` carries those values in arguments 0 and 1. The
-kernel accepts at most one control slot: 61,440 prefix bytes and one 65,536-byte
-scratch page. It returns `EAGAIN` before it makes the child when either does
-not fit. The child takes its scratch memory from there until all references are
-made again, and maps its own after that.
+After sealing a vfork capture, the fork core says how much scratch memory the
+generated code had taken at one time while it saved references, and `SYS_VFORK`
+carries that number. The kernel lends the child one control slot with one
+65,536-byte scratch page, and returns `EAGAIN` before it makes the child when
+that is not enough. The child takes its scratch memory from there until all
+references are made again, and maps its own after that.
 
 At the first fork call, the host maps one page-rounded root large enough for
-the chunk header and fixed prefix. Each postamble already knows its own exact
+the chunk header and fixed prefix. Each function knows its own exact
 frame size and passes it to `reserve`; no extra frame-size-counting
 instrumentation or whole-stack prepass is required. When the active chunk does
 not fit the next complete node, the host maps another page-rounded chunk. A
 single node larger than a WebAssembly page receives a multi-page chunk.
 
 Allocation is transactional: a reserved node is not linked from the committed
-tail until all activation-owned bytes are written. If a later chunk allocation
-fails, the reserve import records the positive errno, enters
-`ABORT_UNWINDING`, and returns a zero pointer. The still-live activation stores
-only its call-site selector in the fixed-prefix scratch and restarts; already
-committed inner nodes replay back to the original fork import. The import ends
-abort replay, unmaps every owned chunk, restores `NORMAL`, and returns the
-negative errno. Invalid metadata, impossible transitions, and cleanup failures
-remain fatal integrity errors.
+tail until all activation-owned bytes are written. The host keeps room for one
+more frame at the end of the active chunk. If the next chunk cannot be mapped,
+the frame being saved takes that room, and the fork fails with `ENOMEM` in a
+process that goes on ([on-demand resume](#on-demand-resume)). Invalid metadata,
+impossible transitions, and cleanup failures remain fatal integrity errors.
 
 A root allocation failure occurs before `wpk_fork_unwind_begin` and therefore
-returns its negative errno without replay. A negative `SYS_FORK` result after a
-complete unwind uses the ordinary parent rewind and is likewise returned to
-the guest; neither case terminates the parent or creates a child.
+returns its negative errno without unwinding. A negative `SYS_FORK` result after
+a complete unwind resumes the parent as a successful fork does and is likewise
+returned to the guest; neither case terminates the parent or creates a child.
 
 The child receives the mappings through the normal process-memory copy and the
 kernel's inherited mmap metadata, at the same virtual addresses in version 1.
-Parent and child independently walk and unmap their copies after rewind. The
+Parent and child independently walk and unmap their copies after the resume. The
 linked format makes chunk boundaries explicit, but version 1 does not rebase
 internal pointers or relocate the chain in the child.
 
@@ -1657,7 +1458,7 @@ wasm64 before alignment.
 |--------|------|----------------------------|---------|
 | `+0`   | 4    | `func_index`               | Ordinal assigned at instrument time |
 | `+4`   | 4    | `call_index`               | Which call site within the function |
-| `+8`   | 4    | exact catch selector       | Zero outside reconstructed catch flow; otherwise the exact region/arm |
+| `+8`   | 4    | exact catch selector       | Zero outside a catch; otherwise the exact region/arm |
 | `+12`  | 4    | reference-vector ordinal   | Process-transaction recipe vector for this landing; zero when none |
 | `+16`  | var  | `saved_scalars[]`          | User/synthetic scalars and scalar catch payload union, aligned |
 
@@ -1666,10 +1467,9 @@ Scalars are grouped by type, widest first (`v128`, `i64`, `f64`, `i32`,
 scratch-spill mode only the user locals are grouped, because the spill region
 must stay contiguous for its single `memory.copy`; the saved scratch base is
 grouped with them. The payload is private to
-the module that wrote it: only the function's own generated code and its
-resume thunk read the scalars, and the host reads only the header. Frames with
-the same scalar types therefore share one generated
-`__wpk_fork_frame_save_N` / `__wpk_fork_frame_restore_N` helper pair; see
+the module that wrote it: only the code generated from the module's resume map
+reads the scalars, and the host reads only the header. Frames with the same
+scalar types share one generated save helper; see
 [Generated code size](#generated-code-size).
 
 References are deliberately not copied into the frame and never name a
@@ -1684,7 +1484,8 @@ not only a space optimization. The standalone PR #701 V8 reproducer measured
 an instrumented recursive function falling from 9,959 surviving calls to 6,639
 when its declaration grew from four to twelve locals. PR #713 reduced the
 generated-local count to eight and recovered 8,536 calls in the same
-measurement context; PR #714 replayed pure scalar inputs and restored the
+measurement context; PR #714 issued pure scalar inputs again instead of saving
+them and restored the
 fixture's original four-local declaration. ABI 43 therefore does not add a
 generated local or linked-frame field per live reference, recipe, catch arm, or
 catch region. Reference-vector entries live in the process transaction arena,
@@ -1694,11 +1495,10 @@ so these historical measurements are constraints on generated shape, not a
 current performance claim.
 
 Synthetic scalar locals include only call arguments and operand-stack
-carryovers that cannot be replayed directly. Call sites share them: a call's
+carryovers that cannot be issued again. Call sites share them: a call's
 saved arguments and carryovers are written just before that call and read
-only while it is in flight (to re-push them after it returns, to capture
-them when it unwinds, or to replay that one landing), and an activation has
-at most one call in flight. So the n-th saved operand of a given scalar type
+only while it is in flight (to re-push them after it returns, or to capture
+them when it unwinds), and an activation has at most one call in flight. So the n-th saved operand of a given scalar type
 uses the same local at every call site (`FrameBuilder::saved_call_operand`),
 and a function declares as many of them per type as its busiest call site
 needs rather than one per site. Reference operands keep a local per site,
@@ -1708,47 +1508,8 @@ whole region rather than one call. Catch code uses one exact-arm
 selector per function and one typed operand-scratch union sized to the maximum
 simultaneously selected payload, not one tuple per static arm or region.
 Reference-bearing and untagged exceptions are retained through the complete
-exception recipe and do not add linked-frame payload bytes. Rewind either
-rethrows a saved scalar tag payload or asks the exception codec to materialize
-the complete exception before the original `Catch`, `CatchRef`, `CatchAll`, or
-`CatchAllRef` control path resumes.
-
-Rewind also avoids inserting a no-argument resume thunk in front of every
-materialized direct activation. When the event journal proves that the next
-activation is the direct lexical callee, the caller executes the original call
-with its reconstructed arguments; the callee preamble validates the expected
-activation and function through `frame_next` before consuming it. A universal
-thunk would add a second native engine frame for each recursive Wasm
-activation and can exhaust the engine stack well before the continuation
-chain is exhausted. Indirect/reference calls, cross-module or
-tail-transparent boundaries, and targets whose lexical identity is not proven
-still use the process resume catalog. Every such boundary is a generated
-`__wpk_fork_unwind_transport_*` helper, so the routing lives once in each
-helper rather than in each caller: during replay the helper asks
-the resume peek for the next event and either calls the resume thunk it names
-through the module's resume table or falls through to the original operation.
-See [Resume and transit tables](#resume-and-transit-tables). Callers therefore emit
-one lexical call for both normal execution and replay. The lexical fast path
-adds no ordinary-activation local and no continuation bytes; the
-non-consuming event lookup runs only during replay.
-
-Only activations that replay can enter from outside their lexical caller get
-a resume thunk and catalog record: functions exported, referenced by an
-element segment or `ref.func`, or targeted by a direct `return_call`. Every
-other activation is reachable only by direct calls from activations, which
-re-execute the call lexically. The catalog's ordinal-to-slot records are
-therefore sparse but still strictly ordered; a replay event naming a function
-without a thunk fails in the host with "fork replay target ... is not
-registered" rather than mis-resuming.
-
-A resume thunk enters its function with zero for every scalar parameter when
-that is the shorter encoding. The function's preamble restores each scalar
-parameter from the frame before any other code reads it, and its
-`frame_next` performs the same identity and size validation `frame_peek`
-would. Thunks for functions with reference parameters, or whose float
-parameters would make zero constants longer than frame loads, keep the
-frame-reading form, because a non-nullable reference signature needs a
-decoded value on entry.
+exception recipe and do not add linked-frame payload bytes; see
+[catch-handler resume](#catch-handler-resume).
 
 ## Scratch-frame spill storage
 
@@ -1768,18 +1529,23 @@ remain either way). That measurement predates shared call-operand locals,
 which leave fewer functions above the threshold below.
 
 An activation with at least 256 bytes of synthetic scalar spills stores those
-spills in scratch space on the guest shadow stack. Functions with separate
-ordinary and replay dispatch use a 32-byte threshold. They can also place up
-to one-third of their non-parameter scalar locals in scratch, starting with
-those accessed least often in the Wasm body and skipping any with more than
-eight accesses. This keeps frequently used locals available to the engine's
-register allocator. Putting a source local in scratch also enables scratch
-mode for the activation.
+spills in scratch space on the guest shadow stack.
+
+Large interpreters use a 32-byte threshold: functions with 2,048 to 16,384
+source operators, no exception handlers, and a loop around a `br_table` of at
+least 64 targets that contains a call which can fork. They can also place up to
+one-third of their non-parameter scalar locals in scratch, starting with those
+accessed least often in the Wasm body and skipping any with more than eight
+accesses. This keeps frequently used locals available to the engine's register
+allocator. Putting a source local in scratch also enables scratch mode for the
+activation. This policy was chosen when such functions were emitted twice, once
+to run and once to be re-entered. The second copy is gone; whether the policy
+still pays has not been measured.
 
 - Entry: `SP -= scratch_size; base = SP` (one added pointer-width local),
   the same discipline as `crates/wasm-local-root-spill`. `SP = base +
   scratch_size` is emitted before every function exit — returns, tail
-  calls, br-to-entry, and uncaught throws including the postamble's
+  calls, br-to-entry, and uncaught throws including the
   private unwind throw — and `SP = base` is reseeded at catch landings to
   reclaim scratch leaked by exception propagation.
   When scratch holds source locals, ordinary entry clears the region to
@@ -1789,30 +1555,25 @@ mode for the activation.
   reload sites are `local.get base; T.load base+off`.
 - The scratch layout mirrors the frame-node payload's spill region
   byte-for-byte (`scratch_off = node_off - spill_region_start`, offsets
-  from `assign_local_offsets`). The postamble publishes the region into
+  from `assign_local_offsets`). The capture publishes the region into
   the reserved node with one `memory.copy` before commit. `base` itself is
   a saved scalar, grouped with the user locals ahead of the spill region.
-  The rewind/abort preamble restores it instead of reserving, then refills
-  the original region from the selected node with one `memory.copy`.
-  Node payloads are one pointer larger than the local-based shape; the
-  payload stays private to the module (the host reads only the header and
-  the node size), so the save-buffer format, exports, imports and host
-  contract are unchanged.
+  Generated code restores it and refills the original region from the node
+  with one copy. Node payloads are one pointer larger than the local-based
+  shape.
 - Reference-typed spills remain locals for reference recipes. The per-seq
   body-input-param locals are re-set on every entry.
 
 `__stack_pointer` is a mutable scalar global, so the existing
 `wpk_fork_unwind_begin`/`wpk_fork_rewind_begin` global snapshot already
-captures and restores it at its fork-time value. Replay must leave it
-there: LLVM's own frames do not re-run their prologues during replay, they
-get their frame pointer back from the restored locals, and scratch
-behaves the same way. Replay therefore neither reserves scratch nor
-reseeds the stack pointer (reseeding runs only while the state is below
-`REWINDING`); when the function later returns, it releases to
-`base + scratch_size`, the stack pointer its caller had. A borrowed vfork
-child therefore replays into the parked parent's own scratch regions, as
-its ordinary loads and stores already address the parent's stack; the
-parent's later replay refills every region from its unchanged node.
+captures and restores it at its fork-time value. Generated code leaves it
+there: LLVM's own frames do not run their prologues again, they get their
+frame pointer back from the restored locals, and scratch behaves the same way.
+When a resumed function later returns, it releases to `base + scratch_size`, the
+stack pointer its caller had. A vfork child therefore writes the parked parent's
+own scratch regions, as its ordinary loads and stores already address the
+parent's stack; the parent's later resume refills every region from its
+unchanged node.
 
 During SDK guest-local capture, the private unwind handler leaves the stack
 pointer below the suspended source frames. The SDK's frame transport runs
@@ -1820,25 +1581,15 @@ guest code on that stack, and resetting the pointer to a scratch base before
 it finishes could overwrite a suspended frame. The continuation dispatcher
 restores the caller's stack pointer when it switches back.
 
-An earlier version re-reserved a fresh region below the restored fork-time
-stack pointer on every replayed entry, in the parent as well as in the
-child. The replayed spills then sat in stack that the resumed code
-reuses, and the function returned with the stack pointer lowered by the
-stack in use at the fork, so a loop that forked below such a function lost
-shadow stack on every iteration. bash optimized with `wasm-opt -O2` before
-instrumentation has `execute_command_internal` in scratch mode and crashed
-in musl's allocator after several hundred `( : )` subshells.
-`tests/scratch_spill_node.rs` checks the stack pointer at the replayed fork
-call and after the replayed caller returns.
-
 A module without a locatable mutable `__stack_pointer` global of
 the module pointer width falls back to the local-based shape.
 
 Measured on the CPython stdlib import chain (2026-09-22,
 `KANDELO_NODE_WORKER_STACK_SIZE_MB` sweep): worker-stack requirement
 0.82 MB → 0.31 MB (uninstrumented floor ~0.27 MB); max co-live locals
-4258 → 1585; `python.wasm` ~112 KB smaller. Scratch-mode capture/replay
-is covered by `crates/fork-instrument/tests/scratch_spill_node.rs`.
+4258 → 1585; `python.wasm` ~112 KB smaller. Resuming frames with scratch
+is covered by `crates/fork-resume/tests/scenarios.rs` and
+`crates/fork-instrument/tests/resume_node.rs`.
 
 ## Generated code size
 
@@ -1850,22 +1601,6 @@ therefore keeps each rewritten function small with these encodings; none
 changes the save-buffer layout, frame header, imports, exports, or custom
 sections:
 
-- **Shared calls within each dispatch path.** A call whose replay re-executes
-  the same operation is emitted once within that path. Direct activation
-  callees validate the next frame themselves. Indirect, reference, and
-  imported boundaries use transport helpers for process resume routing
-  (see [Frame format](#frame-format)).
-- **Separate ordinary dispatch for large switch loops.** In functions with
-  2,048 to 16,384 source operators and no source exception handlers, the
-  instrumenter looks for a loop with no parameters and at most one result
-  enclosing the largest retained `br_table` with at least 64 explicit targets
-  plus the default. If the loop contains a fork-replay landing, it emits
-  two copies of the loop. The replay copy can reach the saved landing and
-  finish the resumed iteration. On the next visit to the loop header in
-  ordinary mode, execution branches to the copy without replay gates.
-  Ordinary entry takes the same branch before executing the first iteration.
-  Both copies share the frame layout, call ordinals, unwind handler, and exit
-  cleanup. Selection depends on the linked input and applies on every host.
 - **One unwind catch per function.** Each function's body sits in a single
   `try_table` that catches the private unwind tag. Only a function with
   shadow-stack scratch gets a second, outer `try_table`, which catches every
@@ -1876,9 +1611,8 @@ sections:
   therefore lengthens the scan for every frame, including frames without a
   handler (measured in
   [`FIREFOX-WASM-HANDLER-LINEAR-SEARCH`](../tests/runtime-workarounds/FIREFOX-WASM-HANDLER-LINEAR-SEARCH/entry.md)).
-  The unwind handler calls
-  `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to
-  the postamble or the abort restart. A function with two or more
+  The unwind handler calls a shared helper that reserves the frame and records
+  the call. A function with two or more
   fork-reaching call sites records each call's static index in one i32 local
   (`i32.const <index>; local.set`) immediately before the call; a function
   with one call site passes the constant zero and declares no local. A
@@ -1888,89 +1622,37 @@ sections:
   or per-catch local: measured on the PR #701 recursion shape with two fork
   call sites, it did not change the surviving recursion depth on V8 (Liftoff
   and optimized) or SpiderMonkey (baseline and optimized).
-- **Shared frame codecs.** The postamble passes its ordinal, catch selector,
-  and local-resident scalars to `__wpk_fork_frame_save_N`, which writes the
-  header and scalars and, when nothing else writes the payload, commits it.
-  The replay preamble calls `__wpk_fork_frame_restore_N`, which consumes the
-  frame with `frame_next`, publishes it in `*(buf + 0)` and in the
-  instance-private `_wpk_fork_frame` cursor, and returns one value (the catch
-  selector or the first scalar); the preamble loads the remaining scalars
-  through the cursor. A helper returning every scalar as multiple results
-  would keep them all live on the caller's value stack, and baseline
-  compilers size the native frame for that peak: on the P-10 recursion
-  fixture it cut V8 Liftoff's surviving depth by a quarter. Reference-recipe runs likewise call
-  `__wpk_fork_refs_save_N` / `__wpk_fork_refs_restore_N`. Helpers are keyed by
-  type shape and shared across functions. Frames whose scalar count exceeds
-  engine parameter limits keep the inline sequences.
-- **Compact replay dispatch.** The frame restore helper and the frame
-  selector record the selected call index in the instance-private global
-  `_wpk_fork_call_index`. It is added after the saveable-globals scan, so it
-  is never snapshotted and is not host-visible. It is read only while
-  `state >= REWINDING` (or in the postamble after selection), so its value
-  outside replay is never consulted. Dispatch is a `br_if` state guard
-  followed by `global.get; br_table`; a region with one landing uses only the
-  guard, and a landing with nothing before it needs no dispatch.
+- **Shared frame codecs.** The capture passes its ordinal, catch selector, and
+  local-resident scalars to a save helper, which writes the header and scalars
+  and, when nothing else writes the payload, commits it. Runs of references are
+  saved by helpers too. Helpers are keyed by type shape and shared across
+  functions. Frames whose scalar count exceeds engine parameter limits keep the
+  inline sequences.
+- **No code to re-enter a function.** Generated code continues saved frames, so
+  a function keeps its own control flow and tests no state in normal execution,
+  except where a `try` region is entered or a catch lands.
 
-Measured on Quickshell (29.4 MB raw link, 2026-10-02), the code section went
-from 67.1 MB to 38.0 MB and the file without its name section from 80.7 MB to
-51.4 MB. The added code per instrumented function went from a median of 370
-bytes to 158 bytes (p90 1,697 to 672). SpiderMonkey compiled 12 copies of the
-module before running out of memory with lazy tiering, up from 6 (7 with
-eager tier-2, up from 3). For bash, instrumentation overhead in the code
-section fell from 1.68 MB to 0.67 MB. These are historical measurements of
-the previous implementation; its emitter-attribution diagnostic was removed
-with that backend.
-
-
-## How a program resumes after a fork
-
-An instrumented program saves its call stack when it forks. Two modes
-resume it, chosen with `--resume`:
-
-- **On demand**, the default. The program carries only the code that saves
-  its stack, and a map. When a stack has to be resumed, Kandelo generates
-  the code that continues it ([On-demand resume](#on-demand-resume)).
-- **Replay** (`--resume replay`). Every function that can be on a forking
-  stack also carries code that re-enters it from a saved frame, behind a
-  check at each call. That code runs in normal execution too, so programs
-  are larger and most run slower; the measurements are in the
-  [design](plans/2026-12-18-on-demand-fork-resume-design.md). It remains
-  for a program that needs legacy exception handling on the fork path,
-  which on-demand mode refuses, for one that must run `wasm-opt` after
-  instrumentation, and for comparing the two.
-
-A program and the libraries it loads must use the same mode if a fork can
-have both on the stack. A stack that mixes them fails its resume with an
-error that names the modules.
-
-Sections of this document that describe preambles, gates, resume thunks or
-rewinding describe replay mode.
+The measurements that led to on-demand resume are in its
+[design](plans/2026-12-18-on-demand-fork-resume-design.md).
 
 ## Optimization around instrumentation
 
-A fork-using program goes through Binaryen's `wasm-opt` at most twice:
+A fork-using program goes through Binaryen's `wasm-opt` before instrumentation,
+and only if the package asks. The SDK holds clang's post-link `wasm-opt` back for
+a fork-capable module and leaves it as `wasm-ld` wrote it, so the compiler facts
+still describe the linked functions (see "Links" in the
+[SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). A package can
+request the pass with a
+[fork optimization profile](package-management.md#fork-optimization-profiles)
+(`pre`). Prefer that to a `wasm-opt` call in the recipe. The profile drops the
+compiler facts, which would describe the wrong code, and any DWARF, which keeps
+Binaryen from inlining and merging functions. The
+[analysis without facts](#fork-sinks-and-compiler-facts) then plans from the
+rewritten code.
 
-1. **Before instrumentation, only if the package asks.** The SDK holds
-   clang's post-link `wasm-opt` back for a fork-capable module and leaves
-   it as `wasm-ld` wrote it, so the compiler facts still describe the
-   linked functions (see "Links" in the
-   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). A
-   package can request the pass with a
-   [fork optimization profile](package-management.md#fork-optimization-profiles)
-   (`pre`). Prefer that to a `wasm-opt` call in the recipe. The profile
-   drops the compiler facts, which would describe the wrong code, and any
-   DWARF, which keeps Binaryen from inlining and merging functions. The
-   [analysis without facts](#fork-sinks-and-compiler-facts) then plans from
-   the rewritten code.
-2. **After instrumentation, only in replay mode.** The CLI runs
-   `wasm-opt -Os --skip-pass=constraint-analysis` over its own output
-   (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
-   simplifies the dispatch and frame code the transform adds, merges or
-   removes generated helpers, and drops runtime imports nothing calls.
-   On-demand output is final as the instrumenter writes it: its resume map
-   names exact offsets in the code, so the CLI refuses any
-   `--post-optimize` level other than `none`. A program whose package asks
-   for no pre-pass therefore ships its code as the linker wrote it.
+Nothing may rewrite the code after instrumentation: the resume map names exact
+offsets in it. A program whose package asks for no pre-pass therefore ships its
+code as the linker wrote it.
 
 **Leave the pre-pass off unless a measurement of the program favors it.** This
 rule covers programs that can fork. A program that cannot fork has no compiler
@@ -1984,7 +1666,7 @@ it.
 
 For a program that can fork, leaving the pass off usually costs a little size
 and gains a little speed. For one that depends on its compiler facts, it also
-saves a lot of size. Measured on demand on 2026-12-22, from `-O2` first to the
+saves a lot of size. Measured on 2026-12-22, from `-O2` first to the
 link as the linker wrote it (negative means smaller or faster without the
 pass):
 
@@ -2039,117 +1721,64 @@ cargo run -q -p xtask --target "$host_target" -- audit-fork-optimization \
 The new directory contains the resolver's output declaration, input hashes,
 plan reports, final binaries and a `summary.tsv` with plan source, binding
 count, instrumented function count, boundary count and final bytes. The
-candidates instrument the raw link, a pre-`O2` build and a pre-`Oz` build on
-demand, and in replay mode the raw link with final `Os` or `O2` and the
-pre-`O2` build with final `Os`. The audit also runs any
+candidates instrument the raw link, a pre-`O2` build and a pre-`Oz` build. The
+audit also runs any
 declared [program workloads](profiling.md#program-workloads) that cover
 the output. Test promising variants with the relevant runtime workload
 before selecting a package profile.
 
-The post-instrumentation run skips Binaryen's `constraint-analysis` pass,
-which Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133; the CLI
-passes `--skip-pass=constraint-analysis` at every `--post-optimize` level.
-The SDK's post-link job for modules that do not fork carries the same
-flag. A recipe's own `-O2` needs none, because `-O2` does not schedule the
-pass. In 133 the pass aborts on FFmpeg's `ff_spatial_dwt` built by LLVM 23
+The pre-pass skips Binaryen's `constraint-analysis` pass, which Binaryen
+schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133: the CLI passes
+`--skip-pass=constraint-analysis` at every `--pre-optimize` level. The SDK's
+post-link job for modules that do not fork carries the same flag. A recipe's own
+`-O2` needs none, because `-O2` does not schedule the pass. In 133 the pass aborts on FFmpeg's `ff_spatial_dwt` built by LLVM 23
 (instrumented or not); 134, which the SDK pins, fixes that. It measured no
 worthwhile size or speed win on Kandelo's programs. The skip is to be revisited, not kept by default: see
 [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)
 and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
-The table below was measured before Kandelo moved to Binaryen 133.
 
-Measured in replay mode on code-section size (static, captured links,
-2026-10-02):
+The instrumenter drops the name section unless `--keep-names` is given.
+`wasm-ld` writes names into every link and the facts need them to bind, but the
+runtime does not read them: on Quickshell (2026-10-06) they were 10.3 MB of a
+40.6 MB file. `--keep-names` keeps them for debugging, so traps and profiles show
+function names. DWARF is never carried through.
 
-| program | wasm-opt → instrument | + wasm-opt after | instrument → wasm-opt |
-|---|---|---|---|
-| foot | 3,465,173 | −3.3% | −1.8% |
-| bash | 1,611,255 | −3.7% | −3.5% |
-| git | 5,368,248 | −3.9% | −4.9% |
-| python | 8,448,545 | −3.9% | −4.1% |
-| php | 16,888,534 | −5.8% | −5.9% |
-| waybar | 22,532,525 | −4.4% | −1.1% |
-| ruby | 12,769,437 | −3.9% | −4.9% |
-| qtgallery | 11,697,323 | −4.4% | +12.5% |
-| quickshell | 36,978,834 | −4.2% | +18.7% |
-
-Instrumenting the raw link instead (last column) gives up step 1: every
-function of the unoptimized graph gets instrumented, and wasm-opt does not
-recover that afterwards. On C programs the difference is small; on Qt
-programs it is large.
-
-Why a pass after replay instrumentation is safe:
-
-- The transform is expressed in ordinary Wasm semantics plus calls to the
-  `__wpk_fork_*` imports. wasm-opt preserves the module's observable
-  behaviour, including those calls, stores to the save buffer, and exports.
-- The custom sections the host reads do not depend on positions that
-  wasm-opt changes. Imported globals and tables are identified by kind,
-  module and name (format 2, ABI 46), and owners are bound through named
-  catalog exports.
-- A runtime import nothing calls may be removed. Instrumentation is proven
-  by the capability section, control exports and descriptors, not by
-  imports. Hosts and validators treat every fork-runtime import as optional
-  when absent and exact when present, with two rules: the linked-frame core
-  (`__wpk_fork_frame_reserve`, `commit`, `next`) is all-or-nothing, and a
-  module with frames must import the private unwind tag. A module with no
-  fork-path frames of its own imports neither.
-- The instrumenter scans its output and declares every Wasm feature it
-  uses in `target_features` (`src/target_features.rs`), because wasm-opt
-  enables only declared features. The generated code's needs depend on the
-  input (atomic guards for shared memories, GC codecs only for GC
-  references), so the declaration is derived, not listed.
-- The pass drops the name section (no `-g`), and does not run at all when
-  instrumentation left the module unchanged. The instrumenter does not carry
-  DWARF through, so `-g` could only keep the names: wasm-ld writes them into
-  every link, the facts need them to bind, and the runtime does not read
-  them. On Quickshell (2026-10-06) the names were 10.3 MB of a 40.6 MB file,
-  and `-Os` saved another 0.4 MB over `-O2`. `--keep-names` keeps the names
-  for debugging, so traps and profiles show function names.
-- A missing or failing `wasm-opt` is an error in replay mode.
-  `--post-optimize none` exists to inspect replay's raw output; shipped
-  replay artifacts do not use it.
-
-On-demand output drops the name section too, unless `--keep-names` is given.
+The instrumenter scans its output and declares every Wasm feature it uses in
+`target_features` (`src/target_features.rs`). The generated code's needs depend
+on the input (atomic guards for shared memories, GC codecs only for GC
+references), so the declaration is derived, not listed.
 
 ### On-demand resume
 
-`--resume on-demand`, the default, emits capture code only: no replay preamble, gates,
-landing dispatch, frame-restore helpers or resume thunks, and its call
-helpers make the call without a replay branch. Nothing re-enters a
-function, so the body keeps its own control flow inside one `block` and one
-`try_table`, its returns stay returns, and the save follows it. A saved
-frame leaves through a helper shared by every function with the same result
-types, which unwinds to the caller or, when frame storage ran out at this
-frame, resumes it in place (below). Only a function with shadow-stack
-scratch needs more, to release the scratch on every way out. The program
-imports its
-frame storage from the
-[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
-extension and none of the replay frame imports. The output carries the
-capability bit
-`WPK_FORK_CAP_ON_DEMAND_RESUME`, a `kandelo.wpk_fork.resume_map` section
-that tells `crates/fork-resume` how to generate the code that resumes saved
-frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
-frame payload, which a forking process reads without copying the map. It
-has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
-host takes no replay resume-table slots for it. It exports its globals,
-tables, memories and tags by index, except globals that only hold an address
-(a `GOT` slot or a constant) and that no activation body uses: a C++ library
-has tens of thousands of those. It also exports a function that returns any of
-its functions by index
-([`kandelo.fork-functions.v1`](program-extensions.md#fork-functions-version-1)),
+An instrumented program saves its call stack when it forks. It carries the code
+that saves its frames, and a map. When a stack has to be resumed, Kandelo
+generates the code that continues it. Nothing re-enters a function of the
+program, so its body keeps its own control flow inside one `block` and one
+`try_table`, its returns stay returns, and the save follows it.
+
+A saved frame leaves through a helper shared by every function with the same
+result types, which unwinds to the caller or, when frame storage ran out at this
+frame, resumes it in place (below). Only a function with shadow-stack scratch
+needs more, to release the scratch on every way out.
+
+The output has a `kandelo.wpk_fork.resume_map` section that tells
+`crates/fork-resume` how to generate the code that resumes saved frames, and a
+12-byte `kandelo.wpk_fork.resume_header` with the largest frame payload, which a
+forking process reads without copying the map. It exports its globals, tables,
+memories and tags by index, except globals that only hold an address (a `GOT`
+slot or a constant) and that no activation body uses: a C++ library has tens of
+thousands of those. It also exports a function that returns any of its functions
+by index ([`kandelo.fork-functions.v1`](program-extensions.md#fork-functions-version-1)),
 through which the host gets the functions generated code calls and names the
 function references a fork saves. WHY a function: a table is filled in every
 instance, and each thread is one. The function picks one of about √n others,
 which return about √n functions each, so a lookup compiles only two small
-functions (`crates/fork-resume/src/lookup.rs`). It also adds three
-memory accessors (load i32, load i64 and copy), which the resume map names.
+functions (`crates/fork-resume/src/lookup.rs`). The output has three more memory
+accessors (load i32, load i64 and copy), which the resume map names.
 Generated code reaches program memory only through them and the bodies it
 copies, never with loads or stores of its own. The resume map
-names where each call that can fork ends in the instrumented code, so the mode
-runs no post-optimizer and refuses any `--post-optimize` level other than
-`none`.
+names where each call that can fork ends in the instrumented code, so nothing may
+change that code afterwards.
 
 The code that puts a frame's operands back on the stack is the instrumenter's
 own, and the generator copies it. The map does not say where it starts,
@@ -2180,10 +1809,8 @@ the output's indices and with the functions it added,
 and exports the globals it adds under the resume export names. It rewrites the accessors' memory accesses like any other
 source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
-about groups (`crates/shared-memory-instrument/src/resume.rs`). An
-on-demand side module's translation (`--side-module`) carries its map the
-same way. On-demand mode does not support legacy exception handling on the
-fork path.
+about groups (`crates/shared-memory-instrument/src/resume.rs`). A
+side module's translation (`--side-module`) carries its map the same way.
 
 [Guest-local continuations](../sdk/kandelo/continuation) resume on demand
 too, one function at a time. A resume brings back only the innermost saved
@@ -2226,13 +1853,13 @@ forked child, a vfork child and a new pthread are new instances with an
 empty table, so each starts its own map, and a vfork child leaves the one in
 its parent's memory alone. References are different: a frame saves one as an
 index into its instance's own table, and no instance can hand a reference to
-another. A vfork child can resume a continuation that holds one, but in
-either mode the provider ends the child with `SIGABRT` when a continuation
+another. A vfork child can resume a continuation that holds one, but the
+provider ends the child with `SIGABRT` when a continuation
 suspends in it holding a reference, and the parent finds that continuation
 finished.
 
 Functions of `dlopen`ed side modules can be on a continuation's stack when it
-suspends. A side module that resumes on demand imports the program's
+suspends. An instrumented side module imports the program's
 continuation storage beside the host's fork storage
 ([`kandelo.continuation-library.v1`](program-extensions.md#continuation-library-version-1)),
 and one global that every module of the process shares, the capture kind, says
@@ -2245,20 +1872,17 @@ not return into an unmapped library. The host ends the process with an error
 if it has yet to generate that frame's function; otherwise the function runs
 against memory the module no longer owns.
 
-This needs both modules to resume on demand. If the program or the side module
-was built with `--resume replay`, the module's frames can go only to the
-host's fork storage, which only a fork opens. The host refuses the first such
-frame and ends the process with an error naming the module
-(`forkOnlyFrameStorage`). The module's functions may still run between
-suspends. An uninstrumented module would leave the suspended stack without a
-trace, so `dlopen` refuses one in a program that has continuations.
+A module built without the interface can save its frames only in the host's fork
+storage, which only a fork opens. The host refuses the first such frame outside a
+fork and ends the process with an error naming the module. An uninstrumented
+module would leave the suspended stack without a trace, so `dlopen` refuses one
+in a program that has continuations.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
-the process keeps running, as in replay mode, but without replaying. The
-host keeps room for one more frame at the end of the active chunk: the
-node header plus the largest payload, which the resume header records
-and the generator checks against the map. If the next chunk cannot be mapped, the frame being saved takes
-that room and `reserve` returns its payload address with bit 0 set. The
+the process keeps running. The host keeps room for one more frame at the end of
+the active chunk: the node header plus the largest payload, which the resume
+header records and the generator checks against the map. If the next chunk
+cannot be mapped, the frame being saved takes that room and `reserve` returns its payload address with bit 0 set. The
 frame saves and commits as usual, then calls
 `__kandelo_fork_resume_in_place_v1`. The host seals the capture as an
 aborted fork, restores the program's globals, generates continuations for
@@ -2269,9 +1893,8 @@ JavaScript frame off the resumed stack and works for any result type. The
 leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
 so they return normally.
 
-[Fork sinks](#fork-sinks-and-compiler-facts) work the same way. The sink
-analysis runs in both modes. A sink saves and commits its frame, then calls
-the same import, and the host, finding storage intact, forks
+[Fork sinks](#fork-sinks-and-compiler-facts) work the same way. A sink saves and
+commits its frame, then calls the same import, and the host, finding storage intact, forks
 (`completeCapturedFork`) instead of failing the capture. In the parent
 the entry resumes the sink and the frames below it, the leaf returns the
 child's pid, and the sink returns to its uninstrumented callers. The next
@@ -2279,10 +1902,9 @@ fork in the same call of the sink is made by that generated code, which
 tail-calls its own replacement: a sink that forks in a loop keeps one
 generated frame on the stack, not one for each fork. A child
 whose outermost frame is a sink starts at that frame's generated code, and
-if the sink returns, the host fails the process, as replay's
-`wpk_fork_resume_sink` does, because the frames above it were never
-captured. On-demand output lists its sinks in `kandelo.wpk_fork.boundaries`
-for that check and exports no `wpk_fork_resume_sink`.
+if the sink returns, the host fails the process, because the frames above it
+were never captured. The output lists its sinks in
+`kandelo.wpk_fork.boundaries` for that check.
 
 The kernel carries the generator as a Wasm module (host adapter 62). The
 process Worker keeps the program bytes for the process's lifetime, and the
@@ -2314,11 +1936,10 @@ vfork child resumes from the parked parent's frames without consuming
 them, and the parent resumes from the same frames after the child's exec
 or _exit.
 
-A stack may cross dlopened side modules built with `--resume on-demand`:
-the program calls into a library, which forks or calls back into the
+A stack may cross dlopened side modules: the program calls into a library, which forks or calls back into the
 program, which forks. Each module instance is an activation with its own
 frame storage, so the journal records which instance committed each frame.
-The Worker keeps each on-demand instance's module, bytes and exports while
+The Worker keeps each instance's module, bytes and exports while
 it is loaded (`ForkResumePrograms`). One generated module resumes the whole
 stack: it numbers the stack's programs by first appearance, imports each
 one's functions and resume entities from `program.<k>`, and walks each
@@ -2331,12 +1952,15 @@ means the same in every Worker of the kernel, and modules for stacks that
 cross a library are shared like any other. Two instances of the same bytes
 on one stack are still two programs of it, each with its own chain and
 cursor. `dlclose` drops the Worker's modules for stacks that cross the
-library. A stack that crosses both replay and on-demand activations fails
-its resume loudly, because neither kind can resume the other's frames.
+library.
 
 One generator serves the whole kernel, in its own Worker
 (`host/src/program/fork-resume-service.ts`), so generating never delays another
-process's syscalls. A process or thread Worker connects at its first need:
+process's syscalls. It starts at the computer's first fork. A browser fetches its
+script already while the computer starts, so a page that has lost the network
+since can still fork (`host/src/kernel/browser/fork-resume-service.ts`). That
+holds as long as the browser keeps what it fetched, as for the script of the
+program Workers; a private window of WebKit does not keep this one. A process or thread Worker connects at its first need:
 it hands one end of a new `MessageChannel` and a small shared response
 buffer to the kernel worker, which starts the generator Worker if none
 runs and passes them on. A Worker that needs a module posts its stack and
@@ -2371,12 +1995,6 @@ the generator's memory use. The generator works on one frame at a time and
 keeps only the code of the others, so many frames of a large function, as
 in a fork deep inside an interpreter, need little more than one.
 
-The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
-part of the program digest. Package installation and the hosts accept it
-only beside the `kandelo.fork-resume.v1` declaration, so replay and
-on-demand programs install and run side by side. See the
-[design](plans/2026-12-18-on-demand-fork-resume-design.md).
-
 Package installation determines side-module roles from the exact Wasm
 custom sections. A `dylink.0` string in executable data, such as LLVM's
 object-format support, does not require continuation instrumentation.
@@ -2391,11 +2009,10 @@ describe in `kandelo.wpk_fork.gc_codec`.
 
 `--debug-map` reads linked DWARF line information before the transform
 removes it. It records the actual emitted ranges of source operations,
-then passes a standard source map through the final Binaryen optimization.
-A map rather than DWARF carries lines through preparation because Binaryen
-moves a source map through every pass, while its `wasm-opt` aborts on DWARF
-5 (versions 133 and 134). The host reads only this compact map, bound to the code it
-describes.
+and stores a compact source map instead of DWARF. With `--pre-optimize`,
+Binaryen carries the map through its passes; it cannot carry the DWARF, as its
+`wasm-opt` aborts on DWARF 5 (versions 133 and 134). The host reads only this
+map, bound to the code it describes.
 The flag fails if the input has no usable DWARF; `--keep-names` separately
 retains function names. `--debug-map-if-present` uses available line
 information but accepts absent or empty line tables; present malformed or
@@ -2440,12 +2057,9 @@ after further transformations. Ordinary preparation removes an old embedded
 map rather than copying stale locations.
 
 Source operations lowered to semantic helper calls retain their call-site
-locations. Generated helper bodies, activation setup/replay and surrounding
+locations. Generated helper bodies, activation setup and surrounding
 table/segment bookkeeping remain unmapped. Overlapping conflicting DWARF
-locations remain unresolved. Optimization can remove functions. When a map is requested, the final
-Binaryen pass disables function inlining: otherwise it can replace a mapped
-source call with an unmapped generated helper body. Other optimizations still
-run, and earlier compiler inlining is unchanged.
+locations remain unresolved.
 
 **Inlined functions.** The map also records which functions the compiler
 inlined. From DWARF's inlined-subroutine entries, preparation gives each
@@ -2468,238 +2082,12 @@ permission to read host files. The source-map reader covers linked DWARF 4
 and 5 line tables, including separate compilation units.
 
 `tests/debug_lines.rs` checks actual Node frame offsets from compiled C and
-Rust before/after native instrumentation and optimization, plus failure
+Rust before and after native instrumentation, plus failure
 before destination replacement. The shared worker consumes these maps for
 [Rust backtraces](rust-target.md#source-diagnostics-and-backtraces), using the
 [versioned stack capture interface](program-extensions.md), and the Rust
 debugger (`scripts/debug-rust.ts`) uses them to set source-line breakpoints
 and step by line. They cannot show inlined frames or local variables.
-
-## Dispatch schemes
-
-Every fork-path function uses **one of two dispatch shapes**, chosen by the
-tool per-function based on call-site topology:
-
-| Scheme                       | When picked                                                                                                                                                                                                                                                                                                                       | How replay reaches the resumed call                                                                                                                                                                                            |
-|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| switch-dispatch (top-level)  | Every fork-path call lives at the function's top level. Top-level operand-stack carryovers (values pushed before the call's args and consumed after — common in LLVM `*(sp+K) = call(...)` patterns) are absorbed via per-call spill locals (sub-commit 2.4c). Pure scalar call-argument tails can be replayed instead of spilled. | A top-level `br_table` over the `_wpk_fork_call_index` replay cursor, gated by `state >= REWINDING`, jumps directly to the matching `$POST_K` label for ordinary or abort replay (a single landing uses a `br_if`, or nothing when no code precedes it). The chunks between calls run only on the NORMAL fall-through path; carryover spill locals are reloaded in the post-call, followed by spilled or replayed call args. |
-| switch-dispatch (nested)     | Some fork-path calls live inside `Block` / `IfElse` / `Loop` / `TryTable` bodies. Sub-commits 2.5/2.6 made this scheme cover: direct-call carryovers at any nesting depth (2.5c), nested-Loop-with-carryover (2.5c side benefit), multi-value-params SubRegion bodies via body-input-param prespill (2.6c). Pure scalar direct-call args and condition-only `IfElse` carryovers can be replayed instead of spilled. | Cascading `POST_K` blocks plus a per-region `br_table` route ordinary or abort replay through each enclosing instruction's own dispatch — see [Nested per-block switch-dispatch](#nested-per-block-switch-dispatch). For multi-value-params bodies, the body's input params are pre-spilled at body entry and reloaded inside POST_0 to bridge the `Simple(None)` POST_K typing. |
-
-Both shapes share:
-
-- The state machine, exported ABI, and save-buffer header.
-- The per-function frame layout (header + scalar locals).
-- Activation-owned tagged-catch arm and scalar payload state.
-- Catch-handler reconstruction by throwing the saved static tag.
-
-Switch-dispatch avoids the need for per-call gating: no chunk before the
-chosen `POST_K` runs on REWIND, so non-fork-path calls and side-effect ops
-in those chunks never re-execute by construction. The previous Phase 4g
-side-effect gating and Phase 4c non-fork-path call gating are no longer
-needed.
-
-`streaming::FrameBuilder` plans original calls, operand carryovers and
-region ranges. The emitter in `streaming/continuation/dispatch.rs` uses that
-function-local plan to route replay through each enclosing region.
-
-Indirect calls (`call_indirect`) are treated as fork-path landings when they
-may dispatch to a fork-path-reachable callee in the same table with the same
-signature. Discovery is table-aware: active element segments populate their
-own table, passive segments count only for tables that can receive them via
-`table.init`, and declared segments do not count as table initializers.
-
-Indirect and reference discovery runs to a fixed point without a dispatch-hop
-cap. Function-body decoding remains local; compact module summaries retain
-the edges needed for closure.
-
-## Per-function replay
-
-A function-local plan records each fork-reaching call's original byte offset,
-live scalar/reference state, operand carryovers and enclosing region range.
-Normal execution performs the original call. Unwind captures one activation
-and propagates the private unwind tag; rewind restores the captured state and
-routes directly to that call's continuation. The selected return value enters
-the original post-call code without repeating earlier side effects.
-
-Top-level and nested regions share this mechanism. Pure scalar argument
-suffixes can be materialized again; mutable inputs, carried operands and
-reference identities use captured values. Scalar codec sharing changes helper
-placement, while each activation keeps its own payload and exact catch selector.
-
-Current executable examples live in `tests/streaming_dispatch.rs`,
-`tests/streaming_frames.rs`, `tests/streaming_catches.rs` and their standalone
-Node replay fixtures. The original design plan remains a historical record;
-its former whole-module emitters and guard-dispatch examples are not current
-implementation APIs.
-
-## Nested per-block switch-dispatch
-
-Functions with nested fork calls use the same region-based dispatch as entry
-calls. The plan retains each region's source operands and landing ranges, so
-replay enters the captured region without repeating preceding side effects.
-
-### 1. Cascading POST blocks per region
-
-The function-local frame planner and continuation emitter
-split each fork-bearing region into chunks separated by **landings**. A
-landing is one of:
-
-- **DirectCall** — a direct fork-path `Call` or any `CallIndirect` at this
-  seq's level. Same shape as classic switch-dispatch.
-- **SubRegion** — a `Block` / `Loop` / `TryTable` whose body is
-  fork-bearing. The enclosing instruction is preserved verbatim and the
-  per-region `br_table` lands the function-level `call_idx` *just before*
-  it; the sub-region's own internal dispatch (built bottom-up by recursive
-  invocation of the same transform) routes the rest of the way.
-- **SubRegionIfElse** — an `IfElse` whose `then` and/or `else` branches are
-  fork-bearing. Both branch ranges are recorded so the cond rewrite (below)
-  can pick the active branch on REWIND.
-
-The function-level `br_table` maps each `call_idx` to either a direct
-`POST_K` (top-level call) or a `POST_J_ENTER` label positioned right before
-a sub-region landing. Sub-regions then dispatch internally via their own
-`br_table` over the call_idxs that fall in their range.
-
-### 2. IfElse cond rewrite via `select`
-
-The standard top-level `POST_K` block has type `Simple(None)` (0 → 0).
-That's incompatible with an `IfElse` landing because the chunk preceding
-the IfElse has to leave the original cond on the stack. The default fix:
-
-- At the end of the chunk inside `POST_K`, spill the original cond into a
-  freshly-allocated i32 local, `cond_swap_local`.
-- After `POST_K` closes, synthesize a replacement cond using a wasm
-  `select`:
-
-```wat
-;; chunk leaves orig_cond on the stack, then:
-local.set $cond_swap         ;; spill — handled by emit_chunk_tail_for_landing.
-end                          ;; close POST_K (Simple(None) is satisfied).
-
-;; post-landing sequence — re-create cond for the IfElse:
-push force_flag              ;; 1 if active call_idx in THEN's range, else 0.
-local.get $cond_swap         ;; re-push orig_cond.
-push (state >= REWINDING)    ;; ordinary or abort replay
-select                       ;; (is_rewind ? force_flag : orig_cond)
-if (then ...) (else ...)     ;; original IfElse, untouched.
-```
-
-`force_flag` discrimination:
-
-- only THEN has fork-path calls → `i32.const 1`
-- only ELSE → `i32.const 0`
-- both branches → range-membership test on THEN's call_idx range
-  (`call_idx - then_lo <= then_hi - then_lo`, unsigned), reading the
-  `_wpk_fork_call_index` replay cursor. The normal path selects the value
-  away; reading the global touches no memory, whereas the earlier
-  `*(_wpk_fork_buf + 0) + 4` load dereferenced address zero during ordinary
-  execution.
-
-On NORMAL the rewritten cond evaluates to `orig_cond`, preserving the
-program's semantics. On REWIND it forces entry into whichever branch
-contains the active call_idx, regardless of `orig_cond`. This avoids
-re-evaluating the original cond expression during REWIND — important when
-that expression has side effects or reads state that may diverge between
-parent NORMAL and child/parent REWIND.
-
-When the original condition is produced by a pure scalar suffix such as
-`local.get $depth; i32.eqz`, the suffix is removed from the NORMAL chunk and
-replayed in the post-landing sequence instead of allocating `cond_swap_local`
-or a frame-backed carryover local. If the condition is not pure, or if an
-`IfElse` landing also needs extra carryover values below the condition, the
-spill-local path above remains the fallback.
-
-### 3. Carryover-spilling at SubRegion + DirectCall landings
-
-LLVM at -O2 inlines `posix_spawn` into `main` (and similar patterns
-elsewhere) and emits a single i32 pushed *before* a fork-bearing block
-that's consumed *after* it. The
-`os-test/basic/spawn/posix_spawnattr_setpgroup` -O2 fixture is the
-canonical instance:
-
-```wat
-local.get 0           ;; push __errno_location() — the carryover.
-block (result i32)    ;; the block contains kernel_fork.
-  ... kernel_fork wrap ...
-end
-local.tee 1
-i32.store             ;; consumes both: *errno_location = posix_spawn_rc.
-```
-
-`POST_K` is `Simple(None)` (0 → 0), so the chunk before the SubRegion can't
-leave anything on the stack. The fix is to spill the carryover into a
-fresh **frame-resident** local at the chunk tail, then reload it BEFORE
-the enclosing instruction runs (sub-commit 2.6a — push-before order
-replaces the earlier push-after + tmp-result-juggle):
-
-- `CarryoverPlan` holds `spill_locals: Vec<(LocalId, ValType)>`, ordered
-  deepest-stack-first. All locals are appended to the function's frame so
-  they get serialized on UNWIND and restored on REWIND, matching every
-  other scalar user local.
-- `emit_chunk_tail_for_landing` pops each value off the operand stack via
-  `local.set`, top-of-stack-first, into the spill locals. Net stack effect
-  of the chunk inside `POST_K`: 0 → 0, satisfying `POST_K`'s type.
-- The post-landing sequence pushes spill_locals[0..] back onto the stack
-  in order BEFORE emitting the enclosing instruction. The SubRegion's
-  type-params (at the top of the post-push stack) are consumed by the
-  instruction; any extra carryover beneath stays intact and ends up below
-  the SubRegion's result on exit — matching the original semantics WITHOUT
-  needing a tmp_result_local juggle.
-
-The same machinery applies to **DirectCall landings inside nested seqs**
-(sub-commit 2.5b/c). At each fork-path call site inside a non-entry seq,
-per-call carryover spill locals (allocated from
-`compute_nested_carryover_types`, keyed by call_idx) round-trip the
-carryover values across UNWIND/REWIND.
-
-The SubRegion spill list is computed by `analyze_subregion_spill_types`
-(sub-commit 2.6a; replaces the older `analyze_carryover_depths`), which
-tracks the typed operand stack as `Vec<Option<ValType>>` and reports the
-full list of values to spill per landing — covering both the SubRegion's
-declared type-params AND any extra carryover above them on the parent
-stack. The current analyser covers scalar, vector, reference/GC, direct,
-indirect, and `call_ref` producers as well as multi-value structured-control
-parameters and results. Scalar/vector spill locals join the linked payload;
-reference spills join the landing's process recipe vector.
-
-**Multi-value-params bodies (sub-commit 2.6c).** When a SubRegion is a
-multi-value `Block`/`Loop`/`TryTable` whose body uses its declared input
-params, the cascading POST_K blocks can't expose those params to inner
-chunks (POST_K is `Simple(None)`, so the wasm validator forbids reading
-from outside its scope). The fix: at body entry, pre-spill the params to
-fresh function-local locals; in POST_0's body (just before chunks[0]
-runs), reload them via prepended `local.get`s. On NORMAL flow the body
-params are saved and reloaded; on REWIND the dispatch br_tables past
-chunks[0], so the LocalGets are skipped — exactly the cases where the
-params would otherwise be needed.
-
-### 4. Pure scalar materialization
-
-Before allocating call-argument or sub-region carryover locals, the transform
-checks whether the values at the landing are produced by a suffix that can be
-replayed from an empty stack. The whitelist is deliberately small:
-
-- scalar constants and scalar `local.get`;
-- non-trapping i32/i64 unary ops such as `eqz`, `clz`, `ctz`, `popcnt`, and
-  integer extends;
-- non-trapping i32/i64 binary arithmetic, bit operations, shifts, rotates, and
-  integer comparisons.
-
-The materialization whitelist excludes calls, memory/table operations, globals,
-reference operations, integer div/rem, floating-point operators,
-`local.set`/`local.tee`, and any instruction that needs stack input from before
-the suffix. A suffix outside that replay-safe optimization is still supported:
-the typed spill/recipe path preserves it instead. This keeps REWIND behavior
-tied to the same post-call/post-landing sequence while avoiding frame locals
-for common compiler shapes like recursive `walk(depth - 1)` arguments and
-`eqz(depth)` branch conditions.
-
-**Function-level analyser invariant.** `walk_seq_for_carryovers`,
-`compute_carryover_types`, and `compute_nested_carryover_types` must determine
-the exact pushed types for every valid producer that reaches a fork landing.
-An unknown slot consumed earlier is irrelevant; an unknown live carryover is an
-instrumenter typing defect to fix, not an accepted source-program limitation.
-There is no guard-dispatch fallback after the mega-PR cleanup.
 
 ## Reference and table-state ownership
 
@@ -2720,8 +2108,8 @@ representation is selected by value class:
   Each registry keeps each activation's function lookup, or the catalog table
   of a program built before `kandelo.fork-functions.v1`, from activation
   registration. The numbers it takes are fixed when the module is
-  instrumented. Fork capture, replay, peer-table checkpoints and short table
-  patches share it. Replay looks one function up when it decodes it. The
+  instrumented. Fork capture, the child, peer-table checkpoints and short table
+  patches share it. A child looks one function up when it decodes it. The
   inverse index, which looks every function up, is built on the first non-null
   encode after a membership change, so only a Worker that captures or
   journals pays for it: reading an entry makes the engine create a
@@ -2748,7 +2136,7 @@ Reference-bearing function signatures, `call_ref`/`return_call_ref`, nullable
 and non-null concrete types, reference arguments/results, and reference
 operand-stack carryovers all use those same recipes. A fresh child materializes
 providers first, restores module state second, then consumes continuation
-frames. Capture, successful replay, abort replay, process-image replacement,
+frames. A finished resume, a cancelled capture, process-image replacement,
 and worker teardown clear transaction-local tables so
 instrumentation does not retain stale GC roots.
 
@@ -2816,70 +2204,31 @@ that it joins the two nearest runs of a table, which saves some unchanged pages
 too. A generation-published table journal brings pthread replicas to the
 same state before indirect/table-reference use. The kernel's list of libraries
 first recreates side modules at their exact memory/table bases and registers their
-function catalogs; table-state replay then resolves entries against those
+function catalogs; restoring the table state then resolves entries against those
 fresh functions. The generation in the program's memory is written after the list
 has changed, so a reader never sees a new number and an old list.
 
 ## Catch-handler resume
 
-Catch-handler resume saves a reconstruction recipe, never a parent-instance
-exception reference. Normal handler entry records one function-wide exact
-region/arm selector. A statically tagged scalar arm stores its tag payload in a
-typed scratch union that overlays the maximum active tuple in the linked frame.
-Rewind dispatches inside the same `try_table` body, restores the selected tuple,
-and executes the selected arm's `throw $tag`. Normal Wasm exception dispatch
-reaches the original clause; `CatchRef` receives a new exnref owned by the child
-instance.
+A fork inside a catch handler resumes in the handler, after the call that
+forked. Nothing is thrown again: generated code nests the enclosing constructs
+around the rest of the handler, with their original catch clauses, and goes
+straight there.
 
-Reference-bearing tag payloads, vector payloads, `CatchAll`, `CatchAllRef`, and
-legacy-EH cleanup handlers use the complete-exception codec. The codec retains
-the caught value only for the activation lifetime needed to encode its recipe,
-then reconstructs and throws it inside Wasm during replay. It never asks
-JavaScript to return an `exnref`.
+The values that the handler holds come back as any others do. Scalars are in the
+frame. An exception reference is saved as a recipe, never as a reference of the
+parent's instance: the exception codec of the module that owns the tag makes a
+new exception with the same tag and payload in the child, inside Wasm. It never
+asks JavaScript to return an `exnref`.
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│ Parent execution (before fork)                                     │
-│                                                                    │
-│   try_table (catch_ref $tag $handler):                             │
-│     callee_that_throws()                   ← throws tag X          │
-│   → $handler                                                       │
-│     handler_code                                                   │
-│       fork()                               ← unwind begins here    │
-│       more_handler_code                                            │
-└────────────────────────────────────────────────────────────────────┘
-                        │
-                        │  unwind: save region K, arm A,
-                        │          and scalar tag payload in this frame,
-                        │          drain frames to top.
-                        ▼
-┌────────────────────────────────────────────────────────────────────┐
-│ Child instance created, memory copied, rewind begins               │
-│                                                                    │
-│   main() preamble:                                                 │
-│     state == REWINDING, load our frame                             │
-│                                                                    │
-│   try_table body rewind-throw stub:                                │
-│     state == REWINDING && catch_selector == (K, A) →               │
-│       validate arm A; push saved scalar payload; throw $tag_A      │
-│     ← caught by the original Catch/CatchRef clause; CatchRef       │
-│       creates a fresh child-instance exnref.                       │
-│                                                                    │
-│   handler-level preamble (state still REWINDING):                  │
-│     resume at the fork() call site with return value = child pid 0 │
-│                                                                    │
-│   state := NORMAL, execution continues                             │
-└────────────────────────────────────────────────────────────────────┘
-```
+The frame also records which arm caught last, as an exact region/arm selector,
+and the scalar payload of that arm. Generated code brings both back, so that a
+second fork from the resumed frame saves the same. A new entry of the same `try`
+clears them. An unknown selector, malformed recipe, stale process generation, or
+catalog mismatch traps before child code can use partial state.
 
-Mixed `Catch`/`CatchRef` lists, multiple arms, distinct target labels,
-`CatchAll`/`CatchAllRef`, reference-bearing payloads, recursion, loop re-entry,
-and catches followed by an ordinary merged fork all use the same exact
-activation selector and process recipe graph. An unknown selector, malformed
-recipe, stale process generation, or catalog mismatch traps before child code
-can consume partial state; replay cannot fall back to old instance state. See
-[Fork from a tagged catch](#fork-from-a-tagged-catch) under "Maintainer notes"
-for the implementation.
+Legacy exception handling is not supported on a fork path: instrumentation
+refuses it and names the function.
 
 ## Call-graph discovery
 
@@ -3158,12 +2507,12 @@ its non-null and indexed-probe assumptions.
 ### Guaranteed
 
 - **Call stack.** Every fork-path function's call stack position is
-  serialized as a frame (func_index + call_index) and reconstructed during
-  rewind. The child resumes at the exact call site from which the parent
+  serialized as a frame (func_index + call_index) and rebuilt by generated
+  code. The child resumes at the exact call site from which the parent
   invoked `fork()`.
 - **Scalar user locals.** All i32, i64, f32, f64, and v128 locals on the
-  fork-path are saved to linear memory at unwind and restored at rewind.
-- **Fresh-instance ownership.** Every accepted replay value is either scalar
+  fork-path are saved to linear memory at unwind and restored at the resume.
+- **Fresh-instance ownership.** Every value that a resumed frame needs is either scalar
   activation state in the linked continuation or state rebuilt by an explicit,
   versioned reconstruction owner. Instrumented modules carry
   `FORK_CAP_ACTIVATION_STATE_SAFE`; ABI 43 hosts and artifact guards reject a
@@ -3182,17 +2531,16 @@ its non-null and indexed-probe assumptions.
   fresh activation. Definitely-null references consume no recipe entry.
 - **Mutable reference globals and tables.** KFMS module-state helpers restore
   reference globals, sparse table contents and length, and passive-segment
-  lifetime before frame replay. Process generation fencing keeps pthread
+  lifetime before the first frame resumes. Process generation fencing keeps pthread
   replicas and late dynamic-link consumers coherent.
-- **Exception context.** Frames captured inside a catch handler carry the
-  exact dynamic region/arm selector. Scalar tagged payloads occupy an overlaid
-  maximum-size tuple; reference/vector payloads and untagged catches use a
-  complete-exception recipe. Replay throws inside Wasm so `CatchRef` and
-  `CatchAllRef` receive fresh child-instance exnrefs.
-- **No stale replay roots.** The instrumenter emits none of the historical
+- **Exception context.** A fork inside a catch handler resumes in the handler,
+  and an exception it holds is made again in the child's instance
+  ([catch-handler resume](#catch-handler-resume)).
+- **No stale roots.** The instrumenter emits none of the historical
   `_wpk_fork_*ref_stash` tables. Temporary codec slots, retained caught
   exceptions, and anyref transit entries are cleared
-  on normal completion, successful replay, abort, process-image replacement,
+  on normal completion, a finished resume, a cancelled capture, process-image
+  replacement,
   and worker teardown.
 - **Frame-pressure bounds.** Ordinary reference recipes add no source-function
   local and no bytes beyond the existing 16-byte linked-frame header:
@@ -3200,14 +2548,11 @@ its non-null and indexed-probe assumptions.
   is colored by maximum simultaneously live type tuple rather than static arm
   count. Generated helper-function locals and the process recipe arena are
   outside every ordinary native activation.
-- **Kernel-side-effect calls don't re-fire during REWIND.** Switch-dispatch
-  (the only live scheme post-commit-4) skips the body chunks before the
-  matching `POST_K` entirely on REWIND, so non-fork-path direct calls
-  (`setpgid`, `dup3`, `kill`, `open`, `pipe`, …) and all observable
-  side-effect ops in those chunks run exactly once, on the parent's NORMAL
-  pass. No per-call or per-op gating is needed.
+- **Nothing runs twice.** A resumed function continues after the call that
+  forked. The calls, stores and other side effects before it ran once, in the
+  parent.
 
-### Boundaries outside activation replay
+### Boundaries
 
 - **`makecontext` / `swapcontext` / `getcontext` / `setcontext`.** Userspace
   stack-switching primitives are unsupported and not on any roadmap. See
@@ -3220,73 +2565,19 @@ its non-null and indexed-probe assumptions.
   bytes, malformed recipe metadata, and mixed-version host/module contracts
   fail before execution. They are rebuild inputs, not compatibility modes.
 
-#### Closed since the mega-PR's 2.5/2.6 sub-commits
-
-These were "Not guaranteed" pre-2.5/2.6 but are now absorbed by switch-
-dispatch (top-level or nested):
-
-- ~~**Operand-stack carryovers at DirectCall landings**~~ — sub-commit 2.5c
-  added per-call carryover spilling at direct fork-path call landings.
-- ~~**Multi-value-params Block/Loop/TryTable bodies containing fork-path
-  calls**~~ — sub-commit 2.6c added body-input-param prespill so the
-  cascading POST_K blocks can re-expose params to inner chunks.
-- ~~**Wider carryover shapes at sub-region landings (multi-typed, multi-
-  value)**~~ — sub-commit 2.6a's `CarryoverPlan::spill_locals` Vec
-  generalised the single-i32 MVP to any number of typed slots.
-- ~~**Top-level carryovers with unknown-type producers consumed before the
-  fork call**~~ — sub-commit 9-followup generalised the top-level
-  analyser to `Vec<Option<ValType>>`, mirroring 2.5c's nested policy.
-
-### Side effects during REWIND — no gating needed
-
-Post-commit-4 (2026-05-14), switch-dispatch is the only live dispatch
-scheme. By construction, the body chunks before the chosen `POST_K`
-**never re-execute on REWIND** — the function-level `br_table` jumps
-directly to the matching post-call block, bypassing every preceding
-instruction. This means:
-
-- **Non-fork-path direct calls** in those chunks (libc wrappers for
-  `setpgid` / `dup3` / `open` / `kill` / `pipe`, etc.) never re-fire.
-  Their kernel side effects happen exactly once, on the parent's
-  NORMAL pass. The pre-2.5/2.6 guard-dispatch's `state == NORMAL`
-  gate + frame-saved result locals are no longer needed.
-- **Observable side-effect ops** (`local.set`, `local.tee`,
-  `global.set`, `store` of all widths, `memory.grow` / `memory.fill`
-  / `memory.copy` / `memory.init`, `data.drop` / `elem.drop`,
-  `table.set` / `table.grow` / `table.fill` / `table.init` /
-  `table.copy`, atomic RMW, `atomic.notify`, `throw` / `throw_ref`)
-  in those chunks similarly run only on NORMAL.
-
-The pre-2.5/2.6 Phase 4g side-effect-gating machinery
-(`emit_gated_side_effect`, `side_effect_shape`,
-`emit_gated_non_fork_call`) was deleted alongside guard-dispatch in
-commit 4. The historical context — including the
-`local.tee` identity-passthrough bug from the popen-class divergence
-investigation — is preserved in
-`memory/fork-instrument-O2-bug-investigation.md` (external memory).
-
 ## Performance envelope
 
-Linked continuations add three imported host calls per saved activation over a
-complete fork cycle: reserve and commit while unwinding, then next while
-replaying. Each saved activation also carries a 24-byte node header on wasm32
+Saving a frame calls the host twice, to reserve and to commit it. Each saved
+activation also carries a 24-byte node header on wasm32
 or a 32-byte node header on wasm64, rounded together with the payload to an
 8-byte boundary. Each active module continuation uses at least one 64 KiB
 page-rounded anonymous mapping; another mapping is added only when the current
 chunk cannot hold the next complete node. An individual frame larger than a
 Wasm page is allocated in a correspondingly larger page-rounded chunk.
 
-ABORT_UNWINDING adds one i32 local and a result-typed restart-loop guard to each
-transformed function, a zero-reservation branch at each fork-path call site,
-two control exports, and a 16-byte root-prefix selector. This code executes
-only on replay checks or allocation failure; ordinary execution adds the local
-and loop structure but does not allocate continuation memory.
-
-The module-format fixed cost is three imports, two abort exports, plus the
-24-byte `kandelo.wpk_fork.linked_frames` descriptor and normal Wasm section/name
-encoding. The fixed 60 KiB host-reserved control-region geometry remains in
-place from ABI 42, but it is no longer continuation capacity: only its anchor
-word is used to find the dynamically allocated root chunk.
+Resuming a stack compiles a small module that has one function for each saved
+frame. The kernel's one generator makes it, and a process keeps the modules it
+has compiled by the shape of the stack.
 
 The ABI 43 deferred-signal request flag occupies the channel header, and the
 post-import checkpoint is an ordinary syscall. Neither adds bytes to the
@@ -3299,21 +2590,6 @@ bytes, and additional catch arms do not each allocate a tuple. A scalar catch
 payload can still enlarge that function's frame by the maximum live tuple;
 activation-owned storage is required for recursion and reentrancy correctness
 and replaces the unsafe module-global tuple.
-
-As a narrow size check, instrumenting the P-10 deep-recursion fixture from the
-same 27,886-byte raw Wasm produced 50,873 bytes with the ABI 41 instrumenter
-and 52,330 bytes with the ABI 42 linked-frame instrumenter: 1,457 additional
-bytes (2.86%). This is one small fixture, not a general application-size
-claim; the fixed import/metadata cost and the number of transformed call sites
-change the percentage substantially between programs.
-
-Using the same dev-shell compiler invocation on 2026-07-21, the current P-10
-source produced a 27,608-byte raw module. Commit `a4789e2c6` (linked frames
-before abort recovery) instrumented it to 52,052 bytes; ABORT_UNWINDING
-instrumented the identical raw input to 58,370 bytes. The recovery state
-machine therefore added 6,318 bytes (12.14%) to this instrumented fixture.
-P-10 deliberately creates a very large conservative fork-path closure, so this
-is a stress-fixture result rather than a general package-size estimate.
 
 Performance comparisons must use the fork-heavy benchmark suites with
 `npx tsx benchmarks/run.ts --rounds=3` on both the Node.js and browser hosts.
@@ -3363,13 +2639,13 @@ recursion deep enough overflows any fixed native stack. The continuation
 machinery already serializes a chain of activations into linear memory and
 re-enters them, so it could also bound engine stack use. A depth check would
 unwind the oldest activations into linear memory before the engine stack runs
-out, continue on a fresh engine stack, and replay those activations as the
+out, continue on a fresh engine stack, and resume those activations as the
 newer ones return. That would give the same depth on every engine and tier,
 limited by memory instead of the engine stack.
 
 It is not implemented. It would need: a cheap depth or stack-remaining
 measure at function entry; unwinding that keeps the newest activations
-running instead of unwinding to the root; replay that resumes an activation
+running instead of unwinding to the root; generated code that resumes an activation
 at its return point with the callee's results; correct interaction with
 fork, signals, exceptions, `setjmp`/`longjmp` and threads in the same chain;
 and benchmarks for the cost of the entry check on ordinary code. It also
@@ -3378,48 +2654,16 @@ changes the fork continuation contract, so it is ABI surface (see
 
 ## Maintainer notes
 
-### Reasoning about which scheme a function uses
+### Finding out how a function resumes
 
-When a real-world program misbehaves during fork, the first triage step is
-to identify which switch-dispatch shape the offending function uses:
-
-```bash
-wasm-tools print "$BIN" | awk '/^\s+\(func [^;]*main/{found=1} found{print}' | head -200
-```
-
-A replay preamble `if (state >= REWINDING) ... end` followed by a `loop`
-whose body opens the function's landing blocks means switch-dispatch is
-active. A dispatch with several landings is
-`block (state < REWINDING; br_if 0) (global.get $_wpk_fork_call_index) br_table`;
-a region with one landing instead begins its landing block with
-`state >= REWINDING; br_if <landing>`, and a region whose landing has nothing
-before it needs no dispatch at all. A historical
-`block $unwind_save` followed by per-call `(state == NORMAL || (REWINDING &&
-call_idx == K))` if-elses means an old guard-dispatch binary is being
-inspected, not current PR output.
-
-To distinguish top-level switch-dispatch from nested switch-dispatch,
-look inside the enclosing instructions: nested switch-dispatch emits the
-same dispatch shapes inside any
-fork-bearing `block` / `loop` / `if` / `try_table`, plus a `select`
-rewriting any fork-bearing IfElse's condition afterwards. Impure IfElse
-conditions also show a `local.set $cond_swap_local` at the end of the
-preceding chunk; pure condition suffixes are replayed at the post-landing
-instead. Top-level switch-dispatch has only the function-level dispatch and
-never touches a sub-region's body.
-
-Carryover-spilling at a SubRegion landing shows up as a pair of fresh
-i32 locals (recorded in the function's frame): the chunk inside `POST_K`
-ends with `local.set $spill_local`, and after the enclosing instruction
-the post-landing sequence emits `local.get $spill_local` (and, when the
-enclosing instr returns an i32, a brief juggle through `tmp_result_local`).
-
-Nested dispatch, carryover and materialization coverage lives in
-`tests/streaming_dispatch.rs`, `tests/streaming_frames.rs` and their Node
-replay fixtures. Add regressions there or in
-`host/test/fork-instrument-coverage.test.ts`
-depending on whether the bug is a tool-level transform issue or an end-to-end
-host/runtime issue.
+`crates/fork-resume` generates the code. Its tests compare the resume of a
+function with its original run; add a regression to
+`crates/fork-resume/tests/scenarios.rs` when a shape of code resumes wrongly, to
+`crates/fork-instrument/tests/resume_node.rs` when references, exceptions or a
+real engine are involved, and to `host/test/fork-instrument-coverage.test.ts`
+for an end-to-end host or runtime issue. `wasm-tools print` of the instrumented
+program shows a function's original code inside the wrapper that saves its
+frame.
 
 ### Running tests
 
@@ -3436,7 +2680,7 @@ cargo test -p fork-instrument --target "$HOST_TARGET"
 
 The random-WAT fuzzer generates `try_table` programs on a fork path, validates
 native output with wasmparser and checks deterministic instrumentation. Node
-and browser execution suites separately exercise replay semantics.
+and browser execution suites separately exercise resumed programs.
 
 ```bash
 scripts/run-fork-instrument-fuzz.sh                 # default 10 000 iters
@@ -3457,74 +2701,18 @@ transferable value even if it happens to fix same-instance recursion.
 
 Support for a new reference shape extends one of two complete designs:
 
-1. Encode every value needed by replay as versioned activation-owned bytes in
+1. Encode every value needed by the resume as versioned activation-owned bytes in
    the linked continuation, then reconstruct the reference deterministically
    in the child.
 2. Name an explicit host reconstruction owner, version its recipe, and prove
    Node, browser, pthread, and side-module parity.
 
-Add a positive fresh-instance replay test that would fail if the parent
+Add a positive fresh-instance test that would fail if the parent
 module's globals or tables were consulted, plus malformed/version-mismatch
 tests for the ownership contract. A valid source shape is not converted into
 an instrumentation rejection merely because its reconstruction provider is
 new work. Update the capability contract and bump the ABI if the accepted
 artifact surface or reconstruction format changes.
-
-### Extending side-effect coverage
-
-There is no live side-effect gating path after guard-dispatch removal. If a
-new wasm opcode can appear before a fork-path call, add coverage that proves
-the containing switch-dispatch shape skips that opcode on REWIND. Existing
-examples are the S-01..S-08 host fixtures plus the WAT-level table-operation
-tests in `crates/fork-instrument/tests/coverage_wat.rs`.
-
-### Fork from a tagged catch
-
-`Catch` arms unwrap the thrown exception's operand tuple at handler entry.
-`CatchRef` arms additionally push an instance-local exnref. Neither reference
-identity nor module scratch is available in a fresh child, so both forms replay
-from activation-owned selectors and typed recipes.
-
-The implementation adds that path without accessing continuation memory during
-ordinary catch execution:
-
-1. **Static discovery (`NativeCatchPlan::discover`).** Walk each fork-path function
-   and collect every `Catch`, `CatchRef`, `CatchAll`, and `CatchAllRef` arm's
-   tag when present, target label, exact catch-list index, kind, and operand
-   types. Legacy `try` handlers are normalized to the same modern-EH control
-   representation. This plan has no runtime addresses or activation state.
-2. **Activation allocation.** Allocate one function-wide exact-arm selector
-   and a typed operand-scratch union sized by maximum simultaneous use.
-   Scalar `CatchRef` forwarding uses one short-lived nullable exnref scratch;
-   complete-exception arms retain only the liveness-colored recipe roots
-   required at a fork landing.
-3. **Frame ownership.** Header word `+8` stores the selector. Scalar payload
-   types overlay one maximum-size frame range; reference/vector payloads are
-   edges in the process recipe graph. Each recursive or reentrant activation
-   therefore owns a distinct recipe without cost proportional to static arm
-   count.
-4. **Capture.** A generated block records the incoming tuple or complete
-   exception and exact selector, then restores the original handler stack.
-   Short-lived forwarding scratch is cleared before user code; retained recipe
-   roots are cleared by transaction completion or abort.
-5. **Replay.** The catch emitter dispatches on the restored selector.
-   Scalar arms push their tuple and execute `throw` with the original tag.
-   Complete-exception arms materialize and throw inside Wasm. The original
-   clause then reconstructs its payload and, for reference clauses, a fresh
-   child-local exnref. An unknown selector traps instead of consulting old
-   instance state.
-
-The lifetime boundary is load-bearing: a catch can run before any fork or
-after a prior continuation has been released. Its normal capture path must
-therefore never dereference `_wpk_fork_buf`.
-
-C-08/C-09 verify the transformed funcref/externref catch shapes. The Node
-`catch-ref-fresh-worker` test and Chromium continuation gate additionally
-execute non-null funcref and nullable externref payloads through `CatchRef` in
-new process Workers; the child calls the reconstructed funcref and receives a
-fresh child-local exnref. The module-exception and GC-codec suites
-separately cover vector payloads. Together these gates prove that catch operands use typed recipes
-rather than being misclassified as scalars or placed in a module-static table.
 
 ## See also
 

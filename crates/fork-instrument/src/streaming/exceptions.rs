@@ -71,7 +71,8 @@ pub struct NativeExceptionCodec {
     memory: u32,
     pointer: ValType,
     scratch: u32,
-    replay: u32,
+    /// Decoded exceptions, by the host's cache index.
+    decoded: u32,
     limits: ExceptionCodecLimits,
 }
 
@@ -199,7 +200,7 @@ impl NativeExceptionCodec {
             shared: false,
         };
         let scratch = module.table(table(Some(1)), None)?;
-        let replay = module.table(table(None), None)?;
+        let decoded = module.table(table(None), None)?;
         let index = |ordinal| {
             first_function
                 .checked_add(ordinal)
@@ -240,7 +241,7 @@ impl NativeExceptionCodec {
             memory,
             pointer,
             scratch,
-            replay,
+            decoded,
             limits,
         })
     }

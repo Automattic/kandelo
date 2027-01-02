@@ -6,42 +6,25 @@ pub const STATE_NORMAL: i32 = 0;
 
 pub const STATE_UNWINDING: i32 = 1;
 
+/// Between `wpk_fork_rewind_begin` and `wpk_fork_rewind_end`, which hosts call
+/// one after the other: no function of the program runs in this state.
 pub const STATE_REWINDING: i32 = 2;
 
-pub const STATE_ABORT_UNWINDING: i32 = 3;
+/// Bytes after the saved globals in a capture's prefix that nothing uses.
+///
+/// WHY they stay: `fixed_prefix_size` of the linked-frame descriptor counts
+/// them, and hosts reserve what it says.
+pub const PREFIX_TAIL_SIZE: u32 = 16;
 
-pub const ABORT_SELECTOR_SIZE: u32 = 16;
-
-/// Names for the runtime globals and exported control functions.
+/// Names of the runtime's imports and exported control functions.
 /// Centralized so the rest of the crate doesn't hardcode spellings.
 pub mod names {
-    pub const GLOBAL_STATE: &str = "_wpk_fork_state";
-    pub const GLOBAL_BUF: &str = "_wpk_fork_buf";
-    pub const GLOBAL_CALL_INDEX: &str = "_wpk_fork_call_index";
-    pub const GLOBAL_FRAME: &str = "_wpk_fork_frame";
-
     pub const EXPORT_UNWIND_BEGIN: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_UNWIND_BEGIN;
     pub const EXPORT_UNWIND_END: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_UNWIND_END;
     pub const EXPORT_REWIND_BEGIN: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_REWIND_BEGIN;
     pub const EXPORT_REWIND_END: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_REWIND_END;
-    pub const EXPORT_ABORT_BEGIN: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_ABORT_BEGIN;
-    pub const EXPORT_ABORT_END: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_ABORT_END;
     pub const EXPORT_STATE: &str = wasm_posix_program_abi::abi::WPK_FORK_EXPORT_STATE;
 
-    pub const IMPORT_FRAME_RESERVE: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_RESERVE;
-    pub const IMPORT_FRAME_COMMIT: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_COMMIT;
-    pub const IMPORT_FRAME_NEXT: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_NEXT;
-    pub const IMPORT_FRAME_PEEK: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_PEEK;
-    /// `kandelo.fork-tables.v1`: the module owns its resume table and reaches
-    /// Wasm-GC transit slots through functions, so it imports no tables.
-    pub const IMPORT_FORK_TABLES_MODULE: &str =
-        wasm_posix_program_abi::program_extensions::fork_tables_v1::MODULE;
-    pub const IMPORT_RESUME_PEEK: &str =
-        wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_PEEK;
-    pub const EXPORT_RESUME_TABLE: &str =
-        wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_TABLE_EXPORT;
-    /// The older imported resume table, still recognized in input modules.
-    pub const IMPORT_RESUME_TABLE: &str = wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE;
     pub const IMPORT_REFERENCE_VECTOR_BEGIN: &str =
         wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN;
     pub const IMPORT_REFERENCE_VECTOR_APPEND: &str =

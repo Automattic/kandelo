@@ -28,7 +28,7 @@ impl NativeCatchPlan {
     }
 
     /// Open wrappers outside the source try and return its retargeted clauses.
-    /// The caller emits the returned try before emitting the replay guard.
+    /// The caller emits the returned try before emitting the entry reset.
     pub(crate) fn emit_prefix(
         &self,
         region: RegionId,
@@ -72,7 +72,15 @@ impl NativeCatchPlan {
         Ok(Instruction::TryTable(original_type, Cow::Owned(catches)))
     }
 
-    pub(crate) fn emit_replay_guard(
+    /// At the start of a try region: forget the region's previous catch.
+    ///
+    /// WHY the arm that throws, though no program code runs while the state is
+    /// `STATE_REWINDING` and so nothing reaches it: it threw the saved exception
+    /// again when a function re-entered its own frames. Generated code goes
+    /// straight to the code after the saved call instead. Without the arm and
+    /// the test the code of every function with a catch would change, which is
+    /// a change of its own.
+    pub(crate) fn emit_entry_reset(
         &self,
         region: RegionId,
         layout: &FrameLayout,
@@ -120,9 +128,9 @@ impl NativeCatchPlan {
         output.instruction(&Instruction::Unreachable);
         output.instruction(&Instruction::Else);
         // A fresh lexical entry supersedes this try's previous catch. Keeping
-        // it across a loop backedge makes fork replay throw the old exception
-        // on every iteration instead of reaching its saved call. Preserve an
-        // enclosing/different try's selector and recipe until it is replaced.
+        // it across a loop backedge would save the old exception with later
+        // frames. Preserve an enclosing/different try's selector and recipe
+        // until it is replaced.
         output.instruction(&Instruction::I32Const(0));
         layout.emit_set(selector, output, limit)?;
         if let Some(exception) = self.retained_exception {

@@ -11,12 +11,12 @@ pub enum OperandMaterialization {
     /// Bottom-to-top virtual/physical locals. Capture pops in reverse order.
     Spill(Vec<LocalKey>),
     /// Remove this suffix from its normal chunk and reissue at the landing.
-    Replay(Range<usize>),
+    Reissue(Range<usize>),
 }
 impl OperandMaterialization {
     pub fn chunk_end(&self, original_end: usize) -> usize {
         match self {
-            Self::Replay(span) => span.start,
+            Self::Reissue(span) => span.start,
             _ => original_end,
         }
     }
@@ -55,11 +55,11 @@ impl OperandMaterialization {
                     layout.emit_get(key, output, limit)?;
                 }
             }
-            Self::Replay(span) => {
+            Self::Reissue(span) => {
                 for instruction in body
                     .instructions
                     .get(span.clone())
-                    .context("invalid operand replay span")?
+                    .context("invalid operand span")?
                 {
                     if let Operator::LocalGet { local_index } = instruction.operation {
                         layout.emit_get(LocalKey(local_index), output, limit)?;
@@ -68,7 +68,7 @@ impl OperandMaterialization {
                     }
                     ensure!(
                         output.byte_len() <= limit,
-                        "operand replay exceeds output budget"
+                        "operand restore exceeds output budget"
                     );
                 }
             }
@@ -95,7 +95,7 @@ pub(super) fn plan(
     }
     if pure_allowed {
         if let Some(span) = pure_suffix(body, frame, chunk, types, budget)? {
-            return Ok(OperandMaterialization::Replay(span));
+            return Ok(OperandMaterialization::Reissue(span));
         }
     }
     Ok(OperandMaterialization::Spill(
@@ -111,7 +111,7 @@ pub(super) fn plan(
 
 /// Every allowed operator has exactly one output. Walking its expression
 /// backwards determines the only closed suffix with the requested outputs.
-/// This avoids the oracle's repeated forward simulations of overlapping tails.
+/// This avoids repeated forward simulations of overlapping tails.
 fn pure_suffix(
     body: &FunctionIr<'_>,
     frame: &FrameBuilder,
@@ -187,7 +187,7 @@ pub(super) fn reference_inputs(
                 }
             }
         }
-        OperandMaterialization::Replay(span) => {
+        OperandMaterialization::Reissue(span) => {
             for index in span.clone() {
                 budget.step(1)?;
                 if let Operator::LocalGet { local_index } = body.instructions[index].operation {

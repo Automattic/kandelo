@@ -227,8 +227,8 @@ impl NativeExceptionCodec {
                 body.emit([
                     Instruction::I32Const(0),
                     Instruction::RefNull(RefType::EXNREF.heap_type),
-                    Instruction::TableSize(self.replay),
-                    Instruction::TableFill(self.replay),
+                    Instruction::TableSize(self.decoded),
+                    Instruction::TableFill(self.decoded),
                 ])?;
             }
             _ => unreachable!(),

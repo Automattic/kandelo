@@ -24,6 +24,11 @@ import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/shared/kernel
 
 const defaultArtifactModuleState = vi.hoisted(() => ({ loads: 0 }));
 vi.mock("../src/vfs/opfs-file-reference", () => ({ referenceOpfsFile: async () => ({ path: ["probe.vfs"] }) }));
+// Resolves once the script of the Worker that makes resume code is there.
+const forkResumeScript = vi.hoisted(() => ({ fetched: Promise.resolve() }));
+vi.mock("../src/kernel/browser/fork-resume-service", () => ({
+  fetchBrowserForkResumeServiceScript: () => forkResumeScript.fetched,
+}));
 vi.mock("../src/owner/browser/kernel-default-artifacts", () => {
   defaultArtifactModuleState.loads += 1;
   return {
@@ -284,6 +289,25 @@ describe("BrowserComputer", () => {
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
+  });
+
+  it("has started only when the script for the first fork is there", async () => {
+    const script = Promise.withResolvers<void>();
+    forkResumeScript.fetched = script.promise;
+    try {
+      const BrowserComputer = await loadBrowserComputer();
+      const kernel = new BrowserComputer();
+      let started = false;
+      const start = kernel.start({ from: Uint8Array.of(1), kernel: new ArrayBuffer(1) }).then(() => { started = true; });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      MockWorker.instances[0]!.simulateMessage({ type: "ready" });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(started).toBe(false);
+      script.resolve();
+      await start;
+    } finally {
+      forkResumeScript.fetched = Promise.resolve();
+    }
   });
 
   it("routes scalar snapshot progress only to its live export request", async () => {

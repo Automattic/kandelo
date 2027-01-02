@@ -4,11 +4,11 @@ Compile-time instrumentation for POSIX `fork()` support in wasm
 binaries.
 
 Reads a wasm binary. Identifies every function on the transitive call
-path to a named async import (by default `kernel.kernel_fork`). Rewrites
-those functions with save/restore machinery so the kernel's host code
-can unwind the wasm call stack to linear memory, create a child wasm
-instance, copy memory, and rewind the child back to the `fork()` call
-site.
+path to a named async import (by default `kernel.kernel_fork`). Adds code to
+those functions that saves their frames, so the kernel's host code can unwind
+the wasm call stack to linear memory, create a child wasm instance and copy
+memory. The output carries a resume map, from which `crates/fork-resume`
+generates the code that continues the saved frames after the `fork()` call.
 
 Replaces our prior use of Binaryen's `--asyncify` pass. Designed to
 handle new-EH (`try_table`) output, `call_indirect` on fork paths, and
@@ -48,7 +48,7 @@ and reconstructs reference locals/carryovers, typed GC graphs, complete
 exceptions, mutable reference globals, tables, and dynamic-link activations
 from versioned process-owned recipes in copied linear memory. It emits no
 module-static reference stash. `Catch`, `CatchRef`, `CatchAll`, and
-`CatchAllRef` replay through fresh-instance exceptions. Engine proposal
+`CatchAllRef` are rebuilt as exceptions of the fresh instance. Engine proposal
 availability, stale ABI artifacts, and userspace stack-switching primitives
 are documented as platform boundaries in
 `docs/fork-instrumentation.md`.
@@ -76,12 +76,10 @@ HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 cargo test -p fork-instrument --target "$HOST_TARGET"
 ```
 
-## Fuzzing (Phase 6 gate)
+## Fuzzing
 
-The random-WAT fuzzer instruments each valid input with native, validates its
-output with wasmparser and checks deterministic instrumentation. Per design
-§5.4, ≥10 000 iterations must complete with zero validator failures before
-Phase 6 catch-handler resume is declared shippable.
+The random-WAT fuzzer instruments each valid input, validates the output with
+wasmparser and checks that instrumentation is deterministic.
 
 Prerequisites: `cargo install cargo-fuzz` (one-time; requires nightly, which `rust-toolchain.toml` already pins).
 

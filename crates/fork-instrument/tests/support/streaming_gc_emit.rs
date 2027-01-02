@@ -85,7 +85,7 @@ impl FunctionTransform for Provider {
     }
     fn emit_helper(&mut self, ordinal: u32, limit: usize) -> anyhow::Result<Function> {
         match ordinal {
-            0..7 => self.runtime.emit_control(ordinal, limit),
+            n if n < self.first_constructors => self.runtime.emit_control(ordinal, limit),
             n if n < self.first_gc => {
                 self.constructors
                     .emit_helper(n - self.first_constructors, &self.plan, limit)

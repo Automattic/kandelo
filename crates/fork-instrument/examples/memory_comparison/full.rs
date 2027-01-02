@@ -1,4 +1,4 @@
-//! Measure the complete post-optimize=none CLI path. Measurements
+//! Measure the complete CLI path. Measurements
 //! include input snapshot, transform, feature declaration, independent Wasm
 //! validation, output snapshot and atomic publication. No input is executed.
 use super::{PEAK, physical_peak};

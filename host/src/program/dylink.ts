@@ -304,8 +304,6 @@ export interface DylinkForkActivationRequest {
   readonly displayName: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
-  /** Generated code resumes the frames that a fork saves of it. */
-  readonly resumesOnDemand: boolean;
   /** The library's number for `fork`, in every Worker of the process. */
   readonly activationId: number;
   /** The process has the library already, and only this Worker lacks it. */
@@ -739,7 +737,6 @@ function loadLibrary(
         displayName: options.path(name),
         module,
         moduleBytes: wasmBytes,
-        resumesOnDemand: facts.resumesOnDemand,
         activationId: recordGeneration,
         known: place !== undefined,
       });

@@ -1092,84 +1092,56 @@ The program digest does not include any of these adapter details.
 
 ## Fork continuation tables version 1
 
-Module `kandelo.fork-tables.v1` lets a fork-instrumented module import no
-tables. Older fork instrumentation imported two: the resume table
-`env.__wpk_fork_resume_table` (funcref) and the Wasm-GC transit table
-`env.__wpk_fork_ref_gc_transit` (anyref). Imported tables take the lowest
-table indices, so the program's own function table moved from index 0 to 2.
-Some engines compile `call_indirect` through a nonzero table much more
-slowly; Chromium's baseline tier made every C function-pointer call in an
-instrumented program pay for it. With this interface the program's
-function table keeps its index.
+Module `kandelo.fork-tables.v1` gives a fork-instrumented module the host's
+Wasm-GC transit slots, through which a fork saves references to GC objects.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `__kandelo_fork_resume_peek_v1` | `(i32) -> i32` | Slot of the next replay frame's resume thunk, or 0 |
 | `__kandelo_fork_gc_transit_get_v1` | `(i32) -> anyref` | Read one Wasm-GC transit slot |
 | `__kandelo_fork_gc_transit_set_v1` | `(i32, anyref) -> ()` | Write one Wasm-GC transit slot |
 
-The peek's argument is a diagnostic type index, as for the older
-`env.__wpk_fork_resume_peek`. A module importing the peek must export one
-32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
-maximum. The returned slot indexes that table. The host grows it and keeps
-every slot identical to the process-wide resume table, so a slot names the
-same thunk in every main and side module of the Worker. The host may leave
-a slot empty until the peek first returns it. A thunk may belong
-to another module because replay can resume a side module's frame from the
-main program's transport, and the reverse. A module imports only the
-functions it calls: one without Wasm-GC state has no transit imports.
+These are functions because an imported table takes the lowest table index, so
+the program's own function table would move from index 0. Some engines compile
+`call_indirect` through a nonzero table much more slowly; Chromium's baseline
+tier made every C function-pointer call in an instrumented program pay for it.
+A GC reference never crosses the JavaScript boundary: the host's fixed provider
+module exports both functions.
 
-The transit accessors read and write the same host-owned slots that the
-older form imports as a table. The host's fixed provider module exports both the
-table and the accessors, so a GC reference never crosses the JavaScript
-boundary in either form. Slot contents and their transaction lifetime are
-unchanged.
-
-The instrumenter emits this form for every module it instruments. Hosts still
-read the older form, which no build produces. Admission refuses a module that
-mixes the `env` resume table, peek or transit table with this interface,
-imports an unknown name or signature, or imports the peek without the
-exported table. A host without the interface refuses the module before
-instantiation.
+A module without Wasm-GC state has no such imports. Admission refuses an
+unknown name or signature, and a host without the interface refuses the module
+before instantiation. Program ABI 57 removed a third function, the resume peek,
+and the table that it needed.
 
 ## Fork resume version 1
 
-Module `kandelo.fork-resume.v1` declares a program whose saved fork frames
-are resumed by code the host generates, not by replay code compiled into
-the program (`wasm-fork-instrument --resume on-demand`, the default; see
-[on-demand resume](fork-instrumentation.md#on-demand-resume)).
-The program saves its frames as a replay program does, but never reads them
-back, so it imports its frame storage from this module and none of the
-replay imports. The pointer is i32 for memory32 and i64 for memory64; a
-wide program's frame nodes hold 64-bit links, so its payload starts 32 bytes
-into the node instead of 24.
+Module `kandelo.fork-resume.v1` is where a module that can fork saves its
+frames. Code that the host generates resumes them
+([on-demand resume](fork-instrumentation.md#on-demand-resume)); the program
+never reads them back. Every module that `wasm-fork-instrument` gives fork
+support imports all three functions. The pointer is i32 for memory32 and i64
+for memory64; a wide program's frame nodes hold 64-bit links, so its payload
+starts 32 bytes into the node instead of 24.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
+| `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
 
-The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
-and `env.__wpk_fork_frame_commit` mean for a replay program, except for
-bit 0. The host keeps room for that last frame in every capture, so every
-module importing this interface must import the resume-in-place function.
-A fork sink, a function whose fork child never returns to its caller,
-calls it after committing its own frame instead of continuing the unwind,
-as a replay program calls `env.__wpk_fork_boundary`. The frame calls the
-stored entry, whose type is `() -> R` for its function's results `R`, and
-returns its results; the fork returns its result, `-ENOMEM` when storage
-ran out
+The host keeps room for one last frame in every capture. A fork sink, a
+function whose fork child never returns to its caller, calls the
+resume-in-place function after committing its own frame instead of continuing
+the unwind. The frame calls the stored entry, whose type is `() -> R` for its
+function's results `R`, and returns its results; the fork returns its result,
+`-ENOMEM` when storage ran out
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
-A program with sinks lists them in `kandelo.wpk_fork.boundaries`, as a
-replay program does, but has no `wpk_fork_resume_sink` entry, so each
-record's sink entry case is `0xffffffff`.
+A module with sinks lists them in `kandelo.wpk_fork.boundaries`.
 A module importing this interface must also:
 
 - export a 32-bit funcref table named `__kandelo_fork_resume_in_place`
   with at least one slot;
 - carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
-  `kandelo.wpk_fork.capabilities` section, which no other program may claim;
+  `kandelo.wpk_fork.capabilities` section, which no other module may claim;
 - carry exactly one `kandelo.wpk_fork.resume_map` section, in
   the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`.
   It names
@@ -1184,8 +1156,6 @@ A module importing this interface must also:
   [`kandelo.fork-functions.v1`](#fork-functions-version-1);
 - have one process memory, memory32 or memory64.
 
-It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
-`peek`, or `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`.
 Admission refuses a module that breaks any of these rules, imports an
 unknown name or signature, or claims the capability bit without importing
 this interface. A host without the interface refuses the module before
@@ -1227,8 +1197,7 @@ with the tables, which do not import this.
 
 Module `kandelo.continuation-resume.v3` declares a program that suspends the
 SDK's [guest-local continuations](../sdk/kandelo/continuation) and leaves the
-code that resumes them to the host (`wasm-fork-instrument --resume on-demand`,
-the default). The resume code brings back one saved function at a time: the
+code that resumes them to the host. The resume code brings back one saved function at a time: the
 innermost one first, and each caller when control returns to it
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)). Functions of
 `dlopen`ed side modules can be on a stack that suspends, so a request says
@@ -1267,8 +1236,8 @@ the map format that every module has now.
 ## Continuation library version 1
 
 Module `kandelo.continuation-library.v1` declares a wasm32 side module whose
-functions a guest-local continuation of the program can suspend. Every side
-module instrumented to resume on demand declares it. The module saves its
+functions a guest-local continuation of the program can suspend. Every
+instrumented wasm32 side module declares it. The module saves its
 frames in the program's continuation storage or, for a fork, in the host's,
 and `__kandelo_continuation_library_kind_v1` says which.
 
@@ -1297,14 +1266,9 @@ The module's resume map sets `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
 and names these imports where a program's map names its own functions. The
 constants are in `crates/program-abi/src/program_extensions.rs`.
 
-A program without continuations and one built with `--resume replay` do not
-export the functions. The host then binds a
-kind that stays zero and functions that nothing calls, so the module still
-loads, and forks as before. If a continuation of such a program does suspend
-in the module, the module asks for the host's fork storage outside a fork,
-and the host ends the process with an error naming it. A program built with
-`--resume replay` exports only the kind, which tells `dlopen` that the
-program has continuations and must not load an uninstrumented module.
+A program without continuations does not export the functions. The host then
+binds a kind that stays zero and functions that nothing calls, so the module
+still loads, and forks as before.
 
 ## Shared-memory execution and private growth
 

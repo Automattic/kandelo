@@ -936,7 +936,7 @@ fn a_thread_starts_as_any_other_does() {
     let start = [tid, 37, 91, 0x17000, 0x13000, CHILD_WORD, PARENT_WORD];
     assert_eq!(core::array::from_fn(|at| field(5 + at) as u32), start);
     let state = proc.get_thread(tid).unwrap();
-    assert_eq!((state.slot, state.entry), (Some(field(0) as u32), Some((37, 91))));
+    assert_eq!(state.slot, Some(field(0) as u32));
     assert_eq!(clone_word(&mut f, PARENT_WORD, None), tid);
     // What its Worker gets of the group's memory is its own.
     assert_eq!(descriptor.receipt, thread);
@@ -1056,7 +1056,7 @@ fn a_program_takes_along_what_its_threads_had() {
 }
 
 #[test]
-fn a_child_of_a_thread_goes_on_in_that_threads_function() {
+fn a_child_of_a_thread_goes_on_in_that_threads_slot() {
     let mut f = clone_fixture();
     let (thread, _) = make_thread(&mut f);
     let main = f.parent;
@@ -1066,7 +1066,7 @@ fn a_child_of_a_thread_goes_on_in_that_threads_function() {
     let (reply, made, _) = fork_again(&mut f, Ok(()));
     assert_eq!(reply.errno, 0);
     let root = made.unwrap().root.unwrap();
-    assert_eq!((root.function, root.argument, root.address as u32 + 0x2_0000), (37, 91, channel));
+    assert_eq!(root.address as u32 + 0x2_0000, channel);
     // Its own children go on there as well.
     assert_eq!(f.process.table.get(made.unwrap().child).unwrap().thread_root, Some(root));
     assert_eq!(f.process.table.get(main.pid).unwrap().thread_root, None);

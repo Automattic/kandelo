@@ -1665,7 +1665,7 @@ const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 /// a separate, re-measured decision: see
 /// tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md and
 /// "Revisit Binaryen's constraint-analysis pass" in
-/// docs/future-improvements.md. fork-instrument's wasm-opt after replay
+/// docs/future-improvements.md. fork-instrument's wasm-opt before
 /// instrumentation carries the same flag (crates/fork-instrument/src/pipeline/optimize.rs).
 ///
 /// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
@@ -2209,8 +2209,6 @@ fn prepare_dynamic_link(
                 module,
                 &options,
                 pipeline::Settings {
-                    optimize: "none",
-                    wasm_opt: std::ffi::OsStr::new("wasm-opt"),
                     keep_names: true,
                     debug_map: false,
                     debug_map_if_present: false,

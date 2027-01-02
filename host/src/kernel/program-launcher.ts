@@ -714,7 +714,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * ended before.
    */
   async #startChild(
-    kind: "fork" | "vfork", { pid, parentPid, forked }: KernelLaunch<Image>, { continuation, root }: ForkLaunch,
+    kind: "fork" | "vfork", { pid, parentPid, forked }: KernelLaunch<Image>, { continuation }: ForkLaunch,
     fresh: FreshProcessMemory, init: Partial<CentralizedWorkerInitMessage>, hooks: StartHooks<Image>,
     borrows?: number,
   ): Promise<boolean> {
@@ -732,8 +732,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         isForkChild: true,
         forkBufAddr: continuation,
         forkReplayGate: replay.gate,
-        forkChildThreadFnPtr: root?.function,
-        forkChildThreadArgPtr: root?.argument,
         ...init,
       },
       keep: { borrows },
@@ -807,9 +805,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (!place) prepareChannel(memory, layout.channelOffset);
       if (!await this.#startChild("fork", launch, details, { memory, memoryLease, layout, place }, {
         forkMode: PROCESS_FORK_MODE_FORK,
-        // A vfork child's capture root lives in its own slot, not the copied
-        // process anchor (which still names the parked parent's root).
-        forkLaunchRootFromCaller: parent.borrows !== undefined,
       }, {
         // The parent is still parked in fork(): fail the fork itself rather
         // than return a child that never ran.
@@ -846,7 +841,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const after = before && host.memories().live;
     // Its save buffer lies where any thread's does, before its channel.
     const channelOffset = slot.address + PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE * WASM_PAGE_SIZE;
-    const ownPrefix = channelOffset - FORK_SAVE_BUFFER_SIZE, parentControl = parent.channelOffset - FORK_SAVE_BUFFER_SIZE;
+    const parentControl = parent.channelOffset - FORK_SAVE_BUFFER_SIZE;
     const replay = new ForkReplayGateCoordinator(`vfork child pid=${pid}`);
     const forked: Forked<Image> = launch.forked = { parent, replay };
     try {
@@ -855,8 +850,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         forkMode: PROCESS_FORK_MODE_VFORK,
         forkMemoryOwnership: "borrowed",
         forkOwnerControlAddr: parentControl,
-        forkPrivatePrefixAddr: ownPrefix,
-        forkPrivatePrefixBytes: slot.prefixBytes,
         forkScratchAddr: slot.address,
         forkScratchBytes: slot.scratchBytes,
       }, {
@@ -866,7 +859,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
               `mode=1 parent=${parentPid} child=${pid} memory_identity=${image.memory === memory ? "same" : "distinct"
               } live_memory_delta=${after.memories - before.memories} alias_delta=${after.users - before.users
               } parent_channel=${parent.channelOffset} child_channel=${channelOffset} owner_control=${parentControl} `
-              + `child_prefix=${ownPrefix} scratch=${slot.address}`);
+              + `scratch=${slot.address}`);
           }
           forked.touched = true;
           lifecycle.traceVforkMechanism("child_may_access_memory", `parent=${parentPid} child=${pid}`);

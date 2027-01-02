@@ -9,7 +9,7 @@ pub trait NativeSourceHooks: Reencode {
     /// source instructions are emitted in order with no continuation code.
     fn begin_plain_function(&mut self, _body: &FunctionIr<'_>) {}
     /// A lowered source operation's exact emitted range. Generated activation
-    /// setup, replay and helper bodies do not call this hook.
+    /// setup and helper bodies do not call this hook.
     fn record_source_range(
         &mut self,
         _source: &SourceInstruction<'_>,
@@ -31,8 +31,8 @@ pub trait NativeSourceHooks: Reencode {
         output.instruction(&instruction);
         Ok(())
     }
-    /// The resume record of an on-demand activation whose body was just
-    /// emitted; `function` is its original index.
+    /// The resume record of an activation whose body was just emitted;
+    /// `function` is its original index.
     fn record_activation_resume(
         &mut self,
         _function: u32,
@@ -84,7 +84,7 @@ impl<T: NativeSourceHooks> ContinuationHooks for Calls<'_, '_, '_, T> {
         Self::Error: std::error::Error + Send + Sync + 'static,
     {
         if let ReferenceCallKind::Direct(function) = call.kind {
-            if self.catalog.can_replay_lexically(function) {
+            if self.catalog.throws_unwind_itself(function) {
                 let start = output.byte_len();
                 output.instruction(&self.instruction(source.operation.clone())?);
                 self.hooks

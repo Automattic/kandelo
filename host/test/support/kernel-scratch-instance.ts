@@ -214,7 +214,7 @@ function signatures(
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
     kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
     kernel_launch_fork: {
-      parameters: [i32, i32, i32, i64, i64],
+      parameters: [i32, i32, i32, i64],
       result: i64,
     },
     kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },

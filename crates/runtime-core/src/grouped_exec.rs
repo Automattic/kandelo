@@ -207,8 +207,7 @@ pub(crate) mod tests {
     #[test]
     fn admission_judges_the_fork_artifact_contract() {
         let mut f = Fixture::new();
-        // Complete fork-instrumented programs are admitted, whether they carry
-        // their resume code or have it generated on demand.
+        // Complete fork-instrumented programs are admitted.
         for program in [
             &include_bytes!("../../../abi/program-fixtures/v57/echo.wasm")[..],
             include_bytes!("../../../abi/program-fixtures/v57/environment-lifecycle.wasm"),

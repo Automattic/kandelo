@@ -638,15 +638,11 @@ mod tests {
     }
     #[test]
     fn grouped_support_admits_the_fork_tables_extension() {
-        // A fork-instrumented grouped executable owns its resume table and
-        // imports the fork-tables accessors instead of the older env tables.
         let bytes = module(
             &format!(
                 r#"{IMPORT}
-                (import "kandelo.fork-tables.v1" "__kandelo_fork_resume_peek_v1" (func(param i32)(result i32)))
                 (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_get_v1" (func(param i32)(result anyref)))
-                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_set_v1" (func(param i32 anyref)))
-                (table(export "__kandelo_fork_resume_table_v1") 0 funcref)"#
+                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_set_v1" (func(param i32 anyref)))"#
             ),
             &metadata(|_| {}),
         );

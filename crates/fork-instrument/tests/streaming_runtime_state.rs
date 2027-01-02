@@ -6,6 +6,9 @@ use wasm_encoder::{
     reencode::{Error, Reencode},
 };
 
+/// How many helpers the runtime declares before the rewrites'.
+const RUNTIME: u32 = helper_count(false, false);
+
 struct Composed {
     runtime: NativeRuntime,
     state: FrozenStateRewrites,
@@ -47,10 +50,10 @@ impl FunctionTransform for Composed {
         self.state.emit_function(body, &mut self.runtime, limit)
     }
     fn emit_helper(&mut self, helper: u32, limit: usize) -> anyhow::Result<Function> {
-        if helper < 7 {
+        if helper < RUNTIME {
             self.runtime.emit_control(helper, limit)
         } else {
-            self.state.emit_helper(helper - 7, limit)
+            self.state.emit_helper(helper - RUNTIME, limit)
         }
     }
 }
@@ -153,7 +156,7 @@ fn emit(input: &[u8]) -> Vec<u8> {
         )]),
     };
     let first_type = base + runtime.function_declarations().type_count();
-    let first_function = runtime.imports_plan().helper_function_base() + 7;
+    let first_function = runtime.imports_plan().helper_function_base() + RUNTIME;
     let state = StateRewrites::discover(&scan, BTreeSet::from([0]), None, 1024)
         .unwrap()
         .freeze(
