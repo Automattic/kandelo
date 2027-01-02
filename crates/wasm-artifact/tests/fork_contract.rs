@@ -114,9 +114,11 @@ impl Fixture {
             "  (memory 1)\n"
         });
         out.push_str(self.types);
-        for table in [abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
-            out.push_str(&format!("  (table (export {table:?}) 1 funcref)\n"));
-        }
+        out.push_str(&format!("  (table (export {:?}) 1 funcref)\n", fork_resume::IN_PLACE_TABLE));
+        out.push_str(&format!(
+            "  (func (export {:?}) (param i32) (result funcref) unreachable)\n",
+            abi::KANDELO_FORK_FUNCTION_EXPORT
+        ));
         out.push_str(&format!("  (func (export {:?}))\n", abi::INIT_MEMORY_EXPORT));
         for export in abi::KANDELO_FORK_REQUIRED_EXPORTS {
             out.push_str(&format!(

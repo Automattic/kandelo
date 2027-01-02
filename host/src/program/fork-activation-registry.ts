@@ -21,7 +21,6 @@ import {
 import type { ForkCore, ForkCoreModule, ForkCoreReferences, ForkCoreSteps, ForkTableName } from "./fork-core";
 import { tableCatalog, type CatalogedTable } from "./fork-module-imports";
 import {
-  FORK_FUNCTION_CATALOG_EXPORT,
   ForkFunctionCatalog,
   type FunctionLookup,
   moduleFunctions,
@@ -164,7 +163,7 @@ export function forkActivationRegistrationFromInstance(options: {
     activationId,
     instance,
     templateId: copyTemplateId(options.templateId),
-    functions: moduleFunctions(instance, FORK_FUNCTION_CATALOG_EXPORT, "fork module activation"),
+    functions: moduleFunctions(instance, "fork module activation"),
     bootstrap: () => { bootstrap(); },
     exceptionProvider,
   };

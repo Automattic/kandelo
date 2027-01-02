@@ -9,7 +9,7 @@ use kandelo_program_abi::program_extensions::{
     loader_v3 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     memgroup_v1 as memgroup, syscall_submit_v2 as syscall_submit,
     fork_resume_v1 as fork_resume, continuation_resume_v3 as continuation_resume,
-    continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
+    continuation_library_v1 as continuation_library,
     RESERVED_MODULE_PREFIX,
 };
 
@@ -25,7 +25,6 @@ pub const IMPLEMENTED: &[&str] = &[
     fork_resume::MODULE,
     continuation_resume::MODULE,
     continuation_library::MODULE,
-    fork_functions::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
 ];
@@ -95,24 +94,12 @@ fn exports_funcref_table(facts: &ArtifactFacts, name: &str, minimum: u64) -> boo
     }
 }
 
-fn declares_fork_functions(facts: &ArtifactFacts) -> bool {
-    facts.import_descriptors.iter().any(|import| import.module == fork_functions::MODULE)
-}
-
-/// The host gets the functions of a module that declares it from its export.
-fn describe_fork_functions_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
-    let exported = facts.function_export_types.get(fork_functions::LOOKUP);
-    let lookup = exported.is_some_and(|types| {
+/// Whether the host can get the module's functions by their index.
+fn exports_function_lookup(facts: &ArtifactFacts) -> bool {
+    facts.function_export_types.get(kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT).is_some_and(|types| {
         matches!(types.as_slice(), [ty] if matches!(ty.params.as_slice(), [index] if index.code == 0x7f)
             && matches!(ty.results.as_slice(), [found] if found.code == 0x70 && found.heap_type.is_none()))
-    });
-    if !lookup {
-        failures.push(format!(
-            "{} requires the function export {} (i32) -> funcref",
-            fork_functions::MODULE,
-            fork_functions::LOOKUP
-        ));
-    }
+    })
 }
 
 /// What generated resume code needs of a program that declares `module`.
@@ -133,12 +120,10 @@ fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &
             ));
         }
     }
-    if !declares_fork_functions(facts)
-        && !exports_funcref_table(facts, abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, 0)
-    {
+    if !exports_function_lookup(facts) {
         failures.push(format!(
-            "{module} requires one exported 32-bit funcref table {}",
-            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT
+            "{module} requires the function export {} (i32) -> funcref",
+            abi::KANDELO_FORK_FUNCTION_EXPORT
         ));
     }
     if !matches!(facts.memory_pointer_widths.as_slice(), [4] | [8]) {
@@ -218,9 +203,6 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
         ));
     }
     describe_continuation_resume_failures(facts, supported, &mut failures);
-    if supported.contains(&fork_functions::MODULE) && declares_fork_functions(facts) {
-        describe_fork_functions_failures(facts, &mut failures);
-    }
 
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
@@ -260,8 +242,6 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(continuation_resume::function)
         } else if import.module == continuation_library::MODULE {
             Some(continuation_library::function)
-        } else if import.module == fork_functions::MODULE {
-            Some(fork_functions::function)
         } else {
             None
         };
@@ -371,6 +351,11 @@ mod tests {
             assert!(!describe_failures(&facts, &[]).is_empty());
         }
     }
+    fn function_lookup(ty: &str) -> String {
+        let name = kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT;
+        format!(r#"(func (export "{name}") {ty} unreachable)"#)
+    }
+
     fn failures_of_module(body: &str) -> Vec<String> {
         let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
         describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
@@ -460,7 +445,7 @@ mod tests {
         let header = format!(r#"(@custom "{}" "\00")"#, abi::KANDELO_FORK_RESUME_HEADER_SECTION);
         let map = format!(r#"(@custom "{}" "\00")"#, abi::KANDELO_FORK_RESUME_MAP_SECTION);
         let table = |name: &str| format!(r#"(table (export "{name}") 1 funcref)"#);
-        let functions = table(abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT);
+        let functions = function_lookup("(param i32) (result funcref)");
         let sites = table(continuation_resume::SITES_TABLE);
         let failures = |body: &str, supported: &[&str]| {
             let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
@@ -526,15 +511,9 @@ mod tests {
         );
         // Admission counts the sections; the generator reads them.
         let map = format!("{resume_header} {map_only}");
-        let functions = format!(
-            r#"(table (export "{}") 1 funcref) (table (export "{}") 1 funcref)"#,
-            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
-            fork_resume::IN_PLACE_TABLE
-        );
-        let resume_functions_only = format!(
-            r#"(table (export "{}") 1 funcref)"#,
-            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT
-        );
+        let in_place = format!(r#"(table (export "{}") 1 funcref)"#, fork_resume::IN_PLACE_TABLE);
+        let lookup = function_lookup("(param i32) (result funcref)");
+        let functions = format!("{lookup} {in_place}");
         let without_in_place = format!(
             r#"(import "{module}" "{}" (func (param i32) (result i32)))
                (import "{module}" "{}" (func (param i32)))"#,
@@ -553,32 +532,6 @@ mod tests {
         // A host without the extension refuses the program before it runs.
         assert!(!describe_failures(&facts, &[]).is_empty());
 
-        // A function that returns the program's functions replaces the table.
-        let in_place = format!(r#"(table (export "{}") 1 funcref)"#, fork_resume::IN_PLACE_TABLE);
-        let looked_up = |lookup: &str, supported: &[&str]| {
-            let declaration = format!(
-                r#"(import "{}" "{}" (func))"#, fork_functions::MODULE, fork_functions::DECLARATION
-            );
-            let body = format!(
-                "(module {declaration} {imports} {in_place} {lookup} {} {map} (memory 1))",
-                capability(on_demand)
-            );
-            let bytes = wat::parse_str(body).unwrap();
-            describe_failures(&read_artifact_facts(&bytes).unwrap(), supported)
-        };
-        let export = |ty: &str| format!(r#"(func (export "{}") {ty} unreachable)"#, fork_functions::LOOKUP);
-        let lookup = export("(param i32) (result funcref)");
-        assert_eq!(looked_up(&lookup, IMPLEMENTED), Vec::<String>::new());
-        assert!(!looked_up(&lookup, &[module]).is_empty());
-        for refused in [
-            String::new(),
-            export("(param i64) (result funcref)"),
-            export("(param i32) (result externref)"),
-            export("(param i32)"),
-        ] {
-            assert!(!looked_up(&refused, IMPLEMENTED).is_empty(), "{refused}");
-        }
-
         for refused in [
             // The capability bit without the declaration, and the reverse.
             format!("{functions} {} {map}", capability(on_demand)),
@@ -586,7 +539,7 @@ mod tests {
                 "{imports} {functions} {} {map}",
                 capability(abi::KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE)
             ),
-            // No resume map or header, two of either, or no function table.
+            // No resume map or header, or two of either.
             format!("{imports} {functions} {}", capability(on_demand)),
             format!("{imports} {functions} {} {map_only}", capability(on_demand)),
             format!("{imports} {functions} {} {resume_header}", capability(on_demand)),
@@ -598,10 +551,14 @@ mod tests {
                 "{imports} {functions} {} {map} {resume_header}",
                 capability(on_demand)
             ),
-            format!("{imports} {} {map}", capability(on_demand)),
+            // No function lookup, or one of another type.
+            format!("{imports} {in_place} {} {map}", capability(on_demand)),
+            format!("{imports} {in_place} {} {} {map}", function_lookup("(param i64) (result funcref)"), capability(on_demand)),
+            format!("{imports} {in_place} {} {} {map}", function_lookup("(param i32) (result externref)"), capability(on_demand)),
+            format!("{imports} {in_place} {} {} {map}", function_lookup("(param i32)"), capability(on_demand)),
             // No in-place resume import, or no table for its entry.
             format!("{without_in_place} {functions} {} {map}", capability(on_demand)),
-            format!("{imports} {resume_functions_only} {} {map}", capability(on_demand)),
+            format!("{imports} {lookup} {} {map}", capability(on_demand)),
             // Unknown names and signatures.
             format!(
                 r#"(import "{module}" "__kandelo_fork_unknown_v1" (func)) {functions} {} {map}"#,

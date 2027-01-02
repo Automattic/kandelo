@@ -216,8 +216,6 @@ fn still_resumes(output: &[u8]) {
         |_, _, _| Ok(()),
     )
     .unwrap();
-    // The host gets functions by their index in the output.
-    assert_eq!(named.callable, fork_resume::map::Callable::ByIndex);
     let (imported, code) = bodies(output);
     for accessor in named.accessors {
         let body = &code[(accessor - imported) as usize];

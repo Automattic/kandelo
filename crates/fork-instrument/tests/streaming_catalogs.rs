@@ -9,14 +9,14 @@ fn run(input: &[u8], wide: bool, script: &str) {
         .exports
         .iter()
         .filter(|(_, kind, _)| *kind == wasmparser::ExternalKind::Func)
-        .map(|(name, _, index)| format!("{index}\t{name}\n"))
+        .map(|(name, ..)| format!("{name}\n"))
         .collect::<String>();
     let width = if wide { "1" } else { "0" };
-    resume::run(input, 1, script, &[width, &scan.functions.len().to_string(), &exports]);
+    resume::run(input, 1, script, &[width, &exports]);
 }
 
 #[test]
-fn original_functions_keep_their_identity_across_a_fork() {
+fn functions_keep_their_index_across_a_fork() {
     for wide in [false, true] {
         let input = wat::parse_str(
             include_str!("fixtures/streaming_catalogs.wat")

@@ -629,10 +629,6 @@ pub mod abi {
     /// unwinds a capture. With
     /// `KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
     /// without the enter transport and the site runner.
-    /// Then, without `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, the count of functions
-    /// generated code may call and their indices in increasing order, each
-    /// as its gap from the previous index plus one (from zero for the
-    /// first); `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
     /// Then the entry count and the entries in increasing ordinal order.
     /// Each entry holds the gaps of its ordinal and of its function index
     /// from the previous entry's plus one (from zero for the first), the
@@ -676,9 +672,6 @@ pub mod abi {
     /// continuations (`kandelo.continuation-library.v1`). The map names the
     /// module's imports of the program's entities, and no dispatcher.
     pub const KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
-    /// Generated code may call any function, which the host gets from the
-    /// module by its index (`program_extensions::fork_functions_v1`).
-    pub const KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES: u16 = 1 << 3;
     /// How many memory accessors follow the resume map's header.
     pub const KANDELO_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const KANDELO_FORK_RESUME_SLOT_LOCAL: u8 = 0;
@@ -702,22 +695,25 @@ pub mod abi {
     pub const KANDELO_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__kandelo_fork_resume_table_";
     pub const KANDELO_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__kandelo_fork_resume_memory_";
     pub const KANDELO_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__kandelo_fork_resume_tag_";
-    /// A funcref table holding the functions of an on-demand program that
-    /// generated resume code may call, in the order the resume map lists
-    /// them: what the activation bodies call or reference, which includes
-    /// instrumenter helpers and imports as well as source functions, and the
-    /// functions the map names. A program that imports
-    /// `program_extensions::fork_functions_v1` has a function instead.
-    pub const KANDELO_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__kandelo_fork_resume_functions";
+    /// The function `(index: i32) -> funcref` that every module with a resume
+    /// map exports: the module's function with that index in its function
+    /// index space, imports first, or null when it has fewer. The host calls
+    /// it while a fork is captured, so it must have no effect. It gets from it
+    /// the functions that generated code imports, and names function
+    /// references by these indices.
+    ///
+    /// WHY a function and not a table: each instance fills a table when it
+    /// starts. A thread or a forked child is an instance, and few of them
+    /// read it.
+    pub const KANDELO_FORK_FUNCTION_EXPORT: &str = "__kandelo_fork_function";
     /// Imports and exports of a generated resume module. A saved stack can
     /// cross program instances (the main program and side modules); the
     /// module numbers them 0, 1, ... by first appearance on the stack,
     /// outermost first. Instance k's entities come from module
     /// `KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
     /// program's export names above; functions use
-    /// `KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
-    /// `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT`, or by the function's index when the
-    /// map sets `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`. Module
+    /// `KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the function's
+    /// index. Module
     /// `KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
     /// instance, `KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
     /// mutable global of the process memory's pointer type, i32 or i64,

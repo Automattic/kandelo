@@ -14,7 +14,6 @@ import type { TrapImportFailure } from "./process-import-failure";
  * https://github.com/WebAssembly/tool-conventions/blob/main/DynamicLinking.md
  */
 
-import { DECLARATION_IMPORTS } from "./program-extensions";
 import { GroupProcessAddressSpace } from "./process-address-space";
 import { compileGuestModule, retirementImports } from "./retirement-checks";
 import { fillProcessBytes, processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
@@ -649,7 +648,6 @@ function loadLibrary(
     throw new Error(`${name}: refused by the main program's fork contract: it imports ${refused.name}, ${contract.because}`);
   }
   const supportedExtensions = new Set([
-    ...Object.keys(DECLARATION_IMPORTS),
     ...Object.keys(options.programExtensionImports ?? {}),
     ...owner?.activationExtensions ?? [],
   ]);
@@ -832,7 +830,6 @@ function loadLibrary(
 
     // The engine reads each import once, in the order of its declaration.
     const imports: WebAssembly.Imports = {
-      ...DECLARATION_IMPORTS,
       ...options.programExtensionImports,
       ...activation?.extensionImports,
       // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]

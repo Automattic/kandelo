@@ -5,7 +5,6 @@ use kandelo_shared::program_extensions::{
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
     fork_resume_v1 as fork_resume,
     continuation_library_v1 as continuation_library, continuation_resume_v3 as continuation_resume,
-    fork_functions_v1 as fork_functions,
 };
 use kandelo_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -94,9 +93,6 @@ fn render() -> Rendered {
         ("CONTINUATION_LIBRARY_MODULE", continuation_library::MODULE),
         ("CONTINUATION_LIBRARY_ACTIVATION", continuation_library::ACTIVATION),
         ("CONTINUATION_LIBRARY_KIND", continuation_library::KIND),
-        ("FORK_FUNCTIONS_MODULE", fork_functions::MODULE),
-        ("FORK_FUNCTIONS_DECLARATION", fork_functions::DECLARATION),
-        ("FORK_FUNCTIONS_LOOKUP", fork_functions::LOOKUP),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -292,8 +288,8 @@ fn render() -> Rendered {
                 _ => unreachable!("undeclared fork-resume value type"),
             };
             let mut required_exports = vec![serde_json::json!({
-                "name":abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
-                "element":"funcref","table64":false,
+                "name":abi::KANDELO_FORK_FUNCTION_EXPORT,"kind":"function",
+                "params":["i32"],"results":["funcref"],
             })];
             if *name == fork_resume::RESUME_IN_PLACE {
                 required_exports.push(serde_json::json!({
@@ -334,8 +330,8 @@ fn render() -> Rendered {
                 "params":params.iter().map(value).collect::<Vec<_>>(),
                 "results":results.iter().map(value).collect::<Vec<_>>(),
                 "required_exports":[{
-                    "name":abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
-                    "element":"funcref","table64":false,
+                    "name":abi::KANDELO_FORK_FUNCTION_EXPORT,"kind":"function",
+                    "params":["i32"],"results":["funcref"],
                 },{
                     "name":continuation_resume::SITES_TABLE,"kind":"table",
                     "element":"funcref","table64":false,"minimum":1,
@@ -351,20 +347,6 @@ fn render() -> Rendered {
             })
         }));
     }
-    // A function in place of the tables which the interfaces above require.
-    extensions.extend(fork_functions::FUNCTIONS.iter().map(|(name, _, _)| {
-        serde_json::json!({
-            "module":fork_functions::MODULE,"name":name,"kind":"function",
-            "status":"declaration only; never called",
-            "params":[],"results":[],
-            "required_exports":[{
-                "name":fork_functions::LOOKUP,"kind":"function",
-                "params":["i32"],"results":["funcref"],
-            }],
-            "replaces_exports":[kandelo_shared::abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT],
-            "memory64":false,
-        })
-    }));
     // A side module's imports of the program's guest-local continuations. The
     // program exports each under the same name; the host defines the ID.
     extensions.extend(continuation_library::GLOBALS.iter().map(|(name, mutable)| {

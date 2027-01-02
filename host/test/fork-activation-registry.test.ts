@@ -10,24 +10,27 @@ import {
   FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
   FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
 } from "../src/program/fork-activation-registry";
-import { tableFunctions } from "../src/program/fork-function-catalog";
+import { type FunctionLookup, moduleFunctions } from "../src/program/fork-function-catalog";
 
 const PAGE_SIZE = 65_536;
 
 function funcrefTableActivation(): {
   readonly instance: WebAssembly.Instance;
-  readonly functionCatalog: WebAssembly.Table;
+  readonly functions: FunctionLookup;
   readonly mutableTable: WebAssembly.Table;
 } {
   const dir = mkdtempSync(join(tmpdir(), "kandelo-table-patch-"));
   const wat = join(dir, "table-patch.wat");
   const wasm = join(dir, "table-patch.wasm");
   writeFileSync(wat, `(module
-    (table $catalog (export "__kandelo_fork_function_catalog") 2 2 funcref)
     (table $mutable (export "__kandelo_fork_table_3") 2 4 funcref)
     (func $first (result i32) i32.const 17)
     (func $second (result i32) i32.const 29)
-    (elem (table $catalog) (i32.const 0) func $first $second)
+    (elem declare func $first $second)
+    (func (export "__kandelo_fork_function") (param i32) (result funcref)
+      (if (i32.eqz (local.get 0)) (then (return (ref.func $first))))
+      (if (i32.eq (local.get 0) (i32.const 1)) (then (return (ref.func $second))))
+      (ref.null func))
   )`);
   execFileSync("wat2wasm", [wat, "-o", wasm]);
   const instance = new WebAssembly.Instance(
@@ -35,8 +38,7 @@ function funcrefTableActivation(): {
   );
   return {
     instance,
-    functionCatalog:
-      instance.exports.__kandelo_fork_function_catalog as WebAssembly.Table,
+    functions: moduleFunctions(instance, "module"),
     mutableTable: instance.exports.__kandelo_fork_table_3 as WebAssembly.Table,
   };
 }
@@ -209,7 +211,7 @@ describe("ForkActivationRegistry", () => {
     parent.registerActivation({
       ...registration(0, []),
       instance: parentModule.instance,
-      functions: tableFunctions(parentModule.functionCatalog, "parent"),
+      functions: parentModule.functions,
     }, MODULE);
     // A second activation aliases the same physical process Table. The patch
     // target deliberately uses that non-canonical coordinate.
@@ -220,8 +222,8 @@ describe("ForkActivationRegistry", () => {
       } as unknown as WebAssembly.Instance,
     }, MODULE);
 
-    const parentFirst = parentModule.functionCatalog.get(0);
-    const parentSecond = parentModule.functionCatalog.get(1);
+    const parentFirst = parentModule.functions(0);
+    const parentSecond = parentModule.functions(1);
     parentModule.mutableTable.set(0, parentFirst);
     parentModule.mutableTable.set(1, parentFirst);
     const first = parent.captureFuncrefTablePatch(1, 9, 0, 2);
@@ -244,7 +246,7 @@ describe("ForkActivationRegistry", () => {
     child.registerActivation({
       ...registration(0, []),
       instance: childModule.instance,
-      functions: tableFunctions(childModule.functionCatalog, "child"),
+      functions: childModule.functions,
     }, MODULE);
     child.registerActivation({
       ...registration(1, []),
@@ -257,16 +259,16 @@ describe("ForkActivationRegistry", () => {
 
     expect(childModule.mutableTable.length).toBe(4);
     expect(childModule.mutableTable.get(0)).toBe(
-      childModule.functionCatalog.get(0),
+      childModule.functions(0),
     );
     expect(childModule.mutableTable.get(1)).toBe(
-      childModule.functionCatalog.get(0),
+      childModule.functions(0),
     );
     expect(childModule.mutableTable.get(2)).toBe(
-      childModule.functionCatalog.get(1),
+      childModule.functions(1),
     );
     expect(childModule.mutableTable.get(3)).toBe(
-      childModule.functionCatalog.get(1),
+      childModule.functions(1),
     );
     expect(childModule.mutableTable.get(0)).not.toBe(parentFirst);
     expect(changedPages(child, 0, 3)).toEqual([0n]);

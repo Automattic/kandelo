@@ -5,7 +5,7 @@ use wasm_encoder::{
     CodeSection, ElementSection, Elements, ExportKind, ExportSection, Function, FunctionSection,
     ImportSection, Instruction as I, Module, TypeSection, ValType,
 };
-use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
+use kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT as LOOKUP;
 use wasmtime::{Engine, Func, Instance, Store, Val};
 
 /// `count` functions that return their number, then a lookup of the first
@@ -39,7 +39,7 @@ fn module(count: u32, lookup: &Lookup, import: bool) -> Vec<u8> {
     functions.function(0);
     code.function(&returns(count));
     let mut exports = ExportSection::new();
-    exports.export(v1::LOOKUP, ExportKind::Func, lookup.entry());
+    exports.export(LOOKUP, ExportKind::Func, lookup.entry());
     let mut elements = ElementSection::new();
     let returned: Vec<u32> = (0..count + shift).collect();
     elements.declared(Elements::Functions(returned.into()));
@@ -66,7 +66,7 @@ fn found(bytes: &[u8], indices: impl IntoIterator<Item = u32>) -> Vec<Option<i32
     let imports: Vec<_> = module.imports().map(|_| host.into()).collect();
     let instance = Instance::new(&mut store, &module, &imports).unwrap();
     let lookup = instance
-        .get_typed_func::<u32, Option<Func>>(&mut store, v1::LOOKUP)
+        .get_typed_func::<u32, Option<Func>>(&mut store, LOOKUP)
         .unwrap();
     let mut numbers = Vec::new();
     for index in indices {

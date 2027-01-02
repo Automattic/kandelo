@@ -263,11 +263,7 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         Some(c) if c.dispatcher.is_none() => abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS,
         Some(_) => abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS,
     };
-    let by_index = match functions.callable {
-        Callable::ByIndex => abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES,
-        Callable::Table(_) => 0,
-    };
-    out.extend_from_slice(&(flags | by_index).to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
     let mut write = Writer(&mut out);
     for &accessor in &functions.accessors {
         write.u32(accessor);
@@ -277,17 +273,6 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
         let rest = [c.sites, c.cursor, c.restored, c.leave, c.unwind];
         for index in dispatcher.into_iter().flatten().chain(rest) {
             write.u32(index);
-        }
-    }
-    if let Callable::Table(callable) = &functions.callable {
-        write.count(callable.len())?;
-        let mut next = 0u32;
-        for &function in callable {
-            let gap = function
-                .checked_sub(next)
-                .context("resume map callable functions are not in increasing order")?;
-            write.u32(gap);
-            next = function.checked_add(1).context("resume map function overflow")?;
         }
     }
     write.count(activations.len())?;
@@ -490,31 +475,6 @@ pub struct Dispatcher {
 pub struct Functions {
     pub accessors: Accessors,
     pub continuations: Option<Continuations>,
-    pub callable: Callable,
-}
-
-/// How the host gets the functions generated code calls.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Callable {
-    /// From the program's `fork_functions_v1::LOOKUP` export, by index.
-    #[default]
-    ByIndex,
-    /// From its `__kandelo_fork_resume_functions` table, which holds these in
-    /// increasing index order. Programs built before `fork_functions_v1`.
-    Table(Vec<u32>),
-}
-
-impl Functions {
-    /// The number by which the host finds function `function`: its index, or
-    /// its slot in the functions table.
-    pub fn slot(&self, function: u32) -> Option<u32> {
-        match &self.callable {
-            Callable::ByIndex => Some(function),
-            Callable::Table(functions) => {
-                functions.binary_search(&function).ok().map(|slot| slot as u32)
-            }
-        }
-    }
 }
 
 /// Decode and check every entry of a resume map section's contents, in
@@ -528,8 +488,6 @@ pub fn decode_each(
     let mut reader = Reader { data, at: 0 };
     version(&mut reader)?;
     let flags = reader.u16()?;
-    let by_index = flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES != 0;
-    let flags = flags & !abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
     let in_library = flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
     let by_frame = in_library || flags & abi::KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
     ensure!(
@@ -561,21 +519,6 @@ pub fn decode_each(
     } else {
         None
     };
-    let callable = if by_index {
-        Callable::ByIndex
-    } else {
-        let count = reader.count(1)?;
-        let mut callable = Vec::with_capacity(count);
-        let mut next = 0u32;
-        for _ in 0..count {
-            let function = next
-                .checked_add(reader.u32()?)
-                .context("resume map function overflow")?;
-            callable.push(function);
-            next = function.checked_add(1).context("resume map function overflow")?;
-        }
-        Callable::Table(callable)
-    };
     let count = reader.count(MIN_ENTRY)?;
     let mut next = Base::default();
     for _ in 0..count {
@@ -593,7 +536,6 @@ pub fn decode_each(
     Ok(Functions {
         accessors,
         continuations,
-        callable,
     })
 }
 
@@ -776,7 +718,6 @@ mod tests {
         data.extend_from_slice(&version.to_le_bytes());
         data.extend_from_slice(&[0, 0]);
         data.extend_from_slice(&[1, 2, 3]); // accessors
-        data.extend_from_slice(&[4, 1, 0, 0, 3]); // callable: 1, 2, 3, 7
         data.extend_from_slice(rest);
         data
     }
@@ -785,7 +726,6 @@ mod tests {
         Functions {
             accessors: [1, 2, 3],
             continuations: None,
-            callable: Callable::Table(vec![1, 2, 3, 7]),
         }
     }
 
@@ -816,8 +756,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(named, functions());
-        assert_eq!(named.slot(7), Some(3));
-        assert_eq!(named.slot(4), None);
         assert_eq!(
             activations.iter().map(|a| a.ordinal).collect::<Vec<_>>(),
             [0, 3]
@@ -829,8 +767,7 @@ mod tests {
         assert_eq!(activations[1].calls, [133, 139]);
         // Encoding is the inverse.
         assert_eq!(encode(&named, &activations).unwrap(), data);
-        // Calls must come in code order, and activations and callable
-        // functions in increasing order.
+        // Calls must come in code order, and activations in increasing order.
         let mut backwards = activations[1].clone();
         backwards.calls.reverse();
         assert!(alloc::format!("{:#}", encode(&named, &[backwards]).unwrap_err())
@@ -839,12 +776,6 @@ mod tests {
         swapped[1].function = 5;
         assert!(alloc::format!("{:#}", encode(&named, &swapped).unwrap_err())
             .contains("not in function order"));
-        let unsorted = Functions {
-            callable: Callable::Table(vec![3, 1]),
-            ..functions()
-        };
-        assert!(alloc::format!("{:#}", encode(&unsorted, &[]).unwrap_err())
-            .contains("not in increasing order"));
     }
 
     #[test]
@@ -887,7 +818,6 @@ mod tests {
         let named = Functions {
             accessors: [200, 201, 202],
             continuations: None,
-            callable: Callable::Table(vec![0, 7, 11, 200, 201, 202]),
         };
         let data = encode(&named, core::slice::from_ref(&activation)).unwrap();
         let mut decoded = Vec::new();
@@ -1015,20 +945,6 @@ mod tests {
         for flags in [1, frame | library, 1 << 4] {
             assert!(error(&with(flags, &[7, 2, 3, 4, 5])).contains("unknown flags"));
         }
-    }
-
-    /// A program that hands out its functions by index lists none.
-    #[test]
-    fn functions_by_index_are_not_listed() {
-        let by_index = abi::KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
-        let mut data = header(&[]);
-        data.truncate(abi::KANDELO_FORK_RESUME_MAP_HEADER_SIZE + 3);
-        data[6..8].copy_from_slice(&by_index.to_le_bytes());
-        data.push(0); // entries
-        let named = decode_each(&data, |_, _, _| Ok(())).unwrap();
-        assert_eq!(named.callable, Callable::ByIndex);
-        assert_eq!(named.slot(200), Some(200));
-        assert_eq!(encode(&named, &[]).unwrap(), data);
     }
 
     #[test]

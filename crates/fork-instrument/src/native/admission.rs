@@ -14,7 +14,7 @@ fn reserved_export(name: &str) -> bool {
     abi::KANDELO_FORK_REQUIRED_EXPORTS
         .iter()
         .any(|entry| entry.name == name)
-        || name == crate::FUNCTION_CATALOG_EXPORT
+        || name == abi::KANDELO_FORK_FUNCTION_EXPORT
         || name.starts_with(abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX)
         || name.starts_with(abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX)
 }

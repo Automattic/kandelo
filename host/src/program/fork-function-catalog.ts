@@ -7,35 +7,20 @@
  * ordinal)`; after main/side modules are instantiated in the child, the same
  * pair resolves to that instance's fresh function object.
  */
-import { FORK_FUNCTIONS_LOOKUP } from "../generated/program-extensions";
-
-export const FORK_FUNCTION_CATALOG_EXPORT = "__kandelo_fork_function_catalog";
+import { KANDELO_FORK_FUNCTION_EXPORT } from "../generated/abi";
 
 /** A module's function by number, or null when it has fewer. */
 export type FunctionLookup = (ordinal: number) => CallableFunction | null;
 
 /**
- * The functions of `instance` by number: what its lookup export returns, or
- * for a program built before `kandelo.fork-functions.v1`, the entries of its
- * table `table`. The numbers are the module's own, so only another instance
- * of the same module can use them.
+ * The functions of `instance` by number, which its lookup export returns. The
+ * numbers are the module's own, so only another instance of the same module
+ * can use them.
  */
-export function moduleFunctions(instance: WebAssembly.Instance, table: string, label: string): FunctionLookup {
-  const lookup = instance.exports[FORK_FUNCTIONS_LOOKUP];
-  if (typeof lookup === "function") return lookup as FunctionLookup;
-  const entries = instance.exports[table];
-  if (!(entries instanceof WebAssembly.Table)) throw new Error(`${label} has no lookup of its functions and no table ${table}`);
-  return tableFunctions(entries, label);
-}
-
-/** The functions a table holds. A hole is an error, not its end. */
-export function tableFunctions(table: WebAssembly.Table, label: string): FunctionLookup {
-  return (ordinal) => {
-    if (ordinal >= table.length) return null;
-    const value: unknown = table.get(ordinal);
-    if (typeof value !== "function") throw new Error(`${label} has non-function entry ${ordinal}`);
-    return value as CallableFunction;
-  };
+export function moduleFunctions(instance: WebAssembly.Instance, label: string): FunctionLookup {
+  const lookup = instance.exports[KANDELO_FORK_FUNCTION_EXPORT];
+  if (typeof lookup !== "function") throw new Error(`${label} has no lookup of its functions`);
+  return lookup as FunctionLookup;
 }
 
 export interface ForkFunctionRecipe {

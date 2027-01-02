@@ -6,7 +6,7 @@
  * crates/fork-instrument.
  */
 import { describe, expect, it } from "vitest";
-import { ForkFunctionCatalog, tableFunctions } from "../src/program/fork-function-catalog";
+import { ForkFunctionCatalog } from "../src/program/fork-function-catalog";
 import { type ForkReferenceExceptions, ForkReferences } from "../src/program/fork-references";
 import type { ForkCore } from "../src/program/fork-core";
 import {
@@ -42,9 +42,7 @@ function program(memory = new WebAssembly.Memory({ initial: 4 })): Program {
   const functions = new ForkFunctionCatalog();
   const own = [newInstance(), newInstance()].map(({ exports }) => exports.object as CallableFunction);
   own.forEach((value, index) => {
-    const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
-    table.set(0, value);
-    functions.register(index * 7, tableFunctions(table, "module"));
+    functions.register(index * 7, (ordinal) => (ordinal === 0 ? value : null));
   });
   const modules = new Map<number, ForkReferenceExceptions>([0, 7].map((activationId) => [activationId, {
     materialize: (id) => { calls.push(`${activationId} makes ${id}`); },

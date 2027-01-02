@@ -18,7 +18,6 @@
 import { retirementImports } from "./retirement-checks";
 import {
   KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
-  KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
   KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT,
   KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT,
   KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT,
@@ -439,12 +438,12 @@ function programImports(
   label: string,
 ): Record<string, WebAssembly.ImportValue> {
   const exports = program.instance.exports;
-  const functions = moduleFunctions(program.instance, KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: program ${program.key}`);
+  const functions = moduleFunctions(program.instance, `${label}: program ${program.key}`);
   const imports: Record<string, WebAssembly.ImportValue> = {};
   for (const entry of wasmModuleImports(module)) {
     if (entry.module !== moduleName) continue;
     if (entry.name.startsWith(KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
-      // The name holds the function's number.
+      // The name holds the function's index.
       const value = functions(Number(entry.name.slice(KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length)));
       if (value === null) {
         throw new Error(`${label}: program ${program.key} has no function ${entry.name}`);

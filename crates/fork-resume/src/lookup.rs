@@ -2,7 +2,7 @@
 //!
 //! A forked child gets function references as (module, function index), and
 //! generated resume code imports the functions it calls. Both ask the
-//! program's `fork_functions_v1::LOOKUP` export, which returns the function
+//! program's `KANDELO_FORK_FUNCTION_EXPORT`, which returns the function
 //! with that index in the program's function index space, or null past the
 //! end.
 //!
@@ -19,7 +19,7 @@ use alloc::{borrow::Cow, vec::Vec};
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasm_encoder::{BlockType, CodeSection, Elements, Function, HeapType, Instruction as I};
-use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
+use kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT as LOOKUP;
 use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
 
 /// Fewer functions than this in a part save nothing.
@@ -121,11 +121,11 @@ pub fn renumber(module: &[u8]) -> Result<Vec<u8>> {
             Payload::ExportSection(reader) => {
                 for export in reader {
                     let export = export?;
-                    if export.name == v1::LOOKUP {
+                    if export.name == LOOKUP {
                         ensure!(
                             export.kind == ExternalKind::Func,
                             "{} is not a function",
-                            v1::LOOKUP
+                            LOOKUP
                         );
                         entry = Some(export.index);
                     }
@@ -135,7 +135,7 @@ pub fn renumber(module: &[u8]) -> Result<Vec<u8>> {
             _ => {}
         }
     }
-    let entry = entry.with_context(|| alloc::format!("module exports no {}", v1::LOOKUP))?;
+    let entry = entry.with_context(|| alloc::format!("module exports no {}", LOOKUP))?;
     // The export calls its parts in order, and they precede it. A translation
     // may have added calls to functions of its own, which follow.
     let mut parts = Vec::new();

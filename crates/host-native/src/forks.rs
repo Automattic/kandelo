@@ -16,7 +16,7 @@ use fork_resume::Site;
 use process_runtime::{Error, Frame, Kind, Module as ProgramModule, Operation, OutOfBounds, Phase, Step, Width};
 use sha2::{Digest, Sha256};
 use kandelo_shared::abi::{self, extended_syscalls::SYS_EXIT_GROUP, host_intercepted::{SYS_FORK, SYS_VFORK}};
-use kandelo_shared::program_extensions::{fork_functions_v1, fork_resume_v1};
+use kandelo_shared::program_extensions::fork_resume_v1;
 use kandelo_shared::{Errno, Syscall, fork_contract, mmap};
 use wasm_artifact::read_custom_section;
 use wasmtime::{
@@ -342,28 +342,17 @@ fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], val
         results[0] = Val::I32(value);
         Ok(())
     });
-    // Programs built before `fork_functions_v1` have a table.
-    let lookup = match export(&mut store, fork_functions_v1::LOOKUP).ok().and_then(Extern::into_func) {
-        Some(lookup) => Ok(lookup.typed::<u32, Option<Func>>(&store)?),
-        None => Err(export(&mut store, abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT)?
-            .into_table()
-            .context("the program has no lookup of its functions")?),
-    };
+    let lookup = export(&mut store, abi::KANDELO_FORK_FUNCTION_EXPORT)?
+        .into_func()
+        .context("the program has no lookup of its functions")?
+        .typed::<u32, Option<Func>>(&store)?;
     let (own, cursor) = (fork_resume::program_module(0), fork_resume::cursor_import(0));
     let mut imports = Vec::new();
     for import in module.imports() {
         let name = import.name();
         imports.push(if import.module() == own {
             match name.strip_prefix(abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX) {
-                Some(slot) => {
-                    let function = match &lookup {
-                        Ok(lookup) => lookup.call(&mut store, slot.parse()?)?,
-                        Err(table) => {
-                            table.get(&mut store, slot.parse()?).and_then(|entry| entry.as_func().flatten().copied())
-                        }
-                    };
-                    function.context("no such function")?.into()
-                }
+                Some(index) => lookup.call(&mut store, index.parse()?)?.context("no such function")?.into(),
                 None => export(&mut store, name)?,
             }
         } else if name == abi::KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT {

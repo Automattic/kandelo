@@ -41,6 +41,7 @@ import {
   KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
   KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION,
   KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  KANDELO_FORK_FUNCTION_EXPORT,
   KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
   KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS,
   KANDELO_FORK_MODULE_STATE_ARENA_VERSION,
@@ -58,7 +59,6 @@ import {
   INIT_MEMORY_EXPORT,
   KANDELO_FORK_REQUIRED_EXPORTS,
   KANDELO_FORK_REQUIRED_IMPORTS,
-  KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
   KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
   KANDELO_FORK_RESUME_HEADER_SECTION,
   KANDELO_FORK_RESUME_HEADER_SIZE,
@@ -600,6 +600,7 @@ function completeForkWasm(options: {
     internType(requirement.params, requirement.results, exportPointerWidth)
   );
   const abiType = internType([], ["i32"], pointerWidth);
+  const lookupType = internType(["i32"], ["funcref"], pointerWidth);
   const firstDefinedFunction = funcImports.length;
   const capabilityFlags =
     options.capabilityFlags === undefined
@@ -666,18 +667,14 @@ function completeForkWasm(options: {
     globalImports: [...sourceGlobalImports, ...activationGlobalImports],
     tableImports: sourceTableImports,
     tables: [
-      ...[KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map(() => ({
-        elementType: wasmValueType("funcref", pointerWidth),
-        table64: false,
-        minimum: 1,
-      })),
+      { elementType: wasmValueType("funcref", pointerWidth), table64: false, minimum: 1 },
     ],
     tagImports: options.includeUnwindTag === false ? [] : [{
       module: FORK_UNWIND_TAG_IMPORT_MODULE,
       name: FORK_UNWIND_TAG_IMPORT_NAME,
       typeIdx: emptyType,
     }],
-    funcTypes: [...forkTypeIndices, abiType, emptyType],
+    funcTypes: [...forkTypeIndices, abiType, emptyType, lookupType],
     memoryPointerWidths: [options.memoryPointerWidth ?? pointerWidth],
     exports: [
       ...KANDELO_FORK_REQUIRED_EXPORTS.map((requirement, index) => ({
@@ -705,11 +702,8 @@ function completeForkWasm(options: {
           kind: 1 as const,
           index,
         }))),
-      ...[KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, FORK_RESUME_IN_PLACE_TABLE].map((name, index) => ({
-        name,
-        kind: 1 as const,
-        index: sourceTableImports.length + index,
-      })),
+      { name: FORK_RESUME_IN_PLACE_TABLE, kind: 1 as const, index: sourceTableImports.length },
+      { name: KANDELO_FORK_FUNCTION_EXPORT, kind: 0 as const, index: initMemoryFunction + 1 },
     ],
     ...(options.includeNativeStart === true
       ? { startFunctionIndex: initMemoryFunction }
@@ -730,6 +724,7 @@ function completeForkWasm(options: {
         instructions: [0x41, ...sleb128_i32(options.abiVersion ?? ABI_VERSION)],
       },
       { locals: [0], instructions: [] },
+      { locals: [0], instructions: [0xd0, 0x70] }, // ref.null func
     ],
   });
 }

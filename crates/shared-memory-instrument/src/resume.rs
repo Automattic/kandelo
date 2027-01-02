@@ -16,7 +16,7 @@ use fork_resume::map;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use wasm_encoder as enc;
-use kandelo_program_abi::{abi, program_extensions::fork_functions_v1 as functions};
+use kandelo_program_abi::abi;
 use wasmparser::{Parser, Payload};
 
 /// What translation records for the map.
@@ -45,7 +45,7 @@ pub(crate) fn source_map<'a>(
         return Ok(None);
     };
     ensure!(
-        matches!(exports.get(functions::LOOKUP), Some((wasmparser::ExternalKind::Func, _))),
+        matches!(exports.get(abi::KANDELO_FORK_FUNCTION_EXPORT), Some((wasmparser::ExternalKind::Func, _))),
         "fork instrumentation wrote tables of the program's functions; instrument the program again"
     );
     Ok(Some(data))
@@ -115,7 +115,6 @@ pub(crate) fn attach(
     let functions = map::Functions {
         accessors,
         continuations,
-        callable: map::Callable::ByIndex,
     };
     let output = &fork_resume::lookup::renumber(output)?;
     let data = map::encode(&functions, &activations)?;

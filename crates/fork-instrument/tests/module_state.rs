@@ -1,6 +1,6 @@
 use fork_instrument::runtime::names;
 
-use fork_instrument::{FUNCTION_CATALOG_EXPORT, Options, instrument};
+use fork_instrument::{Options, instrument};
 
 use std::{
     fs,
@@ -439,8 +439,8 @@ fn modules_outside_the_active_fork_stack_still_expose_reconstructible_state() {
         module
             .exports
             .iter()
-            .any(|export| export.name == FUNCTION_CATALOG_EXPORT),
-        "every module activation needs a deterministic funcref catalog",
+            .any(|export| export.name == kandelo_program_abi::abi::KANDELO_FORK_FUNCTION_EXPORT),
+        "every module activation needs a lookup of its functions",
     );
     for reserved in [
         KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
@@ -673,11 +673,11 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         return id;
       }
       function functionOrdinal(instance, value) {
-        const catalog = instance.exports.__kandelo_fork_function_catalog;
-        for (let ordinal = 0; ordinal < catalog.length; ordinal++) {
-          if (catalog.get(ordinal) === value) return ordinal;
+        const lookup = instance.exports.__kandelo_fork_function;
+        for (let ordinal = 0, found; (found = lookup(ordinal)) !== null; ordinal++) {
+          if (found === value) return ordinal;
         }
-        throw new Error("funcref absent from function catalog");
+        throw new Error("the module does not have this function");
       }
       function encodeFuncref(value) {
         return intern(value, () => ({
@@ -698,7 +698,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         if (id === 0) return null;
         const node = nodes[id];
         if (node?.kind !== "funcref") throw new Error(`recipe ${id} is not funcref`);
-        return child.exports.__kandelo_fork_function_catalog.get(node.ordinal);
+        return child.exports.__kandelo_fork_function(node.ordinal);
       }
       function decodeExternref(id) {
         if (id === 0) return null;

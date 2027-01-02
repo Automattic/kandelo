@@ -1143,9 +1143,12 @@ A module importing this interface must also:
   `KANDELO_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
   any map entry. The host reads it to size frame storage, and the generator
   refuses a program whose header and map disagree;
-- export one 32-bit funcref table, `__kandelo_fork_resume_functions`, holding
-  every function the generated code may call, or declare
-  [`kandelo.fork-functions.v1`](#fork-functions-version-1);
+- export the function `__kandelo_fork_function`, `(index: i32) -> funcref`.
+  It returns the module's function with that index in its function index
+  space, imports first, or null when the module has fewer. It has no other
+  effect, because the host calls it while a fork is captured. From it the
+  host gets the functions that generated code calls, and it names a function
+  reference in a fork by this index;
 - have one process memory, memory32 or memory64.
 
 Admission refuses a module that breaks any of these rules, imports an
@@ -1156,34 +1159,6 @@ imports are part of this version: packages are built before the kernel that
 resumes them, so an incompatible change to either needs a new module
 version, or a module of its own that declares the change. The generated code
 itself is internal to the host and its kernel.
-
-## Fork functions version 1
-
-Module `kandelo.fork-functions.v1` declares that the host gets the module's
-functions from a function it exports. The instrumenter adds it to every
-program and side module that resumes on demand.
-
-| Import | Signature | Meaning |
-|---|---|---|
-| `__kandelo_fork_functions_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
-
-The module must export `__kandelo_fork_function_v1`, `(index: i32) ->
-funcref`. It returns the module's function with that index in its function
-index space, imports first, or null when the module has fewer. It has no other
-effect, because the host calls it while a fork is captured. The host uses it
-
-- to name a function reference by its index in a fork, and to find the same
-  function in the child;
-- to import the functions that generated resume code calls. The module's
-  resume map sets `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, lists no
-  callable functions, and generated code names each by its index.
-
-Such a module has neither `__kandelo_fork_function_catalog` nor
-`__kandelo_fork_resume_functions`, which the interfaces with a resume map
-otherwise require. An engine fills a table in every instance, and each thread
-and forked child of a program is one. The two tables of LLVM's library held
-236,000 functions, although few threads ever fork. Hosts keep running modules
-with the tables, which do not import this.
 
 ## Continuation resume version 3
 
@@ -1209,9 +1184,9 @@ sections. A module importing this interface must also:
   `KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and it names the provider
   functions, table and tag that the generated functions use, which
   `crates/program-abi` describes;
-- export the 32-bit funcref tables `__kandelo_fork_resume_functions` and
-  `__kandelo_continuation_sites`, the second growable and with at least one
-  slot;
+- export the function `__kandelo_fork_function`, as for
+  `kandelo.fork-resume.v1`, and the growable 32-bit funcref table
+  `__kandelo_continuation_sites` with at least one slot;
 - have one process memory, memory32 or memory64. The provider supports
   memory32 only.
 
@@ -1222,8 +1197,9 @@ the interface refuses the module before instantiation. An incompatible change
 to the formats or to what the map names needs a new module version.
 
 Program ABI 57 retired versions 1 and 2, `kandelo.fork-resume.v1`'s
-`__kandelo_continuation_sites_v1` and `kandelo.resume-map.v1`, which declared
-the map format that every module has now.
+`__kandelo_continuation_sites_v1`, `kandelo.resume-map.v1`, which declared
+the map format that every module has now, and `kandelo.fork-functions.v1`,
+which declared the function lookup that every module has now.
 
 ## Continuation library version 1
 

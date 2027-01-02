@@ -164,17 +164,17 @@ fn added(source: &[u8]) -> [Vec<String>; 3] {
 #[test]
 fn program_without_fork_has_no_fork_surface() {
     use kandelo_program_abi::{
-        abi, program_extensions::{continuation_resume_v3 as resume, fork_functions_v1 as functions},
+        abi, program_extensions::continuation_resume_v3 as resume,
     };
     let source = wat::parse_str(fixture(false)).unwrap();
-    // The host generates the resume code, so it needs the site import, the
-    // function lookup's declaration and what generated code reads.
+    // The host generates the resume code, so it needs the site import and what
+    // generated code reads.
     let [imports, mut exports, mut sections] = added(&source);
-    assert_eq!(imports, [functions::DECLARATION, resume::SITES]);
+    assert_eq!(imports, [resume::SITES]);
     exports.retain(|name| !name.starts_with(abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
     exports.sort();
     assert!(exports.contains(&resume::SITES_TABLE.to_owned()));
-    assert!(exports.contains(&functions::LOOKUP.to_owned()));
+    assert!(exports.contains(&abi::KANDELO_FORK_FUNCTION_EXPORT.to_owned()));
     assert!(
         exports.iter().all(|name| !name.starts_with("kandelo_fork_")
             && !name.starts_with("__kandelo_fork_ref")
@@ -268,7 +268,7 @@ fn an_instrumented_program_without_fork_is_not_instrumented_again() {
     let source = wat::parse_str(fixture(false)).unwrap();
     let once = fork_instrument::instrument(&source, &options).unwrap();
     let error = format!("{:#}", fork_instrument::instrument(&once, &options).unwrap_err());
-    assert!(error.contains("already contains wasm-fork-instrument metadata"), "{error}");
+    assert!(error.contains("already contains wasm-fork-instrument"), "{error}");
 }
 
 #[test]

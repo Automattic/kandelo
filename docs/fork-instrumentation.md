@@ -934,14 +934,9 @@ now covers seven controlled examples, three fresh runs per backend, identical
 inputs, bounded atomic I/O and separate host-contract/normal-execution checks.
 It does not establish large Codex capacity.
 
-`declare_function_catalog` now exports a fixed table containing only original
-functions, in source ordinal order, followed by the explicit bootstrap entry.
-Private runtime, provider and continuation helpers have no source
-function ordinal.
-
-Node assertions check the catalogs on both pointer widths. Original function
-exports and bootstrap match their catalog slots, and helpers stay excluded. A
-fresh instance keeps identity across imported and aliased immutable globals,
+Node assertions check the function lookup on both pointer widths: every
+function has one index, and another instance has the same ones. A fresh
+instance keeps identity across imported and aliased immutable globals,
 table initializers, passive and deferred active elements, frame locals and
 sparse table state.
 
@@ -1672,8 +1667,7 @@ forking process reads without copying the map. It exports its globals, tables,
 memories and tags by index, except globals that only hold an address (a `GOT`
 slot or a constant) and that no activation body uses: a C++ library has tens of
 thousands of those. It also exports a function that returns any of its functions
-by index ([`kandelo.fork-functions.v1`](program-extensions.md#fork-functions-version-1)),
-through which the host gets the functions generated code calls and names the
+by index (`__kandelo_fork_function`), through which the host gets the functions generated code calls and names the
 function references a fork saves. WHY a function: a table is filled in every
 instance, and each thread is one. The function picks one of about √n others,
 which return about √n functions each, so a lookup compiles only two small
@@ -2001,9 +1995,8 @@ the fork closure remain untouched. Within a live activation, the generated
 representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
-- `funcref` values use an activation-scoped immutable function catalog.
-  Each registry keeps each activation's function lookup, or the catalog table
-  of a program built before `kandelo.fork-functions.v1`, from activation
+- `funcref` values are named by the module activation and the function's index.
+  Each registry keeps each activation's function lookup from activation
   registration. The numbers it takes are fixed when the module is
   instrumented. Fork capture, the child, peer-table checkpoints and short table
   patches share it. A child looks one function up when it decodes it. The
@@ -2012,7 +2005,7 @@ representation is selected by value class:
   journals pays for it: reading an entry makes the engine create a
   JavaScript function, and V8 gives each one an entry in a dispatch table
   that the whole embedding process shares. Registration and removal
-  require an idle registry. Unregister and clear release the tables.
+  require an idle registry.
   [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
 - an opaque `externref`, which is a value of the host, has no recipe. No import
   gives a program one. If a program holds one anyway, its `fork` ends it with
