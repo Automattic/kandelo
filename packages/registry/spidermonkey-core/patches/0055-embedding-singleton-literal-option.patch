@@ -31,10 +31,10 @@
  #endif
          sourcePhaseImports_(JS::Prefs::experimental_source_phase_imports()),
 +        singletonLiterals_(true),
+         operationPositions_(false),
          throwOnAsmJSValidationFailure_(false) {
    }
-
-@@ -151,6 +152,18 @@ class JS_PUBLIC_API PrefableCompileOptions {
+@@ -152,6 +153,18 @@ class JS_PUBLIC_API PrefableCompileOptions {
      return *this;
    }
 
@@ -50,39 +50,39 @@
 +    return *this;
 +  }
 +
-   // Enable/disable support for parsing '//(#@) source(Mapping)?URL=' pragmas.
-   bool sourcePragmas() const { return sourcePragmas_; }
-   PrefableCompileOptions& setSourcePragmas(bool flag) {
-@@ -191,6 +204,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
+   // Whether an instruction keeps the source position of its own operation, such
+   // as a property read, a call, a throw or an await, instead of the position of
+   // what its operands evaluated last. This adds source notes and no
+@@ -203,6 +216,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
      PrintFields_(explicitResourceManagement_);
  #  endif
      PrintFields_(sourcePhaseImports_);
 +    PrintFields_(singletonLiterals_);
+     PrintFields_(operationPositions_);
  #  undef PrintFields_
 
-     switch (asmJSOption_) {
-@@ -227,6 +241,8 @@ class JS_PUBLIC_API PrefableCompileOptions {
+@@ -240,6 +254,8 @@ class JS_PUBLIC_API PrefableCompileOptions {
 
    bool sourcePhaseImports_ : 1;
 
 +  bool singletonLiterals_ : 1;
 +
-   // ==== asm.js options. ====
-   bool throwOnAsmJSValidationFailure_ : 1;
+   bool operationPositions_ : 1;
 
-@@ -419,6 +435,9 @@ class JS_PUBLIC_API TransitiveCompileOptions {
+   // ==== asm.js options. ====
+@@ -434,6 +450,9 @@ class JS_PUBLIC_API TransitiveCompileOptions {
    bool sourcePhaseImports() const {
      return prefableOptions_.sourcePhaseImports();
    }
 +  bool singletonLiterals() const {
 +    return prefableOptions_.singletonLiterals();
 +  }
-   bool throwOnAsmJSValidationFailure() const {
-     return prefableOptions_.throwOnAsmJSValidationFailure();
+   bool operationPositions() const {
+     return prefableOptions_.operationPositions();
    }
 --- a/js/src/frontend/BytecodeEmitter.cpp
 +++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -1375,7 +1375,8 @@ bool BytecodeEmitter::isInLoop() const {
+@@ -1382,7 +1382,8 @@ bool BytecodeEmitter::isInLoop() const {
 
  bool BytecodeEmitter::checkSingletonContext() const {
    MOZ_ASSERT_IF(sc->treatAsRunOnce(), sc->isTopLevelContext());

@@ -52,7 +52,7 @@
    uint32_t maxLazyTypedArrayBytes_ = UINT32_MAX;
 --- a/js/src/frontend/BytecodeEmitter.cpp
 +++ b/js/src/frontend/BytecodeEmitter.cpp
-@@ -12076,9 +12076,15 @@
+@@ -12107,9 +12107,15 @@
  
  bool BytecodeEmitter::emitNewPrivateName(TaggedParserAtomIndex bindingName,
                                           TaggedParserAtomIndex symbolName,
@@ -69,7 +69,7 @@
      return false;
    }
    constexpr JSOp op = JSOp::NewPrivateName;
-@@ -12089,7 +12095,8 @@
+@@ -12120,7 +12126,8 @@
    jsbytecode* code = bytecodeSection().code(offset);
    code[0] = jsbytecode(op);
    SET_GCTHING_INDEX(code, index);
@@ -79,7 +79,7 @@
    bytecodeSection().updateDepth(op, offset);
    //                [stack] HERITAGE PRIVATENAME
  
-@@ -12109,7 +12116,13 @@
+@@ -12140,7 +12147,13 @@
  }
  
  bool BytecodeEmitter::emitNewPrivateNames(
@@ -94,7 +94,7 @@
    bool hasPrivateBrand = false;
  
    for (ParseNode* classElement : classMembers->contents()) {
-@@ -12139,9 +12152,18 @@
+@@ -12170,9 +12183,18 @@
  
      if (!isOptimized) {
        auto privateName = elementName->as<NameNode>().name();
@@ -116,7 +116,7 @@
          return false;
        }
      }
-@@ -12152,7 +12174,8 @@
+@@ -12183,7 +12205,8 @@
      // private name per class, the `.privateBrand`.
      if (!emitNewPrivateName(
              TaggedParserAtomIndex::WellKnown::dot_privateBrand_(),
@@ -126,7 +126,7 @@
        return false;
      }
    }
-@@ -12233,7 +12256,7 @@
+@@ -12264,7 +12287,7 @@
                               ? nameForAnonymousClass
                               : TaggedParserAtomIndex::WellKnown::anonymous();
      }
@@ -137,7 +137,7 @@
    }
 --- a/js/src/frontend/BytecodeEmitter.h
 +++ b/js/src/frontend/BytecodeEmitter.h
-@@ -1052,9 +1052,11 @@
+@@ -1055,9 +1055,11 @@
  
    [[nodiscard]] bool emitNewPrivateName(TaggedParserAtomIndex bindingName,
                                          TaggedParserAtomIndex symbolName,

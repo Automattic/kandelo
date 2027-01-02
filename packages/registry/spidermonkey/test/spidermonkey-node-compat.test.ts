@@ -529,6 +529,41 @@ o.async().then(() => console.log(names.map(String).join('\n')));`;
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // The engine places these at the operand it evaluated last unless the bridge
+  // asks for the operation's own position. Host Node 24 prints the expected
+  // values.
+  it("places property reads, calls and throws at their own operation", async () => {
+    const cases = [
+      ["o[key()].a.b", "1:12"],
+      ["o[key()][key()].b", "1:17"],
+      ["o?.k.a.b", "1:7"],
+      ["o?.k[key()].b", "1:12"],
+      ["o[key()].a[key()]", "1:11"],
+      ["o['mark']()", "1:10"],
+      ["o?.mark()", "1:4"],
+      ["mark?.()", "1:7"],
+      ["(mark)()", "1:7"],
+      ["[1, mark(key())][1]", "1:5"],
+      ["o.mark(key())", "1:3"],
+    ];
+    const result = await runNode(`
+      const place = (stack) => /app\\.js:(\\d+:\\d+)/.exec(stack)[1];
+      globalThis.key = () => 'k';
+      globalThis.mark = function mark() { return new Error('x').stack; };
+      globalThis.o = { k: {}, mark };
+      const run = (source) => require('node:vm').runInThisContext(source, { filename: 'app.js' });
+      for (const source of ${JSON.stringify(cases.map(([source]) => source))}) {
+        try { console.log(place(run(source))); } catch (error) { console.log(place(error.stack)); }
+      }
+      run("const make = () => new Error('x');\\nthrow (\\n  make());");
+    `);
+
+    expect(result.stdout.trim().split("\n")).toEqual(cases.map(([, position]) => position));
+    // Node prints the line of the throw, not that of the error it throws.
+    expect(result.stderr.trim().split("\n").slice(0, 3)).toEqual(["app.js:2", "throw (", "^"]);
+    expect(result.exitCode).toBe(1);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 places an async caller at its `await`, wherever the operand ended. The
   // expected frames are those host Node 26.5 prints for the same program.
   it("places awaiting callers at their await expression", async () => {
