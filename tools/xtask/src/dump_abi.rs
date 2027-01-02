@@ -1050,7 +1050,6 @@ fn render_c_channel_contract() -> String {
          #define KANDELO_CHANNEL_SIG_DELIVERY_SIZE {sig_delivery_size}u\n\
          #define KANDELO_CHANNEL_SIG_WORD_BYTES {sig_word_bytes}u\n\
          #define KANDELO_CHANNEL_SIG_SI_VALUE_BYTES {sig_si_value_bytes}u\n\
-         #define KANDELO_CHANNEL_SIG_OLD_MASK_BYTES {sig_old_mask_bytes}u\n\
          #define KANDELO_CHANNEL_SIG_ALT_SP_BYTES {sig_alt_sp_bytes}u\n\
          #define KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES {sig_alt_size_bytes}u\n\
          #define KANDELO_CHANNEL_SIG_BASE_OFFSET {sig_base}u\n\
@@ -1058,7 +1057,6 @@ fn render_c_channel_contract() -> String {
          #define KANDELO_CHANNEL_SIG_HANDLER_OFFSET {sig_handler}u\n\
          #define KANDELO_CHANNEL_SIG_FLAGS_OFFSET {sig_flags}u\n\
          #define KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET {sig_si_value}u\n\
-         #define KANDELO_CHANNEL_SIG_OLD_MASK_OFFSET {sig_old_mask}u\n\
          #define KANDELO_CHANNEL_SIG_SI_CODE_OFFSET {sig_si_code}u\n\
          #define KANDELO_CHANNEL_SIGINFO_WORD_1_OFFSET {siginfo_word_1}u\n\
          #define KANDELO_CHANNEL_SIGINFO_WORD_2_OFFSET {siginfo_word_2}u\n\
@@ -1096,7 +1094,6 @@ fn render_c_channel_contract() -> String {
         sig_delivery_size = channel::SIG_DELIVERY_SIZE,
         sig_word_bytes = shared::kernel_scratch_wire::SIGNAL_WORD_BYTES,
         sig_si_value_bytes = shared::kernel_scratch_wire::SIGNAL_SI_VALUE_BYTES,
-        sig_old_mask_bytes = shared::kernel_scratch_wire::SIGNAL_OLD_MASK_BYTES,
         sig_alt_sp_bytes = shared::kernel_scratch_wire::SIGNAL_ALT_SP_BYTES,
         sig_alt_size_bytes = shared::kernel_scratch_wire::SIGNAL_ALT_SIZE_BYTES,
         sig_base = channel::SIG_BASE,
@@ -1104,7 +1101,6 @@ fn render_c_channel_contract() -> String {
         sig_handler = channel::SIG_HANDLER,
         sig_flags = channel::SIG_FLAGS,
         sig_si_value = channel::SIG_SI_VALUE,
-        sig_old_mask = channel::SIG_OLD_MASK,
         sig_si_code = channel::SIG_SI_CODE,
         siginfo_word_1 = channel::SIGINFO_WORD_1,
         siginfo_word_2 = channel::SIGINFO_WORD_2,
@@ -1133,7 +1129,7 @@ fn render_go_channel_constants() -> String {
     use std::mem::offset_of;
 
     let args = format!("{} * i64 arguments", channel::ARGS_COUNT);
-    let layout: [(&str, usize, &str); 10] = [
+    let layout: [(&str, usize, &str); 9] = [
         ("chStatus", channel::STATUS_OFFSET, "u32, atomic"),
         ("chNumber", channel::SYSCALL_OFFSET, "u32 syscall number"),
         ("chArgs", channel::ARGS_OFFSET, &args),
@@ -1143,7 +1139,6 @@ fn render_go_channel_constants() -> String {
         ("chData", channel::DATA_OFFSET, "start of the data area, where a record goes"),
         ("chSigSignum", channel::SIG_SIGNUM, "u32 pending signal, or the terminal retirement marker"),
         ("chSigHandler", channel::SIG_HANDLER, "u32 handler for the delivered signal"),
-        ("chSigOldMask", channel::SIG_OLD_MASK, "u64 signal mask to restore after the handler"),
     ];
     let statuses = [
         ("chIdle", shared::ChannelStatus::Idle),
@@ -3643,10 +3638,6 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(&format!(
         "export const CH_SIG_SI_VALUE = {} as const;\n",
         channel::SIG_SI_VALUE
-    ));
-    out.push_str(&format!(
-        "export const CH_SIG_OLD_MASK = {} as const;\n",
-        channel::SIG_OLD_MASK
     ));
     out.push_str(&format!(
         "export const CH_SIG_SI_CODE = {} as const;\n",
@@ -6666,12 +6657,6 @@ fn channel_signal_area() -> Value {
             SIG_SI_VALUE,
             signal_wire::SIGNAL_SI_VALUE_BYTES,
             "raw u64 sigval bits (wasm32 uses low 32 bits)",
-        ),
-        (
-            "SIG_OLD_MASK",
-            SIG_OLD_MASK,
-            signal_wire::SIGNAL_OLD_MASK_BYTES,
-            "u64 (LE), saved blocked mask",
         ),
         (
             "SIG_SI_CODE",
@@ -9949,19 +9934,17 @@ mod tests {
             "#define KANDELO_CHANNEL_DATA_SIZE 65536u",
             "#define KANDELO_CHANNEL_HEADER_SIZE 72u",
             "#define KANDELO_CHANNEL_MIN_SIZE 65608u",
-            "#define KANDELO_CHANNEL_SIG_AREA_SIZE 56u",
-            "#define KANDELO_CHANNEL_SIG_DELIVERY_SIZE 56u",
+            "#define KANDELO_CHANNEL_SIG_AREA_SIZE 48u",
+            "#define KANDELO_CHANNEL_SIG_DELIVERY_SIZE 48u",
             "#define KANDELO_CHANNEL_SIG_WORD_BYTES 4u",
             "#define KANDELO_CHANNEL_SIG_SI_VALUE_BYTES 8u",
-            "#define KANDELO_CHANNEL_SIG_OLD_MASK_BYTES 8u",
             "#define KANDELO_CHANNEL_SIG_ALT_SP_BYTES 8u",
             "#define KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES 8u",
-            "#define KANDELO_CHANNEL_SIG_BASE_OFFSET 65552u",
-            "#define KANDELO_CHANNEL_SIG_SIGNUM_OFFSET 65552u",
-            "#define KANDELO_CHANNEL_SIG_HANDLER_OFFSET 65556u",
-            "#define KANDELO_CHANNEL_SIG_FLAGS_OFFSET 65560u",
-            "#define KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET 65564u",
-            "#define KANDELO_CHANNEL_SIG_OLD_MASK_OFFSET 65572u",
+            "#define KANDELO_CHANNEL_SIG_BASE_OFFSET 65560u",
+            "#define KANDELO_CHANNEL_SIG_SIGNUM_OFFSET 65560u",
+            "#define KANDELO_CHANNEL_SIG_HANDLER_OFFSET 65564u",
+            "#define KANDELO_CHANNEL_SIG_FLAGS_OFFSET 65568u",
+            "#define KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET 65572u",
             "#define KANDELO_CHANNEL_SIG_SI_CODE_OFFSET 65580u",
             "#define KANDELO_CHANNEL_SIGINFO_WORD_1_OFFSET 65584u",
             "#define KANDELO_CHANNEL_SIGINFO_WORD_2_OFFSET 65588u",
@@ -9979,9 +9962,9 @@ mod tests {
             "export const CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED = 2 as const;",
             "export const CHANNEL_REQUEST_FLAG_OPAQUE_RECORD = 8 as const;",
             "export const CHANNEL_REQUEST_FLAGS_KNOWN_MASK = 15 as const;",
-            "export const CH_SIG_AREA_SIZE = 56 as const;",
-            "export const CH_SIG_DELIVERY_SIZE = 56 as const;",
-            "export const CH_SIG_SI_VALUE = 65564 as const;",
+            "export const CH_SIG_AREA_SIZE = 48 as const;",
+            "export const CH_SIG_DELIVERY_SIZE = 48 as const;",
+            "export const CH_SIG_SI_VALUE = 65572 as const;",
             "export const CH_SIG_SI_CODE = 65580 as const;",
             "export const CH_SIGINFO_WORD_1 = 65584 as const;",
             "export const CH_SIGINFO_WORD_2 = 65588 as const;",
@@ -9995,8 +9978,8 @@ mod tests {
         }
 
         let signal = channel_signal_area();
-        assert_eq!(signal["area_size"], json!(56));
-        assert_eq!(signal["delivery_size"], json!(56));
+        assert_eq!(signal["area_size"], json!(48));
+        assert_eq!(signal["delivery_size"], json!(48));
         assert_eq!(signal["reserved_tail_size"], json!(0));
         let slot_names: Vec<&str> = signal["slots"]
             .as_array()
@@ -10011,7 +9994,6 @@ mod tests {
                 "SIG_HANDLER",
                 "SIG_FLAGS",
                 "SIG_SI_VALUE",
-                "SIG_OLD_MASK",
                 "SIG_SI_CODE",
                 "SIGINFO_WORD_1",
                 "SIGINFO_WORD_2",

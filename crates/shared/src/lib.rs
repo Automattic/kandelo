@@ -2738,8 +2738,6 @@ pub mod channel {
     /// widest supported pointer width lets wasm64 `sival_ptr` values survive
     /// delivery without narrowing.
     pub const SIG_SI_VALUE: usize = SIG_BASE + kernel_scratch_wire::SIGNAL_SI_VALUE_OFFSET;
-    /// Saved blocked mask before handler (u64, little-endian).
-    pub const SIG_OLD_MASK: usize = SIG_BASE + kernel_scratch_wire::SIGNAL_OLD_MASK_OFFSET;
     /// siginfo si_code (i32).
     pub const SIG_SI_CODE: usize = SIG_BASE + kernel_scratch_wire::SIGNAL_SI_CODE_OFFSET;
     /// First siginfo union word: pid for ordinary signals, timer ID for SI_TIMER.
@@ -3047,15 +3045,13 @@ pub mod kernel_scratch_wire {
 
     pub const SIGNAL_WORD_BYTES: usize = size_of::<u32>();
     pub const SIGNAL_SI_VALUE_BYTES: usize = size_of::<u64>();
-    pub const SIGNAL_OLD_MASK_BYTES: usize = size_of::<u64>();
     pub const SIGNAL_ALT_SP_BYTES: usize = size_of::<u64>();
     pub const SIGNAL_ALT_SIZE_BYTES: usize = size_of::<u64>();
     pub const SIGNAL_SIGNUM_OFFSET: usize = 0;
     pub const SIGNAL_HANDLER_OFFSET: usize = SIGNAL_SIGNUM_OFFSET + SIGNAL_WORD_BYTES;
     pub const SIGNAL_FLAGS_OFFSET: usize = SIGNAL_HANDLER_OFFSET + SIGNAL_WORD_BYTES;
     pub const SIGNAL_SI_VALUE_OFFSET: usize = SIGNAL_FLAGS_OFFSET + SIGNAL_WORD_BYTES;
-    pub const SIGNAL_OLD_MASK_OFFSET: usize = SIGNAL_SI_VALUE_OFFSET + SIGNAL_SI_VALUE_BYTES;
-    pub const SIGNAL_SI_CODE_OFFSET: usize = SIGNAL_OLD_MASK_OFFSET + SIGNAL_OLD_MASK_BYTES;
+    pub const SIGNAL_SI_CODE_OFFSET: usize = SIGNAL_SI_VALUE_OFFSET + SIGNAL_SI_VALUE_BYTES;
     pub const SIGNAL_SIGINFO_WORD_1_OFFSET: usize = SIGNAL_SI_CODE_OFFSET + SIGNAL_WORD_BYTES;
     pub const SIGNAL_SIGINFO_WORD_2_OFFSET: usize =
         SIGNAL_SIGINFO_WORD_1_OFFSET + SIGNAL_WORD_BYTES;

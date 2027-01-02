@@ -6104,7 +6104,7 @@ way to do each of these:
   Worker takes them from libc's record.
 - **System calls:** `kandelo.syscall-submit.v2`. Version 1 and its way to end a
   signal handler are gone, with the import `kernel.kernel_heap_safepoint`. The
-  channel field `SIG_OLD_MASK` keeps its place and has no reader.
+  channel field `SIG_OLD_MASK`, which that import read, is gone too.
 - **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
 - **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
   resume map. `kandelo.resume-map.v1`, which declared that version, is gone.

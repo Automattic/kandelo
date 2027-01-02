@@ -142,7 +142,6 @@ pub struct SignalDeliveryRecord {
     /// Raw `union sigval` bits. The delivery wire always uses the widest
     /// supported pointer width so wasm64 values are never narrowed.
     pub si_value_bits: u64,
-    pub old_mask: u64,
     pub si_code: i32,
     pub siginfo_word_1: i32,
     pub siginfo_word_2: i32,
@@ -204,7 +203,6 @@ pub fn encode_signal_delivery_record(
         wire::SIGNAL_SI_VALUE_OFFSET,
         record.si_value_bits.to_le_bytes(),
     );
-    write_field(&mut buf, wire::SIGNAL_OLD_MASK_OFFSET, record.old_mask.to_le_bytes());
     write_field(&mut buf, wire::SIGNAL_SI_CODE_OFFSET, record.si_code.to_le_bytes());
     write_field(
         &mut buf,
@@ -914,7 +912,6 @@ mod tests {
             handler: 23,
             flags: 0x0800_0004,
             si_value_bits: 0x0123_4567_89ab_cdef,
-            old_mask: 0x0102_0304_0506_0708,
             si_code: -2,
             siginfo_word_1: -31,
             siginfo_word_2: 37,
@@ -927,7 +924,6 @@ mod tests {
             0x17, 0x00, 0x00, 0x00, // handler
             0x04, 0x00, 0x00, 0x08, // flags
             0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, // raw sigval bits
-            0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // old_mask
             0xfe, 0xff, 0xff, 0xff, // si_code = -2
             0xe1, 0xff, 0xff, 0xff, // siginfo word 1 = -31
             0x25, 0x00, 0x00, 0x00, // siginfo word 2 = 37

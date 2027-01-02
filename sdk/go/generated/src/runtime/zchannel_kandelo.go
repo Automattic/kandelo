@@ -18,9 +18,8 @@ const (
 	chErrno      = 64    // i32 errno value
 	chFlags      = 68    // u32 request flags
 	chData       = 72    // start of the data area, where a record goes
-	chSigSignum  = 65552 // u32 pending signal, or the terminal retirement marker
-	chSigHandler = 65556 // u32 handler for the delivered signal
-	chSigOldMask = 65572 // u64 signal mask to restore after the handler
+	chSigSignum  = 65560 // u32 pending signal, or the terminal retirement marker
+	chSigHandler = 65564 // u32 handler for the delivered signal
 )
 
 // Request flag (chFlags): the data area holds a record.

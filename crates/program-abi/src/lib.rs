@@ -507,7 +507,6 @@ pub mod abi {
     // its own (`crates/process-runtime/src/references.rs`).
     pub const KANDELO_FORK_REFERENCE_TRANSACTION_OWNER: u32 = 1;
     pub const KANDELO_FORK_REFERENCE_TRANSACTION_MAGIC: [u8; 4] = *b"KFRV";
-    pub const KANDELO_FORK_REFERENCE_SEGMENT_MAGIC: [u8; 4] = *b"KFRS";
     pub const KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX: &str = "__kandelo_fork_global_";
     pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER: u32 = 3;
     pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC: [u8; 4] = *b"KFAC";
@@ -516,7 +515,6 @@ pub mod abi {
     pub const KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE: u16 = 16;
     pub const KANDELO_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS: u16 = 0;
     pub const KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS: u32 = 0;
-    pub const KANDELO_FORK_IMPORTED_TABLE_BINDINGS_MAGIC: [u8; 4] = *b"KFBT";
     pub const KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX: &str = "__kandelo_fork_table_";
     pub const KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT: u8 = 4;
     pub const KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT: u8 = 20;
@@ -549,7 +547,6 @@ pub mod abi {
     pub const KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64: u8 = 1 << 0;
     pub const KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS: u8 = KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64;
 
-
     /// ABI 43 exact-tag exception reconstruction catalog.
     ///
     /// A tag is instance-local, so copied `exnref` values cannot be replayed
@@ -568,7 +565,6 @@ pub mod abi {
     pub const KANDELO_FORK_UNWIND_TRANSPORT_SECTION: &str = "kandelo.fork.unwind_transport";
     pub const KANDELO_FORK_UNWIND_TRANSPORT_VERSION: u8 = 1;
     pub const KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY: u8 = 0;
-
 
     /// Versioned instrumentation claims required by ABI 43.
     ///

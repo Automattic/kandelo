@@ -31,7 +31,7 @@
 //! descriptors REPLACE only the host's former pointer-copy step. Every span
 //! `offset` is relative to `DATA_OFFSET`, and the whole record tail must stay
 //! below the reserved signal area (the inline budget is
-//! `DATA_SIZE - SIG_AREA_SIZE = 65480` bytes). A call with more than that keeps
+//! `DATA_SIZE - SIG_AREA_SIZE = 65488` bytes). A call with more than that keeps
 //! its raw arguments, which the kernel reads from the program.
 //!
 //! # Completeness contract — pointer-bearing syscall shapes → six span kinds
@@ -168,7 +168,7 @@ pub const RECORD_HEADER_BYTES: usize = size_of::<RecordHeader>();
 pub const SPAN_DESCRIPTOR_BYTES: usize = size_of::<SpanDescriptor>();
 
 /// Largest record that fits the channel data region below the reserved
-/// signal-delivery area (65480 bytes).
+/// signal-delivery area (65488 bytes).
 pub const RECORD_INLINE_BUDGET: usize = crate::channel::DATA_SIZE - crate::channel::SIG_AREA_SIZE;
 
 /// Byte offset of [`RecordHeader::record_len`] within the record.
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn record_and_spans_fit_inline_budget() {
-        assert_eq!(RECORD_INLINE_BUDGET, 65480);
+        assert_eq!(RECORD_INLINE_BUDGET, 65488);
         assert_eq!(RECORD_LEN_OFFSET, 12);
         assert!(RECORD_HEADER_BYTES + MAX_SPANS * SPAN_DESCRIPTOR_BYTES < RECORD_INLINE_BUDGET);
     }
