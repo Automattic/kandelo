@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountAttempt, parseQpaRecords, runChunk, strictVerdict, summarize } from "./cts-accounting.mjs";
+import { accountAttempt, parseQpaRecords, runChunk, strictVerdict, summarize, withoutResults } from "./cts-accounting.mjs";
 
 const done = (name, status = "Pass") => `#beginTestCaseResult ${name}\n`
   + `<TestCaseResult CasePath="${name}" Version="0.3.4"><Result StatusCode="${status}">${status} details</Result></TestCaseResult>\n`
@@ -133,6 +133,21 @@ test("summarizes per engine and family, reports absent chunks and strict failure
   const wrong = summarize(plan, { node: [{ ...passing, rows: passing.rows.slice(1) }] }).summary;
   assert.match(wrong.accountingErrors[0], /do not match/);
   assert.equal(strictVerdict({ engines: {}, accountingErrors: [] }).ok, false);
+});
+
+test("a run without any result fails and says why", async () => {
+  const plan = { suite: "gles2", caseCount: 2, chunks: [{ id: "f#000", family: "f", cases: ["f.1", "f.2"] }] };
+  const lost = await runChunk(plan.chunks[0], async () => ({ qpa: "",
+    outcome: { kind: "error", message: "page.evaluate: helper is not defined" } }));
+  const reasons = results => withoutResults(summarize(plan, results).summary);
+  assert.match(reasons({ firefox: [lost] }).join(), /^firefox: none of 2 case\(s\) gave a result: .*helper is not defined/);
+  assert.match(reasons({ webkit: [] }).join(), /^webkit: none of 2 .* chunk result absent/);
+  assert.deepEqual(reasons({}), ["no engine results"]);
+  // A result that is not a pass is a result.
+  for (const status of ["Fail", "NotSupported", "Crash"]) {
+    assert.deepEqual(reasons({ firefox: [{ id: "f#000", family: "f", rows: [
+      { path: "f.1", status, attempt: 1 }, { path: "f.2", status: "Missing", attempt: 1 }] }] }), [], status);
+  }
 });
 
 test("retains bounded failed-attempt output with its progress diagnostics", async () => {

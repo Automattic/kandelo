@@ -130,7 +130,8 @@ export async function runChunk(chunk, runAttempt, { maxAttempts = 8 } = {}) {
       attributed: accounted.attributed, diagnostics: result.diagnostics ?? [],
       output: (result.output ?? "").slice(0, 65_536) });
     if (accounted.abnormal) crashed ??= { attempt, case: accounted.attributed,
-      reason: result.outcome.kind === "exit" ? `exit ${result.outcome.code}` : result.outcome.kind };
+      reason: result.outcome.kind === "exit" ? `exit ${result.outcome.code}`
+        : result.outcome.kind === "error" ? `error: ${oneLine(result.outcome.message)}` : result.outcome.kind };
     const missing = accounted.left.filter(path => !accounted.resume.includes(path));
     for (const path of missing) rows.push({ path, status: "Missing", detail: accounted.abnormal
       ? "not run: guest ended before this case" : "not run: no result record", attempt });
@@ -184,6 +185,21 @@ export function summarize(plan, resultsByEngine) {
   return { summary: { version: 2, suite: plan.suite, selector: plan.selector, chunkSize: plan.chunkSize,
     inventorySha256: plan.inventorySha256, caseCount: plan.caseCount, chunkCount: plan.chunks.length,
     engines, accountingErrors: errors }, tsv: tsv.join("\n") + "\n" };
+}
+
+/**
+ * Why an engine has no result at all. That is a broken runner and not a
+ * verdict on the driver, so it fails a run with and without --strict.
+ */
+export function withoutResults(summary) {
+  const reasons = [];
+  for (const [engine, data] of Object.entries(summary.engines)) {
+    if (Object.entries(data.totals).some(([status, count]) => status !== "Missing" && count > 0)) continue;
+    const causes = [...new Set(data.crashedChunks.map(chunk => chunk.reason))];
+    reasons.push(`${engine}: none of ${data.totals.Missing} case(s) gave a result: ${causes.slice(0, 3).join("; ") || "no chunk ran"}`);
+  }
+  if (reasons.length === 0 && Object.keys(summary.engines).length === 0) reasons.push("no engine results");
+  return reasons;
 }
 
 /** Strict mode: any non-accepted status or accounting error fails. */

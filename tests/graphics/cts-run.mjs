@@ -11,6 +11,7 @@
  * `plan` writes DIR/plan.json. Runners write DIR/<engine>/<chunk>.json.
  * `summarize` writes DIR/summary.json and DIR/cases.tsv and, with --strict,
  * exits 1 on any Fail/Crash/Timeout/Missing or other non-passing status.
+ * Without it, it exits 1 only if an engine has no result for any case.
  * `caselist` writes a DIR/plan.json that makes the runner ask the
  * executable for its case list (DIR/<engine>/caselist.txt) instead of
  * running cases. `inventory` turns that list into a gzipped inventory and
@@ -21,7 +22,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { buildPlan, checkHost, filterChunks, inventoryFromCaselist, suiteSpec } from "./cts-plan.mjs";
-import { strictVerdict, summarize } from "./cts-accounting.mjs";
+import { strictVerdict, summarize, withoutResults } from "./cts-accounting.mjs";
 
 function options(argv) {
   const result = {};
@@ -88,7 +89,7 @@ export function summarizeCommand(opts) {
   const { summary, tsv } = summarize(plan, results);
   writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   writeFileSync(join(out, "cases.tsv"), tsv);
-  return { summary, verdict: strictVerdict(summary) };
+  return { summary, verdict: strictVerdict(summary), empty: withoutResults(summary) };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -99,12 +100,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       const plan = planCommand(opts);
       console.log(`planned ${plan.caseCount} ${plan.suite} cases in ${plan.chunks.length} chunks`);
     } else if (command === "summarize") {
-      const { summary, verdict } = summarizeCommand(opts);
+      const { summary, verdict, empty } = summarizeCommand(opts);
       for (const [engine, data] of Object.entries(summary.engines)) {
         console.log(`${engine}: ${Object.entries(data.totals).filter(([, n]) => n).map(([s, n]) => `${s} ${n}`).join(", ")}`
           + (data.crashedChunks.length ? `; ${data.crashedChunks.length} chunk(s) with a guest crash, deadline or absent result (see summary.json crashedChunks)` : ""));
       }
       for (const error of summary.accountingErrors) console.log(`accounting error: ${error}`);
+      for (const reason of empty) console.error(`error: ${reason}`);
+      if (empty.length) process.exit(1);
       if (opts.strict && !verdict.ok) {
         for (const reason of verdict.reasons) console.error(`strict: ${reason}`);
         process.exit(1);
