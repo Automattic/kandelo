@@ -1788,6 +1788,9 @@ pub fn lay_out(
     let target = proc.prepared_exec_targets.get_mut(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     let layout = ProcessLayout::of(target.observed_bytes()?, limits)?;
+    if let Some(request) = proc.exec_requests.for_target(token) {
+        request.check_room(layout.pointer_width, layout.room())?;
+    }
     target.layout = Some(layout);
     Ok(layout)
 }

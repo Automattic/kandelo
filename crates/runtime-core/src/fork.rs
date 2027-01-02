@@ -67,15 +67,14 @@ const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"
 // another process as that exact endpoint instead of re-reading `peer_idx` as a
 // slot in its own socket table, and an `exec` round trip does not silently
 // re-identify a socket its peers are already associated with.
-const FORK_VERSION: u32 = 23;
+// v24 leaves out the arguments and the environment. They can fill `ARG_MAX`
+// alone, so a fork copies them from the parent (`ProcessTable`).
+const FORK_VERSION: u32 = 24;
 
 // Bounds for deserialization to prevent OOM from malformed buffers.
 const MAX_FDS: u32 = 65536;
 const MAX_OFDS: u32 = 65536;
-const MAX_ENV_VARS: u32 = 65536;
-const MAX_ARGV: u32 = 65536;
 const MAX_PATH_LEN: usize = 1048576; // 1 MiB
-const MAX_STRING_LEN: usize = 1048576; // 1 MiB
 const MAX_SOCKET_SLOTS: usize = 65536;
 const MAX_SOCKET_OPTIONS: usize = 4096;
 const MAX_SOCKET_STRING_LEN: usize = 256;
@@ -1147,20 +1146,6 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
     // `Process::exe`: the OFD index plus one, 0 for none.
     w.write_u32(proc.exe.map_or(0, |exe| exe.0 as u32 + 1))?;
 
-    // ── Environment ──
-    w.write_u32(proc.environ.len() as u32)?;
-    for var in &proc.environ {
-        w.write_u32(var.len() as u32)?;
-        w.write_bytes(var)?;
-    }
-
-    // ── Argv ──
-    w.write_u32(proc.argv.len() as u32)?;
-    for arg in &proc.argv {
-        w.write_u32(arg.len() as u32)?;
-        w.write_bytes(arg)?;
-    }
-
     // ── CWD ──
     w.write_u32(proc.cwd.len() as u32)?;
     w.write_bytes(&proc.cwd)?;
@@ -1475,30 +1460,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         }
     };
 
-    // ── Environment ──
-    let env_count = r.read_u32()?;
-    if env_count > MAX_ENV_VARS {
-        return Err(Errno::EINVAL);
-    }
-    let mut environ = crate::process::ProcessStrings::try_with_capacity(env_count as usize)?;
-    for _ in 0..env_count {
-        let len = r.read_u32()? as usize;
-        let data = r.read_bounded_bytes(len, MAX_STRING_LEN)?;
-        environ.try_push(data)?;
-    }
-
-    // ── Argv ──
-    let argv_count = r.read_u32()?;
-    if argv_count > MAX_ARGV {
-        return Err(Errno::EINVAL);
-    }
-    let mut argv = crate::process::ProcessStrings::try_with_capacity(argv_count as usize)?;
-    for _ in 0..argv_count {
-        let len = r.read_u32()? as usize;
-        let data = r.read_bounded_bytes(len, MAX_STRING_LEN)?;
-        argv.try_push(data)?;
-    }
-
     // ── CWD ──
     let cwd_len = r.read_u32()? as usize;
     let cwd_data = r.read_bounded_bytes(cwd_len, MAX_PATH_LEN)?;
@@ -1748,8 +1709,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.main_thread_signals = PerThreadSignalState::new();
     child.memory = memory.into();
     child.terminal = terminal;
-    child.environ = environ;
-    child.argv = argv;
     child.umask = umask;
     child.nice = nice;
     child.rlimits = rlimits;
@@ -1908,18 +1867,10 @@ fn serialize_exec_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
         // ALSA sidecars — same survival semantics as evdev across exec.
     }
 
-    // ── Environment ──
-    w.write_u32(proc.environ.len() as u32)?;
-    for var in &proc.environ {
-        w.write_u32(var.len() as u32)?;
-        w.write_bytes(var)?;
-    }
-
-    // ── Argv ──
-    w.write_u32(proc.argv.len() as u32)?;
-    for arg in &proc.argv {
-        w.write_u32(arg.len() as u32)?;
-        w.write_bytes(arg)?;
+    // ── Environment and argv ──
+    for list in [&proc.environ, &proc.argv] {
+        w.write_u32(list.as_bytes().len() as u32)?;
+        w.write_bytes(list.as_bytes())?;
     }
 
     // ── CWD ──
@@ -2103,29 +2054,13 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
         ofd_table.restore_entry(index, ofd)?;
     }
 
-    // ── Environment ──
-    let env_count = r.read_u32()?;
-    if env_count > MAX_ENV_VARS {
-        return Err(Errno::EINVAL);
-    }
-    let mut environ = crate::process::ProcessStrings::try_with_capacity(env_count as usize)?;
-    for _ in 0..env_count {
-        let len = r.read_u32()? as usize;
-        let data = r.read_bounded_bytes(len, MAX_STRING_LEN)?;
-        environ.try_push(data)?;
-    }
-
-    // ── Argv ──
-    let argv_count = r.read_u32()?;
-    if argv_count > MAX_ARGV {
-        return Err(Errno::EINVAL);
-    }
-    let mut argv = crate::process::ProcessStrings::try_with_capacity(argv_count as usize)?;
-    for _ in 0..argv_count {
-        let len = r.read_u32()? as usize;
-        let data = r.read_bounded_bytes(len, MAX_STRING_LEN)?;
-        argv.try_push(data)?;
-    }
+    // ── Environment and argv ──
+    let mut read_strings = || {
+        let length = r.read_u32()? as usize;
+        let strings: Vec<_> = r.read_bytes(length)?.split_inclusive(|&byte| byte == 0).map(|string| &string[..string.len() - 1]).collect();
+        crate::process::ProcessStrings::copy_from(&strings)
+    };
+    let (environ, argv) = (read_strings()?, read_strings()?);
 
     // ── CWD ──
     let cwd_len = r.read_u32()? as usize;
@@ -2579,21 +2514,6 @@ mod tests {
             deserialize_exec_state(&trailing, proc.pid),
             Err(Errno::EINVAL),
         ));
-    }
-
-    #[test]
-    fn test_roundtrip_with_environment() {
-        let mut proc = Process::new(1);
-        proc.environ.try_push(&b"HOME=/home/test".to_vec()).unwrap();
-        proc.environ.try_push(&b"PATH=/usr/bin".to_vec()).unwrap();
-
-        let mut buf = vec![0u8; 64 * 1024];
-        let written = serialize_fork_state(&proc, &mut buf).unwrap();
-        let child = deserialize_fork_state(&buf[..written], 2).unwrap();
-
-        assert_eq!(child.environ.len(), 2);
-        assert_eq!(child.environ[0], b"HOME=/home/test");
-        assert_eq!(child.environ[1], b"PATH=/usr/bin");
     }
 
     #[test]

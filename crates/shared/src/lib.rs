@@ -157,7 +157,7 @@ pub mod platform_limits {
     pub const TEXT_PIECE_BYTES: usize = 65_536;
     /// More arguments than this take more than `ARG_MAX_BYTES`, however short
     /// they are: each has a pointer and a zero byte, and each list ends with a
-    /// null pointer. The kernel can be out of room for fewer than that.
+    /// null pointer.
     pub const PROCESS_STARTUP_MAX_ARGV_COUNT: usize = (ARG_MAX_BYTES - 2 * 4) / (4 + 1);
     /// The same for variables.
     pub const PROCESS_STARTUP_MAX_ENVP_COUNT: usize = PROCESS_STARTUP_MAX_ARGV_COUNT;

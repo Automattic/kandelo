@@ -12,7 +12,7 @@
 
 use wasm_posix_shared::Errno;
 
-use crate::process::{HostIO, Process};
+use crate::process::{HostIO, Process, ProcessStrings};
 
 const AT_NULL: u64 = 0;
 const AT_PAGESZ: u64 = 6;
@@ -26,22 +26,28 @@ const NAME_OF_NONE: &[u8] = b"a.out";
 /// How much is copied to the program at once.
 const PIECE_BYTES: usize = 64 * 1024;
 
+/// Pairs of numbers after the two lists.
+const FACTS: usize = 4;
+
+/// How much memory a program with these arguments and variables needs before
+/// its first line, if its pointers have `width` bytes.
+pub(crate) fn size(argv: &ProcessStrings, environ: &ProcessStrings, width: usize) -> usize {
+    let name = if argv.is_empty() { NAME_OF_NONE.len() + 1 } else { 0 };
+    let words = 1 + argv.len().max(1) + 1 + environ.len() + 1 + 2 * FACTS;
+    words * width + name + argv.as_bytes().len() + environ.as_bytes().len()
+}
+
 /// `SYS_STARTUP`: write what `proc` starts with to `address`, if `capacity`
 /// bytes there are enough. Returns how many it takes either way.
 pub fn sys_startup(proc: &Process, host: &mut dyn HostIO, address: u64, capacity: usize) -> Result<usize, Errno> {
     let width = usize::from(proc.pointer_width);
-    let facts = [
+    let facts: [_; FACTS] = [
         (AT_PAGESZ, 65536), // One Wasm page, as for `sysconf(_SC_PAGESIZE)`.
         (AT_CLKTCK, 100),
         (AT_SECURE, u64::from(proc.secure_exec)),
         (AT_NULL, 0),
     ];
-    let name = proc.argv.is_empty().then_some(NAME_OF_NONE);
-    let arguments = || name.into_iter().chain(proc.argv.iter().map(|argument| &argument[..]));
-    let variables = || proc.environ.iter().map(|variable| &variable[..]);
-    let words = 1 + arguments().count() + 1 + variables().count() + 1 + 2 * facts.len();
-    let strings: usize = arguments().chain(variables()).map(|string| string.len() + 1).sum();
-    let size = words * width + strings;
+    let size = size(&proc.argv, &proc.environ, width);
     if capacity < size {
         return Ok(size);
     }
@@ -52,12 +58,21 @@ pub fn sys_startup(proc: &Process, host: &mut dyn HostIO, address: u64, capacity
         return Err(Errno::EINVAL);
     }
 
+    let name;
+    let argv = if proc.argv.is_empty() {
+        name = ProcessStrings::copy_from(&[NAME_OF_NONE])?;
+        &name
+    } else {
+        &proc.argv
+    };
+    let lists = [argv, &proc.environ];
+    let strings: usize = lists.iter().map(|list| list.as_bytes().len()).sum();
     let mut out = Writer { host, pid: proc.pid as i32, address, piece: crate::IoBuffer::try_with_capacity(size.min(PIECE_BYTES))? };
-    let mut string_at = address + (words * width) as u64;
+    let mut string_at = address + (size - strings) as u64;
     let mut word = |out: &mut Writer, value: u64| out.write(&value.to_le_bytes()[..width]);
-    word(&mut out, arguments().count() as u64)?;
-    for list in [&mut arguments() as &mut dyn Iterator<Item = &[u8]>, &mut variables()] {
-        for string in list {
+    word(&mut out, argv.len() as u64)?;
+    for list in lists {
+        for string in list.iter() {
             word(&mut out, string_at)?;
             string_at += string.len() as u64 + 1;
         }
@@ -67,9 +82,8 @@ pub fn sys_startup(proc: &Process, host: &mut dyn HostIO, address: u64, capacity
         word(&mut out, kind)?;
         word(&mut out, value)?;
     }
-    for string in arguments().chain(variables()) {
-        out.write(string)?;
-        out.write(&[0])?;
+    for list in lists {
+        out.write(list.as_bytes())?;
     }
     out.flush()?;
     Ok(size)
@@ -108,7 +122,6 @@ impl Writer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::ProcessStrings;
     use crate::test_fixtures::ClockHost;
     use alloc::{vec, vec::Vec};
 

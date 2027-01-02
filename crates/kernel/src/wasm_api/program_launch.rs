@@ -67,7 +67,7 @@ impl Launches {
         &self,
         order: &Order,
         path: &[u8],
-        request: &crate::spawn::ParsedBlob,
+        request: &mut crate::spawn::ParsedBlob,
         opened: &mut u8,
     ) -> Result<(u32, u32), NotOpen> {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
@@ -77,14 +77,11 @@ impl Launches {
             return Err(NotOpen::Refused(Errno::ESRCH));
         }
         crate::exec_target::probe_spawn_target(caller, locks, &mut host, path, opened)?;
-        let argv: Vec<&[u8]> = request.argv.iter().map(|entry| entry.as_slice()).collect();
-        let envp: Vec<&[u8]> = request.envp.iter().map(|entry| entry.as_slice()).collect();
         let (pid, tid) = (order.caller_pid, order.caller_tid);
         if !table.has_room_for_task() {
             return Err(NotOpen::Refused(Errno::EAGAIN));
         }
-        let child =
-            table.spawn_child_for_caller(pid, tid, &argv, &envp, &request.file_actions, &request.attrs, &mut host)?;
+        let child = table.spawn_child(pid, tid, request, &mut host)?;
         // The child's own state decides what its path names: its file actions
         // may have changed the working directory, and its attributes the
         // credentials.

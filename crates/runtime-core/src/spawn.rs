@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use wasm_posix_shared::{Errno, platform_limits, spawn_contract};
 
-use crate::process::HostIO;
+use crate::process::{HostIO, ProcessStrings};
 
 /// Implemented bits from `posix_spawnattr_t::__flags`.
 ///
@@ -109,8 +109,8 @@ pub mod fdop {
 /// before feeding this into `ProcessTable::spawn_child`.
 #[derive(Debug)]
 pub struct ParsedBlob {
-    pub argv: Vec<Vec<u8>>,
-    pub envp: Vec<Vec<u8>>,
+    pub argv: ProcessStrings,
+    pub envp: ProcessStrings,
     pub file_actions: Vec<FileAction>,
     pub attrs: SpawnAttrs,
 }
@@ -189,14 +189,7 @@ pub fn parse_blob(bytes: &[u8]) -> Result<ParsedBlob, Errno> {
         .checked_mul(spawn_contract::WIRE_STRING_OFFSET_BYTES)
         .ok_or(Errno::EINVAL)?;
     let argv_offsets_end = cursor.checked_add(argv_offsets_size).ok_or(Errno::EINVAL)?;
-    let argv_offsets_bytes = bytes.get(cursor..argv_offsets_end).ok_or(Errno::EINVAL)?;
-    let mut argv_offsets: Vec<u32> = Vec::with_capacity(argc);
-    for i in 0..argc {
-        argv_offsets.push(read_u32(
-            argv_offsets_bytes,
-            i * spawn_contract::WIRE_STRING_OFFSET_BYTES,
-        )?);
-    }
+    let argv_offsets = bytes.get(cursor..argv_offsets_end).ok_or(Errno::EINVAL)?;
     cursor = argv_offsets_end;
 
     // Envp offsets table.
@@ -204,14 +197,7 @@ pub fn parse_blob(bytes: &[u8]) -> Result<ParsedBlob, Errno> {
         .checked_mul(spawn_contract::WIRE_STRING_OFFSET_BYTES)
         .ok_or(Errno::EINVAL)?;
     let envp_offsets_end = cursor.checked_add(envp_offsets_size).ok_or(Errno::EINVAL)?;
-    let envp_offsets_bytes = bytes.get(cursor..envp_offsets_end).ok_or(Errno::EINVAL)?;
-    let mut envp_offsets: Vec<u32> = Vec::with_capacity(envc);
-    for i in 0..envc {
-        envp_offsets.push(read_u32(
-            envp_offsets_bytes,
-            i * spawn_contract::WIRE_STRING_OFFSET_BYTES,
-        )?);
-    }
+    let envp_offsets = bytes.get(cursor..envp_offsets_end).ok_or(Errno::EINVAL)?;
     cursor = envp_offsets_end;
 
     // Action records.
@@ -243,10 +229,10 @@ pub fn parse_blob(bytes: &[u8]) -> Result<ParsedBlob, Errno> {
     // before ARG_MAX is checked. Since every scan contributes to this budget,
     // adversarial work and eventual allocations are both bounded by ARG_MAX.
     let mut represented_bytes = pointer_bytes;
-    let argv_ranges = measure_strings_by_offset(&argv_offsets, strings, &mut represented_bytes)?;
-    let envp_ranges = measure_strings_by_offset(&envp_offsets, strings, &mut represented_bytes)?;
-    let argv = decode_measured_strings(&argv_ranges, strings);
-    let envp = decode_measured_strings(&envp_ranges, strings);
+    let argv_bytes = measure_strings_by_offset(argv_offsets, strings, &mut represented_bytes)?;
+    let envp_bytes = measure_strings_by_offset(envp_offsets, strings, &mut represented_bytes)?;
+    let argv = copy_strings_by_offset(argv_offsets, strings, argv_bytes)?;
+    let envp = copy_strings_by_offset(envp_offsets, strings, envp_bytes)?;
 
     // Decode action records.
     let mut file_actions: Vec<FileAction> = Vec::with_capacity(n_actions);
@@ -308,37 +294,33 @@ pub fn parse_blob(bytes: &[u8]) -> Result<ParsedBlob, Errno> {
     })
 }
 
-/// Measure NUL-terminated string references without allocating their bytes.
-fn measure_strings_by_offset(
-    offsets: &[u32],
-    strings: &[u8],
-    represented_bytes: &mut usize,
-) -> Result<Vec<(usize, usize)>, Errno> {
-    let mut ranges = Vec::with_capacity(offsets.len());
-    for &off in offsets {
-        let off = off as usize;
-        if off > strings.len() {
-            return Err(Errno::EINVAL);
-        }
-        let tail = &strings[off..];
-        let length = tail.iter().position(|&b| b == 0).ok_or(Errno::EINVAL)?;
-        *represented_bytes = represented_bytes
-            .checked_add(length)
-            .and_then(|total| total.checked_add(1))
-            .ok_or(Errno::E2BIG)?;
+/// Each NUL-terminated string that a table of offsets names, without its NUL.
+fn strings_by_offset<'a>(offsets: &'a [u8], strings: &'a [u8]) -> impl Iterator<Item = Result<&'a [u8], Errno>> {
+    offsets.chunks_exact(spawn_contract::WIRE_STRING_OFFSET_BYTES).map(|offset| {
+        let tail = strings.get(read_u32(offset, 0)? as usize..).ok_or(Errno::EINVAL)?;
+        let length = tail.iter().position(|&byte| byte == 0).ok_or(Errno::EINVAL)?;
+        Ok(&tail[..length])
+    })
+}
+
+/// How many bytes the strings take with their NULs. Nothing is allocated.
+fn measure_strings_by_offset(offsets: &[u8], strings: &[u8], represented_bytes: &mut usize) -> Result<usize, Errno> {
+    let before = *represented_bytes;
+    for string in strings_by_offset(offsets, strings) {
+        *represented_bytes += string?.len() + 1;
         if *represented_bytes > spawn_contract::POSIX_ARG_MAX_BYTES {
             return Err(Errno::E2BIG);
         }
-        ranges.push((off, off + length));
     }
-    Ok(ranges)
+    Ok(*represented_bytes - before)
 }
 
-fn decode_measured_strings(ranges: &[(usize, usize)], strings: &[u8]) -> Vec<Vec<u8>> {
-    ranges
-        .iter()
-        .map(|&(start, end)| strings[start..end].to_vec())
-        .collect()
+fn copy_strings_by_offset(offsets: &[u8], strings: &[u8], bytes: usize) -> Result<ProcessStrings, Errno> {
+    let mut copies = ProcessStrings::with_room(bytes)?;
+    for string in strings_by_offset(offsets, strings) {
+        copies.try_push(string?)?;
+    }
+    Ok(copies)
 }
 
 /// Read one SYS_SPAWN request (the target path and the request blob) out of
@@ -377,15 +359,9 @@ pub fn read_request(
         spawn_contract::WIRE_MAX_BYTES,
     )?;
     let parsed = parse_blob(&blob)?;
-    if parsed.argv.len() > platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT
-        || parsed.envp.len() > platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT
-    {
-        return Err(Errno::E2BIG);
-    }
     let mut budget = crate::exec_request::StartupBudget::new(pointer_width);
-    for entry in parsed.argv.iter().chain(parsed.envp.iter()) {
-        budget.add(entry.len())?;
-    }
+    budget.add_all(&parsed.argv)?;
+    budget.add_all(&parsed.envp)?;
     Ok((path, parsed))
 }
 

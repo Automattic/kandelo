@@ -612,13 +612,6 @@ fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -
     ))
 }
 
-/// Generate /proc/<pid>/cmdline content (null-separated argv).
-pub fn cmdline_len(proc: &Process) -> Result<usize, Errno> {
-    let length = proc.argv.iter().try_fold(proc.argv.len().saturating_sub(1),
-        |length, argument| length.checked_add(argument.len()).ok_or(Errno::ENOMEM))?;
-    if length == 0 { Ok(0) } else { length.checked_add(1).ok_or(Errno::ENOMEM) }
-}
-
 /// Generate /proc/<pid>/comm: the process name and a newline, as Linux
 /// gives it. The name is what `PR_SET_NAME` set, or the basename of the
 /// path the process last exec'd (`exec_target::finish_commit`), or, for a
@@ -651,30 +644,14 @@ pub fn comm_for_exec_path(path: &[u8]) -> [u8; wasm_posix_shared::kernel_scratch
     name
 }
 
+/// Generate /proc/<pid>/cmdline: every argument with its zero byte.
 pub fn generate_cmdline(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    let mut buf = crate::IoBuffer::try_with_capacity(cmdline_len(proc)?)?;
-    for (index, arg) in proc.argv.iter().enumerate() {
-        buf.extend_from_slice(arg);
-        if index + 1 < proc.argv.len() {
-            buf.push(0);
-        }
-    }
-    if !buf.is_empty() {
-        buf.push(0); // trailing NUL
-    }
-    Ok(buf)
+    crate::IoBuffer::copy_from(proc.argv.as_bytes())
 }
 
-/// Generate /proc/<pid>/environ content (null-separated environ).
+/// Generate /proc/<pid>/environ: every variable with its zero byte.
 pub fn generate_environ(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    let length = proc.environ.iter().try_fold(0usize, |length, variable|
-        length.checked_add(variable.len()).and_then(|length| length.checked_add(1)).ok_or(Errno::ENOMEM))?;
-    let mut buf = crate::IoBuffer::try_with_capacity(length)?;
-    for var in &proc.environ {
-        buf.extend_from_slice(var);
-        buf.push(0);
-    }
-    Ok(buf)
+    crate::IoBuffer::copy_from(proc.environ.as_bytes())
 }
 
 /// Generate /proc/<pid>/maps content from the kernel's mapping tables.
@@ -2133,6 +2110,9 @@ mod tests {
         let cmdline = generate_cmdline(&proc).unwrap();
         // Should be null-separated
         assert_eq!(cmdline, b"/bin/sh\0-c\0echo hello\0");
+        // An argument without a letter is still one.
+        proc.argv = crate::process::ProcessStrings::copy_from(&[b""]).unwrap();
+        assert_eq!(generate_cmdline(&proc).unwrap(), b"\0");
     }
 
     #[test]
