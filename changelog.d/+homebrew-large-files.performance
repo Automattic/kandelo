@@ -1,0 +1,1 @@
+**Programs from Homebrew packages start with less to download.** `cargo xtask vfs-image lay-out-kegs` makes each large program and shared library a compressed file of its own. Before, a program also fetched everything else in the packages whose libraries it uses. PHP now starts with 32 MB instead of 126 MB.
