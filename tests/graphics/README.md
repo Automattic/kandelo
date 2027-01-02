@@ -132,6 +132,19 @@ started. This supports focused failed-case checks without changing the complete
 
 ## Native glue unit suites
 
+One command runs all native tests of this directory (`run-*`), or those that
+you name. It takes the tools and the sources of libdrm and Wayland from our
+locked nixpkgs, and refuses them if our packages have other releases:
+
+```bash
+scripts/run-graphics-native-tests.sh
+scripts/run-graphics-native-tests.sh gbm-unit wayland-window-unit
+```
+
+The targeted PR checks run it when these libraries or tests change. The
+sections below say what the single scripts check, and how to run one with
+sources of your own.
+
 Native Wayland window descriptor ownership, resize rollback and final
 buffer cleanup have a separate device/protocol-double regression:
 
