@@ -5696,8 +5696,8 @@ device and agent (below).
   `/usr/share/kandelo/sway/config`, and the retired `omarchydesktop`. It
   serves pastes by writing into the pasting client's pipe without blocking, and
   logs sequence numbers and lengths, never the text.
-- **The gesture** (`BrowserInputSource`, images that declare the `clipboard`
-  runtime feature): a Cmd/Ctrl+V keydown is not cancelled, so the browser's
+- **The gesture** (`BrowserInputSource`, while an agent holds the device or if
+  the image declares the `clipboard` runtime feature): a Cmd/Ctrl+V keydown is not cancelled, so the browser's
   own paste binding decides whether it was a paste. If `paste` fires within
   500 ms, its `text/plain` is offered (unless it is empty or the text the guest
   already accepted) and the chord, with every key typed meanwhile, is
@@ -5759,9 +5759,9 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
   answer to its request. Release drops the text, so a
   gesture whose agent has exited in the meantime reports `no-agent` rather
   than putting an empty string on the host clipboard.
-- **The host copies out only after a copy gesture**, never on every
+- **The host copies out only after a gesture**, never on every
   selection change: a selection made in the desktop is not the user asking
-  for their own clipboard to change. The wait starts before
+  for their own clipboard to change. For a copy key, the wait starts before
   the chord reaches the guest, so the guest's copy cannot land before the
   host starts watching; a chord that copies nothing (`Ctrl+C` in a
   terminal is SIGINT) times out after 2 s, and the host clipboard is left
@@ -5772,7 +5772,21 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
   data is a promise is created in the gesture and filled when the text
   arrives; a rejected promise writes nothing. Without `ClipboardItem` the
   text is written with `writeText` once it arrives.
-- **Latest copy wins for keyboard copies.** A successful copy-out records
+- **A copy without a copy key**, as from a program's menu. The kernel tells the
+  host that there is one, by a number and without the text (`KIND_CLIPBOARD`,
+  `onClipboardState`), if no gesture was waiting for it. The KMS pane then
+  offers **Copy to your device** for ten seconds, which start again when the
+  person frees the pointer from the desktop. The click is the gesture
+  that browsers ask for; only then does the host ask for the text
+  (`guestClipboardText`) and write it. The offer goes away at once when another
+  text takes the copy's place or the agent ends. Programs that set the
+  clipboard themselves, such as foot for OSC 52, are offered the same way.
+- **The agent decides, not only the image.** The same notice says whether an
+  agent holds the device. The page treats copy and paste keys as the host's when
+  it does, so a desktop that is started in a computer that runs already shares
+  the clipboard as well. An image that declares `clipboard` adds one thing:
+  without an agent a paste is a failure that the page shows, not plain keys.
+- **Latest copy wins.** A successful copy-out records
   the text as the one the guest already holds, so the next host paste of
   anything else is offered and the same text is not re-offered.
 

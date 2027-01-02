@@ -64,7 +64,8 @@ enum Kind {
     ReportInput { length: u64 },
     ReportDisplay { crtc: u32, report: DisplayReport },
     OfferText { length: u64, timeout_ms: u32 },
-    NextSelection { timeout_ms: u32 },
+    /// `made`: the one that there is.
+    NextSelection { timeout_ms: u32, made: bool },
     OfferFiles { length: u64 },
     CancelOffer,
     AcceptOutputs(bool),
@@ -276,7 +277,9 @@ impl Request {
                 }
                 Kind::OfferText { length: values[0], timeout_ms: number(values[1])? }
             }
-            wire::KIND_NEXT_SELECTION if unused(1) => Kind::NextSelection { timeout_ms: number(values[0])? },
+            wire::KIND_NEXT_SELECTION if unused(2) => {
+                Kind::NextSelection { timeout_ms: number(values[0])?, made: flag(values[1])? }
+            }
             wire::KIND_OFFER_FILES if values[0] == 0 && unused(2) => Kind::OfferFiles { length: values[1] },
             wire::KIND_CANCEL_OFFER if unused(0) => Kind::CancelOffer,
             wire::KIND_ACCEPT_OUTPUTS if unused(1) => Kind::AcceptOutputs(flag(values[0])?),
@@ -616,7 +619,12 @@ impl Request {
                     computer_report::append_words(&mut bytes, &[width, height, drawn.0, drawn.1])?;
                     ready(bytes)
                 }
-                Kind::NextSelection { timeout_ms } => {
+                Kind::NextSelection { made: true, .. } => {
+                    let copy = ready(IoBuffer::copy_from(clipboard::take_copy().ok_or(Errno::ENXIO)?)?);
+                    owe_settle();
+                    copy
+                }
+                Kind::NextSelection { timeout_ms, .. } => {
                     clipboard::await_selection(id, clipboard::deadline(host, timeout_ms)?);
                     owe_settle();
                     self.progress = Progress::Asked { offer: 0 };
@@ -932,6 +940,7 @@ mod tests {
     use super::*;
     use crate::syscalls::tests::MockHostIO;
     use alloc::vec::Vec;
+    use kandelo_shared::device_notice_wire::KIND_CLIPBOARD;
 
     fn record(kind: u32, name: &[u8], values: [u64; wire::VALUE_COUNT]) -> Vec<u8> {
         let mut record = [kind.to_le_bytes(), (name.len() as u32).to_le_bytes()].concat();
@@ -1301,7 +1310,8 @@ mod tests {
     }
 
     fn notified() -> Vec<u32> {
-        crate::device_notice::take(usize::MAX).iter().map(|notice| notice.id).collect()
+        let notices = crate::device_notice::take(usize::MAX);
+        notices.iter().filter(|notice| notice.kind != KIND_CLIPBOARD).map(|notice| notice.id).collect()
     }
 
     #[test]
@@ -1681,6 +1691,12 @@ mod tests {
         assert_eq!(notified(), [2]);
         assert_eq!(computer.piece(2, 4096), Ok((b"selected".to_vec(), true)));
 
+        // The one that there is, for a user who asks for it afterwards.
+        let made = record(wire::KIND_NEXT_SELECTION, b"", [0, 1, 0, 0]);
+        selected(b"from a menu");
+        assert_eq!(computer.ask(&made, 4096), Ok(b"from a menu".to_vec()));
+        assert_eq!(computer.ask(&record(wire::KIND_NEXT_SELECTION, b"", [0, 2, 0, 0]), 4096), Err(Errno::EINVAL));
+
         // The agent went away with it, none came in time, or nobody waits.
         computer.begin(3, &next).unwrap();
         assert_eq!(computer.piece(3, 4096), Err(Errno::EAGAIN));
@@ -1695,6 +1711,7 @@ mod tests {
         assert_eq!(computer.piece(5, 4096), Err(Errno::EAGAIN));
         computer.requests.end(5);
         assert_eq!(clipboard::next_deadline(), None);
+        assert_eq!(computer.ask(&made, 4096), Err(Errno::ENXIO));
         assert!(computer.requests.requests.is_empty());
     }
 
@@ -1751,7 +1768,8 @@ mod tests {
             (wire::KIND_OFFER_TEXT, [0, 1 << 32, 0, 0]),
             (wire::KIND_OFFER_TEXT, [0, 0, 1, 0]),
             (wire::KIND_NEXT_SELECTION, [1 << 32, 0, 0, 0]),
-            (wire::KIND_NEXT_SELECTION, [0, 1, 0, 0]),
+            (wire::KIND_NEXT_SELECTION, [0, 2, 0, 0]),
+            (wire::KIND_NEXT_SELECTION, [0, 1, 1, 0]),
             (wire::KIND_GIVE_INPUT, [100, 0, 2, 0]),
             (wire::KIND_GIVE_INPUT, [100, 0, 0, 1]),
             (wire::KIND_GIVE_INPUT, [1 << 32, 0, 0, 0]),

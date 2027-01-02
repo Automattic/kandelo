@@ -675,6 +675,17 @@ pub mod device_notice_wire {
     /// reads it again (`kernel_kms_commit_count`, `kernel_kms_last_frame_us`,
     /// `kernel_kms_owner_pid` and `kernel_kms_crtc_scanning`).
     pub const KIND_DISPLAY_STATUS: u32 = 11;
+    /// What the host's user can do with the clipboard changed to `status`
+    /// (`CLIPBOARD_*`). `id` numbers the copies of the last kind.
+    pub const KIND_CLIPBOARD: u32 = 12;
+    /// No agent shares the clipboard with a desktop.
+    pub const CLIPBOARD_ALONE: i32 = 0;
+    /// An agent does, and the host knows of every copy.
+    pub const CLIPBOARD_SHARED: i32 = 1;
+    /// A copy was made in the desktop that no key of the host asked for, in a
+    /// menu for example. The host has it once it asks
+    /// ([`super::computer_request_wire::KIND_NEXT_SELECTION`]).
+    pub const CLIPBOARD_COPIED: i32 = 2;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -918,7 +929,8 @@ pub mod computer_request_wire {
     pub const KIND_OFFER_TEXT: u32 = 21;
     /// The next text that a guest's desktop has as its selection. ETIMEDOUT if
     /// none comes within as many milliseconds as value 0 says (0: as above),
-    /// ENXIO if the agent went away with it.
+    /// ENXIO if the agent went away with it. If value 1 is 1, the text that it
+    /// reported last, at once; ENXIO if there is none.
     pub const KIND_NEXT_SELECTION: u32 = 22;
 
     /// Offer files to the computer's exchange, all or none of them. The name says
@@ -3971,7 +3983,10 @@ pub mod abi {
     ///     first argument of `kernel_program_take_memory`.
     /// 222: a host says that a key copies, cuts or pastes there
     ///     (`KEY_CLIPBOARD_CHORD`).
-    pub const HOST_ADAPTER_VERSION: u32 = 222;
+    /// 223: a notice says whether an agent shares the clipboard, and of a copy
+    ///     that the host did not ask for (`KIND_CLIPBOARD`), which the host can
+    ///     then take (`KIND_NEXT_SELECTION`, value 1).
+    pub const HOST_ADAPTER_VERSION: u32 = 223;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

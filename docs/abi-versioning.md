@@ -6128,6 +6128,15 @@ know: Ctrl+Insert, Shift+Delete or Shift+Insert.
 
 Programs keep ABI 57. Rebuild the kernel and host together.
 
+### Host adapter 223
+
+A device notice (`KIND_CLIPBOARD`) says whether an agent holds
+`/dev/kandelo/clipboard`, and that the desktop has a copy which no request of
+the host asked for. It carries a number, not the text. The host takes that text
+with `KIND_NEXT_SELECTION` and value 1 set to 1, which answers at once.
+
+Programs keep ABI 57. Rebuild the kernel and host together.
+
 ### Program ABI 57
 
 Forms that no build produces any more are gone, so programs and hosts have one

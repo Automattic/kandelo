@@ -11,6 +11,7 @@ const ENTRY_SOURCES = [
 // The rest come from `runtime.callbacks()`, which both entries spread.
 const REQUIRED_KERNEL_CALLBACKS = [
   "...runtime.callbacks()",
+  "onClipboardState",
   "onGpuDeviceState",
   "onHostDiagnostic",
   "onKernelFatal",

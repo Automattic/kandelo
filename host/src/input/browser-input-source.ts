@@ -160,6 +160,9 @@ export class BrowserInputSource implements InputSource {
    *   keys.
    * @param opts.copy  Copy-out: on a copy chord over the desktop, the
    *   guest's next selection is written to the host clipboard.
+   * @param opts.sharesClipboard  Whether an agent shares the clipboard with the
+   *   guest now. While it does not, `paste` and `copy` are left alone and their
+   *   chords are ordinary keys. Defaults to always.
    * @param opts.mac  Whether the host is a Mac, which copies and pastes with
    *   Cmd. Defaults to what the browser says.
    * @param opts.shouldCapture  Consulted at the top of every handler. When
@@ -179,6 +182,7 @@ export class BrowserInputSource implements InputSource {
       shouldCapture?: (e: Event) => boolean;
       paste?: BrowserPasteHandler;
       copy?: BrowserCopyHandler;
+      sharesClipboard?: () => boolean;
       mac?: boolean;
     } = {},
   ) {}
@@ -256,21 +260,17 @@ export class BrowserInputSource implements InputSource {
 
   private onKeyDown(e: KeyboardEvent): void {
     if (!this.shouldCapture(e)) return;
-    if (this.opts.copy && !this.pendingPaste && isCopyChordCandidate(e)) {
+    const shares = (this.opts.paste || this.opts.copy) && (this.opts.sharesClipboard?.() ?? true);
+    if (shares && this.opts.copy && !this.pendingPaste && isCopyChordCandidate(e)) {
       // Before the chord goes out, so the wait starts ahead of the copy it
       // is waiting for.
-      this.opts.copy.onCopyGesture().then(
-        // Host and guest now hold the same text, so a later paste of it is
-        // not re-offered — and a host copy of anything else is.
-        (text) => { this.lastOfferedText = text; },
-        () => {},
-      );
+      this.opts.copy.onCopyGesture().then((text) => this.copiedToHost(text), () => {});
     }
     let flags: number = KEY.down;
-    if ((this.opts.paste || this.opts.copy) && (this.opts.mac ?? isApple()) && isMacClipboardChord(e)) {
+    if (shares && (this.opts.mac ?? isApple()) && isMacClipboardChord(e)) {
       flags |= KEY.clipboardChord;
     }
-    if (this.opts.paste && !this.pendingPaste && isPasteChordCandidate(e)) {
+    if (shares && this.opts.paste && !this.pendingPaste && isPasteChordCandidate(e)) {
       // Leave the keydown to the browser so its paste binding can fire
       // `paste`; the kernel holds the chord until we know what it was.
       this.beginPaste();
@@ -282,6 +282,17 @@ export class BrowserInputSource implements InputSource {
       }
     }
     this.report(keyRecord(e, flags));
+  }
+
+  /** Host and guest hold the same text now, so a later paste of it is not
+   *  offered again, and a host copy of anything else is. */
+  copiedToHost(text: string): void {
+    this.lastOfferedText = text;
+  }
+
+  /** The guest's clipboard is gone, and the next one is empty. */
+  forgetClipboard(): void {
+    this.lastOfferedText = null;
   }
 
   private onKeyUp(e: KeyboardEvent): void {

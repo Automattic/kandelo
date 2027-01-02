@@ -6,7 +6,7 @@
  */
 import {
   encodeClipboardText, offerRefusal, readOfferAnswer, selectionRefusal,
-  type ClipboardOfferResult, type GuestClipboardResult,
+  type ClipboardOfferResult, type ClipboardState, type GuestClipboardResult,
 } from "./clipboard";
 import type { ComputerOptions, SpawnOptions } from "./computer";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
@@ -128,6 +128,9 @@ export interface InternalOptions {
    * restarted GPU worker serves. The kernel decides; this only reports.
    */
   onGpuDeviceState?: (state: GpuDeviceState) => void;
+  /** Whether a clipboard agent shares text with the desktop, and whether the
+   * desktop has a copy that the host did not ask for. */
+  onClipboardState?: (state: ClipboardState) => void;
   /** Hears all terminals from the start, instead of `onPtyOutput(pid, ...)` for
    * each. */
   onPtyOutput?: (pid: number, data: Uint8Array) => void;
@@ -451,6 +454,9 @@ export abstract class ComputerInternals<Own extends { type: string }> {
         } catch (error) {
           console.error(`[${this.hostName}] onGpuDeviceState callback failed:`, error);
         }
+        return true;
+      case "clipboard_state":
+        options.onClipboardState?.({ ...shared.state });
         return true;
       case "host_diagnostic": {
         const { pid, source, message: text, status } = shared;
@@ -1117,6 +1123,15 @@ export abstract class ComputerInternals<Own extends { type: string }> {
   waitForGuestClipboardText(options: { timeoutMs?: number } = {}): Promise<GuestClipboardResult> {
     // The kernel has checked that it is UTF-8.
     return this.#askKernel("clipboard copy", COMPUTER_REQUEST.nextSelection, "", [options.timeoutMs ?? 0])
+      .then((pieces) => ({ ok: true as const, text: new TextDecoder().decode(joinPieces(pieces)) }), selectionRefusal);
+  }
+
+  /**
+   * The text that the desktop copied last, at once: for a user who asks for a
+   * copy that `onClipboardState` told of. `no-agent` if there is none any more.
+   */
+  guestClipboardText(): Promise<GuestClipboardResult> {
+    return this.#askKernel("clipboard copy", COMPUTER_REQUEST.nextSelection, "", [0, 1])
       .then((pieces) => ({ ok: true as const, text: new TextDecoder().decode(joinPieces(pieces)) }), selectionRefusal);
   }
 

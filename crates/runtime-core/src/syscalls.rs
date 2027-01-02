@@ -56028,6 +56028,8 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_poll(&mut proc, &mut host, &mut pfd, 0), Ok(1));
         assert_eq!(pfd[0].revents, POLLOUT);
 
+        // The owner heard that there is an agent now.
+        assert_eq!(crate::device_notice::take(usize::MAX).len(), 1);
         let seq = crate::clipboard::offer(b"hello", 1, i64::MAX).unwrap();
         pfd[0].revents = 0;
         sys_poll(&mut proc, &mut host, &mut pfd, 0).unwrap();

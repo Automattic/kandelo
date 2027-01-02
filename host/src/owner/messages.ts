@@ -20,6 +20,7 @@ import type { StagedRootfsImageProgress } from "../vfs/staged-rootfs-image";
 import type { HttpRequest, HttpResponse } from "../networking/in-kernel-http";
 import type { DiskStorage } from "../vfs/disk-files";
 import type { LazyDownloadEvent } from "../vfs/lazy-download-event";
+import type { ClipboardState } from "./clipboard";
 import type { GpuDeviceState } from "../kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "../networking/remote-segment-port";
 
@@ -56,6 +57,12 @@ export interface RestartGpuRequestMessage {
 export interface GpuDeviceStateMessage {
   type: "gpu_device_state";
   state: GpuDeviceState;
+}
+
+/** What can be copied from or pasted into the desktop changed (`onClipboardState`). */
+export interface ClipboardStateMessage {
+  type: "clipboard_state";
+  state: ClipboardState;
 }
 
 /** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its
@@ -368,6 +375,7 @@ export type SharedToOwner =
   | ProcEventMessage
   | HostDiagnosticMessage
   | GpuDeviceStateMessage
+  | ClipboardStateMessage
   | LazyDownloadMessage
   | DiskStorageMessage
   | DestroyProgressMessage;

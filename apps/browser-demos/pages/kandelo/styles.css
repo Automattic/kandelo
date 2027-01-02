@@ -1088,6 +1088,17 @@
   100% { opacity: 0; visibility: hidden; }
 }
 
+.kdemo-toast-action {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid var(--kdock-border);
+  border-radius: 4px;
+  background: var(--kdock-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .kdemo-toast-dismiss {
   flex: 0 0 auto;
   border: 0;

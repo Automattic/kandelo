@@ -56,6 +56,7 @@ import type { GroupPlace } from "./group-place";
  */
 import { ERRNO, KGPU_OUTBOX_CAPACITY } from "../generated/abi";
 import type { KgpuReadback } from "../kgpu/protocol";
+import type { ClipboardState } from "../owner/clipboard";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "../kgpu/kgpu-host";
 import { encodeComputerStart } from "./computer-start";
 import { RootFiles } from "../vfs/root-files";
@@ -327,6 +328,8 @@ export interface CentralizedKernelCallbacks {
   /** The kgpu device's state after a reset, as the kernel decided it
    * (`GpuDeviceState`, Rust GPU slice 6 ruling H9). */
   onGpuDeviceState?: (state: GpuDeviceState) => void;
+  /** What the host's user can do with the desktop's clipboard changed. */
+  onClipboardState?: (state: ClipboardState) => void;
   /**
    * Called exactly once when the kernel instance can no longer be used
    * safely by any process.
@@ -3123,6 +3126,11 @@ export class KernelDriver {
           if (id === 1) entry.deferObserverEffect(() => { this.#kgpuHost?.setDisplaySize(status >>> 16, status & 0xffff); });
         } else if (kind === kinds.displayStatus) {
           this.#displayStatusWithinKernelEntry(id, entry);
+        } else if (kind === kinds.clipboard) {
+          const { alone, copied } = DEVICE_NOTICE_WIRE.clipboard;
+          entry.deferObserverEffect(() => {
+            this.callbacks.onClipboardState?.({ agent: status !== alone, copy: status === copied ? id : null });
+          });
         } else if (kind === kinds.audioState) {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);

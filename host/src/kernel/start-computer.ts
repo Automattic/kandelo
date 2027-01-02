@@ -152,6 +152,7 @@ export async function startComputer<Image extends LaunchedImage>(
       post({ type: "host_diagnostic", ...diagnostic });
     },
     onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
+    onClipboardState: (state) => post({ type: "clipboard_state", state }),
     ...runtime.callbacks(),
   });
   // Read at each spare's start.
