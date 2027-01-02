@@ -36,7 +36,8 @@
 #   KANDELO_CTS_KGPU_SURFACE window (default) or pbuffer: GLES2's and GLES3's surfaces; pbuffer uses
 #                            surfaceless pbuffers, for comparison
 # Writes plan.json, <host>/<chunk>.json, <host>/qpa/*.qpa, summary.json and
-# cases.tsv. Without --strict the exit status reports only runner failures;
+# cases.tsv. Without --strict the exit status reports only runner failures, and
+# a run in which no case gave a result is one;
 # with --strict any Fail/Crash/Timeout/Missing (or other non-passing upstream
 # status) also fails. NotSupported and Missing are never counted as Pass.
 set -euo pipefail

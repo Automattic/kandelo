@@ -29,7 +29,6 @@ import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadl
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
 import { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsCaselist, ctsCaselistArguments,
   ctsCaselistExportPath, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
-import { internals } from "../../../host/src/owner/internals";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
@@ -84,7 +83,7 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
     progress.feed(text);
     if (state.output.length < 65536) state.output += text.slice(0, 65536 - state.output.length);
   };
-  const { BrowserComputer } = await import(moduleUrl);
+  const { BrowserComputer, internals } = await import(moduleUrl);
   // The grouped executable needs the memory group, and the driver
   // needs the GPU worker's executor (without it kgpu context creation
   // answers ENODEV). The GPU worker presents through the page's sink.
