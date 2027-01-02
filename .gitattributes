@@ -18,6 +18,7 @@ packages/registry/rust-llvm/patches/*.patch -whitespace
 packages/registry/cmake/patches/*.patch -whitespace
 packages/registry/libtool/patches/*.patch -whitespace
 packages/registry/meson/patches/*.patch -whitespace
+packages/registry/sysklogd/patches/*.patch -whitespace
 sdk/lld/*.patch -whitespace
 sdk/go/x-sys/patches/*.patch -whitespace
 sdk/go/x-term/patches/*.patch -whitespace

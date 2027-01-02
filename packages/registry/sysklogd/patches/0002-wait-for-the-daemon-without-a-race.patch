@@ -1,0 +1,63 @@
+# Upstream race: expect the child's signal before the child exists
+#
+# When syslogd becomes a daemon, the parent waits until the child has said
+# that it is ready. The child says so with SIGALRM, the same signal that ends
+# the parent's wait after 30 seconds. sysklogd set the handler and the alarm
+# only after fork(). A child that is ready before the parent runs again hits a
+# parent without a handler: it dies with "Alarm clock", and whoever started
+# syslogd takes it for a failure, although the daemon runs and logs.
+#
+# POSIX does not say which of the two runs first after fork(), so this can
+# happen on every system. In Kandelo the parent goes on a few milliseconds
+# after the child, and it happened in 6 of 280 starts.
+#
+# The handler and the alarm are now set before fork(). Both must be: without
+# the alarm the handler would report a timeout. The child does not inherit the
+# alarm, and takes the handler off.
+#
+# Exit condition: an upstream release that sets both before fork(). Not
+# reported upstream.
+#
+# Upstream: sysklogd 2.8.0
+# (https://github.com/troglobit/sysklogd/releases/tag/v2.8.0).
+diff --git a/src/syslogd.c b/src/syslogd.c
+index ebf8e6e3eb..ed94a155ae 100644
+--- a/src/syslogd.c
++++ b/src/syslogd.c
+@@ -3086,22 +3086,27 @@ static int waitdaemon(int maxwait)
+ 	int status;
+ 	int fd;
+ 
++	/* Before the fork: the child can be ready before we run again. */
++	memset(&sa, 0, sizeof(sa));
++	sa.sa_flags = SA_RESETHAND;
++	sa.sa_handler = timedout;
++	sigemptyset(&sa.sa_mask);
++	sigaction(SIGALRM, &sa, NULL);
++
++	/* Send SIGALRM to parent process */
++	alarm(maxwait);
++
+ 	childpid = fork();
+ 	switch (childpid) {
+ 	case -1:
++		alarm(0);
++		signal(SIGALRM, SIG_DFL);
+ 		return -1;
+ 	case 0:
++		/* The alarm is the parent's, the handler is inherited. */
++		signal(SIGALRM, SIG_DFL);
+ 		break;
+ 	default:
+-		memset(&sa, 0, sizeof(sa));
+-		sa.sa_flags = SA_RESETHAND;
+-		sa.sa_handler = timedout;
+-		sigemptyset(&sa.sa_mask);
+-		sigaction(SIGALRM, &sa, NULL);
+-
+-		/* Send SIGALRM to parent process */
+-		alarm(maxwait);
+-
+ 		while ((pid = wait3(&status, 0, NULL)) != -1) {
+ 			if (WIFEXITED(status))
+ 				errx(1, "child pid %d exited with return code %d",
