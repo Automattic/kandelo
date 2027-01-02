@@ -68,6 +68,14 @@ test('a page that reports not-reproduced is not-reproduced', () => {
   assert.equal(r.verdict.verdict, 'not-reproduced');
 });
 
+test('a verdict names the renderer of a page that uses WebGL, and only then', () => {
+  const r = page('uses-webgl');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.verdict.verdict, 'not-reproduced');
+  assert.match(r.verdict.renderer, /\w/);
+  assert.equal(page('reports-not-reproduced').verdict.renderer, undefined);
+});
+
 test('a page that never reports is inconclusive at the timeout', () => {
   const r = page('never-reports', { timeoutSeconds: 3 });
   assert.equal(r.status, 0, r.stderr);

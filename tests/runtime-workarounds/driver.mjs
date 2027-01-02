@@ -7,11 +7,13 @@
 //   node driver.mjs --dir <repro-dir> --kind browser-page|script --entry <file>
 //        --target <t> --attempts N --min-reproduced N --timeout-seconds N
 //        --crash-is-reproduced 0|1 [--origin-quota-bytes N] [--chromium-gpu-restart 0|1]
+//        [--firefox-prefs <JSON object>]   (by hand, to compare settings)
 //
 // Exit status and output:
 //   0  a verdict was produced. The last stdout line is one JSON object:
 //        {"verdict":"reproduced|not-reproduced|inconclusive","version":"...",
-//         "os":"macos|linux|windows","details":"..."}
+//         "os":"macos|linux|windows","details":"...","renderer":"..."}
+//      `renderer` names what draws WebGL, for a page that uses it.
 //      `inconclusive` is the repro's own answer (no verdict in time, an
 //      unusable verdict, a script that exited without one).
 //   1  the driver itself failed unexpectedly; no verdict line.
@@ -27,7 +29,7 @@
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -92,8 +94,13 @@ function parseArgs(argv) {
       || (gpuRestart === '1' && (kind !== 'browser-page' || target !== 'chromium'))) {
     throw new Error('--chromium-gpu-restart 1 requires a Chromium browser-page repro');
   }
+  const firefoxPrefs = JSON.parse(flags['firefox-prefs'] ?? '{}');
+  if (flags['firefox-prefs'] !== undefined && target !== 'firefox') {
+    throw new Error('--firefox-prefs requires the target firefox');
+  }
   return {
     dir: need('dir'),
+    firefoxPrefs,
     kind,
     entry: need('entry'),
     target,
@@ -185,20 +192,50 @@ async function loadPlaywright() {
   }
 }
 
-function launch(engine, timeoutMs, chromiumGpuRestart) {
+/** Whether a file of the reproduction names WebGL. */
+async function usesWebGl(dir) {
+  for (const file of await readdir(dir, { withFileTypes: true })) {
+    if (file.isFile() && /webgl/i.test(await readFile(join(dir, file.name), 'latin1'))) return true;
+  }
+  return false;
+}
+
+/**
+ * What draws WebGL in `browser`. A defect can belong to it and not to the
+ * browser's version: Firefox 160 moved from Apple's OpenGL to Metal. Asked
+ * after the verdict and in a page of its own, so the repro does not notice.
+ */
+async function rendererOf(browser) {
+  const ask = async () => {
+    const page = await browser.newPage();
+    return page.evaluate(() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return 'no WebGL 2';
+      const info = gl.getExtension('WEBGL_debug_renderer_info');
+      return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    });
+  };
+  return withTimeout(ask().catch(() => undefined), CLOSE_TIMEOUT_MS, undefined);
+}
+
+function launch(engine, timeoutMs, chromiumGpuRestart, firefoxPrefs) {
   const options = { headless: true, timeout: timeoutMs };
   // Match the product browser gate. The legacy headless shell and Chromium's
   // new headless channel can use different WebGL backends and give different
   // verdicts for the same graphics reproduction.
   if (engine.name() === 'chromium') options.channel = 'chromium';
   if (chromiumGpuRestart) options.args = ['--enable-gpu-benchmarking'];
+  // Firefox otherwise gives a made-up name for the renderer.
+  if (engine.name() === 'firefox') {
+    options.firefoxUserPrefs = { 'webgl.sanitize-unmasked-renderer': false, ...firefoxPrefs };
+  }
   return engine.launch(options);
 }
 
-async function browserAttempt(engine, name, url, timeoutMs, { originQuota, chromiumGpuRestart }) {
+async function browserAttempt(engine, name, url, timeoutMs, { originQuota, chromiumGpuRestart, firefoxPrefs, webGl }) {
   let browser;
   try {
-    browser = await launch(engine, timeoutMs, chromiumGpuRestart);
+    browser = await launch(engine, timeoutMs, chromiumGpuRestart, firefoxPrefs);
   } catch (error) {
     throw new HarnessError(`could not launch ${name}: ${String(error.message).split('\n')[0]}`);
   }
@@ -245,7 +282,8 @@ async function browserAttempt(engine, name, url, timeoutMs, { originQuota, chrom
       if (crashed) return { result: 'crashed', details: 'the page crashed', version };
       if (raw) {
         const { verdict, details } = normalizeVerdict(raw);
-        return { result: verdict, details, version };
+        const renderer = webGl ? await rendererOf(browser) : undefined;
+        return { result: verdict, details, version, renderer };
       }
       await sleep(POLL_MS);
     }
@@ -268,22 +306,25 @@ async function runBrowserPage(opts) {
   }
   const playwright = await loadPlaywright();
   const engine = playwright[opts.target];
+  const webGl = await usesWebGl(opts.dir);
   const server = await serve(opts.dir);
   const url = `http://127.0.0.1:${server.address().port}/${encodeURI(opts.entry)}`;
   const results = [];
   const details = [];
   let version = null;
+  let renderer;
   try {
     for (let i = 0; i < opts.attempts; i++) {
-      const attempt = await browserAttempt(engine, opts.target, url, opts.timeoutSeconds * 1000, opts);
+      const attempt = await browserAttempt(engine, opts.target, url, opts.timeoutSeconds * 1000, { ...opts, webGl });
       results.push(attempt.result);
       details.push(attempt.details);
       version ??= attempt.version;
+      renderer ??= attempt.renderer;
     }
   } finally {
     server.close();
   }
-  return { results, details, version: version ?? 'unknown' };
+  return { results, details, version: version ?? 'unknown', renderer };
 }
 
 // ----------------------------------------------------------------- script
@@ -395,7 +436,7 @@ async function runScript(opts) {
 // ------------------------------------------------------------------- main
 
 export async function drive(opts) {
-  const { results, details, version } =
+  const { results, details, version, renderer } =
     opts.kind === 'browser-page' ? await runBrowserPage(opts) : await runScript(opts);
   const verdict = aggregate(results, opts.minReproduced, opts.crashIsReproduced);
   // Show the attempts that decided the verdict; keep the line short.
@@ -413,6 +454,7 @@ export async function drive(opts) {
     version,
     os: OS_NAMES[process.platform] ?? process.platform,
     details: why ? `${summary}; ${why}` : summary,
+    renderer,
   };
 }
 

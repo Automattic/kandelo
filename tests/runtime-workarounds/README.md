@@ -122,7 +122,8 @@ a comment. In short:
   `version` **and** `os` (Playwright's WebKit differs between macOS and
   Linux, and a defect can be specific to one OS), with `reproduced`, `date`,
   `source` (`suite` when the driver produced it, `manual` otherwise) and
-  `released`. `runtime` and `os` use the names below. Record only the
+  `released`, and for graphics `renderer`, as the suite names it. `runtime`
+  and `os` use the names below. Record only the
   affected runtimes (those in `runtimes`) here.
   Results on control runtimes that never had the defect go in `entry.md`:
   they are useful evidence, but a control's "not reproduced" says nothing
@@ -224,7 +225,8 @@ measuring something other than the defect.
 ### Verdict protocols
 
 `driver.mjs` launches one reproduction on one target and prints one JSON
-line: `{"verdict": ..., "version": ..., "os": ..., "details": ...}`.
+line: `{"verdict": ..., "version": ..., "os": ..., "details": ...}`, with
+`"renderer": ...` if a file in `repro/` names WebGL.
 
 - **`browser-page`**: the driver serves `repro/` on `127.0.0.1` with
   `Cross-Origin-Opener-Policy: same-origin` and
@@ -270,6 +272,12 @@ string alone does not identify a build. Playwright builds are development
 builds: record them with `released = false`. Native Safari and iOS are not
 automated; record results there by hand as `safari` or `ios-safari` with
 `source = "manual"` and `released = true`.
+
+A browser can change what draws WebGL, as Firefox 160 did on macOS when it
+moved from OpenGL to Metal. A defect that disappears then is often only
+avoided, and remains where the old renderer is still used. So compare the
+renderers of both runs before you call a graphics defect fixed. `driver.mjs`
+takes `--firefox-prefs '{"webgl.disable-angle": true}'` to go back.
 
 ## Commands
 

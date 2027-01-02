@@ -39,7 +39,7 @@ README "The weekly pass" is the procedure. In short:
 1. Run `check`, the `runtime-workarounds` suite, then `list`.
 2. For each *Ready to file* entry, reread the draft report in `entry.md` against the latest run and refresh the observed versions.
 3. For each *Needs reduction* entry, try once more to reduce it, or to show the fault is Kandelo's.
-4. For each *Possibly retirable* entry, flag it. Only a released runtime version that no longer reproduces supports `fixed-upstream`.
+4. For each *Possibly retirable* entry, flag it. Only a released runtime version that no longer reproduces supports `fixed-upstream`. If several graphics defects disappear at once, first compare the renderers of both runs: the browser may have changed its graphics backend, which avoids the defects and does not fix them (README "Versions").
 5. Hand the maintainer the `list` output with the refreshed drafts.
 
 **Never file, comment on, or vote on upstream trackers** unless the entry has `reports = "agents-allowed"` with a named `reports_channel`. Otherwise a person files, with a reproduction they have run, and then records the `upstream` entry.
