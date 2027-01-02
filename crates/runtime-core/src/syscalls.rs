@@ -1851,28 +1851,14 @@ pub fn collect_dri_release_effects(
     effects
 }
 
-/// Build a synthetic WasmStat for a virtual device. `uid` and `gid` are those
-/// of the caller, who appears as the owner of a device that has none.
-fn virtual_device_stat(dev: VirtualDevice, uid: u32, gid: u32) -> WasmStat {
+/// What `stat` says of a device, and what an open is checked against.
+fn virtual_device_stat(dev: VirtualDevice) -> WasmStat {
     use kandelo_shared::mode::S_IFCHR;
-    let (uid, gid, permissions) = match dev {
-        // What a person types, points at and pastes, passwords too.
-        VirtualDevice::InputEvent { .. } | VirtualDevice::Mice | VirtualDevice::Clipboard => {
-            (0, crate::devfs::INPUT_GID, 0o660)
-        }
-        // What a person sees. The render node shows nothing.
-        VirtualDevice::Fb0 | VirtualDevice::DriCard0 => (0, crate::devfs::VIDEO_GID, 0o660),
-        // What a person hears. Only so many programs can play at once.
-        VirtualDevice::Dsp => (0, crate::devfs::AUDIO_GID, 0o660),
-        // The kernel log is readable by everyone and writable by no one: a write
-        // is refused whoever asks, so the mode must not promise otherwise.
-        VirtualDevice::Kmsg => (uid, gid, 0o444),
-        _ => (uid, gid, 0o666),
-    };
+    let crate::devfs::Access { uid, gid, mode } = crate::devfs::access(dev);
     WasmStat {
         st_dev: 5,
         st_ino: dev.ino(),
-        st_mode: S_IFCHR | permissions,
+        st_mode: S_IFCHR | mode,
         st_nlink: 1,
         st_uid: uid,
         st_gid: gid,
@@ -2167,16 +2153,12 @@ fn namespace_lstat_step(
             Err(error) => return Err(error),
         }
     }
-    if let Some(st) = crate::devfs::match_devfs_stat(
-        path,
-        proc.effective_uid(),
-        proc.effective_gid(),
-    ) {
+    if let Some(st) = crate::devfs::match_devfs_stat(path) {
         return Ok((st, None));
     }
     if let Some(dev) = match_virtual_device(path) {
         return Ok((
-            virtual_device_stat(dev, proc.effective_uid(), proc.effective_gid()),
+            virtual_device_stat(dev),
             None,
         ));
     }
@@ -3062,7 +3044,7 @@ fn chmod_devfs_socket_name(
     if !crate::devfs::bindable_socket_exists(resolved) {
         return None;
     }
-    let reported = crate::devfs::match_devfs_stat(resolved, proc.effective_uid(), proc.effective_gid())?;
+    let reported = crate::devfs::match_devfs_stat(resolved)?;
     if mode & 0o7777 == reported.st_mode & 0o7777 {
         return Some(Ok(()));
     }
@@ -3655,7 +3637,7 @@ fn record_device_first_open(host: &mut dyn HostIO, device: VirtualDevice, pid: u
 /// `open(2)` of a device the kernel serves itself. The owner, group and mode
 /// that `stat` shows decide who may.
 fn open_virtual_device(proc: &mut Process, host: &mut dyn HostIO, device: VirtualDevice, oflags: u32, resolved: Vec<u8>) -> Result<i32, Errno> {
-    let stat = virtual_device_stat(device, proc.effective_uid(), proc.effective_gid());
+    let stat = virtual_device_stat(device);
     check_access(proc, &stat, open_access_mask(oflags, &stat))?;
     if device.belongs_to_host() {
         host.hand_to_kernel_worker()?;
@@ -8081,11 +8063,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         // generic virtual-character sentinel path, but its Unix identity is
         // still a character device. SDL3's canonical OSS enumeration opens
         // the endpoint and verifies this with fstat(2).
-        Ok(virtual_device_stat(
-            VirtualDevice::Dsp,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ))
+        Ok(virtual_device_stat(VirtualDevice::Dsp))
     } else if ofd.file_type == FileType::CharDevice {
         // An exchange description stats as the node it was opened through,
         // whose owner, group, and mode decide who may open it.
@@ -8093,11 +8071,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             return crate::tmpfs::lstat(device.node_path());
         }
         if let Some(dev) = VirtualDevice::from_host_handle(ofd.host_handle) {
-            return Ok(virtual_device_stat(
-                dev,
-                proc.effective_uid(),
-                proc.effective_gid(),
-            ));
+            return Ok(virtual_device_stat(dev));
         }
         // sync_file and syncobj fds are anonymous inodes too: no file type
         // bits, no size.
@@ -8282,11 +8256,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         crate::tmpfs::lstat(&ofd.path)
     } else if ofd.host_handle == crate::devfs::DEVFS_DIR_HANDLE {
         Ok(
-            crate::devfs::match_devfs_stat(
-                &ofd.path,
-                proc.effective_uid(),
-                proc.effective_gid(),
-            )
+            crate::devfs::match_devfs_stat(&ofd.path)
             .unwrap_or(WasmStat {
                 st_dev: 6,
                 st_ino: 0xDE0100,
@@ -9420,11 +9390,7 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
-        return Ok(virtual_device_stat(
-            dev,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ));
+        return Ok(virtual_device_stat(dev));
     }
     if let Some(st) = match_pty_stat(&resolved) {
         return Ok(st);
@@ -9439,11 +9405,7 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
         return Ok(crate::sysfs::stat(&node));
     }
     if !is_delegated_devfs_path(&resolved) {
-        if let Some(st) = crate::devfs::match_devfs_stat(
-            &resolved,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ) {
+        if let Some(st) = crate::devfs::match_devfs_stat(&resolved) {
             return Ok(st);
         }
     }
@@ -9483,11 +9445,7 @@ pub fn sys_lstat(
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
-        return Ok(virtual_device_stat(
-            dev,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ));
+        return Ok(virtual_device_stat(dev));
     }
     if let Some(st) = match_pty_stat(&resolved) {
         return Ok(st);
@@ -9502,11 +9460,7 @@ pub fn sys_lstat(
         return Ok(crate::sysfs::stat(&node));
     }
     if !is_delegated_devfs_path(&resolved) {
-        if let Some(st) = crate::devfs::match_devfs_stat(
-            &resolved,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ) {
+        if let Some(st) = crate::devfs::match_devfs_stat(&resolved) {
             return Ok(st);
         }
     }
@@ -10253,7 +10207,7 @@ pub fn sys_chmod(
     let st = entry.stat.ok_or(Errno::ENOENT)?;
     let resolved = entry.path;
     begin_entry_change(host, &[&resolved])?;
-    if chmod_pty_path(proc, &resolved, mode)?.is_some() {
+    if chmod_device_path(proc, &resolved, mode)?.is_some() {
         return Ok(());
     }
     if let Some(result) = chmod_devfs_socket_name(proc, &resolved, mode) {
@@ -10272,11 +10226,16 @@ pub fn sys_chmod(
     crate::hostdir::chmod(host, &resolved, mode)
 }
 
-fn chmod_pty_path(
+/// `chmod(2)` of a device that keeps its owner and mode: one of
+/// [`VirtualDevice`] or the slave of a terminal. `None` for any other name.
+fn chmod_device_path(
     proc: &Process,
     resolved: &[u8],
     mode: u32,
 ) -> Result<Option<()>, Errno> {
+    if let Some(device) = match_virtual_device(resolved) {
+        return chmod_virtual_device(proc, device, mode).map(Some);
+    }
     let Some(pty_idx) = pty_slave_index(resolved) else {
         return Ok(None);
     };
@@ -10320,12 +10279,37 @@ fn prepare_chown_ids(
     ))
 }
 
-fn chown_pty_path(
+fn chmod_virtual_device(proc: &Process, device: VirtualDevice, mode: u32) -> Result<(), Errno> {
+    check_owner_or_root(proc, &virtual_device_stat(device))?;
+    crate::devfs::set_access(device, crate::devfs::Access { mode: mode & 0o7777, ..crate::devfs::access(device) });
+    Ok(())
+}
+
+fn chown_virtual_device(proc: &Process, device: VirtualDevice, uid: u32, gid: u32) -> Result<(), Errno> {
+    let (uid, gid) = prepare_chown_ids(proc, &virtual_device_stat(device), uid, gid)?;
+    crate::devfs::set_access(device, crate::devfs::Access { uid, gid, ..crate::devfs::access(device) });
+    Ok(())
+}
+
+/// The device behind an open description, if it is one of [`VirtualDevice`].
+fn opened_virtual_device(ofd: &crate::ofd::OpenFileDesc) -> Option<VirtualDevice> {
+    match ofd.file_type {
+        FileType::PcmPlayback => Some(VirtualDevice::Dsp),
+        FileType::CharDevice => VirtualDevice::from_host_handle(ofd.host_handle),
+        _ => None,
+    }
+}
+
+/// `chown(2)` of a device, as [`chmod_device_path`].
+fn chown_device_path(
     proc: &Process,
     resolved: &[u8],
     uid: u32,
     gid: u32,
 ) -> Result<Option<()>, Errno> {
+    if let Some(device) = match_virtual_device(resolved) {
+        return chown_virtual_device(proc, device, uid, gid).map(Some);
+    }
     let Some(pty_idx) = pty_slave_index(resolved) else {
         return Ok(None);
     };
@@ -10347,7 +10331,7 @@ pub fn sys_chown(
     let st = entry.stat.ok_or(Errno::ENOENT)?;
     let resolved = entry.path;
     begin_entry_change(host, &[&resolved])?;
-    if chown_pty_path(proc, &resolved, uid, gid)?.is_some() {
+    if chown_device_path(proc, &resolved, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved)?;
@@ -10372,7 +10356,7 @@ pub fn sys_lchown(
 ) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     begin_entry_change(host, &[&resolved.path])?;
-    if chown_pty_path(proc, &resolved.path, uid, gid)?.is_some() {
+    if chown_device_path(proc, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved.path)?;
@@ -17835,11 +17819,7 @@ pub fn sys_fstatat(
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_at_path(proc, host, dirfd, path, options)?;
     if let Some(dev) = match_virtual_device(&resolved) {
-        return Ok(virtual_device_stat(
-            dev,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ));
+        return Ok(virtual_device_stat(dev));
     }
     if let Some(st) = match_pty_stat(&resolved) {
         return Ok(st);
@@ -17858,11 +17838,7 @@ pub fn sys_fstatat(
         return Ok(crate::sysfs::stat(&node));
     }
     if !is_delegated_devfs_path(&resolved) {
-        if let Some(st) = crate::devfs::match_devfs_stat(
-            &resolved,
-            proc.effective_uid(),
-            proc.effective_gid(),
-        ) {
+        if let Some(st) = crate::devfs::match_devfs_stat(&resolved) {
             return Ok(st);
         }
     }
@@ -21458,6 +21434,9 @@ pub fn sys_fchmod(
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
 
+    if let Some(device) = opened_virtual_device(ofd) {
+        return chmod_virtual_device(proc, device, mode);
+    }
     match ofd.file_type {
         FileType::Regular | FileType::Directory => {
             if crate::tmpfs::is_tmpfs_file_handle(ofd.host_handle) {
@@ -21494,12 +21473,10 @@ pub fn sys_fchmod(
             pty.set_mode(mode);
             Ok(())
         }
-        // CharDevice / Pipe / Socket / PtyMaster / etc.: Linux
-        // allows fchmod on these (e.g. on /dev/stderr or a unix-domain
-        // socket fd — daemons like dinit do this routinely and abort on
-        // EINVAL). The mode change has no observable effect for kernel-
-        // synthesized devices, but accepting the call is what user-space
-        // expects.
+        // A pipe, a socket, a terminal's master and the like: Linux allows
+        // fchmod on these, and daemons like dinit do it routinely and abort
+        // on EINVAL. Nothing here keeps the mode, and nobody opens them by a
+        // name that it would guard.
         _ => Ok(()),
     }
 }
@@ -21551,6 +21528,9 @@ pub fn sys_fchown(
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
 
+    if let Some(device) = opened_virtual_device(ofd) {
+        return chown_virtual_device(proc, device, uid, gid);
+    }
     match ofd.file_type {
         FileType::Regular | FileType::Directory => {
             if crate::tmpfs::is_tmpfs_file_handle(ofd.host_handle) {
@@ -22325,7 +22305,7 @@ pub fn sys_fchmodat(
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
     let resolved = resolved.path;
     begin_entry_change(host, &[&resolved])?;
-    if chmod_pty_path(proc, &resolved, mode)?.is_some() {
+    if chmod_device_path(proc, &resolved, mode)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved)?;
@@ -22364,7 +22344,7 @@ pub fn sys_fchownat(
     };
     let resolved = resolve_at_path(proc, host, dirfd, path, options)?;
     begin_entry_change(host, &[&resolved.path])?;
-    if chown_pty_path(proc, &resolved.path, uid, gid)?.is_some() {
+    if chown_device_path(proc, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved.path)?;
@@ -55250,7 +55230,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fb0_stat_is_chr() {
-        let st = virtual_device_stat(VirtualDevice::Fb0, 0, 0);
+        let st = virtual_device_stat(VirtualDevice::Fb0);
         assert_eq!(
             st.st_mode & kandelo_shared::mode::S_IFMT,
             kandelo_shared::mode::S_IFCHR
@@ -55886,7 +55866,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mice_stat_is_chr() {
-        let st = virtual_device_stat(VirtualDevice::Mice, 0, 0);
+        let st = virtual_device_stat(VirtualDevice::Mice);
         assert_eq!(
             st.st_mode & kandelo_shared::mode::S_IFMT,
             kandelo_shared::mode::S_IFCHR
@@ -56201,7 +56181,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dsp_stat_is_chr() {
-        let st = virtual_device_stat(VirtualDevice::Dsp, 0, 0);
+        let st = virtual_device_stat(VirtualDevice::Dsp);
         assert_eq!(
             st.st_mode & kandelo_shared::mode::S_IFMT,
             kandelo_shared::mode::S_IFCHR
@@ -60866,7 +60846,7 @@ impl HostIO for RelSymlinkMock {
         kms::reset_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        proc.setgroups(&[crate::devfs::VIDEO_GID]).unwrap();
+        proc.setgroups(&[kandelo_shared::device_groups::VIDEO]).unwrap();
         proc.seteuid(1000).unwrap();
         // core_setmaster master-drop-set-user: the first opener became master
         // and may drop and re-take it without privileges.
@@ -64446,7 +64426,7 @@ impl HostIO for RelSymlinkMock {
     /// device. No way of opening it gets around that.
     #[test]
     fn only_root_and_its_group_open_a_device_of_the_person_at_the_computer() {
-        use crate::devfs::{AUDIO_GID, INPUT_GID, VIDEO_GID};
+        use kandelo_shared::device_groups::{AUDIO as AUDIO_GID, INPUT as INPUT_GID, VIDEO as VIDEO_GID};
         let _mice = MICE_OWNER_LOCK.lock().unwrap();
         let _framebuffer = crate::framebuffer::lock_device_for_test();
         let _display = crate::dri::master::lock_for_test();
@@ -64455,6 +64435,7 @@ impl HostIO for RelSymlinkMock {
         reset_mice_state();
         crate::clipboard::reset_for_test();
         crate::audio::reset_for_test();
+        crate::devfs::reset_access();
         let devices: [(&[u8], u32); 7] = [
             (b"/dev/input/event0", INPUT_GID),
             (b"/dev/input/event1", INPUT_GID),
@@ -64500,6 +64481,114 @@ impl HostIO for RelSymlinkMock {
                 shows(sys_fstat(&mut user, &mut host, fd).unwrap());
                 sys_close(&mut user, &mut host, fd).unwrap();
             }
+        }
+    }
+
+    const ALL_DEVICES: [&[u8]; 14] = [
+        b"/dev/null", b"/dev/zero", b"/dev/full", b"/dev/random", b"/dev/console", b"/dev/kmsg", b"/dev/fb0",
+        b"/dev/dsp", b"/dev/dri/card0", b"/dev/dri/renderD128", b"/dev/input/mice", b"/dev/input/event0",
+        b"/dev/input/event1", b"/dev/kandelo/clipboard",
+    ];
+
+    fn user(uid: u32, gid: u32) -> Process {
+        let mut proc = Process::new(95_201);
+        set_test_credentials(&mut proc, uid, uid, gid, gid, &[]);
+        proc
+    }
+
+    fn owner_and_mode(path: &[u8]) -> (u32, u32, u32) {
+        let mut proc = user(4_242, 4_242);
+        let stat = sys_stat(&mut proc, &mut MockHostIO::new(), path).unwrap();
+        (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777)
+    }
+
+    #[test]
+    fn root_owns_every_device_whoever_asks() {
+        crate::devfs::reset_access();
+        for path in ALL_DEVICES {
+            let (uid, gid, mode) = owner_and_mode(path);
+            assert_eq!(uid, 0, "{}", path.escape_ascii());
+            assert_eq!(gid == 0, mode != 0o660, "{}", path.escape_ascii());
+        }
+        for path in [&b"/dev"[..], b"/dev/input", b"/dev/dri", b"/dev/kandelo", b"/dev/pts"] {
+            assert_eq!(owner_and_mode(path), (0, 0, 0o755), "{}", path.escape_ascii());
+        }
+    }
+
+    /// Each way of naming a device changes the one record that `stat` shows and
+    /// that an open is checked against.
+    #[test]
+    fn root_changes_who_may_use_a_device() {
+        use kandelo_shared::flags::{AT_FDCWD, AT_SYMLINK_NOFOLLOW};
+        for path in ALL_DEVICES {
+            crate::devfs::reset_access();
+            let mut host = MockHostIO::new();
+            let mut root = user(0, 0);
+            sys_chown(&mut root, &mut host, path, 7, 70).unwrap();
+            sys_chmod(&mut root, &mut host, path, 0o640).unwrap();
+            assert_eq!(owner_and_mode(path), (7, 70, 0o640), "{}", path.escape_ascii());
+            sys_lchown(&mut root, &mut host, path, u32::MAX, 71).unwrap();
+            sys_fchmodat(&mut root, &mut host, AT_FDCWD, path, 0o600, AT_SYMLINK_NOFOLLOW).unwrap();
+            assert_eq!(owner_and_mode(path), (7, 71, 0o600));
+            sys_fchownat(&mut root, &mut host, AT_FDCWD, path, 8, u32::MAX, 0).unwrap();
+            assert_eq!(owner_and_mode(path), (8, 71, 0o600));
+
+            // Its owner may change the mode, and nobody else but root.
+            let (mut owner, mut other) = (user(8, 80), user(9, 90));
+            assert_eq!(sys_chmod(&mut other, &mut host, path, 0o666), Err(Errno::EPERM));
+            assert_eq!(sys_chown(&mut other, &mut host, path, 9, u32::MAX), Err(Errno::EPERM));
+            assert_eq!(sys_chown(&mut owner, &mut host, path, 9, u32::MAX), Err(Errno::EPERM));
+            assert_eq!(sys_access(&mut other, &mut host, path, R_OK), Err(Errno::EACCES));
+            assert_eq!(sys_access(&mut owner, &mut host, path, R_OK), Ok(()));
+            sys_chmod(&mut owner, &mut host, path, 0o604).unwrap();
+            assert_eq!(owner_and_mode(path), (8, 71, 0o604));
+            assert_eq!(sys_access(&mut other, &mut host, path, R_OK), Ok(()));
+        }
+        crate::devfs::reset_access();
+    }
+
+    #[test]
+    fn an_open_device_keeps_working_and_can_be_changed_through_its_descriptor() {
+        let _audio = TEST_AUDIO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        crate::audio::reset_for_test();
+        crate::devfs::reset_access();
+        let mut host = MockHostIO::new();
+        for path in [&b"/dev/null"[..], b"/dev/dsp"] {
+            let mut root = user(0, 0);
+            let mut other = user(9, 90);
+            sys_chmod(&mut root, &mut host, path, 0o666).unwrap();
+            let fd = sys_open(&mut other, &mut host, path, O_WRONLY | O_NONBLOCK, 0).unwrap();
+            // Also when nothing would change, as for any file.
+            assert_eq!(sys_fchmod(&mut other, &mut host, fd, 0o666), Err(Errno::EPERM));
+            assert_eq!(sys_fchown(&mut other, &mut host, fd, 9, 90), Err(Errno::EPERM));
+
+            let named = sys_open(&mut root, &mut host, path, O_WRONLY | O_NONBLOCK, 0).unwrap();
+            sys_fchmod(&mut root, &mut host, named, 0o600).unwrap();
+            sys_fchown(&mut root, &mut host, named, 5, 50).unwrap();
+            assert_eq!(owner_and_mode(path), (5, 50, 0o600));
+            let shown = sys_fstat(&mut other, &mut host, fd).unwrap();
+            assert_eq!((shown.st_uid, shown.st_gid, shown.st_mode & 0o7777), (5, 50, 0o600));
+            sys_close(&mut root, &mut host, named).unwrap();
+
+            // An open is checked once. The next one is refused.
+            assert_eq!(sys_write(&mut other, &mut host, fd, &[0; 4]), Ok(4));
+            assert_eq!(sys_open(&mut other, &mut host, path, O_WRONLY | O_NONBLOCK, 0), Err(Errno::EACCES));
+            if path == b"/dev/dsp" {
+                // Nobody plays what was written, and a close would wait for that.
+                sys_ioctl(&mut other, &mut host, fd, kandelo_shared::oss::SNDCTL_DSP_RESET, &mut []).unwrap();
+            }
+            sys_close(&mut other, &mut host, fd).unwrap();
+        }
+        crate::devfs::reset_access();
+    }
+
+    #[test]
+    fn what_devfs_keeps_no_record_of_cannot_be_changed() {
+        crate::devfs::reset_access();
+        let (mut root, mut host) = (user(0, 0), MockHostIO::new());
+        for path in [&b"/dev"[..], b"/dev/input", b"/dev/ptmx", b"/dev/tty"] {
+            assert_eq!(sys_chmod(&mut root, &mut host, path, 0o700), Err(Errno::EROFS), "{}", path.escape_ascii());
+            assert_eq!(sys_chown(&mut root, &mut host, path, 1, 1), Err(Errno::EROFS), "{}", path.escape_ascii());
         }
     }
 
@@ -64983,8 +65072,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_nodes_stat_with_drm_major_226_rdev() {
-        let card = virtual_device_stat(VirtualDevice::DriCard0, 0, 0);
-        let render = virtual_device_stat(VirtualDevice::DriRenderD128, 0, 0);
+        let card = virtual_device_stat(VirtualDevice::DriCard0);
+        let render = virtual_device_stat(VirtualDevice::DriRenderD128);
         assert_eq!(card.st_rdev, makedev(226, 0));
         assert_eq!(render.st_rdev, makedev(226, 128));
     }
@@ -64994,8 +65083,8 @@ impl HostIO for RelSymlinkMock {
         // libinput's path backend identifies an evdev node purely by the
         // st_rdev it stat()s, so event0/event1 must be distinct and match
         // the Linux evdev convention (char major 13, minor 64+N).
-        let kbd = virtual_device_stat(VirtualDevice::InputEvent { device: 0 }, 0, 0);
-        let ptr = virtual_device_stat(VirtualDevice::InputEvent { device: 1 }, 0, 0);
+        let kbd = virtual_device_stat(VirtualDevice::InputEvent { device: 0 });
+        let ptr = virtual_device_stat(VirtualDevice::InputEvent { device: 1 });
         assert_eq!(kbd.st_rdev, makedev(13, 64));
         assert_eq!(ptr.st_rdev, makedev(13, 65));
         assert_ne!(kbd.st_rdev, ptr.st_rdev);
@@ -65010,7 +65099,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn non_evdev_virtual_nodes_report_zero_rdev() {
         for dev in [VirtualDevice::Null, VirtualDevice::Fb0, VirtualDevice::Dsp] {
-            let st = virtual_device_stat(dev, 0, 0);
+            let st = virtual_device_stat(dev);
             assert_eq!(st.st_rdev, 0);
         }
     }

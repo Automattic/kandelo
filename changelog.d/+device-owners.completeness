@@ -1,0 +1,5 @@
+**Root decides who may use the screen, the keyboard, the clipboard and the sound.** `chmod`, `chown` and `chgrp` now work for the devices in `/dev`, until the computer ends. `sudo chmod 666 /dev/dsp` lets every program play sound, and a boot service can give a device the group that your image's `/etc/group` has for it. Before, they failed with "Read-only file system", and `fchmod` on an open device said that it worked and did nothing. Now it works for root and the device's owner, and fails with `EPERM` for others, as on macOS, Linux and the BSDs.
+
+Root owns every device now. Before, `ls -l /dev/null` named whoever asked as its owner.
+
+If you start programs from your own page or Node.js program, `@kandelo/host` gives you the group numbers as `DEVICE_GROUPS`: `groups: Object.values(DEVICE_GROUPS)`. Scripts can ask a device with `stat -c '%g %G' /dev/dsp`.

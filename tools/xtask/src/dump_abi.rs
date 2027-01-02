@@ -2664,6 +2664,7 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
     out.push_str(&format!("export const COMPUTER_START_WIRE = {} as const;\n\n", computer_start_wire()));
+    out.push_str(&format!("export const DEVICE_GROUPS = {} as const;\n\n", device_groups()));
     out.push_str(&format!("export const COMPUTER_REQUEST_WIRE = {} as const;\n\n", computer_request_wire()));
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
@@ -4468,6 +4469,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
     s.add(KernelHost, "computer_start_wire", computer_start_wire());
+    s.add(KernelHost, "device_groups", device_groups());
     s.add(KernelHost, "computer_request_wire", computer_request_wire());
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
@@ -5127,6 +5129,12 @@ fn open_flags() -> [(&'static str, u32); 16] {
         ("O_PATH", O_PATH),
         ("O_CLOFORK", O_CLOFORK),
     ]
+}
+
+/// `shared::device_groups` by the names in `/etc/group`.
+fn device_groups() -> Value {
+    use shared::device_groups::*;
+    json!({ "input": INPUT, "audio": AUDIO, "video": VIDEO })
 }
 
 fn at_flags() -> [(&'static str, i32); 4] {

@@ -1,3 +1,4 @@
+import { DEVICE_GROUPS } from "../../../host/src/generated/abi";
 import type { VfsImageFilesystem } from "./vfs-image-filesystem";
 
 export const DEMO_LOGIN_USERNAME = "maker";
@@ -51,10 +52,9 @@ export function configureDemoLogin(
       fields[1] = DEMO_LOGIN_PASSWORD_HASH;
     },
   );
-  // An image can have an /etc/group of its own. The numbers of the last
-  // three are the kernel's (`crates/runtime-core/src/devfs.rs`).
+  // An image can have an /etc/group of its own.
   let group = readVfsText(fs, "/etc/group");
-  for (const [name, gid] of [["wheel", 10], ["input", 23], ["audio", 29], ["video", 44]] as const) {
+  for (const [name, gid] of [["wheel", 10], ...Object.entries(DEVICE_GROUPS)] as const) {
     group = addGroupMember(group, name, gid, DEMO_LOGIN_USERNAME);
   }
 

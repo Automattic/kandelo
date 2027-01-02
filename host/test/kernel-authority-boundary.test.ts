@@ -245,8 +245,8 @@ describe("kernel authority boundary", () => {
   });
 
   it("gives with the package what the porting guide lists, and nothing else", () => {
-    expect(Object.keys(nodeEntry)).toEqual(["NodeComputer"]);
-    expect(Object.keys(browserEntry)).toEqual(["BrowserComputer"]);
+    expect(Object.keys(nodeEntry).sort()).toEqual(["DEVICE_GROUPS", "NodeComputer"]);
+    expect(Object.keys(browserEntry).sort()).toEqual(["BrowserComputer", "DEVICE_GROUPS"]);
     expect(names(promised("Methods"), "Node.js")).toEqual(methods(nodeEntry.NodeComputer));
     expect(names(promised("Methods"), "browser")).toEqual(methods(browserEntry.BrowserComputer));
     expect(names(promised("Options of the constructor"), "Node.js")).toEqual(Object.keys(NODE_OPTIONS).sort());

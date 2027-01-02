@@ -111,7 +111,9 @@ describe("canonical demo login image policy", () => {
     );
     expect(readText(fs, "/etc/shadow")).toContain("root:*:");
     // The groups of the devices are there although this image has its own file.
-    expect(readText(fs, "/etc/group")).toContain(`wheel:x:10:maker\ninput:x:${INPUT_GROUP}:maker\naudio:x:${AUDIO_GROUP}:maker\nvideo:x:${VIDEO_GROUP}:maker\n`);
+    expect(readText(fs, "/etc/group").split("\n")).toEqual(expect.arrayContaining([
+      "wheel:x:10:maker", `input:x:${INPUT_GROUP}:maker`, `audio:x:${AUDIO_GROUP}:maker`, `video:x:${VIDEO_GROUP}:maker`,
+    ]));
     expect(readText(fs, "/etc/sudoers")).toBe("%wheel ALL=(ALL:ALL) ALL\n");
     expect(readText(fs, DEMO_AUTOLOGIN_MOTD_PATH)).toContain(
       `login: ${DEMO_LOGIN_USERNAME}`,

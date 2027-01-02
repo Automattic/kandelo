@@ -5,6 +5,9 @@
  * Prints the device's owner, group and mode, whether access() allows reading,
  * and whether it opens. If it opens, prints READY and then what a program gets
  * out of it: the next key, the next offered text, the screen, or sound.
+ *
+ * With an octal mode behind the device it only gives the device this mode, or
+ * prints why it may not.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +15,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -69,6 +73,12 @@ int main(int argc, char **argv)
 {
     struct stat st;
 
+    if (argc == 3) {
+        if (chmod(argv[1], (mode_t)strtoul(argv[2], NULL, 8)) == 0)
+            return 0;
+        printf("%s\n", strerror(errno));
+        return 1;
+    }
     if (argc != 2)
         return 2;
     if (stat(argv[1], &st)) {

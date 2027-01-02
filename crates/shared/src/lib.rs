@@ -694,6 +694,21 @@ pub mod device_notice_wire {
     }
 }
 
+/// The groups of the devices that show, or take, what a person does with the
+/// computer, or reach the person. Root and their members may open them at the
+/// start; `chmod` and `chown` can change that (`runtime_core::devfs::Access`).
+///
+/// The base rootfs names them in `/etc/group`, and `@kandelo/host` gives the
+/// numbers to applications that start programs with groups.
+pub mod device_groups {
+    /// The keyboard, the pointer and the clipboard.
+    pub const INPUT: u32 = 23;
+    /// The sound.
+    pub const AUDIO: u32 = 29;
+    /// The screen.
+    pub const VIDEO: u32 = 44;
+}
+
 /// All that a host tells the kernel before the first program, in one record
 /// (`kernel_start`): so many little-endian `u64`, each at its place. A field that
 /// the host knows nothing of is 0.
@@ -3935,7 +3950,9 @@ pub mod abi {
     /// 215: names say `computer` where they said `machine`
     ///     (`kernel_computer_request`, `host_computer_usage`).
     /// 216: what comes with program ABI 57 (docs/abi-versioning.md).
-    pub const HOST_ADAPTER_VERSION: u32 = 216;
+    /// 217: the numbers of the devices' groups are in the generated constants
+    ///     (`device_groups`).
+    pub const HOST_ADAPTER_VERSION: u32 = 217;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
