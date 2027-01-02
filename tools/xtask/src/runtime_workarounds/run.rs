@@ -24,14 +24,24 @@ pub enum Outcome {
     Inconclusive,
 }
 
-/// The newest observation for `runtime` on `os`; on equal dates the later
+/// What the entry says of `version` of `runtime` on `os`: the newest record of
+/// that version, or of any version if it has none. On equal dates the later
 /// record in the file wins (the same rule `list` uses).
-fn latest<'a>(entry: &'a Entry, runtime: &str, os: &str) -> Option<&'a Observation> {
+///
+/// WHY the version comes first: the newest record can be of another version
+/// than the one that runs here, such as a fixed Bun that the dev shell does not
+/// have yet.
+fn recorded<'a>(entry: &'a Entry, runtime: &str, version: &str, os: &str) -> Option<&'a Observation> {
+    newest(entry, |o| o.runtime == runtime && o.os == os && o.version == version)
+        .or_else(|| newest(entry, |o| o.runtime == runtime && o.os == os))
+}
+
+fn newest(entry: &Entry, wanted: impl Fn(&Observation) -> bool) -> Option<&Observation> {
     let mut newest: Option<&Observation> = None;
     for obs in entry
         .observed
         .iter()
-        .filter(|o| o.runtime == runtime && o.os == os)
+        .filter(|o| wanted(o))
     {
         if newest.map_or(true, |n| obs.date.to_string() >= n.date.to_string()) {
             newest = Some(obs);
@@ -41,7 +51,7 @@ fn latest<'a>(entry: &'a Entry, runtime: &str, os: &str) -> Option<&'a Observati
 }
 
 pub fn compare(entry: &Entry, record: &LastRunRecord) -> Outcome {
-    let Some(recorded) = latest(entry, &record.target, &record.os) else {
+    let Some(recorded) = recorded(entry, &record.target, &record.version, &record.os) else {
         return Outcome::Unrecorded;
     };
     let now = match record.verdict {
@@ -646,6 +656,23 @@ summary = "s"
         let e = entry(&observed);
         let r = record("webkit", "macos", "18.5", Verdict::NotReproduced);
         assert_eq!(compare(&e, &r), Outcome::Match);
+    }
+
+    #[test]
+    fn a_version_with_a_record_of_its_own_is_compared_with_that() {
+        let observed = [
+            observation("bun", "1.4.4", "macos", true, "2026-12-22"),
+            observation("bun", "1.5.0", "macos", false, "2026-12-24"),
+            observation("bun", "1.4.4", "linux", false, "2026-12-25"),
+        ]
+        .join("\n");
+        let e = entry(&observed);
+        let run = |version, verdict| compare(&e, &record("bun", "macos", version, verdict));
+        assert_eq!(run("1.4.4", Verdict::Reproduced), Outcome::Match);
+        assert!(matches!(run("1.4.4", Verdict::NotReproduced), Outcome::Changed(_)));
+        // One without a record is compared with the newest.
+        assert_eq!(run("1.5.1", Verdict::NotReproduced), Outcome::Match);
+        assert!(matches!(run("1.5.1", Verdict::Reproduced), Outcome::Changed(_)));
     }
 
     #[test]
