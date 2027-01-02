@@ -4,7 +4,8 @@
  * program must reach the calls the way a libc program does.
  *
  * Prints one line per operation: its name and three times in milliseconds.
- * "fork" is until fork returns in the parent, "exec" until the new image
+ * "fork" is until fork returns in the parent, "places" the same for forks from
+ * a function each of its own, for which the host has to get new code, "exec" until the new image
  * runs, "spawn" until the child has run and been reaped, and "thread" until
  * the new thread runs. Exits non-zero at the first failed call. Used by
  * apps/browser-demos/test/launch-after-idle.spec.ts, which runs it as
@@ -43,6 +44,13 @@ static void *record_start(void *arg)
     return NULL;
 }
 
+/* Forks, each from a function of its own. */
+#define PLACE(name) \
+    static __attribute__((noinline)) pid_t name(void) { pid_t child = fork(); __asm__ volatile(""); return child; }
+PLACE(here)
+PLACE(there)
+PLACE(elsewhere)
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "exit") == 0) return 0;
@@ -64,6 +72,19 @@ int main(int argc, char **argv)
         if (child == 0) _exit(0);
         printf(" %.0f", now_ms() - started);
         if (reap(child)) return 11;
+    }
+
+    pid_t (*const places[ROUNDS])(void) = { here, there, elsewhere };
+    printf("\nplaces");
+    for (int i = 0; i < ROUNDS; i++) {
+        usleep(IDLE_US);
+        fflush(stdout);
+        started = now_ms();
+        child = places[i]();
+        if (child < 0) return 15;
+        if (child == 0) _exit(0);
+        printf(" %.0f", now_ms() - started);
+        if (reap(child)) return 16;
     }
 
     printf("\nexec");
