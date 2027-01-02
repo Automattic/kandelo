@@ -53,15 +53,15 @@ const PASSIVE: u32 = 1;
 /// The copy keeps the name of every other one.
 fn is_read(name: &[u8]) -> bool {
     [
-        abi::WPK_FORK_CAPABILITIES_SECTION,
-        abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-        abi::WPK_FORK_RESUME_HEADER_SECTION,
-        abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-        abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
-        abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
-        abi::WPK_FORK_IMPORTED_TABLES_SECTION,
-        abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
-        abi::WPK_FORK_BOUNDARIES_SECTION,
+        abi::KANDELO_FORK_CAPABILITIES_SECTION,
+        abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
+        abi::KANDELO_FORK_RESUME_HEADER_SECTION,
+        abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+        abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+        abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+        abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
+        abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
+        abi::KANDELO_FORK_BOUNDARIES_SECTION,
         crate::loading::CONTRACT_SECTION,
         wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION,
         crate::ABI_CONTRACT_SECTION,
@@ -179,7 +179,7 @@ pub fn condense(source: &(impl Source + ?Sized)) -> Result<Vec<u8>, FactsError> 
 /// Whether an export can be one of the instrumentation, the linker or the
 /// library loader, and not only a symbol of the library.
 fn belongs_to_toolchain(name: &str) -> bool {
-    ["__", "wpk_", "asyncify_", "kandelo"].iter().any(|start| name.starts_with(start))
+    ["__", "asyncify_", "kandelo"].iter().any(|start| name.starts_with(start))
 }
 
 fn toolchain_exports(contents: &[u8]) -> Result<Vec<u8>, FactsError> {

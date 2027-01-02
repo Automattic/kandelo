@@ -1,7 +1,7 @@
 use super::*;
 pub(super) fn table(body: &mut Body<'_>, table: &Table) -> Result<()> {
     body.find(
-        abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE,
+        abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE,
         table.owner,
         I::I32Const(0),
     )?;
@@ -61,7 +61,7 @@ pub(super) fn table(body: &mut Body<'_>, table: &Table) -> Result<()> {
         I::BrIf(1),
     ])?;
     body.find(
-        abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
+        abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
         table.owner,
         I::LocalGet(ORDINAL),
     )?;

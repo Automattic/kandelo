@@ -29,18 +29,18 @@ static void check_rebound(void){
     assert(!fixture_libc.threads_minus_1&&fixture_libc.need_locks==-1);
 }
 int main(void){
-    assert(!__wasm_posix_native_fork_epoch());
-    prepare(0);__wasm_posix_after_fork_child();check_rebound();assert(!native_fork_epoch);
-    prepare(2);__wasm_posix_after_fork_child();check_rebound();assert(native_fork_epoch==1);
-    uint64_t fresh=__wasm_posix_native_fork_epoch();
-    prepare(0);__wasm_posix_after_fork_child();check_rebound();assert(native_fork_epoch==fresh);
-    prepare(1);__wasm_posix_after_fork_child();check_rebound();assert(native_fork_epoch==2&&fresh!=native_fork_epoch);
+    assert(!__kandelo_native_fork_epoch());
+    prepare(0);__kandelo_after_fork_child();check_rebound();assert(!native_fork_epoch);
+    prepare(2);__kandelo_after_fork_child();check_rebound();assert(native_fork_epoch==1);
+    uint64_t fresh=__kandelo_native_fork_epoch();
+    prepare(0);__kandelo_after_fork_child();check_rebound();assert(native_fork_epoch==fresh);
+    prepare(1);__kandelo_after_fork_child();check_rebound();assert(native_fork_epoch==2&&fresh!=native_fork_epoch);
     prepare(3);pid_t child=fork();assert(child>=0);
-    if(!child){__wasm_posix_after_fork_child();check_rebound();_exit(native_fork_epoch==3?0:41);}
+    if(!child){__kandelo_after_fork_child();check_rebound();_exit(native_fork_epoch==3?0:41);}
     int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status));
     assert(native_fork_epoch==2&&fixture_libc.threads_minus_1==3&&current.tid==42);
     child=fork();assert(child>=0);
-    if(!child){native_fork_epoch=UINT64_MAX;__wasm_posix_after_fork_child();_exit(42);}
+    if(!child){native_fork_epoch=UINT64_MAX;__kandelo_after_fork_child();_exit(42);}
     assert(waitpid(child,&status,0)==child&&WIFSIGNALED(status));
     assert(WTERMSIG(status)==SIGILL||WTERMSIG(status)==SIGTRAP);
     puts("PASS actual child rebind: single/multithread, nested/fresh epochs, parent isolation, no wrap");return 0;

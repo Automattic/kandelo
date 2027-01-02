@@ -24,7 +24,7 @@ use wasmtime::{
 const ROOT: i32 = 0x1_0000;
 /// Where the test hands out linked frame nodes.
 const NODES: u32 = 0x3_0000;
-const NODE_HEADER: u32 = abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
+const NODE_HEADER: u32 = abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET;
 const SP_INIT: i32 = 0x8000;
 const RESULT_ADDR: usize = 512;
 
@@ -134,7 +134,7 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                         Fork::Unwind => {
                             call_export(
                                 &mut caller,
-                                abi::WPK_FORK_EXPORT_UNWIND_BEGIN,
+                                abi::KANDELO_FORK_EXPORT_UNWIND_BEGIN,
                                 &[Val::I32(ROOT)],
                             )?;
                             0
@@ -159,7 +159,7 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                         .context("memory export is not a memory")?;
                     let data = memory.data_mut(&mut caller);
                     data[node as usize..(payload + size) as usize].fill(0);
-                    let link = (node + abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET) as usize;
+                    let link = (node + abi::KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET) as usize;
                     data[link..link + 4].copy_from_slice(&previous.to_le_bytes());
                 }
                 (fork_resume_v1::MODULE, fork_resume_v1::FRAME_COMMIT) => {
@@ -167,24 +167,24 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                 }
                 // A minimal reference vector and funcref codec: functions are
                 // encoded by their position in the program's function catalog.
-                ("env", "__wpk_fork_ref_vector_begin") => {
+                ("env", "__kandelo_fork_ref_vector_begin") => {
                     let host = caller.data_mut();
                     host.building.push(Vec::new());
                     results[0] = Val::I32(host.building.len() as i32 - 1);
                 }
-                ("env", "__wpk_fork_ref_vector_append") => {
+                ("env", "__kandelo_fork_ref_vector_append") => {
                     let handle = params[0].unwrap_i32() as usize;
                     let value = params[1].unwrap_i32();
                     caller.data_mut().building[handle].push(value);
                 }
-                ("env", "__wpk_fork_ref_vector_finish") => {
+                ("env", "__kandelo_fork_ref_vector_finish") => {
                     let handle = params[0].unwrap_i32() as usize;
                     let host = caller.data_mut();
                     let vector = std::mem::take(&mut host.building[handle]);
                     host.vectors.push(vector);
                     results[0] = Val::I32(host.vectors.len() as i32 - 1);
                 }
-                ("env", "__wpk_fork_ref_vector_get") => {
+                ("env", "__kandelo_fork_ref_vector_get") => {
                     let vector = params[0].unwrap_i32() as usize;
                     let position = params[1].unwrap_i32() as usize;
                     results[0] = Val::I32(
@@ -196,7 +196,7 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                             .context("reference vector entry out of range")?,
                     );
                 }
-                ("env", "__wpk_fork_ref_encode_funcref") => {
+                ("env", "__kandelo_fork_ref_encode_funcref") => {
                     let lookup = lookup(&mut caller)?;
                     results[0] = Val::I32(match params[0].unwrap_funcref() {
                         None => -1,
@@ -216,7 +216,7 @@ fn host_function(store: &mut Store<Host>, module: &str, name: &str, ty: FuncType
                         }
                     });
                 }
-                ("env", "__wpk_fork_ref_decode_funcref") => {
+                ("env", "__kandelo_fork_ref_decode_funcref") => {
                     let index = params[0].unwrap_i32();
                     results[0] = if index < 0 {
                         Val::FuncRef(None)
@@ -288,7 +288,7 @@ fn stack_pointer(store: &mut Store<Host>, instance: Instance) -> i32 {
 
 fn fork_state(store: &mut Store<Host>, instance: Instance) -> Result<i32> {
     instance
-        .get_typed_func::<(), i32>(&mut *store, abi::WPK_FORK_EXPORT_STATE)?
+        .get_typed_func::<(), i32>(&mut *store, abi::KANDELO_FORK_EXPORT_STATE)?
         .call(&mut *store, ())
 }
 
@@ -401,7 +401,7 @@ fn finish_unwind(
         "unwind left reserved frames uncommitted"
     );
     instance
-        .get_typed_func::<(), ()>(&mut *store, abi::WPK_FORK_EXPORT_UNWIND_END)?
+        .get_typed_func::<(), ()>(&mut *store, abi::KANDELO_FORK_EXPORT_UNWIND_END)?
         .call(&mut *store, ())?;
     let memory = memory(store, instance).data(&*store).to_vec();
     let mut frames = std::mem::take(&mut store.data_mut().frames);
@@ -474,10 +474,10 @@ fn resume_in_parts(
     memory.data_mut(&mut store)[..capture.memory.len()].copy_from_slice(&capture.memory);
     // Restore the fork-time globals and return to normal state.
     child
-        .get_typed_func::<i32, ()>(&mut store, abi::WPK_FORK_EXPORT_REWIND_BEGIN)?
+        .get_typed_func::<i32, ()>(&mut store, abi::KANDELO_FORK_EXPORT_REWIND_BEGIN)?
         .call(&mut store, ROOT)?;
     child
-        .get_typed_func::<(), ()>(&mut store, abi::WPK_FORK_EXPORT_REWIND_END)?
+        .get_typed_func::<(), ()>(&mut store, abi::KANDELO_FORK_EXPORT_REWIND_END)?
         .call(&mut store, ())?;
 
     // A small window makes indexing read the program in many pieces.
@@ -515,19 +515,19 @@ fn resume_in_parts(
         let mut imports: Vec<Extern> = Vec::new();
         for import in resume_module.imports() {
             imports.push(match (import.module(), import.name()) {
-                (abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE, name) if name == cursor_import => {
+                (abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE, name) if name == cursor_import => {
                     cursor.into()
                 }
                 (
-                    abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                    abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+                    abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
+                    abi::KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT,
                 ) => depth.into(),
                 (
-                    abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                    abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+                    abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
+                    abi::KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT,
                 ) => entry.into(),
                 (module, name) if module == program_module => {
-                    if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
+                    if let Some(index) = name.strip_prefix(abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
                     {
                         program_function(&mut store, functions, index.parse()?)?
                             .context("function index")?
@@ -542,7 +542,7 @@ fn resume_in_parts(
             });
         }
         entry = Instance::new(&mut store, &resume_module, &imports)?
-            .get_func(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)
+            .get_func(&mut store, abi::KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT)
             .context("generated module exports no entry")?;
     }
     let outer = entry.typed::<(), i32>(&store)?;

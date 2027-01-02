@@ -784,7 +784,7 @@ impl Rewrite<'_> {
             // these globals; it imports a program's globals by these names.
             for global in self.root()..=self.extent() {
                 es.export(
-                    &format!("{}{global}", abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
+                    &format!("{}{global}", abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX),
                     enc::ExportKind::Global,
                     global,
                 );
@@ -1311,7 +1311,7 @@ fn translate_kind(
                 || s.name() == "kandelo.debug.lines"
                 || s.name() == "kandelo.build.key"
                 // Written again for the output below.
-                || s.name() == abi::WPK_FORK_RESUME_MAP_SECTION
+                || s.name() == abi::KANDELO_FORK_RESUME_MAP_SECTION
             {
                 continue;
             }

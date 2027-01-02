@@ -34,8 +34,8 @@ impl Fixture {
             pointer_width,
             memory64: None,
             capability: Some(vec![
-                abi::WPK_FORK_CAPABILITIES_VERSION,
-                abi::WPK_FORK_CAP_REQUIRED_FLAGS,
+                abi::KANDELO_FORK_CAPABILITIES_VERSION,
+                abi::KANDELO_FORK_CAP_REQUIRED_FLAGS,
             ]),
             linked_frames: linked_frame_descriptor(pointer_width),
             omit_imports: Vec::new(),
@@ -75,7 +75,7 @@ impl Fixture {
             "  (import \"kernel\" \"kernel_fork\" (func (param {}) (result i32)))\n",
             self.kernel_fork_params
         ));
-        for import in abi::WPK_FORK_REQUIRED_IMPORTS {
+        for import in abi::KANDELO_FORK_REQUIRED_IMPORTS {
             if self.omit_imports.contains(&import.name) {
                 continue;
             }
@@ -103,8 +103,8 @@ impl Fixture {
         if self.unwind_tag {
             out.push_str(&format!(
                 "  (import {:?} {:?} (tag))\n",
-                abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-                abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
+                abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+                abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
             ));
         }
         let memory64 = self.memory64.unwrap_or(pw == 8);
@@ -114,11 +114,11 @@ impl Fixture {
             "  (memory 1)\n"
         });
         out.push_str(self.types);
-        for table in [abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
+        for table in [abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
             out.push_str(&format!("  (table (export {table:?}) 1 funcref)\n"));
         }
         out.push_str(&format!("  (func (export {:?}))\n", abi::INIT_MEMORY_EXPORT));
-        for export in abi::WPK_FORK_REQUIRED_EXPORTS {
+        for export in abi::KANDELO_FORK_REQUIRED_EXPORTS {
             out.push_str(&format!(
                 "  (func (export {:?}) {} unreachable)\n",
                 export.name,
@@ -138,47 +138,47 @@ impl Fixture {
             let escaped: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
             format!("  (@custom {name:?} \"{escaped}\")\n")
         };
-        let mut resume_header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
-        resume_header.extend(abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
+        let mut resume_header = abi::KANDELO_FORK_RESUME_HEADER_MAGIC.to_vec();
+        resume_header.extend(abi::KANDELO_FORK_RESUME_HEADER_VERSION.to_le_bytes());
         resume_header.extend([0; 2]);
         resume_header.extend(LARGEST_FRAME.to_le_bytes());
-        out.push_str(&custom(abi::WPK_FORK_RESUME_HEADER_SECTION, &resume_header));
+        out.push_str(&custom(abi::KANDELO_FORK_RESUME_HEADER_SECTION, &resume_header));
         // The generator reads it; admission counts it.
-        out.push_str(&custom(abi::WPK_FORK_RESUME_MAP_SECTION, &[0]));
+        out.push_str(&custom(abi::KANDELO_FORK_RESUME_MAP_SECTION, &[0]));
         if let Some(capability) = &self.capability {
-            out.push_str(&custom(abi::WPK_FORK_CAPABILITIES_SECTION, capability));
+            out.push_str(&custom(abi::KANDELO_FORK_CAPABILITIES_SECTION, capability));
         }
         out.push_str(&custom(
-            abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
+            abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
             &self.linked_frames,
         ));
         out.push_str(&custom(
-            abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
+            abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
             &module_state_descriptor(pw),
         ));
         out.push_str(&custom(
-            abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
-            &[abi::WPK_FORK_EXCEPTION_CODEC_VERSION, 0, 0, 0, 0, 0, 0, 0],
+            abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+            &[abi::KANDELO_FORK_EXCEPTION_CODEC_VERSION, 0, 0, 0, 0, 0, 0, 0],
         ));
         out.push_str(&custom(
-            abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
+            abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
             &recipe_header(
-                abi::WPK_FORK_IMPORTED_GLOBALS_MAGIC,
-                abi::WPK_FORK_IMPORTED_GLOBALS_VERSION,
+                abi::KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
+                abi::KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
             ),
         ));
         out.push_str(&custom(
-            abi::WPK_FORK_IMPORTED_TABLES_SECTION,
+            abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
             &recipe_header(
-                abi::WPK_FORK_IMPORTED_TABLES_MAGIC,
-                abi::WPK_FORK_IMPORTED_TABLES_VERSION,
+                abi::KANDELO_FORK_IMPORTED_TABLES_MAGIC,
+                abi::KANDELO_FORK_IMPORTED_TABLES_VERSION,
             ),
         ));
         out.push_str(&custom(
-            abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
+            abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
             &[
-                abi::WPK_FORK_UNWIND_TRANSPORT_VERSION,
-                abi::WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
+                abi::KANDELO_FORK_UNWIND_TRANSPORT_VERSION,
+                abi::KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
             ],
         ));
         out.push_str(")\n");
@@ -191,19 +191,19 @@ impl Fixture {
 }
 
 fn linked_frame_descriptor(pointer_width: u8) -> Vec<u8> {
-    let mut bytes = abi::WPK_FORK_LINKED_FRAME_FORMAT_MAGIC.to_vec();
-    bytes.extend(abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION.to_le_bytes());
-    bytes.extend(abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE.to_le_bytes());
+    let mut bytes = abi::KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC.to_vec();
+    bytes.extend(abi::KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION.to_le_bytes());
+    bytes.extend(abi::KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE.to_le_bytes());
     bytes.push(pointer_width);
-    bytes.push(abi::WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT);
-    bytes.extend(abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS.to_le_bytes());
+    bytes.push(abi::KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT);
+    bytes.extend(abi::KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS.to_le_bytes());
     bytes.extend(
-        abi::wpk_fork_linked_chunk_header_size(pointer_width)
+        abi::kandelo_fork_linked_chunk_header_size(pointer_width)
             .unwrap()
             .to_le_bytes(),
     );
     bytes.extend(
-        abi::wpk_fork_linked_node_header_size(pointer_width)
+        abi::kandelo_fork_linked_node_header_size(pointer_width)
             .unwrap()
             .to_le_bytes(),
     );
@@ -212,15 +212,15 @@ fn linked_frame_descriptor(pointer_width: u8) -> Vec<u8> {
 }
 
 fn module_state_descriptor(pointer_width: u8) -> Vec<u8> {
-    let mut bytes = abi::WPK_FORK_MODULE_STATE_FORMAT_MAGIC.to_vec();
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_FORMAT_VERSION.to_le_bytes());
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE.to_le_bytes());
+    let mut bytes = abi::KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC.to_vec();
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_FORMAT_VERSION.to_le_bytes());
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE.to_le_bytes());
     bytes.push(pointer_width);
-    bytes.push(abi::WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT);
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_REQUIRED_FLAGS.to_le_bytes());
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
-    bytes.extend(abi::WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET.to_le_bytes());
+    bytes.push(abi::KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT);
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS.to_le_bytes());
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
+    bytes.extend(abi::KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET.to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
     bytes
 }
@@ -258,7 +258,7 @@ fn accepts_the_complete_contract_for_both_pointer_widths() {
 #[test]
 fn optional_runtime_imports_may_be_removed() {
     let mut fixture = Fixture::new(4);
-    fixture.omit_imports = abi::WPK_FORK_REQUIRED_IMPORTS.iter().map(|import| import.name).collect();
+    fixture.omit_imports = abi::KANDELO_FORK_REQUIRED_IMPORTS.iter().map(|import| import.name).collect();
     assert_eq!(contract(&fixture), Vec::<String>::new());
 }
 
@@ -271,7 +271,7 @@ fn edited(from: &str, to: &str) -> String {
 
 #[test]
 fn requires_each_export_once() {
-    for export in abi::WPK_FORK_REQUIRED_EXPORTS {
+    for export in abi::KANDELO_FORK_REQUIRED_EXPORTS {
         let clause = format!("(export {:?})", export.name);
         assert_eq!(
             edited(&clause, ""),
@@ -300,10 +300,10 @@ fn rejects_repeated_imports_and_another_number_of_memories() {
         edited(fork, &format!("{fork}\n{fork}")),
         "duplicate ABI 43 process-fork import kernel.kernel_fork"
     );
-    let commit = r#"(import "env" "__wpk_fork_module_state_record_commit" (func (param i32) (result )))"#;
+    let commit = r#"(import "env" "__kandelo_fork_module_state_record_commit" (func (param i32) (result )))"#;
     assert_eq!(
         edited(commit, &format!("{commit}\n{commit}")),
-        "duplicate ABI 43 fork-runtime import env.__wpk_fork_module_state_record_commit"
+        "duplicate ABI 43 fork-runtime import env.__kandelo_fork_module_state_record_commit"
     );
     for (memories, found) in [("", 0), ("(memory 1) (memory 1)", 2)] {
         assert_eq!(
@@ -338,7 +338,7 @@ fn rejects_each_wrong_field_of_the_linked_frame_descriptor() {
         assert!(failures[0].starts_with("linked-frame descriptor"), "{failures:?}");
         assert!(failures[0].contains(reason), "{reason}: {failures:?}");
     }
-    let section = format!("(@custom {:?}", abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION);
+    let section = format!("(@custom {:?}", abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION);
     assert!(edited(&section, r#"(@custom "other""#).starts_with("missing required"));
     assert!(edited(&section, &format!("{section} \"\")\n{section}")).ends_with("descriptors, expected exactly one"));
 }
@@ -356,7 +356,7 @@ fn fork_support_is_judged_by_what_a_file_is_and_needs() {
     for (module, support, failures) in [
         ("(memory 1)", ForkSupport::None, vec![]),
         // The names in data are not the thing.
-        (r#"(memory 1) (data (i32.const 0) "dylink.0 wpk_fork_state")"#, ForkSupport::None, vec![]),
+        (r#"(memory 1) (data (i32.const 0) "dylink.0 kandelo_fork_state")"#, ForkSupport::None, vec![]),
         (&format!("{fork} {object}"), ForkSupport::Object, vec![]),
         (r#"(import "env" "__stack_pointer" (global i32)) (@custom "reloc.CODE" "")"#, ForkSupport::Object, vec![]),
         (fork, ForkSupport::Missing, vec![missing("imports kernel.kernel_fork")]),
@@ -374,15 +374,15 @@ fn fork_support_is_judged_by_what_a_file_is_and_needs() {
     let inert = whole.wat().replacen("(import \"kernel\" \"kernel_fork\" (func (param i32) (result i32)))", "", 1);
     assert_eq!(answer(&inert), (ForkSupport::Complete, vec![]));
     // Any part of it makes a file answer for all of it, and so in an object.
-    let part = format!(r#"(module {object} (func (export "wpk_fork_state") (result i32) i32.const 0))"#);
+    let part = format!(r#"(module {object} (func (export "kandelo_fork_state") (result i32) i32.const 0))"#);
     assert_eq!(answer(&part).0, ForkSupport::Incomplete);
 
     let side = |flags: u8| {
         let mut fixture = whole.clone();
-        fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, abi::WPK_FORK_CAP_REQUIRED_FLAGS | flags]);
+        fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, abi::KANDELO_FORK_CAP_REQUIRED_FLAGS | flags]);
         answer(&fixture.wat().replacen("(module", &format!("(module {library}"), 1))
     };
-    assert_eq!(side(abi::WPK_FORK_CAP_SIDE_ENTRY), (ForkSupport::Complete, vec![]));
+    assert_eq!(side(abi::KANDELO_FORK_CAP_SIDE_ENTRY), (ForkSupport::Complete, vec![]));
     let (support, failures) = side(0);
     assert_eq!((support, failures.len()), (ForkSupport::Incomplete, 1), "{failures:?}");
     assert!(failures[0].contains("omits the side-entry capability"), "{failures:?}");
@@ -405,26 +405,26 @@ fn rejects_capability_shapes_that_omit_the_safety_claim() {
     fixture.capability = None;
     assert!(contract(&fixture).contains(&format!(
         "missing required {} capability",
-        abi::WPK_FORK_CAPABILITIES_SECTION
+        abi::KANDELO_FORK_CAPABILITIES_SECTION
     )));
-    let unsafe_state = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, unsafe_state]);
+    let unsafe_state = abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME;
+    fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, unsafe_state]);
     assert!(
         contract(&fixture)
             .iter()
             .any(|f| f.contains("omit required flags"))
     );
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, 0x80]);
+    fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, 0x80]);
     assert!(
         contract(&fixture)
             .iter()
             .any(|f| f.ends_with("has unknown flags 0x80"))
     );
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION + 1, abi::WPK_FORK_CAP_REQUIRED_FLAGS]);
+    fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION + 1, abi::KANDELO_FORK_CAP_REQUIRED_FLAGS]);
     assert!(contract(&fixture)[0].ends_with("is unsupported"));
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION]);
+    fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION]);
     assert!(contract(&fixture)[0].ends_with("has 1 bytes, expected 2"));
-    let section = format!("(@custom {:?}", abi::WPK_FORK_CAPABILITIES_SECTION);
+    let section = format!("(@custom {:?}", abi::KANDELO_FORK_CAPABILITIES_SECTION);
     assert!(edited(&section, &format!("{section} \"\")\n{section}")).ends_with("sections, expected exactly one"));
 }
 
@@ -442,13 +442,13 @@ fn a_program_that_saves_frames_claims_and_declares_it() {
     fixture.fork_resume = false;
     assert!(contract(&fixture).contains(&format!(
         "{} claims on-demand resume without imports from {}",
-        abi::WPK_FORK_CAPABILITIES_SECTION,
+        abi::KANDELO_FORK_CAPABILITIES_SECTION,
         fork_resume::MODULE
     )));
 
     let mut fixture = Fixture::new(4);
-    let flags = abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, flags]);
+    let flags = abi::KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE;
+    fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, flags]);
     assert!(contract(&fixture).contains(&format!(
         "{} requires the on-demand resume capability bit 0x8",
         fork_resume::MODULE
@@ -476,8 +476,8 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
             .any(|f| f.ends_with("pointer width 4 does not match linked frames 8"))
     );
     for reason in [
-        "ABI 43 wasm-fork-instrument export wpk_fork_unwind_begin has the wrong signature; expected (i64) -> ()",
-        "ABI 43 fork-runtime import env.__wpk_fork_ref_scratch_reserve has the wrong signature; expected (i64) -> (i64)",
+        "ABI 43 wasm-fork-instrument export kandelo_fork_unwind_begin has the wrong signature; expected (i64) -> ()",
+        "ABI 43 fork-runtime import env.__kandelo_fork_ref_scratch_reserve has the wrong signature; expected (i64) -> (i64)",
     ] {
         assert!(failures.iter().any(|f| f == reason), "{reason}: {failures:?}");
     }
@@ -560,7 +560,7 @@ fn a_library_that_a_forking_program_enters_must_allow_that() {
     use wasm_artifact::loading::refusals;
     let answers = |flags: u8, forks: bool| {
         let mut fixture = Fixture::new(4);
-        fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, abi::WPK_FORK_CAP_REQUIRED_FLAGS | flags]);
+        fixture.capability = Some(vec![abi::KANDELO_FORK_CAPABILITIES_VERSION, abi::KANDELO_FORK_CAP_REQUIRED_FLAGS | flags]);
         let fork = if forks { r#"(module (import "env" "fork" (func (result i32)))"# } else { "(module" };
         let bytes = wat::parse_str(fixture.wat().replacen("(module", fork, 1)).unwrap();
         let facts = wasm_artifact::read_artifact_facts(&bytes).unwrap();
@@ -570,6 +570,6 @@ fn a_library_that_a_forking_program_enters_must_allow_that() {
     const ENTRY: &str = "env.fork requires the versioned side-entry capability; rebuild with the current wasm-fork-instrument --entry env.fork";
     assert_eq!(answers(0, false), ["", "", BOUNDARY, "", "", BOUNDARY]);
     assert_eq!(answers(0, true), [ENTRY, "", ENTRY, ENTRY, "", ENTRY]);
-    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, false), [""; 6]);
-    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, true), [""; 6]);
+    assert_eq!(answers(abi::KANDELO_FORK_CAP_SIDE_ENTRY, false), [""; 6]);
+    assert_eq!(answers(abi::KANDELO_FORK_CAP_SIDE_ENTRY, true), [""; 6]);
 }

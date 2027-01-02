@@ -144,7 +144,7 @@ fn uses_scratch(fixture: &str) -> Result<bool> {
     let bytes = instrument(&wat::parse_str(fixture)?)?;
     for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
         if let wasmparser::Payload::CustomSection(section) = payload? {
-            if section.name() == abi::WPK_FORK_RESUME_MAP_SECTION {
+            if section.name() == abi::KANDELO_FORK_RESUME_MAP_SECTION {
                 let mut found = false;
                 fork_resume::map::decode_each(section.data(), |activation, _, _| {
                     found |= activation.scratch.is_some();

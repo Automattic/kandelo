@@ -24,8 +24,8 @@ use wasm_posix_shared::{Errno, abi};
 use crate::records::{Kind, Records};
 use crate::{Error, PAGE, Program, Width, copy, end, ensure, fault, map, round_up, u32_at, u64_at, unmap};
 
-const OWNER: u32 = abi::WPK_FORK_REFERENCE_TRANSACTION_OWNER;
-const MAGIC: [u8; 4] = abi::WPK_FORK_REFERENCE_TRANSACTION_MAGIC;
+const OWNER: u32 = abi::KANDELO_FORK_REFERENCE_TRANSACTION_OWNER;
+const MAGIC: [u8; 4] = abi::KANDELO_FORK_REFERENCE_TRANSACTION_MAGIC;
 /// Of what the record holds. Versions 1 and 2 were encoded by the host, and
 /// version 3 had objects.
 const VERSION: u32 = 4;

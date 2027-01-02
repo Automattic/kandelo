@@ -10,12 +10,12 @@
 
 static uint64_t native_fork_epoch;
 
-hidden uint64_t __wasm_posix_native_fork_epoch(void)
+hidden uint64_t __kandelo_native_fork_epoch(void)
 {
 	return native_fork_epoch;
 }
 
-hidden void __wasm_posix_after_fork_child(void)
+hidden void __kandelo_after_fork_child(void)
 {
 	pthread_t self = __pthread_self();
 

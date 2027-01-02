@@ -3630,15 +3630,14 @@ captures:
   pthread slot page offsets, and the process-wasm thread-slot declaration
   contract.
 - `custom_sections` — names of wasm custom sections that participate in
-  the ABI: `wasm-posix-abi` for the per-binary version and
-  `kandelo.wpk_fork.linked_frames` for the linked-continuation layout, and
-  `kandelo.wpk_fork.capabilities` for fork role and activation-safety claims.
+  the ABI: `kandelo.fork.linked_frames` for the linked-continuation layout, and
+  `kandelo.fork.capabilities` for fork role and activation-safety claims.
 - `process_expected_globals` — globals every user process instance is
   expected to expose for the host to thread through fork/exec.
 - `program_artifact` — requirements checked on instrumented user programs
   before they can be published: the linked-frame descriptor schema, its
   wasm32/wasm64 header sizes, the three transactional frame imports, and
-  the seven `wpk_fork_*` control exports with pointer-width-aware signatures,
+  the seven `kandelo_fork_*` control exports with pointer-width-aware signatures,
   plus the capability-section version, known bits, and required safety bit.
   The descriptor width, function signatures, capability claims, and the
   module's single memory address width are validated as one contract.
@@ -3917,10 +3916,9 @@ the existing program fork wire is unchanged, with grouped state inherited
 from the live Rust parent. Program ABI 56 and its digest stay unchanged. This interface does not
 advertise complete grouped mapping, execution or retirement support.
 
-Every built binary carries the ABI version it was compiled against in a
-wasm custom section (`wasm-posix-abi`). The host refuses to launch a
-binary whose custom-section version does not match the kernel's
-`__abi_version` export.
+Every program exports the function `__abi_version`, which returns the ABI
+version it was built for. The kernel refuses a program whose version is not
+its own.
 
 ### Which changes force a program rebuild
 
@@ -3931,7 +3929,7 @@ not change their values, the snapshot, or the program digest; changing
 kernel-host-only metadata in shared no longer invalidates instrumenter inputs.
 
 A built program carries two facts the host checks before running it: the
-ABI version in `wasm-posix-abi` (and its `__abi_version` export), which
+ABI version that its export `__abi_version` returns, which
 must equal the kernel's, and the `kandelo.abi.contract` digest, which must
 equal the digest stamped on the running kernel. The local build engine
 also keys every program and library on that digest, so the digest decides
@@ -3956,7 +3954,7 @@ flags, scalar contract and signal area, process memory layout and native
 layouts, marshalled `repr(C)` structs, VFS, ioctl, wait, spawn, pathconf
 and device constants, platform limits, the ABI custom sections and
 process-expected globals, the `env` imports programs link against, and
-the fork-instrumentation artifact contract (`wpk_fork_*` exports,
+the fork-instrumentation artifact contract (`kandelo_fork_*` exports,
 save-buffer and frame formats).
 
 The `gl_inline_client_draw` program section also binds the owned client-array
@@ -6164,6 +6162,19 @@ way to do each of these:
   `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
   in a list in the thread's memory, and libc unmaps them when the thread
   ends. Before, the host kept them and unmapped them in the thread's exit call.
+- **Names:** Kandelo's own symbols have its name now, written out.
+
+  | Before | Now |
+  |---|---|
+  | functions, globals and imports `__wasm_posix_*`, `__wpk_*` | `__kandelo_*` |
+  | exports `wpk_fork_*` | `kandelo_fork_*` |
+  | sections `kandelo.wpk_fork.*` | `kandelo.fork.*` |
+  | constants `WPK_FORK_*` | `KANDELO_FORK_*` |
+
+  There are no other names for them. The entries for older versions, and those
+  above, use the names of their time. The section `wasm-posix-abi`, which nothing
+  wrote or read, is no longer listed; a program says its version with its export
+  `__abi_version`.
 - **The contract digest is required.** A program that names an ABI version, and
   every shared library, must have the running kernel's `kandelo.abi.contract`
   digest. Before, one without a digest ran with a warning, and a library's was

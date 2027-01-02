@@ -215,7 +215,7 @@ fn native_runtime_and_state_helpers_execute_together_outside_the_fork_closure() 
         s[x.name]=x.kind==='function'?()=>0:x.kind==='table'?new WebAssembly.Table({element:'anyfunc',initial:1}):x.kind==='tag'?new WebAssembly.Tag({parameters:[]}):null;
       }
       const e=new WebAssembly.Instance(m,imports).exports;
-      e.work();assert.equal(e.bits.value,3);assert.equal(e.read(),9);assert.equal(e.read(),9);assert.deepEqual(events,[['begin'],['mark',0,1],['guard']]);assert.equal(e.wpk_fork_state(),0);
+      e.work();assert.equal(e.bits.value,3);assert.equal(e.read(),9);assert.equal(e.read(),9);assert.deepEqual(events,[['begin'],['mark',0,1],['guard']]);assert.equal(e.kandelo_fork_state(),0);
     "#).arg(file.path()).output().unwrap();
     assert!(
         result.status.success(),

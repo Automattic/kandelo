@@ -138,7 +138,7 @@ fn shared_scalar_helpers_save_headers_and_commit_last() {
             if(x.name==='__kandelo_fork_frame_commit_v1')s[x.name]=p=>{assert.equal(p,ptr(8192));const d=new DataView(instance.exports.memory.buffer);assert.equal(d.getFloat64(8192+32,true),7.125);events.push('commit');};
           }
           instance=new WebAssembly.Instance(m,imports);const e=instance.exports,d=new DataView(e.memory.buffer);
-          e.wpk_fork_unwind_begin(ptr(512));if(wide)d.setBigUint64(512,8192n,true);else d.setUint32(512,8192,true);
+          e.kandelo_fork_unwind_begin(ptr(512));if(wide)d.setBigUint64(512,8192n,true);else d.setUint32(512,8192,true);
           d.setUint32(8192+4,777,true);const args=[55];if(selector)args.push(3);args.push(42n,17,-1.25,7.125);e.save(...args);
           assert.deepEqual(events,commits?['commit']:[]);assert.equal(d.getUint32(8192,true),55);assert.equal(d.getUint32(8192+4,true),777);assert.equal(d.getUint32(8192+8,true),selector?3:0);assert.equal(d.getUint32(8192+12,true),0);
           assert.equal(d.getBigInt64(8192+16,true),42n);assert.equal(d.getInt32(8192+24,true),17);assert.equal(d.getFloat32(8192+28,true),-1.25);

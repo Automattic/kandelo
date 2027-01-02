@@ -32,7 +32,7 @@
 //! Which imports a program provides is the loader's binding rule,
 //! `loader_v3::program_binding` (crates/program-abi), which the host's
 //! INSPECT reads too: `env` functions except the activation's (`env.fork`
-//! and `__wpk_fork_*` of an instrumented module), every `GOT.func`, every
+//! and `__kandelo_fork_*` of an instrumented module), every `GOT.func`, every
 //! `GOT.mem` except the module's own `__dso_handle`, and every function
 //! from a provided import module such as N-API's `napi`. The list names
 //! symbols only; libc checks at `dlopen` that the provider of a `napi`
@@ -285,7 +285,7 @@ mod tests {
         (import "env" "__memory_base" (global i32))
         (import "env" "calloc" (func $calloc (param i32 i32) (result i32)))
         (import "env" "fork" (func (result i32)))
-        (import "env" "__wpk_fork_ref_scratch_release" (func))
+        (import "env" "__kandelo_fork_ref_scratch_release" (func))
         (import "env" "udev_new" (func))
         (import "GOT.mem" "stderr" (global (mut i32)))
         (import "GOT.mem" "__dso_handle" (global (mut i32)))
@@ -362,15 +362,15 @@ mod tests {
         assert!(missing_exports(&program, &needed).unwrap().is_empty());
     }
 
-    /// The rule is the loader's: `fork` and `__wpk_fork_*` come from the
-    /// activation, any other `env` function (a future `__wpk_` name
+    /// The rule is the loader's: `fork` and `__kandelo_fork_*` come from the
+    /// activation, any other `env` function (a future `__kandelo_fork_` name
     /// included) from the program.
     #[test]
     fn the_binding_rule_is_the_loaders() {
         use loader_v3::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
         assert_eq!(program_binding("env", "fork", true, false), None);
-        assert_eq!(program_binding("env", "__wpk_fork_ref_scratch_release", true, false), None);
-        assert_eq!(program_binding("env", "__wpk_other", true, false), Some(BIND_DIRECT));
+        assert_eq!(program_binding("env", "__kandelo_fork_ref_scratch_release", true, false), None);
+        assert_eq!(program_binding("env", "__kandelo_other", true, false), Some(BIND_DIRECT));
         assert_eq!(program_binding("env", "__memory_base", false, true), None);
         assert_eq!(program_binding("GOT.func", "free", false, true), Some(BIND_FUNCTION_POINTER));
         assert_eq!(program_binding("GOT.mem", "stderr", false, true), Some(BIND_DATA));

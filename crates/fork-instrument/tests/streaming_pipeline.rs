@@ -39,13 +39,13 @@ fn frozen_plan_repeats_and_does_not_claim_production_certification() {
     assert_eq!(first, emit(&mut plan(&input, Default::default())));
     let output = scan_module(&first).unwrap();
     for required in [
-        "kandelo.wpk_fork.exception_codec",
+        "kandelo.fork.exception_codec",
     ] {
         assert_eq!(output.custom_data(required).count(), 1, "{required}");
     }
     assert_eq!(
         output
-            .custom_data(wasm_posix_program_abi::abi::WPK_FORK_CAPABILITIES_SECTION)
+            .custom_data(wasm_posix_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
             .count(),
         0
     );

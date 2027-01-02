@@ -29,7 +29,7 @@
 #include <unistd.h>
 
 /* libc's signal checkpoint (libc/glue/channel_syscall.c). */
-void __wasm_posix_signal_checkpoint(void);
+void __kandelo_signal_checkpoint(void);
 
 static volatile sig_atomic_t handled;
 
@@ -43,7 +43,7 @@ static void handler(int signal) {
 static int create(void) {
   struct kgpu2_context_create create = {0};
   int r = __kandelo_kgpu_v2(&create, sizeof create, KGPU2_OP_CONTEXT_CREATE);
-  if (r == -EINTR) __wasm_posix_signal_checkpoint();
+  if (r == -EINTR) __kandelo_signal_checkpoint();
   return r;
 }
 

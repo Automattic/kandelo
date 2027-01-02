@@ -43,7 +43,7 @@ object. Until program ABI 57, every program that can fork, `bash` for example,
 imported a table of `anyref`, so on an affected engine none could start.
 
 Since then no program imports such a table. Those that can fork export two
-tables of `exnref` (`__wpk_fork_resume_table_2` and `_3`), but the host does not
+tables of `exnref` (`__kandelo_fork_resume_table_2` and `_3`), but the host does not
 ask for a program's exports. Two cases are left:
 
 - A library that uses fibers imports functions that take an `anyref` or an

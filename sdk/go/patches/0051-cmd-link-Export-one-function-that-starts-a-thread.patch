@@ -90,7 +90,7 @@ index 228d3ca1..d1b51c50 100644
 @@ -1273,23 +1320,16 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
  		// here; it is imported from env.memory (see writeImportSec).
  		// The export count is entry(1) + WasmExports + __abi_version(1) +
- 		// __wasm_posix_thread_slots(1) + __wasm_init_memory(1) +
+ 		// __kandelo_thread_slots(1) + __wasm_init_memory(1) +
 -		// __heap_base(1) +
 +		// __kandelo_thread_start(1) + __heap_base(1) +
  		// __indirect_function_table(1).

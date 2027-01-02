@@ -77,7 +77,7 @@ describe.skipIf(!canBuild)("Rust <-> C/C++ static linking on Kandelo", () => {
       const module = new WebAssembly.Module(readFileSync(join(outDir!, `${name}.wasm`)));
       const unresolved = WebAssembly.Module.imports(module)
         .filter((i) => i.module === "env")
-        .filter((i) => !["memory", "__channel_base"].includes(i.name) && !/^__wpk_fork_/.test(i.name))
+        .filter((i) => !["memory", "__channel_base"].includes(i.name) && !/^__kandelo_fork_/.test(i.name))
         .map((i) => i.name);
       expect(unresolved, name).toEqual([]);
     }

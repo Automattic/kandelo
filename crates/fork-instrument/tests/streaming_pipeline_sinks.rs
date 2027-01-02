@@ -45,7 +45,7 @@ fn sinks_end_the_capture_in_place() {
                 }
             }
             wasmparser::Payload::CustomSection(section)
-                if section.name() == abi::WPK_FORK_BOUNDARIES_SECTION =>
+                if section.name() == abi::KANDELO_FORK_BOUNDARIES_SECTION =>
             {
                 boundaries.push(section.data().to_vec());
             }

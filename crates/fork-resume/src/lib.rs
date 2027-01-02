@@ -36,7 +36,7 @@
 //! to its saved caller's function in the same way ([`peel`]'s `Shape`).
 //!
 //! The layout of the generated module is the contract in
-//! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_GENERATED_*`. See
+//! `wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_GENERATED_*`. See
 //! `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
 //!
 //! WHY no_std: the same library runs natively (Wasmtime hosts, tests) and as

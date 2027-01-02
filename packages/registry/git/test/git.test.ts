@@ -1,7 +1,7 @@
 /**
  * Tests for Git 2.47.1 running on the kandelo.
  *
- * Git is built with wpk_fork_* instrumentation for fork() support so that
+ * Git is built with kandelo_fork_* instrumentation for fork() support so that
  * subprocesses (git gc --auto, git-remote-http, index-pack) work correctly.
  *
  * Persistent native paths are rooted in random, test-owned directories so
@@ -36,14 +36,14 @@ const gitRemoteHttpBinary = tryResolveBinary(
 
 // Phase 7: skip git tests when the resolved binaries predate the
 // wasm-fork-instrument flip (i.e. they still export asyncify_* instead
-// of wpk_fork_*). Detect by reading the wasm module and looking for
+// of kandelo_fork_*). Detect by reading the wasm module and looking for
 // the new export name; a stale binary causes kernel ABI mismatch at
 // launch and the test hangs on startup rather than producing a clean skip.
 function hasWpkForkExports(path: string | null): boolean {
   if (!path) return false;
   try {
     const bytes = readFileSync(path);
-    return bytes.includes(Buffer.from("wpk_fork_state"));
+    return bytes.includes(Buffer.from("kandelo_fork_state"));
   } catch {
     return false;
   }
@@ -97,7 +97,7 @@ describe.skipIf(!hasGit)("Git", () => {
   });
 
   it(
-    "creates a commit without spurious help output (wpk_fork instrumentation)",
+    "creates a commit without spurious help output (kandelo_fork instrumentation)",
     { timeout: 30_000 },
     async () => {
       // git commit triggers fork+exec for `git gc --auto`. Without fork

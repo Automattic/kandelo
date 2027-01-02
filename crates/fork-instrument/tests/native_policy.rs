@@ -104,7 +104,7 @@ fn dlopen_main_without_a_fork_entry_instruments_nothing_under_traced_entries() {
         .filter_map(Result::ok)
         .find_map(|payload| match payload {
             wasmparser::Payload::CustomSection(section)
-                if section.name() == "kandelo.wpk_fork.capabilities" =>
+                if section.name() == "kandelo.fork.capabilities" =>
             {
                 Some(section.data().to_vec())
             }
@@ -162,7 +162,7 @@ fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
                     for import in section.into_imports() {
                         let import = import.unwrap();
                         if matches!(import.ty, wasmparser::TypeRef::Func(_)) {
-                            if import.name == "__wpk_fork_module_state_table_reconcile" {
+                            if import.name == "__kandelo_fork_module_state_table_reconcile" {
                                 reconcile = Some(imported);
                             }
                             imported += 1;
@@ -276,8 +276,8 @@ fn side_modules_get_exact_current_abi_identity_and_reject_stale_markers() {
 #[test]
 fn partial_runtime_inputs_and_already_rewritten_modules_cannot_be_restamped() {
     for source in [
-        "(module (func (export \"wpk_fork_state\") (result i32) i32.const 0))",
-        "(module (type (func)) (import \"env\" \"__wpk_fork_unwind\" (tag (type 0))))",
+        "(module (func (export \"kandelo_fork_state\") (result i32) i32.const 0))",
+        "(module (type (func)) (import \"env\" \"__kandelo_fork_unwind\" (tag (type 0))))",
         "(module (import \"kandelo.fork-resume.v1\" \"__kandelo_fork_frame_commit_v1\" (func (param i32))))",
     ] {
         let input = wat::parse_str(source).unwrap();
@@ -376,7 +376,7 @@ fn guard_layout(functions: &str) -> std::collections::BTreeMap<String, String> {
                 for import in section.into_imports() {
                     let import = import.unwrap();
                     if matches!(import.ty, wasmparser::TypeRef::Func(_)) {
-                        if import.name == "__wpk_fork_module_state_table_reconcile" {
+                        if import.name == "__kandelo_fork_module_state_table_reconcile" {
                             reconcile = Some(imported);
                         }
                         imported += 1;

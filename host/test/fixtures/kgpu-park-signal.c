@@ -18,7 +18,7 @@
  *
  * The import is completed by JavaScript, not libc's syscall trampoline,
  * so the kernel leaves an interrupting signal pending (defect D1). The
- * program delivers it at once with libc's `__wasm_posix_signal_checkpoint`,
+ * program delivers it at once with libc's `__kandelo_signal_checkpoint`,
  * exactly as kandelo-gl's `kgpu::raw` does, so the handler runs before
  * `submit` is printed. The handler writes `handler` with write(2). A
  * re-issue that answers -EINTR without a new handler run would spin; the
@@ -101,7 +101,7 @@ struct drm_prime_handle { uint32_t handle, flags; int32_t fd; };
 struct dma_buf_import_sync_file { uint32_t flags; int32_t fd; };
 
 /* libc's signal checkpoint (libc/glue/channel_syscall.c). */
-void __wasm_posix_signal_checkpoint(void);
+void __kandelo_signal_checkpoint(void);
 
 static volatile sig_atomic_t handled;
 
@@ -115,7 +115,7 @@ static void handler(int signal) {
 /* One raw kgpu call; an interrupting signal is delivered before it returns. */
 static int kgpu(void *arg, int size, int op) {
   int r = __kandelo_kgpu_v2(arg, size, op);
-  if (r == -EINTR) __wasm_posix_signal_checkpoint();
+  if (r == -EINTR) __kandelo_signal_checkpoint();
   return r;
 }
 

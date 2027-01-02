@@ -80,17 +80,17 @@ static uint64_t process_epoch(void) {
 }
 uint64_t _wpk_drm_process_generation(void) {return process_epoch();}
 #if defined(__wasm__)
-extern uint64_t __wasm_posix_native_fork_epoch(void);
+extern uint64_t __kandelo_native_fork_epoch(void);
 #else
 /* Native source controls provide explicit copied-libc state when exercising
  * D-59. This is a fixture hook, not a production missing-capability fallback. */
-extern uint64_t __wasm_posix_native_fork_epoch(void) __attribute__((weak));
+extern uint64_t __kandelo_native_fork_epoch(void) __attribute__((weak));
 #endif
 uint64_t _wpk_drm_native_fork_epoch(void) {
 #if defined(__wasm__)
-    return __wasm_posix_native_fork_epoch();
+    return __kandelo_native_fork_epoch();
 #else
-    return __wasm_posix_native_fork_epoch?__wasm_posix_native_fork_epoch():0;
+    return __kandelo_native_fork_epoch?__kandelo_native_fork_epoch():0;
 #endif
 }
 static struct wpk_wl_boundary_hold *wayland_boundary_roots;

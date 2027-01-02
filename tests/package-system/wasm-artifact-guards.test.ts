@@ -48,9 +48,9 @@ describe("wasm artifact ABI guards", () => {
         (import "kernel" "noop" (func $noop))
         (func $decoy (result i32)
           i32.const 99)
-        (func $__wasm_posix_user_abi_version (result i32)
+        (func $__kandelo_user_abi_version (result i32)
           i32.const 17)
-        (export "__abi_version" (func $__wasm_posix_user_abi_version)))\n`,
+        (export "__abi_version" (func $__kandelo_user_abi_version)))\n`,
     );
     execFileSync("wat2wasm", ["--debug-names", watPath, "-o", namedWasm]);
     copyFileSync(namedWasm, strippedWasm);
@@ -63,12 +63,12 @@ describe("wasm artifact ABI guards", () => {
       wrappedWatPath,
       `(module
         (func $__wasm_call_ctors)
-        (func $__wasm_posix_user_abi_version (result i32)
+        (func $__kandelo_user_abi_version (result i32)
           i32.const 18)
-        (func $__wasm_posix_user_abi_version.command_export (result i32)
+        (func $__kandelo_user_abi_version.command_export (result i32)
           call $__wasm_call_ctors
-          call $__wasm_posix_user_abi_version)
-        (export "__abi_version" (func $__wasm_posix_user_abi_version.command_export)))\n`,
+          call $__kandelo_user_abi_version)
+        (export "__abi_version" (func $__kandelo_user_abi_version.command_export)))\n`,
     );
     execFileSync("wat2wasm", [
       "--debug-names",
@@ -92,10 +92,10 @@ describe("wasm artifact ABI guards", () => {
       foldedWrappedWatPath,
       `(module
         (func $__wasm_call_ctors)
-        (func $__wasm_posix_user_abi_version.command_export (result i32)
+        (func $__kandelo_user_abi_version.command_export (result i32)
           call $__wasm_call_ctors
           i32.const 18)
-        (export "__abi_version" (func $__wasm_posix_user_abi_version.command_export)))\n`,
+        (export "__abi_version" (func $__kandelo_user_abi_version.command_export)))\n`,
     );
     execFileSync("wat2wasm", [
       "--debug-names",
@@ -196,13 +196,13 @@ describe("wasm artifact ABI guards", () => {
       nestedFoldedWrapperWatPath,
       `(module
         (func $__wasm_call_ctors)
-        (func $__wasm_posix_user_abi_version.folded (result i32)
+        (func $__kandelo_user_abi_version.folded (result i32)
           call $__wasm_call_ctors
           i32.const 18)
-        (func $__wasm_posix_user_abi_version.command_export (result i32)
+        (func $__kandelo_user_abi_version.command_export (result i32)
           call $__wasm_call_ctors
-          call $__wasm_posix_user_abi_version.folded)
-        (export "__abi_version" (func $__wasm_posix_user_abi_version.command_export)))\n`,
+          call $__kandelo_user_abi_version.folded)
+        (export "__abi_version" (func $__kandelo_user_abi_version.command_export)))\n`,
     );
     execFileSync("wat2wasm", [
       "--debug-names",
@@ -220,14 +220,14 @@ describe("wasm artifact ABI guards", () => {
       arbitraryWrapperWatPath,
       `(module
         (func $__wasm_call_ctors)
-        (func $__wasm_posix_user_abi_version (result i32)
+        (func $__kandelo_user_abi_version (result i32)
           i32.const 18)
-        (func $__wasm_posix_user_abi_version.command_export (result i32)
+        (func $__kandelo_user_abi_version.command_export (result i32)
           call $__wasm_call_ctors
-          call $__wasm_posix_user_abi_version
+          call $__kandelo_user_abi_version
           i32.const 1
           i32.add)
-        (export "__abi_version" (func $__wasm_posix_user_abi_version.command_export)))\n`,
+        (export "__abi_version" (func $__kandelo_user_abi_version.command_export)))\n`,
     );
     execFileSync("wat2wasm", [
       "--debug-names",
@@ -301,7 +301,7 @@ describe("wasm artifact ABI guards", () => {
       encoding: "utf8",
     });
     expect(exports).toContain(
-      '<__wasm_posix_user_abi_version> -> "__abi_version"',
+      '<__kandelo_user_abi_version> -> "__abi_version"',
     );
 
     const result = runGuard('wasm_extract_abi_version "$1"', namedWasm);
@@ -314,7 +314,7 @@ describe("wasm artifact ABI guards", () => {
       encoding: "utf8",
     });
     expect(exports).toMatch(/func\[2\].*-> "__abi_version"/);
-    expect(exports).not.toContain("__wasm_posix_user_abi_version");
+    expect(exports).not.toContain("__kandelo_user_abi_version");
 
     const result = runGuard('wasm_extract_abi_version "$1"', strippedWasm);
     expect(result.status, result.stderr).toBe(0);
@@ -336,7 +336,7 @@ describe("wasm artifact ABI guards", () => {
       encoding: "utf8",
     });
     expect(exports).toContain(
-      '<__wasm_posix_user_abi_version.command_export> -> "__abi_version"',
+      '<__kandelo_user_abi_version.command_export> -> "__abi_version"',
     );
 
     const result = runGuard('wasm_extract_abi_version "$1"', wrappedWasm);

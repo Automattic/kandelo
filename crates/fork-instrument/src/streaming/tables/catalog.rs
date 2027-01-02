@@ -104,9 +104,9 @@ pub(super) fn discover(
     let source = source.finalize();
     let mut tables = Vec::new();
     let mut descriptor = Vec::new();
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_TABLES_MAGIC);
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_TABLES_VERSION.to_le_bytes());
-    descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_TABLES_HEADER_SIZE.to_le_bytes());
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_TABLES_MAGIC);
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_TABLES_VERSION.to_le_bytes());
+    descriptor.extend_from_slice(&abi::KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE.to_le_bytes());
     descriptor.extend_from_slice(&[0; 8]);
     let mut imported_count = 0u32;
     for source_index in 0..count {
@@ -118,7 +118,7 @@ pub(super) fn discover(
             .context("table owner overflow")?;
         let index = runtime.table_index(source_index)?;
         module.export(
-            &format!("{}{owner}", abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX),
+            &format!("{}{owner}", abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX),
             ExportKind::Table,
             index,
         )?;
@@ -188,7 +188,7 @@ fn append_import(
     name: &str,
     limit: usize,
 ) -> Result<()> {
-    let length = usize::from(abi::WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE)
+    let length = usize::from(abi::KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE)
         .checked_add(module.len())
         .and_then(|n| n.checked_add(name.len()))
         .context("table descriptor size overflow")?;
@@ -199,13 +199,13 @@ fn append_import(
     bytes.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     bytes.extend_from_slice(&owner.to_le_bytes());
     bytes.push(match class {
-        NativeReferenceClass::Func => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-        NativeReferenceClass::Extern => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-        NativeReferenceClass::Any => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
-        NativeReferenceClass::Exn => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+        NativeReferenceClass::Func => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+        NativeReferenceClass::Extern => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+        NativeReferenceClass::Any => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
+        NativeReferenceClass::Exn => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
     });
     bytes.push(if wide {
-        abi::WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64
+        abi::KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64
     } else {
         0
     });

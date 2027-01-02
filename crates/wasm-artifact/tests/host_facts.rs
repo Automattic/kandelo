@@ -60,7 +60,7 @@ fn a_program_may_import_from_env_only_what_a_host_supplies() {
     assert_eq!(failures(r#"(import "env" "re_search" (func))"#),
         json!(["the program needs env.re_search, which this version of Kandelo does not provide. Build it again, or install a current copy."]));
     // Programs of ABI 56 and before.
-    for retired in ["__wpk_fork_frame_reserve", "__wpk_fork_boundary", "__wpk_fork_resume_peek"] {
+    for retired in ["__kandelo_fork_frame_reserve", "__kandelo_fork_boundary", "__kandelo_fork_resume_peek"] {
         assert_ne!(failures(&format!(r#"(import "env" "{retired}" (func))"#)), json!([]), "{retired}");
     }
     let named = |imports: &str| failures(imports)[0].as_str().unwrap().split(", which").next().unwrap().to_owned();

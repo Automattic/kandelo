@@ -9,14 +9,14 @@
 #include "lock.h"
 #include "fork_impl.h"
 
-hidden void __wasm_posix_after_fork_child(void);
+hidden void __kandelo_after_fork_child(void);
 
 static void dummy(int x) { }
 weak_alias(dummy, __aio_atfork);
 
 void __post_Fork(int ret)
 {
-	if (!ret) __wasm_posix_after_fork_child();
+	if (!ret) __kandelo_after_fork_child();
 	UNLOCK(__abort_lock);
 	if (!ret) __aio_atfork(1);
 }

@@ -171,20 +171,20 @@ fn program_without_fork_has_no_fork_surface() {
     // function lookup's declaration and what generated code reads.
     let [imports, mut exports, mut sections] = added(&source);
     assert_eq!(imports, [functions::DECLARATION, resume::SITES]);
-    exports.retain(|name| !name.starts_with(abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
+    exports.retain(|name| !name.starts_with(abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
     exports.sort();
     assert!(exports.contains(&resume::SITES_TABLE.to_owned()));
     assert!(exports.contains(&functions::LOOKUP.to_owned()));
     assert!(
-        exports.iter().all(|name| !name.starts_with("wpk_fork_")
-            && !name.starts_with("__wpk_fork_ref")
-            && !name.starts_with("__wpk_fork_module")),
+        exports.iter().all(|name| !name.starts_with("kandelo_fork_")
+            && !name.starts_with("__kandelo_fork_ref")
+            && !name.starts_with("__kandelo_fork_module")),
         "{exports:?}"
     );
     sections.sort();
     assert_eq!(
         sections,
-        [abi::WPK_FORK_RESUME_HEADER_SECTION, abi::WPK_FORK_RESUME_MAP_SECTION]
+        [abi::KANDELO_FORK_RESUME_HEADER_SECTION, abi::KANDELO_FORK_RESUME_MAP_SECTION]
     );
 }
 
@@ -344,7 +344,7 @@ fn link_symbols_are_consumed_before_fork_instrumentation() {
     assert!(!fork_instrument::sink_report(&raw, &options).unwrap().instrumented.is_empty());
     let instrumented = fork_instrument::instrument(&raw, &options).unwrap();
     let scan = fork_instrument::streaming::scan(&instrumented).unwrap();
-    assert!(scan.exports.iter().any(|(name, _, _)| name == "wpk_fork_state"));
+    assert!(scan.exports.iter().any(|(name, _, _)| name == "kandelo_fork_state"));
     assert!(
         scan.exports
             .iter()

@@ -47,6 +47,6 @@ const imported = WebAssembly.Module.imports(module).filter(({ kind }) => kind ==
 const invoke = exports.root ?? (exports.__kandelo_fork_function_v1 as (index: number) => unknown)(imported);
 assert.equal(typeof invoke, "function");
 assert.equal((invoke as () => number)(), 13);
-assert.equal((exports.wpk_fork_state as () => number)(), 0);
+assert.equal((exports.kandelo_fork_state as () => number)(), 0);
 run.assertReleased();
 console.log(JSON.stringify({ valid: true, normalResult: 13 }));

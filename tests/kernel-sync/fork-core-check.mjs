@@ -79,8 +79,8 @@ class Thread {
   }
   /** Do what an export does, and return the module's state. */
   call(name, id) {
-    const state = { wpk_fork_unwind_begin: 1, wpk_fork_rewind_begin: 2,
-      wpk_fork_unwind_end: 0, wpk_fork_rewind_end: 0 }[name];
+    const state = { kandelo_fork_unwind_begin: 1, kandelo_fork_rewind_begin: 2,
+      kandelo_fork_unwind_end: 0, kandelo_fork_rewind_end: 0 }[name];
     if (state !== undefined) this.states.set(id, state);
     else if (!name.endsWith("finish_restore")) this.moveTables(name, id);
     return this.states.get(id);

@@ -69,9 +69,9 @@ fn contract_fingerprint(bytes: &[u8]) -> Result<(bool, String)> {
         if let Payload::CustomSection(section) = payload? {
             if matches!(
                 section.name(),
-                abi::WPK_FORK_CAPABILITIES_SECTION
-                    | abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION
-                    | abi::WPK_FORK_UNWIND_TRANSPORT_SECTION
+                abi::KANDELO_FORK_CAPABILITIES_SECTION
+                    | abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION
+                    | abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION
             ) {
                 sections.push((section.name(), section.data()));
             }

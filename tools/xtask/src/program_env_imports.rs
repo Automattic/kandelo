@@ -10,8 +10,8 @@
 //! outside the SDK's link paths and stale artifacts from before ABI 47. The
 //! allowed set is read from the declarations, not from a copy of them:
 //! `HOST_ENV_IMPORTS`, plus the fork runtime's imports that instrumentation
-//! adds after linking (`WPK_FORK_REQUIRED_IMPORTS`,
-//! `WPK_FORK_GLOBAL_IMPORTS` and the unwind tag).
+//! adds after linking (`KANDELO_FORK_REQUIRED_IMPORTS`,
+//! `KANDELO_FORK_GLOBAL_IMPORTS` and the unwind tag).
 //!
 //! Side modules (a `dylink.0` custom section) are skipped: they link with
 //! `--allow-undefined` and resolve their undefined symbols against the main
@@ -185,7 +185,7 @@ mod tests {
         let bytes = module(
             &[
                 ("env", "__channel_base"),
-                ("env", abi::WPK_FORK_REQUIRED_IMPORTS[0].name),
+                ("env", abi::KANDELO_FORK_REQUIRED_IMPORTS[0].name),
                 ("kernel", "kernel_fork"),
             ],
             false,
@@ -216,8 +216,8 @@ mod tests {
         for import in abi::HOST_ENV_IMPORTS {
             assert!(allowed.contains(import.name), "{}", import.name);
         }
-        assert!(allowed.contains(abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME));
-        for import in abi::WPK_FORK_GLOBAL_IMPORTS {
+        assert!(allowed.contains(abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME));
+        for import in abi::KANDELO_FORK_GLOBAL_IMPORTS {
             assert!(allowed.contains(import.name), "{}", import.name);
         }
     }

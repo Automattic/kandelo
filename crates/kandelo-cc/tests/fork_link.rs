@@ -125,7 +125,7 @@ fn has_custom_section(bytes: &[u8], name: &str) -> bool {
     })
 }
 
-const CAPABILITIES: &str = "kandelo.wpk_fork.capabilities";
+const CAPABILITIES: &str = "kandelo.fork.capabilities";
 
 /// What a guest link writes is what wasm-fork-instrument, with its default
 /// options, makes of what the cross link writes (the library pipeline the
@@ -227,7 +227,7 @@ fn a_guest_link_optimizes_a_plugin_host_that_cannot_fork_before_preparing_it() {
         let fixture = Fixture::new(&plain, optimized);
         let guest = fixture.link(GUEST);
         assert_eq!(fixture.wasm_opt_runs(), runs, "optimized: {optimized}");
-        assert!(has_custom_section(&guest, "kandelo.wpk_fork.resume_map"));
+        assert!(has_custom_section(&guest, "kandelo.fork.resume_map"));
         assert!(has_custom_section(&guest, "kandelo.abi.contract"));
         wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
             .validate_all(&guest)

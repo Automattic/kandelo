@@ -52,11 +52,11 @@ impl Source for [u8] {
 
 /// Where an on-demand program's own custom sections have their contents.
 pub struct Sections {
-    /// `WPK_FORK_CAPABILITIES_SECTION`; empty for a program that cannot fork.
+    /// `KANDELO_FORK_CAPABILITIES_SECTION`; empty for a program that cannot fork.
     capabilities: Range<usize>,
-    /// `WPK_FORK_RESUME_HEADER_SECTION`.
+    /// `KANDELO_FORK_RESUME_HEADER_SECTION`.
     header: Range<usize>,
-    /// `WPK_FORK_RESUME_MAP_SECTION`.
+    /// `KANDELO_FORK_RESUME_MAP_SECTION`.
     map: Range<usize>,
 }
 
@@ -64,9 +64,9 @@ impl Sections {
     /// Find them in `source`, reading the first bytes of each section.
     pub fn find<S: Source + ?Sized>(source: &S) -> Result<Self> {
         const NAMES: [&str; 3] = [
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-            abi::WPK_FORK_RESUME_HEADER_SECTION,
-            abi::WPK_FORK_RESUME_MAP_SECTION,
+            abi::KANDELO_FORK_CAPABILITIES_SECTION,
+            abi::KANDELO_FORK_RESUME_HEADER_SECTION,
+            abi::KANDELO_FORK_RESUME_MAP_SECTION,
         ];
         /// Room for a section's id, its size, its name's length and the
         /// longest of `NAMES`.
@@ -176,8 +176,8 @@ impl Program {
     }
 
     /// Index the on-demand program `source`, given the contents of its
-    /// `WPK_FORK_CAPABILITIES_SECTION`, `WPK_FORK_RESUME_HEADER_SECTION` and
-    /// `WPK_FORK_RESUME_MAP_SECTION`. `capabilities` is empty for a program
+    /// `KANDELO_FORK_CAPABILITIES_SECTION`, `KANDELO_FORK_RESUME_HEADER_SECTION` and
+    /// `KANDELO_FORK_RESUME_MAP_SECTION`. `capabilities` is empty for a program
     /// that cannot fork, whose map must then name guest-local continuations.
     ///
     /// It reads `window` bytes at a time, up to the start of the Code
@@ -192,8 +192,8 @@ impl Program {
         let resume_map = resume_map.into();
         let forks = match capabilities {
             [] => false,
-            [abi::WPK_FORK_CAPABILITIES_VERSION, flags]
-                if flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0 => true,
+            [abi::KANDELO_FORK_CAPABILITIES_VERSION, flags]
+                if flags & abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME != 0 => true,
             _ => bail!("program was not instrumented for on-demand resume"),
         };
         let length = source.len();
@@ -383,7 +383,7 @@ impl Program {
         // generated code calls it without seeing its body. Addresses and
         // lengths take the memory's pointer type.
         let p = if program.memory64()? { ValType::I64 } else { ValType::I32 };
-        let expected: [(&[ValType], &[ValType]); abi::WPK_FORK_RESUME_MAP_ACCESSORS] = [
+        let expected: [(&[ValType], &[ValType]); abi::KANDELO_FORK_RESUME_MAP_ACCESSORS] = [
             (&[p], &[ValType::I32]),
             (&[p], &[ValType::I64]),
             (&[p, p, p], &[]),
@@ -544,9 +544,9 @@ impl Program {
     /// Where a frame's payload starts in its linked frame node.
     pub(crate) fn node_payload_offset(&self) -> Result<u32> {
         Ok(if self.memory64()? {
-            abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64
+            abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64
         } else {
-            abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET
+            abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET
         })
     }
 

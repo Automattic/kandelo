@@ -630,22 +630,22 @@
         {
           "element": "funcref",
           "kind": "table",
-          "name": "__wpk_fork_resume_functions",
+          "name": "__kandelo_fork_resume_functions",
           "table64": false
         }
       ],
       "required_sections": [
         {
-          "name": "kandelo.wpk_fork.resume_header",
+          "name": "kandelo.fork.resume_header",
           "version": 1
         },
         {
-          "name": "kandelo.wpk_fork.resume_map",
+          "name": "kandelo.fork.resume_map",
           "version": 7
         },
         {
           "flags": 8,
-          "name": "kandelo.wpk_fork.capabilities"
+          "name": "kandelo.fork.capabilities"
         }
       ],
       "results": [
@@ -664,22 +664,22 @@
         {
           "element": "funcref",
           "kind": "table",
-          "name": "__wpk_fork_resume_functions",
+          "name": "__kandelo_fork_resume_functions",
           "table64": false
         }
       ],
       "required_sections": [
         {
-          "name": "kandelo.wpk_fork.resume_header",
+          "name": "kandelo.fork.resume_header",
           "version": 1
         },
         {
-          "name": "kandelo.wpk_fork.resume_map",
+          "name": "kandelo.fork.resume_map",
           "version": 7
         },
         {
           "flags": 8,
-          "name": "kandelo.wpk_fork.capabilities"
+          "name": "kandelo.fork.capabilities"
         }
       ],
       "results": []
@@ -694,7 +694,7 @@
         {
           "element": "funcref",
           "kind": "table",
-          "name": "__wpk_fork_resume_functions",
+          "name": "__kandelo_fork_resume_functions",
           "table64": false
         },
         {
@@ -707,16 +707,16 @@
       ],
       "required_sections": [
         {
-          "name": "kandelo.wpk_fork.resume_header",
+          "name": "kandelo.fork.resume_header",
           "version": 1
         },
         {
-          "name": "kandelo.wpk_fork.resume_map",
+          "name": "kandelo.fork.resume_map",
           "version": 7
         },
         {
           "flags": 8,
-          "name": "kandelo.wpk_fork.capabilities"
+          "name": "kandelo.fork.capabilities"
         }
       ],
       "results": []
@@ -735,7 +735,7 @@
         {
           "element": "funcref",
           "kind": "table",
-          "name": "__wpk_fork_resume_functions",
+          "name": "__kandelo_fork_resume_functions",
           "table64": false
         },
         {
@@ -748,11 +748,11 @@
       ],
       "required_sections": [
         {
-          "name": "kandelo.wpk_fork.resume_header",
+          "name": "kandelo.fork.resume_header",
           "version": 1
         },
         {
-          "name": "kandelo.wpk_fork.resume_map",
+          "name": "kandelo.fork.resume_map",
           "version": 7
         }
       ],
@@ -767,7 +767,7 @@
       "name": "__kandelo_fork_functions_v1",
       "params": [],
       "replaces_exports": [
-        "__wpk_fork_resume_functions"
+        "__kandelo_fork_resume_functions"
       ],
       "required_exports": [
         {

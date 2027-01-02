@@ -239,7 +239,7 @@ pub mod loader_v3 {
     /// rather than the program: fork instrumentation's `fork` entry and
     /// its runtime (`ACTIVATION_FUNCTION_PREFIX`).
     pub const ACTIVATION_FUNCTIONS: &[&str] = &["fork"];
-    pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
+    pub const ACTIVATION_FUNCTION_PREFIX: &str = "__kandelo_fork_";
     /// The export of a program's loader (libc/glue/dlopen.c) that supplies a
     /// side module's `fork` in a program without the fork entry: it fails with
     /// `ENOSYS`.
@@ -380,7 +380,7 @@ pub mod loader_v3 {
             for (module, name, function, global, expected) in [
                 ("env", "calloc", true, false, Some(BIND_DIRECT)),
                 ("env", "fork", true, false, None),
-                ("env", "__wpk_fork_ref_vector_get", true, false, None),
+                ("env", "__kandelo_fork_ref_vector_get", true, false, None),
                 ("env", "__kandelo_stack_overflow", true, false, None),
                 ("env", "__memory_base", false, true, None),
                 ("GOT.func", "free", false, true, Some(BIND_FUNCTION_POINTER)),
@@ -698,7 +698,7 @@ pub mod fork_resume_v1 {
     /// `() -> ()`. End the capture at the frame just committed. Either its
     /// storage ran out there, and the host turns the capture into a failed
     /// fork, or the frame is a fork sink (a boundary in
-    /// `kandelo.wpk_fork.boundaries`, whose callers never unwind), and the
+    /// `kandelo.fork.boundaries`, whose callers never unwind), and the
     /// host forks. Then it puts, in slot 0 of the table the program exports
     /// as `IN_PLACE_TABLE`, a function `() -> R` (R being the committing
     /// function's results) that resumes that frame and every frame below it,
@@ -743,9 +743,9 @@ pub mod fork_resume_v1 {
 /// Declares that the host gets the module's functions from the exported
 /// function `LOOKUP`, not from tables.
 ///
-/// Such a module exports neither `__wpk_fork_function_catalog` nor
-/// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Its resume map, if it has one, sets
-/// `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`.
+/// Such a module exports neither `__kandelo_fork_function_catalog` nor
+/// `KANDELO_FORK_RESUME_FUNCTIONS_EXPORT`. Its resume map, if it has one, sets
+/// `KANDELO_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`.
 ///
 /// WHY: each instance filled both tables when it started. A thread or a
 /// forked child is an instance, and few of them read a table. WHY a module of
@@ -788,7 +788,7 @@ pub mod continuation_resume_v3 {
     /// resume code for. The host generates it, puts one function per pair, in
     /// order, in new consecutive slots of the table exported as `SITES_TABLE`,
     /// and returns the first slot. The functions follow the resume map's
-    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract. Activation 0 is
+    /// `KANDELO_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract. Activation 0 is
     /// the program; any other is the side module that imported it as
     /// `continuation_library_v1::ACTIVATION`.
     pub const SITES: &str = "__kandelo_continuation_resume_sites_v3";

@@ -1936,7 +1936,7 @@ program `examples/psync_semantics_test.c` runs there too.
 
 ### Runtime tuning for the default pthread limit
 Kernel worker creation currently accepts `defaultThreadSlots`, and processes
-that declare `__wasm_posix_thread_slots = -1` use that boot-time default.
+that declare `__kandelo_thread_slots = -1` use that boot-time default.
 The next step is a runtime control surface, likely under `/sys` or `/proc`,
 so an integration can tune the host default pthread concurrency limit without
 rebuilding the SDK output or recreating the worker.

@@ -462,13 +462,13 @@
 +version (Kandelo)
 +{
 +    private uint safepointCounter;
-+    private extern(C) void __wasm_posix_signal_checkpoint() nothrow @nogc;
++    private extern(C) void __kandelo_signal_checkpoint() nothrow @nogc;
 +
 +    // Limit channel round trips while keeping compute-bound code interruptible.
 +    extern(C) void __ldc_kandelo_gc_safepoint() nothrow @nogc
 +    {
 +        if ((++safepointCounter & 1023) == 0)
-+            __wasm_posix_signal_checkpoint();
++            __kandelo_signal_checkpoint();
 +    }
  }
 

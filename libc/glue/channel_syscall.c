@@ -62,7 +62,7 @@ extern "C" {
 __attribute__((used))
 __attribute__((retain))
 __attribute__((export_name("__abi_version")))
-unsigned int __wasm_posix_user_abi_version(void) {
+unsigned int __kandelo_user_abi_version(void) {
     return WASM_POSIX_ABI_VERSION;
 }
 
@@ -80,8 +80,8 @@ unsigned int __wasm_posix_user_abi_version(void) {
  */
 __attribute__((used))
 __attribute__((retain))
-__attribute__((export_name("__wasm_posix_thread_slots")))
-int __wasm_posix_thread_slots(void) {
+__attribute__((export_name("__kandelo_thread_slots")))
+int __kandelo_thread_slots(void) {
     return WASM_POSIX_THREAD_SLOT_DECL;
 }
 
@@ -181,7 +181,7 @@ struct kandelo_interrupted_call {
 
 extern int __syscall_cp_cancel_pending(void);
 
-unsigned long __wasm_posix_caught_handler_depth(void)
+unsigned long __kandelo_caught_handler_depth(void)
 {
     return kandelo_caught_handler_depth;
 }
@@ -229,7 +229,7 @@ static void kandelo_abandon_caught_handlers(unsigned long target_depth)
             KANDELO_SYSCALL_SUBMIT_SIGRETURN_ABANDONED, 0);
 }
 
-void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
+void __kandelo_longjmp_cleanup(unsigned long target_depth)
 {
     kandelo_abandon_caught_handlers(target_depth);
 }
@@ -547,7 +547,7 @@ extern int32_t __kandelo_syscall_submit_v2(void *channel, int32_t flags,
  * trampoline. GETPID is side-effect-free and gives the pending signal an exact
  * libc-owned completion without introducing a host-to-Wasm callback.
  */
-void __wasm_posix_signal_checkpoint(void)
+void __kandelo_signal_checkpoint(void)
 {
     (void)__do_syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0);
 }
@@ -563,8 +563,8 @@ void __restore_sigs(void *set);
 void __lock(volatile int *lock);
 extern volatile int __abort_lock[1];
 void __post_Fork(int ret);
-struct __pthread *__wasm_posix_before_fork(sigset_t *set);
-int __wasm_posix_after_fork(int ret, sigset_t *set, struct __pthread *next);
+struct __pthread *__kandelo_before_fork(sigset_t *set);
+int __kandelo_after_fork(int ret, sigset_t *set, struct __pthread *next);
 
 /* _Fork/fork/vfork MUST NOT be inlined. wasm-fork-instrument discovers
  * the call chain around kernel_fork. At -O2, LLVM inlines these wrappers into every caller
@@ -576,7 +576,7 @@ int __wasm_posix_after_fork(int ret, sigset_t *set, struct __pthread *next);
  * as distinct non-inlined functions preserves both the fork call graph
  * and the observable side effect of the kernel_fork import. */
 
-static int __wasm_posix_finish_vfork(long ret)
+static int __kandelo_finish_vfork(long ret)
 {
     /*
      * WHY: the vfork child is still borrowing the suspended caller's TLS and
@@ -592,7 +592,7 @@ static int __wasm_posix_finish_vfork(long ret)
          * system call runs their handlers before user code goes on, without a
          * host-to-Wasm call back into it.
          */
-        __wasm_posix_signal_checkpoint();
+        __kandelo_signal_checkpoint();
     }
     if (ret < 0) {
         *__errno_location() = (int)(-ret);
@@ -625,8 +625,8 @@ __attribute__((noinline))
 int fork(void)
 {
     sigset_t set;
-    struct __pthread *next = __wasm_posix_before_fork(&set);
-    return __wasm_posix_after_fork(_Fork(), &set, next);
+    struct __pthread *next = __kandelo_before_fork(&set);
+    return __kandelo_after_fork(_Fork(), &set, next);
 }
 
 __attribute__((noinline))
@@ -634,7 +634,7 @@ int vfork(void)
 {
     /* vfork neither runs pthread_atfork handlers nor rewrites the borrowed
      * caller state before exec/_exit. */
-    return __wasm_posix_finish_vfork(
+    return __kandelo_finish_vfork(
         (long)kernel_fork(WASM_POSIX_FORK_MODE_VFORK));
 }
 

@@ -173,7 +173,7 @@ fn program(
 /// Whether the program carries the whole of what lets it fork. The policy has
 /// refused one that carries a part.
 pub(crate) fn has_fork_runtime(facts: &ArtifactFacts) -> bool {
-    wasm_posix_program_abi::abi::WPK_FORK_REQUIRED_EXPORTS.iter().all(|required| {
+    wasm_posix_program_abi::abi::KANDELO_FORK_REQUIRED_EXPORTS.iter().all(|required| {
         facts.export_descriptors.iter()
             .any(|export| export.kind == DescriptorKind::Function && export.name == required.name)
     })

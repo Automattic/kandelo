@@ -13,7 +13,7 @@
 #include <unistd.h>
 static uint64_t fixture_epoch=1;
 #include "drm_owned.c"
-uint64_t __wasm_posix_native_fork_epoch(void){return fixture_epoch;}
+uint64_t __kandelo_native_fork_epoch(void){return fixture_epoch;}
 struct wpk_wl_connection {
  void *display;uint64_t native_fork_epoch;unsigned boundary_reported,users;int alive;
  struct wpk_wl_boundary_hold boundary;

@@ -20,7 +20,7 @@
 //!
 //! # The fork-artifact contract
 //!
-//! [`fork_contract`] judges the `wpk_fork` descriptor formats and their
+//! [`fork_contract`] judges the `kandelo_fork` descriptor formats and their
 //! cross-module invariants, and [`fork_support`] whether a file needs them.
 
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]

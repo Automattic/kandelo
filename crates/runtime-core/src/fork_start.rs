@@ -6,7 +6,7 @@
 //! memory itself.
 
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::abi::wpk_fork_linked_chunk_header_size;
+use wasm_posix_shared::abi::kandelo_fork_linked_chunk_header_size;
 use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
 
@@ -111,7 +111,7 @@ fn saved_stack(proc: &Process, host: &mut dyn HostIO, channel: u64) -> Result<u6
     let width = usize::from(proc.pointer_width);
     read_guest_bytes_into_at_any_address(host, proc.pid as i32, anchor, &mut bytes[..width])?;
     let stack = u64::from_le_bytes(bytes);
-    let header = wpk_fork_linked_chunk_header_size(proc.pointer_width).ok_or(Errno::EINVAL)?;
+    let header = kandelo_fork_linked_chunk_header_size(proc.pointer_width).ok_or(Errno::EINVAL)?;
     let chunk = stack.checked_sub(u64::from(header)).ok_or(Errno::EFAULT)?;
     if chunk == 0 || chunk % PAGE != 0 {
         return Err(Errno::EFAULT);

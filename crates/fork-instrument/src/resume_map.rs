@@ -1,6 +1,6 @@
 //! The resume map of a fork artifact: where generated resume code
 //! re-enters each activation. The format is declared next to
-//! `WPK_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`; the design is in
+//! `KANDELO_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`; the design is in
 //! `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
 //!
 //! Emission records offsets relative to each emitted body. [`Recorder`] makes
@@ -90,7 +90,7 @@ impl Recorder {
     pub fn finish(
         self,
         module: &[u8],
-        accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
+        accessors: [u32; abi::KANDELO_FORK_RESUME_MAP_ACCESSORS],
         continuations: Option<map::Continuations>,
     ) -> Result<ResumeMap> {
         ensure!(self.pending.is_none(), "unplaced resume record");
@@ -109,7 +109,7 @@ impl Recorder {
 #[derive(Clone, Debug)]
 pub struct ResumeMap {
     /// Final function indices of the memory accessors, in header order.
-    pub accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
+    pub accessors: [u32; abi::KANDELO_FORK_RESUME_MAP_ACCESSORS],
     /// What the program's guest-local continuations resume through.
     pub continuations: Option<map::Continuations>,
     pub entries: Vec<Entry>,
@@ -170,13 +170,13 @@ impl ResumeMap {
                 let record = &entry.record;
                 let mut flags = 0;
                 if record.selector.is_some() {
-                    flags |= abi::WPK_FORK_RESUME_FLAG_CATCH_SELECTOR;
+                    flags |= abi::KANDELO_FORK_RESUME_FLAG_CATCH_SELECTOR;
                 }
                 if record.references.is_some() {
-                    flags |= abi::WPK_FORK_RESUME_FLAG_REFERENCES;
+                    flags |= abi::KANDELO_FORK_RESUME_FLAG_REFERENCES;
                 }
                 if record.scratch.is_some() {
-                    flags |= abi::WPK_FORK_RESUME_FLAG_SCRATCH;
+                    flags |= abi::KANDELO_FORK_RESUME_FLAG_SCRATCH;
                 }
                 let fields = |fields: &[ResumeField]| -> Result<Vec<map::Field>> {
                     fields.iter().map(|&field| self::field(field)).collect()
@@ -298,7 +298,7 @@ fn trailing_names(module: &[u8]) -> Result<Option<std::ops::Range<usize>>> {
 /// Refuse a map that the code generator could not hold. The program would run
 /// until its first `fork` and fail there.
 fn check_size(length: usize) -> Result<()> {
-    let largest = abi::WPK_FORK_RESUME_MAP_MAX_BYTES;
+    let largest = abi::KANDELO_FORK_RESUME_MAP_MAX_BYTES;
     ensure!(
         length as u64 <= largest,
         "the program is too large to resume after fork: its map of what fork can save has \
@@ -324,11 +324,11 @@ pub fn attach(
     };
     let data = map::encode(&functions, &activations)?;
     check_size(data.len())?;
-    let mut header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
-    header.extend_from_slice(&abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
+    let mut header = abi::KANDELO_FORK_RESUME_HEADER_MAGIC.to_vec();
+    header.extend_from_slice(&abi::KANDELO_FORK_RESUME_HEADER_VERSION.to_le_bytes());
     header.extend_from_slice(&0u16.to_le_bytes());
     header.extend_from_slice(&resume.largest_payload().to_le_bytes());
-    debug_assert_eq!(header.len(), abi::WPK_FORK_RESUME_HEADER_SIZE);
+    debug_assert_eq!(header.len(), abi::KANDELO_FORK_RESUME_HEADER_SIZE);
     let bytes = artifact.bytes();
     let mut spool = crate::artifact_io::ArtifactSpool::with_storage(output_limit, storage)?;
     // The names follow the code, so leaving them out moves no offset the map
@@ -341,8 +341,8 @@ pub fn attach(
     spool.write_all(&bytes[..names.start])?;
     spool.write_all(&bytes[names.end..])?;
     for (name, data) in [
-        (abi::WPK_FORK_RESUME_HEADER_SECTION, header),
-        (abi::WPK_FORK_RESUME_MAP_SECTION, data),
+        (abi::KANDELO_FORK_RESUME_HEADER_SECTION, header),
+        (abi::KANDELO_FORK_RESUME_MAP_SECTION, data),
     ] {
         let mut section = Vec::new();
         wasm_encoder::CustomSection {
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_map_that_the_generator_cannot_hold_is_refused() {
-        let largest = abi::WPK_FORK_RESUME_MAP_MAX_BYTES as usize;
+        let largest = abi::KANDELO_FORK_RESUME_MAP_MAX_BYTES as usize;
         check_size(largest).unwrap();
         let error = check_size(largest + 1).unwrap_err().to_string();
         assert!(error.contains("too large to resume after fork"), "{error}");

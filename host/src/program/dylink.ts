@@ -29,7 +29,7 @@ import {
   MEMORY_GROUP_MODULE,
 } from "../generated/program-extensions";
 import { LIBRARY_ROLES, type LibraryContract, type LibraryRole } from "./program-facts";
-import { INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT, WPK_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../generated/abi";
+import { INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT, KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../generated/abi";
 import type { WasmFunctionImportType } from "../shared/constants";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -828,7 +828,7 @@ function loadLibrary(
       return undefined;
     };
     const isActivationFunction = (symbol: string): boolean =>
-      instrumented && (symbol === "fork" || symbol.startsWith("__wpk_fork_"));
+      instrumented && (symbol === "fork" || symbol.startsWith("__kandelo_fork_"));
 
     // The engine reads each import once, in the order of its declaration.
     const imports: WebAssembly.Imports = {
@@ -910,7 +910,7 @@ function loadLibrary(
       const entry = instance.exports[exportName];
       if (typeof entry === "function") (entry as () => void)();
     };
-    if (activation?.restoresTable) run(WPK_FORK_EXPORT_MODULE_TABLE_BASELINE);
+    if (activation?.restoresTable) run(KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE);
     // With fork instrumentation, the exports for each kind of instance do this.
     if (!activation) run(INIT_ADDRESSES_EXPORT);
     // No program code runs in these two functions, so nothing in them can fork,

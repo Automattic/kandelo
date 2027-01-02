@@ -3,11 +3,11 @@
 use anyhow::Result;
 
 use wasm_posix_program_abi::abi::{
-    WPK_FORK_MODULE_STATE_ARENA_VERSION, WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-    WPK_FORK_MODULE_STATE_FORMAT_MAGIC, WPK_FORK_MODULE_STATE_FORMAT_VERSION,
-    WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT, WPK_FORK_MODULE_STATE_RECORD_VERSION,
-    WPK_FORK_MODULE_STATE_REQUIRED_FLAGS, WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
-    WPK_FORK_UNWIND_TRANSPORT_SECTION, WPK_FORK_UNWIND_TRANSPORT_VERSION,
+    KANDELO_FORK_MODULE_STATE_ARENA_VERSION, KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+    KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC, KANDELO_FORK_MODULE_STATE_FORMAT_VERSION,
+    KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT, KANDELO_FORK_MODULE_STATE_RECORD_VERSION,
+    KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS, KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+    KANDELO_FORK_UNWIND_TRANSPORT_SECTION, KANDELO_FORK_UNWIND_TRANSPORT_VERSION,
 };
 
 pub mod artifact_io;
@@ -35,14 +35,14 @@ pub mod target_features;
 /// segment, so a funcref recipe needs only a module activation and ordinal.
 /// Replay output's functions by ordinal. On-demand output has
 /// `program_extensions::fork_functions_v1::LOOKUP` instead.
-pub const FUNCTION_CATALOG_EXPORT: &str = "__wpk_fork_function_catalog";
+pub const FUNCTION_CATALOG_EXPORT: &str = "__kandelo_fork_function_catalog";
 
 /// Declares that unwind completion is transported by the private
-/// `env.__wpk_fork_unwind` zero-payload tag rather than synthesized function
+/// `env.__kandelo_fork_unwind` zero-payload tag rather than synthesized function
 /// results.
-pub const UNWIND_TRANSPORT_SECTION: &str = WPK_FORK_UNWIND_TRANSPORT_SECTION;
+pub const UNWIND_TRANSPORT_SECTION: &str = KANDELO_FORK_UNWIND_TRANSPORT_SECTION;
 
-pub const UNWIND_TRANSPORT_VERSION: u8 = WPK_FORK_UNWIND_TRANSPORT_VERSION;
+pub const UNWIND_TRANSPORT_VERSION: u8 = KANDELO_FORK_UNWIND_TRANSPORT_VERSION;
 
 /// Options controlling instrumentation. Fields will grow as phases
 /// land; a `Default` implementation keeps call sites stable.
@@ -77,7 +77,7 @@ pub struct Options {
 pub enum SideModules {
     /// Analyze as if no side-module code returns through a fork child into
     /// main-program frames, and record that contract in
-    /// `kandelo.wpk_fork.dlopen_contract` so the host refuses side modules
+    /// `kandelo.fork.dlopen_contract` so the host refuses side modules
     /// that could break it (crates/wasm-artifact/src/loading.rs).
     #[default]
     TracedEntries,
@@ -221,20 +221,20 @@ fn module_state_descriptor(pointer_width: linked_frames::PointerWidth) -> Vec<u8
         linked_frames::PointerWidth::Wasm32 => u8::try_from(u32::BITS / u8::BITS).unwrap(),
         linked_frames::PointerWidth::Wasm64 => u8::try_from(u64::BITS / u8::BITS).unwrap(),
     };
-    let mut data = Vec::with_capacity(usize::from(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE));
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_FORMAT_MAGIC);
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_FORMAT_VERSION.to_le_bytes());
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE.to_le_bytes());
+    let mut data = Vec::with_capacity(usize::from(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE));
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC);
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_FORMAT_VERSION.to_le_bytes());
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE.to_le_bytes());
     data.push(pointer_width);
-    data.push(WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT);
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_REQUIRED_FLAGS.to_le_bytes());
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
-    data.extend_from_slice(&WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET.to_le_bytes());
+    data.push(KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT);
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS.to_le_bytes());
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
+    data.extend_from_slice(&KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET.to_le_bytes());
     data.extend_from_slice(&u32::default().to_le_bytes());
     debug_assert_eq!(
         data.len(),
-        usize::from(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE)
+        usize::from(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE)
     );
     data
 }

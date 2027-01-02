@@ -47,7 +47,7 @@ impl ProcessTable {
         let channel = self.group_task_channel(caller)?;
         let anchor = channel.checked_sub(M::FORK_SAVE_BUFFER_SIZE).ok_or(Errno::EFAULT)?;
         let continuation = self.group_caller_word(caller, anchor, host)?;
-        let header = wasm_posix_shared::abi::wpk_fork_linked_chunk_header_size(4).ok_or(Errno::EIO)?;
+        let header = wasm_posix_shared::abi::kandelo_fork_linked_chunk_header_size(4).ok_or(Errno::EIO)?;
         let process = self.get(caller.pid).ok_or(Errno::ESRCH)?;
         let extent = process.memory.group_virtual_extent().ok_or(Errno::EFAULT)?;
         let chunk = continuation.checked_sub(header).filter(|chunk| *chunk != 0 && *chunk % PAGE == 0);

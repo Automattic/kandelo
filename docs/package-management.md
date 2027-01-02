@@ -1161,7 +1161,7 @@ only the libc members it calls, so it must be linked with
   `[outputs].files` (the manifest loader refuses a `[[side_modules]]` entry
   without it). The recipe derives it from the installed module with
   `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
-  The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
+  The fork-instrumentation imports (`__kandelo_fork_*`, `fork`), which the loader's
   activation provides, the loader's own globals, tables and memory, the
   module's own exports, and its weak imports, which it can do without, are
   left out. Fresh outputs, cache admission and receipt
@@ -1470,7 +1470,8 @@ name, but no other shell claims `/bin/sh` — `system()`, `popen()` and
 `#!/bin/sh` scripts must behave the same in every image.
 
 Executable registration also fails closed on unresolved imports in Kandelo's
-reserved `env.__wasm_posix_*` namespace. The SDK deliberately permits undefined
+reserved names in `env`: the private helpers of libc and the platform
+libraries. The SDK deliberately permits undefined
 symbols for real host APIs, but a new reserved import is accepted only after
 the host implements it and the shared artifact guard explicitly allows it.
 This prevents an ABI-current glue object linked against a stale musl sysroot

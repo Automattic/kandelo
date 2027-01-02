@@ -15,7 +15,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { WPK_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
+import { KANDELO_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -156,7 +156,7 @@ describe.each(runs)("fork resume ($arch)", ({ arch, cases }) => {
     try {
       if (sinks) {
         const module = new WebAssembly.Module(readFileSync(fixture.programPath));
-        expect(WebAssembly.Module.customSections(module, WPK_FORK_BOUNDARIES_SECTION)).toHaveLength(1);
+        expect(WebAssembly.Module.customSections(module, KANDELO_FORK_BOUNDARIES_SECTION)).toHaveLength(1);
       }
       const result = await runCentralizedProgram({
         programPath: fixture.programPath,

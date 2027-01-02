@@ -31,7 +31,7 @@ publication.race = true;
 assert.equal(parent.instance.exports.verify(), 1);
 assert.equal(publication.reconciles, reconciles + 2, 'cache the applied generation, not a newer publication');
 
-parent.instance.exports.wpk_fork_module_state_save(7);
+parent.instance.exports.kandelo_fork_module_state_save(7);
 parent.assertReleased();
 assert.equal(journal.pending.size, 0);
 const descriptorOwners = [...journal.records.keys()].filter(key => key.startsWith('4:7:'))
@@ -56,12 +56,12 @@ for (const owner of descriptorOwners) {
   }
 }
 const child = store.instantiate();
-assert.throws(() => child.instance.exports.wpk_fork_module_state_finish_restore(7), WebAssembly.RuntimeError);
-assert.equal(Number(child.instance.exports.__wpk_fork_table_1.length), 2, 'finish rejects before mutating an uninitialized baseline');
+assert.throws(() => child.instance.exports.kandelo_fork_module_state_finish_restore(7), WebAssembly.RuntimeError);
+assert.equal(Number(child.instance.exports.__kandelo_fork_table_1.length), 2, 'finish rejects before mutating an uninitialized baseline');
 const childToken = Object.freeze({ owner: 'child' });
 store.replaced.set(parentToken, childToken);
-child.instance.exports.wpk_fork_module_state_restore(7);
-child.instance.exports.wpk_fork_module_state_finish_restore(7);
+child.instance.exports.kandelo_fork_module_state_restore(7);
+child.instance.exports.kandelo_fork_module_state_finish_restore(7);
 assert.equal(child.instance.exports.verify(), 1);
 assert.equal(child.instance.exports.verify_exception(), 1);
 assert.equal(child.instance.exports.external(), childToken);

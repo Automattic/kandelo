@@ -36,9 +36,9 @@ use wasm_posix_shared::{
     ChannelStatus, Errno, ProcessMemoryAccess, Syscall, WasmStat,
     abi::{
         self,
-        WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-        INIT_MEMORY_EXPORT, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
-        WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+        KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
+        INIT_MEMORY_EXPORT, KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+        KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE, KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
         extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
     channel::*,
@@ -848,7 +848,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     }
     if thread.is_some() {
         // The memory has everything already, but the tables are new.
-        let fill_tables = instance.get_func(&mut store, abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP);
+        let fill_tables = instance.get_func(&mut store, abi::KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP);
         if let Some(fill_tables) = fill_tables {
             fill_tables.typed::<(), ()>(&store)?.call(&mut store, ())?;
         }
@@ -926,21 +926,21 @@ fn link_process_objects(
                 Extern::Tag(Tag::new(&mut *store, &ty)?)
             }
             (
-                WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-                WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+                KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+                KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
                 ExternType::Tag(_),
             ) => {
                 let ty = TagType::new(FuncType::new(engine, [], []));
                 Extern::Tag(Tag::new(&mut *store, &ty)?)
             }
-            ("env", WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, ExternType::Global(_)) => {
+            ("env", KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION, ExternType::Global(_)) => {
                 Extern::Global(Global::new(
                     &mut *store,
                     GlobalType::new(ValType::I32, Mutability::Const),
                     Val::I32(0),
                 )?)
             }
-            ("env", WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, ExternType::Global(_)) => {
+            ("env", KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, ExternType::Global(_)) => {
                 Extern::Global(Global::new(
                     &mut *store,
                     GlobalType::new(ValType::I64, Mutability::Const),

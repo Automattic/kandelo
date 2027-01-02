@@ -187,7 +187,7 @@ pub const CONTROLS: u32 = 5;
 /// resume code calls them instead of addressing program memory itself, so
 /// a later rewrite of the program's accesses (shared-memory translation)
 /// rewrites them too.
-pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::WPK_FORK_RESUME_MAP_ACCESSORS as u32;
+pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_MAP_ACCESSORS as u32;
 
 /// An index nothing may use. One that escapes fails validation.
 /// No function: this module has no such reference to save, or no fork.
@@ -515,7 +515,7 @@ impl NativeRuntime {
         }
         let accessor_base = runtime_functions.len() as u32;
         // The memory accessors generated resume code calls, in the order of
-        // `WPK_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy),
+        // `KANDELO_FORK_RESUME_MAP_SECTION`'s header (load i32, load i64, copy),
         // taking addresses and lengths of the memory's pointer type.
         let p = pointer;
         let mut add = |params: &[ValType], results: &[ValType]| {

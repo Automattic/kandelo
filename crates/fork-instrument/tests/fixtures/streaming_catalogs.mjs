@@ -8,7 +8,7 @@ const host = createForkHost(wide, { bind(imports) { Object.assign(imports.h, { c
 function catalogued(run) {
   const entries = run.instance.exports;
   assert.equal(entries.starts.value, 0, 'an instance does not fill its memory');
-  const functions = entries.__wpk_fork_function_catalog;
+  const functions = entries.__kandelo_fork_function_catalog;
   assert.equal(functions.length, originalCount + 1, 'private helpers have no source function ordinal');
   for (const [ordinal, name] of exports) {
     // The bootstrap has taken the name, and calls the source's function.
@@ -20,7 +20,7 @@ function catalogued(run) {
   return run;
 }
 const parent = catalogued(host.instantiate());
-parent.instance.exports.__wpk_fork_function_catalog.get(originalCount)();
+parent.instance.exports.__kandelo_fork_function_catalog.get(originalCount)();
 assert.equal(parent.instance.exports.starts.value, 1);
 parent.state.results = [13, CAPTURE];
 assert.equal(parent.instance.exports.checkpoint(), 1);
@@ -30,5 +30,5 @@ const child = host.forkChild(parent);
 assert.equal(host.resumeCode(child.instance, frames, 0)(), 1, 'the frame holds the child\'s own function');
 assert.equal(child.instance.exports.function.value, child.instance.exports.callback);
 assert.equal(child.instance.exports.starts.value, 1);
-assert.equal(child.instance.exports.wpk_fork_state(), 0);
+assert.equal(child.instance.exports.kandelo_fork_state(), 0);
 child.assertReleased();

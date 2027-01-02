@@ -1235,7 +1235,7 @@ fn emit_next_slot(combined: &CombinedIndices, output: &mut Function) {
     output.instruction(&I32Const(KIND_LOCAL));
     output.instruction(&GlobalSet(combined.kind_global));
     output.instruction(&GlobalGet(combined.cursor_global));
-    const { assert!(wasm_posix_program_abi::abi::WPK_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
+    const { assert!(wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
     output.instruction(&Call(combined.load_i32));
     output.instruction(&Else);
     output.instruction(&I32Const(0));

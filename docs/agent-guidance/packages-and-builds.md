@@ -370,7 +370,7 @@ should check both the `source facts` line and a positive `bound` count in
 fork resume map names exact code offsets. If a recipe optimizes before
 instrumentation, document the package-specific reason and validate the resulting fork behavior.
 See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
-Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
+Missing `kandelo_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
 
 For an executable that can `dlopen`, the instrumented set also depends on

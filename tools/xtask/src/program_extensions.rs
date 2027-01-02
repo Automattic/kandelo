@@ -292,7 +292,7 @@ fn render() -> Rendered {
                 _ => unreachable!("undeclared fork-resume value type"),
             };
             let mut required_exports = vec![serde_json::json!({
-                "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
+                "name":abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
                 "element":"funcref","table64":false,
             })];
             if *name == fork_resume::RESUME_IN_PLACE {
@@ -307,14 +307,14 @@ fn render() -> Rendered {
                 "results":results.iter().map(value).collect::<Vec<_>>(),
                 "required_exports":required_exports,
                 "required_sections":[{
-                    "name":abi::WPK_FORK_RESUME_HEADER_SECTION,
-                    "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
+                    "name":abi::KANDELO_FORK_RESUME_HEADER_SECTION,
+                    "version":abi::KANDELO_FORK_RESUME_HEADER_VERSION,
                 },{
-                    "name":abi::WPK_FORK_RESUME_MAP_SECTION,
-                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
+                    "name":abi::KANDELO_FORK_RESUME_MAP_SECTION,
+                    "version":abi::KANDELO_FORK_RESUME_MAP_VERSION,
                 },{
-                    "name":abi::WPK_FORK_CAPABILITIES_SECTION,
-                    "flags":abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
+                    "name":abi::KANDELO_FORK_CAPABILITIES_SECTION,
+                    "flags":abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME,
                 }],
                 "memory64":false,
             })
@@ -334,18 +334,18 @@ fn render() -> Rendered {
                 "params":params.iter().map(value).collect::<Vec<_>>(),
                 "results":results.iter().map(value).collect::<Vec<_>>(),
                 "required_exports":[{
-                    "name":abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
+                    "name":abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,"kind":"table",
                     "element":"funcref","table64":false,
                 },{
                     "name":continuation_resume::SITES_TABLE,"kind":"table",
                     "element":"funcref","table64":false,"minimum":1,
                 }],
                 "required_sections":[{
-                    "name":abi::WPK_FORK_RESUME_HEADER_SECTION,
-                    "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
+                    "name":abi::KANDELO_FORK_RESUME_HEADER_SECTION,
+                    "version":abi::KANDELO_FORK_RESUME_HEADER_VERSION,
                 },{
-                    "name":abi::WPK_FORK_RESUME_MAP_SECTION,
-                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
+                    "name":abi::KANDELO_FORK_RESUME_MAP_SECTION,
+                    "version":abi::KANDELO_FORK_RESUME_MAP_VERSION,
                 }],
                 "memory64":false,
             })
@@ -361,7 +361,7 @@ fn render() -> Rendered {
                 "name":fork_functions::LOOKUP,"kind":"function",
                 "params":["i32"],"results":["funcref"],
             }],
-            "replaces_exports":[wasm_posix_shared::abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT],
+            "replaces_exports":[wasm_posix_shared::abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT],
             "memory64":false,
         })
     }));

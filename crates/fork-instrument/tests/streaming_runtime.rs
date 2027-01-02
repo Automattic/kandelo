@@ -97,14 +97,14 @@ fn execute(bytes: &[u8], wide: bool, prefix: u32) -> Vec<u8> {
         s[x.name]=x.kind==='function'?()=>0:x.kind==='table'?new WebAssembly.Table({element:'anyfunc',initial:1}):x.kind==='tag'?new WebAssembly.Tag({parameters:[]}):x.kind==='memory'?new WebAssembly.Memory({initial:1}):x.kind==='global'?new WebAssembly.Global({value:'i32',mutable:false},123):null;
       }
       const e=new WebAssembly.Instance(m,imports).exports,buf=wide?512n:512;
-      const states=[e.wpk_fork_state()];
-      e.wpk_fork_unwind_begin(buf);states.push(e.wpk_fork_state());
+      const states=[e.kandelo_fork_state()];
+      e.kandelo_fork_unwind_begin(buf);states.push(e.kandelo_fork_state());
       const saved=Buffer.from(new Uint8Array(e.memory.buffer,512,P)).toString('hex');
-      e.wpk_fork_unwind_end();states.push(e.wpk_fork_state());e.mutate();
+      e.kandelo_fork_unwind_end();states.push(e.kandelo_fork_state());e.mutate();
       const reference={sentinel:1};e.reference.value=reference;
-      e.wpk_fork_rewind_begin(buf);states.push(e.wpk_fork_state());assert.equal(e.check(),1);
+      e.kandelo_fork_rewind_begin(buf);states.push(e.kandelo_fork_state());assert.equal(e.check(),1);
       assert.equal(channel.value,wide?0n:0);assert.equal(e.reference.value,reference);
-      e.wpk_fork_rewind_end();states.push(e.wpk_fork_state());
+      e.kandelo_fork_rewind_end();states.push(e.kandelo_fork_state());
       assert.deepEqual(states,[0,1,0,2,0]);console.log(JSON.stringify({states,saved}));
     "#).arg(file.path()).arg(if wide{"1"}else{"0"}).arg(prefix.to_string()).output().unwrap();
     assert!(

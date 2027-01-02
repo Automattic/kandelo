@@ -151,7 +151,7 @@ else
 fi
 
 if [ "$snapshot_changed" -eq 1 ] && [ "$version_bumped" -eq 0 ]; then
-    old_snapshot="$(mktemp "${TMPDIR:-/tmp}/wasm-posix-abi-old.XXXXXX.json")"
+    old_snapshot="$(mktemp "${TMPDIR:-/tmp}/kandelo-abi-old.XXXXXX.json")"
     cleanup() {
         rm -f "$old_snapshot"
     }
@@ -182,7 +182,7 @@ fi
 # a digest of the program surface only (see docs/abi-versioning.md), so a
 # kernel-host-only change leaves them valid.
 if [ "$snapshot_changed" -eq 1 ]; then
-    base_snapshot="$(mktemp "${TMPDIR:-/tmp}/wasm-posix-abi-base.XXXXXX.json")"
+    base_snapshot="$(mktemp "${TMPDIR:-/tmp}/kandelo-abi-base.XXXXXX.json")"
     git show "$base_ref:abi/snapshot.json" > "$base_snapshot"
     if base_digest="$(run_xtask abi-program-digest "$base_snapshot" 2>/dev/null)"; then
         if [ "$base_digest" = "$(run_xtask abi-program-digest)" ]; then

@@ -18,7 +18,7 @@ pub struct LaunchFacts {
     pub maximum_pages: Option<u64>,
     /// The first address its linker left free.
     pub heap_base: Option<u64>,
-    /// How many threads it says it may have (`__wasm_posix_thread_slots`).
+    /// How many threads it says it may have (`__kandelo_thread_slots`).
     pub thread_slots: Option<i32>,
     /// The size and alignment of a thread's TLS block.
     pub tls: Option<(u64, u64)>,

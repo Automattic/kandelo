@@ -47,11 +47,11 @@ pub fn fork_support(facts: &ArtifactFacts) -> (ForkSupport, Vec<String>) {
         failures = describe_facts_fork_contract_failures(facts);
         // A wrong claim is a failure of the contract, which names it.
         let flags = claimed_capabilities(facts).ok().flatten();
-        if facts.is_relocatable && flags.is_some_and(|flags| flags & abi::WPK_FORK_CAP_SIDE_ENTRY == 0) {
+        if facts.is_relocatable && flags.is_some_and(|flags| flags & abi::KANDELO_FORK_CAP_SIDE_ENTRY == 0) {
             failures.push(format!(
                 "{} omits the side-entry capability: a program that forks could not enter this \
                  side module",
-                abi::WPK_FORK_CAPABILITIES_SECTION
+                abi::KANDELO_FORK_CAPABILITIES_SECTION
             ));
         }
         ForkSupport::Incomplete

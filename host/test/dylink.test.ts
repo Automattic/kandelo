@@ -24,14 +24,14 @@ import { tmpdir } from "node:os";
 import v8 from "node:v8";
 import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
-import { WPK_FORK_LINKED_FRAME_FORMAT_SECTION as LINKED_FRAME_FORMAT_SECTION } from "../src/generated/abi";
+import { KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION as LINKED_FRAME_FORMAT_SECTION } from "../src/generated/abi";
 import {
   ABI_VERSION,
-  WPK_FORK_CAP_ACTIVATION_STATE_SAFE as FORK_CAP_ACTIVATION_STATE_SAFE,
-  WPK_FORK_CAP_SIDE_ENTRY as FORK_CAP_SIDE_ENTRY,
-  WPK_FORK_CAPABILITIES_SECTION as FORK_CAPABILITIES_SECTION,
-  WPK_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
-  WPK_FORK_REQUIRED_EXPORTS,
+  KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE as FORK_CAP_ACTIVATION_STATE_SAFE,
+  KANDELO_FORK_CAP_SIDE_ENTRY as FORK_CAP_SIDE_ENTRY,
+  KANDELO_FORK_CAPABILITIES_SECTION as FORK_CAPABILITIES_SECTION,
+  KANDELO_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
+  KANDELO_FORK_REQUIRED_EXPORTS,
 } from "../src/generated/abi";
 import { continuationLibraryImports } from "../src/program/continuation-library";
 import {
@@ -127,9 +127,9 @@ function buildDylinkWat(
   let linkedWat = forkCapabilities !== undefined
       && (forkCapabilities & FORK_CAP_SIDE_ENTRY) !== 0
     ? wat.replace("(module", `(module
-          (import "env" "__wpk_fork_frame_reserve" (func (param i32) (result i32)))
-          (import "env" "__wpk_fork_frame_commit" (func (param i32)))
-          (import "env" "__wpk_fork_frame_next" (func (param i32) (result i32)))`)
+          (import "env" "__kandelo_fork_frame_reserve" (func (param i32) (result i32)))
+          (import "env" "__kandelo_fork_frame_commit" (func (param i32)))
+          (import "env" "__kandelo_fork_frame_next" (func (param i32) (result i32)))`)
     : wat;
   if (forkCapabilities !== undefined && abiVersion !== null) {
     const moduleEnd = linkedWat.lastIndexOf(")");
@@ -301,16 +301,16 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
           env[imported.name] =
             unwindTag as unknown as WebAssembly.ImportValue;
         } else if (
-          imported.name.startsWith("__wpk_fork_")
+          imported.name.startsWith("__kandelo_fork_")
           && imported.kind === "function"
         ) {
           env[imported.name] = () => 0;
         } else if (
-          imported.name.startsWith("__wpk_fork_")
+          imported.name.startsWith("__kandelo_fork_")
           && imported.kind === "global"
         ) {
           env[imported.name] =
-            imported.name === "__wpk_fork_module_state_table_generation_addr"
+            imported.name === "__kandelo_fork_module_state_table_generation_addr"
               ? new WebAssembly.Global(
                   { value: "i64", mutable: false },
                   0n,
@@ -901,7 +901,7 @@ describe("a program that can fork", () => {
   });
 
   it("refuses broken instrumentation before it prepares anything", () => {
-    const stubs = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => `(func (export "${name}"))`).join("\n");
+    const stubs = KANDELO_FORK_REQUIRED_EXPORTS.map(({ name }) => `(func (export "${name}"))`).join("\n");
     const owner = createTestForkActivationOwner();
     const { load } = loaderProcess().thread(withOwner(owner.owner));
     const broken = (name: string, abi: number | null = ABI_VERSION) =>

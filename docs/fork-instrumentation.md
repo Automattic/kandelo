@@ -128,7 +128,7 @@ shared kernel-host-only metadata into every instrumented package's cache key.
   pipelines, command substitution, `system()`, `popen()`, and fork-backed helper
   processes.
 - Missing instrumentation is a build/runtime error, not an optional feature
-  loss. A fork-using program without complete `wpk_fork_*` exports cannot
+  loss. A fork-using program without complete `kandelo_fork_*` exports cannot
   resume the child at the fork call site.
 - The SDK runs the instrumenter where nothing else would. A link inside
   Kandelo, or one the build machine runs for a guest (SDK tool delegation),
@@ -293,7 +293,7 @@ schema, 1 MiB name cache,
 128 MiB resident metadata/projection budget, 8 GiB maximum main database size
 and one quadrillion estimated work steps. Work includes SQLite VM instructions
 and minimum batch charges for short queries; it is a generous sanity check.
-With `WPK_FORK_PROGRESS=1`, stage diagnostics report database bytes and work
+With `KANDELO_FORK_PROGRESS=1`, stage diagnostics report database bytes and work
 counts without scanning relations. Query temporaries use files; their disk
 space is additional to the main database limit. SQLite's page cache is a
 [suggested limit](https://www.sqlite.org/pragma.html#pragma_cache_size), not a
@@ -374,7 +374,7 @@ The repository's host-tool builder uses Cargo's `instrumenter` profile
 The guest kernel retains the size-optimized `release` profile. Direct manual
 `cargo build --release` uses that size profile; use
 `scripts/build-fork-instrument-tool.sh` to build and install the normal host tool.
-Opt-in `WPK_FORK_PROGRESS=1` diagnostics report specialization-cache hits,
+Opt-in `KANDELO_FORK_PROGRESS=1` diagnostics report specialization-cache hits,
 misses, FIFO evictions and peak estimated payload separately for each policy
 session. `scripts/profile-fork-instrument-cache.py` compares explicit budgets
 using fresh complete transforms, separate diagnostic runs and independent
@@ -402,7 +402,7 @@ room for nested specialization while a caller's allowance is reserved. Work
 is counted in 64 bits, so both allowances are the same on every host: the
 wasm32 instrumenter inside `kandelo-cc` in the guest allows as much as a
 64-bit build. Increasing them allocates no memory.
-Set `WPK_FORK_PROGRESS=1` for native phase timings and periodic analysis-function
+Set `KANDELO_FORK_PROGRESS=1` for native phase timings and periodic analysis-function
 counters on stderr. Local work-limit errors include the original function and
 the requested, remaining and allowed work.
 Other native passes share the generous local/module work ceilings. Pipeline
@@ -635,7 +635,7 @@ The sequence repeats at every guarded site (about 37,000 in the in-guest
 clang), so each extra byte of index costs tens of kilobytes. The layout keeps
 all three indices small:
 
-- The slow path calls the host import `__wpk_fork_module_state_table_reconcile`
+- The slow path calls the host import `__kandelo_fork_module_state_table_reconcile`
   directly. Function imports take the lowest indices: source imports first,
   then the instrumenter's appended imports. A generated local helper would sit
   after every source function and usually need three bytes (the in-guest clang
@@ -970,20 +970,20 @@ large-body allocator regression found and corrected during measurement.
 ## State machine
 
 Every instrumented module carries a mutable i32 global, the state, and a mutable
-pointer global, `_wpk_fork_buf` (i32 for wasm32 programs, i64 for wasm64). The
+pointer global, `_kandelo_fork_buf` (i32 for wasm32 programs, i64 for wasm64). The
 pointer is zero while the state is `NORMAL` and holds the address of the active
 root chunk's module prefix otherwise.
 
 ```
-                   wpk_fork_unwind_begin(buf)
+                   kandelo_fork_unwind_begin(buf)
      ┌─────────────────────────────────────────────────────────┐
      │                                                          ▼
-┌────┴──────┐  wpk_fork_unwind_end()   ┌─────────────┐
+┌────┴──────┐  kandelo_fork_unwind_end()   ┌─────────────┐
 │  NORMAL   │ ◀──────────────────────  │  UNWINDING  │
 │  state=0  │                          │  state=1    │
-│  buf=0    │  wpk_fork_rewind_begin   └─────────────┘
+│  buf=0    │  kandelo_fork_rewind_begin   └─────────────┘
 │           │  ─────────────────────▶  ┌─────────────┐
-│           │  wpk_fork_rewind_end()   │  REWINDING  │
+│           │  kandelo_fork_rewind_end()   │  REWINDING  │
 └───────────┘ ◀──────────────────────  │  state=2    │
                                        └─────────────┘
 ```
@@ -994,7 +994,7 @@ root chunk's module prefix otherwise.
   throws the private tag, the function reserves a node, writes its frame,
   commits it and throws the tag on to its caller.
 - `REWINDING` — the module's globals are being restored. The host calls
-  `wpk_fork_rewind_begin` and `wpk_fork_rewind_end` one after the other before
+  `kandelo_fork_rewind_begin` and `kandelo_fork_rewind_end` one after the other before
   it resumes the stack, so no program code runs in this state.
 
 The host drives the state machine externally. User code never writes to
@@ -1007,30 +1007,30 @@ Names are exact — they are part of the kernel ABI and tracked by the snapshot
 check (see [abi-versioning.md](abi-versioning.md)).
 
 ```
-wpk_fork_unwind_begin(buf: ptr) -> ()
+kandelo_fork_unwind_begin(buf: ptr) -> ()
   Precondition:  state == NORMAL
   Postcondition: state := UNWINDING
-                 _wpk_fork_buf := buf
+                 _kandelo_fork_buf := buf
                  *(buf + 0) := buf + frames_start_offset
                  All mutable scalar globals snapshotted into buf.
 
-wpk_fork_unwind_end() -> ()
+kandelo_fork_unwind_end() -> ()
   Precondition:  state == UNWINDING and the stack has been saved.
-  Postcondition: _wpk_fork_buf := 0
+  Postcondition: _kandelo_fork_buf := 0
                  state := NORMAL
 
-wpk_fork_rewind_begin(buf: ptr) -> ()
+kandelo_fork_rewind_begin(buf: ptr) -> ()
   Precondition:  state == NORMAL
   Postcondition: state := REWINDING
-                 _wpk_fork_buf := buf
+                 _kandelo_fork_buf := buf
                  All saved mutable scalar globals restored from buf.
 
-wpk_fork_rewind_end() -> ()
+kandelo_fork_rewind_end() -> ()
   Precondition:  state == REWINDING
-  Postcondition: _wpk_fork_buf := 0
+  Postcondition: _kandelo_fork_buf := 0
                  state := NORMAL
 
-wpk_fork_state() -> i32
+kandelo_fork_state() -> i32
   Returns current state. Exported for host-side assertions.
 ```
 
@@ -1062,7 +1062,7 @@ instrumenter defines the table after every source table.
 
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
-section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
+section `kandelo.fork.capabilities`. Its two-byte payload is
 `[version, flags]`; version 1 defines:
 
 - bit 0 (`0x01`): the module was instrumented with `--entry env.fork`, so an
@@ -1075,11 +1075,11 @@ section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
   hosts side modules without fork (see "Fork sinks and compiler facts"); any
   other main program without it refuses a fork-instrumented side module at
   `dlopen`;
-- bit 2 (`0x04`, `WPK_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
+- bit 2 (`0x04`, `KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
   emitted and validated the complete ABI 43 activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
   instance;
-- bit 3 (`0x08`, `WPK_FORK_CAP_ON_DEMAND_RESUME`): the module carries only the
+- bit 3 (`0x08`, `KANDELO_FORK_CAP_ON_DEMAND_RESUME`): the module carries only the
   code that saves its frames, and the resume map from which the code that
   continues them is generated.
 
@@ -1128,14 +1128,14 @@ package isolation boundary.
 tool picks the pointer width from the module's primary memory — a memory64
 memory yields `i64`, anything else yields `i32`.
 
-`wpk_fork_unwind_begin` self-initializes `*(buf + 0)` with
+`kandelo_fork_unwind_begin` self-initializes `*(buf + 0)` with
 `buf + frames_start_offset` before touching user state. While the stack unwinds,
 generated code overwrites the word with the payload address of each frame that
 it reserves. The host allocates the root chunk and passes
 `root + chunk_header_size` as `buf`; no caller computes or preallocates a
 worst-case frame-data footprint.
 
-Every end export clears `_wpk_fork_buf` before publishing `NORMAL`. This
+Every end export clears `_kandelo_fork_buf` before publishing `NORMAL`. This
 removes the module's stale alias when the host releases or reuses continuation
 storage. Address zero is ordinary linear memory, so the clear is an ownership
 invariant and defense, not a substitute for correct generated code: no
@@ -1277,7 +1277,7 @@ parent goes on.
 
 All values are little-endian and all records are eight-byte aligned. `P` is
 pointer width (4 on wasm32, 8 on wasm64). Instrumented modules carry exactly
-one 24-byte `kandelo.wpk_fork.linked_frames` custom section. Version 1 contains
+one 24-byte `kandelo.fork.linked_frames` custom section. Version 1 contains
 the `KLCF` magic, descriptor size, pointer width, alignment, transactional-node
 flag, chunk-header size, node-header size, and module-specific fixed-prefix
 size. The host validates every field before instantiation.
@@ -1330,7 +1330,7 @@ the frame being saved takes that room, and the fork fails with `ENOMEM` in a
 process that goes on ([on-demand resume](#on-demand-resume)). Invalid metadata,
 impossible transitions, and cleanup failures remain fatal integrity errors.
 
-A root allocation failure occurs before `wpk_fork_unwind_begin` and therefore
+A root allocation failure occurs before `kandelo_fork_unwind_begin` and therefore
 returns its negative errno without unwinding. A negative `SYS_FORK` result after
 a complete unwind resumes the parent as a successful fork does and is likewise
 returned to the guest; neither case terminates the parent or creates a child.
@@ -1469,7 +1469,7 @@ still pays has not been measured.
   body-input-param locals are re-set on every entry.
 
 `__stack_pointer` is a mutable scalar global, so the existing
-`wpk_fork_unwind_begin`/`wpk_fork_rewind_begin` global snapshot already
+`kandelo_fork_unwind_begin`/`kandelo_fork_rewind_begin` global snapshot already
 captures and restores it at its fork-time value. Generated code leaves it
 there: LLVM's own frames do not run their prologues again, they get their
 frame pointer back from the restored locals, and scratch behaves the same way.
@@ -1664,9 +1664,9 @@ result types, which unwinds to the caller or, when frame storage ran out at this
 frame, resumes it in place (below). Only a function with shadow-stack scratch
 needs more, to release the scratch on every way out.
 
-The output has a `kandelo.wpk_fork.resume_map` section that tells
+The output has a `kandelo.fork.resume_map` section that tells
 `crates/fork-resume` how to generate the code that resumes saved frames, and a
-12-byte `kandelo.wpk_fork.resume_header` with the largest frame payload, which a
+12-byte `kandelo.fork.resume_header` with the largest frame payload, which a
 forking process reads without copying the map. It exports its globals, tables,
 memories and tags by index, except globals that only hold an address (a `GOT`
 slot or a constant) and that no activation body uses: a C++ library has tens of
@@ -1807,7 +1807,7 @@ generated frame on the stack, not one for each fork. A child
 whose outermost frame is a sink starts at that frame's generated code, and
 if the sink returns, the host fails the process, because the frames above it
 were never captured. The output lists its sinks in
-`kandelo.wpk_fork.boundaries` for that check.
+`kandelo.fork.boundaries` for that check.
 
 The kernel carries the generator as a Wasm module (host adapter 62). The
 process Worker keeps the program bytes for the process's lifetime, and the
@@ -1880,7 +1880,7 @@ The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte of the programs it has indexed (about
 65 MiB for bash, 67 MiB for CPython), up to 512 MiB, and holds at most 16
 programs; past either limit it drops the least recently used. A map over
-112 MiB (`WPK_FORK_RESUME_MAP_MAX_BYTES`) could never fit, so
+112 MiB (`KANDELO_FORK_RESUME_MAP_MAX_BYTES`) could never fit, so
 `wasm-fork-instrument` fails instead of making one. A process
 Worker keeps compiled resume modules by stack shape (the 16 most recently
 used) and asks the generator only at a resume whose shape it lacks.
@@ -2145,7 +2145,7 @@ still receive index remapping and any required table, segment or module-state
 tracking. They do not acquire an activation frame.
 
 The host-parsed marker exports `__abi_version`,
-`__wasm_posix_thread_slots`, and `__get_channel_base_addr` also remain
+`__kandelo_thread_slots`, and `__get_channel_base_addr` also remain
 unmodified even if call-graph discovery includes them in `S`. The host reads
 their wasm-ld wrapper bodies directly and does not use them as fork
 continuation roots.
@@ -2323,7 +2323,7 @@ chosen with `--side-modules`:
   instrumented. A function whose fork child can return to a caller is
   *fork-returning*; it stays instrumented in the callers' frames. The
   instrumenter records the main module's side of that assumption in a
-  `kandelo.wpk_fork.dlopen_contract` custom section: the exported
+  `kandelo.fork.dlopen_contract` custom section: the exported
   fork-returning functions, and whether any fork-returning function is in
   the indirect-call table (`address-taken`). At `dlopen` both hosts read the
   section (`crates/wasm-artifact/src/loading.rs`) and refuse, with a
@@ -2417,7 +2417,7 @@ its non-null and indexed-probe assumptions.
   Synthetic locals and nested regions are assigned in canonical sequence-ID
   order rather than randomized hash-map iteration order.
 - **Mutable scalar globals.** Snapshotted in
-  `wpk_fork_unwind_begin` and restored in `wpk_fork_rewind_begin`.
+  `kandelo_fork_unwind_begin` and restored in `kandelo_fork_rewind_begin`.
   Includes `__stack_pointer`, `__tls_base`, and any program-declared
   mutable globals.
 - **Reference activation state.** Live reference locals, parameters,
@@ -2613,7 +2613,7 @@ artifact surface or reconstruction format changes.
 
 - [architecture.md](architecture.md) — overall kernel / host / user-program
   separation.
-- [abi-versioning.md](abi-versioning.md) — why the `wpk_fork_*` export names
+- [abi-versioning.md](abi-versioning.md) — why the `kandelo_fork_*` export names
   and save-buffer layout are covered by `ABI_VERSION`.
 - [posix-status.md](posix-status.md) — per-syscall support, including the
   `ucontext` family's unsupported status.

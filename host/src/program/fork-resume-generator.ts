@@ -15,24 +15,24 @@
  * only moves bytes into it and out of it.
  */
 import {
-  WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
-  WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
-  WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
-  WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
-  WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
-  WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
-  WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
-  WPK_FORK_RESUME_MODULE_EXPORT_SITES,
-  WPK_FORK_RESUME_MODULE_EXPORT_SPLIT,
-  WPK_FORK_RESUME_MODULE_EXPORT_STACK,
-  WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD,
-  WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
-  WPK_FORK_RESUME_MODULE_IMPORT_READ,
-  WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
-  WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
-  WPK_FORK_RESUME_MODULE_MEMORY_NAME,
-  WPK_FORK_RESUME_MODULE_VERSION,
-  WPK_FORK_RESUME_MAP_MAX_BYTES,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_SITES,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_STACK,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD,
+  KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION,
+  KANDELO_FORK_RESUME_MODULE_IMPORT_READ,
+  KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES,
+  KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE,
+  KANDELO_FORK_RESUME_MODULE_MEMORY_NAME,
+  KANDELO_FORK_RESUME_MODULE_VERSION,
+  KANDELO_FORK_RESUME_MAP_MAX_BYTES,
 } from "../generated/abi.ts";
 import {
   forkResumeGeneratorMaxPages,
@@ -61,18 +61,18 @@ export interface ForkResumeGeneratorSite {
 }
 
 type GeneratorExports = {
-  [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]: (program: number, length: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (program: number, length: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD]: (program: number) => void;
-  [WPK_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_SPLIT]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES]: (count: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_ERROR]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]: (program: number, length: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD]: (program: number, length: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD]: (program: number) => void;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT]: (count: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES]: (count: number) => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR]: () => number;
+  [KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
 };
 
 /** The generator module instance and the programs it has indexed. */
@@ -90,7 +90,7 @@ class GeneratorInstance {
   constructor(module: WebAssembly.Module, maximum: number, label: string) {
     this.maximum = maximum;
     this.memory = new WebAssembly.Memory({
-      initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
+      initial: KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES,
       maximum,
     });
     const read = (program: number, offset: number, length: number, destination: number): number => {
@@ -105,16 +105,16 @@ class GeneratorInstance {
       return 0;
     };
     const instance = new WebAssembly.Instance(module, {
-      [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: {
-        [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory,
-        [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read,
+      [KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE]: {
+        [KANDELO_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory,
+        [KANDELO_FORK_RESUME_MODULE_IMPORT_READ]: read,
       },
     });
     this.exports = instance.exports as unknown as GeneratorExports;
-    const version = this.exports[WPK_FORK_RESUME_MODULE_EXPORT_VERSION]();
-    if (version !== WPK_FORK_RESUME_MODULE_VERSION) {
+    const version = this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION]();
+    if (version !== KANDELO_FORK_RESUME_MODULE_VERSION) {
       throw new Error(
-        `${label}: fork resume generator interface ${version} is not ${WPK_FORK_RESUME_MODULE_VERSION}`,
+        `${label}: fork resume generator interface ${version} is not ${KANDELO_FORK_RESUME_MODULE_VERSION}`,
       );
     }
   }
@@ -140,8 +140,8 @@ class GeneratorInstance {
   error(): string {
     return new TextDecoder().decode(new Uint8Array(
       this.memory.buffer,
-      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR](),
-      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH](),
+      this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR](),
+      this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH](),
     ));
   }
 
@@ -168,13 +168,13 @@ class GeneratorInstance {
   /** The length of `program`'s resume map. */
   mapLength(program: ForkResumeGeneratorProgram, label: string): number {
     return this.#read(program, label, "measuring", false,
-      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]).result;
+      this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]).result;
   }
 
   /** Index `program`. */
   index(program: ForkResumeGeneratorProgram, label: string): void {
     this.loaded.set(program.key, this.#read(program, label, "indexing", true,
-      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD]).number);
+      this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD]).number);
   }
 
   /** Forget the program with `key` and free its index. */
@@ -183,7 +183,7 @@ class GeneratorInstance {
     if (number === undefined) return;
     this.loaded.delete(key);
     this.#bytes[number] = undefined;
-    this.exports[WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD](number);
+    this.exports[KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD](number);
   }
 }
 
@@ -201,7 +201,7 @@ interface Held {
  * A program is indexed the first time a stack reaches one of its frames.
  * The generator's memory maximum covers the resume maps of the programs it
  * has indexed (`forkResumeGeneratorMaxPages`), up to
- * `WPK_FORK_RESUME_MODULE_MAX_PAGES`. A maximum is fixed when the memory is
+ * `KANDELO_FORK_RESUME_MODULE_MAX_PAGES`. A maximum is fixed when the memory is
  * created, so when a stack reaches a program whose map would not fit, the
  * generator is replaced by one sized for it and the other programs it holds,
  * which indexes them again. When they would pass the cap together, or the
@@ -300,7 +300,7 @@ export class ForkResumeGenerator {
     // Drop the least recently used indexed programs the stack does not
     // cross until the rest fit under the cap.
     for (const key of [...this.#held.keys()]) {
-      if (mapBytes() <= WPK_FORK_RESUME_MAP_MAX_BYTES) break;
+      if (mapBytes() <= KANDELO_FORK_RESUME_MAP_MAX_BYTES) break;
       if (!keys.has(key) && indexed(key)) this.#drop(key);
     }
     const maximum = forkResumeGeneratorMaxPages(mapBytes());
@@ -335,8 +335,8 @@ export class ForkResumeGenerator {
   ): Uint8Array<ArrayBuffer> | readonly number[] {
     const instance = this.#ensure(new Set(stack), label);
     const exports = instance.exports;
-    const programs = exports[WPK_FORK_RESUME_MODULE_EXPORT_STACK](stack.length);
-    const at = exports[WPK_FORK_RESUME_MODULE_EXPORT_SITES](sites.length);
+    const programs = exports[KANDELO_FORK_RESUME_MODULE_EXPORT_STACK](stack.length);
+    const at = exports[KANDELO_FORK_RESUME_MODULE_EXPORT_SITES](sites.length);
     if (programs === 0 || at === 0) {
       throw new Error(`${label}: fork resume generator cannot take ${sites.length} frames`);
     }
@@ -356,17 +356,17 @@ export class ForkResumeGenerator {
       if (count < 0) {
         throw new Error(`${label}: generating fork resume code failed: ${instance.error()}`);
       }
-      const output = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
+      const output = exports[KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
       return (instance.memory.buffer as ArrayBuffer).slice(output, output + count * size);
     };
     if (!continuationSites) {
-      const starts = new Uint32Array(run(exports[WPK_FORK_RESUME_MODULE_EXPORT_SPLIT], 4));
+      const starts = new Uint32Array(run(exports[KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT], 4));
       if (starts.length > 1) return [...starts];
     }
     return new Uint8Array(run(exports[
       continuationSites
-        ? WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES
-        : WPK_FORK_RESUME_MODULE_EXPORT_GENERATE
+        ? KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES
+        : KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE
     ], 1));
   }
 }

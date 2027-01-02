@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../src/shared/binary-resolver";
 import { readWasmCustomSectionPayload } from "../../src/shared/constants";
-import { WPK_FORK_LINKED_FRAME_FORMAT_SECTION, WPK_FORK_LINKED_FRAME_FORMAT_VERSION } from "../../src/generated/abi";
+import { KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION, KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION } from "../../src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 const directory = new URL("../../../abi/program-fixtures/v57/", import.meta.url);
@@ -39,10 +39,10 @@ export function addInitialLaunchFixtures(image: KandeloImageFs, echo: Uint8Array
 
 export function addIncompatibleForkFixture(image: KandeloImageFs, source: Uint8Array): Uint8Array {
   const bytes = Uint8Array.from(source);
-  const descriptor = readWasmCustomSectionPayload(bytes.buffer, WPK_FORK_LINKED_FRAME_FORMAT_SECTION);
+  const descriptor = readWasmCustomSectionPayload(bytes.buffer, KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION);
   if (!descriptor || descriptor.length < 6) throw new Error("Missing frozen linked-frame descriptor");
   new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength)
-    .setUint16(4, WPK_FORK_LINKED_FRAME_FORMAT_VERSION + 1, true);
+    .setUint16(4, KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION + 1, true);
   image.writeFile("/launch/incompatible-fork", bytes, 0o755);
   return bytes;
 }

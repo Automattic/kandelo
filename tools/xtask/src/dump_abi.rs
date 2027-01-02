@@ -1605,10 +1605,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::ABI_VERSION
     ));
     out.push_str(&format!(
-        "export const ABI_CUSTOM_SECTION = {:?} as const;\n",
-        shared::abi::ABI_CUSTOM_SECTION
-    ));
-    out.push_str(&format!(
         "export const ABI_KERNEL_EXPORT = {:?} as const;\n\n",
         shared::abi::ABI_KERNEL_EXPORT
     ));
@@ -1718,801 +1714,801 @@ pub(crate) fn render_ts_module() -> String {
     }
 
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_FORMAT_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION
+        "export const KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_FORMAT_VERSION = {} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION
+        "export const KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION = {} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_FORMAT_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_MAGIC
+        "export const KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE = {} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE
+        "export const KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE = {} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT = {} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT
+        "export const KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT = {} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS = {} as const;\n",
-        shared::abi::WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS
+        "export const KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS = {} as const;\n",
+        shared::abi::KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS
     ));
-    out.push_str("export const WPK_FORK_LINKED_FRAME_POINTER_WIDTHS = [\n");
-    for pointer_width in shared::abi::WPK_FORK_LINKED_FRAME_POINTER_WIDTHS {
+    out.push_str("export const KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS = [\n");
+    for pointer_width in shared::abi::KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS {
         out.push_str(&format!(
             "  {{ bytes: {}, chunkHeaderSize: {}, nodeHeaderSize: {} }},\n",
             pointer_width,
-            shared::abi::wpk_fork_linked_chunk_header_size(*pointer_width)
+            shared::abi::kandelo_fork_linked_chunk_header_size(*pointer_width)
                 .expect("supported pointer width must have a chunk header"),
-            shared::abi::wpk_fork_linked_node_header_size(*pointer_width)
+            shared::abi::kandelo_fork_linked_node_header_size(*pointer_width)
                 .expect("supported pointer width must have a node header"),
         ));
     }
     out.push_str("] as const;\n");
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FORMAT_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION
+        "export const KANDELO_FORK_MODULE_STATE_FORMAT_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FORMAT_VERSION = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FORMAT_VERSION
+        "export const KANDELO_FORK_MODULE_STATE_FORMAT_VERSION = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FORMAT_VERSION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FORMAT_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FORMAT_MAGIC
+        "export const KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE
+        "export const KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT
+        "export const KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER
+        "export const KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS
+        "export const KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES
+        "export const KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_REQUIRED_FLAGS = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_REQUIRED_FLAGS
+        "export const KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_KNOWN_FLAGS = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_KNOWN_FLAGS
+        "export const KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_ARENA_VERSION = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_ARENA_VERSION
+        "export const KANDELO_FORK_MODULE_STATE_ARENA_VERSION = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_ARENA_VERSION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_RECORD_VERSION = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_RECORD_VERSION
+        "export const KANDELO_FORK_MODULE_STATE_RECORD_VERSION = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_VERSION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET
+        "export const KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_CHUNK_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_CHUNK_MAGIC
+        "export const KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT
+        "export const KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED
+        "export const KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS
+        "export const KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_RECORD_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_RECORD_MAGIC
+        "export const KANDELO_FORK_MODULE_STATE_RECORD_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_MAGIC
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE = {} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE
+        "export const KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE = {} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE
     ));
     for (name, value) in [
         (
             "MODULE",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MODULE,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MODULE,
         ),
         (
             "REFERENCE_RECIPE",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
         ),
         (
             "MUTABLE_GLOBAL",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
         ),
         (
             "TABLE",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE,
         ),
         (
             "TABLE_PAGE",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
         ),
         (
             "ELEMENT_SEGMENTS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
         ),
         (
             "DATA_SEGMENTS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
         ),
         (
             "REPLAY_EVENTS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
         ),
         (
             "IMPORTED_GLOBAL_BINDINGS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
         ),
         (
             "ACTIVATION_CONTINUATIONS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
         ),
         (
             "IMPORTED_TABLE_BINDINGS",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
         ),
         (
             "REFERENCE_RECIPE_SEGMENT",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
         ),
         (
             "REPLAY_EVENT_SEGMENT",
-            shared::abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
+            shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_MODULE_STATE_RECORD_KIND_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_MODULE_STATE_RECORD_KIND_{name} = {value} as const;\n"
         ));
     }
-    out.push_str("export const WPK_FORK_MODULE_STATE_RECORD_KINDS = [\n");
-    for kind in shared::abi::WPK_FORK_MODULE_STATE_RECORD_KINDS {
+    out.push_str("export const KANDELO_FORK_MODULE_STATE_RECORD_KINDS = [\n");
+    for kind in shared::abi::KANDELO_FORK_MODULE_STATE_RECORD_KINDS {
         out.push_str(&format!(
             "  {{ number: {}, name: {:?} }},\n",
             kind.number, kind.name
         ));
     }
     out.push_str("] as const;\n");
-    out.push_str("export const WPK_FORK_MODULE_STATE_POINTER_WIDTHS = [\n");
-    for pointer_width in shared::abi::WPK_FORK_MODULE_STATE_POINTER_WIDTHS {
+    out.push_str("export const KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS = [\n");
+    for pointer_width in shared::abi::KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS {
         out.push_str(&format!(
             "  {{ bytes: {}, chunkHeaderSize: {} }},\n",
             pointer_width,
-            shared::abi::wpk_fork_module_state_chunk_header_size(*pointer_width)
+            shared::abi::kandelo_fork_module_state_chunk_header_size(*pointer_width)
                 .expect("supported pointer width must have a module-state chunk header"),
         ));
     }
     out.push_str("] as const;\n");
     out.push_str(&format!(
-        "export const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC,
+        "export const KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC,
     ));
     for (name, value) in [
         (
             "MODULE_TEMPLATE_ID_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE),
         ),
         (
             "MODULE_RECORD_PAYLOAD_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE),
         ),
         (
             "MODULE_RECORD_KNOWN_FLAGS",
-            shared::abi::WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
         ),
         (
             "GLOBAL_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE),
         ),
         (
             "TABLE_BASELINE_FINGERPRINT_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE),
         ),
         (
             "TABLE_DESCRIPTOR_PAYLOAD_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE),
         ),
         (
             "TABLE_FLAG_SPARSE_OVERRIDES",
-            shared::abi::WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
+            shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
         ),
         (
             "TABLE_KNOWN_FLAGS",
-            shared::abi::WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
+            shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
         ),
         (
             "TABLE_PAGE_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE),
         ),
         (
             "TABLE_RUN_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE),
         ),
         (
             "ELEMENT_SEGMENT_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE),
         ),
         (
             "DATA_SEGMENT_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE),
         ),
         (
             "REPLAY_EVENTS_OWNER",
-            shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER,
+            shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER,
         ),
         (
             "REPLAY_EVENTS_VERSION",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION),
         ),
         (
             "REPLAY_EVENTS_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE),
         ),
         (
             "REPLAY_EVENT_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE),
         ),
         (
             "REPLAY_EVENTS_KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS),
         ),
         (
             "REPLAY_EVENT_SEGMENT_VERSION",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION),
         ),
         (
             "REPLAY_EVENT_SEGMENT_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE),
         ),
         (
             "REPLAY_EVENT_SEGMENT_CAPACITY",
-            shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
+            shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
         ),
         (
             "REPLAY_EVENT_SEGMENT_KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS),
         ),
         (
             "MIN_TABLE_PAGE_SHIFT",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT),
         ),
         (
             "MAX_TABLE_PAGE_SHIFT",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT),
         ),
         (
             "TABLE_PAGE_SHIFT",
-            u32::from(shared::abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT),
+            u32::from(shared::abi::KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT),
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_MODULE_STATE_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_MODULE_STATE_{name} = {value} as const;\n"
         ));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX = {:?} as const;\n",
-        shared::abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
+        "export const KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
+        "export const KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
     ));
     for (name, value) in [
         (
             "OWNER",
-            u32::from(shared::abi::WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER),
+            u32::from(shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER),
         ),
         (
             "VERSION",
-            u32::from(shared::abi::WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION),
         ),
         (
             "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE),
         ),
         (
             "ENTRY_SIZE",
-            u32::from(shared::abi::WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE),
         ),
         (
             "KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS),
+            u32::from(shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS),
         ),
         (
             "ENTRY_KNOWN_FLAGS",
-            shared::abi::WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS,
+            shared::abi::KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS,
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_ACTIVATION_CONTINUATIONS_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_ACTIVATION_CONTINUATIONS_{name} = {value} as const;\n"
         ));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX = {:?} as const;\n",
-        shared::abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+        "export const KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX,
     ));
     for (name, value) in [
-        ("I32", shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32),
-        ("I64", shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64),
-        ("F32", shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32),
-        ("F64", shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64),
-        ("V128", shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128),
+        ("I32", shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32),
+        ("I64", shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64),
+        ("F32", shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32),
+        ("F64", shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64),
+        ("V128", shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128),
         (
             "FUNCREF",
-            shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+            shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
         ),
         (
             "EXTERNREF",
-            shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+            shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
         ),
         (
             "EXNREF",
-            shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+            shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
         ),
         (
             "ANYREF",
-            shared::abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
+            shared::abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_{name} = {value} as const;\n"
         ));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_CAPABILITIES_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_CAPABILITIES_SECTION
+        "export const KANDELO_FORK_CAPABILITIES_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_CAPABILITIES_SECTION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAPABILITIES_VERSION = {} as const;\n",
-        shared::abi::WPK_FORK_CAPABILITIES_VERSION
+        "export const KANDELO_FORK_CAPABILITIES_VERSION = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAPABILITIES_VERSION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_RESUME_MAP_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_RESUME_MAP_SECTION
+        "export const KANDELO_FORK_RESUME_MAP_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_RESUME_MAP_SECTION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_RESUME_HEADER_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_RESUME_HEADER_SECTION
+        "export const KANDELO_FORK_RESUME_HEADER_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_RESUME_HEADER_SECTION
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_SIDE_ENTRY = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_SIDE_ENTRY
+        "export const KANDELO_FORK_CAP_SIDE_ENTRY = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_SIDE_ENTRY
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_DYLINK_MAIN = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_DYLINK_MAIN
+        "export const KANDELO_FORK_CAP_DYLINK_MAIN = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_DYLINK_MAIN
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+        "export const KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_ON_DEMAND_RESUME = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+        "export const KANDELO_FORK_CAP_ON_DEMAND_RESUME = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_KNOWN_MASK = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_KNOWN_MASK
+        "export const KANDELO_FORK_CAP_KNOWN_MASK = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_KNOWN_MASK
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_CAP_REQUIRED_FLAGS = {} as const;\n",
-        shared::abi::WPK_FORK_CAP_REQUIRED_FLAGS
+        "export const KANDELO_FORK_CAP_REQUIRED_FLAGS = {} as const;\n",
+        shared::abi::KANDELO_FORK_CAP_REQUIRED_FLAGS
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_EXCEPTION_CODEC_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_EXCEPTION_CODEC_SECTION
+        "export const KANDELO_FORK_EXCEPTION_CODEC_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION
     ));
     for (name, value) in [
         (
             "VERSION",
-            u32::from(shared::abi::WPK_FORK_EXCEPTION_CODEC_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_EXCEPTION_CODEC_VERSION),
         ),
         (
             "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE),
         ),
         (
             "TAG_RECORD_SIZE",
-            u32::from(shared::abi::WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE),
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_EXCEPTION_CODEC_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_EXCEPTION_CODEC_{name} = {value} as const;\n"
         ));
     }
     for (name, value) in [
         (
-            "WPK_FORK_UNWIND_TAG_IMPORT_MODULE",
-            shared::abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+            "KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE",
+            shared::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
         ),
         (
-            "WPK_FORK_UNWIND_TAG_IMPORT_NAME",
-            shared::abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+            "KANDELO_FORK_UNWIND_TAG_IMPORT_NAME",
+            shared::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
         ),
         (
-            "WPK_FORK_UNWIND_TRANSPORT_SECTION",
-            shared::abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
+            "KANDELO_FORK_UNWIND_TRANSPORT_SECTION",
+            shared::abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
         ),
     ] {
         out.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
     for (name, value) in [
         (
-            "WPK_FORK_UNWIND_TRANSPORT_VERSION",
-            u32::from(shared::abi::WPK_FORK_UNWIND_TRANSPORT_VERSION),
+            "KANDELO_FORK_UNWIND_TRANSPORT_VERSION",
+            u32::from(shared::abi::KANDELO_FORK_UNWIND_TRANSPORT_VERSION),
         ),
         (
-            "WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY",
-            u32::from(shared::abi::WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY),
+            "KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY",
+            u32::from(shared::abi::KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY),
         ),
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
     for (name, value) in [
         (
-            "WPK_FORK_IMPORTED_GLOBALS_SECTION",
-            shared::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
+            "KANDELO_FORK_IMPORTED_GLOBALS_SECTION",
+            shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
         ),
         (
-            "WPK_FORK_BOUNDARIES_SECTION",
-            shared::abi::WPK_FORK_BOUNDARIES_SECTION,
+            "KANDELO_FORK_BOUNDARIES_SECTION",
+            shared::abi::KANDELO_FORK_BOUNDARIES_SECTION,
         ),
         // The on-demand resume contract: the program's function table, the
         // generated module's imports and the generator module's interface
         // (host/src/program/fork-on-demand-resume.ts).
         (
-            "WPK_FORK_RESUME_FUNCTIONS_EXPORT",
-            shared::abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+            "KANDELO_FORK_RESUME_FUNCTIONS_EXPORT",
+            shared::abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE",
-            shared::abi::WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
+            "KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_PROGRAM_MODULE,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_RESUME_MODULE",
-            shared::abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+            "KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_RESUME_MODULE,
         ),
         (
-            "WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX",
-            shared::abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
+            "KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX",
+            shared::abi::KANDELO_FORK_RESUME_FUNCTION_IMPORT_PREFIX,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT,
+            "KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_CURSOR_IMPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+            "KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_DEPTH_IMPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_LEAF_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+            "KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_LEAF_IMPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT,
+            "KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_ENTRY_EXPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_BASE_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_BASE_IMPORT,
+            "KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_BASE_IMPORT,
         ),
         (
-            "WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT",
-            shared::abi::WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
+            "KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT",
+            shared::abi::KANDELO_FORK_RESUME_GENERATED_HOST_TAG_IMPORT,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_MEMORY_MODULE",
-            shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
+            "KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_MEMORY_MODULE,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_MEMORY_NAME",
-            shared::abi::WPK_FORK_RESUME_MODULE_MEMORY_NAME,
+            "KANDELO_FORK_RESUME_MODULE_MEMORY_NAME",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_MEMORY_NAME,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_IMPORT_READ",
-            shared::abi::WPK_FORK_RESUME_MODULE_IMPORT_READ,
+            "KANDELO_FORK_RESUME_MODULE_IMPORT_READ",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_IMPORT_READ,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_VERSION",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_VERSION,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_LOAD",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_LOAD,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_UNLOAD,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_STACK",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_STACK,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_STACK",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_STACK,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_SITES",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SITES,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_SITES",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_SITES,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_SPLIT",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SPLIT,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_SPLIT,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_OUTPUT,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_ERROR",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
+            "KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
         ),
     ] {
         out.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
     for (name, value) in [
         (
-            "WPK_FORK_RESUME_MODULE_VERSION",
-            u64::from(shared::abi::WPK_FORK_RESUME_MODULE_VERSION),
+            "KANDELO_FORK_RESUME_MODULE_VERSION",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_MODULE_VERSION),
         ),
         (
-            "WPK_FORK_RESUME_MODULE_INITIAL_PAGES",
-            shared::abi::WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
+            "KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_INITIAL_PAGES,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_MAX_PAGES",
-            shared::abi::WPK_FORK_RESUME_MODULE_MAX_PAGES,
+            "KANDELO_FORK_RESUME_MODULE_MAX_PAGES",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_MAX_PAGES,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_BASE_BYTES",
-            shared::abi::WPK_FORK_RESUME_MODULE_BASE_BYTES,
+            "KANDELO_FORK_RESUME_MODULE_BASE_BYTES",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_BASE_BYTES,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE",
-            shared::abi::WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE,
+            "KANDELO_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE",
+            shared::abi::KANDELO_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE,
         ),
         (
-            "WPK_FORK_RESUME_MAP_MAX_BYTES",
-            shared::abi::WPK_FORK_RESUME_MAP_MAX_BYTES,
+            "KANDELO_FORK_RESUME_MAP_MAX_BYTES",
+            shared::abi::KANDELO_FORK_RESUME_MAP_MAX_BYTES,
         ),
         (
-            "WPK_FORK_RESUME_MAP_VERSION",
-            u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
+            "KANDELO_FORK_RESUME_MAP_VERSION",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_MAP_VERSION),
         ),
         (
-            "WPK_FORK_RESUME_HEADER_VERSION",
-            u64::from(shared::abi::WPK_FORK_RESUME_HEADER_VERSION),
+            "KANDELO_FORK_RESUME_HEADER_VERSION",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_HEADER_VERSION),
         ),
         (
-            "WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET",
-            shared::abi::WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET as u64,
+            "KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET",
+            shared::abi::KANDELO_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET as u64,
         ),
         (
-            "WPK_FORK_RESUME_HEADER_SIZE",
-            shared::abi::WPK_FORK_RESUME_HEADER_SIZE as u64,
+            "KANDELO_FORK_RESUME_HEADER_SIZE",
+            shared::abi::KANDELO_FORK_RESUME_HEADER_SIZE as u64,
         ),
         (
-            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET",
-            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET),
+            "KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET),
         ),
         (
-            "WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64",
-            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64),
+            "KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_NODE_PAYLOAD_OFFSET_64),
         ),
         (
-            "WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET",
-            u64::from(shared::abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET),
+            "KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET",
+            u64::from(shared::abi::KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET),
         ),
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_IMPORTED_GLOBALS_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_IMPORTED_GLOBALS_MAGIC,
+        "export const KANDELO_FORK_IMPORTED_GLOBALS_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_MAGIC,
     ));
     for (name, value) in [
         (
             "VERSION",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBALS_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_VERSION),
         ),
         (
             "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE),
         ),
         (
             "RECORD_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE),
         ),
         (
             "FLAG_MUTABLE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE),
         ),
         (
             "FLAG_SHARED",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED),
         ),
         (
             "KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS),
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_GLOBALS_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_IMPORTED_GLOBALS_{name} = {value} as const;\n"
         ));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_IMPORTED_TABLES_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_IMPORTED_TABLES_SECTION,
+        "export const KANDELO_FORK_IMPORTED_TABLES_SECTION = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
     ));
     out.push_str(&format!(
-        "export const WPK_FORK_IMPORTED_TABLES_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_IMPORTED_TABLES_MAGIC,
+        "export const KANDELO_FORK_IMPORTED_TABLES_MAGIC = {:?} as const;\n",
+        shared::abi::KANDELO_FORK_IMPORTED_TABLES_MAGIC,
     ));
     for (name, value) in [
         (
             "VERSION",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLES_VERSION),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_TABLES_VERSION),
         ),
         (
             "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLES_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE),
         ),
         (
             "RECORD_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE),
         ),
         (
             "FLAG_TABLE64",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64),
         ),
         (
             "KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS),
+            u32::from(shared::abi::KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS),
         ),
     ] {
         out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_TABLES_{name} = {value} as const;\n"
+            "export const KANDELO_FORK_IMPORTED_TABLES_{name} = {value} as const;\n"
         ));
     }
     for (name, value) in [
         (
-            "WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE",
-            shared::abi::WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            "KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE",
+            shared::abi::KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_ACTIVATION",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+            "KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_BROKER_ENCODE",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_BROKER_ENCODE,
+            "KANDELO_FORK_EXCEPTION_IMPORT_BROKER_ENCODE",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_BROKER_ENCODE,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE,
+            "KANDELO_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_CACHE_INDEX",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_CACHE_INDEX,
+            "KANDELO_FORK_EXCEPTION_IMPORT_CACHE_INDEX",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_CACHE_INDEX,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_CLAIM",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_CLAIM,
+            "KANDELO_FORK_EXCEPTION_IMPORT_CLAIM",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_CLAIM,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_DEFINE",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_DEFINE,
+            "KANDELO_FORK_EXCEPTION_IMPORT_DEFINE",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_DEFINE,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_INGRESS_THROW",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_INGRESS_THROW,
+            "KANDELO_FORK_EXCEPTION_IMPORT_INGRESS_THROW",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_INGRESS_THROW,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_LOAD",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_LOAD,
+            "KANDELO_FORK_EXCEPTION_IMPORT_LOAD",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_LOAD,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_LOOKUP",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_LOOKUP,
+            "KANDELO_FORK_EXCEPTION_IMPORT_LOOKUP",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_LOOKUP,
         ),
         (
-            "WPK_FORK_EXCEPTION_IMPORT_ROUTE",
-            shared::abi::WPK_FORK_EXCEPTION_IMPORT_ROUTE,
+            "KANDELO_FORK_EXCEPTION_IMPORT_ROUTE",
+            shared::abi::KANDELO_FORK_EXCEPTION_IMPORT_ROUTE,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_ABORT",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_ABORT,
+            "KANDELO_FORK_EXCEPTION_EXPORT_ABORT",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_ABORT,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_CLEAR",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_CLEAR,
+            "KANDELO_FORK_EXCEPTION_EXPORT_CLEAR",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_CLEAR,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_DECODE",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_DECODE,
+            "KANDELO_FORK_EXCEPTION_EXPORT_DECODE",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_DECODE,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_ENCODE",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_ENCODE,
+            "KANDELO_FORK_EXCEPTION_EXPORT_ENCODE",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_ENCODE,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS,
+            "KANDELO_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_ENCODE_INGRESS,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE,
+            "KANDELO_FORK_EXCEPTION_EXPORT_MATERIALIZE",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_MATERIALIZE,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE,
+            "KANDELO_FORK_EXCEPTION_EXPORT_THROW_RECIPE",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_THROW_RECIPE,
         ),
         (
-            "WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT",
-            shared::abi::WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT,
+            "KANDELO_FORK_EXCEPTION_EXPORT_THROW_SLOT",
+            shared::abi::KANDELO_FORK_EXCEPTION_EXPORT_THROW_SLOT,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
         ),
         (
-            "WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED",
-            shared::abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
+            "KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED",
+            shared::abi::KANDELO_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
         ),
         (
             "INIT_MEMORY_EXPORT",
@@ -2523,76 +2519,76 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::INIT_ADDRESSES_EXPORT,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE",
-            shared::abi::WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+            "KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE",
+            shared::abi::KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_STATE_RESTORE",
-            shared::abi::WPK_FORK_EXPORT_MODULE_STATE_RESTORE,
+            "KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE",
+            shared::abi::KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_STATE_SAVE",
-            shared::abi::WPK_FORK_EXPORT_MODULE_STATE_SAVE,
+            "KANDELO_FORK_EXPORT_MODULE_STATE_SAVE",
+            shared::abi::KANDELO_FORK_EXPORT_MODULE_STATE_SAVE,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP",
-            shared::abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
+            "KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP",
+            shared::abi::KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_TABLE_BASELINE",
-            shared::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
+            "KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE",
+            shared::abi::KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXNREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXNREF,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXNREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXNREF,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
+            "KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF,
         ),
         (
-            "WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE",
-            shared::abi::WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            "KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE",
+            shared::abi::KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE,
+            "KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE,
+            "KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
+            "KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_VECTOR_APPEND,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
+            "KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
+            "KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_VECTOR_GET",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
+            "KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET",
+            shared::abi::KANDELO_FORK_REFERENCE_IMPORT_VECTOR_GET,
         ),
     ] {
         out.push_str(&format!("export const {name} = {value:?} as const;\n"));
@@ -2608,9 +2604,9 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(
         "export type ProcessForkMode =\n  | typeof PROCESS_FORK_MODE_FORK\n  | typeof PROCESS_FORK_MODE_VFORK;\n",
     );
-    let process_fork_import = shared::abi::WPK_FORK_PROCESS_IMPORT;
+    let process_fork_import = shared::abi::KANDELO_FORK_PROCESS_IMPORT;
     out.push_str(&format!(
-        "export const WPK_FORK_PROCESS_IMPORT = {{ module: {:?}, name: {:?}, params: {}, results: {} }} as const;\n",
+        "export const KANDELO_FORK_PROCESS_IMPORT = {{ module: {:?}, name: {:?}, params: {}, results: {} }} as const;\n",
         process_fork_import.module,
         process_fork_import.name,
         render_ts_program_artifact_types(process_fork_import.params),
@@ -2634,8 +2630,8 @@ pub(crate) fn render_ts_module() -> String {
         }
     }
     out.push_str("] as const;\n\n");
-    out.push_str("export const WPK_FORK_REQUIRED_IMPORTS = [\n");
-    for requirement in shared::abi::WPK_FORK_REQUIRED_IMPORTS {
+    out.push_str("export const KANDELO_FORK_REQUIRED_IMPORTS = [\n");
+    for requirement in shared::abi::KANDELO_FORK_REQUIRED_IMPORTS {
         out.push_str(&format!(
             "  {{ module: {:?}, name: {:?}, params: {}, results: {} }},\n",
             requirement.module,
@@ -2645,8 +2641,8 @@ pub(crate) fn render_ts_module() -> String {
         ));
     }
     out.push_str("] as const;\n");
-    out.push_str("export const WPK_FORK_GLOBAL_IMPORTS = [\n");
-    for import in shared::abi::WPK_FORK_GLOBAL_IMPORTS {
+    out.push_str("export const KANDELO_FORK_GLOBAL_IMPORTS = [\n");
+    for import in shared::abi::KANDELO_FORK_GLOBAL_IMPORTS {
         out.push_str(&format!(
             "  {{ module: {:?}, name: {:?}, value: {:?} }},\n",
             import.module,
@@ -2655,8 +2651,8 @@ pub(crate) fn render_ts_module() -> String {
         ));
     }
     out.push_str("] as const;\n");
-    out.push_str("export const WPK_FORK_REQUIRED_EXPORTS = [\n");
-    for requirement in shared::abi::WPK_FORK_REQUIRED_EXPORTS {
+    out.push_str("export const KANDELO_FORK_REQUIRED_EXPORTS = [\n");
+    for requirement in shared::abi::KANDELO_FORK_REQUIRED_EXPORTS {
         out.push_str(&format!(
             "  {{ name: {:?}, params: {}, results: {} }},\n",
             requirement.name,
@@ -7855,14 +7851,13 @@ fn channel_status_codes() -> Value {
 
 fn custom_sections() -> Value {
     let mut sections = vec![
-        shared::abi::ABI_CUSTOM_SECTION,
-        shared::abi::WPK_FORK_CAPABILITIES_SECTION,
-        shared::abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
-        shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-        shared::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
-        shared::abi::WPK_FORK_IMPORTED_TABLES_SECTION,
-        shared::abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-        shared::abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
+        shared::abi::KANDELO_FORK_CAPABILITIES_SECTION,
+        shared::abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+        shared::abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION,
+        shared::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+        shared::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
+        shared::abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
+        shared::abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
     ];
     sections.sort();
     Value::Array(sections.into_iter().map(Value::from).collect())
@@ -7958,68 +7953,68 @@ fn process_expected_globals() -> Value {
 
 fn program_artifact() -> Value {
     use shared::abi::{
-        ProgramArtifactValueType, WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS,
-        WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE, WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE,
-        WPK_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS, WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
-        WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER, WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION,
-        WPK_FORK_CAP_ACTIVATION_STATE_SAFE, WPK_FORK_CAP_DYLINK_MAIN, WPK_FORK_CAP_KNOWN_MASK,
-        WPK_FORK_CAP_REQUIRED_FLAGS, WPK_FORK_CAP_SIDE_ENTRY, WPK_FORK_CAPABILITIES_SECTION,
-        WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
-        WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE, WPK_FORK_EXCEPTION_CODEC_SECTION,
-        WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE, WPK_FORK_EXCEPTION_CODEC_VERSION,
-        WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-        WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED,
-        WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
-        WPK_FORK_IMPORTED_GLOBALS_MAGIC, WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
-        WPK_FORK_IMPORTED_GLOBALS_SECTION, WPK_FORK_IMPORTED_GLOBALS_VERSION,
-        WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64,
-        WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
-        WPK_FORK_IMPORTED_TABLES_MAGIC, WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
-        WPK_FORK_IMPORTED_TABLES_SECTION, WPK_FORK_IMPORTED_TABLES_VERSION,
-        WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
-        WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES, WPK_FORK_LINKED_FRAME_FORMAT_MAGIC,
-        WPK_FORK_LINKED_FRAME_FORMAT_SECTION, WPK_FORK_LINKED_FRAME_FORMAT_VERSION,
-        WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
-        WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS, WPK_FORK_MODULE_STATE_ARENA_VERSION,
-        WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED,
-        WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS, WPK_FORK_MODULE_STATE_CHUNK_MAGIC,
-        WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE, WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-        WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE,
-        WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS, WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
-        WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES, WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
-        WPK_FORK_MODULE_STATE_FORMAT_SECTION, WPK_FORK_MODULE_STATE_FORMAT_VERSION,
-        WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
-        WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-        WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
-        WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-        WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
-        WPK_FORK_MODULE_STATE_KNOWN_FLAGS, WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
-        WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
-        WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
-        WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
-        WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, WPK_FORK_MODULE_STATE_POINTER_WIDTHS,
-        WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT, WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE,
-        WPK_FORK_MODULE_STATE_RECORD_KINDS, WPK_FORK_MODULE_STATE_RECORD_MAGIC,
-        WPK_FORK_MODULE_STATE_RECORD_VERSION, WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE, WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS, WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC,
-        WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER, WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION,
-        WPK_FORK_MODULE_STATE_REQUIRED_FLAGS, WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
-        WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
-        WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
-        WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES, WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
-        WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE, WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
-        WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
-        WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_EXPORTS,
-        WPK_FORK_REQUIRED_IMPORTS,
-        WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        WPK_FORK_UNWIND_TAG_IMPORT_NAME, WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
-        WPK_FORK_UNWIND_TRANSPORT_SECTION, WPK_FORK_UNWIND_TRANSPORT_VERSION,
-        wpk_fork_linked_chunk_header_size, wpk_fork_linked_node_header_size,
-        wpk_fork_module_state_chunk_header_size,
+        ProgramArtifactValueType, KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS,
+        KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE, KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE,
+        KANDELO_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS, KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC,
+        KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER, KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION,
+        KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE, KANDELO_FORK_CAP_DYLINK_MAIN, KANDELO_FORK_CAP_KNOWN_MASK,
+        KANDELO_FORK_CAP_REQUIRED_FLAGS, KANDELO_FORK_CAP_SIDE_ENTRY, KANDELO_FORK_CAPABILITIES_SECTION,
+        KANDELO_FORK_CAPABILITIES_VERSION, KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE,
+        KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE, KANDELO_FORK_EXCEPTION_CODEC_SECTION,
+        KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE, KANDELO_FORK_EXCEPTION_CODEC_VERSION,
+        KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
+        KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED,
+        KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
+        KANDELO_FORK_IMPORTED_GLOBALS_MAGIC, KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
+        KANDELO_FORK_IMPORTED_GLOBALS_SECTION, KANDELO_FORK_IMPORTED_GLOBALS_VERSION,
+        KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64,
+        KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS, KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE,
+        KANDELO_FORK_IMPORTED_TABLES_MAGIC, KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
+        KANDELO_FORK_IMPORTED_TABLES_SECTION, KANDELO_FORK_IMPORTED_TABLES_VERSION,
+        KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE,
+        KANDELO_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES, KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC,
+        KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION, KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION,
+        KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS, KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT,
+        KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS, KANDELO_FORK_MODULE_STATE_ARENA_VERSION,
+        KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED,
+        KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS, KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC,
+        KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE, KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+        KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE,
+        KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS, KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
+        KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES, KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC,
+        KANDELO_FORK_MODULE_STATE_FORMAT_SECTION, KANDELO_FORK_MODULE_STATE_FORMAT_VERSION,
+        KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
+        KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+        KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
+        KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+        KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64, KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
+        KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS, KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT,
+        KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT,
+        KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS,
+        KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE,
+        KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE, KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS,
+        KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT, KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE,
+        KANDELO_FORK_MODULE_STATE_RECORD_KINDS, KANDELO_FORK_MODULE_STATE_RECORD_MAGIC,
+        KANDELO_FORK_MODULE_STATE_RECORD_VERSION, KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE, KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS, KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC,
+        KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER, KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION,
+        KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS, KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+        KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE,
+        KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
+        KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES, KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS,
+        KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE, KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
+        KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
+        KANDELO_FORK_PROCESS_IMPORT, KANDELO_FORK_REQUIRED_EXPORTS,
+        KANDELO_FORK_REQUIRED_IMPORTS,
+        KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+        KANDELO_FORK_UNWIND_TAG_IMPORT_NAME, KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
+        KANDELO_FORK_UNWIND_TRANSPORT_SECTION, KANDELO_FORK_UNWIND_TRANSPORT_VERSION,
+        kandelo_fork_linked_chunk_header_size, kandelo_fork_linked_node_header_size,
+        kandelo_fork_module_state_chunk_header_size,
     };
 
     let value_types = |values: &[ProgramArtifactValueType]| {
@@ -8040,7 +8035,7 @@ fn program_artifact() -> Value {
         )
     };
 
-    let imports: Vec<Value> = WPK_FORK_REQUIRED_IMPORTS
+    let imports: Vec<Value> = KANDELO_FORK_REQUIRED_IMPORTS
         .iter()
         .map(|requirement| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8052,7 +8047,7 @@ fn program_artifact() -> Value {
             Value::Object(item.into_iter().collect())
         })
         .collect();
-    let exports = WPK_FORK_REQUIRED_EXPORTS
+    let exports = KANDELO_FORK_REQUIRED_EXPORTS
         .iter()
         .map(|requirement| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8066,18 +8061,18 @@ fn program_artifact() -> Value {
 
     let mut process_import: JsonMap = BTreeMap::new();
     process_import.insert("kind".into(), json!("func"));
-    process_import.insert("module".into(), json!(WPK_FORK_PROCESS_IMPORT.module));
-    process_import.insert("name".into(), json!(WPK_FORK_PROCESS_IMPORT.name));
+    process_import.insert("module".into(), json!(KANDELO_FORK_PROCESS_IMPORT.module));
+    process_import.insert("name".into(), json!(KANDELO_FORK_PROCESS_IMPORT.name));
     process_import.insert(
         "params".into(),
-        value_types(WPK_FORK_PROCESS_IMPORT.params),
+        value_types(KANDELO_FORK_PROCESS_IMPORT.params),
     );
     process_import.insert(
         "results".into(),
-        value_types(WPK_FORK_PROCESS_IMPORT.results),
+        value_types(KANDELO_FORK_PROCESS_IMPORT.results),
     );
 
-    let pointer_widths = WPK_FORK_LINKED_FRAME_POINTER_WIDTHS
+    let pointer_widths = KANDELO_FORK_LINKED_FRAME_POINTER_WIDTHS
         .iter()
         .map(|pointer_width| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8085,14 +8080,14 @@ fn program_artifact() -> Value {
             item.insert(
                 "chunk_header_size".into(),
                 json!(
-                    wpk_fork_linked_chunk_header_size(*pointer_width)
+                    kandelo_fork_linked_chunk_header_size(*pointer_width)
                         .expect("supported pointer width must have a chunk header")
                 ),
             );
             item.insert(
                 "node_header_size".into(),
                 json!(
-                    wpk_fork_linked_node_header_size(*pointer_width)
+                    kandelo_fork_linked_node_header_size(*pointer_width)
                         .expect("supported pointer width must have a node header")
                 ),
             );
@@ -8103,40 +8098,40 @@ fn program_artifact() -> Value {
     let mut descriptor: JsonMap = BTreeMap::new();
     descriptor.insert(
         "alignment".into(),
-        json!(WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT),
+        json!(KANDELO_FORK_LINKED_FRAME_RECORD_ALIGNMENT),
     );
     descriptor.insert(
         "descriptor_size".into(),
-        json!(WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE),
+        json!(KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE),
     );
     descriptor.insert(
         "flags".into(),
         json!([
             {
-                "bit": WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES,
+                "bit": KANDELO_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES,
                 "name": "transactional_nodes"
             }
         ]),
     );
     descriptor.insert(
         "magic_bytes".into(),
-        json!(WPK_FORK_LINKED_FRAME_FORMAT_MAGIC),
+        json!(KANDELO_FORK_LINKED_FRAME_FORMAT_MAGIC),
     );
     descriptor.insert("pointer_widths".into(), Value::Array(pointer_widths));
     descriptor.insert(
         "required_flags".into(),
-        json!(WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS),
+        json!(KANDELO_FORK_LINKED_FRAME_REQUIRED_FLAGS),
     );
     descriptor.insert(
         "section".into(),
-        json!(WPK_FORK_LINKED_FRAME_FORMAT_SECTION),
+        json!(KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION),
     );
     descriptor.insert(
         "version".into(),
-        json!(WPK_FORK_LINKED_FRAME_FORMAT_VERSION),
+        json!(KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION),
     );
 
-    let module_state_pointer_widths = WPK_FORK_MODULE_STATE_POINTER_WIDTHS
+    let module_state_pointer_widths = KANDELO_FORK_MODULE_STATE_POINTER_WIDTHS
         .iter()
         .map(|pointer_width| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8144,14 +8139,14 @@ fn program_artifact() -> Value {
             item.insert(
                 "chunk_header_size".into(),
                 json!(
-                    wpk_fork_module_state_chunk_header_size(*pointer_width)
+                    kandelo_fork_module_state_chunk_header_size(*pointer_width)
                         .expect("supported pointer width must have a module-state chunk header")
                 ),
             );
             Value::Object(item.into_iter().collect())
         })
         .collect();
-    let module_state_record_kinds = WPK_FORK_MODULE_STATE_RECORD_KINDS
+    let module_state_record_kinds = KANDELO_FORK_MODULE_STATE_RECORD_KINDS
         .iter()
         .map(|kind| {
             let mut item: JsonMap = BTreeMap::new();
@@ -8164,88 +8159,88 @@ fn program_artifact() -> Value {
     let mut module_state_descriptor: JsonMap = BTreeMap::new();
     module_state_descriptor.insert(
         "alignment".into(),
-        json!(WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT),
+        json!(KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT),
     );
     module_state_descriptor.insert(
         "descriptor_size".into(),
-        json!(WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_DESCRIPTOR_SIZE),
     );
     module_state_descriptor.insert(
         "flags".into(),
         json!([
             {
-                "bit": WPK_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
+                "bit": KANDELO_FORK_MODULE_STATE_FLAG_ROOT_PREFIX_POINTER,
                 "name": "root_prefix_pointer"
             },
             {
-                "bit": WPK_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
+                "bit": KANDELO_FORK_MODULE_STATE_FLAG_EXPLICIT_OWNERS,
                 "name": "explicit_owners"
             },
             {
-                "bit": WPK_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
+                "bit": KANDELO_FORK_MODULE_STATE_FLAG_SPARSE_TABLES,
                 "name": "sparse_tables"
             }
         ]),
     );
     module_state_descriptor.insert(
         "known_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_KNOWN_FLAGS),
     );
     module_state_descriptor.insert(
         "magic_bytes".into(),
-        json!(WPK_FORK_MODULE_STATE_FORMAT_MAGIC),
+        json!(KANDELO_FORK_MODULE_STATE_FORMAT_MAGIC),
     );
     module_state_descriptor.insert(
         "required_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_REQUIRED_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_REQUIRED_FLAGS),
     );
     module_state_descriptor.insert(
         "root_pointer_word_offset".into(),
-        json!(WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET),
+        json!(KANDELO_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET),
     );
     module_state_descriptor.insert(
         "section".into(),
-        json!(WPK_FORK_MODULE_STATE_FORMAT_SECTION),
+        json!(KANDELO_FORK_MODULE_STATE_FORMAT_SECTION),
     );
     module_state_descriptor.insert(
         "version".into(),
-        json!(WPK_FORK_MODULE_STATE_FORMAT_VERSION),
+        json!(KANDELO_FORK_MODULE_STATE_FORMAT_VERSION),
     );
 
     let mut module_state_record: JsonMap = BTreeMap::new();
     module_state_record.insert(
         "alignment".into(),
-        json!(WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT),
+        json!(KANDELO_FORK_MODULE_STATE_RECORD_ALIGNMENT),
     );
     module_state_record.insert(
         "header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE),
     );
     module_state_record.insert("kinds".into(), Value::Array(module_state_record_kinds));
     module_state_record.insert(
         "magic_bytes".into(),
-        json!(WPK_FORK_MODULE_STATE_RECORD_MAGIC),
+        json!(KANDELO_FORK_MODULE_STATE_RECORD_MAGIC),
     );
     module_state_record.insert(
         "version".into(),
-        json!(WPK_FORK_MODULE_STATE_RECORD_VERSION),
+        json!(KANDELO_FORK_MODULE_STATE_RECORD_VERSION),
     );
 
     let mut module_state_arena: JsonMap = BTreeMap::new();
     module_state_arena.insert(
         "chunk_flags".into(),
         json!([
-            {"bit": WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, "name": "root"},
-            {"bit": WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED, "name": "sealed"}
+            {"bit": KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT, "name": "root"},
+            {"bit": KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED, "name": "sealed"}
         ]),
     );
     module_state_arena.insert(
         "chunk_magic_bytes".into(),
-        json!(WPK_FORK_MODULE_STATE_CHUNK_MAGIC),
+        json!(KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC),
     );
     module_state_arena.insert(
         "known_chunk_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_CHUNK_KNOWN_FLAGS),
     );
     module_state_arena.insert(
         "pointer_widths".into(),
@@ -8255,137 +8250,137 @@ fn program_artifact() -> Value {
         "record".into(),
         Value::Object(module_state_record.into_iter().collect()),
     );
-    module_state_arena.insert("version".into(), json!(WPK_FORK_MODULE_STATE_ARENA_VERSION));
+    module_state_arena.insert("version".into(), json!(KANDELO_FORK_MODULE_STATE_ARENA_VERSION));
 
     let mut module_payload: JsonMap = BTreeMap::new();
     module_payload.insert(
         "known_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_MODULE_RECORD_KNOWN_FLAGS),
     );
     module_payload.insert(
         "payload_size".into(),
-        json!(WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE),
     );
     module_payload.insert(
         "template_id_size".into(),
-        json!(WPK_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_MODULE_TEMPLATE_ID_SIZE),
     );
 
     let mut mutable_global_payload: JsonMap = BTreeMap::new();
     mutable_global_payload.insert(
         "header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE),
     );
     mutable_global_payload.insert(
         "value_types".into(),
         json!([
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32, "name": "i32", "bytes": 4},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64, "name": "i64", "bytes": 8},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32, "name": "f32", "bytes": 4},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64, "name": "f64", "bytes": 8},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128, "name": "v128", "bytes": 16},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, "name": "funcref_recipe", "bytes": 4},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF, "name": "externref_recipe", "bytes": 4},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF, "name": "exnref_recipe", "bytes": 4},
-            {"number": WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF, "name": "anyref_recipe", "bytes": 4}
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32, "name": "i32", "bytes": 4},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64, "name": "i64", "bytes": 8},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32, "name": "f32", "bytes": 4},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64, "name": "f64", "bytes": 8},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128, "name": "v128", "bytes": 16},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, "name": "funcref_recipe", "bytes": 4},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF, "name": "externref_recipe", "bytes": 4},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF, "name": "exnref_recipe", "bytes": 4},
+            {"number": KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF, "name": "anyref_recipe", "bytes": 4}
         ]),
     );
 
     let mut table_payload: JsonMap = BTreeMap::new();
     table_payload.insert(
         "baseline_fingerprint_size".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_BASELINE_FINGERPRINT_SIZE),
     );
     table_payload.insert(
         "descriptor_payload_size".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE),
     );
     table_payload.insert(
         "flags".into(),
         json!([
             {
-                "bit": WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
+                "bit": KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES,
                 "name": "sparse_overrides"
             }
         ]),
     );
     table_payload.insert(
         "known_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_KNOWN_FLAGS),
     );
     table_payload.insert(
         "max_page_shift".into(),
-        json!(WPK_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT),
+        json!(KANDELO_FORK_MODULE_STATE_MAX_TABLE_PAGE_SHIFT),
     );
     table_payload.insert(
         "min_page_shift".into(),
-        json!(WPK_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT),
+        json!(KANDELO_FORK_MODULE_STATE_MIN_TABLE_PAGE_SHIFT),
     );
     table_payload.insert(
         "page_shift".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_SHIFT),
     );
     table_payload.insert(
         "page_header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE),
     );
     table_payload.insert(
         "run_header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE),
     );
 
     let mut element_segments_payload: JsonMap = BTreeMap::new();
     element_segments_payload.insert(
         "header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_ELEMENT_SEGMENT_HEADER_SIZE),
     );
 
     let mut data_segments_payload: JsonMap = BTreeMap::new();
     data_segments_payload.insert(
         "header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_DATA_SEGMENT_HEADER_SIZE),
     );
 
     let mut replay_events_payload: JsonMap = BTreeMap::new();
     replay_events_payload.insert(
         "entry_size".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SIZE),
     );
     replay_events_payload.insert(
         "magic".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC),
     );
     replay_events_payload.insert(
         "header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_HEADER_SIZE),
     );
     replay_events_payload.insert(
         "known_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_KNOWN_FLAGS),
     );
     replay_events_payload.insert(
         "owner".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_OWNER),
     );
     replay_events_payload.insert(
         "version".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENTS_VERSION),
     );
     replay_events_payload.insert(
         "segment_capacity".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY),
     );
     replay_events_payload.insert(
         "segment_header_size".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE),
     );
     replay_events_payload.insert(
         "segment_known_flags".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS),
     );
     replay_events_payload.insert(
         "segment_version".into(),
-        json!(WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION),
+        json!(KANDELO_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_VERSION),
     );
 
 
@@ -8401,31 +8396,31 @@ fn program_artifact() -> Value {
     );
     activation_continuations_payload.insert(
         "entry_known_flags".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_KNOWN_FLAGS),
     );
     activation_continuations_payload.insert(
         "entry_size".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE),
     );
     activation_continuations_payload.insert(
         "header_size".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE),
     );
     activation_continuations_payload.insert(
         "known_flags".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_KNOWN_FLAGS),
     );
     activation_continuations_payload.insert(
         "magic_bytes".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC),
     );
     activation_continuations_payload.insert(
         "owner".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_OWNER),
     );
     activation_continuations_payload.insert(
         "version".into(),
-        json!(WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION),
+        json!(KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION),
     );
 
 
@@ -8476,24 +8471,24 @@ fn program_artifact() -> Value {
     let mut imported_globals: JsonMap = BTreeMap::new();
     imported_globals.insert(
         "header_size".into(),
-        json!(WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE),
+        json!(KANDELO_FORK_IMPORTED_GLOBALS_HEADER_SIZE),
     );
     imported_globals.insert(
         "known_flags".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS),
+        json!(KANDELO_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS),
     );
-    imported_globals.insert("magic_bytes".into(), json!(WPK_FORK_IMPORTED_GLOBALS_MAGIC));
+    imported_globals.insert("magic_bytes".into(), json!(KANDELO_FORK_IMPORTED_GLOBALS_MAGIC));
     imported_globals.insert(
         "mutable_flag".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE),
+        json!(KANDELO_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE),
     );
     imported_globals.insert(
         "shared_flag".into(),
-        json!(WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED),
+        json!(KANDELO_FORK_IMPORTED_GLOBAL_FLAG_SHARED),
     );
     imported_globals.insert(
         "record_header_size".into(),
-        json!(WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE),
+        json!(KANDELO_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE),
     );
     imported_globals.insert(
         "record_fields".into(),
@@ -8508,22 +8503,22 @@ fn program_artifact() -> Value {
             {"name": "reserved_zero", "offset": 20, "size": 4}
         ]),
     );
-    imported_globals.insert("section".into(), json!(WPK_FORK_IMPORTED_GLOBALS_SECTION));
-    imported_globals.insert("version".into(), json!(WPK_FORK_IMPORTED_GLOBALS_VERSION));
+    imported_globals.insert("section".into(), json!(KANDELO_FORK_IMPORTED_GLOBALS_SECTION));
+    imported_globals.insert("version".into(), json!(KANDELO_FORK_IMPORTED_GLOBALS_VERSION));
 
     let mut imported_tables: JsonMap = BTreeMap::new();
     imported_tables.insert(
         "header_size".into(),
-        json!(WPK_FORK_IMPORTED_TABLES_HEADER_SIZE),
+        json!(KANDELO_FORK_IMPORTED_TABLES_HEADER_SIZE),
     );
     imported_tables.insert(
         "known_flags".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS),
+        json!(KANDELO_FORK_IMPORTED_TABLE_KNOWN_FLAGS),
     );
-    imported_tables.insert("magic_bytes".into(), json!(WPK_FORK_IMPORTED_TABLES_MAGIC));
+    imported_tables.insert("magic_bytes".into(), json!(KANDELO_FORK_IMPORTED_TABLES_MAGIC));
     imported_tables.insert(
         "record_header_size".into(),
-        json!(WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE),
+        json!(KANDELO_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE),
     );
     imported_tables.insert(
         "record_fields".into(),
@@ -8538,66 +8533,66 @@ fn program_artifact() -> Value {
             {"name": "reserved_zero", "offset": 20, "size": 4}
         ]),
     );
-    imported_tables.insert("section".into(), json!(WPK_FORK_IMPORTED_TABLES_SECTION));
+    imported_tables.insert("section".into(), json!(KANDELO_FORK_IMPORTED_TABLES_SECTION));
     imported_tables.insert(
         "table64_flag".into(),
-        json!(WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64),
+        json!(KANDELO_FORK_IMPORTED_TABLE_FLAG_TABLE64),
     );
-    imported_tables.insert("version".into(), json!(WPK_FORK_IMPORTED_TABLES_VERSION));
+    imported_tables.insert("version".into(), json!(KANDELO_FORK_IMPORTED_TABLES_VERSION));
 
     let mut exception_codec: JsonMap = BTreeMap::new();
     exception_codec.insert(
         "activation_import".into(),
         json!({
-            "module": WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
-            "name": WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+            "module": KANDELO_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
+            "name": KANDELO_FORK_EXCEPTION_IMPORT_ACTIVATION,
             "type": "i32",
             "mutable": false
         }),
     );
     exception_codec.insert(
         "header_size".into(),
-        json!(WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE),
+        json!(KANDELO_FORK_EXCEPTION_CODEC_HEADER_SIZE),
     );
-    exception_codec.insert("section".into(), json!(WPK_FORK_EXCEPTION_CODEC_SECTION));
+    exception_codec.insert("section".into(), json!(KANDELO_FORK_EXCEPTION_CODEC_SECTION));
     exception_codec.insert(
         "tag_record_size".into(),
-        json!(WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE),
+        json!(KANDELO_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE),
     );
-    exception_codec.insert("version".into(), json!(WPK_FORK_EXCEPTION_CODEC_VERSION));
+    exception_codec.insert("version".into(), json!(KANDELO_FORK_EXCEPTION_CODEC_VERSION));
 
     let mut unwind_transport: JsonMap = BTreeMap::new();
     unwind_transport.insert(
         "import".into(),
         json!({
-            "module": WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-            "name": WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+            "module": KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+            "name": KANDELO_FORK_UNWIND_TAG_IMPORT_NAME,
             "kind": "tag"
         }),
     );
     unwind_transport.insert(
         "payload_arity".into(),
-        json!(WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY),
+        json!(KANDELO_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY),
     );
-    unwind_transport.insert("section".into(), json!(WPK_FORK_UNWIND_TRANSPORT_SECTION));
-    unwind_transport.insert("version".into(), json!(WPK_FORK_UNWIND_TRANSPORT_VERSION));
+    unwind_transport.insert("section".into(), json!(KANDELO_FORK_UNWIND_TRANSPORT_SECTION));
+    unwind_transport.insert("version".into(), json!(KANDELO_FORK_UNWIND_TRANSPORT_VERSION));
 
     let mut capabilities: JsonMap = BTreeMap::new();
-    capabilities.insert("section".into(), json!(WPK_FORK_CAPABILITIES_SECTION));
-    capabilities.insert("version".into(), json!(WPK_FORK_CAPABILITIES_VERSION));
-    capabilities.insert("known_mask".into(), json!(WPK_FORK_CAP_KNOWN_MASK));
-    capabilities.insert("required_flags".into(), json!(WPK_FORK_CAP_REQUIRED_FLAGS));
+    capabilities.insert("section".into(), json!(KANDELO_FORK_CAPABILITIES_SECTION));
+    capabilities.insert("version".into(), json!(KANDELO_FORK_CAPABILITIES_VERSION));
+    capabilities.insert("known_mask".into(), json!(KANDELO_FORK_CAP_KNOWN_MASK));
+    capabilities.insert("required_flags".into(), json!(KANDELO_FORK_CAP_REQUIRED_FLAGS));
     capabilities.insert(
         "flags".into(),
         json!([
-            {"bit": WPK_FORK_CAP_SIDE_ENTRY, "name": "side_entry"},
-            {"bit": WPK_FORK_CAP_DYLINK_MAIN, "name": "dylink_main"},
+            {"bit": KANDELO_FORK_CAP_SIDE_ENTRY, "name": "side_entry"},
+            {"bit": KANDELO_FORK_CAP_DYLINK_MAIN, "name": "dylink_main"},
             {
-                "bit": WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+                "bit": KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE,
                 "name": "activation_state_safe"
             },
             {
-                "bit": shared::abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
+                "bit": shared::abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME,
                 "name": "on_demand_resume"
             }
         ]),
@@ -9564,7 +9559,7 @@ mod tests {
         }
         assert!(lines.contains(&"__channel_base"));
         assert!(
-            !lines.iter().any(|l| l.starts_with("__wpk_fork_")),
+            !lines.iter().any(|l| l.starts_with("__kandelo_fork_")),
             "fork imports are added by instrumentation after linking"
         );
         assert!(super::render_ts_module().contains("export const HOST_ENV_IMPORTS"));
@@ -10254,7 +10249,7 @@ mod tests {
         let descriptor = &fork["linked_frame_descriptor"];
         assert_eq!(
             descriptor["section"],
-            json!("kandelo.wpk_fork.linked_frames")
+            json!("kandelo.fork.linked_frames")
         );
         assert_eq!(descriptor["magic_bytes"], json!([75, 76, 67, 70]));
         assert_eq!(descriptor["version"], json!(1));
@@ -10263,7 +10258,7 @@ mod tests {
         assert_eq!(
             fork["capabilities"],
             json!({
-                "section": "kandelo.wpk_fork.capabilities",
+                "section": "kandelo.fork.capabilities",
                 "version": 1,
                 "known_mask": 15,
                 "required_flags": 12,
@@ -10280,12 +10275,12 @@ mod tests {
             json!({
                 "activation_import": {
                     "module": "env",
-                    "name": "__wpk_fork_module_activation",
+                    "name": "__kandelo_fork_module_activation",
                     "type": "i32",
                     "mutable": false
                 },
                 "header_size": 8,
-                "section": "kandelo.wpk_fork.exception_codec",
+                "section": "kandelo.fork.exception_codec",
                 "tag_record_size": 16,
                 "version": 1
             })
@@ -10302,7 +10297,7 @@ mod tests {
         );
         assert_eq!(
             fork["module_state"]["descriptor"]["section"],
-            json!("kandelo.wpk_fork.module_state")
+            json!("kandelo.fork.module_state")
         );
         let record_kinds = fork["module_state"]["arena"]["record"]["kinds"]
             .as_array()
@@ -10337,22 +10332,22 @@ mod tests {
             json!({
                 "kind": "func",
                 "module": "env",
-                "name": "__wpk_fork_module_state_record_commit",
+                "name": "__kandelo_fork_module_state_record_commit",
                 "params": ["ptr"],
                 "results": []
             })
         );
         assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_module_state_record_reserve")
+            entry["name"] == json!("__kandelo_fork_module_state_record_reserve")
                 && entry["params"] == json!(["i32", "i32", "i32", "ptr"])
                 && entry["results"] == json!(["ptr"])
         }));
         assert!(!imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_encode_anyref")
-                || entry["name"] == json!("__wpk_fork_ref_decode_anyref")
+            entry["name"] == json!("__kandelo_fork_ref_encode_anyref")
+                || entry["name"] == json!("__kandelo_fork_ref_decode_anyref")
         }));
         assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_exn_define")
+            entry["name"] == json!("__kandelo_fork_ref_exn_define")
                 && entry["params"]
                     == json!(["i32", "i32", "i32", "i32", "ptr", "i32", "ptr", "i32"])
                 && entry["results"] == json!([])
@@ -10361,27 +10356,27 @@ mod tests {
         let exports = fork["required_exports"].as_array().unwrap();
         assert_eq!(exports.len(), 19);
         assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_exception_materialize")
+            entry["name"] == json!("__kandelo_fork_exception_materialize")
                 && entry["params"] == json!(["i32"])
                 && entry["results"] == json!([])
         }));
         assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_decode_exnref")
+            entry["name"] == json!("__kandelo_fork_ref_decode_exnref")
                 && entry["params"] == json!(["i32"])
                 && entry["results"] == json!(["exnref"])
         }));
         assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("wpk_fork_state")
+            entry["name"] == json!("kandelo_fork_state")
                 && entry["params"] == json!([])
                 && entry["results"] == json!(["i32"])
         }));
         assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("wpk_fork_module_state_finish_restore")
+            entry["name"] == json!("kandelo_fork_module_state_finish_restore")
                 && entry["params"] == json!(["i32"])
                 && entry["results"] == json!([])
         }));
         assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("wpk_fork_module_state_restore")
+            entry["name"] == json!("kandelo_fork_module_state_restore")
                 && entry["params"] == json!(["i32"])
                 && entry["results"] == json!([])
         }));
@@ -10389,26 +10384,25 @@ mod tests {
         assert_eq!(
             custom_sections(),
             json!([
-                "kandelo.wpk_fork.capabilities",
-                "kandelo.wpk_fork.exception_codec",
-                "kandelo.wpk_fork.imported_globals",
-                "kandelo.wpk_fork.imported_tables",
-                "kandelo.wpk_fork.linked_frames",
-                "kandelo.wpk_fork.module_state",
-                "kandelo.wpk_fork.unwind_transport",
-                "wasm-posix-abi"
+                "kandelo.fork.capabilities",
+                "kandelo.fork.exception_codec",
+                "kandelo.fork.imported_globals",
+                "kandelo.fork.imported_tables",
+                "kandelo.fork.linked_frames",
+                "kandelo.fork.module_state",
+                "kandelo.fork.unwind_transport"
             ])
         );
         let rendered = render_ts_module();
         for expected in [
-            "export const WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE = 24 as const;",
-            "export const WPK_FORK_MODULE_STATE_FORMAT_SECTION = \"kandelo.wpk_fork.module_state\" as const;",
-            "export const WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE = 5 as const;",
-            "export const WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE = 56 as const;",
-            "export const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE = \"wpk_fork_module_state_finish_restore\" as const;",
-            "export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = 4 as const;",
-            "export const WPK_FORK_EXCEPTION_CODEC_SECTION = \"kandelo.wpk_fork.exception_codec\" as const;",
-            "name: \"wpk_fork_rewind_end\", params: [], results: []",
+            "export const KANDELO_FORK_LINKED_FRAME_DESCRIPTOR_SIZE = 24 as const;",
+            "export const KANDELO_FORK_MODULE_STATE_FORMAT_SECTION = \"kandelo.fork.module_state\" as const;",
+            "export const KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE = 5 as const;",
+            "export const KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE = 56 as const;",
+            "export const KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE = \"kandelo_fork_module_state_finish_restore\" as const;",
+            "export const KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE = 4 as const;",
+            "export const KANDELO_FORK_EXCEPTION_CODEC_SECTION = \"kandelo.fork.exception_codec\" as const;",
+            "name: \"kandelo_fork_rewind_end\", params: [], results: []",
         ] {
             assert!(
                 rendered.contains(expected),

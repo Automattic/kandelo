@@ -62,7 +62,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
     { timeout: 30_000 },
     async () => {
       const dinitBytes = readFileSync(dinitBinary!);
-      expect(dinitBytes.includes(Buffer.from("wpk_fork_state"))).toBe(true);
+      expect(dinitBytes.includes(Buffer.from("kandelo_fork_state"))).toBe(true);
 
       const image = await createScriptedServiceImage(
         "dinit scripted-service integration test",

@@ -340,7 +340,7 @@ int _wpk_egl_window_retarget(void *window) {
 /* Pending leaves are protocol doubles here; their actual native Wayland and
  * GBM implementations have separate causal actor suites. This fixture keeps
  * the window/allocation owner under test, not an alternate product path. */
-uint64_t __wasm_posix_native_fork_epoch(void){return window_native_epoch;}
+uint64_t __kandelo_native_fork_epoch(void){return window_native_epoch;}
 int _wpk_wl_surface_boundary_required(void *hold){assert(hold==&surface_holds);window_boundary_queries++;return window_boundary_required;}
 int _wpk_wl_surface_acquire_pending(const void *surface,const void **display,uint64_t *identity,void **receiver){
     assert(receiver&&!*receiver);if(surface!=&proxies[126]||!surface_live)return 0;

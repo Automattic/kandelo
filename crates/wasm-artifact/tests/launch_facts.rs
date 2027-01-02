@@ -30,7 +30,7 @@ fn reads_everything_a_program_says() {
             (export "__heap_base" (global $heap))
             (export "__tls_size" (global $size))
             (export "__tls_align" (global $align))
-            (export "__wasm_posix_thread_slots" (func $slots)))"#,
+            (export "__kandelo_thread_slots" (func $slots)))"#,
     );
     assert_eq!(facts, LaunchFacts {
         pointer_width: 4,
@@ -48,7 +48,7 @@ fn follows_the_wrapper_that_the_instrumenter_puts_around_a_declaration() {
         r#"(module
             (func $slots (result i32) (i32.const -1))
             (func $wrapper (result i32) (call $slots))
-            (export "__wasm_posix_thread_slots" (func $wrapper)))"#,
+            (export "__kandelo_thread_slots" (func $wrapper)))"#,
     );
     assert_eq!(facts.thread_slots, Some(-1));
 }

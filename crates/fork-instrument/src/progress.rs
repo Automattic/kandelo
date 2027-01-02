@@ -11,7 +11,7 @@ pub(crate) struct Progress {
 impl Progress {
     pub(crate) fn new(phase: &'static str) -> Self {
         Self {
-            enabled: std::env::var_os("WPK_FORK_PROGRESS").is_some_and(|v| v == "1"),
+            enabled: std::env::var_os("KANDELO_FORK_PROGRESS").is_some_and(|v| v == "1"),
             phase,
             started: Instant::now(),
         }

@@ -2,7 +2,7 @@
 //! artifact contract is judged against.
 //!
 //! WHY this exists as a single walker: the contract is a *joint* statement
-//! about a module's types, imports, exports, memories and `wpk_fork` custom
+//! about a module's types, imports, exports, memories and `kandelo_fork` custom
 //! sections. Names alone can look complete while the host and guest disagree
 //! about whether a pointer is `i32` or `i64`, so a checker that reads only
 //! names accepts artifacts that trap on the first frame. Everything the
@@ -11,7 +11,7 @@
 //!
 //! This walker is deliberately *not* a validator. It decodes and records; the
 //! judgements live in `crate::policy` and `crate::fork_contract`. It records
-//! `wpk_fork` descriptor bytes; `crate::fork_contract` decodes them.
+//! `kandelo_fork` descriptor bytes; `crate::fork_contract` decodes them.
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -48,19 +48,19 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    /// The `wpk_fork` module-state global type code for this value type, or
+    /// The `kandelo_fork` module-state global type code for this value type, or
     /// `None` when a global of this type has no save/restore recipe.
     pub fn module_state_global_type_code(self) -> Option<u8> {
         Some(match self {
-            ValueType::I32 => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
-            ValueType::I64 => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
-            ValueType::F32 => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
-            ValueType::F64 => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
-            ValueType::V128 => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
-            ValueType::FuncRef => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-            ValueType::ExternRef => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-            ValueType::ExnRef => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
-            ValueType::AnyRef => abi::WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
+            ValueType::I32 => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
+            ValueType::I64 => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
+            ValueType::F32 => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F32,
+            ValueType::F64 => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
+            ValueType::V128 => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_V128,
+            ValueType::FuncRef => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
+            ValueType::ExternRef => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
+            ValueType::ExnRef => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
+            ValueType::AnyRef => abi::KANDELO_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
         })
     }
 
@@ -511,7 +511,7 @@ pub struct ArtifactFacts {
     pub memory_pointer_widths: Vec<u8>,
     /// How many of them are imported and shared: those that the kernel can reach.
     pub shared_memory_imports: usize,
-    /// Payloads of each `wpk_fork` descriptor family, in section order.
+    /// Payloads of each `kandelo_fork` descriptor family, in section order.
     pub fork_capabilities: Vec<Vec<u8>>,
     pub linked_frame_descriptors: Vec<Vec<u8>>,
     pub resume_headers: Vec<Vec<u8>>,
@@ -749,8 +749,8 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                                 .entry(identity.clone())
                                 .or_default()
                                 .push(signature);
-                            if import.module == abi::WPK_FORK_PROCESS_IMPORT.module
-                                && import.name == abi::WPK_FORK_PROCESS_IMPORT.name
+                            if import.module == abi::KANDELO_FORK_PROCESS_IMPORT.module
+                                && import.name == abi::KANDELO_FORK_PROCESS_IMPORT.name
                             {
                                 facts.imports_kernel_fork = true;
                             }
@@ -897,29 +897,29 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                 match name {
                     "dylink.0" | "dylink" => facts.is_relocatable = true,
                     "linking" => facts.is_relocatable_object = true,
-                    n if n == abi::WPK_FORK_CAPABILITIES_SECTION => {
+                    n if n == abi::KANDELO_FORK_CAPABILITIES_SECTION => {
                         facts.fork_capabilities.push(data())
                     }
-                    n if n == abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION => {
+                    n if n == abi::KANDELO_FORK_LINKED_FRAME_FORMAT_SECTION => {
                         facts.linked_frame_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_RESUME_HEADER_SECTION => facts.resume_headers.push(data()),
-                    n if n == abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION => {
+                    n if n == abi::KANDELO_FORK_RESUME_HEADER_SECTION => facts.resume_headers.push(data()),
+                    n if n == abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION => {
                         facts.module_state_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_EXCEPTION_CODEC_SECTION => {
+                    n if n == abi::KANDELO_FORK_EXCEPTION_CODEC_SECTION => {
                         facts.exception_codec_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_IMPORTED_GLOBALS_SECTION => {
+                    n if n == abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION => {
                         facts.imported_globals_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_IMPORTED_TABLES_SECTION => {
+                    n if n == abi::KANDELO_FORK_IMPORTED_TABLES_SECTION => {
                         facts.imported_tables_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_UNWIND_TRANSPORT_SECTION => {
+                    n if n == abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION => {
                         facts.unwind_transport_descriptors.push(data())
                     }
-                    n if n == abi::WPK_FORK_BOUNDARIES_SECTION => {
+                    n if n == abi::KANDELO_FORK_BOUNDARIES_SECTION => {
                         facts.boundary_descriptors.push(data())
                     }
                     crate::loading::CONTRACT_SECTION => facts.library_contracts.push(data()),
@@ -999,13 +999,13 @@ impl ArtifactFacts {
     pub fn has_fork_artifact_surface(&self) -> bool {
         let unwind_tag = format!(
             "{}.{}",
-            abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-            abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
+            abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+            abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
         );
-        abi::WPK_FORK_REQUIRED_EXPORTS
+        abi::KANDELO_FORK_REQUIRED_EXPORTS
             .iter()
             .any(|e| self.function_exports.contains_key(e.name))
-            || abi::WPK_FORK_REQUIRED_IMPORTS.iter().any(|i| {
+            || abi::KANDELO_FORK_REQUIRED_IMPORTS.iter().any(|i| {
                 self.function_imports
                     .contains_key(&format!("{}.{}", i.module, i.name))
             })

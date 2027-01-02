@@ -44,7 +44,7 @@ export interface ForkBenchSymbolReport {
   hasWpkForkSymbols: boolean;
   hasLegacyForkSymbols: boolean;
   matchedSymbols: string[];
-  expected: "wpk_fork_without_legacy" | "unknown";
+  expected: "kandelo_fork_without_legacy" | "unknown";
   passed: boolean | null;
 }
 

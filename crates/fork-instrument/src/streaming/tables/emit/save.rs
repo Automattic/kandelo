@@ -7,19 +7,19 @@ pub(super) fn table(body: &mut Body<'_>, table: &Table) -> Result<()> {
         I::I32Const(table.owner as i32),
         I::Call(body.plan.host.dirty_count),
         I::LocalSet(PAGES),
-        I::I32Const(i32::from(abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE)),
+        I::I32Const(i32::from(abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE)),
         I::LocalGet(ACTIVATION),
         I::I32Const(table.owner as i32),
     ])?;
     body.ptr(i64::from(
-        abi::WPK_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
+        abi::KANDELO_FORK_MODULE_STATE_TABLE_DESCRIPTOR_PAYLOAD_SIZE,
     ))?;
     body.emit([I::Call(body.plan.records.reserve), I::LocalSet(PAYLOAD)])?;
     for (value, store) in [
         (if table.wide { 8 } else { 4 }, I::I32Store8(body.arg(0))),
         (SHIFT as i32, I::I32Store8(body.arg(1))),
         (
-            abi::WPK_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES as i32,
+            abi::KANDELO_FORK_MODULE_STATE_TABLE_FLAG_SPARSE_OVERRIDES as i32,
             I::I32Store16(body.arg(2)),
         ),
     ] {
@@ -73,7 +73,7 @@ pub(super) fn table(body: &mut Body<'_>, table: &Table) -> Result<()> {
 }
 fn page(body: &mut Body<'_>, table: &Table) -> Result<()> {
     body.emit([
-        I::I32Const(i32::from(abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE)),
+        I::I32Const(i32::from(abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE)),
         I::LocalGet(ACTIVATION),
         I::I32Const(table.owner as i32),
         I::LocalGet(COUNT),

@@ -11,27 +11,27 @@ pub(super) fn reject_instrumented(scan: &Scan<'_>) -> Result<()> {
 }
 
 fn reserved_export(name: &str) -> bool {
-    abi::WPK_FORK_REQUIRED_EXPORTS
+    abi::KANDELO_FORK_REQUIRED_EXPORTS
         .iter()
         .any(|entry| entry.name == name)
         || name == crate::FUNCTION_CATALOG_EXPORT
-        || name.starts_with(abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX)
-        || name.starts_with(abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)
+        || name.starts_with(abi::KANDELO_FORK_GLOBAL_CATALOG_EXPORT_PREFIX)
+        || name.starts_with(abi::KANDELO_FORK_TABLE_CATALOG_EXPORT_PREFIX)
 }
 
 fn reserved_section(name: &str) -> bool {
     matches!(
         name,
-        abi::WPK_FORK_CAPABILITIES_SECTION
+        abi::KANDELO_FORK_CAPABILITIES_SECTION
             | linked_frames::LINKED_FRAME_FORMAT_SECTION
             | module_exception_codec::FORMAT_SECTION
-            | abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION
-            | abi::WPK_FORK_IMPORTED_TABLES_SECTION
-            | abi::WPK_FORK_IMPORTED_GLOBALS_SECTION
+            | abi::KANDELO_FORK_MODULE_STATE_FORMAT_SECTION
+            | abi::KANDELO_FORK_IMPORTED_TABLES_SECTION
+            | abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION
             // A program with continuations but no fork has only these two.
-            | abi::WPK_FORK_RESUME_HEADER_SECTION
-            | abi::WPK_FORK_RESUME_MAP_SECTION
-            | abi::WPK_FORK_BOUNDARIES_SECTION
+            | abi::KANDELO_FORK_RESUME_HEADER_SECTION
+            | abi::KANDELO_FORK_RESUME_MAP_SECTION
+            | abi::KANDELO_FORK_BOUNDARIES_SECTION
             | crate::UNWIND_TRANSPORT_SECTION
             | crate::DLOPEN_CONTRACT_SECTION
     )
@@ -59,7 +59,7 @@ pub fn reject_instrumented_input(input: &[u8]) -> Result<()> {
                 let import = import?;
                 ensure!(
                     import.module != fork_resume_v1::MODULE
-                        && !abi::WPK_FORK_REQUIRED_IMPORTS
+                        && !abi::KANDELO_FORK_REQUIRED_IMPORTS
                             .iter()
                             .any(|entry| entry.module == import.module && entry.name == import.name),
                     "fork-instrument: input already contains wasm-fork-instrument imports; rebuild the raw linker output"

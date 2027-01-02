@@ -119,8 +119,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// One ordinary channel request, whose completion runs a pending caught
     /// handler through libc's trampoline. It is what libc's own checkpoint,
-    /// `__wasm_posix_signal_checkpoint`, does. WHY not that function: libc
-    /// keeps its `__wasm_posix_*` helpers out of a program's dynamic symbol
+    /// `__kandelo_signal_checkpoint`, does. WHY not that function: libc
+    /// keeps its `__kandelo_*` helpers out of a program's dynamic symbol
     /// index, so the shared driver could not bind it.
     fn getpid() -> i32;
 }

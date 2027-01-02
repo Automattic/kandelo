@@ -12,17 +12,17 @@ function instantiate(channel) {
   const pending = new Map();
   const imports = { env: {
     memory, __channel_base: new WebAssembly.Global({ value: 'i32', mutable: true }, channel),
-    __wpk_fork_module_state_record_reserve(kind, activation, owner, size) {
+    __kandelo_fork_module_state_record_reserve(kind, activation, owner, size) {
       const address = top; top += (Number(size) + 15) & ~15;
       pending.set(address, { key: `${kind}:${activation}:${owner}`, size: Number(size) });
       return pointer(address);
     },
-    __wpk_fork_module_state_record_commit(address) {
+    __kandelo_fork_module_state_record_commit(address) {
       const record = pending.get(Number(address)); assert(record);
       records.set(record.key, new Uint8Array(memory.buffer, Number(address), record.size).slice());
       pending.delete(Number(address));
     },
-    __wpk_fork_module_state_record_find(kind, activation, owner, ordinal) {
+    __kandelo_fork_module_state_record_find(kind, activation, owner, ordinal) {
       assert.equal(ordinal, 0);
       const record = records.get(`${kind}:${activation}:${owner}`); assert(record);
       new Uint8Array(memory.buffer, 4096, record.length).set(record);
@@ -42,14 +42,14 @@ function instantiate(channel) {
 const parent = instantiate(777);
 parent.__wasm_init_memory();
 assert.equal(parent.verify(), 1);
-parent.wpk_fork_unwind_begin(pointer(512));
-parent.wpk_fork_unwind_end();
+parent.kandelo_fork_unwind_begin(pointer(512));
+parent.kandelo_fork_unwind_end();
 parent.mutate();
 assert.equal(parent.verify(), 0);
-parent.wpk_fork_rewind_begin(pointer(512));
+parent.kandelo_fork_rewind_begin(pointer(512));
 assert.equal(parent.verify(), 1, 'runtime scalar prefix uses the planned process memory');
 assert.equal(parent.channel(), 11);
-parent.wpk_fork_rewind_end();
+parent.kandelo_fork_rewind_end();
 parent.save_roots(7);
 assert.equal(records.size, 3);
 const child = instantiate(999);

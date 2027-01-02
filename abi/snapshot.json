@@ -1549,14 +1549,13 @@
     }
   },
   "custom_sections": [
-    "kandelo.wpk_fork.capabilities",
-    "kandelo.wpk_fork.exception_codec",
-    "kandelo.wpk_fork.imported_globals",
-    "kandelo.wpk_fork.imported_tables",
-    "kandelo.wpk_fork.linked_frames",
-    "kandelo.wpk_fork.module_state",
-    "kandelo.wpk_fork.unwind_transport",
-    "wasm-posix-abi"
+    "kandelo.fork.capabilities",
+    "kandelo.fork.exception_codec",
+    "kandelo.fork.imported_globals",
+    "kandelo.fork.imported_tables",
+    "kandelo.fork.linked_frames",
+    "kandelo.fork.module_state",
+    "kandelo.fork.unwind_transport"
   ],
   "device_notice_wire": {
     "gpuState": {
@@ -6984,7 +6983,7 @@
     },
     "process_wasm_declarations": {
       "none": 0,
-      "thread_slot_export": "__wasm_posix_thread_slots",
+      "thread_slot_export": "__kandelo_thread_slots",
       "thread_start_export": "__kandelo_thread_start",
       "use_host_default": -1
     },
@@ -7152,18 +7151,18 @@
         ],
         "known_mask": 15,
         "required_flags": 12,
-        "section": "kandelo.wpk_fork.capabilities",
+        "section": "kandelo.fork.capabilities",
         "version": 1
       },
       "exception_codec": {
         "activation_import": {
           "module": "env",
           "mutable": false,
-          "name": "__wpk_fork_module_activation",
+          "name": "__kandelo_fork_module_activation",
           "type": "i32"
         },
         "header_size": 8,
-        "section": "kandelo.wpk_fork.exception_codec",
+        "section": "kandelo.fork.exception_codec",
         "tag_record_size": 16,
         "version": 1
       },
@@ -7220,7 +7219,7 @@
           }
         ],
         "record_header_size": 24,
-        "section": "kandelo.wpk_fork.imported_globals",
+        "section": "kandelo.fork.imported_globals",
         "shared_flag": 2,
         "version": 2
       },
@@ -7276,7 +7275,7 @@
           }
         ],
         "record_header_size": 24,
-        "section": "kandelo.wpk_fork.imported_tables",
+        "section": "kandelo.fork.imported_tables",
         "table64_flag": 1,
         "version": 2
       },
@@ -7308,7 +7307,7 @@
           }
         ],
         "required_flags": 1,
-        "section": "kandelo.wpk_fork.linked_frames",
+        "section": "kandelo.fork.linked_frames",
         "version": 1
       },
       "module_state": {
@@ -7433,7 +7432,7 @@
           ],
           "required_flags": 7,
           "root_pointer_word_offset": 1,
-          "section": "kandelo.wpk_fork.module_state",
+          "section": "kandelo.fork.module_state",
           "version": 1
         },
         "record_payloads": {
@@ -7582,7 +7581,7 @@
       "required_exports": [
         {
           "kind": "func",
-          "name": "__wpk_fork_exception_materialize",
+          "name": "__kandelo_fork_exception_materialize",
           "params": [
             "i32"
           ],
@@ -7590,7 +7589,7 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_decode_exnref",
+          "name": "__kandelo_fork_ref_decode_exnref",
           "params": [
             "i32"
           ],
@@ -7600,7 +7599,7 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_encode_exnref",
+          "name": "__kandelo_fork_ref_encode_exnref",
           "params": [
             "exnref"
           ],
@@ -7610,19 +7609,19 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_exn_abort",
+          "name": "__kandelo_fork_ref_exn_abort",
           "params": [],
           "results": []
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_exn_clear",
+          "name": "__kandelo_fork_ref_exn_clear",
           "params": [],
           "results": []
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_exn_encode_ingress",
+          "name": "__kandelo_fork_ref_exn_encode_ingress",
           "params": [
             "i32"
           ],
@@ -7632,7 +7631,7 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_exn_throw_recipe",
+          "name": "__kandelo_fork_ref_exn_throw_recipe",
           "params": [
             "i32"
           ],
@@ -7640,7 +7639,7 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_exn_throw_slot",
+          "name": "__kandelo_fork_ref_exn_throw_slot",
           "params": [
             "i32"
           ],
@@ -7648,7 +7647,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_state_finish_restore",
+          "name": "kandelo_fork_module_state_finish_restore",
           "params": [
             "i32"
           ],
@@ -7656,7 +7655,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_state_restore",
+          "name": "kandelo_fork_module_state_restore",
           "params": [
             "i32"
           ],
@@ -7664,7 +7663,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_state_save",
+          "name": "kandelo_fork_module_state_save",
           "params": [
             "i32"
           ],
@@ -7672,7 +7671,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_table_state_restore",
+          "name": "kandelo_fork_module_table_state_restore",
           "params": [
             "i32"
           ],
@@ -7680,7 +7679,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_table_state_save",
+          "name": "kandelo_fork_module_table_state_save",
           "params": [
             "i32"
           ],
@@ -7688,13 +7687,13 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_module_thread_bootstrap",
+          "name": "kandelo_fork_module_thread_bootstrap",
           "params": [],
           "results": []
         },
         {
           "kind": "func",
-          "name": "wpk_fork_rewind_begin",
+          "name": "kandelo_fork_rewind_begin",
           "params": [
             "ptr"
           ],
@@ -7702,13 +7701,13 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_rewind_end",
+          "name": "kandelo_fork_rewind_end",
           "params": [],
           "results": []
         },
         {
           "kind": "func",
-          "name": "wpk_fork_state",
+          "name": "kandelo_fork_state",
           "params": [],
           "results": [
             "i32"
@@ -7716,7 +7715,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_unwind_begin",
+          "name": "kandelo_fork_unwind_begin",
           "params": [
             "ptr"
           ],
@@ -7724,7 +7723,7 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_unwind_end",
+          "name": "kandelo_fork_unwind_end",
           "params": [],
           "results": []
         }
@@ -7733,7 +7732,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_record_commit",
+          "name": "__kandelo_fork_module_state_record_commit",
           "params": [
             "ptr"
           ],
@@ -7742,7 +7741,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_record_find",
+          "name": "__kandelo_fork_module_state_record_find",
           "params": [
             "i32",
             "i32",
@@ -7756,7 +7755,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_record_reserve",
+          "name": "__kandelo_fork_module_state_record_reserve",
           "params": [
             "i32",
             "i32",
@@ -7770,7 +7769,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_dirty_count",
+          "name": "__kandelo_fork_module_state_table_dirty_count",
           "params": [
             "i32"
           ],
@@ -7781,7 +7780,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_dirty_mark",
+          "name": "__kandelo_fork_module_state_table_dirty_mark",
           "params": [
             "i32",
             "i64",
@@ -7792,7 +7791,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_dirty_page",
+          "name": "__kandelo_fork_module_state_table_dirty_page",
           "params": [
             "i32",
             "i32"
@@ -7804,14 +7803,14 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_mutation_abort",
+          "name": "__kandelo_fork_module_state_table_mutation_abort",
           "params": [],
           "results": []
         },
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_mutation_begin",
+          "name": "__kandelo_fork_module_state_table_mutation_begin",
           "params": [],
           "results": [
             "i64"
@@ -7820,7 +7819,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_mutation_commit",
+          "name": "__kandelo_fork_module_state_table_mutation_commit",
           "params": [
             "i32",
             "i64",
@@ -7831,7 +7830,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_reconcile",
+          "name": "__kandelo_fork_module_state_table_reconcile",
           "params": [],
           "results": [
             "i64"
@@ -7840,7 +7839,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_module_state_table_state_owned",
+          "name": "__kandelo_fork_module_state_table_state_owned",
           "params": [
             "i32"
           ],
@@ -7851,7 +7850,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_decode_externref",
+          "name": "__kandelo_fork_ref_decode_externref",
           "params": [
             "i32"
           ],
@@ -7862,7 +7861,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_decode_funcref",
+          "name": "__kandelo_fork_ref_decode_funcref",
           "params": [
             "i32"
           ],
@@ -7873,7 +7872,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_encode_externref",
+          "name": "__kandelo_fork_ref_encode_externref",
           "params": [
             "externref"
           ],
@@ -7884,7 +7883,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_encode_funcref",
+          "name": "__kandelo_fork_ref_encode_funcref",
           "params": [
             "funcref"
           ],
@@ -7895,7 +7894,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_broker_encode",
+          "name": "__kandelo_fork_ref_exn_broker_encode",
           "params": [
             "i32"
           ],
@@ -7906,7 +7905,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_broker_throw_recipe",
+          "name": "__kandelo_fork_ref_exn_broker_throw_recipe",
           "params": [
             "i32"
           ],
@@ -7915,7 +7914,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_cache_index",
+          "name": "__kandelo_fork_ref_exn_cache_index",
           "params": [
             "i32"
           ],
@@ -7926,7 +7925,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_claim",
+          "name": "__kandelo_fork_ref_exn_claim",
           "params": [
             "i32"
           ],
@@ -7937,7 +7936,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_define",
+          "name": "__kandelo_fork_ref_exn_define",
           "params": [
             "i32",
             "i32",
@@ -7953,7 +7952,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_ingress_throw",
+          "name": "__kandelo_fork_ref_exn_ingress_throw",
           "params": [
             "i32"
           ],
@@ -7962,7 +7961,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_load",
+          "name": "__kandelo_fork_ref_exn_load",
           "params": [
             "i32",
             "i32",
@@ -7980,7 +7979,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_lookup",
+          "name": "__kandelo_fork_ref_exn_lookup",
           "params": [
             "i32"
           ],
@@ -7991,7 +7990,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_exn_route",
+          "name": "__kandelo_fork_ref_exn_route",
           "params": [
             "i32",
             "i32"
@@ -8003,7 +8002,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_scratch_release",
+          "name": "__kandelo_fork_ref_scratch_release",
           "params": [
             "ptr",
             "ptr"
@@ -8013,7 +8012,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_scratch_reserve",
+          "name": "__kandelo_fork_ref_scratch_reserve",
           "params": [
             "ptr"
           ],
@@ -8024,7 +8023,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_vector_append",
+          "name": "__kandelo_fork_ref_vector_append",
           "params": [
             "i32",
             "i32"
@@ -8034,7 +8033,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_vector_begin",
+          "name": "__kandelo_fork_ref_vector_begin",
           "params": [
             "i32"
           ],
@@ -8045,7 +8044,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_vector_finish",
+          "name": "__kandelo_fork_ref_vector_finish",
           "params": [
             "i32"
           ],
@@ -8056,7 +8055,7 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_vector_get",
+          "name": "__kandelo_fork_ref_vector_get",
           "params": [
             "i32",
             "i32"
@@ -8070,10 +8069,10 @@
         "import": {
           "kind": "tag",
           "module": "env",
-          "name": "__wpk_fork_unwind"
+          "name": "__kandelo_fork_unwind"
         },
         "payload_arity": 0,
-        "section": "kandelo.wpk_fork.unwind_transport",
+        "section": "kandelo.fork.unwind_transport",
         "version": 1
       }
     }

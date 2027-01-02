@@ -27,19 +27,19 @@ pub enum Export {
 impl Export {
     pub const fn name(self) -> &'static str {
         match self {
-            Self::SaveState => abi::WPK_FORK_EXPORT_MODULE_STATE_SAVE,
-            Self::RestoreState => abi::WPK_FORK_EXPORT_MODULE_STATE_RESTORE,
-            Self::FinishRestore => abi::WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
-            Self::SaveTables => abi::WPK_FORK_EXPORT_MODULE_TABLE_STATE_SAVE,
-            Self::RestoreTables => abi::WPK_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
-            Self::UnwindBegin => abi::WPK_FORK_EXPORT_UNWIND_BEGIN,
-            Self::UnwindEnd => abi::WPK_FORK_EXPORT_UNWIND_END,
-            Self::RewindBegin => abi::WPK_FORK_EXPORT_REWIND_BEGIN,
-            Self::RewindEnd => abi::WPK_FORK_EXPORT_REWIND_END,
+            Self::SaveState => abi::KANDELO_FORK_EXPORT_MODULE_STATE_SAVE,
+            Self::RestoreState => abi::KANDELO_FORK_EXPORT_MODULE_STATE_RESTORE,
+            Self::FinishRestore => abi::KANDELO_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+            Self::SaveTables => abi::KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_SAVE,
+            Self::RestoreTables => abi::KANDELO_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE,
+            Self::UnwindBegin => abi::KANDELO_FORK_EXPORT_UNWIND_BEGIN,
+            Self::UnwindEnd => abi::KANDELO_FORK_EXPORT_UNWIND_END,
+            Self::RewindBegin => abi::KANDELO_FORK_EXPORT_REWIND_BEGIN,
+            Self::RewindEnd => abi::KANDELO_FORK_EXPORT_REWIND_END,
         }
     }
 
-    /// What the module's `wpk_fork_state` is afterwards.
+    /// What the module's `kandelo_fork_state` is afterwards.
     const fn state(self) -> Option<u32> {
         match self {
             Self::UnwindEnd | Self::RewindEnd => Some(0),
@@ -72,7 +72,7 @@ pub enum Step {
     /// Call an export of a module. Those that begin something take `argument`
     /// as an address and those that save or restore take it as the module's
     /// id; the others take nothing. The answer is the module's
-    /// `wpk_fork_state` afterwards.
+    /// `kandelo_fork_state` afterwards.
     Call { module: u32, export: Export, argument: u64 },
     /// Write the 32 bytes that identify the module's code to this address.
     WriteIdentity { module: u32, at: u64 },
@@ -253,7 +253,7 @@ impl Forks {
             }
             Stage::Identities(at) if at < count => {
                 let module = self.modules[at].module.id;
-                let bytes = abi::WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE;
+                let bytes = abi::KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE;
                 let to = self.records.reserve(program, Kind::Module, module, 0, bytes.into())?;
                 program.write(to + 32, &[0; 8])?;
                 next = Stage::IdentityWritten(at, to);
@@ -331,7 +331,7 @@ impl Forks {
             Stage::CheckIdentities(at) if at < count => {
                 let module = self.modules[at].module.id;
                 let record = self.records.find(program, Kind::Module, module, 0, 0)?;
-                let sized = record.bytes == abi::WPK_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE.into();
+                let sized = record.bytes == abi::KANDELO_FORK_MODULE_STATE_MODULE_RECORD_PAYLOAD_SIZE.into();
                 ensure(sized, "a module's record has an impossible size", record.at, record.bytes.into())?;
                 next = Stage::IdentityChecked(at);
                 step = Some(Step::CheckIdentity { module, at: record.at });
@@ -460,8 +460,8 @@ impl Forks {
         self.first_stack()?;
         let active = self.modules.iter().filter(|registered| registered.chain.is_active());
         let mut header = [0; HEADER];
-        header[..4].copy_from_slice(&abi::WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC);
-        header[4..6].copy_from_slice(&abi::WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION.to_le_bytes());
+        header[..4].copy_from_slice(&abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC);
+        header[4..6].copy_from_slice(&abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION.to_le_bytes());
         header[6..8].copy_from_slice(&(HEADER as u16).to_le_bytes());
         header[8..10].copy_from_slice(&(STACK as u16).to_le_bytes());
         let count = active.clone().count() as u32;
@@ -511,8 +511,8 @@ impl Forks {
         let mut header = [0; HEADER];
         program.read(record.at, &mut header)?;
         let count = u32_at(&header, 12);
-        let known = header[..4] == abi::WPK_FORK_ACTIVATION_CONTINUATIONS_MAGIC
-            && u16_at(&header, 4) == abi::WPK_FORK_ACTIVATION_CONTINUATIONS_VERSION
+        let known = header[..4] == abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_MAGIC
+            && u16_at(&header, 4) == abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_VERSION
             && usize::from(u16_at(&header, 6)) == HEADER
             && usize::from(u16_at(&header, 8)) == STACK
             && u16_at(&header, 10) == 0
@@ -580,5 +580,5 @@ impl Forks {
 
 /// The record of the stacks: a header, then for each module its id, 4 bytes of
 /// 0 and the address of its globals (8 bytes).
-const HEADER: usize = abi::WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE as usize;
-const STACK: usize = abi::WPK_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE as usize;
+const HEADER: usize = abi::KANDELO_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE as usize;
+const STACK: usize = abi::KANDELO_FORK_ACTIVATION_CONTINUATION_ENTRY_SIZE as usize;

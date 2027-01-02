@@ -44,7 +44,7 @@ export const nativeForkFixtureMemoryAllowances: readonly AuditAllowance[] = [
     why: "This import-free codec fixture has no linear memory; it exports only trapping reference-codec functions and owns no running-kernel state.",
   },
   {
-    key: "crates/fork-instrument/tests/fixtures/streaming_exception_codec.mjs::instantiate::wasm-instance-authority::new WebAssembly.Instance(helperModule, { provider: { tag: provider.exports.test_tag, inner_tag: provider.exports.inner_tag, vector_tag: provider.exports.vector_tag, outer_tag: provider.exports.outer_tag, encode: provider.exports.__wpk_fork_ref_encode_exnref, decode: provider.exports.__wpk_fork_ref_decode_exnref, }, })",
+    key: "crates/fork-instrument/tests/fixtures/streaming_exception_codec.mjs::instantiate::wasm-instance-authority::new WebAssembly.Instance(helperModule, { provider: { tag: provider.exports.test_tag, inner_tag: provider.exports.inner_tag, vector_tag: provider.exports.vector_tag, outer_tag: provider.exports.outer_tag, encode: provider.exports.__kandelo_fork_ref_encode_exnref, decode: provider.exports.__kandelo_fork_ref_decode_exnref, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This exception-codec fixture binds only locally created process memory, exception tags and codec exports; it receives no running-kernel memory or exports.",

@@ -35,7 +35,7 @@
 
 /* libc's own count of caught-handler frames the thread is inside; setjmp
  * records it so longjmp can retire abandoned frames. */
-extern "C" unsigned long __wasm_posix_caught_handler_depth(void);
+extern "C" unsigned long __kandelo_caught_handler_depth(void);
 
 namespace {
 
@@ -126,7 +126,7 @@ void throwing_handler(int signo)
     int index = deliveries;
     deliveries = index + 1;
     if (index < 2)
-        seen[index] = {__wasm_posix_caught_handler_depth(), on_signal_stack(),
+        seen[index] = {__kandelo_caught_handler_depth(), on_signal_stack(),
                        address_on_alternate_stack(&index)};
     if (index == 0)
         throw HandlerException{signo};
@@ -157,7 +157,7 @@ int run_throw_then_return(const char *mode, bool onstack)
     require(blocked(SIGUSR1) && blocked(SIGUSR2) && blocked(SIGTERM), mode,
             "handler mask remains after the exception");
     require(!on_signal_stack(), mode, "SS_ONSTACK clear after the exception");
-    require(__wasm_posix_caught_handler_depth() == 0, mode, "handler frame retired");
+    require(__kandelo_caught_handler_depth() == 0, mode, "handler frame retired");
     if (onstack) {
         /* The kernel no longer considers the alternate stack in use. */
         stack_t disable{};
@@ -177,7 +177,7 @@ int run_throw_then_return(const char *mode, bool onstack)
     require(seen[1].depth == 1, mode, "second delivery ran at depth 1");
     require(seen[1].onstack == onstack && seen[1].address_on_alt == onstack, mode,
             "second delivery ran on the requested stack");
-    require(__wasm_posix_caught_handler_depth() == 0 && !on_signal_stack(), mode,
+    require(__kandelo_caught_handler_depth() == 0 && !on_signal_stack(), mode,
             "second delivery returned normally");
     require(!blocked(SIGUSR1) && blocked(SIGUSR2) && blocked(SIGTERM), mode,
             "normal return restored the pre-handler mask");
@@ -193,7 +193,7 @@ bool outer_ok;
 
 void inner_handler(int signo)
 {
-    inner_ran = __wasm_posix_caught_handler_depth() == 2 && on_signal_stack();
+    inner_ran = __kandelo_caught_handler_depth() == 2 && on_signal_stack();
     throw HandlerException{signo};
 }
 
@@ -207,7 +207,7 @@ void outer_handler(int)
     }
     char local = 0;
     outer_ok = caught == SIGUSR2 && inner_ran
-        && __wasm_posix_caught_handler_depth() == 1 && on_signal_stack()
+        && __kandelo_caught_handler_depth() == 1 && on_signal_stack()
         && address_on_alternate_stack(&local) && blocked(SIGUSR1)
         && blocked(SIGUSR2);
 }
@@ -220,7 +220,7 @@ int run_nested(const char *mode)
     set_mask({}, mode);
     require(raise(SIGUSR1) == 0, mode, "raise");
     require(outer_ok, mode, "outer handler kept its own frame and stack");
-    require(__wasm_posix_caught_handler_depth() == 0 && !on_signal_stack(), mode,
+    require(__kandelo_caught_handler_depth() == 0 && !on_signal_stack(), mode,
             "outer handler returned normally");
     require(!blocked(SIGUSR1) && !blocked(SIGUSR2), mode,
             "outer return restored the pre-handler mask");
@@ -275,7 +275,7 @@ int run_overflow(const char *mode)
         }
         require(caught == SIGSEGV && overflow_on_alt, mode,
                 "overflow handler ran on the alternate stack and threw");
-        require(__wasm_posix_caught_handler_depth() == 0 && !on_signal_stack(), mode,
+        require(__kandelo_caught_handler_depth() == 0 && !on_signal_stack(), mode,
                 "overflow handler frame retired");
         /* Linux keeps the handler mask: SIGSEGV is still blocked, and a
          * blocked synchronous SIGSEGV would kill the process. */
@@ -307,7 +307,7 @@ int run_fork(const char *mode)
     } catch (const HandlerException &exception) {
         caught = exception.signo;
     }
-    bool ok = caught == SIGUSR1 && __wasm_posix_caught_handler_depth() == 0
+    bool ok = caught == SIGUSR1 && __kandelo_caught_handler_depth() == 0
         && blocked(SIGUSR1);
     if (forked == 0)
         _exit(ok ? 0 : 3);

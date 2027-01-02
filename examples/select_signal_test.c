@@ -93,7 +93,7 @@ static volatile sig_atomic_t generic_jump_handler_depth;
 static volatile sig_atomic_t no_mask_jump_failed;
 static volatile sig_atomic_t no_mask_jump_handler_depth;
 
-extern unsigned long __wasm_posix_caught_handler_depth(void);
+extern unsigned long __kandelo_caught_handler_depth(void);
 
 enum nested_wait {
     NESTED_WAIT_NONE,
@@ -341,7 +341,7 @@ static void on_nonlocal_outer(int signum)
 static void on_generic_longjmp(int signum)
 {
     generic_jump_handler_depth =
-        (sig_atomic_t)__wasm_posix_caught_handler_depth();
+        (sig_atomic_t)__kandelo_caught_handler_depth();
     if (signum != SIGALRM ||
         sigprocmask(SIG_SETMASK, &generic_landing_mask, NULL) != 0)
         generic_jump_failed = 1;
@@ -351,7 +351,7 @@ static void on_generic_longjmp(int signum)
 static void on_no_mask_siglongjmp(int signum)
 {
     no_mask_jump_handler_depth =
-        (sig_atomic_t)__wasm_posix_caught_handler_depth();
+        (sig_atomic_t)__kandelo_caught_handler_depth();
     if (signum != SIGUSR1 ||
         sigprocmask(SIG_SETMASK, &no_mask_landing_mask, NULL) != 0)
         no_mask_jump_failed = 1;
@@ -1412,12 +1412,12 @@ static int run_ordinary_longjmp_case(void)
     jump_value = setjmp(landing);
     if (jump_value == 0)
         longjmp(landing, 5);
-    if (jump_value != 5 || __wasm_posix_caught_handler_depth() != 0 ||
+    if (jump_value != 5 || __kandelo_caught_handler_depth() != 0 ||
         check_restored_mask(&expected) != 0) {
         fprintf(
             stderr,
             "ordinary longjmp over-clean: value=%d depth=%lu\n",
-            jump_value, __wasm_posix_caught_handler_depth()
+            jump_value, __kandelo_caught_handler_depth()
         );
         return -1;
     }
@@ -1480,7 +1480,7 @@ static int run_siglongjmp_no_mask_case(void)
     if (pthread_join(nonlocal_helper_thread, NULL) != 0 ||
         jump_value != 9 || nested_wait_failed || no_mask_jump_failed ||
         no_mask_jump_handler_depth != 1 ||
-        __wasm_posix_caught_handler_depth() != 0 ||
+        __kandelo_caught_handler_depth() != 0 ||
         check_restored_mask(&no_mask_landing_mask) != 0 ||
         sigprocmask(SIG_SETMASK, &later_original, NULL) != 0)
         return -1;
@@ -1491,7 +1491,7 @@ static int run_siglongjmp_no_mask_case(void)
             "siglongjmp savemask=0: value=%d handler_depth=%d depth=%lu "
             "later=%d failed=%d\n",
             jump_value, (int)no_mask_jump_handler_depth,
-            __wasm_posix_caught_handler_depth(), later_result,
+            __kandelo_caught_handler_depth(), later_result,
             (int)no_mask_jump_failed
         );
         return -1;
@@ -1550,7 +1550,7 @@ static int run_generic_longjmp_cleanup_case(void)
         return -1;
     }
 
-    final_depth = __wasm_posix_caught_handler_depth();
+    final_depth = __kandelo_caught_handler_depth();
     if (pthread_join(nonlocal_helper_thread, NULL) != 0 ||
         sigprocmask(SIG_SETMASK, &later_original, NULL) != 0)
         return -1;

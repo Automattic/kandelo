@@ -212,7 +212,7 @@ fn still_resumes(output: &[u8]) {
     // The accessors are translated: they call the access wrappers rather
     // than addressing the group's physical memory directly.
     let named = fork_resume::map::decode_each(
-        custom(output, abi::WPK_FORK_RESUME_MAP_SECTION),
+        custom(output, abi::KANDELO_FORK_RESUME_MAP_SECTION),
         |_, _, _| Ok(()),
     )
     .unwrap();

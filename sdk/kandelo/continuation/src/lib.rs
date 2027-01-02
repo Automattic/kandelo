@@ -195,7 +195,7 @@ pub struct ReferenceVector {
 ///
 /// WHY these offsets: the code that resumes a program on demand reads fork
 /// frames and these alike, so `previous` and the payload are where a wasm32
-/// linked fork frame has them (`WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` and
+/// linked fork frame has them (`KANDELO_FORK_RESUME_NODE_PREVIOUS_OFFSET` and
 /// `..._PAYLOAD_OFFSET` in crates/program-abi), and `slot` is at
 /// `..._SLOT_OFFSET`.
 #[repr(C)]

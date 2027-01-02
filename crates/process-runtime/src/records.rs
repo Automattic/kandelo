@@ -23,32 +23,32 @@ use wasm_posix_shared::abi;
 
 use crate::{ALIGNMENT, Error, PAGE, Program, Width, end, ensure, fault, map, round_up, u16_at, u32_at, unmap};
 
-const CHUNK_MAGIC: [u8; 4] = abi::WPK_FORK_MODULE_STATE_CHUNK_MAGIC;
-const RECORD_MAGIC: [u8; 4] = abi::WPK_FORK_MODULE_STATE_RECORD_MAGIC;
-const FIRST: u16 = abi::WPK_FORK_MODULE_STATE_CHUNK_FLAG_ROOT;
-const SEALED: u16 = abi::WPK_FORK_MODULE_STATE_CHUNK_FLAG_SEALED;
-pub(crate) const RECORD_HEADER: u64 = abi::WPK_FORK_MODULE_STATE_RECORD_HEADER_SIZE as u64;
+const CHUNK_MAGIC: [u8; 4] = abi::KANDELO_FORK_MODULE_STATE_CHUNK_MAGIC;
+const RECORD_MAGIC: [u8; 4] = abi::KANDELO_FORK_MODULE_STATE_RECORD_MAGIC;
+const FIRST: u16 = abi::KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_ROOT;
+const SEALED: u16 = abi::KANDELO_FORK_MODULE_STATE_CHUNK_FLAG_SEALED;
+pub(crate) const RECORD_HEADER: u64 = abi::KANDELO_FORK_MODULE_STATE_RECORD_HEADER_SIZE as u64;
 const LARGEST_HEADER: usize = 56;
 
 /// What a record holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Kind {
-    Module = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MODULE,
-    References = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
-    Global = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
-    Table = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE,
-    TablePage = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
-    ElementSegments = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
-    DataSegments = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
-    Order = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
+    Module = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MODULE,
+    References = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE,
+    Global = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
+    Table = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE,
+    TablePage = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_TABLE_PAGE,
+    ElementSegments = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
+    DataSegments = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
+    Order = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
     /// Where an imported global of this module and owner comes from, if the host
     /// cannot make it by itself. The contents are the host's own.
-    ImportedGlobals = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
-    Stacks = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
-    ImportedTables = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
-    ReferencesPart = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
-    OrderPart = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
+    ImportedGlobals = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
+    Stacks = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
+    ImportedTables = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
+    ReferencesPart = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REFERENCE_RECIPE_SEGMENT,
+    OrderPart = abi::KANDELO_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENT_SEGMENT,
 }
 
 impl Kind {
@@ -85,7 +85,7 @@ impl Record {
 }
 
 const fn header(width: Width) -> u64 {
-    match abi::wpk_fork_module_state_chunk_header_size(width.bytes() as u8) {
+    match abi::kandelo_fork_module_state_chunk_header_size(width.bytes() as u8) {
         Some(size) => size as u64,
         None => panic!("no such pointer"),
     }
@@ -125,7 +125,7 @@ impl Chunk {
             used: word(USED),
         };
         let known = bytes[..4] == CHUNK_MAGIC
-            && u16_at(bytes, 4) == abi::WPK_FORK_MODULE_STATE_ARENA_VERSION
+            && u16_at(bytes, 4) == abi::KANDELO_FORK_MODULE_STATE_ARENA_VERSION
             && word(0) == root
             && (chunk.flags & FIRST != 0) == (at == root)
             && chunk.flags & !(FIRST | SEALED) == 0;
@@ -183,7 +183,7 @@ impl RecordCursor {
         let mut bytes = [0; RECORD_HEADER as usize];
         program.read(at, &mut bytes)?;
         let kind = Kind::new(u16_at(&bytes, 6)).filter(|_| {
-            bytes[..4] == RECORD_MAGIC && u16_at(&bytes, 4) == abi::WPK_FORK_MODULE_STATE_RECORD_VERSION
+            bytes[..4] == RECORD_MAGIC && u16_at(&bytes, 4) == abi::KANDELO_FORK_MODULE_STATE_RECORD_VERSION
         });
         let kind = kind.ok_or(fault("memory does not hold a record of a fork", at, 0))?;
         let (size, contents) = (u32_at(&bytes, 8), u32_at(&bytes, 12));
@@ -300,7 +300,7 @@ impl Records {
         let mut bytes = [0; LARGEST_HEADER];
         let bytes = &mut bytes[..header(width) as usize];
         bytes[..4].copy_from_slice(&CHUNK_MAGIC);
-        bytes[4..6].copy_from_slice(&abi::WPK_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
+        bytes[4..6].copy_from_slice(&abi::KANDELO_FORK_MODULE_STATE_ARENA_VERSION.to_le_bytes());
         let flags = if root == at { FIRST } else { 0 };
         bytes[6..8].copy_from_slice(&flags.to_le_bytes());
         for (index, value) in [root, previous, 0, size, header(width)].into_iter().enumerate() {
@@ -347,7 +347,7 @@ impl Records {
         let at = self.chunk + self.used;
         let mut bytes = [0; RECORD_HEADER as usize];
         bytes[..4].copy_from_slice(&RECORD_MAGIC);
-        bytes[4..6].copy_from_slice(&abi::WPK_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
+        bytes[4..6].copy_from_slice(&abi::KANDELO_FORK_MODULE_STATE_RECORD_VERSION.to_le_bytes());
         bytes[6..8].copy_from_slice(&(kind as u16).to_le_bytes());
         for (index, value) in [size as u32, contents as u32, module, owner].into_iter().enumerate() {
             bytes[8 + index * 4..][..4].copy_from_slice(&value.to_le_bytes());

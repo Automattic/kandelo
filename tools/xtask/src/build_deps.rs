@@ -11256,7 +11256,7 @@ fn ensure_built_uncached(
         // Cache hit: validate before using it. The cache key includes the
         // numeric kernel ABI, but fork-continuation mechanism changes have
         // previously produced stale artifacts with a matching ABI number
-        // (legacy Asyncify exports instead of wpk_fork_*). Reject those so
+        // (legacy Asyncify exports instead of kandelo_fork_*). Reject those so
         // the resolver can fetch a current remote artifact or source-build.
         let canonical_is_cache_hit = match opts.policy {
             // Preserve the exact public Default predicate. `Path::is_dir` follows
@@ -31700,11 +31700,11 @@ wasm = "bad.wasm"
         );
         assert!(failures.is_empty(), "got: {failures:?}");
 
-        let section = abi::WPK_FORK_CAPABILITIES_SECTION.as_bytes();
+        let section = abi::KANDELO_FORK_CAPABILITIES_SECTION.as_bytes();
         let version = section.len()
             + complete.windows(section.len()).position(|window| window == section).unwrap();
         let mut activation_only = complete;
-        activation_only[version + 1] &= !abi::WPK_FORK_CAP_SIDE_ENTRY;
+        activation_only[version + 1] &= !abi::KANDELO_FORK_CAP_SIDE_ENTRY;
         let failures = wasm_artifact_policy_failures(
             &activation_only,
             ForkInstrumentationPolicy::Auto,

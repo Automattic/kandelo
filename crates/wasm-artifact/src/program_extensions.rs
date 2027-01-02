@@ -42,7 +42,7 @@ pub fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
 fn claims_on_demand_resume(facts: &ArtifactFacts) -> bool {
     facts.fork_capabilities.iter().any(|section| {
         section.get(1).is_some_and(|flags| {
-            flags & wasm_posix_program_abi::abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0
+            flags & wasm_posix_program_abi::abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME != 0
         })
     })
 }
@@ -53,8 +53,8 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
         failures.push(format!(
             "{} requires the {} capability bit 0x{:02x}",
             fork_resume::MODULE,
-            abi::WPK_FORK_CAPABILITIES_SECTION,
-            abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+            abi::KANDELO_FORK_CAPABILITIES_SECTION,
+            abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME
         ));
     }
     describe_resume_map_failures(facts, fork_resume::MODULE, failures);
@@ -119,8 +119,8 @@ fn describe_fork_functions_failures(facts: &ArtifactFacts, failures: &mut Vec<St
 fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &mut Vec<String>) {
     use wasm_posix_program_abi::abi;
     for section in [
-        abi::WPK_FORK_RESUME_HEADER_SECTION,
-        abi::WPK_FORK_RESUME_MAP_SECTION,
+        abi::KANDELO_FORK_RESUME_HEADER_SECTION,
+        abi::KANDELO_FORK_RESUME_MAP_SECTION,
     ] {
         let found = facts
             .custom_section_names
@@ -134,11 +134,11 @@ fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &
         }
     }
     if !declares_fork_functions(facts)
-        && !exports_funcref_table(facts, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, 0)
+        && !exports_funcref_table(facts, abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT, 0)
     {
         failures.push(format!(
             "{module} requires one exported 32-bit funcref table {}",
-            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT
         ));
     }
     if !matches!(facts.memory_pointer_widths.as_slice(), [4] | [8]) {
@@ -457,10 +457,10 @@ mod tests {
         use wasm_posix_program_abi::abi;
         let (module, name) = (continuation_resume::MODULE, continuation_resume::SITES);
         let import = format!(r#"(import "{module}" "{name}" (func (param i32 i32 i32) (result i32)))"#);
-        let header = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_HEADER_SECTION);
-        let map = format!(r#"(@custom "{}" "\00")"#, abi::WPK_FORK_RESUME_MAP_SECTION);
+        let header = format!(r#"(@custom "{}" "\00")"#, abi::KANDELO_FORK_RESUME_HEADER_SECTION);
+        let map = format!(r#"(@custom "{}" "\00")"#, abi::KANDELO_FORK_RESUME_MAP_SECTION);
         let table = |name: &str| format!(r#"(table (export "{name}") 1 funcref)"#);
-        let functions = table(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT);
+        let functions = table(abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT);
         let sites = table(continuation_resume::SITES_TABLE);
         let failures = |body: &str, supported: &[&str]| {
             let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
@@ -511,29 +511,29 @@ mod tests {
         let capability = |flags: u8| {
             format!(
                 r#"(@custom "{}" "\{:02x}\{flags:02x}")"#,
-                abi::WPK_FORK_CAPABILITIES_SECTION,
-                abi::WPK_FORK_CAPABILITIES_VERSION,
+                abi::KANDELO_FORK_CAPABILITIES_SECTION,
+                abi::KANDELO_FORK_CAPABILITIES_VERSION,
             )
         };
-        let on_demand = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
+        let on_demand = abi::KANDELO_FORK_CAP_REQUIRED_FLAGS;
         let resume_header = format!(
             r#"(@custom "{}" "\00")"#,
-            abi::WPK_FORK_RESUME_HEADER_SECTION
+            abi::KANDELO_FORK_RESUME_HEADER_SECTION
         );
         let map_only = format!(
             r#"(@custom "{}" "\02\00")"#,
-            abi::WPK_FORK_RESUME_MAP_SECTION
+            abi::KANDELO_FORK_RESUME_MAP_SECTION
         );
         // Admission counts the sections; the generator reads them.
         let map = format!("{resume_header} {map_only}");
         let functions = format!(
             r#"(table (export "{}") 1 funcref) (table (export "{}") 1 funcref)"#,
-            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT,
             fork_resume::IN_PLACE_TABLE
         );
         let resume_functions_only = format!(
             r#"(table (export "{}") 1 funcref)"#,
-            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
+            abi::KANDELO_FORK_RESUME_FUNCTIONS_EXPORT
         );
         let without_in_place = format!(
             r#"(import "{module}" "{}" (func (param i32) (result i32)))
@@ -584,7 +584,7 @@ mod tests {
             format!("{functions} {} {map}", capability(on_demand)),
             format!(
                 "{imports} {functions} {} {map}",
-                capability(abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE)
+                capability(abi::KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE)
             ),
             // No resume map or header, two of either, or no function table.
             format!("{imports} {functions} {}", capability(on_demand)),

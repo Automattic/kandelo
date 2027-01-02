@@ -32,7 +32,7 @@ static int wpk_native_ppoll(struct pollfd *,nfds_t,const struct timespec *,const
  * this flag; each child advances its own copied scalar before adapter use. */
 static _Atomic uint64_t wpk_native_fixture_epoch;
 static _Atomic int wpk_native_fixture_multithread;
-uint64_t __wasm_posix_native_fork_epoch(void){return atomic_load(&wpk_native_fixture_epoch);}
+uint64_t __kandelo_native_fork_epoch(void){return atomic_load(&wpk_native_fixture_epoch);}
 static void wpk_fixture_native_epoch_child(void){
     if(atomic_load(&wpk_native_fixture_multithread))atomic_fetch_add(&wpk_native_fixture_epoch,1);
 }

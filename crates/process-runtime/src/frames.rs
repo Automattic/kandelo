@@ -27,7 +27,7 @@ use crate::{ALIGNMENT, Error, PAGE, Program, Width, end, ensure, map, round_up, 
 
 const CHUNK_MAGIC: &[u8; 4] = b"KFCH";
 const NODE_MAGIC: &[u8; 4] = b"KFCN";
-const VERSION: u16 = abi::WPK_FORK_LINKED_FRAME_FORMAT_VERSION;
+const VERSION: u16 = abi::KANDELO_FORK_LINKED_FRAME_FORMAT_VERSION;
 const RESERVED: u16 = 1;
 const COMMITTED: u16 = 2;
 const LARGEST_CHUNK_HEADER: usize = 56;
@@ -38,14 +38,14 @@ const USED: u64 = 4;
 const LAST: u64 = 5;
 
 pub(crate) const fn chunk_header(width: Width) -> u64 {
-    match abi::wpk_fork_linked_chunk_header_size(width.bytes() as u8) {
+    match abi::kandelo_fork_linked_chunk_header_size(width.bytes() as u8) {
         Some(size) => size as u64,
         None => panic!("no such pointer"),
     }
 }
 
 pub(crate) const fn node_header(width: Width) -> u64 {
-    match abi::wpk_fork_linked_node_header_size(width.bytes() as u8) {
+    match abi::kandelo_fork_linked_node_header_size(width.bytes() as u8) {
         Some(size) => size as u64,
         None => panic!("no such pointer"),
     }

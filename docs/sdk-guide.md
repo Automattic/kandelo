@@ -662,7 +662,7 @@ instance, so exports the loader does not use would cost memory in every
 thread. A symbol that something outside the guest loader must find as a
 Wasm export (a host, an embedder or a test reading the module's exports)
 needs `-Wl,--export=<symbol>`. An explicit export keeps its index row,
-except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
+except for the platform's reserved names (`__kandelo_*`, `kandelo_fork_*`).
 
 - **The program has a symbol index and canonical function pointers.**
   The linker emits the index and table entries in a single link. Looking
@@ -1672,7 +1672,7 @@ paths.
 
 ### Pthread slot limit
 
-Executable builds also declare the process's pthread concurrency limit through the exported `__wasm_posix_thread_slots` function:
+Executable builds also declare the process's pthread concurrency limit through the exported `__kandelo_thread_slots` function:
 
 - `--kandelo-thread-slots=N` or `--wasm-posix-thread-slots=N` emits an explicit declaration. `N` may be `-1` to use the host default, `0` to allow no pthreads, or a positive exact concurrent pthread count.
 - If the flag is omitted, the SDK emits `0` only when it can conservatively prove the link has no thread creation, dynamic libraries, `dlopen`, or uncertain runtime pthread use.
@@ -2103,10 +2103,10 @@ Do not run `wasm-opt` on the result: the code that resumes a fork is
 generated from exact offsets the tool recorded
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 
-In a program that can fork, the tool emits seven `wpk_fork_*` exports that
+In a program that can fork, the tool emits seven `kandelo_fork_*` exports that
 the host runtime drives during fork. Programs that use neither fork nor guest-local continuations can skip
 this step entirely, but a program that reaches `kernel_fork` without
-complete `wpk_fork_*` instrumentation is invalid.
+complete `kandelo_fork_*` instrumentation is invalid.
 
 See [`docs/fork-instrumentation.md`](fork-instrumentation.md) for the
 exported ABI, save-buffer format, and the dispatch-scheme decisions.
@@ -2228,7 +2228,7 @@ See the [Porting Guide](porting-guide.md) for preparing browser-facing package i
 - **Use `-O2` or `-Os`**: Unoptimized Wasm is significantly slower and larger.
 - **Check build script examples**: `packages/registry/` contains complete build scripts for 12 real-world libraries including autoconf, CMake, and plain Makefile projects.
 - **For fork support**: Run `scripts/run-wasm-fork-instrument.sh` as the final
-  post-link step. Without complete `wpk_fork_*` exports, fork-using programs
+  post-link step. Without complete `kandelo_fork_*` exports, fork-using programs
   are invalid.
 - **For DRM/KMS/EGL/GLES programs**: Rebuild the selected sysroot with
   `scripts/dev-shell.sh bash scripts/build-musl.sh --arch wasm32posix`

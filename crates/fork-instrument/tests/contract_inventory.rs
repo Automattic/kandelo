@@ -115,9 +115,10 @@ fn inventories_reserved_env_imports_in_modern_modules() {
         r#"
         (module
           (type $cell (struct (field (mut i32))))
-          (import "env" "__wasm_posix_after_fork_child" (func))
-          (import "env" "__wasm_posix_example" (func (param i32 i32 i32)))
-          (import "env" "__wasm_posix_private_memory" (memory 1))
+          (import "env" "__kandelo_after_fork_child" (func))
+          (import "env" "__kandelo_vm_interrupt_after" (func (param i32 i32 i32)))
+          (import "env" "gbm_private_memory" (memory 1))
+          (import "env" "__kandelo_fork_module_activation" (global i32))
           (import "env" "package_callback" (func))
           (func (result (ref null $cell))
             ref.null $cell))
@@ -132,9 +133,9 @@ fn inventories_reserved_env_imports_in_modern_modules() {
             .map(|import| (import.kind, import.identity.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("func", "env.__wasm_posix_after_fork_child"),
-            ("func", "env.__wasm_posix_example"),
-            ("memory", "env.__wasm_posix_private_memory"),
+            ("func", "env.__kandelo_after_fork_child"),
+            ("func", "env.__kandelo_vm_interrupt_after"),
+            ("memory", "env.gbm_private_memory"),
         ]
     );
 }
@@ -154,14 +155,14 @@ fn a_library_linked_against_the_shared_gl_driver_imports_it() {
                  (import "env" "glClear" (func))
                  (import "env" "gbm_surface_create" (func))
                  (import "env" "drmAuthMagic" (func))
-                 (import "env" "__wasm_posix_after_fork_child" (func)))"#
+                 (import "env" "__kandelo_after_fork_child" (func)))"#
         ))
         .expect("compile a library")
     };
     let refused = |needed: &str| -> Vec<String> {
         reserved_env_imports(&library(needed)).unwrap().into_iter().map(|import| import.identity).collect()
     };
-    let others = ["env.gbm_surface_create", "env.drmAuthMagic", "env.__wasm_posix_after_fork_child"];
+    let others = ["env.gbm_surface_create", "env.drmAuthMagic", "env.__kandelo_after_fork_child"];
     assert_eq!(refused("libkandelo-gl.so.1"), others);
     assert_eq!(refused("libscene.so.1"), [&["env.eglInitialize", "env.glClear"][..], &others].concat());
 }
@@ -245,7 +246,7 @@ fn cli_fork_support_prints_one_word_and_then_what_is_wrong() {
     .expect("compile a forking program");
     let whole = fork_instrument::instrument(&raw, &Default::default()).expect("instrument");
     let mut damaged = whole.clone();
-    let export = b"wpk_fork_state";
+    let export = b"kandelo_fork_state";
     let at = damaged.windows(export.len()).position(|name| name == export).expect("find the export");
     damaged[at] = b'x';
     let run = |bytes: &[u8]| {
@@ -261,7 +262,7 @@ fn cli_fork_support_prints_one_word_and_then_what_is_wrong() {
     for (bytes, expected) in [
         (&raw, "missing\nimports kernel.kernel_fork and was not prepared with wasm-fork-instrument\n"),
         (&whole, "complete\n"),
-        (&damaged, "incomplete\nincomplete wasm-fork-instrument exports; missing wpk_fork_state\n"),
+        (&damaged, "incomplete\nincomplete wasm-fork-instrument exports; missing kandelo_fork_state\n"),
     ] {
         let output = run(bytes);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -285,8 +286,8 @@ fn cli_reserved_import_inventory_emits_typed_rows() {
         wat::parse_str(
             r#"
             (module
-              (import "env" "__wasm_posix_after_fork_child" (func))
-              (import "env" "__wasm_posix_private_global" (global i32)))
+              (import "env" "__kandelo_after_fork_child" (func))
+              (import "env" "gbm_private_global" (global i32)))
             "#,
         )
         .expect("compile reserved-import WAT"),
@@ -308,8 +309,8 @@ fn cli_reserved_import_inventory_emits_typed_rows() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("UTF-8 reserved imports"),
         concat!(
-            "func\tenv.__wasm_posix_after_fork_child\n",
-            "global\tenv.__wasm_posix_private_global\n",
+            "func\tenv.__kandelo_after_fork_child\n",
+            "global\tenv.gbm_private_global\n",
         )
     );
     assert!(output.stderr.is_empty());
