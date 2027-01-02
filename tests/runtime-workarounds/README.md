@@ -298,10 +298,10 @@ narrow the run; `list` takes `--json`.
   self-judging `[[repro]]` of a `confirmed`, `reported` or
   `fixed-upstream` entry on each target it declares that is installed
   here (evidence repros with `self_judging = false` never run), and
-  compares each verdict with the newest `observed` record for that runtime
-  and OS. A verdict that differs fails the run with a message such as
-  "no longer reproduces on bun 1.4.0 (macos); update entry.toml". Fix that
-  by recording the new observation and, if it holds, changing the status;
+  compares each verdict with the newest `observed` record of that runtime's
+  version on that OS, or of any version if that one has none. A verdict that
+  differs fails the run with a message such as "no longer reproduces on bun
+  1.4.0 (macos); update entry.toml". Fix that by recording the new observation and, if it holds, changing the status;
   not by changing the reproduction. `inconclusive` is reported, not
   failed. A harness failure (the driver exits non-zero or prints no
   verdict line) also fails the run, with a message naming the entry, the
