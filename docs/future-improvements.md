@@ -1910,7 +1910,7 @@ needs an answer of its own. Then replace the case `saved-busy-guest` in
 child that computes is killed and the run ends at once; a program execs beside
 a thread that computes; the same with a thread in `memory.atomic.wait`.
 
-**Files:** `crates/host-native/src/computer.rs`, `crates/host-native/src/tasks.rs`
+**Files:** `crates/host-wasmtime/src/computer.rs`, `crates/host-wasmtime/src/tasks.rs`
 
 ### Let the Wasmtime host outlive a thread that fails to start or panics
 
@@ -1923,7 +1923,7 @@ a thread that computes; the same with a thread in `memory.atomic.wait`.
   waits for that thread. Report it from a guard. Test: a hook that panics in one
   import, and a parent that sees its child die.
 
-**Files:** `crates/host-native/src/tasks.rs`, `crates/host-native/src/computer.rs`
+**Files:** `crates/host-wasmtime/src/tasks.rs`, `crates/host-wasmtime/src/computer.rs`
 
 ### Give programs process-shared locks under Wasmtime
 
@@ -1932,7 +1932,7 @@ a process-shared mutex, condition or semaphore ends the program with signal 11.
 Define it, or refuse the program at its start and name the import. Test: the
 program `examples/psync_semantics_test.c` runs there too.
 
-**Files:** `crates/host-native/src/main.rs`
+**Files:** `crates/host-wasmtime/src/main.rs`
 
 ### Runtime tuning for the default pthread limit
 Kernel worker creation currently accepts `defaultThreadSlots`, and processes
@@ -2234,14 +2234,6 @@ as well. Neither name says so, and nobody can tell where a new one belongs.
 
 About 150 files name these paths, so this is one commit made by a script. It
 should wait until ABI 57 and the Homebrew work are merged.
-
-### Call the Wasmtime host by its name
-
-Comments, a few documents and the crate `crates/host-native` say "native host" for
-the host that runs Kandelo with Wasmtime. "Native" also means the build machine's
-own programs in the same files. Say "Wasmtime host" everywhere, and rename the
-crate to match (60 places in 37 files). This too is best done by a script, after
-ABI 57.
 
 ### Freeze prepared product projections during acceptance
 

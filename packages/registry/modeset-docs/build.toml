@@ -7,7 +7,7 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",
-  "cargo:host-native",
+  "cargo:host-wasmtime",
   "cargo:xtask",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"

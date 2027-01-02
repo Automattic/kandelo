@@ -8,7 +8,7 @@
 //! (`kernel_wait_child_poll`), and when there was none it kept the blocked
 //! channel in a host list that a dozen host call sites had to remember to
 //! re-poll -- after a child exit, an auto-reap, a `setpgid`, a signal, a
-//! `tkill`, a cancellation. The native host had a third copy, with its own
+//! `tkill`, a cancellation. The Wasmtime host had a third copy, with its own
 //! child bookkeeping. Every one of those decisions is kernel state: which
 //! child changed, whether it matches the waiter, and whether a signal came
 //! first.

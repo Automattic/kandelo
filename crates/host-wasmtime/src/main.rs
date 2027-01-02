@@ -58,7 +58,7 @@ const PROGRAM_HANDLE: i64 = run_program::FIRST_IMAGE_HANDLE as i64;
 const LIMIT: Duration = Duration::from_secs(60);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... [--print FILE]... [--write FILE=TEXT]... [--signal PID,NUMBER]... [--input PID,TEXT]... [--session-host <socket> | --session-join <socket>] -- <argv0> [args...]";
+const USAGE: &str = "usage: host-wasmtime image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... [--print FILE]... [--write FILE=TEXT]... [--signal PID,NUMBER]... [--input PID,TEXT]... [--session-host <socket> | --session-join <socket>] -- <argv0> [args...]";
 
 /// A volume in memory.
 #[derive(Default)]
@@ -497,7 +497,7 @@ fn link_kernel(
         "host_debug_log",
         |kernel: Caller<'_, KernelHost>, at: u32, length: u32| -> wasmtime::Result<()> {
             let line = read(&kernel.data().memory, at.into(), length as usize).map_err(wasmtime::Error::from_anyhow)?;
-            eprintln!("host-native: {}", String::from_utf8_lossy(&line));
+            eprintln!("host-wasmtime: {}", String::from_utf8_lossy(&line));
             Ok(())
         },
     )?;

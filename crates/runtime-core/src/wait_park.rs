@@ -9,7 +9,7 @@
 //! and a JavaScript timer or `Atomics.waitAsync` callback decided when, and
 //! with what result, to complete it. Those decisions are kernel control flow.
 //! They are also the one thing a deterministic scheduler must be able to see
-//! and serialize, and they were per host: the native host shared none of the
+//! and serialize, and they were per host: the Wasmtime host shared none of the
 //! TypeScript and, for `futex`, never really waited at all (its pump answered
 //! every `FUTEX_WAIT` with `EAGAIN`, so musl span through the kernel).
 //!
@@ -1559,7 +1559,7 @@ impl Parks {
         count as u32
     }
 
-    /// Take the queued decisions. Test and native-host convenience.
+    /// Take the queued decisions. Test and Wasmtime-host convenience.
     pub fn take_completions(&mut self) -> Vec<Completion> {
         self.completions.drain(..).collect()
     }

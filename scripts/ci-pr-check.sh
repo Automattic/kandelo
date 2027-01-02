@@ -135,7 +135,7 @@ case "$check" in
                         # cargo-workspace suite builds it.
                         cargo check --locked --package "$crate" --target "$target" \
                             --features direct-entry,lock-order ;;
-                    kandelo|host-native|kandelo-glsl|kandelo-syscall-submit|xtask)
+                    kandelo|host-wasmtime|kandelo-glsl|kandelo-syscall-submit|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     # The syscall submit module and the Wasm reader module are
                     # binaries with no library or tests; the kernel build

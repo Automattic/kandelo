@@ -151,7 +151,7 @@ A Go package recipe sources `scripts/kandelo-go-package.sh`:
   input and substitutes it for the module the package vendors.
 - `kandelo_go_port_x_term <src>` does the same for `x/term`.
 
-The recipe depends on `kernel@0.1.0` and lists `cargo:host-native` among
+The recipe depends on `kernel@0.1.0` and lists `cargo:host-wasmtime` among
 its inputs. Each substitution is a `go.mod` replacement under
 `_kandelo/`, so the binary's build information names the port.
 `packages/registry/skopeo` is the reference recipe.

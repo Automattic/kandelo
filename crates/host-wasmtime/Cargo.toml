@@ -1,5 +1,5 @@
 [package]
-name = "host-native"
+name = "host-wasmtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -931,7 +931,7 @@ channel, bounding each wait with a heap safepoint on engines that need one
 `docs/browser-support.md`). It never calls program code, so a fork from a
 signal handler sees an ordinary leaf import. Grouped address spaces get the
 same behavior from a JavaScript implementation, and the Wasmtime runner
-(`crates/host-native`), which runs memory32 programs, links the memory32
+(`crates/host-wasmtime`), which runs memory32 programs, links the memory32
 module itself.
 
 The kernel decides whether an interrupted call restarts, and restores the

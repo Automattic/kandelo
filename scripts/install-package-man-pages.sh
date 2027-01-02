@@ -254,9 +254,9 @@ kandelo_man_pages_capture_native_program() {
             unset CC CXX AR RANLIB CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
             export CARGO_PROFILE_INSTRUMENTER_LTO=false
             cargo build --locked --profile instrumenter --target "$host_target" \
-                --target-dir "$work/target" -p host-native
+                --target-dir "$work/target" -p host-wasmtime
         ) || return
-        runner="$work/target/$host_target/instrumenter/host-native"
+        runner="$work/target/$host_target/instrumenter/host-wasmtime"
     elif [ ! -x "$runner" ]; then
         echo "Native help runner is not executable: $runner" >&2
         return 1

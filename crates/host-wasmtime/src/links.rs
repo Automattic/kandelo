@@ -1,7 +1,7 @@
 //! The links of the computer's network session, over a socket of the host system.
 //!
 //! The kernel has the session (`runtime_core::session`). This carries its
-//! frames to another `host-native`, as the JavaScript hosts carry them over
+//! frames to another `host-wasmtime`, as the JavaScript hosts carry them over
 //! message ports. A frame goes as its kind, its length and its bytes.
 
 use std::collections::BTreeMap;

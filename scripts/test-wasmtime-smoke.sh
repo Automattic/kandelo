@@ -19,13 +19,13 @@ kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
 bash scripts/build-dri-stubs.sh
-wasm32-kandelo-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
+wasm32-kandelo-cc -O2 crates/host-wasmtime/smoke.c -o "$work/guest.wasm"
 wasm32-kandelo-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 wasm32-kandelo-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
 wasm32-kandelo-cc -O2 host/test/fixtures/blocked-calls.c -o "$work/blocked.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/blocked.wasm" -o "$work/blocked.wasm"
-wasm32-kandelo-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
-wasm32-kandelo-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
+wasm32-kandelo-cc -O2 crates/host-wasmtime/spawn.c -o "$work/spawn.wasm"
+wasm32-kandelo-cc -O2 crates/host-wasmtime/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
 wasm32-kandelo-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm"
 wasm32-kandelo-cc -O2 host/test/fixtures/host-special-files.c -o "$work/special-files.wasm"
@@ -39,8 +39,8 @@ wasm32-kandelo-cc -O2 host/test/fixtures/wasi-parent.c -o "$work/wasi-parent.was
 # long. Its debug assertions stay on.
 mkdir "$work/compiled"
 export KANDELO_COMPILED_KERNELS="$work/compiled"
-CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p host-native --target "$host_target"
-runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
+CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p host-wasmtime --target "$host_target"
+runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-wasmtime"
 "$runner" image "$work/rootfs.kandelo-disk"
 "$runner" run "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm"
 # The runner waits a minute for a thread that never leaves, so this one runs

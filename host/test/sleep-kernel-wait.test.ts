@@ -34,9 +34,7 @@ function factWaiter(testEnds: AbortSignal) {
  * `nanosleep`, `clock_nanosleep` and `usleep` park the caller in the Rust
  * kernel (`crates/runtime-core/src/wait_park.rs`); the deadline, a caught
  * signal (with the `rem` write POSIX requires), and `pthread_cancel` are
- * kernel decisions the host only publishes. The native host runs the
- * signal-free cases from the same source
- * (`crates/host-native/fixtures/native_sleep.c`).
+ * kernel decisions the host only publishes.
  */
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const binary = join(__dirname, "../../examples/sleep-kernel-wait.wasm");

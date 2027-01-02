@@ -159,7 +159,7 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
             } else {
                 format!("errno {errno}")
             };
-            eprintln!("host-native: could not get {address}: {why}");
+            eprintln!("host-wasmtime: could not get {address}: {why}");
         },
     )?;
     linker.func_wrap(

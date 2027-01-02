@@ -247,7 +247,7 @@ impl Computer {
         let layout = read(&self.memory, self.scratch.into(), LAYOUT_BYTES as usize)?;
         let field = |index: usize| u64_at(&layout, index * 8);
         if field(0) != 4 {
-            eprintln!("host-native: a guest must be wasm32");
+            eprintln!("host-wasmtime: a guest must be wasm32");
             return Ok(Err(Errno::ENOEXEC));
         }
         let kind = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
@@ -670,7 +670,7 @@ impl Computer {
         let launch = Launch::decode(&record)?;
         let started = self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch);
         if let Err(error) = &started {
-            eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
+            eprintln!("host-wasmtime: thread {} did not start: {error:#}", launch.tid);
         }
         let left = self.checked("kernel_clone_done", (pid, caller, launch.tid, u32::from(started.is_ok())))?;
         if started.is_err() {
@@ -730,8 +730,8 @@ impl Computer {
             return Ok(());
         }
         match &result {
-            Ok(()) => eprintln!("host-native: thread {tid} of process {pid} returned without an exit"),
-            Err(error) => eprintln!("host-native: thread {tid} of process {pid} failed: {error:#}"),
+            Ok(()) => eprintln!("host-wasmtime: thread {tid} of process {pid} returned without an exit"),
+            Err(error) => eprintln!("host-wasmtime: thread {tid} of process {pid} failed: {error:#}"),
         }
         let (cause, trap) = failure.unwrap_or((HostProcessFailure::WorkerLost, 0));
         self.checked("kernel_mark_process_failed", (pid, cause as u32, trap))?;

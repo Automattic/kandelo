@@ -2499,7 +2499,7 @@ describe("kernel scratch static contract", () => {
       "kernel_pwritev",
       "kernel_prepare_write_operation",
       // ABI 44: exports deleted because nothing called them -- not the
-      // kernel, not the TypeScript host, not crates/host-native, not any
+      // kernel, not the TypeScript host, not crates/host-wasmtime, not any
       // test, script or .mjs harness, and no dynamic export lookup. Listing
       // them here keeps the deletion permanent: a reintroduced name would
       // have to come back in wasm_api.rs and in the ABI snapshot, and both
