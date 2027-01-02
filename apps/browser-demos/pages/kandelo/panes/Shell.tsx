@@ -281,6 +281,11 @@ const ShellTerminalHost: React.FC<{
         isDisposed: () => disposed || !viewRef.current.active,
       });
     };
+    // The terminal takes the keyboard before its shell is attached. What is
+    // typed until then waits for the shell, as a terminal's own input does.
+    const typedAhead: string[] = [];
+    let send = (data: string): void => { typedAhead.push(data); };
+    const onInput = term.onData((data) => send(data));
     focusTerm();
     document.addEventListener("pointerdown", onDocumentPointerDown, true);
 
@@ -297,7 +302,8 @@ const ShellTerminalHost: React.FC<{
         ptyRef.current = pty;
         unsubData = pty.onData((bytes) => output.write(bytes));
         output.write("", () => { replayingHistory = false; });
-        const onInput = term.onData((data) => pty.write(data));
+        send = (data) => pty.write(data);
+        typedAhead.splice(0).forEach(send);
         const onResize = term.onResize(({ cols, rows }) => {
           if (viewRef.current.active) pty.resize(cols, rows);
         });
