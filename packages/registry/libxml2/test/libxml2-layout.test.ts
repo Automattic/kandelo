@@ -47,7 +47,7 @@ describe.skipIf(!prefix)("libxml2 install layout", () => {
       writeFileSync(src,
         "#include <libxml/parser.h>\n#include <libxml2/libxml/xmlversion.h>\n" +
         "int main(void) { xmlCheckVersion(LIBXML_VERSION); return 0; }\n");
-      const r = spawnSync("wasm32posix-cc", [
+      const r = spawnSync("wasm32-kandelo-cc", [
         "-fsyntax-only",
         `-I${join(prefix!, "include/libxml2")}`, // what pkg-config --cflags yields
         `-I${join(prefix!, "include")}`,         // the install prefix's include root

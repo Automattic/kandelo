@@ -14,7 +14,7 @@ function insert(source: string, anchor: string, replacement: string): string {
 
 export function phaseGlue(glueDir: string, count: number, compile: () => void) {
   const stage = mkdtempSync(join(tmpdir(), "syscall-phase-glue-"));
-  const previous = process.env.WASM_POSIX_GLUE_DIR;
+  const previous = process.env.KANDELO_GLUE_DIR;
   try {
     cpSync(glueDir, stage, { recursive: true });
     const file = join(stage, "channel_syscall.c");
@@ -48,11 +48,11 @@ int64_t phase_samples[${count}][5];
 `;
     const declarationPoint = header.indexOf("static int64_t heap_safepoint_bound_ns");
     writeFileSync(file, header.slice(0, declarationPoint) + declarations + header.slice(declarationPoint) + source);
-    process.env.WASM_POSIX_GLUE_DIR = stage;
+    process.env.KANDELO_GLUE_DIR = stage;
     return compile();
   } finally {
-    if (previous === undefined) delete process.env.WASM_POSIX_GLUE_DIR;
-    else process.env.WASM_POSIX_GLUE_DIR = previous;
+    if (previous === undefined) delete process.env.KANDELO_GLUE_DIR;
+    else process.env.KANDELO_GLUE_DIR = previous;
     rmSync(stage, { recursive: true, force: true });
   }
 }

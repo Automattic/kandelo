@@ -19,8 +19,8 @@ cp "$SOURCE" "$STAGE/etc/ssl/certs/ca-certificates.crt"
 ARCHIVE="$KANDELO_PACKAGE_WORK_DIR/ca-certificates.zip"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$STAGE" "$ARCHIVE"
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 install_local_binary ca-certificates "$ARCHIVE" ca-certificates.zip

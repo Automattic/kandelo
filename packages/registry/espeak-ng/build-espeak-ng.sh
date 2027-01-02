@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build espeak-ng for wasm32-posix-kernel.
+# Build espeak-ng for Kandelo.
 #
 # Two-pass build:
 #
@@ -28,7 +28,7 @@
 #
 # Default install dir for legacy / ad-hoc invocation is
 # ./espeak-ng-install/ next to this script. Sources and build trees live
-# under the resolver work root ($WASM_POSIX_DEP_WORK_DIR), or next to this
+# under the resolver work root ($KANDELO_DEP_WORK_DIR), or next to this
 # script for a standalone run.
 
 set -euo pipefail
@@ -48,14 +48,14 @@ PCAUDIO_SRC_DIR="$WORK_DIR/pcaudiolib-src"
 SRC_DIR="$WORK_DIR/espeak-ng-src"
 
 # --- Resolver-contract env / legacy fallbacks ---
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$HERE/espeak-ng-install}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$HERE/espeak-ng-install}"
 
 # --- Upstream source pins ---
 # espeak-ng publishes no source archive as a release asset, so its pin is
 # the tag archive. pcaudiolib publishes one.
-ESPEAK_VERSION="$WASM_POSIX_DEP_VERSION"
-ESPEAK_SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-ESPEAK_SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+ESPEAK_VERSION="$KANDELO_DEP_VERSION"
+ESPEAK_SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+ESPEAK_SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # Languages to compile. The full upstream list is ~80 languages and
 # bloats the VFS image by ~25 MB. Default to English-only for the demo;
@@ -67,11 +67,11 @@ ESPEAK_LANG_LIST="${ESPEAK_LANG_LIST:-en}"
 source "$REPO_ROOT/sdk/activate.sh"
 # The SDK sysroot is a read-only seed. libcxx is overlaid onto a private
 # copy below, never into this shared tree.
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SDK_SYSROOT"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SDK_SYSROOT"
 
-if ! command -v wasm32posix-cc >/dev/null; then
-    echo "ERROR: wasm32posix-cc not found on PATH after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc >/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found on PATH after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 if [ ! -f "$SDK_SYSROOT/lib/libc.a" ]; then
@@ -115,10 +115,10 @@ PCAUDIO_CFLAGS=(
 )
 PCAUDIO_OBJS=()
 for unit in audio oss alsa pulseaudio qsa; do
-    wasm32posix-cc "${PCAUDIO_CFLAGS[@]}" -c "$PCAUDIO_SRC_DIR/src/$unit.c" -o "$PCAUDIO_BUILD_DIR/$unit.o"
+    wasm32-kandelo-cc "${PCAUDIO_CFLAGS[@]}" -c "$PCAUDIO_SRC_DIR/src/$unit.c" -o "$PCAUDIO_BUILD_DIR/$unit.o"
     PCAUDIO_OBJS+=("$PCAUDIO_BUILD_DIR/$unit.o")
 done
-wasm32posix-ar rcs "$PCAUDIO_BUILD_DIR/libpcaudio.a" "${PCAUDIO_OBJS[@]}"
+wasm32-kandelo-ar rcs "$PCAUDIO_BUILD_DIR/libpcaudio.a" "${PCAUDIO_OBJS[@]}"
 
 # Short-circuit the FetchContent of sonic in upstream cmake/deps.cmake.
 # The upstream file unconditionally clones github.com/waywardgeek/sonic
@@ -221,7 +221,7 @@ fi
 # testing USE_SPEECHPLAYER. Overlay the resolved header tree and archives
 # onto a private copy of the SDK sysroot under the work root, as dinit and
 # qtbase do, so the shared checkout sysroot is never mutated.
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:-}"
 if [ -z "$LIBCXX_PREFIX" ]; then
     echo "==> Resolving libcxx via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -234,14 +234,14 @@ for artifact in lib/libc++.a lib/libc++abi.a include/c++/v1; do
     }
 done
 
-export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
+export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
 # The helper requires a declared work root; a standalone run uses the one
 # beside this script.
 SYSROOT="$(
-    WASM_POSIX_DEP_WORK_DIR="$WORK_DIR" \
+    KANDELO_DEP_WORK_DIR="$WORK_DIR" \
         kandelo_package_prepare_private_sysroot espeak-ng "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 echo "==> libcxx resolved at $LIBCXX_PREFIX (overlaid onto $SYSROOT)"
 
 # --- Phase 3: cross build of espeak-ng ---------------------------------
@@ -322,9 +322,9 @@ PY
 # [[runtime_files]] entries; the installer re-checks artifact policy.
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary espeak-ng "$INSTALL_DIR/bin/espeak-ng.wasm"
@@ -335,9 +335,9 @@ install_local_binary espeak-ng "$INSTALL_DIR/bin/espeak-ng.wasm"
 # Publish it at the OUT_DIR root as resolver scratch, exactly as cpython
 # does for python-runtime.zip; fall back to the mirror when OUT_DIR is unset
 # (a direct, non-resolver invocation).
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    cp "$DATA_ZIP" "$WASM_POSIX_DEP_OUT_DIR/espeak-ng-data.zip"
-    echo "  installed $WASM_POSIX_DEP_OUT_DIR/espeak-ng-data.zip (resolver scratch)"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    cp "$DATA_ZIP" "$KANDELO_DEP_OUT_DIR/espeak-ng-data.zip"
+    echo "  installed $KANDELO_DEP_OUT_DIR/espeak-ng-data.zip (resolver scratch)"
 else
     install_local_runtime_file espeak-ng "$DATA_ZIP"
 fi

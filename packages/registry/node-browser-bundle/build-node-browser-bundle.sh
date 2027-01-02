@@ -6,13 +6,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-}"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-}"
-NODE_DIR="${WASM_POSIX_DEP_NODE_DIR:-}"
-AMARO_DIR="${WASM_POSIX_DEP_NODE_AMARO_DIR:-}"
-UNDICI_DIR="${WASM_POSIX_DEP_NODE_UNDICI_LLHTTP_DIR:-}"
-SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-}"
+NODE_DIR="${KANDELO_DEP_NODE_DIR:-}"
+AMARO_DIR="${KANDELO_DEP_NODE_AMARO_DIR:-}"
+UNDICI_DIR="${KANDELO_DEP_NODE_UNDICI_LLHTTP_DIR:-}"
+SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-}"
 
 fail() { echo "build-node-browser-bundle: $*" >&2; exit 2; }
 
@@ -23,12 +23,12 @@ require_real_directory() {
 }
 
 [ "$TARGET_ARCH" = wasm32 ] || fail "browser bundle supports only wasm32"
-require_real_directory WASM_POSIX_DEP_OUT_DIR "$OUT_DIR"
-require_real_directory WASM_POSIX_DEP_WORK_DIR "$WORK_DIR"
-require_real_directory WASM_POSIX_DEP_NODE_DIR "$NODE_DIR"
-require_real_directory WASM_POSIX_DEP_NODE_AMARO_DIR "$AMARO_DIR"
-require_real_directory WASM_POSIX_DEP_NODE_UNDICI_LLHTTP_DIR "$UNDICI_DIR"
-require_real_directory WASM_POSIX_DEP_SOURCE_DIR "$SOURCE_DIR"
+require_real_directory KANDELO_DEP_OUT_DIR "$OUT_DIR"
+require_real_directory KANDELO_DEP_WORK_DIR "$WORK_DIR"
+require_real_directory KANDELO_DEP_NODE_DIR "$NODE_DIR"
+require_real_directory KANDELO_DEP_NODE_AMARO_DIR "$AMARO_DIR"
+require_real_directory KANDELO_DEP_NODE_UNDICI_LLHTTP_DIR "$UNDICI_DIR"
+require_real_directory KANDELO_DEP_SOURCE_DIR "$SOURCE_DIR"
 
 node_wasm="$NODE_DIR/node.wasm"
 [ -f "$node_wasm" ] || fail "node.wasm not found under $NODE_DIR"
@@ -36,7 +36,7 @@ node_wasm="$NODE_DIR/node.wasm"
 [ -f "$AMARO_DIR/lib/libnode-amaro.so" ] || fail "native Amaro dependency is missing"
 [ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.so" ] || fail "native Undici parser dependency is missing"
 
-: "${WASM_POSIX_XTASK_BIN:?the Node bundle requires resolver-supplied xtask}"
+: "${KANDELO_XTASK_BIN:?the Node bundle requires resolver-supplied xtask}"
 
 interpreter="$WORK_DIR/spidermonkey-node.wasm.zst"
 native_archive="$WORK_DIR/node-native.zip"
@@ -44,15 +44,15 @@ npm_archive="$WORK_DIR/npm.zip"
 staged="$WORK_DIR/node-archives"
 zstd -q -f -19 -o "$interpreter" "$node_wasm"
 rm -rf -- "$staged"
-"$WASM_POSIX_XTASK_BIN" vfs-image stage-node-archives \
+"$KANDELO_XTASK_BIN" vfs-image stage-node-archives \
     "$SOURCE_DIR/deps/npm" "$staged" \
     "$AMARO_DIR/lib/libnode-amaro.so" "$AMARO_DIR/lib/libnode-amaro-shared.wasm" \
     "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$UNDICI_DIR/lib/libnode-undici-llhttp-shared.wasm"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$staged/native" "$native_archive"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$staged/npm" "$npm_archive"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary node-browser-bundle "$interpreter" spidermonkey-node.wasm.zst

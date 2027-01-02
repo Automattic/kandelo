@@ -1,6 +1,6 @@
 use crate::process::HostIO;
 use alloc::vec::Vec;
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::{Errno, WasmStat};
 
 pub(super) const SOURCE_HANDLE: i64 = 81_001;
 pub(super) const IMAGE_HANDLE: i64 = 81_002;
@@ -61,7 +61,7 @@ impl HostIO for PairHost {
             st_dev: 99,
             st_ino: handle as u64,
             st_size: self.data(handle).len() as u64,
-            st_mode: wasm_posix_shared::mode::S_IFREG
+            st_mode: kandelo_shared::mode::S_IFREG
                 | if handle == SOURCE_HANDLE {
                     0o750
                 } else {

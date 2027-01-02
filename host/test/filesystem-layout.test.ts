@@ -111,7 +111,7 @@ describe("Kandelo FHS image layout", () => {
     expect(() => assertKandeloFilesystemLayout(fs)).not.toThrow();
   });
 
-  it.each(["/data", "/sqlite", "/php-src", "/mysql-test", "/var/www", "/usr/wasm32posix"])("rejects retired product root %s", path => {
+  it.each(["/data", "/sqlite", "/php-src", "/mysql-test", "/var/www", "/usr/wasm32-kandelo"])("rejects retired product root %s", path => {
     const fs = KandeloImageFs.create();
     ensureDirRecursive(fs, path);
     expect(() => assertKandeloFilesystemLayout(fs)).toThrow(path);

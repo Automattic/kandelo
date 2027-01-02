@@ -12,7 +12,7 @@
 use runtime_core::resolved::{self, ResolutionPorts, STEP_MORE};
 use runtime_core::rootfs::{self, ByteReq};
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[path = "support/built_image.rs"]
 mod built_image;

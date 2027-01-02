@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ops::Deref;
 use spin::Mutex;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const DEFAULT_ROOTFS_METADATA_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) static FILESYSTEM_ADMISSION: AdmissionTracker = AdmissionTracker::new();

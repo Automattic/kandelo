@@ -43,7 +43,7 @@ pub(super) fn checked_absolute(path: &Path) -> Result<(), String> {
 
 pub(super) fn dependency_key(package: &str) -> String {
     format!(
-        "WASM_POSIX_DEP_{}_DIR",
+        "KANDELO_DEP_{}_DIR",
         package.to_ascii_uppercase().replace('-', "_")
     )
 }
@@ -114,7 +114,7 @@ mod tests {
                 source.map(Path::new),
                 "demo-tools",
                 |key| {
-                    assert_eq!(key, "WASM_POSIX_DEP_DEMO_TOOLS_DIR");
+                    assert_eq!(key, "KANDELO_DEP_DEMO_TOOLS_DIR");
                     Some(root.clone().into_os_string())
                 },
             )
@@ -137,7 +137,7 @@ mod tests {
         assert!(
             resolve(Path::new("tool.wasm"), None, "demo-tools", |_| None)
                 .unwrap_err()
-                .contains("WASM_POSIX_DEP_DEMO_TOOLS_DIR")
+                .contains("KANDELO_DEP_DEMO_TOOLS_DIR")
         );
     }
 }

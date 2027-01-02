@@ -6,7 +6,7 @@ one would go stale unnoticed.
 
 - **libc** (`rust-lang/libc`): `../libc-kandelo.patch`, applied to the
   `sdk/rust/libc-upstream` submodule. It holds the `kandelo` dispatch arms
-  and the wasm32 arch leaf reconciled to Kandelo's `wasm32posix` ABI; the
+  and the wasm32 arch leaf reconciled to Kandelo's `wasm32-kandelo` ABI; the
   bulk is the syscall-number table.
 - **std, unwind and test** (`rust-lang/rust`, `library/`): the files in
   `../std-overlay/`, each a whole copy of an upstream file or a new one, and

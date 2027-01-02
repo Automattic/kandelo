@@ -31,8 +31,8 @@ use crate::build_deps::{self, Registry};
 const USAGE: &str = "usage: xtask resolve-artifacts [--source-repo-root <path>] \
     <--batch | --browser-rootfs | --check-candidates PATH... | PATH...>";
 
-const POLICY: &str = "WASM_POSIX_RESOLUTION_POLICY";
-const SOURCE_ONLY_ROOT: &str = "WASM_POSIX_SOURCE_ONLY_BINARY_ROOT";
+const POLICY: &str = "KANDELO_RESOLUTION_POLICY";
+const SOURCE_ONLY_ROOT: &str = "KANDELO_SOURCE_ONLY_BINARY_ROOT";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +116,7 @@ pub(crate) fn resolver_for_tree(tree: PathBuf) -> Result<Resolver<'static>, Stri
 }
 
 fn resolver_with(source_only_root: Option<PathBuf>) -> Result<Resolver<'static>, String> {
-    let start = std::env::var_os("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT")
+    let start = std::env::var_os("KANDELO_BINARY_RESOLVER_REPO_ROOT")
         .map_or_else(crate::repo_root, PathBuf::from);
     let repo_root = checkout_above(&start)?;
     let registry_root = repo_root.clone();

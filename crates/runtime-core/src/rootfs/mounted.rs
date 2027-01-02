@@ -7,8 +7,8 @@ use super::{
 use crate::kernel_memory::with_spare_memory;
 use crate::ofd::{DirectoryResume, OfdPath};
 use alloc::vec::Vec;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK};
-use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK};
+use kandelo_shared::{Errno, WasmStat, WasmStatfs};
 
 pub(super) struct Mounted<'a> {
     pub(super) mount: &'a mut kifs_mount::MountedKifs,

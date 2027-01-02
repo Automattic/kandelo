@@ -95,7 +95,7 @@ fn news(table: &ProcessTable) -> Vec<(u16, Option<Port>)> {
 mod tests {
     use super::*;
     use crate::syscalls::{sys_bind, sys_close, sys_listen, sys_setsockopt, sys_socket};
-    use wasm_posix_shared::socket::{AF_INET, AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCK_STREAM};
+    use kandelo_shared::socket::{AF_INET, AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCK_STREAM};
 
     #[test]
     fn the_host_hears_of_each_port_once() {

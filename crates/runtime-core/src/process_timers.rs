@@ -14,8 +14,8 @@
 use alloc::collections::BTreeSet;
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
-use wasm_posix_shared::Errno;
+use kandelo_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
+use kandelo_shared::Errno;
 
 use crate::lock::AdvisoryLockManager;
 use crate::process::{HostIO, Process, ProcessState, SIGEV_NONE, SIGEV_THREAD_ID};
@@ -147,7 +147,7 @@ fn schedule_of(process: &mut Process, timer: Timer) -> Option<&mut Schedule> {
 /// The program's successor (`exec`) and a child (`fork`) do not have it.
 pub fn set_interrupt(process: &mut Process, host: &mut dyn HostIO, flags: [u64; 2], seconds: i64) -> Result<(), Errno> {
     let valid = flags.iter().all(|&flag| {
-        host.proc_validate_range(process.pid as i32, flag, 1, wasm_posix_shared::ProcessMemoryAccess::Write) == 0
+        host.proc_validate_range(process.pid as i32, flag, 1, kandelo_shared::ProcessMemoryAccess::Write) == 0
     });
     process.interrupt.flags = flags;
     let value = if valid { seconds.max(0).saturating_mul(SECOND) } else { 0 };
@@ -275,7 +275,7 @@ fn send(
 ) {
     let target = match timer {
         Timer::Real => {
-            let signal = wasm_posix_shared::signal::SIGALRM;
+            let signal = kandelo_shared::signal::SIGALRM;
             let (pid, uid) = (process.pid, process.real_uid());
             process.raise_signal_with_metadata(signal, 0, 0, pid, uid);
             process.pick_thread_for_shared_signal(signal)
@@ -374,7 +374,7 @@ mod tests {
     use crate::signal::SignalHandler;
     use crate::syscalls::{sys_alarm, sys_getitimer, sys_setitimer};
     use crate::test_fixtures::ClockHost;
-    use wasm_posix_shared::signal::{SIGALRM, SIGUSR1};
+    use kandelo_shared::signal::{SIGALRM, SIGUSR1};
 
     const MS: i64 = 1_000_000;
 

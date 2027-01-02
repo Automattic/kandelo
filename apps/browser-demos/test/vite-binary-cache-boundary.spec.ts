@@ -236,12 +236,12 @@ function writeProgramProjection(
   const registryStack = registryStackWithFixture(registryRoot);
   const environment = {
     ...process.env,
-    WASM_POSIX_DEPS_REGISTRY: registryStack,
+    KANDELO_DEPS_REGISTRY: registryStack,
   };
   // The source checkout deliberately rejects hand-authored cache identities.
   // Generate this synthetic registry through the same Rust manifest parser and
   // cache-key implementation that Vite rechecks before serving package bytes.
-  const preparedXtask = process.env.WASM_POSIX_XTASK_BIN;
+  const preparedXtask = process.env.KANDELO_XTASK_BIN;
   if (preparedXtask !== undefined) {
     // WHY: Portable CI workspaces carry the exact release checker but omit
     // Cargo fingerprints. Rebuilding it inside this 120-second browser test
@@ -277,7 +277,7 @@ function writeProgramProjection(
         [
           join(repoRoot, "scripts", "dev-shell.sh"),
           "env",
-          `WASM_POSIX_DEPS_REGISTRY=${registryStack}`,
+          `KANDELO_DEPS_REGISTRY=${registryStack}`,
           "cargo",
           ...cargoArgs,
         ],
@@ -302,7 +302,7 @@ function writeProgramProjection(
 }
 
 test("synthetic projections reuse an explicitly prepared checker and fail closed", () => {
-  const savedXtask = process.env.WASM_POSIX_XTASK_BIN;
+  const savedXtask = process.env.KANDELO_XTASK_BIN;
   const testRoot = mkdtempSync(join(tmpdir(), "kandelo-vite-projection-"));
   const checker = join(testRoot, "prepared-xtask.cjs");
   const marker = join(testRoot, "checker-args.json");
@@ -339,7 +339,7 @@ test("synthetic projections reuse an explicitly prepared checker and fail closed
       ].join("\n"),
     );
     chmodSync(checker, 0o755);
-    process.env.WASM_POSIX_XTASK_BIN = checker;
+    process.env.KANDELO_XTASK_BIN = checker;
 
     expect(writeProgramProjection(registryRoot, packageName)).toBe(cacheKey);
     expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(expectedArgs);
@@ -357,15 +357,15 @@ test("synthetic projections reuse an explicitly prepared checker and fail closed
   } finally {
     rmSync(testRoot, { recursive: true, force: true });
     if (savedXtask === undefined) {
-      delete process.env.WASM_POSIX_XTASK_BIN;
+      delete process.env.KANDELO_XTASK_BIN;
     } else {
-      process.env.WASM_POSIX_XTASK_BIN = savedXtask;
+      process.env.KANDELO_XTASK_BIN = savedXtask;
     }
   }
 });
 
 test("Vite dependency scanning does not require the package checker", async () => {
-  const savedXtask = process.env.WASM_POSIX_XTASK_BIN;
+  const savedXtask = process.env.KANDELO_XTASK_BIN;
   const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
   const testRoot = mkdtempSync(join(tmpdir(), "kandelo-vite-no-packages-"));
   const checker = join(testRoot, "unexpected-xtask");
@@ -384,7 +384,7 @@ test("Vite dependency scanning does not require the package checker", async () =
       ].join("\n"),
     );
     chmodSync(checker, 0o755);
-    process.env.WASM_POSIX_XTASK_BIN = checker;
+    process.env.KANDELO_XTASK_BIN = checker;
     process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
 
     server = await createServer({
@@ -412,9 +412,9 @@ test("Vite dependency scanning does not require the package checker", async () =
     await server?.close();
     rmSync(testRoot, { recursive: true, force: true });
     if (savedXtask === undefined) {
-      delete process.env.WASM_POSIX_XTASK_BIN;
+      delete process.env.KANDELO_XTASK_BIN;
     } else {
-      process.env.WASM_POSIX_XTASK_BIN = savedXtask;
+      process.env.KANDELO_XTASK_BIN = savedXtask;
     }
     if (savedNoHmr === undefined) {
       delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
@@ -425,8 +425,8 @@ test("Vite dependency scanning does not require the package checker", async () =
 });
 
 test("legacy-policy Vite loads optional globs before rejecting requested stale bytes", async ({ page }) => {
-  const savedPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
-  const savedSourceOnlyRoot = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+  const savedPolicy = process.env.KANDELO_RESOLUTION_POLICY;
+  const savedSourceOnlyRoot = process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
   const namespace = `vite-optional-${randomUUID()}`;
   const entryDirectory = generatedEntryDirectory(namespace);
   const entry = join(entryDirectory, "entry.ts");
@@ -442,8 +442,8 @@ test("legacy-policy Vite loads optional globs before rejecting requested stale b
     // This fixture tests the legacy mirror's deferred ABI rejection. The
     // SourceOnly policy correctly omits its unowned synthetic file instead;
     // that authority boundary is exercised by the SourceOnly fixtures below.
-    delete process.env.WASM_POSIX_RESOLUTION_POLICY;
-    delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    delete process.env.KANDELO_RESOLUTION_POLICY;
+    delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     server = await createServer({
       configFile: join(appRoot, "vite.config.ts"), root: appRoot,
       logLevel: "silent", server: { host: "127.0.0.1", port: 0, hmr: false },
@@ -465,22 +465,22 @@ test("legacy-policy Vite loads optional globs before rejecting requested stale b
     rmSync(entryDirectory, { recursive: true, force: true });
     rmSync(artifact, { force: true });
     if (savedPolicy === undefined) {
-      delete process.env.WASM_POSIX_RESOLUTION_POLICY;
+      delete process.env.KANDELO_RESOLUTION_POLICY;
     } else {
-      process.env.WASM_POSIX_RESOLUTION_POLICY = savedPolicy;
+      process.env.KANDELO_RESOLUTION_POLICY = savedPolicy;
     }
     if (savedSourceOnlyRoot === undefined) {
-      delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+      delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     } else {
-      process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
+      process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
     }
   }
 });
 
 test("SourceOnly Vite serves a verified snapshot after same-path replacement", async () => {
-  const savedPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
+  const savedPolicy = process.env.KANDELO_RESOLUTION_POLICY;
   const savedSourceOnlyRoot =
-    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
   const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
   const sourceOnlyRoot = realpathSync(
     mkdtempSync(join(tmpdir(), "kandelo-vite-source-only-")),
@@ -529,8 +529,8 @@ test("SourceOnly Vite serves a verified snapshot after same-path replacement", a
         `{ query: "?url", import: "default" });\n`,
     );
     expect(existsSync(absentDefaultMirror)).toBe(false);
-    process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
-    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot;
+    process.env.KANDELO_RESOLUTION_POLICY = "source-only-v1";
+    process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot;
     process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
 
     server = await createServer({
@@ -602,14 +602,14 @@ test("SourceOnly Vite serves a verified snapshot after same-path replacement", a
     rmSync(productionOutput, { recursive: true, force: true });
     rmSync(sourceOnlyRoot, { recursive: true, force: true });
     if (savedPolicy === undefined) {
-      delete process.env.WASM_POSIX_RESOLUTION_POLICY;
+      delete process.env.KANDELO_RESOLUTION_POLICY;
     } else {
-      process.env.WASM_POSIX_RESOLUTION_POLICY = savedPolicy;
+      process.env.KANDELO_RESOLUTION_POLICY = savedPolicy;
     }
     if (savedSourceOnlyRoot === undefined) {
-      delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+      delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     } else {
-      process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
+      process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
     }
     if (savedNoHmr === undefined) {
       delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
@@ -620,9 +620,9 @@ test("SourceOnly Vite serves a verified snapshot after same-path replacement", a
 });
 
 test("SourceOnly Vite does not fall back when an owned member is missing", async () => {
-  const savedPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
+  const savedPolicy = process.env.KANDELO_RESOLUTION_POLICY;
   const savedSourceOnlyRoot =
-    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
   const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
   const sourceOnlyRoot = realpathSync(
     mkdtempSync(join(tmpdir(), "kandelo-vite-source-only-missing-")),
@@ -647,8 +647,8 @@ test("SourceOnly Vite does not fall back when an owned member is missing", async
         "export default artifactUrl;\n",
     );
     rmSync(fixture.artifact);
-    process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
-    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot;
+    process.env.KANDELO_RESOLUTION_POLICY = "source-only-v1";
+    process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot;
     process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
 
     server = await createServer({
@@ -671,14 +671,14 @@ test("SourceOnly Vite does not fall back when an owned member is missing", async
     rmSync(defaultMirror, { force: true });
     rmSync(sourceOnlyRoot, { recursive: true, force: true });
     if (savedPolicy === undefined) {
-      delete process.env.WASM_POSIX_RESOLUTION_POLICY;
+      delete process.env.KANDELO_RESOLUTION_POLICY;
     } else {
-      process.env.WASM_POSIX_RESOLUTION_POLICY = savedPolicy;
+      process.env.KANDELO_RESOLUTION_POLICY = savedPolicy;
     }
     if (savedSourceOnlyRoot === undefined) {
-      delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+      delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     } else {
-      process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
+      process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
     }
     if (savedNoHmr === undefined) {
       delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
@@ -689,11 +689,11 @@ test("SourceOnly Vite does not fall back when an owned member is missing", async
 });
 
 test("Vite serves an approved bottle member without exposing its cache", async () => {
-  const savedRegistry = process.env.WASM_POSIX_DEPS_REGISTRY;
+  const savedRegistry = process.env.KANDELO_DEPS_REGISTRY;
   const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
-  const savedPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
+  const savedPolicy = process.env.KANDELO_RESOLUTION_POLICY;
   const savedSourceOnlyRoot =
-    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
   const testRoot = mkdtempSync(join(tmpdir(), "kandelo-vite-cache-boundary-"));
   const namespace = `vite-cache-boundary-${randomUUID()}`;
   const programCacheRoot = binaryProgramCacheRoot();
@@ -778,15 +778,15 @@ test("Vite serves an approved bottle member without exposing its cache", async (
       ].join("\n"),
     );
 
-    process.env.WASM_POSIX_DEPS_REGISTRY =
+    process.env.KANDELO_DEPS_REGISTRY =
       registryStackWithFixture(registryRoot);
     process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
     // This fixture is a registry bottle, which only the default policy
     // resolves. The suite itself runs under SourceOnly (the app's dev server
     // needs it), and this in-process server would otherwise inherit that
     // policy and correctly refuse the member as outside the projection.
-    delete process.env.WASM_POSIX_RESOLUTION_POLICY;
-    delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    delete process.env.KANDELO_RESOLUTION_POLICY;
+    delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     server = await createServer({
       configFile: join(appRoot, "vite.config.ts"),
       root: appRoot,
@@ -907,9 +907,9 @@ test("Vite serves an approved bottle member without exposing its cache", async (
     rmSync(privateRoot, { recursive: true, force: true });
     rmSync(testRoot, { recursive: true, force: true });
     if (savedRegistry === undefined) {
-      delete process.env.WASM_POSIX_DEPS_REGISTRY;
+      delete process.env.KANDELO_DEPS_REGISTRY;
     } else {
-      process.env.WASM_POSIX_DEPS_REGISTRY = savedRegistry;
+      process.env.KANDELO_DEPS_REGISTRY = savedRegistry;
     }
     if (savedNoHmr === undefined) {
       delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
@@ -917,14 +917,14 @@ test("Vite serves an approved bottle member without exposing its cache", async (
       process.env.KANDELO_BROWSER_TEST_NO_HMR = savedNoHmr;
     }
     if (savedPolicy === undefined) {
-      delete process.env.WASM_POSIX_RESOLUTION_POLICY;
+      delete process.env.KANDELO_RESOLUTION_POLICY;
     } else {
-      process.env.WASM_POSIX_RESOLUTION_POLICY = savedPolicy;
+      process.env.KANDELO_RESOLUTION_POLICY = savedPolicy;
     }
     if (savedSourceOnlyRoot === undefined) {
-      delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+      delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
     } else {
-      process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
+      process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = savedSourceOnlyRoot;
     }
   }
 });

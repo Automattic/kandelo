@@ -8,8 +8,8 @@ WebAssembly has no instruction that starts a thread. Every Kandelo thread exists
 
 **Guest `pthread_create` does work — this is not a missing API.** The full path is wired end to end:
 
-- musl's `pthread_create` calls `__clone`, which `libc/musl-overlay/src/thread/wasm32posix/clone.c` routes to the `kernel_clone` wasm import (16-byte-realigning the child stack pointer, because wasm codegen assumes that alignment at function entry).
-- `libc/musl-overlay/src/thread/wasm32posix/__set_thread_area.c` returns 0, which is what makes `__init_tp()` set `libc.can_do_threads = 1`.
+- musl's `pthread_create` calls `__clone`, which `libc/musl-overlay/src/thread/wasm32-kandelo/clone.c` routes to the `kernel_clone` wasm import (16-byte-realigning the child stack pointer, because wasm codegen assumes that alignment at function entry).
+- `libc/musl-overlay/src/thread/wasm32-kandelo/__set_thread_area.c` returns 0, which is what makes `__init_tp()` set `libc.can_do_threads = 1`.
 - The import posts `SYS_CLONE` to the caller's channel. The kernel (`crates/runtime-core/src/thread_create.rs`) reads the request, checks it (`CLONE_VM|CLONE_THREAD`), gives the thread its TID and its slot in memory, and the host (`host/src/kernel/thread-workers.ts`, on Node and in browsers) spawns the thread worker (`centralizedThreadWorkerMain` in `host/src/program/main.ts`, with its own syscall channel and TLS block), which calls the program's export `__kandelo_thread_start`. That is libc's: it sets the stack pointer, the thread-local variables and the thread pointer, and calls the thread function.
 
 Repository programs call `pthread_create` directly (`programs/fork-from-thread.c`, `programs/posix-timer-thread.c`, `examples/pthread-normal-exit.c`), musl's own `timer_create` overlay uses it internally, MariaDB runs 5 threads, and the sortix `basic/pthread/pthread_create` conformance test passes on Node.
@@ -24,8 +24,8 @@ Stock musl implements `pthread_cancel` with `SIGCANCEL` plus an architecture-spe
 
 **That mechanism was replaced, not left absent.** Kandelo implements *deferred* cancellation — cancellation delivered at cancellation points — and it works:
 
-- `libc/musl-overlay/src/thread/wasm32posix/pthread_cancel.c` provides `pthread_cancel`, `__cancel`, `__testcancel`, `__syscall_cp_cancel_preflight`, `__syscall_cp_check`, and `__syscall_cp_cancel_wake_allowed`. It reuses musl's existing atomic per-thread `pthread_t->cancel` field as the pending-cancel flag.
-- `libc/musl-overlay/src/thread/wasm32posix/pthread_testcancel.c` drops stock musl's weak `__testcancel` dummy, which wasm-ld could otherwise pull out of the archive ahead of the strong definition — that archive-ordering accident silently disabled cancellation before it was fixed.
+- `libc/musl-overlay/src/thread/wasm32-kandelo/pthread_cancel.c` provides `pthread_cancel`, `__cancel`, `__testcancel`, `__syscall_cp_cancel_preflight`, `__syscall_cp_check`, and `__syscall_cp_cancel_wake_allowed`. It reuses musl's existing atomic per-thread `pthread_t->cancel` field as the pending-cancel flag.
+- `libc/musl-overlay/src/thread/wasm32-kandelo/pthread_testcancel.c` drops stock musl's weak `__testcancel` dummy, which wasm-ld could otherwise pull out of the archive ahead of the strong definition — that archive-ordering accident silently disabled cancellation before it was fixed.
 - `libc/glue/channel_syscall.c::__syscall_cp` calls the preflight before the blocking dispatch and `__syscall_cp_check(r)` after it, handling all three cancel states the way the stock assembly does: ENABLE exits through `pthread_exit(PTHREAD_CANCELED)`, MASKED synthesizes `-ECANCELED` so a condition wait can reacquire its mutex first, DISABLE leaves the operation live.
 - `SYS_THREAD_CANCEL` (415, `crates/shared/src/lib.rs`) has the kernel wake a target already blocked in a cancellation point, but only when that exact request advertised `REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED` — so a target in `PTHREAD_CANCEL_DISABLE` keeps its operation and its deadline intact while the cancel stays pending.
 

@@ -44,15 +44,15 @@ for package in libiconv gzip wget; do
     # activate.sh leaves an already-present SDK path in place, so curl stays
     # a deliberately unavailable network transport in these recipes.
     PATH="$test_root/bin:$REPO_ROOT/sdk/bin:$PATH" \
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-        WASM_POSIX_DEP_SOURCE_ARCHIVE="$test_root/source.archive" \
-        WASM_POSIX_DEP_SOURCE_DIR="$test_root/source" \
-        WASM_POSIX_DEP_WORK_DIR="$test_root/$package-work" \
-        WASM_POSIX_DEP_OUT_DIR="$test_root/$package-out" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-        WASM_POSIX_DEP_OPENSSL_DIR="$test_root/openssl" \
-        WASM_POSIX_DEP_ZLIB_DIR="$test_root/zlib" \
-        WASM_POSIX_SYSROOT="$test_root/sysroot" \
+        KANDELO_RESOLUTION_POLICY=source-only-v1 \
+        KANDELO_DEP_SOURCE_ARCHIVE="$test_root/source.archive" \
+        KANDELO_DEP_SOURCE_DIR="$test_root/source" \
+        KANDELO_DEP_WORK_DIR="$test_root/$package-work" \
+        KANDELO_DEP_OUT_DIR="$test_root/$package-out" \
+        KANDELO_DEP_TARGET_ARCH=wasm32 \
+        KANDELO_DEP_OPENSSL_DIR="$test_root/openssl" \
+        KANDELO_DEP_ZLIB_DIR="$test_root/zlib" \
+        KANDELO_SYSROOT="$test_root/sysroot" \
         GNU_RECIPE_NETWORK_SENTINEL="$test_root/$package-network" \
         GNU_RECIPE_CONFIGURE_SENTINEL="$test_root/$package-configure" \
         bash "$REPO_ROOT/packages/registry/$package/build-$package.sh" \

@@ -11,7 +11,7 @@ use runtime_core::zip::{self, ZipEntry};
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 thread_local! {
     /// How many more bytes this thread gets.

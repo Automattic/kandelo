@@ -23,7 +23,7 @@ trap 'rm -rf -- "$temporary"' EXIT
     -I="$work/release-src/runtime/phobos" \
     -I="$work/ldc-build/import" \
     -defaultlib=phobos2-ldc,druntime-ldc,kandelo-continuation "-L-L$work/runtime-build/lib" \
-    -gcc=wasm32posix-cc -Xcc=-pthread -of="$temporary/program.wasm" "$@"
+    -gcc=wasm32-kandelo-cc -Xcc=-pthread -of="$temporary/program.wasm" "$@"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$temporary/program.wasm" -o "$temporary/guest.wasm"
 abi_contract_stamp_prepare
 abi_contract_stamp "$temporary/guest.wasm"

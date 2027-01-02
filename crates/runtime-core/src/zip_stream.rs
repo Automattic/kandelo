@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::block_source::BlockSource;
 use crate::zip::{METHOD_DEFLATE, METHOD_STORE, METHOD_ZSTD, ZipEntry};

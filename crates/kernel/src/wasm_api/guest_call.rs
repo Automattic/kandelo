@@ -14,10 +14,10 @@ use crate::wait_queue::{WaitKind, WaiterId, WakeSource};
 /// `kernel_handle_channel` puts it, and `EAGAIN` is always the program's. A
 /// call that has to wait is `PARKED_ERRNO`. See `serve_call` for the rest.
 pub(super) fn serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
-    use wasm_posix_shared::abi::serve_call::*;
-    use wasm_posix_shared::channel::*;
-    use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
-    use wasm_posix_shared::settled::NOT_SHARED;
+    use kandelo_shared::abi::serve_call::*;
+    use kandelo_shared::channel::*;
+    use kandelo_shared::wait_completion_wire::PARKED_ERRNO;
+    use kandelo_shared::settled::NOT_SHARED;
     if scratch_ptr == 0 || capacity as usize != MIN_CHANNEL_SIZE {
         return -(Errno::EINVAL as i32);
     }
@@ -64,7 +64,7 @@ pub(super) fn serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, 
     let mut caught = 0;
     if signals && signal_dequeue_has_work(pid, tid, true) != 0 {
         let record = (scratch_ptr + SIG_BASE) as *mut u8;
-        caught = kernel_dequeue_signal(pid, tid, record, wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES);
+        caught = kernel_dequeue_signal(pid, tid, record, kandelo_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES);
         if let Some(ended) = ended() {
             return ended;
         }
@@ -103,12 +103,12 @@ fn cancel_point(pid: u32, tid: u32, generation: u64) {
 /// The call whose signal was just caught did something, and must not be made
 /// again for `SA_RESTART`. `record` is the delivery record.
 pub(super) fn keep_answer(pid: u32, tid: u32, record: *mut u8) {
-    use wasm_posix_shared::channel::{SIG_BASE, SIG_FLAGS};
+    use kandelo_shared::channel::{SIG_BASE, SIG_FLAGS};
     let _ = kernel_signal_suppress_restart(pid, tid);
     // SAFETY: a whole record is there.
     unsafe {
         let flags = record.add(SIG_FLAGS - SIG_BASE).cast::<u32>();
-        flags.write_unaligned((u32::from_le(flags.read_unaligned()) & !wasm_posix_shared::signal::SA_RESTART).to_le());
+        flags.write_unaligned((u32::from_le(flags.read_unaligned()) & !kandelo_shared::signal::SA_RESTART).to_le());
     }
 }
 
@@ -124,7 +124,7 @@ fn refuse(error: Errno) -> ChannelDispatchOutcome {
 /// The error a program gets for `errno`: a caller that does not want to wait
 /// gets `EAGAIN`.
 pub(super) fn answer(errno: u32) -> u32 {
-    if errno == wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO { Errno::EAGAIN as u32 } else { errno }
+    if errno == kandelo_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO { Errno::EAGAIN as u32 } else { errno }
 }
 
 fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
@@ -148,7 +148,7 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
         Ok(None) | Err(_) if written > 0 => ChannelDispatchOutcome::narrow(written),
         Ok(None) => outcome,
         Ok(Some(generation)) => {
-            let parked = wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
+            let parked = kandelo_shared::wait_completion_wire::PARKED_ERRNO;
             ChannelDispatchOutcome {
                 channel_result: generation as i64,
                 channel_errno: parked,
@@ -231,7 +231,7 @@ fn release_pin(pid: u32, tid: u32, token: i64) {
 
 /// Nanoseconds until `seconds` and `nanoseconds` on the real-time clock.
 fn until_realtime((seconds, nanoseconds): (i64, i64)) -> Result<i64, Errno> {
-    let (now, part) = HostIO::host_clock_gettime(&mut WasmHostIO, wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    let (now, part) = HostIO::host_clock_gettime(&mut WasmHostIO, kandelo_shared::clock::CLOCK_REALTIME)?;
     let left = seconds.saturating_sub(now).saturating_mul(1_000_000_000);
     Ok(left.saturating_add(nanoseconds.saturating_sub(part)).max(0))
 }

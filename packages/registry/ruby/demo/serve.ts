@@ -30,7 +30,7 @@ async function main() {
     // Pass through CLI args after serve.ts
     const rubyArgs = process.argv.slice(2);
     if (rubyArgs.length === 0) {
-        rubyArgs.push("-e", 'puts "Ruby #{RUBY_VERSION} on wasm32-posix-kernel"');
+        rubyArgs.push("-e", 'puts "Ruby #{RUBY_VERSION} on Kandelo"');
     }
     const argv = ["ruby", ...rubyArgs];
 

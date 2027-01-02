@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build GNU nano 8.0 for wasm32-posix-kernel.
+# Build GNU nano 8.0 for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # Consumes ncurses from the package resolver when invoked as a sealed build.
 #
 # Output: packages/registry/nano/bin/nano.wasm for a direct build, or the
-# resolver-owned WASM_POSIX_DEP_OUT_DIR.
+# resolver-owned KANDELO_DEP_OUT_DIR.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -19,11 +19,11 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/nano-src"
 BIN_DIR="$WORK_DIR/bin"
 # Explicit env wins; else the in-tree sysroot. Matches build-curl.sh:49.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-NANO_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+NANO_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-nano-source"
 
 # Always use this worktree's SDK wrappers. A resolver/Formula caller owns the
@@ -31,14 +31,14 @@ SOURCE_MARKER="$SRC_DIR/.kandelo-nano-source"
 # Nano's required fork instrumentation policy explicitly.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -47,14 +47,14 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve ncurses via the dep cache ---
 # Env-var short-circuit lets another resolver run pass the prefix in
 # directly without re-invoking cargo.
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
         echo "ERROR: Nano SourceOnly requires resolver-provided ncurses" >&2
         exit 2
     fi
@@ -157,7 +157,7 @@ if [ ! -f Makefile ]; then
     export NCURSESW_CFLAGS="-I${NCURSES_PREFIX}/include"
     export NCURSESW_LIBS="-L${NCURSES_PREFIX}/lib -lncursesw -ltinfow"
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         --disable-browser \
         --disable-speller \

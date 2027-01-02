@@ -34,19 +34,19 @@ netsurf_library_setup() {
     NETSURF_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
     NETSURF_SRC_DIR="$NETSURF_WORK_DIR/$NETSURF_LIB_NAME-src"
     NETSURF_STAGE_DIR="$NETSURF_WORK_DIR/$NETSURF_LIB_NAME-stage"
-    NETSURF_LIB_VERSION="$WASM_POSIX_DEP_VERSION"
-    NETSURF_INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$script_dir/$NETSURF_LIB_NAME-install}"
-    NETSURF_SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-    NETSURF_SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-    NETSURF_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:-}"
+    NETSURF_LIB_VERSION="$KANDELO_DEP_VERSION"
+    NETSURF_INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$script_dir/$NETSURF_LIB_NAME-install}"
+    NETSURF_SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+    NETSURF_SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+    NETSURF_PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:-}"
 
     # Worktree-local SDK on PATH (no global npm link required).
     # shellcheck source=/dev/null
     source "$NETSURF_REPO_ROOT/sdk/activate.sh"
-    export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$NETSURF_REPO_ROOT/sysroot}"
+    export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$NETSURF_REPO_ROOT/sysroot}"
 
     local tool
-    for tool in wasm32posix-cc wasm32posix-ar wasm32posix-pkg-config make perl cc; do
+    for tool in wasm32-kandelo-cc wasm32-kandelo-ar wasm32-kandelo-pkg-config make perl cc; do
         if ! command -v "$tool" &>/dev/null; then
             echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
             return 1
@@ -55,17 +55,17 @@ netsurf_library_setup() {
 
     # The build system itself is a source-kind dependency: makefile fragments
     # that are read at build time and contribute nothing to the output.
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
         NETSURF_BUILDSYSTEM_DIR="$(
             kandelo_package_source_dependency_dir netsurf-buildsystem-source
         )" || return
     else
-        NETSURF_BUILDSYSTEM_DIR="${WASM_POSIX_DEP_NETSURF_BUILDSYSTEM_SOURCE_SRC_DIR:-}"
+        NETSURF_BUILDSYSTEM_DIR="${KANDELO_DEP_NETSURF_BUILDSYSTEM_SOURCE_SRC_DIR:-}"
     fi
     if [ ! -f "$NETSURF_BUILDSYSTEM_DIR/makefiles/Makefile.tools" ]; then
         echo "ERROR: $NETSURF_LIB_NAME needs the netsurf-buildsystem-source tree;" >&2
         echo "       build through 'cargo xtask build-deps resolve $NETSURF_LIB_NAME'" >&2
-        echo "       or set WASM_POSIX_DEP_NETSURF_BUILDSYSTEM_SOURCE_SRC_DIR." >&2
+        echo "       or set KANDELO_DEP_NETSURF_BUILDSYSTEM_SOURCE_SRC_DIR." >&2
         return 1
     fi
 }
@@ -79,7 +79,7 @@ netsurf_library_require_dep() {
     local witness="$2"
     local key variable prefix
     key="$(printf '%s' "${package//-/_}" | tr '[:lower:]' '[:upper:]')"
-    variable="WASM_POSIX_DEP_${key}_DIR"
+    variable="KANDELO_DEP_${key}_DIR"
     prefix="$(printenv "$variable" 2>/dev/null || true)"
     if [ -z "$prefix" ] || [ ! -f "$prefix/$witness" ]; then
         echo "ERROR: $NETSURF_LIB_NAME needs $package ($variable/$witness);" >&2
@@ -106,7 +106,7 @@ netsurf_library_stage_source() {
     if [ ! -d "$NETSURF_SRC_DIR" ]; then
         echo "==> Staging verified $NETSURF_LIB_NAME $NETSURF_LIB_VERSION source..."
         kandelo_package_stage_verified_source "$NETSURF_LIB_NAME" "$NETSURF_SRC_DIR" \
-            "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$NETSURF_SOURCE_URL" \
+            "${KANDELO_DEP_SOURCE_DIR:-}" "$NETSURF_SOURCE_URL" \
             "$NETSURF_SOURCE_SHA256" "$NETSURF_WORK_DIR" || return
         printf '%s\n' "$expected" >"$marker"
     fi
@@ -128,7 +128,7 @@ netsurf_library_stage_source() {
 # Runs upstream's `make install` into a private staging root.
 netsurf_library_make_install() {
     local host build
-    host="$(wasm32posix-cc -dumpmachine)" || return
+    host="$(wasm32-kandelo-cc -dumpmachine)" || return
     build="$(cc -dumpmachine)" || return
 
     rm -rf "$NETSURF_STAGE_DIR"
@@ -159,8 +159,8 @@ netsurf_library_make_install() {
     CFLAGS="-Wno-error" \
     make -C "$NETSURF_SRC_DIR" \
         HOST="$host" BUILD="$build" \
-        CC=wasm32posix-cc AR=wasm32posix-ar BUILD_CC=cc \
-        PKGCONFIG=wasm32posix-pkg-config \
+        CC=wasm32-kandelo-cc AR=wasm32-kandelo-ar BUILD_CC=cc \
+        PKGCONFIG=wasm32-kandelo-pkg-config \
         NSSHARED="$NETSURF_BUILDSYSTEM_DIR" \
         PREFIX=/usr DESTDIR="$NETSURF_STAGE_DIR" \
         COMPONENT_TYPE=lib-static VARIANT=release \

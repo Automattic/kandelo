@@ -19,13 +19,13 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 1.13.2=2025-11-20)"
 
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<EOF
 {
-  "files": [{"from": "${WASM_POSIX_DEP_NINJA_DIR:?}/ninja.wasm", "to": "/usr/bin/ninja"}],
+  "files": [{"from": "${KANDELO_DEP_NINJA_DIR:?}/ninja.wasm", "to": "/usr/bin/ninja"}],
   "commands": [{"name": "ninja", "path": "/usr/bin/ninja", "stream": "stderr"}]
 }
 EOF

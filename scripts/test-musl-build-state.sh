@@ -7,7 +7,7 @@ test_root="$(mktemp -d)"
 trap 'rm -rf "$test_root"' EXIT
 fail() { echo "test-musl-build-state: $*" >&2; exit 1; }
 
-for arch in wasm32posix wasm64posix; do
+for arch in wasm32-kandelo wasm64-kandelo; do
     sysroot="$test_root/$arch"
     mkdir -p "$sysroot/lib" "$sysroot/include/bits"
     for path in lib/libc.a lib/crt1.o lib/crti.o lib/crtn.o \
@@ -56,13 +56,13 @@ fingerprint() {
     kandelo_musl_input_hash "$input_repo" "$1" \
         "$LLVM_BIN/clang" "$test_root/plugin"
 }
-initial="$(fingerprint wasm32posix)"
+initial="$(fingerprint wasm32-kandelo)"
 touch "$input_repo/libc/glue/fixture"
-[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'mtime invalidated source fingerprint'
+[ "$initial" = "$(fingerprint wasm32-kandelo)" ] || fail 'mtime invalidated source fingerprint'
 mkdir -p "$input_repo/libc/musl/obj"
 printf 'unrelated build output\n' > "$input_repo/libc/musl/obj/fixture.o"
-[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'build output invalidated source fingerprint'
-[ "$initial" != "$(fingerprint wasm64posix)" ] || fail 'architectures share a fingerprint'
+[ "$initial" = "$(fingerprint wasm32-kandelo)" ] || fail 'build output invalidated source fingerprint'
+[ "$initial" != "$(fingerprint wasm64-kandelo)" ] || fail 'architectures share a fingerprint'
 # The GL driver is its own sysroot layer (scripts/build-gl-driver.sh), so
 # its inputs must not move the libc key: a driver edit would rebuild libc.
 for path in crates/kandelo-gl/build-archive.sh crates/kandelo-glsl/src/lib.rs \
@@ -70,11 +70,11 @@ for path in crates/kandelo-gl/build-archive.sh crates/kandelo-glsl/src/lib.rs \
     scripts/build-gl-driver.sh; do
     mkdir -p "$input_repo/$(dirname "$path")"
     printf 'GL input %s\n' "$path" > "$input_repo/$path"
-    [ "$initial" = "$(fingerprint wasm32posix)" ] || fail "GL driver input $path moved the libc fingerprint"
+    [ "$initial" = "$(fingerprint wasm32-kandelo)" ] || fail "GL driver input $path moved the libc fingerprint"
 done
 printf 'changed glue\n' > "$input_repo/libc/glue/fixture"
-changed="$(fingerprint wasm32posix)"
+changed="$(fingerprint wasm32-kandelo)"
 [ "$initial" != "$changed" ] || fail 'changed source bytes retained the fingerprint'
 printf 'changed plugin bytes\n' > "$test_root/plugin"
-[ "$changed" != "$(fingerprint wasm32posix)" ] || fail 'changed compiler plugin retained the fingerprint'
+[ "$changed" != "$(fingerprint wasm32-kandelo)" ] || fail 'changed compiler plugin retained the fingerprint'
 echo 'test-musl-build-state: ok'

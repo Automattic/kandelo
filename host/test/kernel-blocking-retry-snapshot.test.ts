@@ -30,7 +30,7 @@ const CHANNEL_SYSCALL_SOURCE = readFileSync(
 // syscall_cp.c, apart from pthread_cancel itself (see that file).
 const SYSCALL_CP_SOURCE = readFileSync(
   new URL(
-    "../../libc/musl-overlay/src/thread/wasm32posix/syscall_cp.c",
+    "../../libc/musl-overlay/src/thread/wasm32-kandelo/syscall_cp.c",
     import.meta.url,
   ),
   "utf8",

@@ -5,7 +5,7 @@ kind = "library"
 
 name = "pixman"
 # pixman is meson-only since 0.43, so the port builds through upstream's
-# meson build with the SDK cross file (sdk/meson/wasm32posix.ini).
+# meson build with the SDK cross file (sdk/meson/wasm32-kandelo.ini).
 version = "0.46.4"
 kernel_abi = 17
 depends_on = []

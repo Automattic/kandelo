@@ -15,7 +15,7 @@
 
 use crate::process::ProcessState;
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {

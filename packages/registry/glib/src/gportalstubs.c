@@ -2,7 +2,7 @@
  *
  * gappinfo.c, gdesktopappinfo.c and glocalfile.c reference these four
  * functions behind `glib_should_use_portal ()`, which is always FALSE
- * on wasm32-posix-kernel (no sandbox marker file, no portal service).
+ * on Kandelo (no sandbox marker file, no portal service).
  * The upstream implementations live in gopenuriportal.c /
  * gdocumentportal.c / gtrashportal.c and require GDBus, which PR21
  * excludes (a session dbus daemon lands in PR22). Replacing the

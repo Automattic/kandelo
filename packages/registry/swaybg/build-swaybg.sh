@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Build swaybg for wasm32-posix-kernel.
+# Build swaybg for Kandelo.
 #
 # swaybg is meson-only, so the port builds through upstream's meson build
-# with the SDK cross file (sdk/meson/wasm32posix.ini), which links each
+# with the SDK cross file (sdk/meson/wasm32-kandelo.ini), which links each
 # executable through the SDK's strict link contract.
 #
 # Honors the dep-resolver build-script contract (see
@@ -11,11 +11,11 @@
 # `cargo xtask build-deps resolve swaybg`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
 
 set -euo pipefail
 
@@ -28,18 +28,18 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/swaybg-src"
 
-SWAYBG_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/swaybg-install}"
+SWAYBG_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/swaybg-install}"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/swaybg-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve swaybg)}"
+DEP_PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve swaybg)}"
 # In a cross build meson resolves the native wayland-scanner with the
 # build machine's pkg-config and build.pkg_config_path.
 if ! pkg-config --atleast-version=1.20.0 wayland-scanner; then
@@ -58,7 +58,7 @@ kandelo_package_stage_primary_source swaybg "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DI
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: swaybg resolver output directory must start empty" >&2
         exit 1
@@ -85,11 +85,11 @@ ninja -C "$BUILD_DIR" swaybg
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
     # Match the manifest's auto policy: linked dependencies, not just swaybg's
     # own source, determine whether the executable needs fork continuation hooks.
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 cp "$BUILD_DIR/swaybg" "$BUILD_DIR/swaybg.wasm"

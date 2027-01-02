@@ -7,7 +7,7 @@ index 729fb18..fe11f82 100644
    COMMONFLAGS += -pthread
 +else ifeq ($(platform),kandelo)
 +  OUTNAME := libdosbox_pure.a
-+  CXX     := wasm32posix-c++
++  CXX     := wasm32-kandelo-c++
 +  AR      := llvm-ar
 +  COMMONFLAGS += -DDISABLE_DYNAREC=1 -DDBP_KANDELO=1
 +  CPUFLAGS :=

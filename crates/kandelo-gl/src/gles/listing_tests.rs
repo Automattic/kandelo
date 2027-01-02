@@ -28,7 +28,7 @@ use kgpu_stream::{
 };
 use std::vec;
 use std::vec::Vec;
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::kgpu::{
     BoCreatePayload, BufferSpec, CompletionKind, Extent, KGPU_ACCESS_BO, SubmissionHeader, SubmissionKind,
     encode_submission,
 };

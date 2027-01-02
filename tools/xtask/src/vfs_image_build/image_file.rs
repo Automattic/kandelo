@@ -11,7 +11,7 @@ use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::{NamedTempFile, TempPath};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 /// What a compressed image may expand to: the limit of the browser's stager.

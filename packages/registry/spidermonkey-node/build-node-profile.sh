@@ -4,35 +4,35 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
-: "${WASM_POSIX_DEP_WORK_DIR:?build through the normal package resolver}"
-: "${WASM_POSIX_DEP_OUT_DIR:?build through the normal package resolver}"
-: "${WASM_POSIX_DEP_SPIDERMONKEY_CORE_DIR:?declare the actual SpiderMonkey core}"
-: "${WASM_POSIX_DEP_V8_TRACING_DIR:?declare portable platform and tracing support}"
-: "${WASM_POSIX_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
-: "${WASM_POSIX_DEP_NODE_LIBUV_DIR:?declare the node-libuv dependency}"
-: "${WASM_POSIX_DEP_NODE_LIBFFI_DIR:?declare the pinned Node libffi target}"
-: "${WASM_POSIX_DEP_NODE_OPENSSL_DIR:?declare the separately built Node OpenSSL}"
-: "${WASM_POSIX_DEP_NODE_ICU_DIR:?declare the separately built Node ICU}"
-: "${WASM_POSIX_DEP_NODE_CARES_DIR:?declare the separately built Node c-ares}"
-: "${WASM_POSIX_DEP_NODE_BROTLI_DIR:?declare the separately built Node Brotli}"
-: "${WASM_POSIX_DEP_NODE_NGHTTP2_DIR:?declare the separately built Node nghttp2}"
-: "${WASM_POSIX_DEP_NODE_SIMDJSON_DIR:?declare the separately built Node simdjson}"
-: "${WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR:?declare typed FFI adapter linkage}"
-: "${WASM_POSIX_DEP_NODE_AMARO_DIR:?declare the actual native Amaro provider}"
-: "${WASM_POSIX_DEP_NODE_UNDICI_LLHTTP_DIR:?declare the exact Undici native parser provider}"
-PACKAGE_NAME="${WASM_POSIX_DEP_NAME:?resolver must identify the package}"
+: "${KANDELO_DEP_WORK_DIR:?build through the normal package resolver}"
+: "${KANDELO_DEP_OUT_DIR:?build through the normal package resolver}"
+: "${KANDELO_DEP_SPIDERMONKEY_CORE_DIR:?declare the actual SpiderMonkey core}"
+: "${KANDELO_DEP_V8_TRACING_DIR:?declare portable platform and tracing support}"
+: "${KANDELO_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
+: "${KANDELO_DEP_NODE_LIBUV_DIR:?declare the node-libuv dependency}"
+: "${KANDELO_DEP_NODE_LIBFFI_DIR:?declare the pinned Node libffi target}"
+: "${KANDELO_DEP_NODE_OPENSSL_DIR:?declare the separately built Node OpenSSL}"
+: "${KANDELO_DEP_NODE_ICU_DIR:?declare the separately built Node ICU}"
+: "${KANDELO_DEP_NODE_CARES_DIR:?declare the separately built Node c-ares}"
+: "${KANDELO_DEP_NODE_BROTLI_DIR:?declare the separately built Node Brotli}"
+: "${KANDELO_DEP_NODE_NGHTTP2_DIR:?declare the separately built Node nghttp2}"
+: "${KANDELO_DEP_NODE_SIMDJSON_DIR:?declare the separately built Node simdjson}"
+: "${KANDELO_DEP_KANDELO_FFI_ADAPTER_DIR:?declare typed FFI adapter linkage}"
+: "${KANDELO_DEP_NODE_AMARO_DIR:?declare the actual native Amaro provider}"
+: "${KANDELO_DEP_NODE_UNDICI_LLHTTP_DIR:?declare the exact Undici native parser provider}"
+PACKAGE_NAME="${KANDELO_DEP_NAME:?resolver must identify the package}"
 [ "$#" = 0 ] || { echo "ERROR: unexpected internal Node build argument" >&2; exit 2; }
 OUTPUT_NAME=node.wasm
-if [ "${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}" != wasm32 ]; then
+if [ "${KANDELO_DEP_TARGET_ARCH:-wasm32}" != wasm32 ]; then
     echo "ERROR: the approved initial Node target is wasm32." >&2
     exit 2
 fi
 
 # The package entrypoint builds the internal bridge and prepares this overlay once.
 ENGINE_CONFIGURATION="${KANDELO_NODE_ENGINE_CONFIGURATION:?internal engine configuration}"
-NODE_SOURCE="$WASM_POSIX_DEP_WORK_DIR/node-source"
+NODE_SOURCE="$KANDELO_DEP_WORK_DIR/node-source"
 if [ ! -d "$NODE_SOURCE" ]; then
-    kandelo_package_stage_source_dependency node-core-source "$NODE_SOURCE" "$WASM_POSIX_DEP_WORK_DIR"
+    kandelo_package_stage_source_dependency node-core-source "$NODE_SOURCE" "$KANDELO_DEP_WORK_DIR"
 fi
 for patch_file in "$SCRIPT_DIR"/patches/*.patch; do
     patch --batch -p1 -F0 -d "$NODE_SOURCE" < "$patch_file"
@@ -41,25 +41,25 @@ for patch_file in "$REPO_ROOT/packages/registry/spidermonkey-node/bridge/native-
     patch --batch -p1 -F0 -d "$NODE_SOURCE" < "$patch_file"
 done
 
-AMARO_CONFIGURATION="$WASM_POSIX_DEP_WORK_DIR/native-amaro-configuration"
+AMARO_CONFIGURATION="$KANDELO_DEP_WORK_DIR/native-amaro-configuration"
 python3 "$SCRIPT_DIR/prepare-native-amaro.py" --source "$NODE_SOURCE" \
-    --provider "$WASM_POSIX_DEP_NODE_AMARO_DIR" --adapter "$SCRIPT_DIR/node_amaro.cc" \
+    --provider "$KANDELO_DEP_NODE_AMARO_DIR" --adapter "$SCRIPT_DIR/node_amaro.cc" \
     --output "$AMARO_CONFIGURATION"
-UNDICI_CONFIGURATION="$WASM_POSIX_DEP_WORK_DIR/native-undici-configuration"
+UNDICI_CONFIGURATION="$KANDELO_DEP_WORK_DIR/native-undici-configuration"
 python3 "$SCRIPT_DIR/prepare-native-undici.py" --source "$NODE_SOURCE" \
-    --provider "$WASM_POSIX_DEP_NODE_UNDICI_LLHTTP_DIR" --adapter "$SCRIPT_DIR/node_undici_llhttp.cc" \
+    --provider "$KANDELO_DEP_NODE_UNDICI_LLHTTP_DIR" --adapter "$SCRIPT_DIR/node_undici_llhttp.cc" \
     --output "$UNDICI_CONFIGURATION"
 UNDICI_LINK_FLAGS=""
 while IFS= read -r flag; do UNDICI_LINK_FLAGS+=" $flag"; done < "$UNDICI_CONFIGURATION/link-flags.txt"
 AMARO_LINK_FLAGS=""
 while IFS= read -r flag; do AMARO_LINK_FLAGS+=" $flag"; done < "$AMARO_CONFIGURATION/link-flags.txt"
 
-export CC="wasm32posix-cc -D__kandelo__=1" CXX="wasm32posix-c++ -D__kandelo__=1"
-export AR=wasm32posix-ar RANLIB=wasm32posix-ranlib
+export CC="wasm32-kandelo-cc -D__kandelo__=1" CXX="wasm32-kandelo-c++ -D__kandelo__=1"
+export AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib
 export CC_host="${HOST_CC:-cc}" CXX_host="${HOST_CXX:-c++}"
 export CFLAGS="${CFLAGS:-} -DUV_PLATFORM_KANDELO=1"
 # Node's upstream sources consume only the bridge and portable SDK headers.
-export CXXFLAGS="${CXXFLAGS:-} -DUV_PLATFORM_KANDELO=1 -DV8_PLATFORM_KANDELO=1 -ferror-limit=0 -nostdinc++ -isystem $WASM_POSIX_DEP_LIBCXX_DIR/include/c++/v1 -isystem $WASM_POSIX_SYSROOT/include/kandelo-node-engine -isystem $WASM_POSIX_SYSROOT/include"
+export CXXFLAGS="${CXXFLAGS:-} -DUV_PLATFORM_KANDELO=1 -DV8_PLATFORM_KANDELO=1 -ferror-limit=0 -nostdinc++ -isystem $KANDELO_DEP_LIBCXX_DIR/include/c++/v1 -isystem $KANDELO_SYSROOT/include/kandelo-node-engine -isystem $KANDELO_SYSROOT/include"
 # libmozjs-153 embeds SpiderMonkey's own ICU 78.3, which defines the same
 # versioned ICU symbols as Node's and has smaller data without the legacy
 # converters behind TextDecoder. wasm-ld takes each symbol from the first
@@ -68,7 +68,7 @@ export CXXFLAGS="${CXXFLAGS:-} -DUV_PLATFORM_KANDELO=1 -DV8_PLATFORM_KANDELO=1 -
 # both Node and SpiderMonkey. --with-intl=system-icu appends ICU after the
 # engine instead, so name Node's ICU here, where the link places LDFLAGS,
 # ahead of the engine libraries.
-ICU_LINK_FLAGS=" -L$WASM_POSIX_DEP_NODE_ICU_DIR/lib -licui18n -licuuc -licudata"
+ICU_LINK_FLAGS=" -L$KANDELO_DEP_NODE_ICU_DIR/lib -licui18n -licuuc -licudata"
 # Node's js_native_api.h, on __wasm__, declares every N-API function with
 # __import_module__("napi"), so an addon built against the stock headers
 # imports napi.* rather than env.*. The loader binds a side module's
@@ -89,33 +89,33 @@ export LDFLAGS="${LDFLAGS:-} -Wl,--error-limit=0$ICU_LINK_FLAGS$AMARO_LINK_FLAGS
 # zstd and zlib would skip upstream tests, stop tracking zstd memory or
 # change process.versions.zlib.
 export PKG_CONFIG="pkg-config --static"
-export PKG_CONFIG_LIBDIR="$ENGINE_CONFIGURATION:$WASM_POSIX_DEP_NODE_LIBUV_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_LIBFFI_DIR/lib/pkgconfig:$WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR/lib/pkgconfig:$WASM_POSIX_DEP_NODE_ICU_DIR/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$ENGINE_CONFIGURATION:$KANDELO_DEP_NODE_LIBUV_DIR/lib/pkgconfig:$KANDELO_DEP_NODE_LIBFFI_DIR/lib/pkgconfig:$KANDELO_DEP_KANDELO_FFI_ADAPTER_DIR/lib/pkgconfig:$KANDELO_DEP_NODE_ICU_DIR/lib/pkgconfig"
 export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 (
     cd "$NODE_SOURCE"
     python3 configure.py --dest-cpu=wasm32 --dest-os=kandelo --cross-compiling \
         --without-bundled-v8 --without-inspector --without-node-snapshot \
-        --shared-libuv --shared-libuv-includes="$WASM_POSIX_DEP_NODE_LIBUV_DIR/include" \
-        --shared-libuv-libpath="$WASM_POSIX_DEP_NODE_LIBUV_DIR/lib" --with-intl=system-icu \
-        --shared-ffi --shared-ffi-includes="$WASM_POSIX_DEP_NODE_LIBFFI_DIR/include" \
+        --shared-libuv --shared-libuv-includes="$KANDELO_DEP_NODE_LIBUV_DIR/include" \
+        --shared-libuv-libpath="$KANDELO_DEP_NODE_LIBUV_DIR/lib" --with-intl=system-icu \
+        --shared-ffi --shared-ffi-includes="$KANDELO_DEP_NODE_LIBFFI_DIR/include" \
         --shared-ffi-libname=ffi,kandelo-ffi-adapter \
-        --shared-openssl --shared-openssl-includes="$WASM_POSIX_DEP_NODE_OPENSSL_DIR/include" \
-        --shared-openssl-libpath="$WASM_POSIX_DEP_NODE_OPENSSL_DIR/lib" --shared-openssl-libname=openssl \
-        --shared-cares --shared-cares-includes="$WASM_POSIX_DEP_NODE_CARES_DIR/include" \
-        --shared-cares-libpath="$WASM_POSIX_DEP_NODE_CARES_DIR/lib" \
-        --shared-brotli --shared-brotli-includes="$WASM_POSIX_DEP_NODE_BROTLI_DIR/include" \
-        --shared-brotli-libpath="$WASM_POSIX_DEP_NODE_BROTLI_DIR/lib" --shared-brotli-libname=brotli \
-        --shared-nghttp2 --shared-nghttp2-includes="$WASM_POSIX_DEP_NODE_NGHTTP2_DIR/include" \
-        --shared-nghttp2-libpath="$WASM_POSIX_DEP_NODE_NGHTTP2_DIR/lib" \
-        --shared-simdjson --shared-simdjson-includes="$WASM_POSIX_DEP_NODE_SIMDJSON_DIR/include" \
-        --shared-simdjson-libpath="$WASM_POSIX_DEP_NODE_SIMDJSON_DIR/lib"
+        --shared-openssl --shared-openssl-includes="$KANDELO_DEP_NODE_OPENSSL_DIR/include" \
+        --shared-openssl-libpath="$KANDELO_DEP_NODE_OPENSSL_DIR/lib" --shared-openssl-libname=openssl \
+        --shared-cares --shared-cares-includes="$KANDELO_DEP_NODE_CARES_DIR/include" \
+        --shared-cares-libpath="$KANDELO_DEP_NODE_CARES_DIR/lib" \
+        --shared-brotli --shared-brotli-includes="$KANDELO_DEP_NODE_BROTLI_DIR/include" \
+        --shared-brotli-libpath="$KANDELO_DEP_NODE_BROTLI_DIR/lib" --shared-brotli-libname=brotli \
+        --shared-nghttp2 --shared-nghttp2-includes="$KANDELO_DEP_NODE_NGHTTP2_DIR/include" \
+        --shared-nghttp2-libpath="$KANDELO_DEP_NODE_NGHTTP2_DIR/lib" \
+        --shared-simdjson --shared-simdjson-includes="$KANDELO_DEP_NODE_SIMDJSON_DIR/include" \
+        --shared-simdjson-libpath="$KANDELO_DEP_NODE_SIMDJSON_DIR/lib"
     python3 "$SCRIPT_DIR/check-native-profile.py" "$NODE_SOURCE/config.gypi"
     # -k collects independent compiler/link failures across the entire graph.
     # Original registration, node_main.cc and node.cc remain authoritative.
     # The root Makefile's node recipe invokes the generated default 'all'
     # target, including unconsumed bundled libuv and test-tool targets. Select
     # the original GYP node target and its complete dependency closure instead.
-    make -C out -k --output-sync=target -j"${WASM_POSIX_BUILD_JOBS:-8}" V=1 BUILDTYPE=Release node
+    make -C out -k --output-sync=target -j"${KANDELO_BUILD_JOBS:-8}" V=1 BUILDTYPE=Release node
 )
 NODE_PROGRAM="$NODE_SOURCE/out/Release/node"
 if [ ! -f "$NODE_PROGRAM" ] || [ -L "$NODE_PROGRAM" ]; then
@@ -130,5 +130,5 @@ if ! LC_ALL=C grep -q -a 'ibm-943_P15A-2003\.cnv' "$NODE_PROGRAM"; then
     exit 1
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto install_local_binary "$PACKAGE_NAME" "$NODE_PROGRAM" "$OUTPUT_NAME"
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+KANDELO_INSTALL_FORK_INSTRUMENTATION=auto install_local_binary "$PACKAGE_NAME" "$NODE_PROGRAM" "$OUTPUT_NAME"

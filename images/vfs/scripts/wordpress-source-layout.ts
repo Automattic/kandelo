@@ -6,7 +6,7 @@ type SourceExtract = typeof ensureSourceExtract;
 export function resolveWordPressCoreSource(
   repoRoot: string,
   resolve: SourceExtract = ensureSourceExtract,
-  primarySource: string | undefined = process.env.WASM_POSIX_DEP_SOURCE_DIR,
+  primarySource: string | undefined = process.env.KANDELO_DEP_SOURCE_DIR,
 ): string {
   return primarySource ?? resolve("wordpress", repoRoot);
 }

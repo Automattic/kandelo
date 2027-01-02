@@ -26,7 +26,7 @@ printf '/* sqlite3 */\n' >"$source_root/sqlite3.h"
 printf '/* sqlite3ext */\n' >"$source_root/sqlite3ext.h"
 printf 'libc\n' >"$sysroot/lib/libc.a"
 
-cat >"$tools/wasm32posix-cc" <<'EOF'
+cat >"$tools/wasm32-kandelo-cc" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 output=""
@@ -41,7 +41,7 @@ done
 mkdir -p "$(dirname "$output")"
 printf '\0asmfixture\n' >"$output"
 EOF
-cat >"$tools/wasm32posix-ar" <<'EOF'
+cat >"$tools/wasm32-kandelo-ar" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$#" -ge 2 ]
@@ -49,18 +49,18 @@ output="$2"
 mkdir -p "$(dirname "$output")"
 printf 'archive fixture\n' >"$output"
 EOF
-chmod 0755 "$tools/wasm32posix-cc" "$tools/wasm32posix-ar"
+chmod 0755 "$tools/wasm32-kandelo-cc" "$tools/wasm32-kandelo-ar"
 
 before="$(find "$source_root" -type f -print0 | sort -z | xargs -0 shasum -a 256)"
 env \
     PATH="$tools:$PATH" \
-    WASM_POSIX_DEP_NAME=sqlite \
-    WASM_POSIX_DEP_VERSION=3.49.1 \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_SOURCE_DIR="$source_root" \
-    WASM_POSIX_DEP_WORK_DIR="$work_root" \
-    WASM_POSIX_DEP_OUT_DIR="$out_root" \
-    WASM_POSIX_SYSROOT="$sysroot" \
+    KANDELO_DEP_NAME=sqlite \
+    KANDELO_DEP_VERSION=3.49.1 \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_SOURCE_DIR="$source_root" \
+    KANDELO_DEP_WORK_DIR="$work_root" \
+    KANDELO_DEP_OUT_DIR="$out_root" \
+    KANDELO_SYSROOT="$sysroot" \
     KANDELO_VFS_PRODUCT_PACKAGE=sqlite \
     KANDELO_VFS_PRODUCT_OUTPUTS=development-files \
     KANDELO_VFS_PRODUCT_SOURCE_ROLES= \
@@ -97,7 +97,7 @@ if env \
     KANDELO_SQLITE_FULL_SOURCE="$TMP_ROOT/missing-full-source" \
     KANDELO_SQLITE_TESTFIXTURE_WORK_DIR="$TMP_ROOT/testfixture-work" \
     KANDELO_SQLITE_TESTFIXTURE_OUT="$TMP_ROOT/testfixture.wasm" \
-    WASM_POSIX_SYSROOT="$sysroot" \
+    KANDELO_SYSROOT="$sysroot" \
     bash "$REPO_ROOT/packages/registry/sqlite/build-testfixture.sh" \
     >"$TMP_ROOT/missing-source.out" 2>&1; then
     fail "staging testfixture accepted a missing exact full source"
@@ -132,11 +132,11 @@ env \
     KANDELO_VFS_PRODUCT_PACKAGE=sqlite \
     KANDELO_VFS_PRODUCT_OUTPUTS=development-files,sqlite3,testfixture \
     KANDELO_VFS_PRODUCT_SOURCE_ROLES= \
-    WASM_POSIX_DEP_NAME=sqlite \
-    WASM_POSIX_DEP_OUT_DIR="$adapter_out" \
-    WASM_POSIX_DEP_WORK_DIR="$adapter_work" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_SYSROOT="$sysroot" \
+    KANDELO_DEP_NAME=sqlite \
+    KANDELO_DEP_OUT_DIR="$adapter_out" \
+    KANDELO_DEP_WORK_DIR="$adapter_work" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_SYSROOT="$sysroot" \
     bash "$REPO_ROOT/packages/registry/sqlite/build-vfs-product-inputs.sh"
 
 [ -s "$adapter_out/.kandelo-vfs-product-outputs/sqlite3" ] ||

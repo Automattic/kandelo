@@ -14,7 +14,7 @@ Libevent discovers epoll through the SDK's headers and link probes. The
 recipe does not define `__linux__`, patch upstream sources, or substitute a
 poll/select backend. Its reusable library is separate from the
 `libevent-tests` package. Consumers declare `libevent@2.1.12` and use the
-resolver-provided `WASM_POSIX_DEP_LIBEVENT_DIR` include/library root.
+resolver-provided `KANDELO_DEP_LIBEVENT_DIR` include/library root.
 
 ## Build and exercise the port
 
@@ -31,8 +31,8 @@ scripts/dev-shell.sh cargo xtask local-build run \
   --jobs 4
 
 scripts/dev-shell.sh bash -c '
-  export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-  export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+  export KANDELO_RESOLUTION_POLICY=source-only-v1
+  export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
   cd host
   CI=1 npx vitest run test/libevent.test.ts
 '

@@ -139,8 +139,8 @@ exit 0
     join(bin, "npx"),
     `#!/usr/bin/env bash
 {
-  printf 'policy=%s\n' "\${WASM_POSIX_RESOLUTION_POLICY:-<unset>}"
-  printf 'root=%s\n' "\${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT:-<unset>}"
+  printf 'policy=%s\n' "\${KANDELO_RESOLUTION_POLICY:-<unset>}"
+  printf 'root=%s\n' "\${KANDELO_SOURCE_ONLY_BINARY_ROOT:-<unset>}"
   printf 'product-map=%s\n' "\${KANDELO_PAGES_PRODUCT_MAP:-<unset>}"
   printf 'asset-group=%s\n' "\${KANDELO_PAGES_VFS_ASSET_GROUP_DIR:-<unset>}"
   for arg in "$@"; do

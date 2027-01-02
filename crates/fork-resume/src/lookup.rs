@@ -19,7 +19,7 @@ use alloc::{borrow::Cow, vec::Vec};
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasm_encoder::{BlockType, CodeSection, Elements, Function, HeapType, Instruction as I};
-use wasm_posix_program_abi::program_extensions::fork_functions_v1 as v1;
+use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
 use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
 
 /// Fewer functions than this in a part save nothing.

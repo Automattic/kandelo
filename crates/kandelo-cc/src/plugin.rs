@@ -20,7 +20,7 @@ use crate::Result;
 use crate::flags::CallTypesPlugin;
 
 /// Use this prebuilt plugin instead of building one (must match the compiler).
-pub const CALLTYPES_PLUGIN_ENV: &str = "WASM_POSIX_CALLTYPES_PLUGIN";
+pub const CALLTYPES_PLUGIN_ENV: &str = "KANDELO_CALLTYPES_PLUGIN";
 
 fn override_plugin() -> Result<Option<CallTypesPlugin>> {
     match std::env::var(CALLTYPES_PLUGIN_ENV) {

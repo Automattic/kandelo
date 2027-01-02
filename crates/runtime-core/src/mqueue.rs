@@ -8,7 +8,7 @@ use alloc::string::String;
 use crate::{IoBuffer, PreparedMap};
 use crate::prepared_map::{MapMemory, PreparedEntry};
 use crate::wait_queue::WakeSource;
-use wasm_posix_shared::{platform_limits, signal::NSIG, Errno};
+use kandelo_shared::{platform_limits, signal::NSIG, Errno};
 
 // Access mode flags
 const O_RDONLY: u32 = 0;
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn forced_process_removal_releases_blocked_descriptor_pin() {
-        use wasm_posix_shared::abi::extended_syscalls::SYS_MQ_TIMEDSEND;
+        use kandelo_shared::abi::extended_syscalls::SYS_MQ_TIMEDSEND;
 
         let mut processes = crate::process_table::ProcessTable::new();
         let pid = processes.create_process().unwrap();

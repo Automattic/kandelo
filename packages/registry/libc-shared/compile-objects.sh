@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 mkdir -p "$1"
 cd "$1"
 
-bash "$REPO_ROOT/scripts/build-musl.sh" --arch wasm32posix --shared-objects "$PWD"
+bash "$REPO_ROOT/scripts/build-musl.sh" --arch wasm32-kandelo --shared-objects "$PWD"
 
 # What only the program can have: its start and exit, the loader, fork and its
 # callers, and the records that belong to a thread or to the process. klogctl()
@@ -20,20 +20,20 @@ bash "$REPO_ROOT/scripts/build-musl.sh" --arch wasm32posix --shared-objects "$PW
 # one, so that a new one is not left out unnoticed.
 exclude='
 env/__init_tls env/__libc_start_main env/__main_void env/__main_void_adapter env/__wasm_tp
-exit/exit ldso/__dlsym ldso/wasm32posix/dladdr ldso/dlclose ldso/dlerror ldso/dlinfo ldso/dlopen
-ldso/dlsym ldso/tlsdesc linux/clone linux/klogctl process/vfork process/wasm32posix/_Fork process/wasm32posix/fork
-process/wasm32posix/post_fork_child signal/wasm32posix/stack_bounds
-signal/wasm32posix/stack_overflow thread/wasm32posix/__set_thread_area
-thread/wasm32posix/__kandelo_run_thread thread/wasm32posix/__kandelo_thread_start
-thread/wasm32posix/__unmapself thread/wasm32posix/clone
-thread/wasm32posix/kandelo_psync
+exit/exit ldso/__dlsym ldso/wasm32-kandelo/dladdr ldso/dlclose ldso/dlerror ldso/dlinfo ldso/dlopen
+ldso/dlsym ldso/tlsdesc linux/clone linux/klogctl process/vfork process/wasm32-kandelo/_Fork process/wasm32-kandelo/fork
+process/wasm32-kandelo/post_fork_child signal/wasm32-kandelo/stack_bounds
+signal/wasm32-kandelo/stack_overflow thread/wasm32-kandelo/__set_thread_area
+thread/wasm32-kandelo/__kandelo_run_thread thread/wasm32-kandelo/__kandelo_thread_start
+thread/wasm32-kandelo/__unmapself thread/wasm32-kandelo/clone
+thread/wasm32-kandelo/kandelo_psync
 legacy/daemon misc/forkpty misc/wordexp
 '
 # The linker keeps the functions that start and end threads in a program linked
 # with -pthread or -ldl. The others here start threads of their own and are
 # called by the program's part of libc, for example by close().
 exclude="$exclude
-thread/pthread_create thread/thrd_create thread/thrd_exit thread/wasm32posix/pthread_cancel
+thread/pthread_create thread/thrd_create thread/thrd_exit thread/wasm32-kandelo/pthread_cancel
 aio/aio aio/aio_suspend aio/lio_listio mq/mq_notify time/timer_create time/timer_delete
 "
 set -f
@@ -51,12 +51,12 @@ rm -rf obj/crt obj/ldso
 mkdir -p sysroot/include/bits sysroot/lib
 cp -R "$REPO_ROOT/libc/musl/include/." sysroot/include/
 for headers in "$REPO_ROOT/libc/musl/arch/generic/bits" \
-    "$REPO_ROOT/libc/musl-overlay/arch/wasm32posix/bits" obj/include/bits; do
+    "$REPO_ROOT/libc/musl-overlay/arch/wasm32-kandelo/bits" obj/include/bits; do
     cp "$headers"/*.h sysroot/include/bits/
 done
 bash "$REPO_ROOT/scripts/install-overlay-headers.sh" "$PWD/sysroot"
 : > sysroot/lib/libc.a
-compile() { WASM_POSIX_SYSROOT="$PWD/sysroot" "$REPO_ROOT/sdk/bin/wasm32posix-cc" -O2 -fPIC "$@"; }
+compile() { KANDELO_SYSROOT="$PWD/sysroot" "$REPO_ROOT/sdk/bin/wasm32-kandelo-cc" -O2 -fPIC "$@"; }
 
 # faccessat() falls back to a child made with clone() on kernels without
 # faccessat2, which Kandelo has.

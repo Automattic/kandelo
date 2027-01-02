@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use core::ops::Deref;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub const NGROUPS_MAX: usize = 32;
 pub const ID_UNCHANGED: u32 = u32::MAX;
@@ -273,7 +273,7 @@ impl Credentials {
 #[cfg(test)]
 mod tests {
     use super::{Credentials, ID_UNCHANGED, NGROUPS_MAX};
-    use wasm_posix_shared::Errno;
+    use kandelo_shared::Errno;
 
     fn nonroot() -> Credentials {
         Credentials {

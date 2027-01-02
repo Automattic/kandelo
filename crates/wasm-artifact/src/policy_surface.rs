@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{BinaryReader, ExternalKind, Imports, Parser, Payload, TypeRef};
 
 pub const POLICY_TYPE_SCRATCH_BYTES: usize = 4096;

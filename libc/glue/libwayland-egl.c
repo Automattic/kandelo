@@ -1,5 +1,5 @@
 /*
- * libwayland-egl shim for wasm-posix-kernel (step 12a).
+ * libwayland-egl shim for Kandelo (step 12a).
  *
  * SDL2's upstream Wayland+OpenGLES backend (and any mesa-style client) drives
  * a GL window through the standard libwayland-egl entry points:

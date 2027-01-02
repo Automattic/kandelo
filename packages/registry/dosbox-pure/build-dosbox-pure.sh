@@ -9,12 +9,12 @@ kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK_DIR/source"
-: "${WASM_POSIX_DEP_LIBCXX_DIR:?resolver must supply the libcxx dependency}"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+: "${KANDELO_DEP_LIBCXX_DIR:?resolver must supply the libcxx dependency}"
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot dosbox-pure "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot dosbox-pure "$REPO_ROOT/sysroot" libcxx)"
 kandelo_package_stage_primary_source dosbox-pure "$SRC" "$WORK_DIR"
 for patch_file in "$HERE"/patches/*.patch; do
     patch -d "$SRC" -p1 < "$patch_file"
@@ -23,7 +23,7 @@ done
 # Upstream's makefile handles compilation and the static archive. The added
 # target explicitly disables native code generation; no target CPU is faked.
 make -C "$SRC" -j"${KANDELO_BUILD_JOBS:-4}" platform=kandelo
-wasm32posix-c++ -std=gnu++17 -O2 -Wall -Wextra -Wno-unused-parameter \
+wasm32-kandelo-c++ -std=gnu++17 -O2 -Wall -Wextra -Wno-unused-parameter \
     -D_DEFAULT_SOURCE -I"$SRC" \
     "$HERE/kandelo-libretro.cpp" "$SRC/libdosbox_pure.a" \
     -lc++ -lc++abi -lm -o "$WORK_DIR/dosbox-pure.wasm"

@@ -289,7 +289,7 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
             addr: 4 * PAGE as usize,
             len: PAGE as usize,
             prot: 3,
-            flags: wasm_posix_shared::mmap::MAP_PRIVATE | wasm_posix_shared::mmap::MAP_ANONYMOUS,
+            flags: kandelo_shared::mmap::MAP_PRIVATE | kandelo_shared::mmap::MAP_ANONYMOUS,
         },
         population_address: 0,
         population_length: 0,

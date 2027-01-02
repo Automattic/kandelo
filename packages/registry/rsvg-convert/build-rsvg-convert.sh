@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build rsvg-convert.wasm (librsvg's command-line converter) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # Upstream builds rsvg-convert from meson by running `cargo build --bin
 # rsvg-convert`, then copies `rsvg-convert` from the cargo target dir; a
@@ -10,7 +10,7 @@
 # rust-build-env.sh prepares (the one meson would pass).
 #
 # Honors the dep-resolver build-script contract (see
-# docs/package-management.md): WASM_POSIX_DEP_VERSION / _SOURCE_URL /
+# docs/package-management.md): KANDELO_DEP_VERSION / _SOURCE_URL /
 # _SOURCE_SHA256 / _PKG_CONFIG_PATH from `cargo xtask build-deps resolve
 # rsvg-convert`; the program is installed with install_local_binary.
 
@@ -24,20 +24,20 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/librsvg-src"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
-VERSION="$WASM_POSIX_DEP_VERSION"
+VERSION="$KANDELO_DEP_VERSION"
 SERIES="${VERSION%.*}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-for tool in wasm32posix-cc cargo rustc; do
+for tool in wasm32-kandelo-cc cargo rustc; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
-DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve rsvg-convert)}"
+DEP_PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve rsvg-convert)}"
 
 # Always fresh: rust-build-env.sh rewrites Cargo.lock.
 rm -rf "$SRC_DIR"
@@ -67,9 +67,9 @@ ls -lh "$OUT_BIN"
 cd "$REPO_ROOT"
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"

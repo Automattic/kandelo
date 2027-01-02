@@ -8,5 +8,5 @@ repo_root="$(cd ../.. && pwd -P)"
 out="$repo_root/benchmarks/wasm/go-bench.wasm"
 mkdir -p "$(dirname "$out")"
 # main.go refers to runtime.usleep, which the linker otherwise refuses.
-"$repo_root/sdk/bin/wasm32posix-go" build -trimpath -ldflags=-checklinkname=0 -o "$out" .
+"$repo_root/sdk/bin/wasm32-kandelo-go" build -trimpath -ldflags=-checklinkname=0 -o "$out" .
 echo "Built $out"

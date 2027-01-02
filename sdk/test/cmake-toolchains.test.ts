@@ -15,7 +15,7 @@ it.each([
   const env = {
     ...process.env,
     PATH: [join(repo, "sdk", "bin"), process.env.PATH].join(delimiter),
-    WASM_POSIX_SYSROOT: join(repo, sysroot),
+    KANDELO_SYSROOT: join(repo, sysroot),
   };
 
   try {
@@ -70,7 +70,7 @@ it.each(["Ninja", "Unix Makefiles"])("%s builds install a run path, as LLVM's do
   const env = {
     ...process.env,
     PATH: [join(repo, "sdk", "bin"), process.env.PATH].join(delimiter),
-    WASM_POSIX_SYSROOT: join(repo, "sysroot"),
+    KANDELO_SYSROOT: join(repo, "sysroot"),
   };
 
   try {

@@ -1,7 +1,7 @@
 //! State transitions of the kernel-backed pthread objects.
 
 use super::{HeldHead, PsyncKey};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Acquisition {
@@ -396,7 +396,7 @@ mod tests {
             .park_psync(2, 20, mutex_token, None, WaitState::Mutex { head: None })
             .unwrap();
         let id = parks.psync_task_waiter(3, 30).unwrap();
-        let cancelled = wasm_posix_shared::wait_completion_wire::FLAG_CANCELLED;
+        let cancelled = kandelo_shared::wait_completion_wire::FLAG_CANCELLED;
         assert!(table.finish_condition(&mut parks, id, ConditionWake::Cancelled, 0));
         assert!(parks.expire(20).is_empty());
         assert!(parks.take_completions().is_empty());
@@ -601,8 +601,8 @@ use crate::process::{HostIO, Process};
 use crate::syscalls::{GuestTask, ParkOutcome};
 use crate::wait_park::Parks;
 use crate::wait_queue::{MonotonicNs, WaiterId};
-use wasm_posix_shared::clock::{CLOCK_MONOTONIC, CLOCK_REALTIME};
-use wasm_posix_shared::program_extensions::psync_v1::*;
+use kandelo_shared::clock::{CLOCK_MONOTONIC, CLOCK_REALTIME};
+use kandelo_shared::program_extensions::psync_v1::*;
 
 pub(super) fn supports(opcode: u32) -> bool {
     matches!(opcode, MUTEX_INIT..=MUTEX_CONSISTENT | COND_INIT..=COND_WAIT_PRIVATE
@@ -629,7 +629,7 @@ impl Location {
             pid as i32,
             address as u64,
             4,
-            wasm_posix_shared::ProcessMemoryAccess::Read,
+            kandelo_shared::ProcessMemoryAccess::Read,
         ) < 0
         {
             return Err(Errno::EFAULT);

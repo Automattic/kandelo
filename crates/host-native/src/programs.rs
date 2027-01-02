@@ -3,8 +3,8 @@
 //! kernel never has a reason to let this host wait.
 
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::program_control::{RECORD_BYTES, Record, effect, fact};
+use kandelo_shared::Errno;
+use kandelo_shared::program_control::{RECORD_BYTES, Record, effect, fact};
 use wasmtime::{Engine, Instance, MemoryType, SharedMemory, Store, TypedFunc};
 
 use crate::{Guest, KernelHost, read, write};

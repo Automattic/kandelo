@@ -9,7 +9,7 @@ use super::super::physical::{visit_nonzero, PagePool, PhysicalMemory};
 use super::super::ImageKey;
 use super::*;
 use crate::IoBuffer;
-use wasm_posix_shared::program_extensions::memory_group_v3 as layout;
+use kandelo_shared::program_extensions::memory_group_v3 as layout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AddressSpacePages {
@@ -123,7 +123,7 @@ mod tests {
     use super::*;
     use crate::group_memory_change::{Description, Effect};
     use crate::memory_group::physical::tests::Memory;
-    use wasm_posix_shared::program_extensions::memory_group_v3 as layout;
+    use kandelo_shared::program_extensions::memory_group_v3 as layout;
 
     const PAGE: u32 = layout::PAGE_BYTES;
 
@@ -216,7 +216,7 @@ mod tests {
             addr: 4 * PAGE as usize,
             len: PAGE as usize,
             prot: 3,
-            flags: wasm_posix_shared::mmap::MAP_SHARED,
+            flags: kandelo_shared::mmap::MAP_SHARED,
         });
         first.shared_object = 100;
         first.shared_length = 3 * u64::from(PAGE);
@@ -233,7 +233,7 @@ mod tests {
             addr: 6 * PAGE as usize,
             len: PAGE as usize,
             prot: 1,
-            flags: wasm_posix_shared::mmap::MAP_SHARED,
+            flags: kandelo_shared::mmap::MAP_SHARED,
         });
         alias.shared_object = 100;
         alias.shared_length = 3 * u64::from(PAGE);

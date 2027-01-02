@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build librsvg (librsvg-2.a, headers, librsvg-2.0.pc) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # librsvg is a C/GObject API over a Rust core. Upstream's meson build
 # configures the C side and runs `cargo cbuild` (cargo-c) to compile the
@@ -16,11 +16,11 @@
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve librsvg`, the resolver sets:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
 
 set -euo pipefail
 
@@ -35,17 +35,17 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/librsvg-src"
 BUILD_DIR="$WORK_DIR/librsvg-build"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
-LIBRSVG_VERSION="$WASM_POSIX_DEP_VERSION"
+LIBRSVG_VERSION="$KANDELO_DEP_VERSION"
 LIBRSVG_SERIES="${LIBRSVG_VERSION%.*}"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$WORK_DIR/librsvg-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$WORK_DIR/librsvg-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-for tool in wasm32posix-cc meson ninja cargo cargo-cbuild rustc python3; do
+for tool in wasm32-kandelo-cc meson ninja cargo cargo-cbuild rustc python3; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
@@ -55,7 +55,7 @@ done
 # Static meson lookups follow Requires.private, and the -sys crates'
 # pkg-config probes need the same closure (pango -> harfbuzz, cairo ->
 # pixman, ...), which the resolver composes.
-DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve librsvg)}"
+DEP_PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve librsvg)}"
 
 # --- Stage verified source ----------------------------------------------
 # Always fresh: the crate-graph step below rewrites Cargo.lock.
@@ -83,7 +83,7 @@ EOF
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: librsvg resolver output directory must start empty" >&2
         exit 1

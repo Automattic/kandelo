@@ -12,8 +12,8 @@ use artifact_resolver::{
     DeclaredPackage, Environment, ProgramRegistry, RegistryRoot, ResolveError, Resolver,
 };
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::ABI_VERSION;
-use wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
+use kandelo_shared::ABI_VERSION;
+use kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
 
 const KEY: char = '1';
 const OTHER_KEY: char = '2';

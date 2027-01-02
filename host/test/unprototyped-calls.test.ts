@@ -163,7 +163,7 @@ it("cost nothing where no call lacks a prototype", () => {
   const source = join(dir, "prototyped.c");
   writeFileSync(source, "int f(int (*g)(int), int (*h)()) { return g(1) + h(); }\n");
   const object = join(dir, "prototyped.o");
-  execFileSync(join(repoRoot, "sdk/bin/wasm32posix-cc"), ["-std=gnu17", "-O2", "-c", source, "-o", object], { stdio: "pipe" });
+  execFileSync(join(repoRoot, "sdk/bin/wasm32-kandelo-cc"), ["-std=gnu17", "-O2", "-c", source, "-o", object], { stdio: "pipe" });
   const code = execFileSync("llvm-objdump", ["-d", object], { encoding: "utf8" });
   // h() passes nothing and uses the result, so there is nothing to adjust.
   expect(code.match(/call_indirect/g)).toHaveLength(2);
@@ -175,7 +175,7 @@ it("cost nothing where no call lacks a prototype", () => {
 it("cost nothing in a program's startup and exit code", () => {
   const source = join(dir, "empty.c");
   writeFileSync(source, "int main(void) { return 0; }\n");
-  for (const cc of ["wasm32posix-cc", "wasm64posix-cc"]) {
+  for (const cc of ["wasm32-kandelo-cc", "wasm64-kandelo-cc"]) {
     const program = join(dir, `${cc}.wasm`);
     execFileSync(join(repoRoot, "sdk/bin", cc), ["-O2", source, "-o", program], { stdio: "pipe" });
     const code = execFileSync("llvm-objdump", ["-d", program], { encoding: "utf8" });

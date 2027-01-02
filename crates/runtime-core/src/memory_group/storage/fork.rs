@@ -62,7 +62,7 @@ impl Storage {
         if member.exposure != Exposure::Prepared || image.exposed || image.stopping {
             return Err(Errno::EBUSY);
         }
-        let length = wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u32;
+        let length = kandelo_shared::channel::MIN_CHANNEL_SIZE as u32;
         let end = address.checked_add(length).ok_or(Errno::EFAULT)?;
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
         if address % 4 != 0
@@ -71,7 +71,7 @@ impl Storage {
             return Err(Errno::EFAULT);
         }
         const TARGETS: usize =
-            (wasm_posix_shared::channel::MIN_CHANNEL_SIZE + 2 * PAGE as usize - 2) / PAGE as usize;
+            (kandelo_shared::channel::MIN_CHANNEL_SIZE + 2 * PAGE as usize - 2) / PAGE as usize;
         let mut targets = [(0, 0); TARGETS];
         let mut count = 0;
         let mut cursor = address;
@@ -381,7 +381,7 @@ mod tests {
             .unwrap();
         let copied = storage.descriptor(child).unwrap();
         let channel = 16;
-        let end = channel + wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u32;
+        let end = channel + kandelo_shared::channel::MIN_CHANNEL_SIZE as u32;
         storage
             .initialize_fork_channel(&mut memory, child, channel)
             .unwrap();
@@ -550,7 +550,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_SHARED | wasm_posix_shared::mmap::MAP_ANONYMOUS,
+                flags: kandelo_shared::mmap::MAP_SHARED | kandelo_shared::mmap::MAP_ANONYMOUS,
             },
             population_address: 0,
             population_length: 0,

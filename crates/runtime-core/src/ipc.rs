@@ -12,7 +12,7 @@ use crate::wait_queue::WakeSource;
 
 #[cfg(test)]
 use alloc::vec;
-use wasm_posix_shared::{Errno, platform_limits};
+use kandelo_shared::{Errno, platform_limits};
 
 // ── IPC constants ──
 
@@ -1736,7 +1736,7 @@ mod tests {
             use crate::process::HostIO;
             assert!(host.proc_write_bytes(1, 0x100, &operation) >= 0);
             let raw = [i64::from(set), 0x100, 1, 0, 0, 0];
-            let call = Call::read(&mut host, 1, 4, wasm_posix_shared::abi::extended_syscalls::SYS_SEMOP, &raw).unwrap();
+            let call = Call::read(&mut host, 1, 4, kandelo_shared::abi::extended_syscalls::SYS_SEMOP, &raw).unwrap();
             let call = BlockedCall {
                 call,
                 token: 0,
@@ -2819,7 +2819,7 @@ mod tests {
 
     #[test]
     fn forced_process_removal_releases_blocked_message_and_semaphore_pins() {
-        use wasm_posix_shared::abi::extended_syscalls::{SYS_MSGSND, SYS_SEMOP};
+        use kandelo_shared::abi::extended_syscalls::{SYS_MSGSND, SYS_SEMOP};
 
         let mut processes = crate::process_table::ProcessTable::new();
         let pid = processes.create_process().unwrap();

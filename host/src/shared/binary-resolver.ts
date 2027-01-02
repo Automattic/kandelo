@@ -51,7 +51,7 @@ export function findRepoRoot(startFrom?: string): string {
 }
 
 function binaryTree(name: string): string {
-  return join(findRepoRoot(process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT || undefined), name);
+  return join(findRepoRoot(process.env.KANDELO_BINARY_RESOLVER_REPO_ROOT || undefined), name);
 }
 
 /** Returns the absolute path of binaries/ whether or not it exists. */
@@ -93,10 +93,10 @@ let preparedXtask: { checkout: string; path: string } | null = null;
 /**
  * An xtask built from `checkout`, prepared once per process. After a change to
  * its Rust sources that build takes minutes, so a test runner does it first
- * and gives its workers the path in `WASM_POSIX_XTASK_BIN`.
+ * and gives its workers the path in `KANDELO_XTASK_BIN`.
  */
 export function prepareXtask(checkout: string): string {
-  const given = process.env.WASM_POSIX_XTASK_BIN;
+  const given = process.env.KANDELO_XTASK_BIN;
   if (given) return resolve(checkout, given);
   if (preparedXtask?.checkout !== checkout) {
     const path = run("bash", [join(checkout, "scripts/prepare-xtask.sh")], checkout).trim();
@@ -111,7 +111,7 @@ export function prepareXtask(checkout: string): string {
  * starting up must not build xtask.
  */
 export function binaryProgramCacheRoot(): string {
-  const { WASM_POSIX_BINARY_CACHE_ROOT: given, XDG_CACHE_HOME: xdg, HOME: home } = process.env;
+  const { KANDELO_BINARY_CACHE_ROOT: given, XDG_CACHE_HOME: xdg, HOME: home } = process.env;
   const root = given !== undefined
     ? resolve(findRepoRoot(), given)
     : xdg !== undefined ? resolve(xdg, "kandelo") : home ? resolve(home, ".cache/kandelo") : "/tmp/kandelo";
@@ -221,9 +221,9 @@ export function resolveLazyAssetPaths(urls: readonly string[]): Map<string, Lazy
 
 /** The tree the source-only policy serves from, or null under the default policy. */
 export function sourceOnlyBinaryRoot(): string | null {
-  if (process.env.WASM_POSIX_RESOLUTION_POLICY !== "source-only-v1") return null;
-  const root = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
-  if (!root) throw new Error("source-only-v1 requires WASM_POSIX_SOURCE_ONLY_BINARY_ROOT");
+  if (process.env.KANDELO_RESOLUTION_POLICY !== "source-only-v1") return null;
+  const root = process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
+  if (!root) throw new Error("source-only-v1 requires KANDELO_SOURCE_ONLY_BINARY_ROOT");
   return root;
 }
 

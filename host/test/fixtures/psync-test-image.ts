@@ -31,7 +31,7 @@ export async function psyncTestImage(): Promise<Uint8Array> {
   const fs = KandeloImageFs.create();
   try {
     const grouped = join(scratch, "psync.grouped.wasm");
-    execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [
+    execFileSync(join(repository, "sdk/bin/wasm32-kandelo-shared-memory"), [
       PSYNC_FIXTURE, "-o", grouped,
     ], { cwd: repository, stdio: "pipe" });
     const ordinary = readFileSync(PSYNC_FIXTURE);

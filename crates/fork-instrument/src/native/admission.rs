@@ -3,7 +3,7 @@ use crate::{
     linked_frames, module_exception_codec, runtime::names, streaming::Scan,
 };
 use anyhow::{Result, ensure};
-use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
+use kandelo_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{Parser, Payload};
 
 pub(super) fn reject_instrumented(scan: &Scan<'_>) -> Result<()> {

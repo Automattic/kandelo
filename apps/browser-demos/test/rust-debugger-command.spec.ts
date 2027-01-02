@@ -34,7 +34,7 @@ test.describe('Chromium Rust debugger command', () => {
         '--url',baseURL!,'--break','programs/rust/backtrace/src/main.rs:5',
         '--commands',mode === 'quit' ? 'quit' : 'next,where,continue',
         '--image',image,'--kernel',kernel,'--',mode === 'quit' ? 'capture' : mode],{
-        cwd:repo,env:{...process.env,RUST_BACKTRACE:'0',WASM_POSIX_XTASK_BIN:xtask},encoding:'utf8',timeout:60_000,maxBuffer:8*1024**2,
+        cwd:repo,env:{...process.env,RUST_BACKTRACE:'0',KANDELO_XTASK_BIN:xtask},encoding:'utf8',timeout:60_000,maxBuffer:8*1024**2,
       });
       expect(result.error,result.stderr).toBeUndefined();
       expect(result.signal).toBeNull();

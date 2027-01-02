@@ -26,4 +26,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo
 [dependencies]
 # The op records and constants, from their single definition (the C header
 # <kandelo/memgroup.h> is generated from the same).
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }

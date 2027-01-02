@@ -19,7 +19,7 @@ use. The general-purpose layout and known gaps are documented below.
 | `/usr/include` | Headers of the C library, libc++ and the SDK's graphics libraries, which the guest compiler searches as system headers |
 | `/usr/lib` | Libraries, including the C library, libc++, the graphics libraries and their startup objects; runtime modules, npm, Erlang and the private Qt installation tree |
 | `/usr/lib/go` | Go installation root. `/usr/bin/go` links to its command so Go can discover the matching tools and source tree relative to its executable. |
-| `/usr/lib/kandelo/wasm32posix` | Guest SDK glue and cross-compilation configuration. The guest SDK's wasm32 sysroot is `/usr` itself: its headers are in `/usr/include` and its libraries in `/usr/lib`, where build systems look for a Unix system's own |
+| `/usr/lib/kandelo/wasm32-kandelo` | Guest SDK glue and cross-compilation configuration. The guest SDK's wasm32 sysroot is `/usr` itself: its headers are in `/usr/include` and its libraries in `/usr/lib`, where build systems look for a Unix system's own |
 | `/usr/lib/kandelo/fortran` | Target-specific Flang runtime archive and intrinsic modules used by the guest Fortran compiler |
 | `/usr/lib/zig` | Standard library of the optional guest Zig compiler; `/usr/bin/zig` finds it relative to its executable |
 | `/usr/lib/swift`, `/usr/lib/swift_static`, `/usr/share/swift` | Modules, static runtime and target arguments of the optional guest Swift compiler (`/usr/bin/swift-frontend`) |

@@ -11,7 +11,7 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK/pkgconf-src"
 STAGE="$WORK/pkgconf-stage"
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 rm -rf "$SRC" "$STAGE"
 kandelo_package_stage_primary_source pkgconf "$SRC" "$WORK"
@@ -22,7 +22,7 @@ PC_PATH=$PC_PATH:/usr/lib/pkgconfig:/usr/share/pkgconfig
 
 cd "$SRC"
 echo "==> Configuring pkgconf..."
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --prefix=/usr \
     --disable-shared \
     --enable-static \
@@ -45,11 +45,11 @@ cp "$STAGE/usr/share/aclocal/pkg.m4" "$DATA/share/aclocal/pkg.m4"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$DATA" "$WORK/pkgconf-data.zip"
 
 cd "$REPO_ROOT"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
     install_local_binary pkgconf "$WORK/pkgconf.wasm" pkgconf.wasm
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary pkgconf "$WORK/pkgconf-data.zip" pkgconf-data.zip

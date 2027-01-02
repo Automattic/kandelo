@@ -4,8 +4,8 @@ use super::image_note::mark_moved;
 use super::{BLOCK_BYTES, Key, KifsVolume, KifsVolumeBuilder, Transaction};
 use crate::filesystem_tree::{MAX_VALUE_BYTES, ORPHAN_KIND};
 use crate::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{
     S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, S_ISGID, S_ISUID,
 };
 

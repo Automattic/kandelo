@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Zstandard 1.5.7 for wasm32-posix-kernel.
+# Build Zstandard 1.5.7 for Kandelo.
 #
 # Plain Makefile build with CC/AR/RANLIB overrides.
 # HAVE_THREAD=0 is critical (no pthreads support).
@@ -13,7 +13,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-ZSTD_VERSION="$WASM_POSIX_DEP_VERSION"
+ZSTD_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -26,14 +26,14 @@ SYSROOT="$REPO_ROOT/sysroot"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -42,7 +42,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Download zstd source ---
 kandelo_package_stage_primary_source zstd "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
@@ -53,9 +53,9 @@ cd "$SRC_DIR"
 echo "==> Building zstd..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     -C programs \
-    CC=wasm32posix-cc \
-    AR=wasm32posix-ar \
-    RANLIB=wasm32posix-ranlib \
+    CC=wasm32-kandelo-cc \
+    AR=wasm32-kandelo-ar \
+    RANLIB=wasm32-kandelo-ranlib \
     HAVE_THREAD=0 \
     HAVE_ZLIB=0 \
     HAVE_LZMA=0 \

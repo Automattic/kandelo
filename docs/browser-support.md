@@ -4252,8 +4252,8 @@ group and private map are published. A failed capture removes unpublished
 staging and preserves the prior generated outputs.
 
 ```bash
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
 npx tsx scripts/build-local-vfs-asset-group.ts \
   "$PWD/local-binaries/vfs-group" \
   "$PWD/local-binaries/pages-vfs-products.private.json"
@@ -4347,8 +4347,8 @@ and descendants created by replacing an approved file with a directory receive
 HTTP 403. Production builds emit ordinary bundled assets and do not expose the
 local package cache.
 
-With `WASM_POSIX_RESOLUTION_POLICY=source-only-v1`, the browser build also
-requires `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT` to be a normalized canonical
+With `KANDELO_RESOLUTION_POLICY=source-only-v1`, the browser build also
+requires `KANDELO_SOURCE_ONLY_BINARY_ROOT` to be a normalized canonical
 absolute directory. Its fixed
 `.kandelo/source-only-program-projection-v1.json` authority is capped at
 16 MiB and embeds the selected `kandelo-program-packages-v2` projection plus

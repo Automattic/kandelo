@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# Build pixman (libpixman-1.a) for wasm32-posix-kernel.
+# Build pixman (libpixman-1.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). pixman is meson-only since 0.43, so the
 # port builds through upstream's meson build with the SDK cross file
-# (sdk/meson/wasm32posix.ini). Every SIMD backend is disabled
+# (sdk/meson/wasm32-kandelo.ini). Every SIMD backend is disabled
 # explicitly — wasm32 has none of them, and pixman's generic C paths
 # are complete without them.
 
@@ -23,16 +23,16 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/pixman-src"
 
-PIXMAN_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/pixman-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+PIXMAN_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/pixman-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/pixman-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -40,7 +40,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified pixman $PIXMAN_VERSION source..."
     kandelo_package_stage_verified_source pixman "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -48,7 +48,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: pixman resolver output directory must start empty" >&2
         exit 1

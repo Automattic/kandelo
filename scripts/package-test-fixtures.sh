@@ -23,10 +23,10 @@ package_test_copy_artifact_guards() {
     mkdir -p "$fixture_repo/scripts"
     cp "$authority/scripts/wasm-artifact-guards.sh" \
         "$authority/scripts/run-wasm-fork-instrument.sh" "$fixture_repo/scripts/"
-    if [ -z "${WASM_POSIX_FORK_INSTRUMENT:-}" ]; then
+    if [ -z "${KANDELO_FORK_INSTRUMENT:-}" ]; then
         # The runner rebuilds the tool first when its sources changed.
         bash "$authority/scripts/run-wasm-fork-instrument.sh" --help >/dev/null || return
-        export WASM_POSIX_FORK_INSTRUMENT="$authority/tools/bin/wasm-fork-instrument"
+        export KANDELO_FORK_INSTRUMENT="$authority/tools/bin/wasm-fork-instrument"
     fi
 }
 
@@ -44,6 +44,6 @@ package_test_verified_source() {
     local source="$1" archive="$2"
     mkdir -p "$source"
     printf 'fixture archive evidence\n' > "$archive"
-    export WASM_POSIX_DEP_SOURCE_DIR="$source"
-    export WASM_POSIX_DEP_SOURCE_ARCHIVE="$archive"
+    export KANDELO_DEP_SOURCE_DIR="$source"
+    export KANDELO_DEP_SOURCE_ARCHIVE="$archive"
 }

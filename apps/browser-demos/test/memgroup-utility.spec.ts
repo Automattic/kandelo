@@ -38,7 +38,7 @@ test.beforeAll(async () => {
     const plain = compileSdkFixture(source, ['-DNO_GROUPED_BUILD=1'], { forkInstrument: true });
     cleanups.push(member.cleanup, plain.cleanup);
     const groupedMember = `${member.programPath}.grouped.wasm`;
-    execFileSync(join(root, 'sdk/bin/wasm32posix-shared-memory'), [member.programPath, '-o', groupedMember], { stdio: 'pipe' });
+    execFileSync(join(root, 'sdk/bin/wasm32-kandelo-shared-memory'), [member.programPath, '-o', groupedMember], { stdio: 'pipe' });
     const archive = new Uint8Array(readFileSync(resolveBinary('programs/kandelo-memgroup/kandelo-memgroup-shared.zip')));
     const entries = parseZipCentralDirectory(archive);
     expect(entries.map(entry => entry.fileName)).toEqual(['program.wasm']);

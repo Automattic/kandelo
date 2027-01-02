@@ -2,7 +2,7 @@
 //!
 //! A program passes numbers and addresses in its own memory. The dispatcher
 //! wants kernel memory behind every address that
-//! `wasm_posix_shared::host_abi` describes. [`GuestRequest::read`] makes that
+//! `kandelo_shared::host_abi` describes. [`GuestRequest::read`] makes that
 //! copy once, when the call starts, so another thread cannot change the
 //! request while it runs or waits: a blocked call keeps its `GuestRequest`
 //! and runs again on it. [`GuestRequest::write_results`] copies what the call
@@ -11,20 +11,20 @@
 //! An argument the kernel follows itself
 //! ([`SyscallArgSize::KernelDereferenced`]) stays the program's address.
 
-use wasm_posix_shared::abi::extended_syscalls as ext;
-use wasm_posix_shared::channel::DATA_SIZE;
-use wasm_posix_shared::channel_scalar::{self, ChannelScalarKind};
-use wasm_posix_shared::host_abi::{SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize};
-use wasm_posix_shared::ioctl_contract::{IoctlArgKind, IoctlDirection, request_contract};
-use wasm_posix_shared::kernel_scratch_wire::{
+use kandelo_shared::abi::extended_syscalls as ext;
+use kandelo_shared::channel::DATA_SIZE;
+use kandelo_shared::channel_scalar::{self, ChannelScalarKind};
+use kandelo_shared::host_abi::{SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize};
+use kandelo_shared::ioctl_contract::{IoctlArgKind, IoctlDirection, request_contract};
+use kandelo_shared::kernel_scratch_wire::{
     PRCTL_NAME_BYTES, SOCKADDR_STORAGE_BYTES, SOCKET_OPTION_INPUT_MAX_BYTES, SOCKET_OPTION_MAX_BYTES,
 };
-use wasm_posix_shared::platform_limits::{
+use kandelo_shared::platform_limits::{
     MAX_REPORTABLE_TRANSFER_BYTES, NAME_MAX_BYTES, NGROUPS_MAX,
     XATTR_SIZE_MAX_BYTES,
 };
-use wasm_posix_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
-use wasm_posix_shared::{Errno, ProcessMemoryAccess, Syscall};
+use kandelo_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
+use kandelo_shared::{Errno, ProcessMemoryAccess, Syscall};
 
 use crate::IoBuffer;
 use crate::channel_scratch::ChannelScratchRegion;
@@ -204,7 +204,7 @@ impl GuestRequest {
             own = argument_of_request(nr, &raw, &mut request.args, pointer_width)?;
             own.as_slice()
         } else {
-            wasm_posix_shared::host_abi::request_arg_descriptor(nr).map_or(&[][..], |descriptor| descriptor.args)
+            kandelo_shared::host_abi::request_arg_descriptor(nr).map_or(&[][..], |descriptor| descriptor.args)
         };
         if nr == ext::SYS_SCHED_GETAFFINITY && (request.args[1] < 4 || request.args[1] % 4 != 0) {
             return Err(Errno::EINVAL);
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn what_an_ioctl_takes_depends_on_the_request() {
-        use wasm_posix_shared::ioctl_contract::IOCTL_REQUEST_CONTRACTS;
+        use kandelo_shared::ioctl_contract::IOCTL_REQUEST_CONTRACTS;
         let mut host = GuestMemoryHost::new(0, 0x4000);
         host.poke(DATA, &[7; 64]);
         let find = |kind, direction| {
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn every_described_call_fits() {
-        use wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS;
+        use kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS;
         for call in SYSCALL_ARG_DESCRIPTORS {
             let copies = call.args.iter().filter(|desc| desc.size != SyscallArgSize::KernelDereferenced).count();
             assert!(copies <= MAX_COPIES, "{}", call.syscall_number);

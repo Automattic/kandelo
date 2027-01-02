@@ -1,5 +1,5 @@
 use sha2::digest::{generic_array::GenericArray, typenum::U64};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub const STATE_BYTES: usize = 112;
 pub const CHUNK_BYTES: usize = 60 * 1024;

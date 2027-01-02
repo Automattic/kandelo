@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Build GNU readline (libreadline.a + libhistory.a) for
-# wasm32-posix-kernel, linked against the ncurses package's libtinfow
-# terminfo backend. Uses the SDK's wasm32posix-configure wrapper, which
+# Kandelo, linked against the ncurses package's libtinfow
+# terminfo backend. Uses the SDK's wasm32-kandelo-configure wrapper, which
 # auto-loads sdk/config.site — the same path bash's vendored readline
 # already builds through on this target.
 set -euo pipefail
@@ -17,27 +17,27 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/readline-src"
 INSTALL_DIR="${KANDELO_PACKAGE_OUT_DIR:-$WORK_DIR/readline-install}"
 
-READLINE_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+READLINE_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-# Worktree-local SDK on PATH (provides wasm32posix-configure/-cc/-ar).
+# Worktree-local SDK on PATH (provides wasm32-kandelo-configure/-cc/-ar).
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-if ! command -v wasm32posix-configure &>/dev/null; then
-    echo "ERROR: wasm32posix-configure not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-configure &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-configure not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
 # --- ncurses dependency: readline's termcap/terminfo backend (libtinfow) ---
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
     echo "==> Resolving ncurses via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     NCURSES_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve ncurses)"
 fi
 if [ ! -f "$NCURSES_PREFIX/lib/libtinfow.a" ] || [ ! -f "$NCURSES_PREFIX/include/termcap.h" ]; then
-    echo "ERROR: $WASM_POSIX_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfow.a and termcap.h" >&2
+    echo "ERROR: $KANDELO_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfow.a and termcap.h" >&2
     exit 1
 fi
 echo "==> ncurses at $NCURSES_PREFIX"
@@ -46,7 +46,7 @@ echo "==> ncurses at $NCURSES_PREFIX"
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified readline $READLINE_VERSION source..."
     kandelo_package_stage_verified_source readline "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
 fi
 
 cd "$SRC_DIR"
@@ -63,7 +63,7 @@ export LDFLAGS="-L$NCURSES_PREFIX/lib"
 
 if [ ! -f Makefile ]; then
     echo "==> Configuring readline for wasm32..."
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --prefix="$INSTALL_DIR" \
         --with-curses \
         --disable-shared \

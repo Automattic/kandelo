@@ -14,7 +14,7 @@
 #   - src/unix/linux_like/linux/musl/b64/wasm32/mod.rs: start from the
 #     WALI (wasm32-wali-linux-musl) module and change the types and
 #     layouts where Kandelo's musl differs, for example a 32-bit nlink_t
-#     and blksize_t (libc/musl-overlay/arch/wasm32posix/bits).
+#     and blksize_t (libc/musl-overlay/arch/wasm32-kandelo/bits).
 # Reason: upstream libc chooses declarations by target_os and does not
 #   know "kandelo", so registry libc lacks most definitions
 #   (pthread_mutex_t, off_t, dirent, fd_set, ...). Asked for 64-bit
@@ -25,7 +25,7 @@
 #   The patched crate backs the prebuilt std (scripts/build-rust-sysroot.sh),
 #   replaces registry libc in package builds
 #   (scripts/package-rust-build-env.sh), and replaces it in projects
-#   built with wasm32posix-cargo and the in-guest cargo.
+#   built with wasm32-kandelo-cargo and the in-guest cargo.
 # Exit: drop when upstream Rust accepts Kandelo as a tier 3 target
 #   (wasm32-unknown-kandelo) and libc releases a Kandelo module. We
 #   intend to propose that target; see the Target Tier Policy at
@@ -554,7 +554,7 @@
  pub type wchar_t = i32;
 -pub type nlink_t = u64;
 -pub type blksize_t = c_long;
-+// kandelo: Kandelo's musl (libc/musl-overlay/arch/wasm32posix/bits/alltypes.h.in)
++// kandelo: Kandelo's musl (libc/musl-overlay/arch/wasm32-kandelo/bits/alltypes.h.in)
 +// defines `nlink_t` as `unsigned int` and `blksize_t` as `int`, unlike the
 +// WALI ABI (which mirrors x86_64 Linux with a 64-bit `nlink_t`).
 +pub type nlink_t = c_uint;
@@ -562,7 +562,7 @@
  
  s! {
 +    // kandelo: This layout matches Kandelo's own musl, not the WALI ABI. See
-+    // libc/musl-overlay/arch/wasm32posix/bits/stat.h, whose 112-byte record is
++    // libc/musl-overlay/arch/wasm32-kandelo/bits/stat.h, whose 112-byte record is
 +    // pinned to crates/shared/src/process_layout.rs. Field offsets (repr(C)
 +    // auto-padding reproduces the C padding exactly, given time_t=i64 and
 +    // c_long=i32 on wasm32): st_size@32, st_atim@40, st_mtim@56, st_ctim@72,
@@ -685,7 +685,7 @@
 -pub const SYS_mkdir: c_long = 83;
 -pub const SYS_rmdir: c_long = 84;
 +// kandelo: Guard the overlay-pinned `struct stat` size at compile time.
-+// libc/musl-overlay/arch/wasm32posix/bits/stat.h asserts sizeof == 112.
++// libc/musl-overlay/arch/wasm32-kandelo/bits/stat.h asserts sizeof == 112.
 +const _: () = [()][(core::mem::size_of::<stat>() != 112) as usize];
 +
 +// kandelo: Guard the caller-native struct sizes that the kernel copy contracts
@@ -702,8 +702,8 @@
 +const _: () = [()][(core::mem::size_of::<crate::cmsghdr>() != 12) as usize];
 +
 +// kandelo: Syscall numbers reconciled from the WALI (x86_64-modeled) ABI to
-+// Kandelo's own wasm32posix ABI. The authoritative source is
-+// libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in (the __NR_* numbers
++// Kandelo's own wasm32-kandelo ABI. The authoritative source is
++// libc/musl-overlay/arch/wasm32-kandelo/bits/syscall.h.in (the __NR_* numbers
 +// the kernel enforces via crates/shared::Syscall). Entries whose name has no
 +// __NR_* counterpart in that header are Linux syscalls Kandelo does not
 +// implement; their values are inherited (no Kandelo ABI source) and unused.
@@ -1259,7 +1259,7 @@
  pub const O_DIRECT: c_int = 0x4000;
  pub const O_DIRECTORY: c_int = 0x10000;
 -pub const O_LARGEFILE: c_int = 0;
-+// kandelo: 0o100000 per arch/generic/bits/fcntl.h. wasm32posix has no arch
++// kandelo: 0o100000 per arch/generic/bits/fcntl.h. wasm32-kandelo has no arch
 +// bits/fcntl.h override, so it inherits the generic value (not the WALI/x86_64
 +// value of 0, which musl only uses on 64-bit-long arches with their own header).
 +pub const O_LARGEFILE: c_int = 0o100000;

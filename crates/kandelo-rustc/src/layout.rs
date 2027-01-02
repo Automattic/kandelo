@@ -104,7 +104,7 @@ impl Layout {
         let path = directory.join(DESCRIPTION);
         let text = std::fs::read_to_string(&path).map_err(|error| {
             format!(
-                "reading {}: {error}; run wasm32posix-cargo or scripts/build-rust-sysroot.sh to assemble the Rust SDK",
+                "reading {}: {error}; run wasm32-kandelo-cargo or scripts/build-rust-sysroot.sh to assemble the Rust SDK",
                 path.display()
             )
         })?;

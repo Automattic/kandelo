@@ -6,8 +6,8 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::sync::atomic::{AtomicU64, Ordering};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::flags::{O_ACCMODE, O_APPEND, O_NONBLOCK, O_PATH};
+use kandelo_shared::Errno;
+use kandelo_shared::flags::{O_ACCMODE, O_APPEND, O_NONBLOCK, O_PATH};
 
 use crate::fd::FdTable;
 use crate::io_buffer::IoBuffer;
@@ -1994,7 +1994,7 @@ mod tests {
         drop((table, child));
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
     }
-    use wasm_posix_shared::flags::*;
+    use kandelo_shared::flags::*;
 
     #[test]
     fn queued_identity_growth_is_admitted_and_final_release_reclaims_capacity() {
@@ -2042,7 +2042,7 @@ mod tests {
     #[test]
     fn inheritance_plan_counts_only_visible_aliases_and_releases_owned_capacity() {
         use crate::fd::OpenFileDescRef;
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::fd_flags::FD_CLOFORK;
         let mut table = OfdTable::new();
         let first = table.create(FileType::Regular, O_RDONLY, 41, Vec::new());
         let second = table.create(FileType::Regular, O_RDONLY, 43, Vec::new());
@@ -2073,7 +2073,7 @@ mod tests {
     #[test]
     fn inheritance_plan_retains_executable_without_a_visible_descriptor() {
         use crate::fd::OpenFileDescRef;
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::fd_flags::FD_CLOFORK;
         let mut table = OfdTable::new();
         let executable = table.create(FileType::Regular, O_RDONLY, 61, Vec::new());
         let mut fds = FdTable::new();
@@ -2099,7 +2099,7 @@ mod tests {
     #[test]
     fn inheritance_plan_counts_executable_once_in_addition_to_descriptor_aliases() {
         use crate::fd::OpenFileDescRef;
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::fd_flags::FD_CLOFORK;
         let mut table = OfdTable::new();
         let executable = table.create(FileType::Regular, O_RDONLY, 67, Vec::new());
         let mut fds = FdTable::new();

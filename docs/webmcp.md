@@ -329,8 +329,8 @@ Run the native WebMCP browser end-to-end suite:
 ./run.sh setup
 scripts/dev-shell.sh bash scripts/build-programs.sh
 scripts/dev-shell.sh bash -c '
-  export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-  export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+  export KANDELO_RESOLUTION_POLICY=source-only-v1
+  export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
   cd apps/browser-demos
   npx playwright test --config webmcp.playwright.config.ts
 '

@@ -63,7 +63,7 @@
 //! Validation rules, all enforced before any command of a stream runs, so a
 //! rejected stream has no partial effect:
 //!
-//! - The record decodes exactly (`wasm_posix_shared::kgpu`), and the stream
+//! - The record decodes exactly (`kandelo_shared::kgpu`), and the stream
 //!   bytes the shell copied match the record's stream extents in length.
 //! - The stream header decodes, its `reserved` field is zero, its
 //!   `record_bytes` covers the whole stream, and its `context` is the
@@ -416,8 +416,8 @@ use kgpu_stream::{
     SURFACE_DEPTH_STENCIL, StateBlock, TexCopySub, TexImage, TexSubImage, TextureCopySub, TextureImage,
     TextureSubImage, buf, draw, fb, prog, query, tex, uni, vtx,
 };
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::Errno;
+use kandelo_shared::kgpu::{
     BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, DISPLAY_BUFFER_NONE, DisplayOp, Extent,
     KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM, ScanoutSource,
     SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, kgpu_accounted_bytes, kgpu_bo_rgb_only,
@@ -2285,10 +2285,10 @@ pub const DISPLAY_CRTC: u32 = 1;
 /// written, or `None` (writing nothing) if they do not all fit: a dropped
 /// completion would hang its waiter (Task 3 review M7).
 pub fn encode_completions(out: &mut [u8], done: &[Completion]) -> Option<usize> {
-    let len = done.len().checked_mul(wasm_posix_shared::kgpu::COMPLETION_SIZE)?;
+    let len = done.len().checked_mul(kandelo_shared::kgpu::COMPLETION_SIZE)?;
     let out = out.get_mut(..len)?;
-    for (bytes, completion) in out.chunks_exact_mut(wasm_posix_shared::kgpu::COMPLETION_SIZE).zip(done) {
-        wasm_posix_shared::kgpu::encode_completion(bytes, completion).ok()?;
+    for (bytes, completion) in out.chunks_exact_mut(kandelo_shared::kgpu::COMPLETION_SIZE).zip(done) {
+        kandelo_shared::kgpu::encode_completion(bytes, completion).ok()?;
     }
     Some(len)
 }

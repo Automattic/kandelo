@@ -30,7 +30,7 @@
 //!   space (with the sRGB primaries), DPMS active-off (DPMS Off darkens the
 //!   CRTC).
 
-use wasm_posix_shared::dri::KandeloDrmModeModeinfo;
+use kandelo_shared::dri::KandeloDrmModeModeinfo;
 
 pub const EDID_LEN: usize = 128;
 

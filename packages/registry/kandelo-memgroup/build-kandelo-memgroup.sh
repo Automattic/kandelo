@@ -20,7 +20,7 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 TRIPLE="wasm32-unknown-kandelo-std"
 
-for tool in cargo rustc wasm32posix-cc; do
+for tool in cargo rustc wasm32-kandelo-cc; do
     command -v "$tool" >/dev/null || { echo "ERROR: $tool not found; enter scripts/dev-shell.sh" >&2; exit 1; }
 done
 
@@ -48,9 +48,9 @@ OUT_BIN="$TARGET_DIR/$TRIPLE/release/kandelo-memgroup.wasm"
 [ -f "$OUT_BIN" ] || { echo "ERROR: kandelo-memgroup.wasm not built" >&2; exit 1; }
 
 cd "$REPO_ROOT"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary kandelo-memgroup "$OUT_BIN" kandelo-memgroup.wasm

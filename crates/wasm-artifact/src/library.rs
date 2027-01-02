@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use wasm_posix_program_abi::program_extensions::{loader_v3 as loader, memory_group_growth_v1, memory_group_v3};
+use kandelo_program_abi::program_extensions::{loader_v3 as loader, memory_group_growth_v1, memory_group_v3};
 use wasmparser::{BinaryReader, DataKind, Dylink0Subsection, Export, ExportSectionReader, ExternalKind, KnownCustom, Parser, Payload, SymbolFlags};
 
 use crate::condense::{Cursor, Source, condense_library};

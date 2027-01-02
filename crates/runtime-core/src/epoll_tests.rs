@@ -1,5 +1,5 @@
 use super::*;
-use wasm_posix_shared::epoll::*;
+use kandelo_shared::epoll::*;
 
 fn batch(p: &mut Process, h: &mut MockHostIO, ep: i32, max: i32) -> Vec<(u32, u64)> {
     sys_epoll_pwait(p, h, ep, max, 0, None).unwrap().1
@@ -8,7 +8,7 @@ fn batch(p: &mut Process, h: &mut MockHostIO, ep: i32, max: i32) -> Vec<(u32, u6
 #[test]
 fn epoll_pwait_mask_ready_and_zero_timeout_restore_before_pending_signal() {
     use crate::signal::{sig_bit, SignalMaskWaitKind};
-    use wasm_posix_shared::signal::SIGUSR1;
+    use kandelo_shared::signal::SIGUSR1;
 
     for preinstalled in [false, true] {
         for ready in [false, true] {
@@ -50,7 +50,7 @@ fn epoll_pwait_mask_ready_and_zero_timeout_restore_before_pending_signal() {
 #[test]
 fn epoll_pwait_mask_validation_errors_restore_host_scope() {
     use crate::signal::{sig_bit, SignalMaskWaitKind};
-    use wasm_posix_shared::signal::SIGUSR1;
+    use kandelo_shared::signal::SIGUSR1;
 
     for preinstalled in [false, true] {
         let mut p = Process::new(120);
@@ -478,7 +478,7 @@ fn epoll_forked_stream_shutdown_uses_the_shared_connection_half() {
             &mut h,
             b,
             b"x",
-            wasm_posix_shared::socket::MSG_NOSIGNAL
+            kandelo_shared::socket::MSG_NOSIGNAL
         ),
         Err(Errno::EPIPE)
     );
@@ -498,7 +498,7 @@ fn epoll_eventfd_normal_alias_is_not_an_invented_readiness_bit() {
 fn epoll_fd_exhaustion_does_not_leak_instances() {
     let mut p = Process::new(117);
     let before = crate::descriptor_backing::with_epolls(|t| t.iter_mut().count());
-    sys_setrlimit(&mut p, wasm_posix_shared::rlimit::RLIMIT_NOFILE, 3, 3).unwrap();
+    sys_setrlimit(&mut p, kandelo_shared::rlimit::RLIMIT_NOFILE, 3, 3).unwrap();
     for _ in 0..3 {
         assert_eq!(sys_epoll_create1(&mut p, 0), Err(Errno::EMFILE));
     }
@@ -753,7 +753,7 @@ fn epoll_retry_probe_propagates_nested_timer_errors_and_refreshes_expiry() {
 #[test]
 fn epoll_retry_probe_preserves_signal_mask_and_pending_signal() {
     use crate::signal::sig_bit;
-    use wasm_posix_shared::signal::SIGUSR1;
+    use kandelo_shared::signal::SIGUSR1;
     let mut p = Process::new(144);
     let mut h = MockHostIO::new();
     let tid = current_tid_for_process(&p);
@@ -850,7 +850,7 @@ fn epoll_retry_probe_does_not_clear_an_undelivered_stale_candidate() {
 
 #[test]
 fn epoll_waits_for_a_connection_to_the_outside() {
-    use wasm_posix_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
+    use kandelo_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
     let mut p = Process::new(148);
     let mut h = MockHostIO::new();
     h.net_connect_result = Ok(());
@@ -918,7 +918,7 @@ fn timerfd_expiry_is_a_scheduled_readiness_event_for_blocked_epoll() {
     let timer = sys_timerfd_create(&mut p, 0, 0).unwrap();
     // Arming asks the host to re-read the kernel's next deadline.
     sys_timerfd_settime(&mut p, &mut h, timer, 0, 0, 0, 0, 500_000).unwrap();
-    assert_eq!(crate::wakeup::take_host_work(), wasm_posix_shared::settled::COMPLETIONS);
+    assert_eq!(crate::wakeup::take_host_work(), kandelo_shared::settled::COMPLETIONS);
     let deadline_ns = timerfd_next_timeout_ns(&mut h).expect("armed timer is scheduled");
     assert!(deadline_ns <= 500_000, "{deadline_ns}");
 

@@ -1,5 +1,5 @@
 use super::*;
-use wasm_posix_shared::flags::O_RDWR;
+use kandelo_shared::flags::O_RDWR;
 
 /// A host whose opens answer from a script and which records every call.
 pub(super) struct ScriptedHost {
@@ -118,14 +118,14 @@ fn the_host_does_not_truncate_by_itself() {
     open_file(&mut host, O_WRONLY | O_CREAT | O_TRUNC, true).unwrap();
     assert_eq!(host.calls, [Call::Open(O_WRONLY | EXCLUSIVE)]);
     let mut host = ScriptedHost::new(&[Ok(7)]);
-    host.mode = wasm_posix_shared::mode::S_IFIFO;
+    host.mode = kandelo_shared::mode::S_IFIFO;
     open_file(&mut host, O_WRONLY | O_TRUNC, false).unwrap();
     assert_eq!(host.calls, [Call::Open(O_WRONLY | O_NONBLOCK)]);
 }
 
 #[test]
 fn a_pipe_or_socket_of_the_host_is_refused() {
-    use wasm_posix_shared::mode::S_IFCHR;
+    use kandelo_shared::mode::S_IFCHR;
     let mut host = ScriptedHost::new(&[]);
     for (kind, expected) in [
         (S_IFREG, Ok(())),
@@ -167,7 +167,7 @@ fn mount(mounts: &[(i64, u32, &str)]) {
 /// The directory is writable for the host itself, so the kernel must refuse.
 #[test]
 fn nothing_changes_a_read_only_mount() {
-    use wasm_posix_shared::statfs_flags::ST_RDONLY;
+    use kandelo_shared::statfs_flags::ST_RDONLY;
     mount(&[(0, 0, "/"), (9, ST_RDONLY, "/fixed"), (10, 0, "/fixed/open")]);
     // No host call is scripted: the kernel answers.
     let host = &mut ScriptedHost::new(&[]);

@@ -7,10 +7,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-}"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-}"
-MANDOC_DIR="${WASM_POSIX_DEP_MANDOC_DIR:-}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-}"
+MANDOC_DIR="${KANDELO_DEP_MANDOC_DIR:-}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-}"
 
 fail() { echo "build-mandoc-browser-bundle: $*" >&2; exit 2; }
 
@@ -21,15 +21,15 @@ require_real_directory() {
 }
 
 [ "$TARGET_ARCH" = wasm32 ] || fail "browser bundle supports only wasm32"
-require_real_directory WASM_POSIX_DEP_OUT_DIR "$OUT_DIR"
-require_real_directory WASM_POSIX_DEP_WORK_DIR "$WORK_DIR"
-require_real_directory WASM_POSIX_DEP_MANDOC_DIR "$MANDOC_DIR"
+require_real_directory KANDELO_DEP_OUT_DIR "$OUT_DIR"
+require_real_directory KANDELO_DEP_WORK_DIR "$WORK_DIR"
+require_real_directory KANDELO_DEP_MANDOC_DIR "$MANDOC_DIR"
 
 archive="$WORK_DIR/man.zip"
 bash "$REPO_ROOT/images/vfs/scripts/build-man-zip.sh" "$MANDOC_DIR" "$archive"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary mandoc-browser-bundle "$archive" man.zip

@@ -4,7 +4,7 @@
  * (drivers/gpu/drm/drm_fourcc.c) for those formats.
  *
  * libgbm includes this table, and the kernel
- * (wasm_posix_shared::dri::DRM_FORMATS) carries the same rows, so a plane
+ * (kandelo_shared::dri::DRM_FORMATS) carries the same rows, so a plane
  * is sized, strided and bounded identically by the allocator, the
  * importer and the kernel. Spelled out with numeric fourccs so that its
  * includers need no libdrm headers.

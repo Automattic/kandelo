@@ -8,7 +8,7 @@
 //! to `host/src/dri/scanout-format.ts`, `kms-gamma.ts` and `cursor-plane.ts`
 //! bit for bit, in integer arithmetic.
 
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::kgpu::Extent;
 
 use super::consts::*;
 use super::copies::{Built, DRAW_CAPS, nearest_sampler};

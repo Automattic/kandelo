@@ -7,7 +7,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-NGINX_VERSION="$WASM_POSIX_DEP_VERSION"
+NGINX_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -20,18 +20,18 @@ OUT="$KANDELO_PACKAGE_WORK_DIR/nginx.wasm"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
 SYSROOT="$REPO_ROOT/sysroot"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # Download nginx source
 kandelo_package_stage_primary_source nginx "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
@@ -281,13 +281,13 @@ if [ ! -f objs/Makefile ]; then
     echo "==> Configuring nginx for Wasm..."
 
     # nginx's configure expects CC to be the compiler command
-    export CC="wasm32posix-cc"
+    export CC="wasm32-kandelo-cc"
     # Use CC for test compilation too
     export CC_TEST_FLAGS=""
 
     ./configure \
         --prefix=/usr/local/nginx \
-        --with-cc="wasm32posix-cc" \
+        --with-cc="wasm32-kandelo-cc" \
         --with-cc-opt="-Wno-unused-parameter -Wno-sign-compare" \
         --with-ld-opt="" \
         --without-http_rewrite_module \
@@ -393,7 +393,7 @@ for src in "${NGINX_SRCS[@]}"; do
     obj="objs/${src%.c}.o"
     mkdir -p "$(dirname "$obj")"
     if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
-        wasm32posix-cc -c "${INCLUDE_FLAGS[@]}" \
+        wasm32-kandelo-cc -c "${INCLUDE_FLAGS[@]}" \
             -DNGX_PREFIX='"/usr/local/nginx/"' \
             -DNGX_SBIN_PATH='"/usr/local/nginx/sbin/nginx"' \
             -DNGX_CONF_PATH='"/usr/local/nginx/conf/nginx.conf"' \
@@ -414,14 +414,14 @@ done
 
 # Also compile the auto-generated module list
 if [ -f objs/ngx_modules.c ]; then
-    wasm32posix-cc -c "${INCLUDE_FLAGS[@]}" \
+    wasm32-kandelo-cc -c "${INCLUDE_FLAGS[@]}" \
         -Wno-unused-parameter \
         objs/ngx_modules.c -o objs/ngx_modules.o
     OBJS+=(objs/ngx_modules.o)
 fi
 
 echo "  Linking nginx.wasm..."
-wasm32posix-cc "${OBJS[@]}" -o "$OUT" -lcrypt
+wasm32-kandelo-cc "${OBJS[@]}" -o "$OUT" -lcrypt
 
 # Fork instrumentation (master_process on requires fork children to
 # resume from the fork point rather than re-executing _start).

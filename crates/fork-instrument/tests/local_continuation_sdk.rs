@@ -163,7 +163,7 @@ fn added(source: &[u8]) -> [Vec<String>; 3] {
 /// imports, module state or reference recipes.
 #[test]
 fn program_without_fork_has_no_fork_surface() {
-    use wasm_posix_program_abi::{
+    use kandelo_program_abi::{
         abi, program_extensions::{continuation_resume_v3 as resume, fork_functions_v1 as functions},
     };
     let source = wat::parse_str(fixture(false)).unwrap();
@@ -190,7 +190,7 @@ fn program_without_fork_has_no_fork_surface() {
 
 /// The names of `continuation_library_v1`, in the order of its imports.
 fn library_names() -> Vec<String> {
-    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    use kandelo_program_abi::program_extensions::continuation_library_v1 as library;
     let functions = library::FUNCTIONS.iter().map(|(name, _, _)| *name);
     let globals = library::GLOBALS.iter().map(|(name, _)| *name);
     let mut names: Vec<String> =
@@ -203,7 +203,7 @@ fn library_names() -> Vec<String> {
 /// continuation's stack. The host defines the module's ID.
 #[test]
 fn a_program_with_a_loader_exports_its_continuations_to_side_modules() {
-    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    use kandelo_program_abi::program_extensions::continuation_library_v1 as library;
     let source = fixture(true).replacen(
         "(module",
         "(module (import \"kandelo.loader.v3\" \"__kandelo_map_module_v3\" (func (param i32 i32 i32 i32 i32) (result i32)))",
@@ -227,7 +227,7 @@ fn a_program_with_a_loader_exports_its_continuations_to_side_modules() {
 /// the program's continuations whether or not that program has any.
 #[test]
 fn a_side_module_imports_the_programs_continuations() {
-    use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
+    use kandelo_program_abi::program_extensions::continuation_library_v1 as library;
     let source = |pointer: &str| {
         format!(
             r#"(module (@custom "dylink.0" (before first) "")

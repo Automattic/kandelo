@@ -14,7 +14,7 @@
 //! [`Report`] says why.
 use super::direct::{Bkl, DirectThread, current_thread, on_shared_stack, on_stack, read_proc, reserve_stack, write_proc};
 use super::*;
-use wasm_posix_shared::fork_core as abi;
+use kandelo_shared::fork_core as abi;
 use process_runtime::{
     Error, Fault, Forks, Frame, Kind, Module, Operation, OutOfBounds, Program, RecordCursor, Source, Step,
     Width, release_records,

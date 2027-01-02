@@ -11,9 +11,9 @@ const TMP_DIR = join(SDK_ROOT, '.test-tmp');
 
 // The SDK's tools as users and package builds run them: the wrapper
 // executables, which run this worktree's driver (crates/kandelo-cc).
-const CC = join(SDK_ROOT, 'bin', 'wasm32posix-cc');
-const CXX = join(SDK_ROOT, 'bin', 'wasm32posix-c++');
-const AR = join(SDK_ROOT, 'bin', 'wasm32posix-ar');
+const CC = join(SDK_ROOT, 'bin', 'wasm32-kandelo-cc');
+const CXX = join(SDK_ROOT, 'bin', 'wasm32-kandelo-c++');
+const AR = join(SDK_ROOT, 'bin', 'wasm32-kandelo-ar');
 
 /**
  * Find the main repo root. In a worktree, REPO_ROOT is the worktree dir,
@@ -33,43 +33,43 @@ function findMainRepoRoot(): string {
 
 beforeAll(() => {
   // If sysroot isn't in the worktree, use the main repo's. The driver
-  // honours the same WASM_POSIX_* overrides, and every SDK tool below
+  // honours the same KANDELO_* overrides, and every SDK tool below
   // inherits this environment.
   if (!existsSync(join(REPO_ROOT, 'sysroot', 'lib', 'libc.a'))) {
     const mainRepo = findMainRepoRoot();
     if (existsSync(join(mainRepo, 'sysroot', 'lib', 'libc.a'))) {
-      process.env.WASM_POSIX_SYSROOT = join(mainRepo, 'sysroot');
+      process.env.KANDELO_SYSROOT = join(mainRepo, 'sysroot');
       const mainGlue = join(mainRepo, 'libc', 'glue');
       if (existsSync(join(mainGlue, 'abi_constants.h'))) {
-        process.env.WASM_POSIX_GLUE_DIR = mainGlue;
+        process.env.KANDELO_GLUE_DIR = mainGlue;
       }
     }
   }
 });
 
 /**
- * The LLVM bin directory the driver resolves: WASM_POSIX_LLVM_DIR, else the
+ * The LLVM bin directory the driver resolves: KANDELO_LLVM_DIR, else the
  * dev shell's LLVM_BIN (find_llvm_dir in crates/kandelo-cc/src/toolchain.rs).
  */
 function llvmDir(): string {
-  const dir = process.env.WASM_POSIX_LLVM_DIR || process.env.LLVM_BIN;
+  const dir = process.env.KANDELO_LLVM_DIR || process.env.LLVM_BIN;
   if (!dir) {
-    throw new Error('neither WASM_POSIX_LLVM_DIR nor LLVM_BIN is set; run these tests inside scripts/dev-shell.sh');
+    throw new Error('neither KANDELO_LLVM_DIR nor LLVM_BIN is set; run these tests inside scripts/dev-shell.sh');
   }
   return dir;
 }
 
 /**
  * The sysroot and glue the driver resolves when it runs inside this
- * checkout: the WASM_POSIX_* overrides, else the repository layout
+ * checkout: the KANDELO_* overrides, else the repository layout
  * (find_sysroot and find_glue_dir in crates/kandelo-cc/src/toolchain.rs).
  */
 function sysroot(): string {
-  return process.env.WASM_POSIX_SYSROOT || join(REPO_ROOT, 'sysroot');
+  return process.env.KANDELO_SYSROOT || join(REPO_ROOT, 'sysroot');
 }
 
 function glueDir(): string {
-  return process.env.WASM_POSIX_GLUE_DIR || join(REPO_ROOT, 'libc', 'glue');
+  return process.env.KANDELO_GLUE_DIR || join(REPO_ROOT, 'libc', 'glue');
 }
 
 interface ToolResult {
@@ -98,7 +98,7 @@ function sdk(
 }
 
 /**
- * The jobs of a `-###` trace. `wasm32posix-cc -###` prepares the link as a
+ * The jobs of a `-###` trace. `wasm32-kandelo-cc -###` prepares the link as a
  * real build would and then passes the trace through, so clang prints each
  * job it would run as an indented line of double-quoted, backslash-escaped
  * arguments.
@@ -434,7 +434,7 @@ describe('integration: compile C program', () => {
     }
   }, 120_000);
 
-  it('honours an explicit sub-floor stack through the real wasm32posix-cc path, and warns', () => {
+  it('honours an explicit sub-floor stack through the real wasm32-kandelo-cc path, and warns', () => {
     // This is the end-to-end level for the defect that changing
     // main_thread_stack_size()'s resolution surfaced: prepare_executable_linker()
     // (crates/kandelo-cc/src/driver.rs) used to build its own provisional
@@ -447,7 +447,7 @@ describe('integration: compile C program', () => {
     // down to the default. A unit test on main_thread_stack_size() alone
     // cannot see this: the contamination is introduced one layer up, in how
     // the driver assembles the trace it measures. This test drives the real
-    // wasm32posix-cc driver: its `-###` trace shows the stack size the
+    // wasm32-kandelo-cc driver: its `-###` trace shows the stack size the
     // prepared link hands wasm-ld, and a real link shows the binary gets it,
     // so it fails the same way a real build would if the contamination came
     // back.
@@ -510,7 +510,7 @@ describe('integration: compile C program', () => {
     const result = sdk(CC, [srcFile, '-o', outFile]);
 
     if (result.exitCode !== 0) {
-      console.error('wasm32posix-cc stderr:', result.stderr);
+      console.error('wasm32-kandelo-cc stderr:', result.stderr);
     }
     expect(result.exitCode).toBe(0);
     expect(existsSync(outFile)).toBe(true);
@@ -535,7 +535,7 @@ describe('integration: compile C program', () => {
     try {
       const result = sdk(CC, ['-g', srcFile, '-o', outFile]);
       if (result.exitCode !== 0) {
-        console.error('wasm32posix-cc stderr:', result.stderr);
+        console.error('wasm32-kandelo-cc stderr:', result.stderr);
       }
       expect(result.exitCode).toBe(0);
 
@@ -567,7 +567,7 @@ describe('integration: compile C program', () => {
     try {
       const result = sdk(CC, ['-g', '-c', srcFile, '-o', outFile]);
       if (result.exitCode !== 0) {
-        console.error('wasm32posix-cc stderr:', result.stderr);
+        console.error('wasm32-kandelo-cc stderr:', result.stderr);
       }
       expect(result.exitCode).toBe(0);
 
@@ -601,7 +601,7 @@ describe('integration: compile C program', () => {
     try {
       const result = sdk(CC, [srcFile, '-o', outFile]);
       if (result.exitCode !== 0) {
-        console.error('wasm32posix-cc stderr:', result.stderr);
+        console.error('wasm32-kandelo-cc stderr:', result.stderr);
       }
       expect(result.exitCode).toBe(0);
 
@@ -636,7 +636,7 @@ describe('integration: compile C program', () => {
       // the C++ library c++ links by default, as it would with g++.
       const result = sdk(CXX, [srcFile, '-o', outFile, ...extra, '-nostdlib++']);
       if (result.exitCode !== 0) {
-        console.error('wasm32posix-c++ stderr:', result.stderr);
+        console.error('wasm32-kandelo-c++ stderr:', result.stderr);
       }
       expect(result.exitCode).toBe(0);
 
@@ -792,7 +792,7 @@ describe('integration: compile C program', () => {
     const result = sdk(CC, ['-c', srcFile, '-o', objFile]);
 
     if (result.exitCode !== 0) {
-      console.error('wasm32posix-cc stderr:', result.stderr);
+      console.error('wasm32-kandelo-cc stderr:', result.stderr);
     }
     expect(result.exitCode).toBe(0);
     expect(existsSync(objFile)).toBe(true);
@@ -921,7 +921,7 @@ describe('integration: compile C program', () => {
 
       const result = sdk(CC, userArgs);
       if (result.exitCode !== 0) {
-        console.error('wasm32posix-cc stderr:', result.stderr);
+        console.error('wasm32-kandelo-cc stderr:', result.stderr);
       }
       expect(result.exitCode).toBe(0);
       expect(existsSync(outFile)).toBe(true);

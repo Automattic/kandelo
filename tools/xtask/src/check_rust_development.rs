@@ -91,7 +91,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     )
     .map_err(|error| format!("writing inputs.json: {error}"))?;
 
-    let binaries = std::env::var_os("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT")
+    let binaries = std::env::var_os("KANDELO_SOURCE_ONLY_BINARY_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo.join("local-binaries/source-only-v1"));
     let environment = [
@@ -101,8 +101,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         ("KANDELO_REQUIRE_GUEST_CARGO", "1".into()),
         ("KANDELO_REQUIRE_GUEST_RUSTC", "1".into()),
         ("KANDELO_REQUIRE_RUST_MANUALS", "1".into()),
-        ("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1".into()),
-        ("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", binaries),
+        ("KANDELO_RESOLUTION_POLICY", "source-only-v1".into()),
+        ("KANDELO_SOURCE_ONLY_BINARY_ROOT", binaries),
         ("KANDELO_TEST_REPORT_DIR", report),
     ];
     let recorded = |directory: &str, kind: &str, command: &[&str]| -> Result<(), String> {

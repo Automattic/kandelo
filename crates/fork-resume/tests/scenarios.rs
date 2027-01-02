@@ -2,7 +2,7 @@
 //! does: operands on the stack, branches, exception handlers and tail calls.
 mod support;
 use support::{every_fork_position, fork_inside_generated_code, instrument};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmtime::{Error, Result, error::Context};
 
 /// What every program here starts with. `$fork` is a frame of its own.

@@ -17,11 +17,11 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wasm-artifact-guards.sh"
 
-if [ -z "${WASM_POSIX_LOCAL_INSTALL_SESSION:-}" ]; then
-    WASM_POSIX_LOCAL_INSTALL_SESSION="shell-${BASHPID:-$$}-${RANDOM:-0}-${RANDOM:-0}"
+if [ -z "${KANDELO_LOCAL_INSTALL_SESSION:-}" ]; then
+    KANDELO_LOCAL_INSTALL_SESSION="shell-${BASHPID:-$$}-${RANDOM:-0}-${RANDOM:-0}"
 fi
 
-_wasm_posix_require_portable_relative_path() {
+_kandelo_require_portable_relative_path() {
     case "$1" in
         ""|/*|*\\*|.|..|./*|../*|*/.|*/..|*//*|*/./*|*/../*|*/)
             return 1
@@ -29,7 +29,7 @@ _wasm_posix_require_portable_relative_path() {
     esac
 }
 
-_wasm_posix_directory_identity() {
+_kandelo_directory_identity() {
     local path="$1"
     local identity
     if [ ! -d "$path" ] || [ -L "$path" ]; then
@@ -43,7 +43,7 @@ _wasm_posix_directory_identity() {
     printf '%s\n' "$identity"
 }
 
-_wasm_posix_sha256_file() {
+_kandelo_sha256_file() {
     local path="$1"
     local output
     if command -v sha256sum >/dev/null 2>&1; then
@@ -63,7 +63,7 @@ _wasm_posix_sha256_file() {
 
 # The filesystem identity plus exact bytes of one regular file. Cleanup uses
 # this state to avoid deleting a path that another writer replaced or changed.
-_wasm_posix_regular_file_state() {
+_kandelo_regular_file_state() {
     local path="$1"
     local identity digest
     if [ ! -f "$path" ] || [ -L "$path" ]; then
@@ -72,7 +72,7 @@ _wasm_posix_regular_file_state() {
     if ! identity="$(stat -c '%d:%i:%u:%g:%a:%s' "$path" 2>/dev/null)"; then
         identity="$(stat -f '%d:%i:%u:%g:%Lp:%z' "$path" 2>/dev/null)" || return
     fi
-    digest="$(_wasm_posix_sha256_file "$path")" || return
+    digest="$(_kandelo_sha256_file "$path")" || return
     printf '%s:%s\n' "$identity" "$digest"
 }
 
@@ -80,12 +80,12 @@ _wasm_posix_regular_file_state() {
 # install contract therefore requires a caller-owned, single-writer scratch
 # root. Enforce the observable part of that contract: this user owns every
 # directory we traverse and no group/other writer can replace its entries.
-_wasm_posix_require_single_writer_directory() {
+_kandelo_require_single_writer_directory() {
     local path="$1"
     local label="$2"
     local identity="${3:-}"
     if [ -z "$identity" ]; then
-        identity="$(_wasm_posix_directory_identity "$path")" || {
+        identity="$(_kandelo_directory_identity "$path")" || {
             echo "install-local-binary: $label must be a real directory: $path" >&2
             return 1
         }
@@ -102,12 +102,12 @@ _wasm_posix_require_single_writer_directory() {
     fi
 }
 
-_wasm_posix_require_unchanged_directory() {
+_kandelo_require_unchanged_directory() {
     local path="$1"
     local expected="$2"
     local label="$3"
     local actual
-    actual="$(_wasm_posix_directory_identity "$path")" || {
+    actual="$(_kandelo_directory_identity "$path")" || {
         echo "install-local-binary: $label changed or disappeared; preserving transaction state: $path" >&2
         return 1
     }
@@ -117,16 +117,16 @@ _wasm_posix_require_unchanged_directory() {
     fi
 }
 
-_wasm_posix_remove_unchanged_transaction_file() {
+_kandelo_remove_unchanged_transaction_file() {
     local transaction="$1"
     local transaction_identity="$2"
     local path="$3"
     local expected="$4"
     local label="$5"
     local actual
-    _wasm_posix_require_unchanged_directory \
+    _kandelo_require_unchanged_directory \
         "$transaction" "$transaction_identity" "private transaction directory" || return
-    actual="$(_wasm_posix_regular_file_state "$path")" || {
+    actual="$(_kandelo_regular_file_state "$path")" || {
         echo "install-local-binary: $label changed type or disappeared; refusing cleanup: $path" >&2
         return 1
     }
@@ -147,7 +147,7 @@ _wasm_posix_remove_unchanged_transaction_file() {
 # caller must keep the root single-writer for the duration of this function;
 # general shared-directory race freedom requires dirfd/openat operations and is
 # intentionally not claimed by this packaging-only shell path.
-_wasm_posix_copy_file_no_follow() {
+_kandelo_copy_file_no_follow() {
     local src="$1"
     local authorized_root="$2"
     local relative_dest="$3"
@@ -160,7 +160,7 @@ _wasm_posix_copy_file_no_follow() {
         echo "install-local-binary: authorized destination root must be a real directory: $authorized_root" >&2
         return 1
     fi
-    if ! _wasm_posix_require_portable_relative_path "$relative_dest"; then
+    if ! _kandelo_require_portable_relative_path "$relative_dest"; then
         echo "install-local-binary: destination must be a normalized portable relative path: $relative_dest" >&2
         return 1
     fi
@@ -168,8 +168,8 @@ _wasm_posix_copy_file_no_follow() {
     local root
     root="$(cd "$authorized_root" && pwd -P)" || return 1
     local root_identity
-    root_identity="$(_wasm_posix_directory_identity "$root")" || return 1
-    _wasm_posix_require_single_writer_directory \
+    root_identity="$(_kandelo_directory_identity "$root")" || return 1
+    _kandelo_require_single_writer_directory \
         "$root" "authorized destination root" "$root_identity" || return
     local parent_relative
     parent_relative="$(dirname "$relative_dest")"
@@ -196,16 +196,16 @@ _wasm_posix_copy_file_no_follow() {
             elif ! mkdir -m 755 "$next"; then
                 return 1
             fi
-            _wasm_posix_require_single_writer_directory \
+            _kandelo_require_single_writer_directory \
                 "$next" "destination ancestor" || return
             parent="$next"
         done
     fi
 
     local parent_identity
-    parent_identity="$(_wasm_posix_directory_identity "$parent")" || return 1
+    parent_identity="$(_kandelo_directory_identity "$parent")" || return 1
     local source_state
-    source_state="$(_wasm_posix_regular_file_state "$src")" || {
+    source_state="$(_kandelo_regular_file_state "$src")" || {
         echo "install-local-binary: could not capture source identity and contents: $src" >&2
         return 1
     }
@@ -218,8 +218,8 @@ _wasm_posix_copy_file_no_follow() {
         return 1
     }
     local transaction_identity
-    transaction_identity="$(_wasm_posix_directory_identity "$transaction")" || return 1
-    _wasm_posix_require_single_writer_directory \
+    transaction_identity="$(_kandelo_directory_identity "$transaction")" || return 1
+    _kandelo_require_single_writer_directory \
         "$transaction" "private transaction directory" "$transaction_identity" || return
     local stage="$transaction/stage"
     local backup="$transaction/backup"
@@ -229,18 +229,18 @@ _wasm_posix_copy_file_no_follow() {
         return 1
     fi
     local source_after stage_state
-    source_after="$(_wasm_posix_regular_file_state "$src")" || return 1
-    stage_state="$(_wasm_posix_regular_file_state "$stage")" || return 1
+    source_after="$(_kandelo_regular_file_state "$src")" || return 1
+    stage_state="$(_kandelo_regular_file_state "$stage")" || return 1
     if [ "$source_after" != "$source_state" ] || \
        [ "${stage_state##*:}" != "${source_state##*:}" ]; then
         echo "install-local-binary: source changed during copy; preserving transaction state: $transaction" >&2
         return 1
     fi
-    _wasm_posix_require_unchanged_directory \
+    _kandelo_require_unchanged_directory \
         "$root" "$root_identity" "authorized destination root" || return
-    _wasm_posix_require_unchanged_directory \
+    _kandelo_require_unchanged_directory \
         "$parent" "$parent_identity" "destination parent" || return
-    _wasm_posix_require_unchanged_directory \
+    _kandelo_require_unchanged_directory \
         "$transaction" "$transaction_identity" "private transaction directory" || return
 
     local old_moved=0
@@ -254,7 +254,7 @@ _wasm_posix_copy_file_no_follow() {
             echo "install-local-binary: refusing to replace a non-regular destination: $dest" >&2
             return 1
         fi
-        old_state="$(_wasm_posix_regular_file_state "$dest")" || return 1
+        old_state="$(_kandelo_regular_file_state "$dest")" || return 1
         # Every mv here uses -n. Without -f or -n, mv asks before replacing a
         # read-only file whenever stdin is a terminal, and a build must never
         # prompt. -f would instead replace an entry that won a pathname race,
@@ -264,7 +264,7 @@ _wasm_posix_copy_file_no_follow() {
         fi
         old_moved=1
         local quarantined_state=""
-        quarantined_state="$(_wasm_posix_regular_file_state "$backup")" || true
+        quarantined_state="$(_kandelo_regular_file_state "$backup")" || true
         if [ "$quarantined_state" != "$old_state" ]; then
             echo "install-local-binary: destination changed during quarantine; refusing publication" >&2
             if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
@@ -282,7 +282,7 @@ _wasm_posix_copy_file_no_follow() {
     if ! ln "$stage" "$dest"; then
         if [ "$old_moved" = "1" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
             local rollback_state
-            rollback_state="$(_wasm_posix_regular_file_state "$backup")" || {
+            rollback_state="$(_kandelo_regular_file_state "$backup")" || {
                 echo "install-local-binary: refusing to restore changed quarantine: $backup" >&2
                 return 1
             }
@@ -291,7 +291,7 @@ _wasm_posix_copy_file_no_follow() {
                 return 1
             fi
             if ! mv -n "$backup" "$dest" || \
-               [ "$(_wasm_posix_regular_file_state "$dest" || true)" != "$old_state" ]; then
+               [ "$(_kandelo_regular_file_state "$dest" || true)" != "$old_state" ]; then
                 echo "install-local-binary: failed to restore the previous destination: $dest" >&2
                 return 1
             fi
@@ -301,8 +301,8 @@ _wasm_posix_copy_file_no_follow() {
     fi
 
     local published_stage_state published_dest_state
-    published_stage_state="$(_wasm_posix_regular_file_state "$stage")" || return 1
-    published_dest_state="$(_wasm_posix_regular_file_state "$dest")" || return 1
+    published_stage_state="$(_kandelo_regular_file_state "$stage")" || return 1
+    published_dest_state="$(_kandelo_regular_file_state "$dest")" || return 1
     if [ "$published_stage_state" != "$published_dest_state" ] || \
        [ "${published_dest_state##*:}" != "${source_state##*:}" ]; then
         echo "install-local-binary: published destination changed identity or contents; preserving transaction state: $transaction" >&2
@@ -311,7 +311,7 @@ _wasm_posix_copy_file_no_follow() {
 
     if [ "$old_moved" = "1" ]; then
         local final_backup_state
-        final_backup_state="$(_wasm_posix_regular_file_state "$backup")" || {
+        final_backup_state="$(_kandelo_regular_file_state "$backup")" || {
             echo "install-local-binary: quarantined destination changed type or disappeared; preserving transaction state: $transaction" >&2
             return 1
         }
@@ -321,23 +321,23 @@ _wasm_posix_copy_file_no_follow() {
         fi
     fi
 
-    _wasm_posix_remove_unchanged_transaction_file \
+    _kandelo_remove_unchanged_transaction_file \
         "$transaction" "$transaction_identity" "$stage" \
         "$published_stage_state" "staged artifact" || return
-    if [ "$(_wasm_posix_regular_file_state "$dest" || true)" != "$published_dest_state" ]; then
+    if [ "$(_kandelo_regular_file_state "$dest" || true)" != "$published_dest_state" ]; then
         echo "install-local-binary: published destination changed during staged-link cleanup: $dest" >&2
         return 1
     fi
     if [ "$old_moved" = "1" ]; then
-        _wasm_posix_remove_unchanged_transaction_file \
+        _kandelo_remove_unchanged_transaction_file \
             "$transaction" "$transaction_identity" "$backup" \
             "$old_state" "quarantined destination" || return
     fi
-    if [ "$(_wasm_posix_regular_file_state "$dest" || true)" != "$published_dest_state" ]; then
+    if [ "$(_kandelo_regular_file_state "$dest" || true)" != "$published_dest_state" ]; then
         echo "install-local-binary: published destination changed during transaction cleanup: $dest" >&2
         return 1
     fi
-    _wasm_posix_require_unchanged_directory \
+    _kandelo_require_unchanged_directory \
         "$transaction" "$transaction_identity" "private transaction directory" || return
     rmdir "$transaction" || {
         echo "install-local-binary: private transaction is not empty; refusing recursive cleanup: $transaction" >&2
@@ -345,13 +345,13 @@ _wasm_posix_copy_file_no_follow() {
     }
 }
 
-_wasm_posix_output_metadata() {
+_kandelo_output_metadata() {
     local repo_root="$1"
     local host_target="$2"
     local package="$3"
     local artifact="$4"
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        "$WASM_POSIX_XTASK_BIN" build-deps output-metadata "$package" "$artifact"
+    if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+        "$KANDELO_XTASK_BIN" build-deps output-metadata "$package" "$artifact"
         return
     fi
     (
@@ -377,7 +377,7 @@ install_local_binary() {
         return 1
     fi
 
-    local arch="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+    local arch="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
     case "$arch" in
         wasm32|wasm64) ;;
         *)
@@ -391,22 +391,22 @@ install_local_binary() {
     local src_basename
     src_basename="$(basename "$src")"
     requested_artifact="${requested_artifact:-$src_basename}"
-    if ! _wasm_posix_require_portable_relative_path "$requested_artifact"; then
+    if ! _kandelo_require_portable_relative_path "$requested_artifact"; then
         echo "install_local_binary: declared artifact must be a normalized portable relative path: $requested_artifact" >&2
         return 2
     fi
 
-    local install_local_mirror="${WASM_POSIX_INSTALL_LOCAL_MIRROR:-1}"
+    local install_local_mirror="${KANDELO_INSTALL_LOCAL_MIRROR:-1}"
     case "$install_local_mirror" in
         0)
-            if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-                echo "install_local_binary: WASM_POSIX_INSTALL_LOCAL_MIRROR=0 requires WASM_POSIX_DEP_OUT_DIR" >&2
+            if [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
+                echo "install_local_binary: KANDELO_INSTALL_LOCAL_MIRROR=0 requires KANDELO_DEP_OUT_DIR" >&2
                 return 2
             fi
             ;;
         1) ;;
         *)
-            echo "install_local_binary: unsupported WASM_POSIX_INSTALL_LOCAL_MIRROR='$install_local_mirror' (expected 0 or 1)" >&2
+            echo "install_local_binary: unsupported KANDELO_INSTALL_LOCAL_MIRROR='$install_local_mirror' (expected 0 or 1)" >&2
             return 2
             ;;
     esac
@@ -417,7 +417,7 @@ install_local_binary() {
     local declared_policy=""
     local original_artifact=""
     local pre_optimize=none require_facts=false
-    if [ "$install_local_mirror" = "1" ] || [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; then
+    if [ "$install_local_mirror" = "1" ] || [ -n "${KANDELO_INSTALL_OUTPUT_METADATA:-}" ]; then
         if [ "$install_local_mirror" = "1" ]; then
             host_target="$(rustc -vV 2>/dev/null | awk '/^host/ {print $2}')"
             if [ -z "$host_target" ]; then
@@ -429,20 +429,20 @@ install_local_binary() {
         # Resolve destination and policy together before any operation below
         # can instrument the source or mutate a destination.
         local metadata
-        if [ "$install_local_mirror" = "0" ] && [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; then
-            if [ "${WASM_POSIX_DEP_NAME:-}" != "$program" ]; then
+        if [ "$install_local_mirror" = "0" ] && [ -n "${KANDELO_INSTALL_OUTPUT_METADATA:-}" ]; then
+            if [ "${KANDELO_DEP_NAME:-}" != "$program" ]; then
                 echo "install_local_binary: resolver metadata belongs to a different package" >&2
                 return 1
             fi
             metadata="$(node -e '
-                const outputs = JSON.parse(process.env.WASM_POSIX_INSTALL_OUTPUT_METADATA);
+                const outputs = JSON.parse(process.env.KANDELO_INSTALL_OUTPUT_METADATA);
                 const requested = process.argv[1];
                 const exact = outputs.filter(output => output.source_artifact === requested);
                 const matches = exact.length ? exact : outputs.filter(output => output.source_artifact.split("/").pop() === requested);
                 if (matches.length !== 1) throw new Error("output declaration is missing or ambiguous");
                 process.stdout.write(JSON.stringify(matches[0]));
             ' "$requested_artifact")" || return 1
-        elif ! metadata="$(_wasm_posix_output_metadata \
+        elif ! metadata="$(_kandelo_output_metadata \
             "$repo_root" "$host_target" "$program" "$requested_artifact")"; then
             echo "install_local_binary: package '$program' does not uniquely declare output '$requested_artifact'" >&2
             return 1
@@ -474,15 +474,15 @@ install_local_binary() {
             return 1
         fi
         IFS=$'\t' read -r mirror_path declared_policy declared_artifact pre_optimize require_facts original_artifact <<<"$fields"
-        if ! _wasm_posix_require_portable_relative_path "$mirror_path" \
-            || ! _wasm_posix_require_portable_relative_path "$declared_artifact"; then
+        if ! _kandelo_require_portable_relative_path "$mirror_path" \
+            || ! _kandelo_require_portable_relative_path "$declared_artifact"; then
             echo "install_local_binary: xtask returned an unsafe output path" >&2
             return 1
         fi
     else
-        declared_policy="${WASM_POSIX_INSTALL_FORK_INSTRUMENTATION:-}"
+        declared_policy="${KANDELO_INSTALL_FORK_INSTRUMENTATION:-}"
         if [ -z "$declared_policy" ]; then
-            echo "install_local_binary: sealed installs require explicit WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto|disabled" >&2
+            echo "install_local_binary: sealed installs require explicit KANDELO_INSTALL_FORK_INSTRUMENTATION=auto|disabled" >&2
             return 2
         fi
     fi
@@ -497,16 +497,16 @@ install_local_binary() {
     fi
 
     if [ -n "$original_artifact" ]; then
-        if ! _wasm_posix_require_portable_relative_path "$original_artifact" \
-            || [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ] \
-            || [ -z "${WASM_POSIX_BUILD_ORIGINAL_STORE:-}" ]; then
+        if ! _kandelo_require_portable_relative_path "$original_artifact" \
+            || [ -z "${KANDELO_DEP_OUT_DIR:-}" ] \
+            || [ -z "${KANDELO_BUILD_ORIGINAL_STORE:-}" ]; then
             echo "install_local_binary: declared originals require safe artifact paths and resolver-owned output/retention roots" >&2
             return 1
         fi
     fi
 
-    local requested_policy="${WASM_POSIX_INSTALL_FORK_INSTRUMENTATION:-}"
-    if { [ "$install_local_mirror" = "1" ] || [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; } \
+    local requested_policy="${KANDELO_INSTALL_FORK_INSTRUMENTATION:-}"
+    if { [ "$install_local_mirror" = "1" ] || [ -n "${KANDELO_INSTALL_OUTPUT_METADATA:-}" ]; } \
         && [ -n "$requested_policy" ] \
         && [ "$requested_policy" != "$declared_policy" ]; then
         echo "install_local_binary: requested fork policy '$requested_policy' disagrees with package policy '$declared_policy'" >&2
@@ -625,7 +625,7 @@ install_local_binary() {
             local retained
             retained="$(mktemp "${TMPDIR:-/tmp}/kandelo-retained-original.XXXXXX.wasm")" || return 1
             if ! "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" -o "$retained" \
-                --original-store "$WASM_POSIX_BUILD_ORIGINAL_STORE" --retain-uninstrumented \
+                --original-store "$KANDELO_BUILD_ORIGINAL_STORE" --retain-uninstrumented \
                 || ! mv -f "$retained" "$src"; then
                 rm -f "$retained"
                 return 1
@@ -637,11 +637,11 @@ install_local_binary() {
             echo "install_local_binary: invalid original-program reference" >&2
             return 1
         fi
-        original_path="$WASM_POSIX_BUILD_ORIGINAL_STORE/originals/$original_sha.wasm"
+        original_path="$KANDELO_BUILD_ORIGINAL_STORE/originals/$original_sha.wasm"
         "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" --verify-original "$original_path" || return 1
-        _wasm_posix_copy_file_no_follow "$original_path" "$WASM_POSIX_DEP_OUT_DIR" "$original_artifact" || return 1
+        _kandelo_copy_file_no_follow "$original_path" "$KANDELO_DEP_OUT_DIR" "$original_artifact" || return 1
         "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" \
-            --verify-original "$WASM_POSIX_DEP_OUT_DIR/$original_artifact" || return 1
+            --verify-original "$KANDELO_DEP_OUT_DIR/$original_artifact" || return 1
     fi
     wasm_drop_build_only_sections "$src" || return 1
 
@@ -654,8 +654,8 @@ install_local_binary() {
             env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
                 AR="${LLVM_BIN:?install-local-binary: LLVM_BIN is required}/llvm-ar" \
                 RANLIB="${LLVM_BIN:?install-local-binary: LLVM_BIN is required}/llvm-ranlib" \
-                WASM_POSIX_LOCAL_INSTALL_SOURCE="$source_abs" \
-                WASM_POSIX_LOCAL_INSTALL_SESSION="$WASM_POSIX_LOCAL_INSTALL_SESSION" \
+                KANDELO_LOCAL_INSTALL_SOURCE="$source_abs" \
+                KANDELO_LOCAL_INSTALL_SESSION="$KANDELO_LOCAL_INSTALL_SESSION" \
                 cargo run -p xtask --target "$host_target" --quiet -- \
                     build-deps --arch "$arch" \
                     --binaries-dir "$repo_root/local-binaries" \
@@ -665,13 +665,13 @@ install_local_binary() {
         fi
     fi
 
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        if ! _wasm_posix_copy_file_no_follow \
-            "$src" "$WASM_POSIX_DEP_OUT_DIR" "$declared_artifact"; then
-            echo "install_local_binary: failed to publish resolver scratch artifact: $WASM_POSIX_DEP_OUT_DIR/$declared_artifact" >&2
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        if ! _kandelo_copy_file_no_follow \
+            "$src" "$KANDELO_DEP_OUT_DIR" "$declared_artifact"; then
+            echo "install_local_binary: failed to publish resolver scratch artifact: $KANDELO_DEP_OUT_DIR/$declared_artifact" >&2
             return 1
         fi
-        echo "  installed $WASM_POSIX_DEP_OUT_DIR/$declared_artifact (resolver scratch)"
+        echo "  installed $KANDELO_DEP_OUT_DIR/$declared_artifact (resolver scratch)"
     fi
 }
 
@@ -688,7 +688,7 @@ install_local_runtime_file() {
         return 1
     fi
 
-    local arch="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+    local arch="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
     case "$arch" in
         wasm32|wasm64) ;;
         *)
@@ -701,29 +701,29 @@ install_local_runtime_file() {
     local src_basename
     src_basename="$(basename "$src")"
     artifact="${artifact:-$src_basename}"
-    if ! _wasm_posix_require_portable_relative_path "$artifact"; then
+    if ! _kandelo_require_portable_relative_path "$artifact"; then
         echo "install_local_runtime_file: artifact must be a portable relative path with normalized components: $artifact" >&2
         return 2
     fi
 
-    local install_local_mirror="${WASM_POSIX_INSTALL_LOCAL_MIRROR:-1}"
+    local install_local_mirror="${KANDELO_INSTALL_LOCAL_MIRROR:-1}"
     case "$install_local_mirror" in
         0)
-            if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-                echo "install_local_runtime_file: WASM_POSIX_INSTALL_LOCAL_MIRROR=0 requires WASM_POSIX_DEP_OUT_DIR" >&2
+            if [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
+                echo "install_local_runtime_file: KANDELO_INSTALL_LOCAL_MIRROR=0 requires KANDELO_DEP_OUT_DIR" >&2
                 return 2
             fi
-            if ! _wasm_posix_copy_file_no_follow \
-                "$src" "$WASM_POSIX_DEP_OUT_DIR" "$artifact"; then
-                echo "install_local_runtime_file: failed to publish resolver scratch artifact: $WASM_POSIX_DEP_OUT_DIR/$artifact" >&2
+            if ! _kandelo_copy_file_no_follow \
+                "$src" "$KANDELO_DEP_OUT_DIR" "$artifact"; then
+                echo "install_local_runtime_file: failed to publish resolver scratch artifact: $KANDELO_DEP_OUT_DIR/$artifact" >&2
                 return 1
             fi
-            echo "  installed $WASM_POSIX_DEP_OUT_DIR/$artifact (resolver scratch)"
+            echo "  installed $KANDELO_DEP_OUT_DIR/$artifact (resolver scratch)"
             return 0
             ;;
         1) ;;
         *)
-            echo "install_local_runtime_file: unsupported WASM_POSIX_INSTALL_LOCAL_MIRROR='$install_local_mirror' (expected 0 or 1)" >&2
+            echo "install_local_runtime_file: unsupported KANDELO_INSTALL_LOCAL_MIRROR='$install_local_mirror' (expected 0 or 1)" >&2
             return 2
             ;;
     esac
@@ -742,8 +742,8 @@ install_local_runtime_file() {
         env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
             AR="${LLVM_BIN:?install-local-binary: LLVM_BIN is required}/llvm-ar" \
             RANLIB="${LLVM_BIN:?install-local-binary: LLVM_BIN is required}/llvm-ranlib" \
-            WASM_POSIX_LOCAL_INSTALL_SOURCE="$source_abs" \
-            WASM_POSIX_LOCAL_INSTALL_SESSION="$WASM_POSIX_LOCAL_INSTALL_SESSION" \
+            KANDELO_LOCAL_INSTALL_SOURCE="$source_abs" \
+            KANDELO_LOCAL_INSTALL_SESSION="$KANDELO_LOCAL_INSTALL_SESSION" \
             cargo run -p xtask --target "$host_target" --quiet -- \
                 build-deps --arch "$arch" \
                 --binaries-dir "$repo_root/local-binaries" \

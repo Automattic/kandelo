@@ -13,7 +13,7 @@
 use super::*;
 use crate::dri::kms;
 use crate::syscalls::tests::{MockHostIO, kms_ioctl, kms_master_card0, kms_modeset};
-use wasm_posix_shared::kgpu::{DisplayOp, ScanoutSource};
+use kandelo_shared::kgpu::{DisplayOp, ScanoutSource};
 
 /// The display computer, its kgpu fixture, and a KMS master on card0 of the
 /// fixture's process through a host that records the KMS imports.
@@ -827,7 +827,7 @@ impl<H: HostIO> Display<H> {
     /// the sync file the commit names as IN_FENCE_FD
     /// (`wlr_drm_syncobj_timeline_export_sync_file`).
     fn through_timeline(&mut self, timeline: u32, point: u64, sync_fd: i32) -> i32 {
-        use wasm_posix_shared::dri_sync::*;
+        use kandelo_shared::dri_sync::*;
         let create = |d: &mut Self| d.kms(DRM_IOCTL_SYNCOBJ_CREATE, DrmSyncobjCreate { handle: 0, flags: 0 }).unwrap().handle;
         let destroy = |d: &mut Self, handle| d.kms(DRM_IOCTL_SYNCOBJ_DESTROY, DrmSyncobjDestroy { handle, pad: 0 }).unwrap();
         let temp = create(self);
@@ -846,7 +846,7 @@ impl<H: HostIO> Display<H> {
     }
 
     fn timeline(&mut self) -> u32 {
-        use wasm_posix_shared::dri_sync::*;
+        use kandelo_shared::dri_sync::*;
         self.kms(DRM_IOCTL_SYNCOBJ_CREATE, DrmSyncobjCreate { handle: 0, flags: 0 }).unwrap().handle
     }
 }

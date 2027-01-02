@@ -12,35 +12,35 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-SDL_VERSION="$WASM_POSIX_DEP_VERSION"
+SDL_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir sdl2)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # shellcheck source=/dev/null
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: SDL2 currently supports only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 # Wayland backend deps (step 12b): libwayland provides
 # libwayland-{client,cursor}.a + wayland-egl/cursor headers + the
 # wayland-{client,egl,cursor,scanner}.pc files; libxkbcommon provides
 # libxkbcommon.a + xkbcommon.pc. Their pkgconfig dirs feed SDL2's
 # configure gate (see the CheckWayland short-circuit below).
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set (must be invoked via cargo xtask build-deps resolve sdl2)}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set (must be invoked via cargo xtask build-deps resolve sdl2)}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set (must be invoked via cargo xtask build-deps resolve sdl2)}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set (must be invoked via cargo xtask build-deps resolve sdl2)}"
 
 # The KMSDRM backend links libdrm and libgbm. libdrm is a package the
 # resolver stages for us; libgbm is a sysroot library scripts/
 # build-dri-stubs.sh builds, so it is read from the sysroot directly.
-LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?WASM_POSIX_DEP_LIBDRM_DIR must name the staged libdrm prefix (resolve sdl2 through cargo xtask build-deps)}"
+LIBDRM_PREFIX="${KANDELO_DEP_LIBDRM_DIR:?KANDELO_DEP_LIBDRM_DIR must name the staged libdrm prefix (resolve sdl2 through cargo xtask build-deps)}"
 # SDL finds its input devices through libudev (src/core/linux/SDL_udev.c):
 # it enumerates the kernel's /sys/class/input devices and watches the
 # uevent netlink socket for hotplug. SDL has no static udev binding: it
@@ -50,19 +50,19 @@ LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?WASM_POSIX_DEP_LIBDRM_DIR must name 
 # runtime_libraries). Without udev, SDL's evdev input reads only the
 # devices SDL_EVDEV_DEVICES lists, and a program whose launcher sets none
 # (ffplay) gets no keys.
-LIBUDEV_PREFIX="${WASM_POSIX_DEP_LIBUDEV_ZERO_DIR:?WASM_POSIX_DEP_LIBUDEV_ZERO_DIR must name the staged libudev-zero prefix (resolve sdl2 through cargo xtask build-deps)}"
+LIBUDEV_PREFIX="${KANDELO_DEP_LIBUDEV_ZERO_DIR:?KANDELO_DEP_LIBUDEV_ZERO_DIR must name the staged libudev-zero prefix (resolve sdl2 through cargo xtask build-deps)}"
 # libudev.so takes its libc from the program that loads it, so every SDL
 # program must export the functions it imports. The resolver hands the
 # derived list of the libraries in runtime_libraries; sdl2.pc turns it into
 # link flags below.
-RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS must list what libudev.so imports (resolve sdl2 through cargo xtask build-deps)}"
+RUNTIME_LIBRARY_IMPORTS="${KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS:?KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS must list what libudev.so imports (resolve sdl2 through cargo xtask build-deps)}"
 
-CC=wasm32posix-cc
-CXX=wasm32posix-c++
-AR=wasm32posix-ar
-RANLIB=wasm32posix-ranlib
-NM=wasm32posix-nm
-STRIP=wasm32posix-strip
+CC=wasm32-kandelo-cc
+CXX=wasm32-kandelo-c++
+AR=wasm32-kandelo-ar
+RANLIB=wasm32-kandelo-ranlib
+NM=wasm32-kandelo-nm
+STRIP=wasm32-kandelo-strip
 for tool in "$CC" "$CXX" "$AR" "$RANLIB" "$NM" "$STRIP" \
     make patch curl shasum; do
     command -v "$tool" >/dev/null || {
@@ -130,7 +130,7 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0015-udev-unref-return-types.patc
 # (step 12c), so egl.pc's Libs/Cflags are never consumed. PKG_CONFIG
 # points at the cross wrapper, which reads PKG_CONFIG_PATH (kandelo
 # cache + this build dir pass its host-path filter).
-export PKG_CONFIG=wasm32posix-pkg-config
+export PKG_CONFIG=wasm32-kandelo-pkg-config
 PC_LOCAL="$BUILD_DIR/pkgconfig"
 mkdir -p "$PC_LOCAL"
 cat > "$PC_LOCAL/egl.pc" <<EOF
@@ -203,10 +203,10 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
     cd "$BUILD_DIR"
     LIBDRM_CFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
     LIBDRM_LIBS="-L$LIBDRM_PREFIX/lib -ldrm" \
-    LIBGBM_CFLAGS="-I$WASM_POSIX_SYSROOT/include" \
-    LIBGBM_LIBS="-L$WASM_POSIX_SYSROOT/lib -lgbm" \
+    LIBGBM_CFLAGS="-I$KANDELO_SYSROOT/include" \
+    LIBGBM_LIBS="-L$KANDELO_SYSROOT/lib -lgbm" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
@@ -258,7 +258,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         NM="$NM" STRIP="$STRIP" \
         CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1 -DSDL_DSP_INTERRUPTIBLE_PLAYBACK=1" \
         CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm -I$LIBUDEV_PREFIX/include" \
-        LDFLAGS="-L$LIBDRM_PREFIX/lib -L$WASM_POSIX_SYSROOT/lib" \
+        LDFLAGS="-L$LIBDRM_PREFIX/lib -L$KANDELO_SYSROOT/lib" \
         ac_cv_func_sysctlbyname=no \
         ac_cv_func_elf_aux_info=no \
         ac_cv_func_pthread_set_name_np=no \

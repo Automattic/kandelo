@@ -8,25 +8,25 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-SDL_VERSION="$WASM_POSIX_DEP_VERSION"
+SDL_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir sdl3)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # shellcheck source=/dev/null
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: SDL3 currently supports only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-for tool in wasm32posix-cc wasm32posix-c++ wasm32posix-ar \
-    wasm32posix-ranlib wasm32posix-nm wasm32posix-strip \
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+for tool in wasm32-kandelo-cc wasm32-kandelo-c++ wasm32-kandelo-ar \
+    wasm32-kandelo-ranlib wasm32-kandelo-nm wasm32-kandelo-strip \
     cmake patch curl shasum; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: required build tool not found: $tool" >&2

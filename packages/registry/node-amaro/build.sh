@@ -9,8 +9,8 @@ work="$KANDELO_PACKAGE_WORK_DIR"
 out="$KANDELO_PACKAGE_OUT_DIR"
 src="$work/amaro-source"
 source "$root/sdk/activate.sh"
-kandelo_package_stage_verified_source node-amaro "$src" "${WASM_POSIX_DEP_SOURCE_DIR:-}" \
-  "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$work"
+kandelo_package_stage_verified_source node-amaro "$src" "${KANDELO_DEP_SOURCE_DIR:-}" \
+  "$KANDELO_DEP_SOURCE_URL" "$KANDELO_DEP_SOURCE_SHA256" "$work"
 for patch_file in "$here"/patches/*.patch; do
   patch --batch -F0 -p1 -d "$src" < "$patch_file"
 done
@@ -39,7 +39,7 @@ PY
   export CARGO_ENCODED_RUSTFLAGS=$'-Crelocation-model=pic\037-Ctarget-feature=+exception-handling\037-Cllvm-args=-wasm-use-legacy-eh=false'
   source "$root/scripts/package-rust-build-env.sh"
   kandelo_package_rust_build_env "$root" "$src/deps/swc" "$work" "$here/rust-patches"
-  export CC_wasm32_unknown_kandelo_std=wasm32posix-cc AR_wasm32_unknown_kandelo_std=llvm-ar
+  export CC_wasm32_unknown_kandelo_std=wasm32-kandelo-cc AR_wasm32_unknown_kandelo_std=llvm-ar
   export CFLAGS="${CFLAGS:-} -fPIC"
   cd "$src/deps/swc"
   cargo tree --locked -p binding_typescript_wasm --features kandelo-native \
@@ -50,7 +50,7 @@ PY
 exports=(kandelo_amaro_transform_values kandelo_amaro_abi_version kandelo_amaro_transform kandelo_amaro_result_bytes kandelo_amaro_result_release)
 flags=()
 for name in "${exports[@]}"; do flags+=("-Wl,--export=$name"); done
-wasm32posix-cc -shared -Wl,--no-export-dynamic "${flags[@]}" \
+wasm32-kandelo-cc -shared -Wl,--no-export-dynamic "${flags[@]}" \
   "$work/target/wasm32-unknown-kandelo-std/release/libbinding_typescript_wasm.a" -o "$work/libnode-amaro.raw.so"
 node "$here/native-imports.mjs" "$work/libnode-amaro.raw.so" "$work/native-imports.json"
 "$root/scripts/run-wasm-fork-instrument.sh" "$work/libnode-amaro.raw.so" -o "$work/libnode-amaro.so"

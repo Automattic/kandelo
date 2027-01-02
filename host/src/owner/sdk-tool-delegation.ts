@@ -48,9 +48,9 @@ export interface SdkToolDelegationOptions {
   driver: string;
   /**
    * Environment for the native SDK (default: this process's). It chooses
-   * the native LLVM (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`) and, if
-   * it has them for guests, rustc (`WASM_POSIX_GUEST_RUSTC`) and Go's tools
-   * (`WASM_POSIX_GUEST_GO_TOOLS`); the guest
+   * the native LLVM (`KANDELO_LLVM_DIR`, `LLVM_BIN` or `PATH`) and, if
+   * it has them for guests, rustc (`KANDELO_GUEST_RUSTC`) and Go's tools
+   * (`KANDELO_GUEST_GO_TOOLS`); the guest
    * decides everything a guest tool would have read from its own.
    */
   env?: Readonly<Record<string, string | undefined>>;
@@ -128,7 +128,7 @@ export class SdkToolDelegationService {
     }
     if (options.programs?.length === 0) throw new Error("sdkToolDelegation.programs is empty");
     const native = spawn(options.driver, ["delegate", "--service"], {
-      env: { ...(options.env ?? process.env), WASM_POSIX_INVOKED_AS: "kandelo-cc" },
+      env: { ...(options.env ?? process.env), KANDELO_INVOKED_AS: "kandelo-cc" },
       stdio: "pipe",
     });
     let stderr = "";

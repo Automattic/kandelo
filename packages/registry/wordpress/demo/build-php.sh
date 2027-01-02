@@ -21,13 +21,13 @@ if [ -f "$PHP_BINARY" ]; then
     exit 0
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
 SYSROOT="$REPO_ROOT/sysroot"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # Build SQLite if not already built
 SQLITE_DIR="$REPO_ROOT/packages/registry/sqlite/sqlite-install"
@@ -83,7 +83,7 @@ fi
 
 echo "==> Configuring PHP for Wasm (minimal WordPress build)..."
 if [ ! -f Makefile ]; then
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-all \
         --disable-cgi \
         --disable-phpdbg \

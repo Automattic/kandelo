@@ -320,8 +320,8 @@ describe("guest SDK sysroot content", () => {
       {
         CLANG_RESOURCE_DIR: resourceDir,
         PATH: `${fakeBin}:${process.env.PATH}`,
-        WASM_POSIX_SYSROOT: sysroot,
-        WASM_POSIX_DEP_WORK_DIR: "",
+        KANDELO_SYSROOT: sysroot,
+        KANDELO_DEP_WORK_DIR: "",
       },
     );
     expect(result.status, result.stderr).toBe(0);
@@ -363,7 +363,7 @@ describe("kandelo-sdk VFS builder inputs", () => {
     const root = tempDir();
     writeFile(root, "clang-resource/include/stddef.h");
     return {
-      WASM_POSIX_SYSROOT: sysroot ?? "",
+      KANDELO_SYSROOT: sysroot ?? "",
       KANDELO_SDK_LIBCXX_DIR: libcxx ?? "",
       KANDELO_SDK_DRIVER: join(root, "kandelo-cc.wasm"),
       KANDELO_SDK_RUSTC_WRAPPER: join(root, "kandelo-rustc-wrapper.wasm"),
@@ -392,7 +392,7 @@ describe("kandelo-sdk VFS builder inputs", () => {
     const env = builderEnv(undefined, libcxxDir());
     const result = run("bash", [vfsBuilder], env);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("WASM_POSIX_SYSROOT is required");
+    expect(result.stderr).toContain("KANDELO_SYSROOT is required");
     expect(existsSync(env.KANDELO_SDK_VFS_OUT)).toBe(false);
   });
 

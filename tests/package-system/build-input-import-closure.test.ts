@@ -86,7 +86,7 @@ describe("package build input import closure", () => {
     }
 
     const lamp = readFileSync(join(repoRoot, "images/vfs/scripts/build-lamp-vfs-image.sh"), "utf8");
-    expect(lamp).toContain('"$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"');
+    expect(lamp).toContain('"$KANDELO_DEP_MARIADB_DIR/share/mysql"');
     expect(lamp).toContain('--artifact "wordpress-source=');
     const lampManifest = readFileSync(join(repoRoot, "images/vfs/manifests/products/lamp.kandelo-manifest"), "utf8");
     expect(lampManifest).toContain("# @include wordpress-source.kandelo-manifest#core");
@@ -241,7 +241,7 @@ describe("package build input import closure", () => {
       }));
       expect(buildToml).toContain('"cargo:xtask"');
       expect(builder).toContain('build-deps resolve "$package"');
-      expect(builder).toContain('WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm');
+      expect(builder).toContain('KANDELO_DEP_COREUTILS_DIR/coreutils.wasm');
       expect(builder).toContain('coreutils-aliases.kandelo-manifest#aliases');
     }
   });

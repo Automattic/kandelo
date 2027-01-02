@@ -1967,7 +1967,7 @@ export function buildDlopenImports(
           // The boundary comes first and the library last: libc's dlerror
           // buffer holds 256 bytes, so a long path loses only its tail.
           const refuse = (reason: string): Error => new Error(
-            `grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) `
+            `grouped dlopen needs a translated variant (wasm32-kandelo-shared-memory --side-module) `
             + `at memory-group/${digest.slice(0, 12)}…: ${reason}: ${libraryName}`,
           );
           let admitted: Uint8Array | undefined;

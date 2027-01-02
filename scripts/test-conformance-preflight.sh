@@ -69,7 +69,7 @@ mkdir -p target/fixture/release
 printf '#!/bin/sh\nexit 0\n' > target/fixture/release/xtask
 chmod +x target/fixture/release/xtask
 SH
-    cat > "$root/sdk/bin/wasm32posix-cc" <<'SH'
+    cat > "$root/sdk/bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 printf 'compiler %s\n' "$*" >> "$WORK_LOG"
 while [ "$#" -gt 1 ]; do
@@ -195,18 +195,18 @@ SH
 }
 
 check_prepared_stamp_tool() (
-    export WASM_POSIX_XTASK_BIN="$tmpdir/prepared-xtask"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$STAMP_LOG"\n' > "$WASM_POSIX_XTASK_BIN"
-    chmod +x "$WASM_POSIX_XTASK_BIN"
+    export KANDELO_XTASK_BIN="$tmpdir/prepared-xtask"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$STAMP_LOG"\n' > "$KANDELO_XTASK_BIN"
+    chmod +x "$KANDELO_XTASK_BIN"
     export STAMP_LOG="$tmpdir/stamp-args"
     rustc() { touch "$tmpdir/unexpected-rustc"; return 1; }
     cargo() { touch "$tmpdir/unexpected-cargo"; return 1; }
     source "$SOURCE_ROOT/scripts/abi-contract-stamp.sh"
     abi_contract_stamp_prepare || return 1
     abi_contract_stamp program.wasm || return 1
-    test "$KANDELO_ABI_STAMP_XTASK" = "$WASM_POSIX_XTASK_BIN" || return 1
+    test "$KANDELO_ABI_STAMP_XTASK" = "$KANDELO_XTASK_BIN" || return 1
     diff -u <(printf 'stamp-abi-contract\nprogram.wasm\n') "$STAMP_LOG" || return 1
-    WASM_POSIX_XTASK_BIN="$tmpdir/absent"
+    KANDELO_XTASK_BIN="$tmpdir/absent"
     if abi_contract_stamp_prepare; then
         return 1
     fi

@@ -25,14 +25,14 @@ use crate::{loading, program_extensions};
 pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
     use crate::facts::read_artifact_facts;
     use crate::policy::{ArtifactPolicy, ForkContractCheck};
-    use wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION as MEMORY_GROUP_SECTION;
+    use kandelo_program_abi::program_extensions::memory_group_v3::SECTION as MEMORY_GROUP_SECTION;
 
     let facts = match read_artifact_facts(module) {
         Ok(facts) => facts,
         Err(error) => return refused(error),
     };
     let policy = ArtifactPolicy {
-        expected_abi: Some(wasm_posix_program_abi::ABI_VERSION),
+        expected_abi: Some(kandelo_program_abi::ABI_VERSION),
         expected_abi_contract_digest: contract,
         // As in the kernel (`runtime_core::exec_target`).
         fork_contract: ForkContractCheck::UnlessRelocatableObject,
@@ -173,7 +173,7 @@ fn program(
 /// Whether the program carries the whole of what lets it fork. The policy has
 /// refused one that carries a part.
 pub(crate) fn has_fork_runtime(facts: &ArtifactFacts) -> bool {
-    wasm_posix_program_abi::abi::KANDELO_FORK_REQUIRED_EXPORTS.iter().all(|required| {
+    kandelo_program_abi::abi::KANDELO_FORK_REQUIRED_EXPORTS.iter().all(|required| {
         facts.export_descriptors.iter()
             .any(|export| export.kind == DescriptorKind::Function && export.name == required.name)
     })

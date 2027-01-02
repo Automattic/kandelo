@@ -18,7 +18,7 @@ Most C projects use autoconf, CMake, or plain Makefiles. The SDK handles all thr
 
 **Autoconf projects** (dash, grep, sed, coreutils):
 ```bash
-wasm32posix-configure [--enable-static] [other flags]
+wasm32-kandelo-configure [--enable-static] [other flags]
 make
 ```
 
@@ -32,7 +32,7 @@ The configure wrappers load `sdk/config.site` for target cache answers.
 If a cached result disagrees with the target, inspect the actual sysroot:
 
 ```bash
-wasm32posix-nm "$WASM_POSIX_SYSROOT/lib/libc.a" | grep -E ' [TW] function_name$'
+wasm32-kandelo-nm "$KANDELO_SYSROOT/lib/libc.a" | grep -E ' [TW] function_name$'
 ```
 
 `T` and `W` identify defined functions, including weak definitions; `U`
@@ -68,14 +68,14 @@ executable link contract used by recipes.
 ```bash
 KANDELO_REPO=/path/to/kandelo
 source "$KANDELO_REPO/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$KANDELO_REPO/sysroot"
+export KANDELO_SYSROOT="$KANDELO_REPO/sysroot"
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$KANDELO_REPO/sdk/cmake/kandelo-toolchain.cmake"
 cmake --build build
 ```
 
 **Makefile projects** (Redis, SQLite):
 ```bash
-make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
+make CC=wasm32-kandelo-cc AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib [flags]
 ```
 
 ### Step 2: Handle common issues
@@ -136,7 +136,7 @@ The pinned perl-cross defaults assume glibc's named `LC_ALL` components;
 Darwin returns slash-separated components in category order. The Perl recipe
 supplies the native format through `--host-set-*` options on Darwin only.
 These options must not change the target interpreter's locale configuration
-or disable its locale support. Set `WASM_POSIX_BUILD_JOBS` to bound the recipe's
+or disable its locale support. Set `KANDELO_BUILD_JOBS` to bound the recipe's
 make parallelism independently of the outer package scheduler.
 
 **Generators whose output must describe the target**: Some projects build a
@@ -224,7 +224,7 @@ cargo xtask build-deps resolve sdl3
 For an external SDL2 build, retain the equivalent of:
 
 ```bash
-wasm32posix-configure \
+wasm32-kandelo-configure \
   --enable-static --disable-shared \
   --enable-audio --enable-oss \
   --disable-alsa --disable-pulseaudio --disable-pipewire \
@@ -354,7 +354,7 @@ Build scripts that assemble their own target query can set the OS tag to
 `.kandelo` and the ABI to `.musl`. Select the portable POSIX or libc paths
 when reviewing an application's OS checks.
 
-Zig delegates the executable link to `wasm32posix-cc` so Kandelo's startup,
+Zig delegates the executable link to `wasm32-kandelo-cc` so Kandelo's startup,
 ABI stamp and link policy stay in the SDK driver. The delegation and its
 revisit criteria are described in the [Zig SDK guide](sdk-guide.md#zig-programs).
 Install executables through the usual package helpers so the declared fork
@@ -1118,7 +1118,7 @@ clear error pointing at the new home.
 
 For source-only packages (`kind = "source"`), omit `[[outputs]]` and
 skip `build.toml`; the resolver extracts the tarball into the cache
-and exports the extracted dir as `WASM_POSIX_DEP_<NAME>_SRC_DIR` for
+and exports the extracted dir as `KANDELO_DEP_<NAME>_SRC_DIR` for
 consumers to reach into.
 
 ### 2b. Write `build.toml`
@@ -1146,7 +1146,7 @@ commit     = "<exact 40-character lowercase commit>"
 - `commit` and `repo_url` are informational recipe provenance.
 - Use `[[git_inputs]]` when output bytes depend on another Git repository.
   Do not clone it in the build script. Read the resolver-provided sealed
-  checkout from `WASM_POSIX_BUILD_GIT_<NAME>_DIR` and verify/use the paired
+  checkout from `KANDELO_BUILD_GIT_<NAME>_DIR` and verify/use the paired
   `..._COMMIT`; its identity is already part of the package cache key.
 - Gitlinks are rejected by default. If a pinned upstream tree requires its
   gitlinks to exist as uninitialized directories, declare the exact `tree` and
@@ -1169,15 +1169,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/sdk/activate.sh"
 
 # These private roots are created and cleaned up by the resolver.
-: "${WASM_POSIX_DEP_WORK_DIR:?resolver-owned work directory is required}"
-: "${WASM_POSIX_DEP_OUT_DIR:?resolver-owned output directory is required}"
-WORK_DIR="$WASM_POSIX_DEP_WORK_DIR"
-OUT_DIR="$WASM_POSIX_DEP_OUT_DIR"
+: "${KANDELO_DEP_WORK_DIR:?resolver-owned work directory is required}"
+: "${KANDELO_DEP_OUT_DIR:?resolver-owned output directory is required}"
+WORK_DIR="$KANDELO_DEP_WORK_DIR"
+OUT_DIR="$KANDELO_DEP_OUT_DIR"
 
 # Consume only dependencies declared in package.toml. The DAG resolver
 # authenticates and injects their exact output roots before this script runs.
-: "${WASM_POSIX_DEP_ZLIB_DIR:?declare zlib in depends_on}"
-ZLIB_PREFIX="$WASM_POSIX_DEP_ZLIB_DIR"
+: "${KANDELO_DEP_ZLIB_DIR:?declare zlib in depends_on}"
+ZLIB_PREFIX="$KANDELO_DEP_ZLIB_DIR"
 
 # Keep configure, compilation, and every other scratch file under WORK_DIR.
 BUILD_DIR="$WORK_DIR/build"
@@ -1353,7 +1353,7 @@ hardcoding it.
 - **Source-tree reads instead of declared deps.** If your build
   script reads `packages/registry/<other>/<x>-src/...`, declare `<other>`
   in `depends_on`. The resolver builds deps before you and exports
-  their paths via `WASM_POSIX_DEP_<NAME>_DIR` / `_SRC_DIR`. Hidden
+  their paths via `KANDELO_DEP_<NAME>_DIR` / `_SRC_DIR`. Hidden
   source-tree reads break on clean source-build runs.
 
 ## Existing Build Scripts
@@ -1390,8 +1390,8 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | dbus | `packages/registry/dbus/build-dbus.sh` | autoconf | 1.14.10 (last autotools series): dbus-daemon/dbus-send/dbus-monitor, session bus only, EXTERNAL auth over SO_PEERCRED, package-specific cross-probe cache answers |
 | harfbuzz | `packages/registry/harfbuzz/build-harfbuzz.sh` | meson bypass | Single-TU amalgam (src/harfbuzz.cc) with the freetype + glib backends; hand-installed headers and .pc; C++, so harfbuzz.pc carries `-lc++ -lc++abi` from the resolved libcxx (a C consumer's link driver does not add them) |
 | fribidi | `packages/registry/fribidi/build-fribidi.sh` | autoconf | pango's bidi dependency, plain cross-compile |
-| cairo | `packages/registry/cairo/build-cairo.sh` | meson | 1.18.6 via upstream meson and `sdk/meson/wasm32posix.ini`: image surfaces + ft/fc fonts + png, pdf/ps/svg (GTK3 needs cairo-pdf.h; meson ties them and the script surface to zlib), cairo-gobject; upstream 1.18 already passes typed spline callbacks, so no arity patch; the `LD_PRELOAD`-based cairo-trace tool is not published (Kandelo programs are static) |
-| pango | `packages/registry/pango/build-pango.sh` | meson | 1.56.4 via upstream meson and `sdk/meson/wasm32posix.ini` (newest series whose glib/harfbuzz/fontconfig floors the registry meets): pango/pangoft2/pangocairo, no Xft/libthai/introspection; upstream's pango-view/pango-list/pango-segmentation tools are not published from this library package; `src/wasm-callback-arity.patch` wraps 1-argument free/copy functions cast to `GFunc` (`g_list_foreach` / `g_slist_foreach`) or `GCopyFunc` (`g_ptr_array_copy`) (see the arity section below) |
+| cairo | `packages/registry/cairo/build-cairo.sh` | meson | 1.18.6 via upstream meson and `sdk/meson/wasm32-kandelo.ini`: image surfaces + ft/fc fonts + png, pdf/ps/svg (GTK3 needs cairo-pdf.h; meson ties them and the script surface to zlib), cairo-gobject; upstream 1.18 already passes typed spline callbacks, so no arity patch; the `LD_PRELOAD`-based cairo-trace tool is not published (Kandelo programs are static) |
+| pango | `packages/registry/pango/build-pango.sh` | meson | 1.56.4 via upstream meson and `sdk/meson/wasm32-kandelo.ini` (newest series whose glib/harfbuzz/fontconfig floors the registry meets): pango/pangoft2/pangocairo, no Xft/libthai/introspection; upstream's pango-view/pango-list/pango-segmentation tools are not published from this library package; `src/wasm-callback-arity.patch` wraps 1-argument free/copy functions cast to `GFunc` (`g_list_foreach` / `g_slist_foreach`) or `GCopyFunc` (`g_ptr_array_copy`) (see the arity section below) |
 | librsvg | `packages/registry/librsvg/build-librsvg.sh` | meson + cargo-c | 2.63.2, the first package with a Rust core: upstream meson builds the C side and runs `cargo cbuild` for `wasm32-unknown-kandelo-std` against a private Rust sysroot the script assembles in its work root; `libc` is pinned to the Kandelo fork, crates are vendored from the tarball's `Cargo.lock` (checksum-verified), and two crates are patched at the custom-target boundary (`patches/`, see docs/package-management.md "Patches"); pixbuf API on, no pixbuf loader/introspection/avif; the converter is the separate rsvg-convert package |
 | rsvg-convert | `packages/registry/rsvg-convert/build-rsvg-convert.sh` | cargo | 2.63.2, librsvg's converter (a Rust program): same source and Rust setup as librsvg (`packages/registry/librsvg/rust-build-env.sh`), built with `cargo build -p rsvg_convert` because upstream's meson rule copies an unsuffixed `rsvg-convert` from the cargo target dir and a Kandelo executable is `rsvg-convert.wasm` |
 | Harper | `packages/registry/harper/build-harper.sh` | cargo + cc | 3.0.0: builds `harper-cli.wasm` and `harper-ls.wasm` from the upstream workspace with its fat LTO release profile and complete parser dependencies. `harper-browser-bundle` ships both under `/usr/bin` in one lazy ZIP. Uses the shared private Rust environment and the SDK for native Tree-sitter C sources. Dependency target-recognition patches and one scoped LLVM compiler-pass workaround are documented in `docs/package-management.md` under "Patches". |
@@ -1401,11 +1401,11 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | gtk3 | `packages/registry/gtk3/build-gtk3.sh` | autoconf | 3.24.34 (last GTK 3): Wayland backend only, no X11/cups/cloudprint; host `glib-compile-resources` via env override (the wasm gio-2.0.pc carries no `glib_compile_resources` variable); libffi/zlib LDFLAGS for the build's own executables (glib's pc files say bare `-lffi`/`-lz`); `src/wasm-callback-arity.patch` fixes arity-changing callback casts (see the arity section below); upstream shared-memory pool allocation |
 | basu | `packages/registry/basu/build-basu.sh` | meson bypass | 0.2.1 (standalone sd-bus, extracted from systemd by mako's author): hand config.h, errno gperf tables generated with the wasm cpp, no libcap/audit; built with `-D__linux__` — the kernel emulates the Linux ABI (SO_PEERCRED, SCM_CREDENTIALS) and without it bus-socket.c hits "#error auth not implemented for this OS" |
 | mako | `packages/registry/mako/build-mako.sh` | meson bypass | 1.10.0: mako + makoctl on basu's sd-bus; upstream shared-memory pools. The remaining patches rename `parse_boolean` to avoid basu's incompatible static-link symbol and give no-op listeners exact callback types; no icons (add gdk-pixbuf + `HAVE_ICONS` when a demo needs images) |
-| libsigcxx | `packages/registry/libsigcxx/build-libsigcxx.sh` | autoconf | 2.10.3 (last release shipping configure): the gtkmm stack's signal library. Package name avoids `+` — the resolver's per-dep env var (`WASM_POSIX_DEP_<NAME>_DIR`) must be a valid shell identifier |
+| libsigcxx | `packages/registry/libsigcxx/build-libsigcxx.sh` | autoconf | 2.10.3 (last release shipping configure): the gtkmm stack's signal library. Package name avoids `+` — the resolver's per-dep env var (`KANDELO_DEP_<NAME>_DIR`) must be a valid shell identifier |
 | glibmm / cairomm / pangomm / atkmm / gtkmm3 | `packages/registry/{glibmm,cairomm,pangomm,atkmm,gtkmm3}/build-*.sh` | autoconf | The last autotools release of each `-2.4`/`-1.0`/`-1.4`/`-1.6`/`-3.0` ABI series (2.62.0, 1.12.2, 2.42.0, 2.28.0, 3.24.2); every later point release is meson-only. The recipes still pass `-fwasm-exceptions`, which the SDK now adds to every C++ compile itself. Each builds only its library subdir and installs via the top-level `install-data-am` (umbrella headers + generated config headers + .pc, without recursing into tools/tests/examples). glibmm carries one patch: libc++ dropped the non-standard `char_traits<unsigned char>`, so `contenttype.cc`'s orphaned `basic_string<guchar>` overload is deleted. cairomm/pangomm/gtkmm3 pass the freetype/fontconfig includes explicitly — the host pkg-config does not reliably traverse `cairo.pc`'s `Requires.private` for `--cflags` |
 | gtk-layer-shell | `packages/registry/gtk-layer-shell/build-gtk-layer-shell.sh` | meson bypass | 0.9.2: layer-shell for GTK3 windows; wayland-scanner glue for wlr-layer-shell + xdg-shell, version macros passed as `-D` (no version-header template in this release) |
 | libxkbregistry | `packages/registry/libxkbregistry/build-libxkbregistry.sh` | meson bypass | The `rxkb_*` half of libxkbcommon 1.7.0 (one TU against libxml2), split into its own package so adding it does not re-key libxkbcommon and cascade a rebuild through gtk3 and every compositor consumer. Waybar's `hyprland/language` module links it |
-| fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
+| fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32-kandelo-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
 | waybar | `packages/registry/waybar/build-waybar.sh` | meson bypass | 0.14.0, the O2 gate's bar: core + the dependency-free compositor module families (hyprland, sway, river, dwl, niri, wayfire, wlr-taskbar) + `simpleclock`. The `is_linux` modules (battery, cpu, memory, systemd units) stay out — their headers are guarded on `__linux__`, which wasm32-unknown-unknown does not define, and nothing here serves `/proc`, `/sys` or logind. `src/glib-static-init.c` forces glib's initializer ahead of gobject's with a priority-101 constructor: upstream relies on shared-library load order for that, which a static link does not have |
 | FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every computer. ffplay draws through SDL2's GLES2 renderer on `kandelo-gl`, so it needs a kgpu display computer (the ffplay and FFmpeg video computers); on any other computer `eglInitialize` fails with one `kandelo-gl:` diagnostic |
 
@@ -1599,7 +1599,7 @@ stale build from a callback type defect. Keep diagnostic binaries separate
 from normal product artifacts. Current executable links reject missing
 symbols outside the declared host import list. Shared-library side modules
 resolve imports dynamically, so inspect their unresolved symbols with
-`wasm32posix-nm` when a port traps before `main`.
+`wasm32-kandelo-nm` when a port traps before `main`.
 Also inspect function signatures and dynamic-linking diagnostics rather
 than assuming the executable linker silently accepted a missing function.
 
@@ -1659,7 +1659,7 @@ scripts/build-musl.sh`.
 **Graphics shim libraries missing**: Programs using DRM/KMS/GBM/EGL/GLES link
 against sysroot libraries built by `scripts/build-musl.sh`. Rebuild the sysroot
 with `scripts/dev-shell.sh bash scripts/build-musl.sh`, then use
-`wasm32posix-pkg-config --cflags --libs libdrm gbm egl glesv2` from the package
+`wasm32-kandelo-pkg-config --cflags --libs libdrm gbm egl glesv2` from the package
 build script. Do not vendor these libraries into the package archive; package
 the resulting program or VFS image instead.
 

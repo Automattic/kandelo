@@ -17,8 +17,8 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::AtomicI32;
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::flags::O_ACCMODE;
+use kandelo_shared::Errno;
+use kandelo_shared::flags::O_ACCMODE;
 
 use crate::credentials::Credentials;
 use crate::lock::AdvisoryLockManager;
@@ -728,7 +728,7 @@ impl ProcessTable {
             let Some((process, locks)) = self.process_and_advisory_locks(pid) else { continue };
             if !runs(process) { continue }
             let uid = process.real_uid();
-            process.raise_signal_with_metadata(wasm_posix_shared::signal::SIGKILL, 0, 0, pid, uid);
+            process.raise_signal_with_metadata(kandelo_shared::signal::SIGKILL, 0, 0, pid, uid);
             crate::signal::deliver_pending_signals_for_tid_with_locks(process, locks, host, pid)?;
         }
         Ok(())
@@ -746,7 +746,7 @@ impl ProcessTable {
     /// Take back what thread `thread` of a memory group's program had there.
     /// The kernel has no such thread any more, and no Worker runs it. `EAGAIN`
     /// when something still refers to its pages: ask again.
-    pub(crate) fn release_group_thread(&mut self, thread: wasm_posix_shared::memory_group::ReceiptRecord,
+    pub(crate) fn release_group_thread(&mut self, thread: kandelo_shared::memory_group::ReceiptRecord,
         host: &mut dyn crate::process::HostIO,
     ) -> Result<(), Errno> {
         if self.validate_task(thread.pid, thread.tid).is_ok() { return Err(Errno::EBUSY); }
@@ -860,11 +860,11 @@ impl ProcessTable {
     /// resolves older receipts without consulting the replacement image.
     pub fn memory_group_task_action(
         &mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
-        action: wasm_posix_shared::memory_group::TaskAction,
+        record: kandelo_shared::memory_group::ReceiptRecord,
+        action: kandelo_shared::memory_group::TaskAction,
     ) -> Result<(), Errno> {
         let receipt = self.memory_groups.resolve_receipt(record)?;
-        if action == wasm_posix_shared::memory_group::TaskAction::Start {
+        if action == kandelo_shared::memory_group::TaskAction::Start {
             self.validate_task(record.pid, record.tid)?;
             if self
                 .processes
@@ -938,7 +938,7 @@ impl ProcessTable {
         pid: u32,
         host: &mut dyn crate::process::HostIO,
     ) -> Result<usize, Errno> {
-        use wasm_posix_shared::flags::O_RDONLY;
+        use kandelo_shared::flags::O_RDONLY;
         let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
         if proc.fd_table.max_fds() == 0 { return Err(Errno::EMFILE); }
         let prepared = proc.ofd_table.prepare(FileType::Pipe, O_RDONLY, b"/dev/stdin")?;
@@ -992,7 +992,7 @@ impl ProcessTable {
         let path = alloc::format!("/dev/pts/{number}").into_bytes();
         let prepared = proc
             .ofd_table
-            .prepare(FileType::PtySlave, wasm_posix_shared::flags::O_RDWR, &path)
+            .prepare(FileType::PtySlave, kandelo_shared::flags::O_RDWR, &path)
             .inspect_err(|_| free_pty(number))?;
         let slave = proc.ofd_table.publish(prepared, number as i64);
         for fd in 0..3 {
@@ -1049,7 +1049,7 @@ impl ProcessTable {
             // SA_NOCLDWAIT), a child of pid 1 never lingers as a zombie,
             // since init never waits.
             let _ = init.signals.set_action(
-                wasm_posix_shared::signal::SIGCHLD,
+                kandelo_shared::signal::SIGCHLD,
                 crate::signal::SignalAction {
                     handler: crate::signal::SignalHandler::Ignore,
                     ..crate::signal::SignalAction::default()
@@ -1482,7 +1482,7 @@ impl ProcessTable {
             let (proc, locks) = self
                 .current_process_and_advisory_locks()
                 .ok_or(Errno::ESRCH)?;
-            if request==wasm_posix_shared::dri_owned::REQUEST {
+            if request==kandelo_shared::dri_owned::REQUEST {
                 crate::owned_resource::request(proc, locks, host, fd, buf)
             } else {crate::syscalls::sys_ioctl_local(proc, host, fd, request, buf, &mut effects)}
         };
@@ -1578,7 +1578,7 @@ impl ProcessTable {
             if !proc.is_live_explicit_tid(proc.pid) || proc.sid != effect.session_id as u32 {
                 continue;
             }
-            let signum = wasm_posix_shared::signal::SIGWINCH;
+            let signum = kandelo_shared::signal::SIGWINCH;
             proc.raise_signal(signum);
             generated = true;
             if let Some(tid) = proc.pick_thread_for_shared_signal(signum) {
@@ -1752,7 +1752,7 @@ impl ProcessTable {
         self.fork_process_for_caller_with_mode(
             parent_pid,
             caller_tid,
-            wasm_posix_shared::fork_contract::Mode::Fork,
+            kandelo_shared::fork_contract::Mode::Fork,
         )
     }
 
@@ -1765,7 +1765,7 @@ impl ProcessTable {
         &mut self,
         parent_pid: u32,
         caller_tid: u32,
-        mode: wasm_posix_shared::fork_contract::Mode,
+        mode: kandelo_shared::fork_contract::Mode,
     ) -> Result<u32, Errno> {
         let (serialized_parent, caller_blocked, caller_alt_stack, caller_handler_depth, caller_handler_frames, mut dri_mappings, memory_group) = {
             let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
@@ -1786,7 +1786,7 @@ impl ProcessTable {
                 .memory_groups
                 .image_group(parent_pid, parent.exec_generation);
             if memory_group.is_some() {
-                if mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+                if mode == kandelo_shared::fork_contract::Mode::Vfork {
                     return Err(Errno::EOPNOTSUPP);
                 }
                 self.memory_groups
@@ -1802,11 +1802,11 @@ impl ProcessTable {
             // ordinary fork copies the memory into a new process, as Linux
             // does when a vfork child forks (Qt's startDetached does exactly
             // this), so it needs no borrowing.
-            if parent.vfork_child && mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+            if parent.vfork_child && mode == kandelo_shared::fork_contract::Mode::Vfork {
                 return Err(Errno::EAGAIN);
             }
             // A vfork child has them with its parent's memory.
-            let mappings = if mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+            let mappings = if mode == kandelo_shared::fork_contract::Mode::Vfork {
                 DriMappingInheritance(crate::IoBuffer::new())
             } else {
                 DriMappingInheritance::acquire(parent)?
@@ -1887,7 +1887,7 @@ impl ProcessTable {
         // A child forked inside a handler returns from it too, and its
         // rt_sigreturn restores the mask the parent's delivery recorded.
         child.main_thread_signals.handler_frames = caller_handler_frames;
-        child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        child.vfork_child = mode == kandelo_shared::fork_contract::Mode::Vfork;
         child.thread_slots =
             self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.thread_slots.for_child();
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
@@ -1914,12 +1914,12 @@ impl ProcessTable {
             return Err(error);
         }
         entry.value_mut().owned_resources = owned.commit();
-        if mode == wasm_posix_shared::fork_contract::Mode::Fork {
+        if mode == kandelo_shared::fork_contract::Mode::Fork {
             entry.value_mut().memory.dri_bindings = dri_mappings.take();
         }
 
         self.processes.publish_io(entry);
-        if mode == wasm_posix_shared::fork_contract::Mode::Vfork {
+        if mode == kandelo_shared::fork_contract::Mode::Vfork {
             // Last, because a loan to a child that was never made would not end.
             let borrowed = self.processes.get(&parent_pid).expect("the caller waits").memory.lend(child_pid);
             self.processes.get_mut(&child_pid).expect("made just now").memory = borrowed;
@@ -2174,7 +2174,7 @@ impl ProcessTable {
                         // POSIX dup2(N,N) clears FD_CLOEXEC if N is open;
                         // EBADF otherwise.
                         let entry = child.fd_table.get_mut(*fd)?;
-                        entry.fd_flags &= !wasm_posix_shared::fd_flags::FD_CLOEXEC;
+                        entry.fd_flags &= !kandelo_shared::fd_flags::FD_CLOEXEC;
                     } else {
                         let _ = crate::syscalls::sys_dup2_with_locks(
                             child,
@@ -2556,7 +2556,7 @@ impl ProcessTable {
         event_mask: u32,
         flags: u32,
     ) -> Result<Option<(u32, ChildWaitEvent)>, Errno> {
-        use wasm_posix_shared::wait::{EVENT_CONTINUED, EVENT_EXITED, EVENT_STOPPED, WNOWAIT};
+        use kandelo_shared::wait::{EVENT_CONTINUED, EVENT_EXITED, EVENT_STOPPED, WNOWAIT};
 
         let valid_events = EVENT_EXITED | EVENT_STOPPED | EVENT_CONTINUED;
         if event_mask == 0 || event_mask & !valid_events != 0 || flags & !WNOWAIT != 0 {
@@ -2688,8 +2688,8 @@ impl ProcessTable {
             }
             for leader in hangups {
                 if self.get(leader).is_some_and(|process| process.sid == leader) {
-                    self.send_from_kernel(leader, wasm_posix_shared::signal::SIGHUP, host);
-                    self.send_from_kernel(leader, wasm_posix_shared::signal::SIGCONT, host);
+                    self.send_from_kernel(leader, kandelo_shared::signal::SIGHUP, host);
+                    self.send_from_kernel(leader, kandelo_shared::signal::SIGCONT, host);
                 }
             }
             for pid in exits {
@@ -2748,7 +2748,7 @@ impl ProcessTable {
                 while let Some(member) = self.next_pid_in_group(group, previous) {
                     previous = member;
                     if self.get(member).is_some_and(|process| process.sid == sid) {
-                        self.send_from_kernel(member, wasm_posix_shared::signal::SIGHUP, host);
+                        self.send_from_kernel(member, kandelo_shared::signal::SIGHUP, host);
                     }
                 }
             }
@@ -2899,7 +2899,7 @@ impl ProcessTable {
         pgid: u32,
         host: &mut dyn crate::process::HostIO,
     ) -> Vec<u32> {
-        use wasm_posix_shared::signal::{SIGCONT, SIGHUP};
+        use kandelo_shared::signal::{SIGCONT, SIGHUP};
 
         let mut signaled = Vec::new();
         for signum in [SIGHUP, SIGCONT] {
@@ -3027,7 +3027,7 @@ mod wait_tests {
             let parent = table.get_mut(parent_pid).unwrap();
             let idx = parent.ofd_table.create(
                 FileType::Regular,
-                wasm_posix_shared::flags::O_RDONLY,
+                kandelo_shared::flags::O_RDONLY,
                 -20,
                 b"/usr/bin/php".to_vec(),
             );
@@ -3116,7 +3116,7 @@ mod wait_tests {
             .install_credentials(parent_credentials.clone());
 
         let attrs = SpawnAttrs {
-            flags: wasm_posix_shared::spawn_contract::ATTR_RESETIDS,
+            flags: kandelo_shared::spawn_contract::ATTR_RESETIDS,
             pgrp: 0,
             sigdef: 0,
             sigmask: 0,
@@ -3262,13 +3262,13 @@ mod wait_tests {
         let ofd = proc.ofd_table.get(ofd_idx).unwrap();
         assert_eq!(ofd.file_type, FileType::Pipe);
         assert_eq!(
-            ofd.status_flags() & wasm_posix_shared::flags::O_ACCMODE,
-            wasm_posix_shared::flags::O_RDONLY
+            ofd.status_flags() & kandelo_shared::flags::O_ACCMODE,
+            kandelo_shared::flags::O_RDONLY
         );
         assert_eq!(ofd.host_handle, -((pipe_idx as i64) + 1));
         let mut host = crate::process::test_host::NoopHost;
         let st = crate::syscalls::sys_fstat(proc, &mut host, 0).unwrap();
-        assert_eq!(st.st_mode & wasm_posix_shared::mode::S_IFMT, wasm_posix_shared::mode::S_IFIFO);
+        assert_eq!(st.st_mode & kandelo_shared::mode::S_IFMT, kandelo_shared::mode::S_IFIFO);
     }
 
     #[test]
@@ -3303,7 +3303,7 @@ mod wait_tests {
         let mut host = crate::process::test_host::NoopHost;
         let mut buf = [0u8; 8];
         let r = crate::syscalls::sys_read(table.get_mut(pid).unwrap(), &mut host, 0, &mut buf);
-        assert_eq!(r, Err(wasm_posix_shared::Errno::EAGAIN));
+        assert_eq!(r, Err(kandelo_shared::Errno::EAGAIN));
     }
 
     #[test]
@@ -3312,7 +3312,7 @@ mod wait_tests {
         let mut host = crate::process::test_host::NoopHost;
         assert_eq!(
             table.install_host_stdin_pipe(4242, &mut host),
-            Err(wasm_posix_shared::Errno::ESRCH)
+            Err(kandelo_shared::Errno::ESRCH)
         );
     }
 
@@ -3332,7 +3332,7 @@ mod wait_tests {
             let parent = table.get_mut(parent_pid).unwrap();
             let idx = parent.ofd_table.create(
                 FileType::CharDevice,
-                wasm_posix_shared::flags::O_RDWR,
+                kandelo_shared::flags::O_RDWR,
                 -10,
                 b"/dev/input/event0".to_vec(),
             );
@@ -3466,7 +3466,7 @@ mod wait_tests {
         use crate::libraries::tests::{library, read};
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
         let mut table = ProcessTable::new();
         let parent = table.create_process().unwrap();
         let list = |table: &ProcessTable, pid| read(&table.get(pid).unwrap().libraries, 0, 512);
@@ -3491,7 +3491,7 @@ mod wait_tests {
 
     #[test]
     fn fork_and_vfork_children_inherit_the_parent_pointer_width() {
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
 
         // A child inherits its parent's address space, so it inherits the data
         // model of that address space. Nothing re-registers the width for a
@@ -3523,7 +3523,7 @@ mod wait_tests {
 
     #[test]
     fn psync_fork_inherits_shared_keys_and_only_vfork_borrows_private_keys() {
-        use wasm_posix_shared::{fork_contract::Mode, mmap::*};
+        use kandelo_shared::{fork_contract::Mode, mmap::*};
 
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
@@ -3548,7 +3548,7 @@ mod wait_tests {
     /// The child is dropped then, so nobody could end the loan.
     #[test]
     fn a_vfork_that_fails_late_lends_nothing() {
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
 
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
@@ -3572,7 +3572,7 @@ mod wait_tests {
     /// (`syscalls::sys_futex`).
     #[test]
     fn only_a_vfork_child_waits_on_the_futexes_of_its_parent() {
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
 
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
@@ -3585,7 +3585,7 @@ mod wait_tests {
 
     #[test]
     fn fork_inherits_cpu_mapping_ownership_without_any_open_descriptor() {
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
         let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for mode in [Mode::Fork, Mode::Vfork] {
             crate::dri::bo::reset_registry();
@@ -3614,7 +3614,7 @@ mod wait_tests {
     fn vfork_child_may_fork_and_spawn_but_not_vfork() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -3814,7 +3814,7 @@ mod wait_tests {
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
         let named = |name: &[u8]| {
-            let mut buf = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+            let mut buf = [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
             buf[..name.len()].copy_from_slice(name);
             buf
         };
@@ -4252,7 +4252,7 @@ mod tests {
     impl ResizeFixture {
         fn new() -> Self {
             use crate::signal::{SignalAction, SignalHandler};
-            use wasm_posix_shared::signal::SIGWINCH;
+            use kandelo_shared::signal::SIGWINCH;
             let guard = crate::pty::test_table_lock();
             let _ = crate::wakeup::take_pty_readiness_changed();
             let mut table = ProcessTable::new();
@@ -4285,7 +4285,7 @@ mod tests {
                 };
                 let ofd = proc.ofd_table.create(
                     kind,
-                    wasm_posix_shared::flags::O_RDWR,
+                    kandelo_shared::flags::O_RDWR,
                     pty as i64,
                     b"/dev/resize-test".to_vec(),
                 );
@@ -4324,7 +4324,7 @@ mod tests {
                 self.table
                     .get(pid)
                     .unwrap()
-                    .signal_pending_anywhere(wasm_posix_shared::signal::SIGWINCH)
+                    .signal_pending_anywhere(kandelo_shared::signal::SIGWINCH)
             })
         }
         fn clear(&mut self) {
@@ -4332,7 +4332,7 @@ mod tests {
                 self.table
                     .get_mut(pid)
                     .unwrap()
-                    .discard_pending_signal(wasm_posix_shared::signal::SIGWINCH);
+                    .discard_pending_signal(kandelo_shared::signal::SIGWINCH);
             }
             let _ = crate::wakeup::take_pty_readiness_changed();
         }
@@ -4488,7 +4488,7 @@ mod tests {
 
     #[test]
     fn terminal_resize_ioctl_blocked_and_ignored_target_signals_use_own_task() {
-        use wasm_posix_shared::signal::SIGWINCH;
+        use kandelo_shared::signal::SIGWINCH;
         let mut f = ResizeFixture::new();
         assert!(
             f.table
@@ -4634,7 +4634,7 @@ mod tests {
         let proc = table.get_mut(pid).unwrap();
         proc.signals
             .set_action(
-                wasm_posix_shared::signal::SIGWINCH,
+                kandelo_shared::signal::SIGWINCH,
                 crate::signal::SignalAction {
                     handler: crate::signal::SignalHandler::Handler(1),
                     flags: 0,
@@ -4655,7 +4655,7 @@ mod tests {
             !table
                 .get(pid)
                 .unwrap()
-                .signal_pending_anywhere(wasm_posix_shared::signal::SIGWINCH)
+                .signal_pending_anywhere(kandelo_shared::signal::SIGWINCH)
         );
         let mut got = [0; 8];
         table
@@ -4691,13 +4691,13 @@ mod tests {
             table
                 .get(pid)
                 .unwrap()
-                .signal_pending_anywhere(wasm_posix_shared::signal::SIGWINCH)
+                .signal_pending_anywhere(kandelo_shared::signal::SIGWINCH)
         );
     }
 
     #[test]
     fn a_fork_child_has_the_strings_of_its_parent_however_long() {
-        use wasm_posix_shared::platform_limits::ARG_MAX_BYTES;
+        use kandelo_shared::platform_limits::ARG_MAX_BYTES;
         let held = crate::io_buffer::IO_MEMORY.usage().0;
         let mut table = ProcessTable::new();
         let parent = table.create_process().unwrap();
@@ -4769,10 +4769,10 @@ mod tests {
         use crate::exec_target::{PreparedExecOwner, PreparedExecTarget};
         use crate::fd::OpenFileDescRef;
         use crate::lock::FileId;
-        use wasm_posix_shared::{WasmStat, WasmStatfs};
-        use wasm_posix_shared::flags::O_RDONLY;
-        use wasm_posix_shared::mode::S_IFREG;
-        use wasm_posix_shared::statfs_flags::ST_NOSUID;
+        use kandelo_shared::{WasmStat, WasmStatfs};
+        use kandelo_shared::flags::O_RDONLY;
+        use kandelo_shared::mode::S_IFREG;
+        use kandelo_shared::statfs_flags::ST_NOSUID;
 
         // Host teardown and forced vfork containment both converge on this
         // table-removal fallback after their route-specific host fences. The
@@ -4852,7 +4852,7 @@ mod tests {
 
     #[test]
     fn vfork_child_credential_mutation_isolated_from_parent_record() {
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::fork_contract::Mode;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -5009,7 +5009,7 @@ mod tests {
     fn stopped_parent_can_finish_spawn_after_async_resolution() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::signal::SIGSTOP;
+        use kandelo_shared::signal::SIGSTOP;
 
         let mut table = ProcessTable::new();
         assert_eq!(table.create_process().unwrap(), 100);
@@ -5041,7 +5041,7 @@ mod tests {
         use crate::fd::OpenFileDescRef;
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::flags::O_RDONLY;
+        use kandelo_shared::flags::O_RDONLY;
 
         const HANDLE: i64 = 9_470_001;
 
@@ -5124,7 +5124,7 @@ mod tests {
     fn fork_and_spawn_exclude_retry_only_ofd_and_socket_state() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -5199,8 +5199,8 @@ mod tests {
     #[test]
     fn fork_clofork_unix_datagram_peer_is_reachable_until_its_last_close() {
         use crate::process::test_host::NoopHost;
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         const ABSTRACT_PATH: &[u8] = b"\0kandelo-clofork-peer-proxy";
 
@@ -5294,7 +5294,7 @@ mod tests {
     fn fork_and_spawn_drop_a_connected_unix_datagram_peer_owned_only_by_retry() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         const ABSTRACT_PATH: &[u8] = b"\0kandelo-retry-only-connected-peer";
 
@@ -5413,7 +5413,7 @@ mod tests {
     #[test]
     fn fork_preserves_both_owned_unix_datagram_socketpair_roots() {
         use crate::process::test_host::NoopHost;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -5463,7 +5463,7 @@ mod tests {
         use crate::syscalls::{
             sys_close, sys_getsockopt_timeout, sys_recv, sys_send, sys_setsockopt_timeout, sys_socketpair,
         };
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM, SO_RCVTIMEO, SO_SNDTIMEO};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM, SO_RCVTIMEO, SO_SNDTIMEO};
 
         let mut table = ProcessTable::new();
         let mut host = NoopHost;
@@ -5494,8 +5494,8 @@ mod tests {
     #[test]
     fn fork_clofork_stream_keeps_data_and_urgent_delivery_to_parent() {
         use crate::process::test_host::NoopHost;
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
-        use wasm_posix_shared::socket::{
+        use kandelo_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::socket::{
             AF_UNIX, MSG_NOSIGNAL, MSG_OOB, SOCK_STREAM,
         };
 
@@ -5576,7 +5576,7 @@ mod tests {
     #[test]
     fn inherited_unix_registry_owner_is_deduplicated_across_fd_aliases() {
         use crate::process::test_host::NoopHost;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         const ABSTRACT_PATH: &[u8] = b"\0kandelo-inherited-alias-owner";
 
@@ -5643,8 +5643,8 @@ mod tests {
         use crate::fd::OpenFileDescRef;
         use crate::process::test_host::NoopHost;
         use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
-        use wasm_posix_shared::fd_flags::FD_CLOFORK;
-        use wasm_posix_shared::flags::O_RDWR;
+        use kandelo_shared::fd_flags::FD_CLOFORK;
+        use kandelo_shared::flags::O_RDWR;
 
         const OLD_NAME: &[u8] = b"/tmp/kandelo-owner-before-rename.sock";
         const NEW_NAME: &[u8] = b"/tmp/kandelo-owner-after-rename.sock";
@@ -5768,7 +5768,7 @@ mod tests {
     #[test]
     fn invalid_socket_root_fails_before_any_inherited_authority_is_mutated() {
         use crate::socket::{SocketDomain, SocketInfo, SocketType};
-        use wasm_posix_shared::flags::{O_RDONLY, O_RDWR};
+        use kandelo_shared::flags::{O_RDONLY, O_RDWR};
 
         const ABSTRACT_PATH: &[u8] = b"\0kandelo-invalid-root-atomicity";
         const HOST_HANDLE: i64 = 9_490_001;
@@ -5832,7 +5832,7 @@ mod tests {
         use crate::ofd::PendingDirEntry;
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::flags::O_RDONLY;
+        use kandelo_shared::flags::O_RDONLY;
 
         const BACKING_HANDLE: i64 = 9_450_010;
         const ITERATOR_HANDLE: i64 = 9_450_011;
@@ -5924,7 +5924,7 @@ mod tests {
     fn fork_reopens_inherited_directory_without_owning_the_parent_iterator() {
         use crate::fd::OpenFileDescRef;
         use crate::ofd::PendingDirEntry;
-        use wasm_posix_shared::flags::O_RDONLY;
+        use kandelo_shared::flags::O_RDONLY;
 
         const BACKING_HANDLE: i64 = 9_451_010;
         const ITERATOR_HANDLE: i64 = 9_451_011;
@@ -5985,8 +5985,8 @@ mod tests {
     #[test]
     fn fork_modes_share_mutable_ofd_state_with_exact_lifetime() {
         use crate::fd::OpenFileDescRef;
-        use wasm_posix_shared::flags::{O_APPEND, O_NONBLOCK, O_RDWR};
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::flags::{O_APPEND, O_NONBLOCK, O_RDWR};
+        use kandelo_shared::fork_contract::Mode;
 
         for mode in [Mode::Fork, Mode::Vfork] {
             let mut table = ProcessTable::new();
@@ -6098,7 +6098,7 @@ mod tests {
         let sock_idx = proc.sockets.alloc(socket);
         let ofd_idx = proc.ofd_table.create(
             FileType::Socket,
-            wasm_posix_shared::flags::O_RDWR,
+            kandelo_shared::flags::O_RDWR,
             -((sock_idx as i64) + 1),
             Vec::new(),
         );
@@ -6137,7 +6137,7 @@ mod tests {
             let sock_idx = proc.sockets.alloc(socket);
             let ofd_idx = proc.ofd_table.create(
                 FileType::Socket,
-                wasm_posix_shared::flags::O_RDWR,
+                kandelo_shared::flags::O_RDWR,
                 -((sock_idx as i64) + 1),
                 b"/dev/socket".to_vec(),
             );
@@ -6243,7 +6243,7 @@ mod tests {
 
     #[test]
     fn poll_wait_event_selects_and_consumes_exit_status() {
-        use wasm_posix_shared::wait::{CLD_EXITED, EVENT_EXITED};
+        use kandelo_shared::wait::{CLD_EXITED, EVENT_EXITED};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6269,7 +6269,7 @@ mod tests {
 
     #[test]
     fn poll_wait_event_wnowait_repeats_the_same_signal_exit() {
-        use wasm_posix_shared::wait::{CLD_KILLED, EVENT_EXITED, WNOWAIT};
+        use kandelo_shared::wait::{CLD_KILLED, EVENT_EXITED, WNOWAIT};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6293,8 +6293,8 @@ mod tests {
     fn pending_spawn_exit_is_hidden_until_one_parent_bound_publication() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::signal::SIGTERM;
-        use wasm_posix_shared::wait::{CLD_KILLED, EVENT_EXITED};
+        use kandelo_shared::signal::SIGTERM;
+        use kandelo_shared::wait::{CLD_KILLED, EVENT_EXITED};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6342,7 +6342,7 @@ mod tests {
     fn failed_pending_spawn_removal_releases_the_hidden_wait_relationship() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::wait::EVENT_EXITED;
+        use kandelo_shared::wait::EVENT_EXITED;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6431,8 +6431,8 @@ mod tests {
 
     #[test]
     fn poll_wait_event_nonmatching_mask_preserves_latest_record() {
-        use wasm_posix_shared::signal::SIGTSTP;
-        use wasm_posix_shared::wait::{EVENT_EXITED, EVENT_STOPPED};
+        use kandelo_shared::signal::SIGTSTP;
+        use kandelo_shared::wait::{EVENT_EXITED, EVENT_STOPPED};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6459,7 +6459,7 @@ mod tests {
 
     #[test]
     fn poll_wait_event_distinguishes_running_from_no_child_and_validates_input() {
-        use wasm_posix_shared::wait::{EVENT_EXITED, WNOWAIT};
+        use kandelo_shared::wait::{EVENT_EXITED, WNOWAIT};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6486,7 +6486,7 @@ mod tests {
 
     #[test]
     fn poll_wait_event_matches_process_groups() {
-        use wasm_posix_shared::wait::EVENT_EXITED;
+        use kandelo_shared::wait::EVENT_EXITED;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -6557,7 +6557,7 @@ mod tests {
         let proc = table.processes.get_mut(&pid).unwrap();
         let idx = proc.ofd_table.create(
             FileType::Regular,
-            wasm_posix_shared::flags::O_RDWR,
+            kandelo_shared::flags::O_RDWR,
             901,
             b"/locked".to_vec(),
         );
@@ -6654,7 +6654,7 @@ mod tests {
         socket.state = crate::socket::SocketState::Listening;
         let socket = process.sockets.alloc(socket);
         let description = process.ofd_table.create(
-            FileType::Socket, wasm_posix_shared::flags::O_RDWR, -((socket as i64) + 1), b"socket".to_vec(),
+            FileType::Socket, kandelo_shared::flags::O_RDWR, -((socket as i64) + 1), b"socket".to_vec(),
         );
         process.fd_table.alloc(crate::fd::OpenFileDescRef(description), 0).unwrap();
         let mut log = RemovalLog { events: [None; 16], length: 0 };
@@ -6743,8 +6743,8 @@ mod orphan_tests {
     use super::*;
     use crate::process::test_host::NoopHost;
     use crate::signal::SignalHandler;
-    use wasm_posix_shared::signal::{SIGCONT, SIGHUP, SIGTSTP};
-    use wasm_posix_shared::wait::EVENT_EXITED;
+    use kandelo_shared::signal::{SIGCONT, SIGHUP, SIGTSTP};
+    use kandelo_shared::wait::EVENT_EXITED;
 
     /// Create a live process with explicit lineage, group and session.
     fn process(table: &mut ProcessTable, ppid: u32, pgid: u32, sid: u32) -> u32 {
@@ -6849,7 +6849,7 @@ mod orphan_tests {
 
     #[test]
     fn init_reaps_report_how_each_process_ended() {
-        use wasm_posix_shared::signal::SIGTERM;
+        use kandelo_shared::signal::SIGTERM;
 
         // Init has no wait loop, so the kernel acts as its wait(). Kernel
         // started init children (the exchange agent) learn how they ended

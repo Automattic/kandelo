@@ -1,8 +1,8 @@
-/* glibconfig.h — hand-curated for wasm32-posix-kernel (meson bypass).
+/* glibconfig.h — hand-curated for Kandelo (meson bypass).
  *
  * Instantiates glib/glibconfig.h.in for the wasm32 musl target: ILP32,
  * little endian, size_t = unsigned long, intptr = long, 64-bit long
- * long. Type facts verified against `wasm32posix-cc -dM -E`; the poll,
+ * long. Type facts verified against `wasm32-kandelo-cc -dM -E`; the poll,
  * AF_ and MSG_ values are the musl Linux values the sysroot headers
  * carry.
  */

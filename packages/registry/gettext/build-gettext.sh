@@ -11,7 +11,7 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK/gettext-src"
 STAGE="$WORK/gettext-stage"
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 PROGRAMS=(envsubst gettext ngettext printf_gettext printf_ngettext msgattrib msgcat msgcmp msgcomm msgconv msgen msgexec msgfilter msgfmt msggrep msginit msgmerge msgpre msgunfmt msguniq recode-sr-latin xgettext)
 
@@ -25,7 +25,7 @@ cd "$SRC"
 echo "==> Configuring gettext..."
 # The infrastructure archive autopoint unpacks stays xz-compressed (the
 # default); Kandelo's shell and build image carry tar and xz.
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --prefix=/usr \
     --disable-shared \
     --enable-static \
@@ -56,18 +56,18 @@ rm -f "$TREE/bin/spit"
 rm -rf "$TREE/include" "$TREE/lib" "$TREE/share/man" "$TREE/share/info" \
     "$TREE/share/doc" "$TREE/share/locale"
 python3 "$REPO_ROOT/scripts/rewrite-guest-tool-paths.py" "$TREE" \
-    --map "$WASM_POSIX_SYSROOT=/usr" \
+    --map "$KANDELO_SYSROOT=/usr" \
     "$WORK" "$REPO_ROOT" "$SRC"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$TREE" "$WORK/gettext-data.zip"
 
 cd "$REPO_ROOT"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary gettext "$WORK/gettext-data.zip" gettext-data.zip
 for program in "${PROGRAMS[@]}"; do
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary gettext "$WORK/$program.wasm" "$program.wasm"
 done

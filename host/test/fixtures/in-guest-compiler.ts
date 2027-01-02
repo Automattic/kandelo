@@ -138,9 +138,9 @@ export function guestCompileCommand(
     ? "cat > /tmp/compiler-answer.c <<'KANDELO_LIBRARY'\n" + sample.librarySource +
       "KANDELO_LIBRARY\n" +
       "cc -c /tmp/compiler-answer.c -o /tmp/compiler-answer.o\n" +
-      "wasm32posix-ar rcs /tmp/libcompiler-answer.a /tmp/compiler-answer.o\n" +
-      "wasm32posix-ranlib /tmp/libcompiler-answer.a\n" +
-      "symbols=$(wasm32posix-nm --defined-only /tmp/libcompiler-answer.a)\n" +
+      "wasm32-kandelo-ar rcs /tmp/libcompiler-answer.a /tmp/compiler-answer.o\n" +
+      "wasm32-kandelo-ranlib /tmp/libcompiler-answer.a\n" +
+      "symbols=$(wasm32-kandelo-nm --defined-only /tmp/libcompiler-answer.a)\n" +
       'case "$symbols" in *" T compiler_answer"*) ;; *) exit 9 ;; esac\n'
     : 'sharedLibrarySource' in sample
       // A soname that is a path, so the program finds the library there.

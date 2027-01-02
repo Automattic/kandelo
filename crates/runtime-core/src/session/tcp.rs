@@ -12,7 +12,7 @@
 
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::wire::{self, Broken, Endpoint, StreamId, TCP_WINDOW, TcpFrame, TcpKind};
 use super::{FrameKind, SessionComputer, Session};

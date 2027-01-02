@@ -1,6 +1,7 @@
-//! Kandelo's own names say Kandelo. What programs contain had others until
-//! program ABI 57, and there are no aliases: a place that still uses an old name
-//! would look for something that nothing has.
+//! Kandelo's own names say Kandelo. Programs, the SDK, its variables and the
+//! crates had others until program ABI 57, and there are no aliases: a place that
+//! still uses an old name would look for something that nothing has. The resolver
+//! refuses recipes from elsewhere that do (`src/old_names.rs`).
 //!
 //! Records keep the names of their time. So do the paths of old plans.
 use std::path::Path;
@@ -10,7 +11,9 @@ use regex::Regex;
 
 /// Written in parts, so that this file passes.
 const SHORT: &str = concat!("w", "pk");
-const HELPER: &str = concat!("__wasm", "_posix_");
+const VARIABLE: &str = concat!("wasm", "_posix_");
+const TARGET: &str = concat!("wasm(32|64)-?", "posix");
+const CRATE: &str = concat!("wasm-", "posix-(kernel|shared|program-abi|thread-slots)");
 /// What Kandelo runs is a computer. Some names called it a machine before
 /// host adapter 215, and one before program ABI 57.
 const COMPUTER: &str = concat!("(Node|Browser|goto)", "Machine|kernel_", "machine_|host_", "machine_usage|kandelo ", "machine|memgroups/", "machine");
@@ -35,7 +38,7 @@ fn no_file_uses_the_names_from_before_program_abi_57() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let listed = Command::new("git").args(["ls-files", "-z"]).current_dir(&root).output().unwrap();
     assert!(listed.status.success(), "git ls-files failed");
-    let old = Regex::new(&format!("(?i)(^|[^a-z0-9]|[^a-z0-9](lib|has|d|i)){SHORT}|{HELPER}")).unwrap();
+    let old = Regex::new(&format!("(?i)(^|[^a-z0-9]|[^a-z0-9](lib|has|d|i)){SHORT}|{VARIABLE}|{TARGET}|{CRATE}")).unwrap();
     let plan = Regex::new(r"docs/plans/[\w.-]+").unwrap();
     let machine = Regex::new(&format!("(?i){COMPUTER}")).unwrap();
     let mut found = Vec::new();

@@ -16,7 +16,7 @@ use fork_resume::map;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use wasm_encoder as enc;
-use wasm_posix_program_abi::{abi, program_extensions::fork_functions_v1 as functions};
+use kandelo_program_abi::{abi, program_extensions::fork_functions_v1 as functions};
 use wasmparser::{Parser, Payload};
 
 /// What translation records for the map.

@@ -136,13 +136,13 @@ dependencies = [
 name = "artifact-resolver"
 version = "0.1.0"
 dependencies = [
+ "kandelo-shared",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "wasm-artifact",
- "wasm-posix-shared",
  "wat",
 ]
 
@@ -868,6 +868,7 @@ dependencies = [
  "flate2",
  "fork-resume",
  "gimli 0.32.3",
+ "kandelo-program-abi",
  "libc",
  "memmap2",
  "rusqlite",
@@ -880,7 +881,6 @@ dependencies = [
  "wasm-artifact",
  "wasm-debug-info",
  "wasm-encoder 0.247.0",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wasmprinter 0.247.0",
  "wat",
@@ -903,8 +903,8 @@ dependencies = [
  "anyhow",
  "dlmalloc",
  "fork-instrument",
+ "kandelo-program-abi",
  "wasm-encoder 0.247.0",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wasmtime",
  "wat",
@@ -1142,12 +1142,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "fork-resume",
+ "kandelo-shared",
  "process-runtime",
  "runtime-core",
  "rustix",
  "sha2 0.10.9",
  "wasm-artifact",
- "wasm-posix-shared",
  "wasmtime",
 ]
 
@@ -1328,10 +1328,10 @@ name = "kandelo"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "kandelo-shared",
  "process-runtime",
  "runtime-core",
  "spin",
- "wasm-posix-shared",
  "wasmparser 0.247.0",
 ]
 
@@ -1340,11 +1340,11 @@ name = "kandelo-cc"
 version = "0.1.0"
 dependencies = [
  "fork-instrument",
+ "kandelo-program-abi",
  "sha2 0.10.9",
  "stack-check",
  "wasm-artifact",
  "wasm-local-root-spill",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wat",
 ]
@@ -1359,12 +1359,12 @@ version = "0.1.0"
 dependencies = [
  "fork-instrument",
  "fork-instrument-capi",
+ "kandelo-program-abi",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "wasm-artifact",
  "wasm-encoder 0.247.0",
- "wasm-posix-program-abi",
 ]
 
 [[package]]
@@ -1373,8 +1373,8 @@ version = "0.1.0"
 dependencies = [
  "kandelo-glsl",
  "kandelo-gpu-executor",
+ "kandelo-shared",
  "kgpu-stream",
- "wasm-posix-shared",
 ]
 
 [[package]]
@@ -1389,8 +1389,8 @@ name = "kandelo-gpu-executor"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "kandelo-shared",
  "kgpu-stream",
- "wasm-posix-shared",
 ]
 
 [[package]]
@@ -1405,18 +1405,18 @@ name = "kandelo-image-module"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "kandelo-shared",
  "runtime-core",
  "sha2 0.10.9",
  "spin",
  "wasm-artifact",
- "wasm-posix-shared",
 ]
 
 [[package]]
 name = "kandelo-memgroup"
 version = "0.1.0"
 dependencies = [
- "wasm-posix-shared",
+ "kandelo-shared",
 ]
 
 [[package]]
@@ -1427,39 +1427,50 @@ dependencies = [
  "chacha20poly1305",
  "dlmalloc",
  "hmac",
+ "kandelo-shared",
  "miniz_oxide",
  "p256",
  "rustls",
  "sha2 0.11.3",
- "wasm-posix-shared",
  "x25519-dalek",
 ]
+
+[[package]]
+name = "kandelo-program-abi"
+version = "0.1.0"
 
 [[package]]
 name = "kandelo-rustc"
 version = "0.1.0"
 dependencies = [
+ "kandelo-program-abi",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "toml",
  "wasm-artifact",
- "wasm-posix-program-abi",
+]
+
+[[package]]
+name = "kandelo-shared"
+version = "0.1.0"
+dependencies = [
+ "kandelo-program-abi",
 ]
 
 [[package]]
 name = "kandelo-syscall-submit"
 version = "0.1.0"
 dependencies = [
- "wasm-posix-shared",
+ "kandelo-shared",
 ]
 
 [[package]]
 name = "kandelo-wasi"
 version = "0.1.0"
 dependencies = [
- "wasm-posix-shared",
+ "kandelo-shared",
 ]
 
 [[package]]
@@ -1753,7 +1764,7 @@ dependencies = [
 name = "process-runtime"
 version = "0.1.0"
 dependencies = [
- "wasm-posix-shared",
+ "kandelo-shared",
 ]
 
 [[package]]
@@ -1885,8 +1896,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dlmalloc",
- "wasm-posix-program-abi",
- "wasm-posix-shared",
+ "kandelo-program-abi",
+ "kandelo-shared",
  "wasmparser 0.247.0",
  "wasmtime",
  "wat",
@@ -1921,6 +1932,7 @@ name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "kandelo-net",
+ "kandelo-shared",
  "kgpu-stream",
  "miniz_oxide",
  "ruzstd",
@@ -1929,7 +1941,6 @@ dependencies = [
  "sha2 0.10.9",
  "spin",
  "wasm-artifact",
- "wasm-posix-shared",
  "wat",
 ]
 
@@ -2162,12 +2173,12 @@ dependencies = [
  "clap",
  "fork-instrument",
  "fork-resume",
+ "kandelo-program-abi",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "wasm-artifact",
  "wasm-encoder 0.247.0",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wat",
 ]
@@ -2550,9 +2561,9 @@ dependencies = [
 name = "wasm-artifact"
 version = "0.1.0"
 dependencies = [
+ "kandelo-program-abi",
  "serde",
  "serde_json",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wat",
 ]
@@ -2562,9 +2573,9 @@ name = "wasm-debug-info"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kandelo-program-abi",
  "serde_json",
  "sha2 0.10.9",
- "wasm-posix-program-abi",
  "wasmparser 0.247.0",
  "wat",
 ]
@@ -2635,25 +2646,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-posix-program-abi"
-version = "0.1.0"
-
-[[package]]
-name = "wasm-posix-shared"
-version = "0.1.0"
-dependencies = [
- "wasm-posix-program-abi",
-]
-
-[[package]]
 name = "wasm-reader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "dlmalloc",
+ "kandelo-shared",
  "wasm-artifact",
  "wasm-debug-info",
- "wasm-posix-shared",
 ]
 
 [[package]]
@@ -3187,6 +3187,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "fork-instrument",
+ "kandelo-shared",
  "kgpu-stream",
  "regex",
  "runtime-core",
@@ -3203,7 +3204,6 @@ dependencies = [
  "ureq",
  "wasm-artifact",
  "wasm-debug-info",
- "wasm-posix-shared",
  "wasmparser 0.247.0",
  "wat",
  "xz2",

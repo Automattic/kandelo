@@ -12,11 +12,11 @@ if [ "$#" -ne 2 ]; then
 fi
 family="$1"
 output="$2"
-: "${WASM_POSIX_XTASK_BIN:?image families require resolver-supplied xtask}"
+: "${KANDELO_XTASK_BIN:?image families require resolver-supplied xtask}"
 
 dependency() {
   local package="$1" key
-  key="WASM_POSIX_DEP_$(tr '[:lower:]-' '[:upper:]_' <<< "$package")_DIR"
+  key="KANDELO_DEP_$(tr '[:lower:]-' '[:upper:]_' <<< "$package")_DIR"
   if [ -z "${!key:-}" ] || [ ! -d "${!key}" ]; then
     echo "ERROR: $family requires the staged $package package" >&2
     return 1
@@ -34,8 +34,8 @@ component() {
   printf '%s\n' "$dir/$package.kandelo-disk"
 }
 
-control="${WASM_POSIX_DEP_SERVICE_ACTIVITY_TOOLS_DIR:?image families require service-activity-tools}/service-activity-control.wasm"
-syslogd="${WASM_POSIX_DEP_SYSKLOGD_DIR:?image families require sysklogd}/syslogd.wasm"
+control="${KANDELO_DEP_SERVICE_ACTIVITY_TOOLS_DIR:?image families require service-activity-tools}/service-activity-control.wasm"
+syslogd="${KANDELO_DEP_SYSKLOGD_DIR:?image families require sysklogd}/syslogd.wasm"
 for program in "$control" "$syslogd"; do
   [ -s "$program" ] || { echo "ERROR: missing or empty image family program $program" >&2; exit 1; }
 done
@@ -80,7 +80,7 @@ PY
     # PHP-FPM's opcache covers the FPM site; the Redis board runs on the
     # PHP CLI without opcache, so its section is not part of this image.
     mkdir -- "$work/empty-cache" "$work/empty-bytecode"
-    "$WASM_POSIX_XTASK_BIN" vfs-image build "$plan#php" images/rootfs "${shell_args[@]}" \
+    "$KANDELO_XTASK_BIN" vfs-image build "$plan#php" images/rootfs "${shell_args[@]}" \
       --artifact "adminer=$adminer" --manifest-fragment "$plan#opcache" \
       --artifact "opcache=$work/empty-cache" -o "$work/prewarm-php.kandelo-disk"
     node --import tsx images/vfs/scripts/stage-php-opcache.ts \
@@ -88,7 +88,7 @@ PY
       "$kernel" "$work/opcache" /srv/www 0
     # CPython writes some cache files during startup, before compileall runs.
     # Preserve the reference timestamp these files recorded in the old build guest.
-    env -u SOURCE_DATE_EPOCH "$WASM_POSIX_XTASK_BIN" vfs-image build "$plan#python" images/rootfs \
+    env -u SOURCE_DATE_EPOCH "$KANDELO_XTASK_BIN" vfs-image build "$plan#python" images/rootfs \
       "${shell_args[@]}" --reuse-inherited --manifest-fragment "$plan#bytecode" \
       --artifact "bytecode=$work/empty-bytecode" -o "$work/prewarm-python.kandelo-disk"
     node --import tsx images/vfs/scripts/stage-python-bytecode.ts \
@@ -111,13 +111,13 @@ stage="$work/artifacts"
 activities="$work/activities.json"
 mkdir -- "$stage"
 node --import tsx images/vfs/scripts/image-family-browser-inputs.ts "$family" "$activities" "$stage"
-"$WASM_POSIX_XTASK_BIN" image-family stage "$family" "$stage" --activities "$activities" ${components[@]+"${components[@]}"}
+"$KANDELO_XTASK_BIN" image-family stage "$family" "$stage" --activities "$activities" ${components[@]+"${components[@]}"}
 for file in "$stage"/*; do
   inputs+=(--artifact "${file##*/}=$file")
 done
 
 disk="$work/$family-vfs.kandelo-disk"
-"$WASM_POSIX_XTASK_BIN" vfs-image build "$plan#*" images/rootfs \
+"$KANDELO_XTASK_BIN" vfs-image build "$plan#*" images/rootfs \
   --base "$base" --shell-derived --compress "${inputs[@]}" \
   --artifact "control=$(realpath -- "$control")" --artifact "syslogd=$(realpath -- "$syslogd")" -o "$disk"
 node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session "$family-vfs" "$disk"

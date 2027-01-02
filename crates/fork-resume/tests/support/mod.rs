@@ -13,8 +13,8 @@
 #![allow(dead_code)] // Each test file uses a part.
 use fork_instrument::pipeline;
 use fork_resume::{Program, Site};
-use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::{fork_functions_v1, fork_resume_v1};
+use kandelo_program_abi::abi;
+use kandelo_program_abi::program_extensions::{fork_functions_v1, fork_resume_v1};
 use wasmtime::{
     AsContextMut, Caller, Config, Engine, Error, Extern, ExternType, Func, FuncType, Global, GlobalType,
     Instance, Memory, Module, Mutability, Ref, Result, Store, Table, Tag, Val, ValType, bail,

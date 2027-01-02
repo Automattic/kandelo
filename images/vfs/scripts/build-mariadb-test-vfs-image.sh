@@ -16,17 +16,17 @@ if [ "$#" -ne 0 ]; then
 fi
 output="${MARIADB_TEST_VFS_OUT:-$REPO_ROOT/apps/browser-demos/public/mariadb-test.kandelo-disk}"
 
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-  xtask=("$WASM_POSIX_XTASK_BIN")
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+  xtask=("$KANDELO_XTASK_BIN")
 else
   host_target="$(rustc -vV | awk '/^host: / {print $2}')"
   [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; exit 1; }
   xtask=(cargo run --locked --quiet -p xtask --target "$host_target" --)
 fi
 for package in mariadb bash dash coreutils dinit grep diffutils patch perl-browser-bundle; do
-  key="WASM_POSIX_DEP_$(tr '[:lower:]-' '[:upper:]_' <<< "$package")_DIR"
+  key="KANDELO_DEP_$(tr '[:lower:]-' '[:upper:]_' <<< "$package")_DIR"
   if [ -z "${!key:-}" ]; then
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
       echo "ERROR: the MariaDB test image recipe requires $key" >&2
       exit 1
     fi
@@ -63,12 +63,12 @@ for package in mariadb bash dash coreutils dinit grep diffutils patch perl-brows
   fi
 done
 programs=()
-for binding in "bash=$WASM_POSIX_DEP_BASH_DIR/bash.wasm" "dash=$WASM_POSIX_DEP_DASH_DIR/dash.wasm" \
-  "coreutils=$WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm" "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
-  "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" "mariadbd=$WASM_POSIX_DEP_MARIADB_DIR/mariadbd.wasm" \
-  "mariadb=$WASM_POSIX_DEP_MARIADB_DIR/mariadb.wasm" "mysqltest=$WASM_POSIX_DEP_MARIADB_DIR/mysqltest.wasm" \
-  "grep=$WASM_POSIX_DEP_GREP_DIR/grep.wasm" "diff=$WASM_POSIX_DEP_DIFFUTILS_DIR/diff.wasm" \
-  "patch=$WASM_POSIX_DEP_PATCH_DIR/patch.wasm"; do
+for binding in "bash=$KANDELO_DEP_BASH_DIR/bash.wasm" "dash=$KANDELO_DEP_DASH_DIR/dash.wasm" \
+  "coreutils=$KANDELO_DEP_COREUTILS_DIR/coreutils.wasm" "dinit=$KANDELO_DEP_DINIT_DIR/dinit.wasm" \
+  "dinitctl=$KANDELO_DEP_DINIT_DIR/dinitctl.wasm" "mariadbd=$KANDELO_DEP_MARIADB_DIR/mariadbd.wasm" \
+  "mariadb=$KANDELO_DEP_MARIADB_DIR/mariadb.wasm" "mysqltest=$KANDELO_DEP_MARIADB_DIR/mysqltest.wasm" \
+  "grep=$KANDELO_DEP_GREP_DIR/grep.wasm" "diff=$KANDELO_DEP_DIFFUTILS_DIR/diff.wasm" \
+  "patch=$KANDELO_DEP_PATCH_DIR/patch.wasm"; do
   program="${binding#*=}"
   [ -s "$program" ] || { echo "ERROR: MariaDB test program is missing or empty: $program" >&2; exit 1; }
   programs+=(--artifact "${binding%%=*}=$(realpath -- "$program")")
@@ -79,7 +79,7 @@ stage="$(mktemp -d "$(dirname "$output")/.mariadb-test-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
 trap 'rm -rf -- "$stage"' EXIT
 "${xtask[@]}" mariadb-test stage "$stage/mysql-test" "$suite" "$stage/bootstrap-fixtures"
-unzip -q "$WASM_POSIX_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-catalogs"
+unzip -q "$KANDELO_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-catalogs"
 
 # Use shared upstream MTR defaults in both test hosts.
 test_config=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
@@ -107,7 +107,7 @@ awk -v vardir=/var/lib/kandelo-tests/mariadb/var '
   exit 1
 }
 
-tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
+tables="$KANDELO_DEP_MARIADB_DIR/share/mysql"
 {
   printf 'use mysql;\n'
   cat "$tables/mysql_system_tables.sql"

@@ -5,7 +5,7 @@ kind = "library"
 
 # libsigc++ 2 (libsigc-2.0.a). C++ base dep for the Waybar port.
 # Named libsigcxx because the resolver's env_key keeps '+' verbatim —
-# WASM_POSIX_DEP_LIBSIGC++_DIR would not be referenceable from bash
+# KANDELO_DEP_LIBSIGC++_DIR would not be referenceable from bash
 # (same rename convention as libc++ → libcxx). 2.10.3 ships both meson
 # and autotools; the port rides the configure cross-compile pattern.
 name = "libsigcxx"

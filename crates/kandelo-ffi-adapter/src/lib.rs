@@ -1,7 +1,7 @@
 //! Target code generation, not a Node signature parser or dynamic loader.
 //! All emitted side modules require the original instrumentation/admission path.
 use wasm_encoder::*;
-use wasm_posix_program_abi::program_extensions::loader_v3;
+use kandelo_program_abi::program_extensions::loader_v3;
 
 mod capi;
 pub use capi::kandelo_ffi_emit_adapter;

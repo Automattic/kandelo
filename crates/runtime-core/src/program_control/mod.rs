@@ -5,7 +5,7 @@
 //! reports what it saw as facts and performs the effects this module answers
 //! with. Which facts matter, what happens in which order, how long to wait
 //! and when memory may be given up are decided here, once for every host.
-//! The records are in `wasm_posix_shared::program_control`.
+//! The records are in `kandelo_shared::program_control`.
 //!
 //! Facts only change what is known. After each report, `Program::advance`
 //! moves each program as far as that allows. So facts may arrive in any
@@ -31,8 +31,8 @@ use ending::{Program, Step};
 use launching::Launch;
 pub use launching::{Backend, Found, LaunchKernel, NotOpen, Order, Place};
 use memory::Memories;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::program_control::{
+use kandelo_shared::Errno;
+use kandelo_shared::program_control::{
     KERNEL_PROGRAMS, RECORD_BYTES, Record, detach, detached, effect, fact, fence, reason,
 };
 

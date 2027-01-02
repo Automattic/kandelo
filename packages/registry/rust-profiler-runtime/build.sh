@@ -5,7 +5,7 @@ repo="$(cd "$here/../../.." && pwd)"
 source "$repo/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
-out="${WASM_POSIX_DEP_OUT_DIR:?resolve rust-profiler-runtime through the package resolver}"
+out="${KANDELO_DEP_OUT_DIR:?resolve rust-profiler-runtime through the package resolver}"
 source "$repo/sdk/activate.sh"
 
 # An internal Rust runtime must have the compiler's actual metadata version.
@@ -46,13 +46,13 @@ flags=(
 while IFS= read -r file; do
   object="$work/objects/$file.o"
   if [[ "$file" == *.cpp ]]; then
-    wasm32posix-c++ "${flags[@]}" -fno-exceptions -fno-rtti -c "$profile/$file" -o "$object"
+    wasm32-kandelo-c++ "${flags[@]}" -fno-exceptions -fno-rtti -c "$profile/$file" -o "$object"
   else
-    wasm32posix-cc "${flags[@]}" -c "$profile/$file" -o "$object"
+    wasm32-kandelo-cc "${flags[@]}" -c "$profile/$file" -o "$object"
   fi
 done < "$work/sources.txt"
 archive="$out/lib/libclang_rt.profile.a"
-wasm32posix-ar crs "$archive" "$work"/objects/*.o
+wasm32-kandelo-ar crs "$archive" "$work"/objects/*.o
 llvm-readobj --file-headers "$archive" > "$work/archive-headers.txt"
 awk '
   /^Format: / { count++; if ($0 != "Format: WASM") bad = 1 }
@@ -69,7 +69,7 @@ awk '
 private_sysroot="$work/rust-sysroot"
 target_lib="lib/rustlib/wasm32-unknown-kandelo-std"
 python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" \
-  "${WASM_POSIX_DEP_RUSTC_DIR:?missing guest compiler and its std}/rust-std.zip" "$private_sysroot"
+  "${KANDELO_DEP_RUSTC_DIR:?missing guest compiler and its std}/rust-std.zip" "$private_sysroot"
 rustc --sysroot "$private_sysroot" -Zunstable-options \
   --target wasm32-unknown-kandelo-std --crate-name profiler_builtins \
   --crate-type rlib --edition=2024 -Copt-level=3 -Cpanic=abort \

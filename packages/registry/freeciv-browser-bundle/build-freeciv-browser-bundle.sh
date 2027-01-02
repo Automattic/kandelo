@@ -5,8 +5,8 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 WORK="$KANDELO_PACKAGE_WORK_DIR"
-OUT="${WASM_POSIX_DEP_OUT_DIR:?missing output directory}"
-DEP="${WASM_POSIX_DEP_FREECIV_DIR:?missing freeciv dependency}"
+OUT="${KANDELO_DEP_OUT_DIR:?missing output directory}"
+DEP="${KANDELO_DEP_FREECIV_DIR:?missing freeciv dependency}"
 STAGE="$WORK/bundle"
 mkdir -p "$STAGE/bin" "$STAGE/libexec/freeciv" "$STAGE/share/freeciv-kandelo"
 python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "$DEP/freeciv-data.zip" "$STAGE"
@@ -20,8 +20,8 @@ install -m644 "$HERE/host.serv" "$STAGE/share/freeciv-kandelo/host.serv"
 install -m644 "$HERE/client-defaults" "$STAGE/share/freeciv-kandelo/client-defaults"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
     "$STAGE" "$WORK/freeciv.zip"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary freeciv-browser-bundle "$WORK/freeciv.zip" freeciv.zip
 

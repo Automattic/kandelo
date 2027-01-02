@@ -241,7 +241,7 @@ fn queue_pins_and_contention_keep_retired_image_pages_charged() {
 mod device_io {
     use super::super::reclaim::{tests::unmap, Reclaimed};
     use super::*;
-    use wasm_posix_shared::kgpu::Extent as DeviceExtent;
+    use kandelo_shared::kgpu::Extent as DeviceExtent;
 
     const TABLE: u32 = layout::ROOT_HEADER_BYTES;
 

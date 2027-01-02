@@ -42,7 +42,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::kgpu::{
     BufferSpec, Completion, Extent, KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_PROTOCOL_VERSION, SubmissionKind,
     decode_completion, decode_submission, encode_completion, encode_submission,
 };
@@ -74,7 +74,7 @@ const TAG_POLL: u32 = 4;
 const TAG_VBLANK: u32 = 5;
 const TAG_PRESENT: u32 = 6;
 const TAG_END: u32 = 7;
-const COMPLETION_SIZE: usize = wasm_posix_shared::kgpu::COMPLETION_SIZE;
+const COMPLETION_SIZE: usize = kandelo_shared::kgpu::COMPLETION_SIZE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayHeader {

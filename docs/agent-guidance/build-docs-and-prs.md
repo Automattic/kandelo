@@ -46,7 +46,7 @@ source. That is not build work: it means the binary cache is unhealthy, and
 Nix has silently fallen back to bootstrapping `stdenv` (bootstrap-tools,
 binutils, gcc, glibc), which takes hours and never fails on its own. The
 script retries against a recovered cache and then reports the substituter as
-the failure it is. Set `WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP=1` only when you
+the failure it is. Set `KANDELO_ALLOW_SOURCE_BOOTSTRAP=1` only when you
 genuinely intend to bootstrap on a system `cache.nixos.org` does not serve.
 
 Each command gets its own `TMPDIR` (`/tmp/nix-shell.*`), which

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build pangomm 2.42.0 (libpangomm-1.4.a) for wasm32-posix-kernel.
+# Build pangomm 2.42.0 (libpangomm-1.4.a) for Kandelo.
 #
 # 2.42.0 is the last autotools release of the pangomm-1.4 ABI series
 # (2.42.1 moved to meson-first), so the port rides the standard
@@ -12,17 +12,17 @@
 # `cargo xtask build-deps resolve pangomm`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_PANGO_DIR        # resolved pango prefix
-#     WASM_POSIX_DEP_GLIBMM_DIR       # resolved glibmm prefix
-#     WASM_POSIX_DEP_CAIROMM_DIR      # resolved cairomm prefix
-#     WASM_POSIX_DEP_GLIB_DIR         # resolved glib prefix
-#     WASM_POSIX_DEP_CAIRO_DIR        # resolved cairo prefix
-#     WASM_POSIX_DEP_LIBSIGCXX_DIR    # resolved libsigc++ prefix
-#     WASM_POSIX_DEP_LIBCXX_DIR       # resolved libc++/libc++abi prefix
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_PANGO_DIR        # resolved pango prefix
+#     KANDELO_DEP_GLIBMM_DIR       # resolved glibmm prefix
+#     KANDELO_DEP_CAIROMM_DIR      # resolved cairomm prefix
+#     KANDELO_DEP_GLIB_DIR         # resolved glib prefix
+#     KANDELO_DEP_CAIRO_DIR        # resolved cairo prefix
+#     KANDELO_DEP_LIBSIGCXX_DIR    # resolved libsigc++ prefix
+#     KANDELO_DEP_LIBCXX_DIR       # resolved libc++/libc++abi prefix
 
 set -euo pipefail
 
@@ -38,41 +38,41 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/pangomm-src"
 
-PANGOMM_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/pangomm-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+PANGOMM_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/pangomm-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/pangomm-build"
 
-if ! command -v wasm32posix-c++ &>/dev/null; then
-    echo "ERROR: wasm32posix-c++ not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-c++ &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-c++ not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set (must be invoked via cargo xtask build-deps resolve pangomm)}"
-GLIBMM_PREFIX="${WASM_POSIX_DEP_GLIBMM_DIR:?WASM_POSIX_DEP_GLIBMM_DIR not set}"
-CAIROMM_PREFIX="${WASM_POSIX_DEP_CAIROMM_DIR:?WASM_POSIX_DEP_CAIROMM_DIR not set}"
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set}"
-CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-LIBSIGCXX_PREFIX="${WASM_POSIX_DEP_LIBSIGCXX_DIR:?WASM_POSIX_DEP_LIBSIGCXX_DIR not set}"
-# wasm32posix-c++ resolves libc++ headers through the sysroot. Project a
+PANGO_PREFIX="${KANDELO_DEP_PANGO_DIR:?KANDELO_DEP_PANGO_DIR not set (must be invoked via cargo xtask build-deps resolve pangomm)}"
+GLIBMM_PREFIX="${KANDELO_DEP_GLIBMM_DIR:?KANDELO_DEP_GLIBMM_DIR not set}"
+CAIROMM_PREFIX="${KANDELO_DEP_CAIROMM_DIR:?KANDELO_DEP_CAIROMM_DIR not set}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set}"
+CAIRO_PREFIX="${KANDELO_DEP_CAIRO_DIR:?KANDELO_DEP_CAIRO_DIR not set}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+LIBSIGCXX_PREFIX="${KANDELO_DEP_LIBSIGCXX_DIR:?KANDELO_DEP_LIBSIGCXX_DIR not set}"
+# wasm32-kandelo-c++ resolves libc++ headers through the sysroot. Project a
 # private sysroot with the resolved libcxx overlaid: the worktree SDK seed
 # is an input tree for every package build and must hold no symlink
 # (mariadb pattern — see scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot pangomm "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified pangomm $PANGOMM_VERSION source..."
     kandelo_package_stage_verified_source pangomm "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # Backport of upstream pangomm 2.46's attributes.hg include: pango
     # 1.50 moved pango_parse_markup() from pango-attributes.h to
@@ -84,7 +84,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: pangomm resolver output directory must start empty" >&2
         exit 1
@@ -104,7 +104,7 @@ PC_PATH="$PC_PATH:$LIBSIGCXX_PREFIX/lib/pkgconfig"
 # list every link dependency as a public Requires (zlib, pixman,
 # libxml2 via fontconfig, ...). pkg-config needs the whole closure,
 # which the resolver composes.
-PC_PATH="$PC_PATH:${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set}"
+PC_PATH="$PC_PATH:${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set}"
 
 echo "==> Configuring pangomm for wasm32..."
 (
@@ -116,15 +116,15 @@ echo "==> Configuring pangomm for wasm32..."
     CXXFLAGS="-O2 -fwasm-exceptions" \
     PKG_CONFIG_PATH="$PC_PATH" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
         --disable-documentation \
-        CC=wasm32posix-cc \
-        CXX=wasm32posix-c++ \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        CXX=wasm32-kandelo-c++ \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building pangomm..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C pango/pangomm

@@ -10,9 +10,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, ensure};
-use wasm_posix_shared::{ChannelStatus, channel::SYSCALL_OFFSET};
-use wasm_posix_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
-use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
+use kandelo_shared::{ChannelStatus, channel::SYSCALL_OFFSET};
+use kandelo_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
+use kandelo_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
 use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, atomic_status, read, u32_at, u64_at};

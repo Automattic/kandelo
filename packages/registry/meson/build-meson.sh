@@ -20,7 +20,7 @@ SRC="$WORK/meson-src"
 STAGE="$WORK/meson-stage"
 ARCHIVE="$WORK/meson.zip"
 # The interpreter bin/meson runs.
-PYTHON_ZIP="${WASM_POSIX_DEP_PYTHON_BROWSER_BUNDLE_DIR:?python-browser-bundle dependency dir required}/python.zip"
+PYTHON_ZIP="${KANDELO_DEP_PYTHON_BROWSER_BUNDLE_DIR:?python-browser-bundle dependency dir required}/python.zip"
 [ -f "$PYTHON_ZIP" ] || { echo "ERROR: no $PYTHON_ZIP" >&2; exit 1; }
 
 rm -rf "$SRC" "$STAGE" "$ARCHIVE"
@@ -63,9 +63,9 @@ cp "$SRC/COPYING" "$STAGE/share/licenses/meson/COPYING"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$STAGE" "$ARCHIVE"
 ls -lh "$ARCHIVE"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"

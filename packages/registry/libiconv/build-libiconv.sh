@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Build GNU libiconv for wasm32-posix-kernel.
+# Build GNU libiconv for Kandelo.
 #
 # Honors the dep-resolver build-script contract. Resolver-provided builds set:
-#   WASM_POSIX_DEP_OUT_DIR
-#   WASM_POSIX_DEP_VERSION
-#   WASM_POSIX_DEP_SOURCE_URL
-#   WASM_POSIX_DEP_SOURCE_SHA256
+#   KANDELO_DEP_OUT_DIR
+#   KANDELO_DEP_VERSION
+#   KANDELO_DEP_SOURCE_URL
+#   KANDELO_DEP_SOURCE_SHA256
 #
 # Legacy invocation installs into packages/registry/libiconv/libiconv-install.
 
@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-LIBICONV_VERSION="$WASM_POSIX_DEP_VERSION"
+LIBICONV_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$(kandelo_package_make_work_dir libiconv)"
@@ -28,23 +28,23 @@ STAGE_DIR="$WORK_DIR/stage"
 # Worktree-local SDK on PATH (no global npm link required).
 # shellcheck source=/dev/null
 
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libiconv-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libiconv-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: libiconv currently supports only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run inside nix develop or source sdk/activate.sh with LLVM available." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run inside nix develop or source sdk/activate.sh with LLVM available." >&2
     exit 1
 fi
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 
 echo "==> Staging verified GNU libiconv $LIBICONV_VERSION source..."
 # WHY: the resolver already verifies and supplies this source; downloading
@@ -54,7 +54,7 @@ kandelo_package_stage_primary_source libiconv "$SRC_DIR" "$WORK_DIR"
 cd "$SRC_DIR"
 
 echo "==> Configuring GNU libiconv for Wasm..."
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --disable-shared \
     --enable-static \
     --disable-nls \

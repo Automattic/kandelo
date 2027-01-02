@@ -17,40 +17,40 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/clang-work" wasm32
 
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
-LLVM_MAJOR="${WASM_POSIX_DEP_VERSION%%.*}"
-ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-LIBCXX_DIR="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
-ZLIB_DIR="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+LLVM_MAJOR="${KANDELO_DEP_VERSION%%.*}"
+ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+LIBCXX_DIR="${KANDELO_DEP_LIBCXX_DIR:-}"
+ZLIB_DIR="${KANDELO_DEP_ZLIB_DIR:-}"
 
 LLVM_SRC_DIR="$WORK_DIR/llvm-project-${LLVM_MAJOR}"
 HOST_BUILD_DIR="$WORK_DIR/build-host-tablegen-${LLVM_MAJOR}"
 BUILD_DIR="$WORK_DIR/build-wasm32"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-  export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+  export KANDELO_INSTALL_LOCAL_MIRROR=0
   # patches/0005-kandelo-spawn.patch removes LLVM's fork fallback, and
   # LINK_FLAGS below declares that the tools' plugins never fork, so no
   # tool keeps a fork entry. Tools that can dlopen still get the table
   # barriers their threads need. Keep `auto`: a tool that still imports a
   # fork entry must carry the continuation contract.
-  export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+  export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 [ "$ARCH" = wasm32 ] || { echo "ERROR: clang supports wasm32 only" >&2; exit 1; }
 [ -f "$SYSROOT/lib/libc.a" ] || { echo "ERROR: sysroot missing; run scripts/build-musl.sh" >&2; exit 1; }
-for _t in wasm32posix-cc wasm32posix-c++ wasm32posix-ar wasm32posix-ranlib wasm32posix-nm; do
+for _t in wasm32-kandelo-cc wasm32-kandelo-c++ wasm32-kandelo-ar wasm32-kandelo-ranlib wasm32-kandelo-nm; do
   command -v "$_t" >/dev/null || { echo "ERROR: SDK wrapper $_t not on PATH; source sdk/activate.sh" >&2; exit 1; }
 done
 
 # Resolver builds require the declared dependency; standalone builds resolve
 # that same package instead of using an untracked copy in the shared sysroot.
-if [ -z "$LIBCXX_DIR" ] && [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "$LIBCXX_DIR" ] && [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
   HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
   LIBCXX_DIR="$(cd "$REPO_ROOT" && cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve libcxx --arch wasm32)"
 fi
 [ -f "$LIBCXX_DIR/lib/libc++.a" ] || { echo "ERROR: libcxx dependency missing" >&2; exit 1; }
-if [ -z "$ZLIB_DIR" ] && [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "$ZLIB_DIR" ] && [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
   HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
   ZLIB_DIR="$(cd "$REPO_ROOT" && cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve zlib --arch wasm32)"
 fi
@@ -58,19 +58,19 @@ fi
 
 # Overlay the declared libcxx dependency into a private regular-file sysroot.
 # The shared SDK and sealed dependency trees remain inputs in both modes.
-export WASM_POSIX_DEP_WORK_DIR="$WORK_DIR"
-export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_DIR"
+export KANDELO_DEP_WORK_DIR="$WORK_DIR"
+export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_DIR"
 SYSROOT="$(kandelo_package_prepare_private_sysroot clang "$SYSROOT" libcxx)"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
-CC_TOOL="$(command -v wasm32posix-cc)"
-CXX_TOOL="$(command -v wasm32posix-c++)"
-AR_TOOL="$(command -v wasm32posix-ar)"
-RANLIB_TOOL="$(command -v wasm32posix-ranlib)"
-NM_TOOL="$(command -v wasm32posix-nm)"
+CC_TOOL="$(command -v wasm32-kandelo-cc)"
+CXX_TOOL="$(command -v wasm32-kandelo-c++)"
+AR_TOOL="$(command -v wasm32-kandelo-ar)"
+RANLIB_TOOL="$(command -v wasm32-kandelo-ranlib)"
+NM_TOOL="$(command -v wasm32-kandelo-nm)"
 
 # --- Stage verified LLVM source into the writable work dir ---
-echo "==> Staging verified LLVM ${WASM_POSIX_DEP_VERSION} source..."
+echo "==> Staging verified LLVM ${KANDELO_DEP_VERSION} source..."
 kandelo_package_stage_primary_source clang "$LLVM_SRC_DIR" "$WORK_DIR"
 
 echo "==> Applying LLVM portability and wasm-only driver patches..."
@@ -119,7 +119,7 @@ PLUGIN_EOF
 # --- Host tablegen: prefer dev-shell LLVM, else build from source ---
 find_host_tool() {
   local name="$1" c
-  for c in "${WASM_POSIX_LLVM_DIR:-}/$name" "$HOST_BUILD_DIR/bin/$name" "$(command -v "$name" 2>/dev/null || true)"; do
+  for c in "${KANDELO_LLVM_DIR:-}/$name" "$HOST_BUILD_DIR/bin/$name" "$(command -v "$name" 2>/dev/null || true)"; do
     [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
   done
   return 1

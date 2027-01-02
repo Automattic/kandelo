@@ -27,8 +27,8 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wasm_posix_shared::abi::{extended_syscalls, host_intercepted};
-use wasm_posix_shared::{Errno, Syscall};
+use kandelo_shared::abi::{extended_syscalls, host_intercepted};
+use kandelo_shared::{Errno, Syscall};
 
 use crate::process::HostIO;
 
@@ -478,7 +478,7 @@ fn poll_fds(host: &mut dyn HostIO, pid: u32, ptr: u64, nfds: i64) -> String {
     if ptr == 0 || nfds <= 0 {
         return String::new();
     }
-    let size = core::mem::size_of::<wasm_posix_shared::WasmPollFd>();
+    let size = core::mem::size_of::<kandelo_shared::WasmPollFd>();
     let shown = (nfds as usize).min(POLL_FDS_MAX);
     let mut out = String::new();
     for i in 0..shown {

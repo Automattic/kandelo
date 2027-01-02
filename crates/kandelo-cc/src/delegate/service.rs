@@ -52,7 +52,7 @@ pub mod host {
 }
 
 /// The guest SDK the native SDK must match (docs/filesystem-layout.md).
-const GUEST_SDK_DIR: &str = "/usr/lib/kandelo/wasm32posix";
+const GUEST_SDK_DIR: &str = "/usr/lib/kandelo/wasm32-kandelo";
 /// The guest's wasm32 sysroot: the system's own `/usr`, whose `include` holds
 /// the C library's headers and whose `lib` holds its libraries beside other
 /// programs' directories (toolchain.rs).
@@ -405,10 +405,10 @@ fn prepare(files: &impl GuestFiles, config: &Config, work: &Path) -> Result<Vec<
 
 /// Names the build machine's rustc for guests (`delegate::rustc`), in the
 /// operator's environment. Absent, every rustc runs in the guest.
-const RUSTC_ENV: &str = "WASM_POSIX_GUEST_RUSTC";
+const RUSTC_ENV: &str = "KANDELO_GUEST_RUSTC";
 
 /// The same for the directory of its Go tools (`delegate::go`).
-const GO_TOOLS_ENV: &str = "WASM_POSIX_GUEST_GO_TOOLS";
+const GO_TOOLS_ENV: &str = "KANDELO_GUEST_GO_TOOLS";
 
 /// The one line a compiler says of itself, which starts with its name.
 fn version_line(variable: &str, program: &Path, option: &str, name: &str) -> Result<String, String> {
@@ -446,9 +446,9 @@ fn native_resource_dir(sysroot: &Path, glue: &Path) -> Result<PathBuf, String> {
     let failed = |detail: String| format!("cannot find the native clang's resource directory: {detail}");
     let output = driver()?
         .arg("-print-resource-dir")
-        .env("WASM_POSIX_INVOKED_AS", "wasm32posix-cc")
-        .env("WASM_POSIX_SYSROOT", sysroot)
-        .env("WASM_POSIX_GLUE_DIR", glue)
+        .env("KANDELO_INVOKED_AS", "wasm32-kandelo-cc")
+        .env("KANDELO_SYSROOT", sysroot)
+        .env("KANDELO_GLUE_DIR", glue)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| failed(error.to_string()))?;
@@ -503,7 +503,7 @@ impl Service {
             let mut command = driver()?;
             command
                 .arg("delegate")
-                .env("WASM_POSIX_INVOKED_AS", "kandelo-cc")
+                .env("KANDELO_INVOKED_AS", "kandelo-cc")
                 .stdin(OwnedFd::from(connection.try_clone().map_err(text)?))
                 .stdout(OwnedFd::from(connection))
                 .stderr(Stdio::null());
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn links_stay_inside_the_copy() {
-        let root = "/usr/lib/kandelo/wasm32posix/sysroot";
+        let root = "/usr/lib/kandelo/wasm32-kandelo/sysroot";
         let target = |link: &str, target: &str| copied_link_target(root, &format!("{root}/{link}"), target);
         assert_eq!(target("lib/libc.so", "libc.a").unwrap(), "libc.a");
         assert_eq!(target("lib/x.a", &format!("{root}/include/x.h")).unwrap(), "../include/x.h");

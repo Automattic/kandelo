@@ -53,8 +53,8 @@ test-results/
 /libc/musl/config.mak
 /libc/musl/obj/
 /libc/musl/lib/
-/libc/musl/arch/wasm32posix/
-/libc/musl/arch/wasm64posix/
+/libc/musl/arch/wasm32-kandelo/
+/libc/musl/arch/wasm64-kandelo/
 
 # Wasm binaries are build artifacts. The kernel wasm lives under
 # binaries/ (fetched) or local-binaries/ (locally built); test
@@ -103,7 +103,7 @@ test-results/
 /libc/musl-overlay/include/kandelo/kgpu_v2.h
 /libc/musl-overlay/include/kandelo/memgroup.h
 /libc/musl-overlay/include/sys/soundcard.h
-/libc/musl-overlay/src/process/wasm32posix/spawn_contract.h
+/libc/musl-overlay/src/process/wasm32-kandelo/spawn_contract.h
 /host/.bindings-stamp
 
 # The program package index is a projection of packages/registry/*/package.toml

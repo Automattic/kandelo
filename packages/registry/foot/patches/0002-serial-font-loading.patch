@@ -14,7 +14,7 @@
 -        }
 -    }
 -
-+    /* wasm-posix-kernel: the fontconfig stack is not concurrency-clean
++    /* Kandelo: the fontconfig stack is not concurrency-clean
 +     * under this kernel's thread model — concurrent FcFontMatch calls
 +     * race pattern refcounts and return garbled sizes. Load the four
 +     * variants serially; fcft's cache makes the repeats cheap. */

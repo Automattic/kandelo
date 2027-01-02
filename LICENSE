@@ -95,7 +95,7 @@ sdk/rust/libc-upstream (git submodule)
 Copied into libc/musl-overlay/ (paths below are relative to it) and
 libc/glue/:
   Overlay sources adapted from musl (for example
-  src/thread/wasm32posix/pthread_mutex_*.c)
+  src/thread/wasm32-kandelo/pthread_mutex_*.c)
       Keep musl's copyright and MIT License. See libc/musl/COPYRIGHT.
   include/EGL/, include/GLES2/gl2platform.h
       Khronos EGL and OpenGL ES platform headers. Copyright The Khronos

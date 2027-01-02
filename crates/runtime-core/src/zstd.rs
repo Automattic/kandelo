@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder, errors::FrameDecoderError};
 use ruzstd::io::{Error, ErrorKind, Read};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 // A positioned rootfs can retain two archive readers. Bound each reader's
 // history independently of the member's declared size.

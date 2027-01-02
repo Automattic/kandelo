@@ -16,10 +16,10 @@
 //! host's argument marshalling, before any path is resolved.
 
 use alloc::vec::Vec;
-use wasm_posix_shared::access::{R_OK, W_OK};
-use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFMT, S_IFREG};
-use wasm_posix_shared::platform_limits::{XATTR_NAME_MAX_BYTES, XATTR_SIZE_MAX_BYTES};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::access::{R_OK, W_OK};
+use kandelo_shared::mode::{S_IFDIR, S_IFIFO, S_IFMT, S_IFREG};
+use kandelo_shared::platform_limits::{XATTR_NAME_MAX_BYTES, XATTR_SIZE_MAX_BYTES};
+use kandelo_shared::{Errno, WasmStat};
 
 use crate::exchange::xattr as exchange_xattr;
 use crate::ofd::FileType;

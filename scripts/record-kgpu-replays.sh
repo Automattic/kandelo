@@ -74,8 +74,8 @@ JS
 export KANDELO_PLAYWRIGHT_PORT="$PORT"
 export KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST="$REPO_ROOT/local-binaries/partial/partial.json"
 export KANDELO_TEST_COMPUTER_URLS="$RUN/computer-urls.json"
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
 export KANDELO_KGPU_CAPTURE_DIR="$RUN/captures"
 
 status=0

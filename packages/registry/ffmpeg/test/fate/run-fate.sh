@@ -22,7 +22,7 @@ mkdir -p "$WORK"
 cd "$REPO_ROOT"
 # shellcheck source=/dev/null
 source sdk/activate.sh
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 xt() { cargo run -p xtask --target "$HOST_TARGET" --quiet -- "$@" 2>/dev/null | tail -1; }
 ZLIB_PREFIX="$(xt build-deps resolve zlib)"
@@ -50,8 +50,8 @@ ffmpeg_configure_flags target
 cd "$WORK"
 ./configure "${FFMPEG_CONFIGURE_FLAGS[@]}" \
     --target-exec="$HERE/kandelo-target-exec.sh" --samples="$SAMPLES"
-bash "$PKG/audit-configure.sh" config "$WORK" "$WASM_POSIX_SYSROOT"
-make -j"${WASM_POSIX_BUILD_JOBS:-8}"
+bash "$PKG/audit-configure.sh" config "$WORK" "$KANDELO_SYSROOT"
+make -j"${KANDELO_BUILD_JOBS:-8}"
 
 mapfile -t FATE_GROUPS < <(grep -v '^[[:space:]]*$' "$HERE/groups.txt")
 [ -d "$SAMPLES" ] || make fate-rsync SAMPLES="$SAMPLES"

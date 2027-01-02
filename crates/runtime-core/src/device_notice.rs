@@ -3,7 +3,7 @@
 //! A host asks a device for something that ends later, such as an offer of
 //! clipboard text, or acts on a device's state, such as sound that starts. The
 //! kernel queues one notice, and `kernel_settle` says so, which the host asks
-//! after each entry anyway: nothing polls. Layout: [`wasm_posix_shared::device_notice_wire`].
+//! after each entry anyway: nothing polls. Layout: [`kandelo_shared::device_notice_wire`].
 
 extern crate alloc;
 
@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 #[cfg(not(test))]
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::device_notice_wire as wire;
+use kandelo_shared::device_notice_wire as wire;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceNotice {

@@ -57,10 +57,10 @@ mod wasm {
     #[cfg(target_arch = "wasm64")]
     use core::arch::wasm64::{memory_atomic_notify, memory_atomic_wait32, unreachable};
     use core::sync::atomic::{AtomicI32, Ordering};
-    use wasm_posix_shared::{channel, direct_entry, syscall_submit, ChannelStatus};
+    use kandelo_shared::{channel, direct_entry, syscall_submit, ChannelStatus};
 
     // The import module and function names, and the export names below, are
-    // `wasm_posix_shared::syscall_submit`'s; attributes need literals, so
+    // `kandelo_shared::syscall_submit`'s; attributes need literals, so
     // the kernel's build script (crates/kernel/build/program_module.rs)
     // checks each built module against it.
     #[link(wasm_import_module = "kandelo_syscall_submit_host")]

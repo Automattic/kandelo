@@ -72,7 +72,7 @@ mod tests {
     use super::*;
     use crate::vfs_image_build::{build, lock_image_state_for_test, read_manifest};
     use std::fs;
-    use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+    use kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
 
     fn image(manifest: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let workspace = tempfile::tempdir().unwrap();

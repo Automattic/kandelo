@@ -61,17 +61,17 @@ printf '%s\\n' '${metadata()}'
 `,
     );
     chmodSync(xtask, 0o755);
-    const savedXtask = process.env.WASM_POSIX_XTASK_BIN;
+    const savedXtask = process.env.KANDELO_XTASK_BIN;
     const hadSavedXtask = Object.prototype.hasOwnProperty.call(
       process.env,
-      "WASM_POSIX_XTASK_BIN",
+      "KANDELO_XTASK_BIN",
     );
     const savedPath = process.env.PATH;
     const hadSavedPath = Object.prototype.hasOwnProperty.call(
       process.env,
       "PATH",
     );
-    process.env.WASM_POSIX_XTASK_BIN = xtask;
+    process.env.KANDELO_XTASK_BIN = xtask;
     process.env.PATH = "";
     try {
       expect(readPackageRuntimeFileContract(findRepoRoot(), "php", "icu.dat"))
@@ -88,9 +88,9 @@ printf '%s\\n' '${metadata()}'
         });
     } finally {
       if (hadSavedXtask) {
-        process.env.WASM_POSIX_XTASK_BIN = savedXtask ?? "";
+        process.env.KANDELO_XTASK_BIN = savedXtask ?? "";
       } else {
-        delete process.env.WASM_POSIX_XTASK_BIN;
+        delete process.env.KANDELO_XTASK_BIN;
       }
       if (hadSavedPath) {
         process.env.PATH = savedPath ?? "";
@@ -142,7 +142,7 @@ fi
     chmodSync(join(bin, "rustc"), 0o755);
     chmodSync(join(bin, "cargo"), 0o755);
     const names = [
-      "WASM_POSIX_XTASK_BIN",
+      "KANDELO_XTASK_BIN",
       "KANDELO_DEV_SHELL_TOOL_PATH",
       "CARGO_TARGET_DIR",
       "PATH",
@@ -150,7 +150,7 @@ fi
     const saved = new Map(
       names.map((name) => [name, process.env[name]] as const),
     );
-    delete process.env.WASM_POSIX_XTASK_BIN;
+    delete process.env.KANDELO_XTASK_BIN;
     process.env.KANDELO_DEV_SHELL_TOOL_PATH = bin;
     process.env.CARGO_TARGET_DIR = recipeTarget;
     process.env.PATH = bin;
@@ -168,21 +168,21 @@ fi
 
   it("rejects a prepared xtask path that is not a regular file", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-runtime-metadata-"));
-    const savedXtask = process.env.WASM_POSIX_XTASK_BIN;
+    const savedXtask = process.env.KANDELO_XTASK_BIN;
     const hadSavedXtask = Object.prototype.hasOwnProperty.call(
       process.env,
-      "WASM_POSIX_XTASK_BIN",
+      "KANDELO_XTASK_BIN",
     );
-    process.env.WASM_POSIX_XTASK_BIN = root;
+    process.env.KANDELO_XTASK_BIN = root;
     try {
       expect(() =>
         readPackageRuntimeFileContract(findRepoRoot(), "php", "icu.dat")
       ).toThrow(/Prepared xtask is not a regular file/);
     } finally {
       if (hadSavedXtask) {
-        process.env.WASM_POSIX_XTASK_BIN = savedXtask ?? "";
+        process.env.KANDELO_XTASK_BIN = savedXtask ?? "";
       } else {
-        delete process.env.WASM_POSIX_XTASK_BIN;
+        delete process.env.KANDELO_XTASK_BIN;
       }
       rmSync(root, { recursive: true, force: true });
     }

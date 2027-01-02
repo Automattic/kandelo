@@ -31,10 +31,10 @@ bash "$repo/sdk/swift/apply-patches.sh" "$checkout"
 host_build="$work/host"
 bash "$repo/sdk/swift/build-host.sh" "$checkout" "$work/swift-bootstrap" "$host_build"
 bash "$repo/sdk/swift/build-guest.sh" "$checkout" "$host_build" \
-    "$WASM_POSIX_DEP_LIBCXX_DIR" "$WASM_POSIX_DEP_LIBUUID_DIR" "$work/guest"
+    "$KANDELO_DEP_LIBCXX_DIR" "$KANDELO_DEP_LIBUUID_DIR" "$work/guest"
 usr="$work/guest/install/usr"
 
-out="${WASM_POSIX_DEP_OUT_DIR:?build-swift.sh runs through the package resolver}"
+out="${KANDELO_DEP_OUT_DIR:?build-swift.sh runs through the package resolver}"
 rm -rf "$out/lib/swift" "$out/lib/swift_static" "$out/share/swift" "$out/share/licenses"
 mkdir -p "$out/lib" "$out/share"
 cp -R "$usr/lib/swift" "$usr/lib/swift_static" "$out/lib/"
@@ -42,6 +42,6 @@ cp -R "$usr/share/swift" "$usr/share/licenses" "$out/share/"
 
 # build-guest.sh already fork-instrumented and ABI-stamped bin/swift-frontend;
 # `auto` checks that the result carries the complete contract it needs.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary swift "$usr/bin/swift-frontend" swift-frontend.wasm

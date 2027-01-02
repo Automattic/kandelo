@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::fmt;
-use wasm_posix_program_abi::abi::{ABI_KERNEL_EXPORT, KANDELO_FORK_REQUIRED_EXPORTS};
+use kandelo_program_abi::abi::{ABI_KERNEL_EXPORT, KANDELO_FORK_REQUIRED_EXPORTS};
 use wasmparser::{
     CompositeInnerType, Dylink0SectionReader, Dylink0Subsection, Encoding, ExternalKind, FuncType,
     FunctionBody, KnownCustom, Operator, Parser, Payload, TypeRef, ValType,

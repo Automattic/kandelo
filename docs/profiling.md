@@ -29,7 +29,7 @@ contract does not authorize serving an outdated package cache key: resolve
 freshness normally, or identify a deliberately retained compatible input as
 an explicit test fixture. Keep its original source and artifact identities.
 When SDK provisioning is necessary and inputs are unchanged, the supported
-`build-musl.sh --ensure --arch wasm32posix` / `--arch wasm64posix` paths check
+`build-musl.sh --ensure --arch wasm32-kandelo` / `--arch wasm64-kandelo` paths check
 freshness before building; do not unconditionally rebuild an installed SDK
 for a host-only experiment.
 
@@ -475,7 +475,7 @@ carries a PHP warning or fatal error, rather than timing an error page.
 | WordPress | `packages/registry/wordpress/wordpress/wp-settings.php` | See below |
 | Router script | `packages/registry/wordpress/demo/router.php` | (included in repo) |
 
-Build requirements: `wasm32posix-cc` SDK. The PHP build script automatically builds dependencies (SQLite, zlib, OpenSSL, libxml2). WordPress must be downloaded separately into `packages/registry/wordpress/wordpress/`.
+Build requirements: `wasm32-kandelo-cc` SDK. The PHP build script automatically builds dependencies (SQLite, zlib, OpenSSL, libxml2). WordPress must be downloaded separately into `packages/registry/wordpress/wordpress/`.
 
 #### mariadb
 
@@ -517,7 +517,7 @@ removed after the run.
 | mysqltest client        | `<install-dir>/bin/mysqltest.wasm` | (built by same script) |
 | System table SQL        | `<install-dir>/share/mysql/mysql_system_tables*.sql` | (built by same script) |
 
-Build requirements: `cmake` and the `wasm32posix-cc` / `wasm64posix-cc` SDK
+Build requirements: `cmake` and the `wasm32-kandelo-cc` / `wasm64-kandelo-cc` SDK
 supplied through the declared development shell. The build is a two-phase
 cross-compilation (host build for code generators, then wasm cross-compile).
 The wasm64 build uses `-O1` instead of `-O2` because of a suspected, unverified

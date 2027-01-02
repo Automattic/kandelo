@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { stampFixtureAbiContract } from "./compile-sdk-fixture";
 
 const repoRoot = join(import.meta.dirname, "../../..");
-const cc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+const cc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
 const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 const glueDir = join(repoRoot, "libc", "glue");
 
@@ -43,7 +43,7 @@ export function buildForkSideFixture(
     writeFileSync(join(dir, "lib.c"), `${library}
       #include "abi_constants.h"
       __attribute__((export_name("__abi_version")))
-      unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+      unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }
     `);
     writeFileSync(join(dir, "main.c"), main);
     execFileSync(cc, ["-shared", "-fPIC", "-O2", `-I${glueDir}`, join(dir, "lib.c"), "-o", libraryPath], {

@@ -119,8 +119,8 @@ describe("run-example exec resolver", () => {
             // This intentionally does not match any checked-out binaries
             // mirror. No-argument usage must return before package probing;
             // otherwise this sentinel cache makes the test fail closed.
-            WASM_POSIX_BINARY_CACHE_ROOT: cacheRoot,
-            WASM_POSIX_DEPS_REGISTRY: "packages/registry",
+            KANDELO_BINARY_CACHE_ROOT: cacheRoot,
+            KANDELO_DEPS_REGISTRY: "packages/registry",
           },
           encoding: "utf8",
           timeout: 30_000,

@@ -1,9 +1,9 @@
 //! `kandelo-cc`: every Kandelo SDK tool, selected by the name it runs as.
 //!
-//! `wasm32posix-<tool>` and `wasm64posix-<tool>`, for the tools `cc`, `c++`,
+//! `wasm32-kandelo-<tool>` and `wasm64-kandelo-<tool>`, for the tools `cc`, `c++`,
 //! `ar`, `ranlib`, `nm`, `strip`, `configure` and `pkg-config`; inside
 //! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang`, `clang++`, `cpp`, `gcc`
-//! and `g++`. The SDK's wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`;
+//! and `g++`. The SDK's wrapper scripts pass the name in `KANDELO_INVOKED_AS`;
 //! otherwise the program's own name decides. Run as `kandelo-cc`, it offers:
 //!
 //!   kandelo-cc calltypes-plugin <clang>   print the compiler plugin for <clang>,
@@ -24,13 +24,17 @@ fn exit(code: i32) -> ExitCode {
 
 /// The tool a program name selects, without its arch prefix.
 fn tool_name(name: &str) -> &str {
-    if let Some((_, tool)) = split_tool_name(name) {
-        return tool;
-    }
-    match name {
-        "c89" | "c99" | "clang" | "gcc" => "cc",
-        "clang++" | "g++" => "c++",
-        other => other,
+    match split_tool_name(name) {
+        // configure asks for a compiler called gcc before it asks for cc, and
+        // would take the build machine's if the SDK had none.
+        Some((_, "gcc")) => "cc",
+        Some((_, "g++")) => "c++",
+        Some((_, tool)) => tool,
+        None => match name {
+            "c89" | "c99" | "clang" | "gcc" => "cc",
+            "clang++" | "g++" => "c++",
+            other => other,
+        },
     }
 }
 
@@ -61,31 +65,31 @@ const HELP: &str = "\
 Usage: kandelo-cc calltypes-plugin CLANG
   or:  cc|c89|c99|c++|clang|clang++|gcc|g++ [CLANG-OPTION]... FILE...
   or:  cpp [CLANG-OPTION]... [FILE]
-  or:  wasm32posix-TOOL [ARG]...
+  or:  wasm32-kandelo-TOOL [ARG]...
 
 Compile and build programs for Kandelo: the Kandelo SDK driver.
 
 kandelo-cc is every Kandelo SDK tool; the name it runs as selects the tool.
-The SDK's wrapper scripts name it in WASM_POSIX_INVOKED_AS, which overrides
-the program's own name. Each wasm32posix-TOOL also exists as
-wasm64posix-TOOL, which targets wasm64.
+The SDK's wrapper scripts name it in KANDELO_INVOKED_AS, which overrides
+the program's own name. Each wasm32-kandelo-TOOL also exists as
+wasm64-kandelo-TOOL, which targets wasm64.
 
-  cc, c89, c99, clang, gcc, wasm32posix-cc
+  cc, c89, c99, clang, gcc, wasm32-kandelo-cc, wasm32-kandelo-gcc
          compile and link C with clang for Kandelo: the Kandelo sysroot,
          its libc and link flags, and the post-link steps a Kandelo
          program needs. Options are clang's; `cc --help` lists them.
          The gcc-aliases package links gcc and g++ to clang and
          clang++, as on macOS, for builds that run GCC by name.
-  c++, clang++, g++, wasm32posix-c++
+  c++, clang++, g++, wasm32-kandelo-c++, wasm32-kandelo-g++
          the same for C++.
   cpp    preprocess C: FILE or standard input, to standard output or -o.
-  wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
+  wasm32-kandelo-ar, wasm32-kandelo-ranlib, wasm32-kandelo-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.
-  wasm32posix-strip
+  wasm32-kandelo-strip
          remove nothing: for Wasm, the linker and wasm-opt decide what a
          module keeps. With -o FILE, copy the module to FILE.
-  wasm32posix-configure
-         run ./configure with --host=wasm32-unknown-kandelo-musl
+  wasm32-kandelo-configure
+         run ./configure with --host=wasm32-kandelo
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
          cache (unless already set). --print-host prints the GNU host
@@ -93,7 +97,7 @@ wasm64posix-TOOL, which targets wasm64.
   kandelo-go-tool TOOL [ARG]...
          run Go's compiler, assembler or linker, natively if the host
          offers it, or any other TOOL as it is. For `go build -toolexec`.
-  wasm32posix-pkg-config
+  wasm32-kandelo-pkg-config
          run pkg-config on the Kandelo sysroot's .pc files and the
          Kandelo package directories in PKG_CONFIG_PATH.
 
@@ -151,7 +155,7 @@ fn main() -> ExitCode {
     let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
     let argv0 = argv.next().unwrap_or_default();
     let args: Vec<String> = argv.collect();
-    let invoked_as = std::env::var("WASM_POSIX_INVOKED_AS")
+    let invoked_as = std::env::var("KANDELO_INVOKED_AS")
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or(argv0);
@@ -159,7 +163,7 @@ fn main() -> ExitCode {
     // again (configure running cc, which inside Kandelo is this program
     // under another name) must decide from its own name.
     // SAFETY: no other thread exists yet.
-    unsafe { std::env::remove_var("WASM_POSIX_INVOKED_AS") };
+    unsafe { std::env::remove_var("KANDELO_INVOKED_AS") };
     let name = invoked_as
         .rsplit('/')
         .next()

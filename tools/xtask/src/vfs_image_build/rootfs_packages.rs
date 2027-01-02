@@ -30,11 +30,11 @@ const MAX_HANDOFF: usize = 4 * 1024 * 1024;
 const USAGE: &str = "usage: xtask vfs-image prepare-rootfs <packages> <output-fragment> \
 [--stage <new-dir> | --binaries-dir <tree>] [--default-install <lazy|eager>] [--original-inputs <json>]\n\
        xtask vfs-image prepare-rootfs <packages> --print-packages\n\
---stage copies each output from its WASM_POSIX_DEP_<PACKAGE>_DIR into a new directory.\n\
+--stage copies each output from its KANDELO_DEP_<PACKAGE>_DIR into a new directory.\n\
 --binaries-dir reads each output from that artifact tree. Without either option the\n\
 binary resolver chooses each file.\n\
 --original-inputs names a kandelo-dependency-original-inputs file; without it,\n\
-ROOTFS_ORIGINAL_INPUTS or WASM_POSIX_DEP_ORIGINAL_INPUTS is used when set, and the\n\
+ROOTFS_ORIGINAL_INPUTS or KANDELO_DEP_ORIGINAL_INPUTS is used when set, and the\n\
 resolver finds the originals otherwise.";
 
 #[derive(Deserialize)]
@@ -554,11 +554,11 @@ fn original_inputs(explicit: Option<&str>) -> Result<Option<Handoff>, String> {
     let path = explicit
         .map(std::ffi::OsString::from)
         .or_else(|| std::env::var_os("ROOTFS_ORIGINAL_INPUTS").filter(|v| !v.is_empty()))
-        .or_else(|| std::env::var_os("WASM_POSIX_DEP_ORIGINAL_INPUTS"));
+        .or_else(|| std::env::var_os("KANDELO_DEP_ORIGINAL_INPUTS"));
     path.map(|path| {
         Handoff::read(
             Path::new(&path),
-            &std::env::var("WASM_POSIX_DEP_NAME").unwrap_or_else(|_| "rootfs".into()),
+            &std::env::var("KANDELO_DEP_NAME").unwrap_or_else(|_| "rootfs".into()),
         )
     })
     .transpose()
@@ -640,7 +640,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let inputs = match (handoff, &sources) {
         (Some(handoff), _) => handoff.inputs,
         // A package build is handed its originals; it never looks for them.
-        (None, Sources::Chosen(files)) if std::env::var_os("WASM_POSIX_DEP_OUT_DIR").is_none() => {
+        (None, Sources::Chosen(files)) if std::env::var_os("KANDELO_DEP_OUT_DIR").is_none() => {
             find_originals(&resolver_paths(&entries)?, files, tree)?
         }
         (None, _) => Vec::new(),
@@ -690,7 +690,7 @@ mod tests {
         /usr/share/fixture/runtime.dat f 0644 artifact=programs/wasm32/fixture-package/renamed.dat artifact_src=runtime.dat package=fixture-package\n";
 
     fn env_for(root: PathBuf) -> impl Fn(&str) -> Option<std::ffi::OsString> {
-        move |key| (key == "WASM_POSIX_DEP_FIXTURE_PACKAGE_DIR").then(|| root.clone().into())
+        move |key| (key == "KANDELO_DEP_FIXTURE_PACKAGE_DIR").then(|| root.clone().into())
     }
 
     #[test]
@@ -743,7 +743,7 @@ mod tests {
 
         let error = run(&|_| None);
         assert!(
-            error.contains("WASM_POSIX_DEP_FIXTURE_PACKAGE_DIR is required"),
+            error.contains("KANDELO_DEP_FIXTURE_PACKAGE_DIR is required"),
             "{error}"
         );
 

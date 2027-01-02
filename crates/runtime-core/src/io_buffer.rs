@@ -1,8 +1,8 @@
 use alloc::vec::{IntoIter, Vec};
 use alloc::collections::VecDeque;
 use core::ops::{Deref, DerefMut};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::platform_limits::LIVE_IO_BUDGET_BYTES;
+use kandelo_shared::Errno;
+use kandelo_shared::platform_limits::LIVE_IO_BUDGET_BYTES;
 use crate::metadata_budget::{MetadataBudget, MetadataReservation};
 
 pub(crate) const WRITEBACK_BYTES: usize = 2 * 1024 * 1024;

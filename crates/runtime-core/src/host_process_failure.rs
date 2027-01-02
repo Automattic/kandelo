@@ -21,8 +21,8 @@
 //!   the signal these paths have always reported.
 //! - Computer teardown ends a process the way an administrator's
 //!   `kill -KILL` would.
-use wasm_posix_shared::abi::{HostProcessFailure, WasmIndirectCallTrap};
-use wasm_posix_shared::signal::{SIGFPE, SIGILL, SIGKILL, SIGSEGV};
+use kandelo_shared::abi::{HostProcessFailure, WasmIndirectCallTrap};
+use kandelo_shared::signal::{SIGFPE, SIGILL, SIGKILL, SIGSEGV};
 
 /// What the kernel log says about a signal death the host reported, beyond
 /// the signal itself.

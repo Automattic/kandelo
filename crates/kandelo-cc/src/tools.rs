@@ -22,7 +22,7 @@ fn run_with_env(program: &str, args: &[String], env: &[(String, String)]) -> i32
 pub fn llvm_passthrough(tool: &str, args: &[String]) -> Result<i32> {
     // The binutils-style tools are arch-independent and read no libc, so they
     // resolve only the LLVM tree. Resolving a whole toolchain would validate
-    // the wasm32 sysroot and make wasm64posix-ar fail in a tree that has only
+    // the wasm32 sysroot and make wasm64-kandelo-ar fail in a tree that has only
     // sysroot64.
     let llvm_dir = find_llvm_dir()?;
     Ok(crate::exec::run_passthrough(&join(&llvm_dir, tool), args))
@@ -87,7 +87,7 @@ pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {
         ("NM".into(), format!("{prefix}-nm")),
         ("STRIP".into(), format!("{prefix}-strip")),
         ("PKG_CONFIG".into(), format!("{prefix}-pkg-config")),
-        ("WASM_POSIX_TARGET_ARCH".into(), arch.as_str().to_string()),
+        ("KANDELO_TARGET_ARCH".into(), arch.as_str().to_string()),
         // WHY: no CFLAGS, CXXFLAGS or LDFLAGS here. configure inherits the
         // caller's, set or unset. configure treats a set CFLAGS, even an
         // empty one, as the caller's choice, and applies autoconf's `-g -O2`
@@ -100,8 +100,10 @@ pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {
     Ok(env)
 }
 
+/// `--host` is what the SDK's commands begin with, not the canonical name:
+/// configure looks for `ar` and the like under exactly the name it is given.
 pub fn configure_args(user_args: &[String], arch: WasmArch) -> Vec<String> {
-    let host = arch.kandelo_host_triple();
+    let host = tool_prefix(arch);
     let mut args = vec![format!("--host={host}"), "--prefix=/usr".to_string()];
     args.extend_from_slice(user_args);
     args
@@ -109,7 +111,7 @@ pub fn configure_args(user_args: &[String], arch: WasmArch) -> Vec<String> {
 
 pub fn configure(arch: WasmArch, user_args: &[String]) -> Result<i32> {
     if user_args == ["--print-host"] {
-        println!("{}", arch.kandelo_host_triple());
+        println!("{}", tool_prefix(arch));
         return Ok(0);
     }
     Ok(run_with_env(
@@ -125,7 +127,7 @@ pub fn configure(arch: WasmArch, user_args: &[String]) -> Result<i32> {
 /// `PKG_CONFIG_PATH=.`), never a host package, which Nix lists by absolute
 /// store path. Everything else is host-targeted (Nix-store host .pc files,
 /// /usr/lib/pkgconfig, …) and is dropped.
-fn is_wasm_posix_path(p: &str) -> bool {
+fn is_kandelo_path(p: &str) -> bool {
     !p.starts_with('/')
         || p.contains("kandelo/")
         || p.contains("/sysroot/")
@@ -139,7 +141,7 @@ fn is_wasm_posix_path(p: &str) -> bool {
 /// PKG_CONFIG_PATH is honoured from the caller but FILTERED to wasm-targeted
 /// paths: Nix's pkg-config wrapper fills it with host buildInputs' .pc dirs,
 /// which would otherwise win over the dependency flags a package build sets.
-/// A path the resolver listed in WASM_POSIX_DEP_PKG_CONFIG_PATH (every
+/// A path the resolver listed in KANDELO_DEP_PKG_CONFIG_PATH (every
 /// dependency it installed for this package) is wasm-targeted by provenance,
 /// whatever its cache root is called.
 ///
@@ -157,7 +159,7 @@ pub fn pkg_config_env(
         .collect();
     let filtered: Vec<&str> = caller_path
         .split(':')
-        .filter(|p| !p.is_empty() && (is_wasm_posix_path(p) || resolver.contains(p)))
+        .filter(|p| !p.is_empty() && (is_kandelo_path(p) || resolver.contains(p)))
         .collect();
     vec![
         (
@@ -172,7 +174,7 @@ pub fn pkg_config(arch: WasmArch, args: &[String]) -> Result<i32> {
     let sysroot = find_sysroot(arch)?;
     let env = pkg_config_env(
         &std::env::var("PKG_CONFIG_PATH").unwrap_or_default(),
-        &std::env::var("WASM_POSIX_DEP_PKG_CONFIG_PATH").unwrap_or_default(),
+        &std::env::var("KANDELO_DEP_PKG_CONFIG_PATH").unwrap_or_default(),
         &sysroot,
     );
     Ok(run_with_env("pkg-config", args, &env))

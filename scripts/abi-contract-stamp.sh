@@ -14,7 +14,7 @@
 # Every parallel worker then uses that same tool for stamping.
 
 abi_contract_stamp_prepare() {
-    local tool="${WASM_POSIX_XTASK_BIN:-}" host
+    local tool="${KANDELO_XTASK_BIN:-}" host
     if [ -z "$tool" ]; then
         host="$(rustc -vV | sed -n 's/^host: //p')"
         if [ -z "$host" ]; then

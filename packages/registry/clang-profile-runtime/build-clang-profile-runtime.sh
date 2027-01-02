@@ -34,8 +34,8 @@ for file in "$RT"/lib/profile/*.c "$RT"/lib/profile/*.cpp; do
   case "$name" in
     *ROCm*) continue ;; # for GPUs
     WindowsMMap.c) continue ;;
-    *.cpp) wasm32posix-c++ "${flags[@]}" -fno-exceptions -fno-rtti -c "$file" -o "$WORK/objects/$name.o" ;;
-    *) wasm32posix-cc "${flags[@]}" -c "$file" -o "$WORK/objects/$name.o" ;;
+    *.cpp) wasm32-kandelo-c++ "${flags[@]}" -fno-exceptions -fno-rtti -c "$file" -o "$WORK/objects/$name.o" ;;
+    *) wasm32-kandelo-cc "${flags[@]}" -c "$file" -o "$WORK/objects/$name.o" ;;
   esac
 done
-wasm32posix-ar crs "$OUT/lib/libclang_rt.profile.a" "$WORK"/objects/*.o
+wasm32-kandelo-ar crs "$OUT/lib/libclang_rt.profile.a" "$WORK"/objects/*.o

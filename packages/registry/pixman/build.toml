@@ -2,7 +2,7 @@ script_path = "packages/registry/pixman/build-pixman.sh"
 inputs = [
   "packages/registry/pixman/build-pixman.sh",
   "scripts/package-build-roots.sh",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "d1c57b6b5"

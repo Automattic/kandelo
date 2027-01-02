@@ -7,11 +7,11 @@
 
 use alloc::vec::Vec;
 
-use wasm_posix_shared::abi::extended_syscalls as ext;
-use wasm_posix_shared::flags::O_NONBLOCK;
-use wasm_posix_shared::rwf_flags::RWF_NOWAIT;
-use wasm_posix_shared::socket::MSG_DONTWAIT;
-use wasm_posix_shared::{Errno, Syscall};
+use kandelo_shared::abi::extended_syscalls as ext;
+use kandelo_shared::flags::O_NONBLOCK;
+use kandelo_shared::rwf_flags::RWF_NOWAIT;
+use kandelo_shared::socket::MSG_DONTWAIT;
+use kandelo_shared::{Errno, Syscall};
 
 use crate::IoBuffer;
 use crate::ipc::SemOp;
@@ -182,7 +182,7 @@ impl Call {
 
 /// The scalars of a call with one buffer. Its address stays the program's.
 fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 6], Errno> {
-    use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
+    use kandelo_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
     let mut args = scalar_arguments(nr, raw, pointer_width)?;
     // Only `getrandom` has no descriptor before its buffer.
     let at = usize::from(nr != ext::SYS_GETRANDOM);
@@ -238,8 +238,8 @@ fn wait_for_anything(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
         Some(Syscall::Getaddrinfo) => WakeSource::Readiness,
         None if call.nr == ext::SYS_FALLOCATE => WakeSource::Readiness,
         // Making a group whose room belongs to one that is ending.
-        None if call.nr == wasm_posix_shared::extension_requests::MEMGROUP_V1 => WakeSource::Readiness,
-        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => WakeSource::Readiness,
+        None if call.nr == kandelo_shared::extension_requests::MEMGROUP_V1 => WakeSource::Readiness,
+        None if call.nr == kandelo_shared::extension_requests::KGPU_V2 => WakeSource::Readiness,
         _ => return None,
     };
     Some(Wait { sources: alloc::vec![source], ..Wait::default() })
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_call_waits_unless_it_or_its_descriptor_says_not_to() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM};
         let mut proc = Process::new(1);
         let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
         let (reader, writer) = crate::syscalls::sys_pipe(&mut proc).unwrap();
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn a_sound_stream_says_itself_whether_a_write_waits() {
-        use wasm_posix_shared::flags::O_WRONLY;
+        use kandelo_shared::flags::O_WRONLY;
         let mut proc = Process::new(1);
         let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
         let sound = proc
@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn a_poll_waits_for_all_it_asks_about() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(1);
         let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
         let (reader, _) = crate::syscalls::sys_pipe(&mut proc).unwrap();
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_connection_that_takes_too_long_goes_on_without_the_call() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         let mut proc = Process::new(1);
         let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
         let socket = crate::syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();

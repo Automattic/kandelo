@@ -16,9 +16,9 @@ use crate::memory_group::{MemoryGroupAttributes, MemoryGroupId};
 use crate::process::{HostIO, ProcessState};
 use crate::process_table::ProcessTable;
 use crate::group_operation::{Kind, Request};
-use wasm_posix_shared::memory_group::ReceiptRecord;
-use wasm_posix_shared::process_memory::WASM_PAGE_SIZE;
-use wasm_posix_shared::{Errno, Syscall, memgroup};
+use kandelo_shared::memory_group::ReceiptRecord;
+use kandelo_shared::process_memory::WASM_PAGE_SIZE;
+use kandelo_shared::{Errno, Syscall, memgroup};
 
 impl ProcessTable {
     /// Whether a program or a thread that has ended is about to leave `group`.

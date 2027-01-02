@@ -16,8 +16,8 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use wasm_artifact::library::{Linked, Needs};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::program_extensions::loader_v3;
+use kandelo_shared::Errno;
+use kandelo_shared::program_extensions::loader_v3;
 
 use crate::process::{HostIO, Process};
 

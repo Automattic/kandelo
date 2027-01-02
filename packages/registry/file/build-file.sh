@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build file (libmagic) 5.45 for wasm32-posix-kernel.
+# Build file (libmagic) 5.45 for Kandelo.
 #
 # Two-stage build: first build a native host binary (needed to compile the
 # magic database during cross-compilation), then cross-compile for wasm32.
@@ -21,20 +21,20 @@ SRC_DIR="$WORK_DIR/file-src"
 HOST_BUILD_DIR="$WORK_DIR/file-host-build"
 BIN_DIR="$WORK_DIR/bin"
 SYSROOT="$REPO_ROOT/sysroot"
-FILE_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+FILE_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-file-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -43,7 +43,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified file source ---
 expected_source_marker="$(printf '%s\n%s\n%s' \
@@ -155,7 +155,7 @@ export ac_cv_sizeof_unsigned_long=4
 export ac_cv_sizeof_int=4
 export ac_cv_sizeof_size_t=4
 
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --enable-static \
     --disable-shared \
     --disable-libseccomp \
@@ -219,12 +219,12 @@ install_local_binary file "$BIN_DIR/magic.lite"
 
 # Stage magic.lite into the resolver scratch so it lands in the cache
 # canonical path (and from there, the .tar.zst release archive).
-# archive_stage packs every file under WASM_POSIX_DEP_OUT_DIR. The image
+# archive_stage packs every file under KANDELO_DEP_OUT_DIR. The image
 # builders read magic.lite from the file package's cache canonical dir;
 # without staging, a cache-hit on file leaves the consumer's path empty
 # and the image build fails. Outside the
-# resolver, $WASM_POSIX_DEP_OUT_DIR is unset and this is a no-op.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ] && [ -f "$BIN_DIR/magic.lite" ]; then
-    cp "$BIN_DIR/magic.lite" "$WASM_POSIX_DEP_OUT_DIR/magic.lite"
+# resolver, $KANDELO_DEP_OUT_DIR is unset and this is a no-op.
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ] && [ -f "$BIN_DIR/magic.lite" ]; then
+    cp "$BIN_DIR/magic.lite" "$KANDELO_DEP_OUT_DIR/magic.lite"
     echo "  staged magic.lite into resolver scratch"
 fi

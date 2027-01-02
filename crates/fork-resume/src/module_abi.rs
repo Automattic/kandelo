@@ -12,7 +12,7 @@
 //!
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
-//! `wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_MODULE_*`. Interface
+//! `kandelo_program_abi::abi::KANDELO_FORK_RESUME_MODULE_*`. Interface
 //! version 9, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
@@ -73,7 +73,7 @@ mod module {
         cell::UnsafeCell,
     };
     use fork_resume::{Program, Sections, Site, Source, generate, generate_sites, split};
-    use wasm_posix_program_abi::abi;
+    use kandelo_program_abi::abi;
 
     const VERSION: u32 = abi::KANDELO_FORK_RESUME_MODULE_VERSION;
     /// Bytes indexing reads at a time.

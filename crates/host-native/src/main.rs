@@ -30,9 +30,9 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use computer::Computer;
 use tasks::Start;
-use wasm_posix_shared::process_memory;
+use kandelo_shared::process_memory;
 
-use wasm_posix_shared::{
+use kandelo_shared::{
     ChannelStatus, Errno, ProcessMemoryAccess, Syscall, WasmStat,
     abi::{
         self,
@@ -744,7 +744,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         store.data_mut().forks = Some(forks::Forks::new(program.clone(), channel.try_into()?, base)?);
         forks::link(&mut linker)?;
     }
-    use wasm_posix_shared::program_extensions::{
+    use kandelo_shared::program_extensions::{
         clock_v1, stat_cache_v1, syscall_submit_v2,
     };
     // The kernel's submit module on the guest's memory. This runner has no

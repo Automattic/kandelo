@@ -11,7 +11,7 @@
 # (apply-patches.sh). <host-build> is build-host.sh's output directory
 # (llvm-host, swift-host) built from the same sources; its TableGen, swiftc
 # and Swift's build tools run on the build machine while the guest compiler
-# builds. The C SDK seed is $WASM_POSIX_SYSROOT, or the checkout's sysroot.
+# builds. The C SDK seed is $KANDELO_SYSROOT, or the checkout's sysroot.
 set -euo pipefail
 
 if [ "$#" -ne 5 ]; then
@@ -41,15 +41,15 @@ done
 
 # The C driver otherwise finds its link glue by walking up from the current
 # directory, which inside another checkout's scratch tree finds that checkout.
-export WASM_POSIX_GLUE_DIR="$repo/libc/glue"
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
+export KANDELO_GLUE_DIR="$repo/libc/glue"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_DEP_LIBCXX_DIR="$libcxx"
 # The sysroot with libc++ overlaid. Its path is part of every compile
 # command, so it is made once and reused; remove it to pick up a new sysroot.
-sysroot_seed=${WASM_POSIX_SYSROOT:-$repo/sysroot}
-export WASM_POSIX_SYSROOT="$work/sysroot"
-if [ ! -d "$WASM_POSIX_SYSROOT" ]; then
+sysroot_seed=${KANDELO_SYSROOT:-$repo/sysroot}
+export KANDELO_SYSROOT="$work/sysroot"
+if [ ! -d "$KANDELO_SYSROOT" ]; then
     mv "$(kandelo_package_prepare_private_sysroot guest-swift "$sysroot_seed" libcxx)" \
-        "$WASM_POSIX_SYSROOT"
+        "$KANDELO_SYSROOT"
 fi
 
 # musl omits the BSD <machine/endian.h> that LLVM's ADT/bit.h includes on
@@ -75,11 +75,11 @@ cross=(
     -DCMAKE_BUILD_TYPE=MinSizeRel
     -DCMAKE_SYSTEM_NAME=Kandelo -DCMAKE_SYSTEM_PROCESSOR=wasm32
     "-DCMAKE_MODULE_PATH=$repo/sdk/cmake"
-    "-DCMAKE_C_COMPILER=$(command -v wasm32posix-cc)"
-    "-DCMAKE_CXX_COMPILER=$(command -v wasm32posix-c++)"
-    "-DCMAKE_AR=$(command -v wasm32posix-ar)"
-    "-DCMAKE_RANLIB=$(command -v wasm32posix-ranlib)"
-    "-DCMAKE_NM=$(command -v wasm32posix-nm)"
+    "-DCMAKE_C_COMPILER=$(command -v wasm32-kandelo-cc)"
+    "-DCMAKE_CXX_COMPILER=$(command -v wasm32-kandelo-c++)"
+    "-DCMAKE_AR=$(command -v wasm32-kandelo-ar)"
+    "-DCMAKE_RANLIB=$(command -v wasm32-kandelo-ranlib)"
+    "-DCMAKE_NM=$(command -v wasm32-kandelo-nm)"
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
     "-DCMAKE_C_FLAGS=$common_flags"
     "-DCMAKE_CXX_FLAGS=$common_flags"
@@ -154,10 +154,10 @@ cmake -S "$checkout/swift" -B "$swift_build" "${cross[@]}" \
     "-DCMAKE_Swift_COMPILER=$host_swift/bin/swiftc" \
     -DCMAKE_Swift_COMPILER_WORKS=TRUE \
     -DSWIFT_BUILD_RUNTIME_WITH_HOST_COMPILER=TRUE \
-    "-DSWIFT_KANDELO_SYSROOT_PATH=$WASM_POSIX_SYSROOT" \
+    "-DSWIFT_KANDELO_SYSROOT_PATH=$KANDELO_SYSROOT" \
     "-DUUID_INCLUDE_DIR=$libuuid/include" "-DUUID_LIBRARY=$libuuid/lib/libuuid.a" \
     -DSWIFT_ENABLE_SWIFT_IN_SWIFT=ON -DBOOTSTRAPPING_MODE=BOOTSTRAPPING \
-    "-DSWIFT_COMPILER_SOURCES_SDK_FLAGS=-sdk;$WASM_POSIX_SYSROOT;$target_args;$importer_args" \
+    "-DSWIFT_COMPILER_SOURCES_SDK_FLAGS=-sdk;$KANDELO_SYSROOT;$target_args;$importer_args" \
     "-DSWIFT_STDLIB_EXTRA_SWIFT_COMPILE_FLAGS=$target_args" \
     -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_REGEX_PARSER_IN_COMPILER=OFF \
     -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF \

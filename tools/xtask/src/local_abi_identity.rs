@@ -188,7 +188,7 @@ mod tests {
         let root = crate::repo_root();
         let committed =
             std::fs::read_to_string(root.join(crate::dump_abi::PROGRAM_CONTRACT_FILE)).unwrap();
-        let expected = local_abi_contract_digest(&root, wasm_posix_shared::ABI_VERSION).unwrap();
+        let expected = local_abi_contract_digest(&root, kandelo_shared::ABI_VERSION).unwrap();
         let expected: String = expected.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             committed,

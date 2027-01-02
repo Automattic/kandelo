@@ -92,7 +92,7 @@ fn texture_2d_image_queues_image_create_in_its_context() {
     }))), "{commands:?}");
     // No BO: the submission lists nothing (ruling F19).
     let (_, buffers) = g.submits().pop().unwrap();
-    assert!(buffers.iter().all(|b| b.access & wasm_posix_shared::kgpu::KGPU_ACCESS_BO == 0));
+    assert!(buffers.iter().all(|b| b.access & kandelo_shared::kgpu::KGPU_ACCESS_BO == 0));
 }
 
 #[test]

@@ -26,7 +26,7 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 
-COREUTILS_DIR="${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}"
+COREUTILS_DIR="${KANDELO_DEP_COREUTILS_DIR:?coreutils dependency dir required}"
 COREUTILS_WASM="$COREUTILS_DIR/coreutils.wasm"
 [ -f "$COREUTILS_WASM" ] || { echo "coreutils.wasm not found under $COREUTILS_DIR" >&2; exit 2; }
 
@@ -89,10 +89,10 @@ bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$STAGE" "$ARCH
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         install_local_binary coreutils-docs "$ARCHIVE" coreutils-docs.zip
 else
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         install_local_binary coreutils-docs "$ARCHIVE" coreutils-docs.zip
 fi

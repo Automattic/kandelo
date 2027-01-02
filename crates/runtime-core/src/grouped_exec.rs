@@ -4,7 +4,7 @@ use crate::{
     exec_target::{self, Admission, PreparedExecOwner},
     process_table::ProcessTable,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 impl ProcessTable {
     pub fn admit_exec_target(
@@ -68,7 +68,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{memory_group::MemoryGroupLimits, process::test_host::NoopHost, syscalls::*};
     use alloc::{format, vec, vec::Vec};
-    use wasm_posix_shared::{ABI_VERSION, flags::*};
+    use kandelo_shared::{ABI_VERSION, flags::*};
 
     pub(crate) struct Fixture {
         pub(crate) table: ProcessTable,
@@ -184,7 +184,7 @@ pub(crate) mod tests {
             "0".repeat(64),
             "a".repeat(64)
         );
-        let name = wasm_posix_shared::program_extensions::memory_group_v3::SECTION;
+        let name = kandelo_shared::program_extensions::memory_group_v3::SECTION;
         fn leb(mut n: usize, out: &mut Vec<u8>) {
             loop {
                 let b = (n & 127) as u8;

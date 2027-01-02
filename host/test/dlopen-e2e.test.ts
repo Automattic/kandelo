@@ -26,7 +26,7 @@ const hasSysroot64 = existsSync(join(SYSROOT64, "lib", "libc.a"));
 // The resolver runCentralizedProgram boots from; legacy-path checks skipped
 // this suite in source-only checkouts (kernel under local-binaries/source-only-v1).
 const hasKernel = tryResolveBinary("kernel.wasm") !== null;
-function hasCompiler(compiler = "wasm32posix-cc"): boolean {
+function hasCompiler(compiler = "wasm32-kandelo-cc"): boolean {
   try {
     execFileSync(compiler, ["--version"], { stdio: "ignore" });
     return true;
@@ -42,7 +42,7 @@ const LIBRARY_PATH = "/usr/lib/test.so";
 function buildSharedLib(
   source: string,
   name: string,
-  compiler = "wasm32posix-cc",
+  compiler = "wasm32-kandelo-cc",
   extraArgs: string[] = [],
 ): string {
   const srcPath = join(BUILD_DIR, `${name}.c`);
@@ -61,7 +61,7 @@ function buildMainProgram(
   source: string,
   name: string,
   extraArgs: string[] = [],
-  compiler = "wasm32posix-cc",
+  compiler = "wasm32-kandelo-cc",
 ): string {
   const srcPath = join(BUILD_DIR, `${name}.c`);
   const wasmPath = join(BUILD_DIR, `${name}.wasm`);
@@ -321,7 +321,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     expect(result.stdout, result.stderr).toMatch(/^\/dev\/input\/event1 .*mouse=1$/m);
   });
 
-  it.skipIf(!hasSysroot64 || !hasCompiler("wasm64posix-cc"))(
+  it.skipIf(!hasSysroot64 || !hasCompiler("wasm64-kandelo-cc"))(
     "loads and resolves a memory64 shared library through dlopen/dlsym",
     { timeout: 30_000 },
     async () => {
@@ -332,7 +332,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
         long increment(void) { return ++counter; }
         `,
         "libmath64",
-        "wasm64posix-cc",
+        "wasm64-kandelo-cc",
       );
       const wasmPath = buildMainProgram(
         `
@@ -357,7 +357,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
         `,
         "test-dlopen64",
         [],
-        "wasm64posix-cc",
+        "wasm64-kandelo-cc",
       );
 
       const result = await runCentralizedProgram({
@@ -386,7 +386,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
       }
       `,
       "libselfgot",
-      "wasm32posix-cc",
+      "wasm32-kandelo-cc",
       ["-fvisibility=default", "-Wl,--no-export-dynamic", "-Wl,--export=call_own_got"],
     );
     const sideModule = new WebAssembly.Module(new Uint8Array(readFileSync(soPath)));

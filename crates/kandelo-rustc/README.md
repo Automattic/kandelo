@@ -6,9 +6,9 @@ machine run this same program; `src/layout.rs` is the only place they
 differ:
 
 - Inside Kandelo, the experimental `kandelo-rust-sdk` bundle installs it as
-  `/usr/bin/kandelo-rustc`, with `rustc`, `wasm32posix-rustc` and `cargo`
+  `/usr/bin/kandelo-rustc`, with `rustc`, `wasm32-kandelo-rustc` and `cargo`
   links, in front of the upstream tools in `/usr/libexec`.
-- On the build machine, `sdk/bin/wasm32posix-cargo` and
+- On the build machine, `sdk/bin/wasm32-kandelo-cargo` and
   `scripts/build-rust-sysroot.sh` build it from this checkout
   (`sdk/src/kandelo-rustc.sh`). Its `src/sysroot.rs` assembles the private
   sysroot in `~/.kandelo/rust` (or `KANDELO_RUST_DIR`) and installs the

@@ -110,7 +110,7 @@ fn the_key_covers_the_sdk_the_compiler_the_plugin_and_the_command() {
     assert_ne!(base, key(2, Some(plugin), &args));
     assert_ne!(base, key(1, None, &args));
     let mut more = args.clone();
-    more.insert(0, "-DWASM_POSIX_THREAD_SLOT_DECL=4".into());
+    more.insert(0, "-DKANDELO_THREAD_SLOT_DECL=4".into());
     assert_ne!(base, key(1, Some(plugin), &more));
     // Argument boundaries are part of the key.
     let joined: Vec<String> = vec!["-O2 -c".into(), "channel_syscall.c".into()];

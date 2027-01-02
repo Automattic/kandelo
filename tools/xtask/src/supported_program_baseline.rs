@@ -32,7 +32,7 @@ fn validate(bytes: &[u8], version: u32, digest: &[u8; 32]) -> Result<(), String>
 }
 
 pub(crate) fn check(repo: &Path) -> Result<[u8; 32], String> {
-    let version = wasm_posix_shared::ABI_VERSION;
+    let version = kandelo_shared::ABI_VERSION;
     let digest = crate::local_abi_identity::local_abi_contract_digest(repo, version)?;
     require_current_snapshot(&digest, &crate::dump_abi::source_program_contract_digest()?)?;
     let path = repo.join("abi/supported-program-baseline.json");

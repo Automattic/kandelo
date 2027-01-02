@@ -96,6 +96,7 @@ mod local_build_disk_guard;
 mod local_build_executor;
 mod local_build_timing;
 mod mariadb_test;
+mod old_names;
 mod package_source;
 mod php_test;
 mod partial_image;
@@ -147,12 +148,13 @@ fn main() -> ExitCode {
             | "stamp-abi-contract"
             | "vfs"
             | "vfs-image"
-    )
-        // A `cargo install`ed xtask outlives its checkout: Homebrew builds in
-        // a directory it then deletes. No checkout, no baseline to check.
-        && repo_root().is_dir()
-    {
-        if let Err(error) = supported_program_baseline::check(&repo_root()) {
+    ) {
+        if let Err(error) = old_names::check_environment().and_then(|()| {
+            // A `cargo install`ed xtask outlives its checkout: Homebrew builds in
+            // a directory it then deletes. No checkout, no baseline to check.
+            let root = repo_root();
+            if root.is_dir() { supported_program_baseline::check(&root).map(|_| ()) } else { Ok(()) }
+        }) {
             eprintln!("xtask: {error}");
             return ExitCode::from(1);
         }

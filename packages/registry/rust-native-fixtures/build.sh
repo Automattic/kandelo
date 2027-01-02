@@ -21,5 +21,5 @@ directory = "vendor"
 TOML
 archive="$work/rust-native-fixtures.zip"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$stage" "$archive"
-mkdir -p "${WASM_POSIX_DEP_OUT_DIR:?resolver output required}/share/kandelo"
-cp "$archive" "$WASM_POSIX_DEP_OUT_DIR/share/kandelo/rust-native-fixtures.zip"
+mkdir -p "${KANDELO_DEP_OUT_DIR:?resolver output required}/share/kandelo"
+cp "$archive" "$KANDELO_DEP_OUT_DIR/share/kandelo/rust-native-fixtures.zip"

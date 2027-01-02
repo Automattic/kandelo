@@ -7,7 +7,7 @@
 //! ([`host_work`]).
 
 use core::cell::UnsafeCell;
-use wasm_posix_shared::settled;
+use kandelo_shared::settled;
 
 /// Pipe became readable (data was written, or write-end closed).
 pub const WAKE_READABLE: u8 = 1;
@@ -109,7 +109,7 @@ pub fn alloc_accept_wake_idx() -> u32 {
 
 /// Pipe or listener `idx` changed as `wake_type` says.
 pub fn push(idx: u32, wake_type: u8) {
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     // A pipe's readiness changed: a transfer parked on it re-executes on the
     // next settle (`crate::wait_retry`).
     if wake_type == WAKE_READABLE || wake_type == WAKE_WRITABLE {
@@ -271,7 +271,7 @@ pub(crate) fn push_urgent(pipe_idx: u32) {
     crate::sleepq::wake_pipe(pipe_idx);
     crate::epoll::notify(
         crate::epoll::Source::Pipe(pipe_idx, WAKE_READABLE),
-        wasm_posix_shared::epoll::EPOLLPRI,
+        kandelo_shared::epoll::EPOLLPRI,
     );
 }
 

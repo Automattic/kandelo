@@ -49,11 +49,11 @@ fi
 SRC_DIR="$WORK_DIR/nethack-src"
 BIN_DIR="$WORK_DIR/bin"
 RUNTIME_DIR="$WORK_DIR/runtime"
-NETHACK_VERSION="$WASM_POSIX_DEP_VERSION"
+NETHACK_VERSION="$KANDELO_DEP_VERSION"
 NETHACK_SHORT="${NETHACK_VERSION//./}" # Upstream tarballs drop the dots.
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 NETHACK_HACKDIR="${NETHACK_HACKDIR:-/usr/share/nethack}"
 # The shared playground (saves, scores, bones, lock file), owned by group
 # `games` and written through the set-group-ID binary, as Debian and Fedora
@@ -82,8 +82,8 @@ validate_guest_path() {
 validate_guest_path NETHACK_HACKDIR "$NETHACK_HACKDIR"
 validate_guest_path NETHACK_VAR_PLAYGROUND "$NETHACK_VAR_PLAYGROUND"
 
-for var in WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR WASM_POSIX_DEP_NCURSES_DIR \
-    WASM_POSIX_DEP_KERNEL_DIR WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR; do
+for var in KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR KANDELO_DEP_NCURSES_DIR \
+    KANDELO_DEP_KERNEL_DIR KANDELO_DEP_KANDELO_BUILD_IMAGE_DIR; do
     if [ -z "${!var:-}" ]; then
         echo "ERROR: $var is required; build with ./run.sh build nethack" >&2
         exit 2
@@ -91,10 +91,10 @@ for var in WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR WASM_POSIX_DEP_NCURSES
 done
 # The resolver owns the declared work and output roots. Keep the reviewed
 # checkout read-only and suppress the developer-only local mirror.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 
-NCURSES_PREFIX="$WASM_POSIX_DEP_NCURSES_DIR"
+NCURSES_PREFIX="$KANDELO_DEP_NCURSES_DIR"
 if [ ! -f "$NCURSES_PREFIX/lib/libncursesw.a" ]; then
     echo "ERROR: ncurses dependency at '$NCURSES_PREFIX' has no lib/libncursesw.a" >&2
     exit 1
@@ -128,7 +128,7 @@ echo "==> Running sys/unix/setup.sh hints/linux..."
 # SYSCF_FILE path the binary must open at startup. Our shell-demo build
 # is single-user with no sysconf.
 CONFIG_H="include/config.h"
-if [ -f "$CONFIG_H" ] && ! grep -q "wasm32posix patch" "$CONFIG_H"; then
+if [ -f "$CONFIG_H" ] && ! grep -q "wasm32-kandelo patch" "$CONFIG_H"; then
     echo "==> Patching include/config.h..."
 
     # Enable curses interface.
@@ -151,7 +151,7 @@ if [ -f "$CONFIG_H" ] && ! grep -q "wasm32posix patch" "$CONFIG_H"; then
         -e 's|^#define SYSCF_FILE .*|/* SYSCF_FILE disabled for wasm32 */|' \
         "$CONFIG_H"
 
-    echo "/* wasm32posix patch */" >> "$CONFIG_H"
+    echo "/* wasm32-kandelo patch */" >> "$CONFIG_H"
     rm -f "$CONFIG_H.bak"
 fi
 
@@ -164,7 +164,7 @@ fi
 # unless a *conf.h already set it, and this header is included first.
 # Without it the banner would say "Unix"; "Kandelo" is the product label.
 UNIXCONF_H="include/unixconf.h"
-if [ -f "$UNIXCONF_H" ] && ! grep -q "wasm32posix patch" "$UNIXCONF_H"; then
+if [ -f "$UNIXCONF_H" ] && ! grep -q "wasm32-kandelo patch" "$UNIXCONF_H"; then
     echo "==> Patching include/unixconf.h..."
 
     sed -i.bak -E \
@@ -174,7 +174,7 @@ if [ -f "$UNIXCONF_H" ] && ! grep -q "wasm32posix patch" "$UNIXCONF_H"; then
 
     cat >> "$UNIXCONF_H" <<EOF
 
-/* wasm32posix patch */
+/* wasm32-kandelo patch */
 #define HACKDIR "$NETHACK_HACKDIR"
 #define VAR_PLAYGROUND "$NETHACK_VAR_PLAYGROUND"
 #define PORT_ID "$NETHACK_PORT_ID"
@@ -190,7 +190,7 @@ fi
 # return-type mismatch, but wasm-ld has to emit a signature-mismatch trap for
 # every caller. The first terminal-control sequence then aborts instantly.
 SYSTEM_H="include/system.h"
-if [ -f "$SYSTEM_H" ] && ! grep -q "wasm32posix tputs signature patch" "$SYSTEM_H"; then
+if [ -f "$SYSTEM_H" ] && ! grep -q "wasm32-kandelo tputs signature patch" "$SYSTEM_H"; then
     echo "==> Patching include/system.h (tputs signature)..."
     awk '
         $0 == "E void FDECL(tputs, (const char *, int, int (*)()));" {
@@ -200,7 +200,7 @@ if [ -f "$SYSTEM_H" ] && ! grep -q "wasm32posix tputs signature patch" "$SYSTEM_
         { print }
     ' "$SYSTEM_H" > "$SYSTEM_H.new"
     mv "$SYSTEM_H.new" "$SYSTEM_H"
-    echo "/* wasm32posix tputs signature patch */" >> "$SYSTEM_H"
+    echo "/* wasm32-kandelo tputs signature patch */" >> "$SYSTEM_H"
 fi
 
 # --- Patch win/tty/termcap.c ---
@@ -212,7 +212,7 @@ fi
 # path already falls back to "\b"; apply the same fallback here instead of
 # treating a missing `le` alias as a fatal terminal.
 TERMCAP_C="win/tty/termcap.c"
-if [ -f "$TERMCAP_C" ] && ! grep -q "wasm32posix backspace fallback patch" "$TERMCAP_C"; then
+if [ -f "$TERMCAP_C" ] && ! grep -q "wasm32-kandelo backspace fallback patch" "$TERMCAP_C"; then
     echo "==> Patching win/tty/termcap.c (backspace fallback)..."
     awk '
         $0 == "    if (!(BC = Tgetstr(\"le\"))) /* both termcap and terminfo use le */" {
@@ -248,7 +248,7 @@ if [ -f "$TERMCAP_C" ] && ! grep -q "wasm32posix backspace fallback patch" "$TER
         { print }
     ' "$TERMCAP_C" > "$TERMCAP_C.new"
     mv "$TERMCAP_C.new" "$TERMCAP_C"
-    echo "/* wasm32posix backspace fallback patch */" >> "$TERMCAP_C"
+    echo "/* wasm32-kandelo backspace fallback patch */" >> "$TERMCAP_C"
 fi
 
 # --- Patch src/Makefile for ncursesw + include path ---
@@ -261,7 +261,7 @@ fi
 # libtinfow), matching vim's build, with its headers under
 # include/ncursesw.
 SRC_MAKEFILE="src/Makefile"
-if [ -f "$SRC_MAKEFILE" ] && ! grep -q "wasm32posix patch" "$SRC_MAKEFILE"; then
+if [ -f "$SRC_MAKEFILE" ] && ! grep -q "wasm32-kandelo patch" "$SRC_MAKEFILE"; then
     echo "==> Patching src/Makefile..."
 
     sed -i.bak -E \
@@ -301,7 +301,7 @@ if [ -f "$SRC_MAKEFILE" ] && ! grep -q "wasm32posix patch" "$SRC_MAKEFILE"; then
         { print }
     ' "$SRC_MAKEFILE" > "$SRC_MAKEFILE.new" && mv "$SRC_MAKEFILE.new" "$SRC_MAKEFILE"
 
-    echo "# wasm32posix patch" >> "$SRC_MAKEFILE"
+    echo "# wasm32-kandelo patch" >> "$SRC_MAKEFILE"
     rm -f "$SRC_MAKEFILE.bak"
 fi
 
@@ -313,9 +313,9 @@ fi
 # `+=` at the end is the last assignment make sees, so it survives any earlier
 # `CFLAGS=` in the hints-generated Makefile.
 UTIL_MAKEFILE="util/Makefile"
-if [ -f "$UTIL_MAKEFILE" ] && ! grep -q "wasm32posix patch" "$UTIL_MAKEFILE"; then
+if [ -f "$UTIL_MAKEFILE" ] && ! grep -q "wasm32-kandelo patch" "$UTIL_MAKEFILE"; then
     echo "==> Patching util/Makefile (REPRODUCIBLE_BUILD)..."
-    printf '\nCFLAGS+=-DREPRODUCIBLE_BUILD\n# wasm32posix patch\n' >> "$UTIL_MAKEFILE"
+    printf '\nCFLAGS+=-DREPRODUCIBLE_BUILD\n# wasm32-kandelo patch\n' >> "$UTIL_MAKEFILE"
 fi
 
 # --- Build inside Kandelo ---
@@ -345,8 +345,8 @@ done
 # canonical path (and from there, the .tar.zst release archive): the
 # archive then holds nethack.wasm and runtime/share/nethack/*. Mirrors
 # packages/registry/vim/build-vim.sh.
-rm -rf "$WASM_POSIX_DEP_OUT_DIR/runtime"
-cp -R "$RUNTIME_DIR" "$WASM_POSIX_DEP_OUT_DIR/runtime"
+rm -rf "$KANDELO_DEP_OUT_DIR/runtime"
+cp -R "$RUNTIME_DIR" "$KANDELO_DEP_OUT_DIR/runtime"
 
 SIZE=$(wc -c < "$BIN_DIR/nethack.wasm" | tr -d ' ')
 echo "==> Final size: $(echo "$SIZE" | numfmt --to=iec 2>/dev/null || echo "${SIZE} bytes")"

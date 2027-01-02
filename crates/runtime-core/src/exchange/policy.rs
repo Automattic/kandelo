@@ -15,7 +15,7 @@
 //! filesystem is EXDEV, as for any two mounts, so `mv` falls back to a copy
 //! that lands in a session or fails here.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::device::WORK_DIR;
 use super::xattr::{area, Area};

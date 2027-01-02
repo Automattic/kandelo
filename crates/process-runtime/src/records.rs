@@ -19,7 +19,7 @@
 //! part of a chunk once it is committed, and a child reads the chunks only if
 //! the first one is sealed, so it never sees half of either.
 
-use wasm_posix_shared::abi;
+use kandelo_shared::abi;
 
 use crate::{ALIGNMENT, Error, PAGE, Program, Width, end, ensure, fault, map, round_up, u16_at, u32_at, unmap};
 

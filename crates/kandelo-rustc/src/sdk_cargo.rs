@@ -38,7 +38,7 @@ pub(super) fn run(args: &[String]) -> crate::Result<i32> {
         let ours = resolve_executable(&requested).is_some_and(|compiler| {
             matches!(
                 compiler.file_name().and_then(OsStr::to_str),
-                Some("rustc" | "kandelo-rustc" | "wasm32posix-rustc" | "rustc-kandelo")
+                Some("rustc" | "kandelo-rustc" | "wasm32-kandelo-rustc" | "rustc-kandelo")
             ) && std::fs::canonicalize(&compiler).ok().as_ref() == Some(&sdk)
         });
         // The build machine's own rustc cannot build for Kandelo, so there
@@ -92,9 +92,9 @@ pub(super) fn run(args: &[String]) -> crate::Result<i32> {
 /// Kandelo the build host is the target, so a plain <TOOL> counts too.
 fn default_c_tools(command: &mut Command, native: bool) {
     for (tool, driver) in [
-        ("CC", "wasm32posix-cc"),
-        ("CXX", "wasm32posix-c++"),
-        ("AR", "wasm32posix-ar"),
+        ("CC", "wasm32-kandelo-cc"),
+        ("CXX", "wasm32-kandelo-c++"),
+        ("AR", "wasm32-kandelo-ar"),
         ("CXXSTDLIB", "c++"),
     ] {
         let names = [

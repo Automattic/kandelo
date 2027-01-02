@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use wasm_posix_shared::abi;
-use wasm_posix_shared::program_extensions::{
+use kandelo_shared::abi;
+use kandelo_shared::program_extensions::{
     is_extension_import_name, RESERVED_MODULE_PREFIX,
 };
 use wasmparser::{FuncType, Parser, Payload, TypeRef};
@@ -321,7 +321,7 @@ fn startup_failures(facts: &Imports) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::program_extensions::stack_v2 as stack;
+    use kandelo_shared::program_extensions::stack_v2 as stack;
 
     #[test]
     fn published_programs_use_the_same_versioned_extension_policy_as_runtime_loading() {
@@ -549,7 +549,7 @@ mod tests {
         let sources = [
             "libc/musl-overlay/crt/crt1.c",
             "libc/musl-overlay/src/env/__libc_start_main.c",
-            "libc/musl-overlay/src/thread/wasm32posix/clone.c",
+            "libc/musl-overlay/src/thread/wasm32-kandelo/clone.c",
             "libc/glue/channel_syscall.c",
         ];
         let names = regex::Regex::new(r#"import_name\("(kernel_[a-z0-9_]+)"\)"#).unwrap();

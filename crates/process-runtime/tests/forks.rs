@@ -5,7 +5,7 @@ use process_runtime::{
     Error, Export, Fault, Forks, Frame, Kind, MODULES, Module, Operation, Phase, Program, RecordCursor,
     References, Step, Width, release_records,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const WIDTHS: [Width; 2] = [Width::W32, Width::W64];
 

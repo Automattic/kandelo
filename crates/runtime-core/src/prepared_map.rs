@@ -6,7 +6,7 @@ use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::ops::{Index, Range};
 use core::mem::MaybeUninit;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use crate::metadata_budget::{MetadataBudget, MetadataReservation};
 
 pub(crate) trait MapMemory {

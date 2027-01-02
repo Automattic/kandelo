@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Cross-compile Redis 7.2 for wasm32-posix.
+# Cross-compile Redis 7.2 for wasm32-kandelo.
 #
 set -euo pipefail
 
@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-VERSION="$WASM_POSIX_DEP_VERSION"
+VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -22,14 +22,14 @@ BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # Check SDK
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "Error: wasm32posix-cc not found. Install the SDK first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "Error: wasm32-kandelo-cc not found. Install the SDK first." >&2
     exit 1
 fi
 
@@ -47,9 +47,9 @@ echo "  -> lua"
 cd lua/src
 make clean 2>/dev/null || true
 make \
-    CC="wasm32posix-cc" \
-    AR="wasm32posix-ar rcu" \
-    RANLIB="wasm32posix-ranlib" \
+    CC="wasm32-kandelo-cc" \
+    AR="wasm32-kandelo-ar rcu" \
+    RANLIB="wasm32-kandelo-ranlib" \
     MYCFLAGS="-DLUA_USE_POSIX -DLUA_USE_DLOPEN" \
     MYLDFLAGS="" \
     MYLIBS="" \
@@ -61,9 +61,9 @@ echo "  -> hiredis"
 cd hiredis
 make clean 2>/dev/null || true
 make \
-    CC="wasm32posix-cc" \
-    AR="wasm32posix-ar" \
-    RANLIB="wasm32posix-ranlib" \
+    CC="wasm32-kandelo-cc" \
+    AR="wasm32-kandelo-ar" \
+    RANLIB="wasm32-kandelo-ranlib" \
     OPTIMIZATION="-O2" \
     static 2>&1 | tail -3
 cd ..
@@ -71,7 +71,7 @@ cd ..
 # Build linenoise
 echo "  -> linenoise"
 cd linenoise
-wasm32posix-cc -c -O2 -Wall -W linenoise.c -o linenoise.o
+wasm32-kandelo-cc -c -O2 -Wall -W linenoise.c -o linenoise.o
 cd ..
 
 # Build hdr_histogram
@@ -79,16 +79,16 @@ echo "  -> hdr_histogram"
 cd hdr_histogram
 make clean 2>/dev/null || true
 make \
-    CC="wasm32posix-cc" \
-    AR="wasm32posix-ar" \
-    RANLIB="wasm32posix-ranlib" 2>&1 | tail -3
+    CC="wasm32-kandelo-cc" \
+    AR="wasm32-kandelo-ar" \
+    RANLIB="wasm32-kandelo-ranlib" 2>&1 | tail -3
 cd ..
 
 # Build fpconv
 echo "  -> fpconv"
 cd fpconv
-wasm32posix-cc -c -O2 -std=c99 fpconv_dtoa.c -o fpconv_dtoa.o
-wasm32posix-ar rcs libfpconv.a fpconv_dtoa.o
+wasm32-kandelo-cc -c -O2 -std=c99 fpconv_dtoa.c -o fpconv_dtoa.o
+wasm32-kandelo-ar rcs libfpconv.a fpconv_dtoa.o
 cd ..
 
 cd "$SRC_DIR"
@@ -128,9 +128,9 @@ cd src
 make clean 2>/dev/null || true
 
 make \
-    CC="wasm32posix-cc" \
-    AR="wasm32posix-ar" \
-    RANLIB="wasm32posix-ranlib" \
+    CC="wasm32-kandelo-cc" \
+    AR="wasm32-kandelo-ar" \
+    RANLIB="wasm32-kandelo-ranlib" \
     MALLOC=libc \
     USE_SYSTEMD=no \
     BUILD_TLS=no \

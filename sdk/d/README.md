@@ -36,7 +36,7 @@ scripts/dev-shell.sh env KANDELO_D_LLVM_PREFIX="$d_llvm" sdk/d/build.sh .scratch
 ```
 
 Use the printed directory to build a D executable. The compiler driver
-links through `wasm32posix-cc`, then the script applies Kandelo's fork
+links through `wasm32-kandelo-cc`, then the script applies Kandelo's fork
 instrumentation and stamps the current guest ABI contract.
 
 ```sh
@@ -158,7 +158,7 @@ scripts/dev-shell.sh sdk/d/build-dub.sh "$d_sdk" "$guest_usr/bin/dub" \
 
 Install the staged files under `/usr` in a guest with the Kandelo C/C++
 SDK on `PATH`. LDC reads its target configuration beside the compiler. Its
-linker entry point adds the program ABI digest and calls `wasm32posix-cc`,
+linker entry point adds the program ABI digest and calls `wasm32-kandelo-cc`,
 which links the executable and prepares it for fork. D and C++ use distinct WebAssembly exception personalities.
 
 The [test project](test/dub-project) pins a public dependency. In its guest
@@ -234,7 +234,7 @@ and `log2` are Phobos's own binary128 code and are not affected.
 
 `test/mixed_exceptions.d` and `test/mixed_exceptions.cpp` exercise the two
 exception handlers in one executable. With the C++ SDK libraries on the
-sysroot, compile the C++ fixture with `wasm32posix-c++ -fwasm-exceptions -c`
+sysroot, compile the C++ fixture with `wasm32-kandelo-c++ -fwasm-exceptions -c`
 and pass its object and `-L-lc++ -L-lc++abi` to `build-program.sh` with the D
 fixture.
 

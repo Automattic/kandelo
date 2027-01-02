@@ -16,22 +16,22 @@ INSTALL_DIR="${KANDELO_PACKAGE_OUT_DIR:-$WORK_DIR/libuuid-install}"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-command -v wasm32posix-configure >/dev/null || {
-    echo "ERROR: wasm32posix-configure not found after sourcing sdk/activate.sh." >&2
+command -v wasm32-kandelo-configure >/dev/null || {
+    echo "ERROR: wasm32-kandelo-configure not found after sourcing sdk/activate.sh." >&2
     exit 1
 }
 
 if [ ! -d "$SRC_DIR" ]; then
-    echo "==> Staging verified util-linux $WASM_POSIX_DEP_VERSION source..."
+    echo "==> Staging verified util-linux $KANDELO_DEP_VERSION source..."
     kandelo_package_stage_verified_source libuuid "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-        "$WASM_POSIX_DEP_SOURCE_SHA256" "$WORK_DIR"
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+        "$KANDELO_DEP_SOURCE_SHA256" "$WORK_DIR"
 fi
 cd "$SRC_DIR"
 
 if [ ! -f Makefile ]; then
     echo "==> Configuring util-linux (libuuid only)..."
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --prefix="$INSTALL_DIR" \
         --disable-all-programs \
         --enable-libuuid \

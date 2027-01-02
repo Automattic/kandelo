@@ -34,7 +34,7 @@ index 64e559b..d393943 100644
        // surface this via a driver flag.  For now, opt for the simpler approach of
        // just using `clang` and avoid a dependency on the C++ runtime.
 -      var clangPath = try getToolPath(.clang)
-+      let linkerDriver = isKandelo ? "wasm32posix-cc" : "clang"
++      let linkerDriver = isKandelo ? "wasm32-kandelo-cc" : "clang"
 +      var linkerDriverPath = isKandelo ? try lookup(executable: linkerDriver) : try getToolPath(.clang)
        if let toolsDirPath = parsedOptions.getLastArgument(.toolsDirectory) {
          // FIXME: What if this isn't an absolute path?
@@ -173,11 +173,11 @@ index 5f55407..9518fce 100644
 +    let fs = InMemoryFileSystem()
 +    let sdk = try AbsolutePath(validating: "/kandelo/sdk")
 +    let resources = try AbsolutePath(validating: "/swift/resource")
-+    let linker = sdk.appending(components: "bin", "wasm32posix-cc")
++    let linker = sdk.appending(components: "bin", "wasm32-kandelo-cc")
 +    let response = resources.appending(components: "kandelo", "static-executable-args.lnk")
 +    try fs.writeFileContents(response) { $0.send("-lswiftCore") }
 +
-+    let env: ProcessEnvironmentBlock = ["SWIFT_DRIVER_WASM32POSIX_CC_EXEC": linker.pathString]
++    let env: ProcessEnvironmentBlock = ["SWIFT_DRIVER_WASM32_KANDELO_CC_EXEC": linker.pathString]
 +    let executor = try SwiftDriverExecutor(
 +      diagnosticsEngine: DiagnosticsEngine(), processSet: ProcessSet(), fileSystem: fs, env: env
 +    )

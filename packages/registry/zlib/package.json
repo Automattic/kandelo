@@ -1,5 +1,5 @@
 {
-  "name": "wasm-posix-zlib-example",
+  "name": "kandelo-zlib-example",
   "version": "0.0.1",
   "private": true,
   "type": "module",

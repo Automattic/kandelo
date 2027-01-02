@@ -80,7 +80,7 @@ direct entry may run, and handles its answer:
 | `DIRECT_EXITED` | The call ended the process; park until the Worker is retired. |
 
 The offered syscalls and the answers are defined once, in
-`wasm_posix_shared::direct_entry`; the submit module and the kernel read the
+`kandelo_shared::direct_entry`; the submit module and the kernel read the
 same constant, and `cargo xtask dump-abi` projects the answers into
 `host/src/generated/abi.ts`. Because the list lives in the module, a Worker
 whose program never makes an eligible call attaches a kernel instance only if
@@ -1021,7 +1021,7 @@ make none. `terminate()` may not be called before the drain, and WebKit's does
 not stop a Wasm loop
 ([`JSC-TERMINATE-WASM-LOOP`](../tests/runtime-workarounds/JSC-TERMINATE-WASM-LOOP/entry.md)).
 So the kernel worker also clears the thread's **retirement word**, which
-follows its channel (`wasm_posix_shared::retirement`), after storing beside it
+follows its channel (`kandelo_shared::retirement`), after storing beside it
 whether the process ended or exec replaced the image. On JavaScriptCore the
 host adds **retirement checks** to the programs it loads
 (`crates/retirement-checks`). They read the word at every loop header, before

@@ -5,7 +5,7 @@ use runtime_core::rootfs::{self, ByteReq};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use wasm_posix_shared::{Errno, WasmStat, mode};
+use kandelo_shared::{Errno, WasmStat, mode};
 
 const TERMINAL_SESSION: &str = "/etc/kandelo/experimental-terminal-session.json";
 const EXCHANGE_DIRECTORY: &str = "/etc/kandelo/exchange-handlers.d";

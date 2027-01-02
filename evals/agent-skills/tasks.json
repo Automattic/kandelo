@@ -8,7 +8,7 @@
       "kernel_abi from ABI_VERSION": "ABI_VERSION",
       "registers in local-supported.toml": "local-supported\\.toml",
       "builds through build-deps resolve": "build-deps resolve|build-package\\.sh",
-      "checks musl symbols before seeding ac_cv_": "wasm32posix-nm|libc\\.a",
+      "checks musl symbols before seeding ac_cv_": "wasm32-kandelo-nm|libc\\.a",
       "iterates on a partial image": "run\\.sh partial",
       "tells the user it can be the full build instead": "full (build|shell)|whole shell"
     }

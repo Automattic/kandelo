@@ -10,8 +10,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::fork_resume_v1;
+use kandelo_program_abi::abi;
+use kandelo_program_abi::program_extensions::fork_resume_v1;
 
 use crate::facts::{ArtifactFacts, DescriptorKind};
 use crate::fork_contract::{WrongClaim, claimed_capabilities, describe_facts_fork_contract_failures};
@@ -34,7 +34,7 @@ pub enum Role {
     /// it can load libraries. An instrumented library can be loaded, and its
     /// instrumentation does nothing: nothing in the process can fork. The
     /// `fork` of a library is a function of the program's loader that fails
-    /// with `ENOSYS` ([`FORK_STAND_IN`](wasm_posix_program_abi::program_extensions::loader_v3::FORK_STAND_IN)).
+    /// with `ENOSYS` ([`FORK_STAND_IN`](kandelo_program_abi::program_extensions::loader_v3::FORK_STAND_IN)).
     NonForking = 1,
     /// A library may fork.
     Forking = 2,
@@ -212,7 +212,7 @@ fn describe_claim(claim: WrongClaim) -> String {
 
 /// Why nothing can restore the state of an instrumented library.
 fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<String> {
-    let host = wasm_posix_program_abi::ABI_VERSION;
+    let host = kandelo_program_abi::ABI_VERSION;
     let Some(version) = declared else {
         return Some("ABI 43 fork-instrumented side module is missing __abi_version; \
                      the activation-state capability epoch cannot be verified".into());

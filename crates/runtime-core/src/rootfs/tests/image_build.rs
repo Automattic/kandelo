@@ -37,7 +37,7 @@ fn make_deferred_files() {
 }
 
 fn options(time: Option<u64>, capacity: u64) {
-    let metadata = alloc::format!(r#"{{"version":1,"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION);
+    let metadata = alloc::format!(r#"{{"version":1,"kernelAbi":{}}}"#, kandelo_shared::ABI_VERSION);
     set_image_options(capacity, time, metadata.as_bytes()).unwrap();
 }
 

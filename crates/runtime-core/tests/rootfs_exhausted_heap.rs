@@ -22,7 +22,7 @@ use runtime_core::rootfs::{self, ByteReq};
 use sha2::{Digest, Sha256};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wasm_posix_shared::{Errno, flags::O_RDWR};
+use kandelo_shared::{Errno, flags::O_RDWR};
 
 #[path = "support/built_image.rs"]
 mod built_image;

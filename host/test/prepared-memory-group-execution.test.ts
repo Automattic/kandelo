@@ -19,7 +19,7 @@ it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one un
   let host: NodeComputer | undefined;
   try {
     const groupedPath = fixture.programPath + '.grouped';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)), [fixture.programPath, '-o', groupedPath], { stdio: 'pipe' });
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)), [fixture.programPath, '-o', groupedPath], { stdio: 'pipe' });
     const ordinary = new Uint8Array(readFileSync(fixture.programPath));
     const grouped = new Uint8Array(readFileSync(groupedPath));
     const fs = KandeloImageFs.create();

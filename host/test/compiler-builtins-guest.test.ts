@@ -15,7 +15,7 @@ import { sdkTool } from "./support/sdk-tool";
 // Clang 23 did this to __multi3.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const compilerRt = join(repoRoot, "libc/glue/compiler_rt.c");
-// Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+// Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
 const sdkCc = (arch: "wasm32" | "wasm64") =>
   join(repoRoot, "sdk", "bin", sdkTool(arch, "cc"));

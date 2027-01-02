@@ -96,12 +96,12 @@ use alloc::vec::Vec;
 use core::mem::offset_of;
 
 use kgpu_stream::{KGPU_STREAM_MAGIC, KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION, STREAM_HEADER_SIZE};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::Errno;
+use kandelo_shared::kgpu::{
     self as abi, BufferSpec, Completion, CompletionKind, KgpuBufferV2, KgpuContextCreate,
     KgpuContextDestroy, KgpuSubmit, KgpuWait, SubmissionHeader, SubmissionKind,
 };
-use wasm_posix_shared::memory_group::ReceiptRecord;
+use kandelo_shared::memory_group::ReceiptRecord;
 
 use crate::dri::fence::{Fence, Source as FenceSource};
 use crate::dri::{BoId, BoTier};
@@ -757,7 +757,7 @@ impl KgpuDevice {
         written
     }
 
-    /// Apply the executor's completion records (`wasm_posix_shared::kgpu`
+    /// Apply the executor's completion records (`kandelo_shared::kgpu`
     /// completion wire), whole or not at all: every record is decoded and
     /// checked before any applies, so no record of a malformed batch applies.
     /// A malformed batch (`EINVAL`) means the host adapter and the kernel no
@@ -1724,7 +1724,7 @@ fn bo_entry(bo: BoId, access: u32, group: u32) -> Result<Entry, Errno> {
                     return Err(Errno::EACCES);
                 }
                 let pages = storage.physical().map_err(|_| Errno::EINVAL)?;
-                let page = u64::from(wasm_posix_shared::program_extensions::memory_group_v3::PAGE_BYTES);
+                let page = u64::from(kandelo_shared::program_extensions::memory_group_v3::PAGE_BYTES);
                 let extents = pages.with_pages(|_, frames| -> Result<Vec<abi::Extent>, Errno> {
                     let mut out: Vec<abi::Extent> = Vec::new();
                     let mut at = 0u64;
@@ -2382,7 +2382,7 @@ impl ProcessTable {
         self.kgpu_parts().0.is_worker(generation)
     }
 
-    pub fn kgpu_state(&mut self) -> wasm_posix_shared::kgpu_host::GpuWorkerState {
+    pub fn kgpu_state(&mut self) -> kandelo_shared::kgpu_host::GpuWorkerState {
         self.kgpu_parts().0.state()
     }
 
@@ -2607,13 +2607,13 @@ mod tests {
     use crate::memory_group::{ImageLayout, MemoryGroupId, MemoryGroupLimits};
     use crate::wait_park::Completion as Decision;
     use alloc::vec;
-    use wasm_posix_shared::kgpu::{
+    use kandelo_shared::kgpu::{
         Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU2_OP_CONTEXT_CREATE as CREATE,
         KGPU2_OP_CONTEXT_DESTROY as DESTROY, KGPU2_OP_SUBMIT as SUBMIT, KGPU2_OP_WAIT as WAIT,
         decode_submission, encode_completion,
     };
-    use wasm_posix_shared::memory_group::{ReceiptRecord, TaskAction};
-    use wasm_posix_shared::program_extensions::memory_group_v3 as layout;
+    use kandelo_shared::memory_group::{ReceiptRecord, TaskAction};
+    use kandelo_shared::program_extensions::memory_group_v3 as layout;
 
     mod stream {
         pub use kgpu_stream::{KGPU_STREAM_MAGIC as MAGIC, KGPU_STREAM_MIN_VERSION as MIN_VERSION, KGPU_STREAM_VERSION as VERSION};
@@ -2702,11 +2702,11 @@ mod tests {
                 memory_bytes: 64 * crate::memory_group::GRANULE_BYTES,
                 maximum_processes: 4,
                 maximum_tasks: 8,
-                flags: wasm_posix_shared::memgroup::MEMGROUP_GPU,
+                flags: kandelo_shared::memgroup::MEMGROUP_GPU,
                 mode: 0o700,
                 uid: 0,
                 gid: 0,
-                name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+                name: [0; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES],
             })
             .unwrap();
         let mut host = crate::group_test_host::storage_host();
@@ -3197,7 +3197,7 @@ mod tests {
         f.table
             .get_mut(f.pid)
             .unwrap()
-            .raise_signal(wasm_posix_shared::signal::SIGUSR1);
+            .raise_signal(kandelo_shared::signal::SIGUSR1);
         crate::wait_park::note_signal_generated();
         crate::wait_park::settle_signals(&mut f.table);
         let done = decisions();
@@ -3208,7 +3208,7 @@ mod tests {
         );
         assert_eq!(
             done[0].flags,
-            wasm_posix_shared::wait_completion_wire::FLAG_SUPPRESS_RESTART
+            kandelo_shared::wait_completion_wire::FLAG_SUPPRESS_RESTART
         );
     }
 
@@ -3413,7 +3413,7 @@ mod tests {
         // call does not wait, so nothing interrupts it), and the decision
         // reported for the host so it completes the call.
         use crate::signal::{SignalAction, SignalHandler};
-        use wasm_posix_shared::signal::SIGUSR1;
+        use kandelo_shared::signal::SIGUSR1;
         let mut f = grouped();
         let context = f.create();
         assert!(!crate::wait_park::take_eagain_final(), "a commit is not final EAGAIN");
@@ -4011,7 +4011,7 @@ mod tests {
         // pending, nothing allocated; the driver delivers it and re-issues
         // the create, which waits again. A blocked signal leaves the wait.
         use crate::signal::{SignalAction, SignalHandler};
-        use wasm_posix_shared::signal::SIGUSR1;
+        use kandelo_shared::signal::SIGUSR1;
         let mut f = grouped();
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         let pid = f.pid;
@@ -4253,8 +4253,8 @@ mod tests {
         // A close-on-exec, read-only sync_file.
         let proc = f.table.get(f.pid).unwrap();
         assert_eq!(
-            proc.fd_table.get(fd).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC,
-            wasm_posix_shared::fd_flags::FD_CLOEXEC
+            proc.fd_table.get(fd).unwrap().fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC,
+            kandelo_shared::fd_flags::FD_CLOEXEC
         );
         assert!(!f.readable(fd), "not ready while the GPU has the work");
         f.complete(CompletionKind::Retired, context, seqno).unwrap();

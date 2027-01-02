@@ -29,9 +29,9 @@ const glueDir = join(repoRoot, "libc", "glue");
 // Use the SDK's link contracts for the main program and side modules,
 // including its shadow stack size.
 //
-// Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+// Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
-const cc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+const cc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
 const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 // Stage the built `.so` under `<repoRoot>/target` (never an in-kernel tmpfs
 // scratch prefix) so the guest reaches the real host file through
@@ -98,7 +98,7 @@ function buildSharedLibrary(
   writeFileSync(sourcePath, `${source}
     #include "abi_constants.h"
     __attribute__((export_name("__abi_version")))
-    unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+    unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }
   `);
   execFileSync(cc, [
     "-shared",

@@ -14,11 +14,11 @@ use std::path::Path;
 
 use anyhow::Context;
 use rustix::fs::{self as native, AtFlags, FileType, Mode, OFlags, Timespec, Timestamps};
-use wasm_posix_shared::dirent::*;
-use wasm_posix_shared::flags::*;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
-use wasm_posix_shared::statfs_flags::ST_NOSUID;
-use wasm_posix_shared::{Errno, WasmDirent, WasmStat, WasmStatfs, pathconf};
+use kandelo_shared::dirent::*;
+use kandelo_shared::flags::*;
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
+use kandelo_shared::statfs_flags::ST_NOSUID;
+use kandelo_shared::{Errno, WasmDirent, WasmStat, WasmStatfs, pathconf};
 use wasmtime::{Caller, Linker};
 
 use crate::{KernelHost, memory_range, read, write};

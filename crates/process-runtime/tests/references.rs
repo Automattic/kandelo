@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use common::{ANCHOR, Host, PAGE, Random, module};
 use process_runtime::{Error, Fault, Forks, Kind, Make, Operation, Program, RecordCursor, Source, Width, release_records};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const WIDTHS: [Width; 2] = [Width::W32, Width::W64];
 /// Memory of the program's own that these tests save values from and load

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile GNU which for Kandelo with wasm32posix-cc.
+# Cross-compile GNU which for Kandelo with wasm32-kandelo-cc.
 #
 # A direct build writes packages/registry/which/which.wasm. Resolver builds
 # write only below their declared work and output roots.
@@ -16,19 +16,19 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK_DIR/which-src"
 OUT_BIN="$WORK_DIR/which.wasm"
 SYSROOT="$REPO_ROOT/sysroot"
-WHICH_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+WHICH_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC/.kandelo-which-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 expected_source_marker="$(printf '%s\n%s\n%s' \
     "$WHICH_VERSION" "$SOURCE_URL" "$SOURCE_SHA256")"
@@ -53,7 +53,7 @@ export ac_cv_sizeof_size_t=4
 
 if [ ! -f Makefile ]; then
     echo "==> Configuring GNU which..."
-    wasm32posix-configure 2>&1 | tail -20
+    wasm32-kandelo-configure 2>&1 | tail -20
 fi
 
 echo "==> Building GNU which..."

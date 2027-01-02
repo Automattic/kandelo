@@ -206,7 +206,7 @@ Core validation surface:
 | Suite | Command | Primary evidence for |
 |---|---|---|
 | Workspace Rust tests | `cargo test --workspace --exclude xtask --target <host-target>` | Any change under `crates/`: kernel, fork-instrument, shared, wasm-local-root-spill, and future workspace crates. `--target` is required because the default wasm32 target has no host runner; xtask has its own always-run suite. |
-| Package-system automation tests | `cargo test -p xtask --target <host-target>` | `tools/xtask/**` changes: package resolver, binaries-dir placement, cache/output artifact validation, archive staging + canonical filename. The process import audit tests need both musl sysroots (`scripts/build-musl.sh`, also with `--arch wasm64posix`); the CI-shaped suite builds them first. |
+| Package-system automation tests | `cargo test -p xtask --target <host-target>` | `tools/xtask/**` changes: package resolver, binaries-dir placement, cache/output artifact validation, archive staging + canonical filename. The process import audit tests need both musl sysroots (`scripts/build-musl.sh`, also with `--arch wasm64-kandelo`); the CI-shaped suite builds them first. |
 | Runtime workaround repros | `scripts/dev-shell.sh bash scripts/ci-run-test-suite.sh runtime-workarounds` | Whether each confirmed outside defect still reproduces (registry: `tests/runtime-workarounds/`). Run it in the dev shell: the Bun repros judge the dev shell's pinned Bun version. |
 | Host integration tests | `cd host && npx vitest run` | Host/runtime behavior |
 | Browser app/runtime tests | `cd apps/browser-demos && npx playwright test --grep-invert "@slow" --project=chromium` | Browser host, UI, demo, service worker, VFS image behavior |
@@ -428,11 +428,11 @@ target artifacts were copied too, first run `cargo clean --release -p xtask
 --target <host-target>` in the destination checkout: Cargo can report that
 copied executable as fresh while it still embeds the previous manifest root.
 Verify the resolved package identity against the intended source before
-bootstrapping. Merely setting `WASM_POSIX_XTASK_BIN` to a copied binary does
+bootstrapping. Merely setting `KANDELO_XTASK_BIN` to a copied binary does
 not select the current checkout.
 
 Vitest fixture setup and SDK-fixture stamping honor the runner's prepared
-`WASM_POSIX_XTASK_BIN` for index generation and ABI-contract stamping. Prepare
+`KANDELO_XTASK_BIN` for index generation and ABI-contract stamping. Prepare
 that tool through the current checkout's normal Cargo path before setting it.
 An explicitly configured missing tool fails; it does not silently rebuild or
 fall back to another executable. Without the override, fixture setup retains
@@ -816,7 +816,7 @@ part of the task. Build what is missing:
    runs `sysroot64` unconditionally, alongside the wasm32 `sysroot`). If the
    wasm64 sysroot needs checking separately from setup:
    ```bash
-   scripts/dev-shell.sh bash scripts/build-musl.sh --ensure --core-only --arch wasm64posix
+   scripts/dev-shell.sh bash scripts/build-musl.sh --ensure --core-only --arch wasm64-kandelo
    ```
 
 **Iterating on a few packages first (the default for package work).** Steps
@@ -900,11 +900,11 @@ OLD kernel code. The supported paths:
   browser specs and demos need `./run.sh prepare-browser` (or setup) first.
   Pass `KANDELO_CACHE_GC_AUTO=0` if the shared cache must not be collected
   during the build. If its musl freshness check rebuilds a sysroot, rerun
-  `scripts/build-dri-stubs.sh` (and with `--arch wasm64posix`) so `-lgbm`
+  `scripts/build-dri-stubs.sh` (and with `--arch wasm64-kandelo`) so `-lgbm`
   and `-ldrm` resolve again.
 
 Copying a `cargo build` output over the projection's `kernel.wasm` does not
-re-pin it. Under `WASM_POSIX_RESOLUTION_POLICY=source-only-v1` (the browser
+re-pin it. Under `KANDELO_RESOLUTION_POLICY=source-only-v1` (the browser
 and SourceOnly runs) the projection authority's size and digest check
 rejects the swapped file. The default Node policy resolves it without that
 check, which is enough for a diagnostic kernel (for example one built with a

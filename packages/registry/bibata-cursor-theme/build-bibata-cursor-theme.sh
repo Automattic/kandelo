@@ -12,8 +12,8 @@ kandelo_package_stage_primary_source bibata-cursor-theme "$SRC_DIR" "$KANDELO_PA
 ARCHIVE="$KANDELO_PACKAGE_WORK_DIR/bibata-cursor-theme.zip"
 python3.14 "$SCRIPT_DIR/pack-theme.py" "$SRC_DIR" "$ARCHIVE"
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 install_local_binary bibata-cursor-theme "$ARCHIVE" bibata-cursor-theme.zip

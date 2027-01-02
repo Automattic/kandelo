@@ -20,7 +20,7 @@ use crate::validate::ModuleValidator;
 use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
 use core::ops::Range;
-use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
+use kandelo_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
     GlobalType, MemoryType, Parser, Payload, SubType, TableType, TypeRef, ValType,

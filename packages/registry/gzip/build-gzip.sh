@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build GNU gzip for wasm32-posix-kernel.
+# Build GNU gzip for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # gzip has its own deflate implementation (does NOT link zlib).
 # Output: bin/gzip.wasm under the resolver work root (beside this
 # script when run standalone).
@@ -12,10 +12,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 source "$REPO_ROOT/sdk/activate.sh"
-GZIP_VERSION="$WASM_POSIX_DEP_VERSION"
+GZIP_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
@@ -25,18 +25,18 @@ GZIP_VERSION="$WASM_POSIX_DEP_VERSION"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/gzip-src"
 BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -45,7 +45,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified gzip source ---
 kandelo_package_stage_primary_source gzip "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
@@ -117,7 +117,7 @@ if [ ! -f Makefile ]; then
     export ac_cv_sizeof_int=4
     export ac_cv_sizeof_size_t=4
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         2>&1 | tail -30
 

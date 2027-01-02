@@ -11,7 +11,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
-OWNER="${WASM_POSIX_DEP_FREECIV_BROWSER_BUNDLE_DIR:?freeciv-browser-bundle dependency dir required}"
+OWNER="${KANDELO_DEP_FREECIV_BROWSER_BUNDLE_DIR:?freeciv-browser-bundle dependency dir required}"
 # The bundle installs freeciv-play inside its freeciv.zip archive.
 SCRIPT="$KANDELO_PACKAGE_WORK_DIR/freeciv-play"
 python3.14 - "$OWNER/freeciv.zip" > "$SCRIPT" <<'PYTHON'

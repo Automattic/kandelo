@@ -27,9 +27,9 @@ Why: `kernel_abi` in `package.toml` is documented in
 floor*, and the field is currently `#[allow(dead_code)]` — "until the floor
 is enforced" (Phase A-bis records it; Phase B is a not-yet-landed CI matrix
 check). The resolver does not compare a package's declared `kernel_abi`
-against `wasm_posix_shared::ABI_VERSION` at all today. What the resolver
+against `kandelo_shared::ABI_VERSION` at all today. What the resolver
 *does* key on is `current_abi_version()` (`tools/xtask/src/build_deps.rs`,
-`current_abi_version()` returns `wasm_posix_shared::ABI_VERSION`), which is
+`current_abi_version()` returns `kandelo_shared::ABI_VERSION`), which is
 folded into the build/cache-key hash for every package and product. So a
 fresh build of cpython/nginx is automatically keyed to ABI 43 regardless of
 the stale-looking `kernel_abi` field in their `package.toml`.
@@ -38,7 +38,7 @@ This worktree started with git submodules uninitialized and no sysroots,
 kernel wasm, or `local-binaries/` at all (a fresh checkout, per the
 Build/Docs/PR contract's provisioning note). The very first resolve attempt
 for `cpython` failed — not on an ABI mismatch, but because the wasm32 C
-toolchain (`wasm32posix-cc`) had no sysroot yet:
+toolchain (`wasm32-kandelo-cc`) had no sysroot yet:
 
 ```
 $ scripts/dev-shell.sh bash -lc '... cargo run -p xtask --target aarch64-apple-darwin --quiet -- build-deps resolve cpython'

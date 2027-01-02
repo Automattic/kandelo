@@ -91,10 +91,10 @@ let preparedXtask: string | undefined;
 
 /**
  * The xtask that answers. A package build runs its resolver's own executable
- * (`WASM_POSIX_XTASK_BIN`); a checkout builds this one once per process.
+ * (`KANDELO_XTASK_BIN`); a checkout builds this one once per process.
  */
 function xtask(): string {
-  const explicit = process.env.WASM_POSIX_XTASK_BIN;
+  const explicit = process.env.KANDELO_XTASK_BIN;
   if (explicit) return explicit;
   if (preparedXtask === undefined) {
     const inDevShell = process.env.KANDELO_DEV_SHELL_TOOL_PATH !== undefined;

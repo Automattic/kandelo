@@ -1,7 +1,7 @@
 //! The gateway as a Wasm module, for hosts that cannot link the crate.
 //!
 //! The kernel builds and embeds it (`crates/kernel/build/private_module.rs`);
-//! its names and limits are `wasm_posix_shared::net_gateway`. All integers
+//! its names and limits are `kandelo_shared::net_gateway`. All integers
 //! are 32 bits, and records are those of `kandelo_net::fields`.
 //!
 //! It imports `env.memory`, its private memory, and from `env` what
@@ -59,7 +59,7 @@ mod module {
         http::Header,
         proxy::Config,
     };
-    use wasm_posix_shared::{Errno, net_gateway as abi};
+    use kandelo_shared::{Errno, net_gateway as abi};
 
     #[link(wasm_import_module = "env")]
     unsafe extern "C" {

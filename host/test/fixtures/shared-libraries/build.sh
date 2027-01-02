@@ -7,8 +7,8 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SRC/../../../.." && pwd)"
 OUT="$1"
 mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible" "$OUT/run-path"
-STATIC_CC=wasm32posix-cc
-if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm64 ]; then STATIC_CC=wasm64posix-cc; fi
+STATIC_CC=wasm32-kandelo-cc
+if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm64 ]; then STATIC_CC=wasm64-kandelo-cc; fi
 # Not named CC: the dev shell exports that, and cargo below would use it.
 LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -O2"
 # The programs read library variables, whose addresses are known at start.
@@ -120,7 +120,7 @@ if [ "${KANDELO_FIXTURE_ARCH:-wasm32}" = wasm32 ]; then
         side=
         case $file in lib*) side=--side-module ;; esac
         cargo xtask stamp-abi-contract "$OUT/$file"
-        wasm32posix-shared-memory $side "$OUT/$file" -o "$OUT/grouped/$file" >/dev/null
+        wasm32-kandelo-shared-memory $side "$OUT/$file" -o "$OUT/grouped/$file" >/dev/null
     done
 fi
 # The same programs without shared libraries.

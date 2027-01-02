@@ -139,7 +139,7 @@ fn instrument(input: &Path) -> Command {
     let mut command = Command::new(crate::repo_root().join("scripts/run-wasm-fork-instrument.sh"));
     command
         .arg(input)
-        .env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE");
+        .env_remove("KANDELO_BUILD_ORIGINAL_STORE");
     command
 }
 

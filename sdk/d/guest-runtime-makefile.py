@@ -74,17 +74,17 @@ def translate(argv, maps, compiler, workdir):
             outputs += [w[len("-od="):] for w in words if w.startswith("-od=")]
             out.append(words)
             continue
-        if PurePosixPath(tool).name == "wasm32posix-cc":
+        if PurePosixPath(tool).name == "wasm32-kandelo-cc":
             kind = "c"
-            words = ["wasm32posix-cc"] + [
+            words = ["wasm32-kandelo-cc"] + [
                 map_word(w, maps) for w in step[1:] if not w.startswith("--sysroot=")
             ]
             outputs.append(words[words.index("-o") + 1])
             out.append(words)
             continue
-        if tool in ("wasm32posix-ar", "wasm32posix-ranlib"):
+        if tool in ("wasm32-kandelo-ar", "wasm32-kandelo-ranlib"):
             kind = "ar"
-            if tool == "wasm32posix-ar":
+            if tool == "wasm32-kandelo-ar":
                 outputs.append(step[2])
             out.append([tool] + step[1:])
             continue

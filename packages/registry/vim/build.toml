@@ -1,7 +1,7 @@
 script_path = "packages/registry/vim/build-vim.sh"
 inputs = [
   "packages/registry/vim/build-vim.sh",
-  "packages/registry/vim/config.site-wasm32-posix",
+  "packages/registry/vim/config.site-wasm32-kandelo",
   "packages/registry/vim/bundle-runtime.sh",
   "packages/registry/vim/patches/0001-clamp-expired-input-check.patch",
   "scripts/package-build-roots.sh",

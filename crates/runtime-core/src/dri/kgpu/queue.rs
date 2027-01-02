@@ -17,7 +17,7 @@ extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// The outbox's byte capacity. The host must drain into a buffer at least
 /// this large: every record fits within it (`KgpuDevice` refuses a larger

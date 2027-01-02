@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::batches::{self, Committed};
 use super::ids::{self, ExchangeId};

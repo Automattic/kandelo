@@ -87,7 +87,7 @@ describe("run-example initial credentials", () => {
           KERNEL_UID: value,
           // This deliberately disagrees with any checked-out binaries mirror.
           // Credential parsing must reject the input before package probing.
-          WASM_POSIX_BINARY_CACHE_ROOT: cacheRoot,
+          KANDELO_BINARY_CACHE_ROOT: cacheRoot,
         });
 
         expect(result.status).toBe(1);

@@ -291,22 +291,22 @@ test.describe.serial("real scoped production deployments", () => {
 });
 
 async function withSourceOnlyEnvironment(action: () => Promise<void>): Promise<void> {
-  const previousPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
-  const previousRoot = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
-  process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
-  process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot!;
+  const previousPolicy = process.env.KANDELO_RESOLUTION_POLICY;
+  const previousRoot = process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
+  process.env.KANDELO_RESOLUTION_POLICY = "source-only-v1";
+  process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = sourceOnlyRoot!;
   try { await action(); } finally {
-    if (previousPolicy === undefined) delete process.env.WASM_POSIX_RESOLUTION_POLICY;
-    else process.env.WASM_POSIX_RESOLUTION_POLICY = previousPolicy;
-    if (previousRoot === undefined) delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
-    else process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = previousRoot;
+    if (previousPolicy === undefined) delete process.env.KANDELO_RESOLUTION_POLICY;
+    else process.env.KANDELO_RESOLUTION_POLICY = previousPolicy;
+    if (previousRoot === undefined) delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
+    else process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = previousRoot;
   }
 }
 
 async function buildVite(base: string, outDir: string, map: string, group: string): Promise<void> {
   await execFileAsync("npm", ["--prefix", "apps/browser-demos", "run", "build", "--", "--outDir", outDir], {
     cwd: repoRoot,
-    env: { ...process.env, KANDELO_PAGES_PRODUCT_MAP: map, KANDELO_PAGES_VFS_ASSET_GROUP_DIR: group, VITE_BASE: base, WASM_POSIX_RESOLUTION_POLICY: "source-only-v1", WASM_POSIX_SOURCE_ONLY_BINARY_ROOT: sourceOnlyRoot! },
+    env: { ...process.env, KANDELO_PAGES_PRODUCT_MAP: map, KANDELO_PAGES_VFS_ASSET_GROUP_DIR: group, VITE_BASE: base, KANDELO_RESOLUTION_POLICY: "source-only-v1", KANDELO_SOURCE_ONLY_BINARY_ROOT: sourceOnlyRoot! },
   });
 }
 

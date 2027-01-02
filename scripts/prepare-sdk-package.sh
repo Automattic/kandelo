@@ -19,5 +19,5 @@ if [ -f "$REPO_ROOT/sysroot64/lib/libc.a" ]; then
     cp -R "$REPO_ROOT/sysroot64" "$SDK_DIR/sysroot64"
     echo "prepare-sdk-package: copied sysroot64/"
 else
-    echo "prepare-sdk-package: sysroot64 not present; wasm64 tools will require WASM_POSIX_SYSROOT" >&2
+    echo "prepare-sdk-package: sysroot64 not present; wasm64 tools will require KANDELO_SYSROOT" >&2
 fi

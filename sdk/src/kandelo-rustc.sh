@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Run this checkout's Rust SDK program (crates/kandelo-rustc) as the tool
-# named by KANDELO_RUSTC_TOOL. Sourced by sdk/bin/wasm32posix-cargo and
+# named by KANDELO_RUSTC_TOOL. Sourced by sdk/bin/wasm32-kandelo-cargo and
 # scripts/build-rust-sysroot.sh, so "$@" is the caller's arguments. Kandelo
 # runs the same program, built for the Kandelo target.
 #

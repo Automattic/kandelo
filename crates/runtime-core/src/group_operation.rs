@@ -22,7 +22,7 @@ use crate::{
     process::HostIO,
     process_table::ProcessTable,
 };
-use wasm_posix_shared::{
+use kandelo_shared::{
     group_storage::mapping as M,
     memory_group::ReceiptRecord,
     Errno, Syscall,
@@ -389,7 +389,7 @@ impl ProcessTable {
             {
                 let (store, admission) = self.memory_groups().storage_owner(receipt)?;
                 let status = store.status(admission)?;
-                use wasm_posix_shared::group_storage::status as S;
+                use kandelo_shared::group_storage::status as S;
                 if status & (S::STOPPING | S::STOPPED) != 0 || status & S::SOURCE_LIVE == 0 {
                     operation.failure = Some(Errno::ESRCH);
                     operation.deliver = false;
@@ -799,7 +799,7 @@ impl ProcessTable {
         host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
         let bytes = &mut operation.packet;
-        bytes[4..8].copy_from_slice(&wasm_posix_shared::dri_owned::READ_LAST.to_le_bytes());
+        bytes[4..8].copy_from_slice(&kandelo_shared::dri_owned::READ_LAST.to_le_bytes());
         bytes[16..24].fill(0);
         bytes[28..32].fill(0);
         bytes[32..36].copy_from_slice(&(-1i32).to_le_bytes());
@@ -812,7 +812,7 @@ impl ProcessTable {
         if u32::from_le_bytes(bytes[24..28].try_into().unwrap()) != operation.driver
             || u64::from_le_bytes(bytes[8..16].try_into().unwrap()) != operation.transaction
             || u32::from_le_bytes(bytes[52..56].try_into().unwrap())
-                != wasm_posix_shared::dri_owned::COMPLETE
+                != kandelo_shared::dri_owned::COMPLETE
             || i32::from_le_bytes(bytes[48..52].try_into().unwrap()) != 0
         {
             return Err(Errno::EIO);

@@ -10,7 +10,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 
 /*
  * Rust programs built for wasm32-unknown-kandelo-std with the SDK's
- * wasm32posix-cargo (prebuilt std from the private sysroot), run on the
+ * wasm32-kandelo-cargo (prebuilt std from the private sysroot), run on the
  * kernel. Besides each program's own checks, every one must import nothing
  * from `env` but the linear memory, the syscall channel and (when it uses
  * fork) the fork-instrumentation runtime: a std symbol
@@ -21,7 +21,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const RUST_PROGRAMS = join(REPO_ROOT, "programs/rust");
-const CARGO_WRAPPER = join(REPO_ROOT, "sdk/bin/wasm32posix-cargo");
+const CARGO_WRAPPER = join(REPO_ROOT, "sdk/bin/wasm32-kandelo-cargo");
 const TARGET = "wasm32-unknown-kandelo-std";
 const ALLOWED_ENV_IMPORTS = new Set(["memory", "__channel_base"]);
 // Fork instrumentation (proc-demo uses fork) adds the host's fork runtime.
@@ -39,7 +39,7 @@ type Fixture = (typeof FIXTURES)[number];
 // cargo and the SDK come from the dev shell. A missing sdk/rust/libc-upstream
 // submodule is not a skip: the sysroot build fails and says how to fix it.
 function hasToolchain(): boolean {
-  for (const tool of ["cargo", "wasm32posix-cc"]) {
+  for (const tool of ["cargo", "wasm32-kandelo-cc"]) {
     try {
       execFileSync(tool, ["--version"], { stdio: "ignore" });
     } catch {

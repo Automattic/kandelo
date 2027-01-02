@@ -4,7 +4,7 @@ use runtime_core::rootfs;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use wasm_posix_shared::{Errno, mode};
+use kandelo_shared::{Errno, mode};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -411,7 +411,7 @@ mod tests {
             dir,
             dir,
             4 << 20,
-            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
             b"",
         )
         .unwrap();

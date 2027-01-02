@@ -35,13 +35,13 @@ const fixtures = [
 const architectures = [
   {
     name: "wasm32",
-    compiler: "wasm32posix-cc",
+    compiler: "wasm32-kandelo-cc",
     suffix: ".wasm",
     iterations: ITERATIONS,
   },
   {
     name: "wasm64",
-    compiler: "wasm64posix-cc",
+    compiler: "wasm64-kandelo-cc",
     suffix: ".wasm64.wasm",
     iterations: 1,
   },

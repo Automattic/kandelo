@@ -108,7 +108,7 @@ test("optional packages reach setup alongside deployment flags", async t => {
   ]);
   assert.equal(deployment.proxy, "/cors-proxy?url=");
   assert.deepEqual(deployment.setupArgs, [
-    "packages", "--jobs", process.env.WASM_POSIX_LOCAL_BUILD_JOBS || "16",
+    "packages", "--jobs", process.env.KANDELO_LOCAL_BUILD_JOBS || "16",
     "--with-package", "flang-browser-bundle", "--with-package-group", "compilers-extra",
   ]);
 });

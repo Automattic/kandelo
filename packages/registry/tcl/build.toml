@@ -1,7 +1,7 @@
 script_path = "packages/registry/tcl/build-tcl.sh"
 inputs = [
   "packages/registry/tcl/build-tcl.sh",
-  "packages/registry/tcl/config.site-wasm32-posix",
+  "packages/registry/tcl/config.site-wasm32-kandelo",
   "scripts/package-build-roots.sh",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"

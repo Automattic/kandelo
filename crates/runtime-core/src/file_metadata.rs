@@ -1,5 +1,5 @@
 //! Filesystem allocation units and preferred transfer sizes for stat.
-use wasm_posix_shared::{WasmStat, mode};
+use kandelo_shared::{WasmStat, mode};
 
 /// Preferred transfer size for virtual regular files and memory files.
 /// See docs/measurements/file-block-metadata.md for the syscall and buffer costs.
@@ -20,7 +20,7 @@ pub(crate) fn filesystem_blocks(blocks: u64, block_bytes: u64) -> u64 {
 
 /// Apply the virtual I/O preference when the host supplies no native value.
 pub fn complete_host_stat(mut stat: WasmStat) -> WasmStat {
-    if stat.st_blksize == wasm_posix_shared::STAT_BLKSIZE_UNKNOWN {
+    if stat.st_blksize == kandelo_shared::STAT_BLKSIZE_UNKNOWN {
         stat.st_blksize = if stat.st_mode & mode::S_IFMT == mode::S_IFREG {
             REGULAR_IO_SIZE
         } else {

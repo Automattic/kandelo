@@ -33,7 +33,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::process::HostIO;
 
@@ -311,35 +311,35 @@ mod tests {
     }
 
     impl HostIO for FakeHost {
-        fn host_close(&mut self, _: i64) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_close(&mut self, _: i64) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_fstat(&mut self, _: i64) -> Result<wasm_posix_shared::WasmStat, wasm_posix_shared::Errno> {
+        fn host_fstat(&mut self, _: i64) -> Result<kandelo_shared::WasmStat, kandelo_shared::Errno> {
             unimplemented!()
         }
         fn host_readdir(
             &mut self,
             _: i64,
             _: &mut [u8],
-        ) -> Result<Option<(u64, u32, usize)>, wasm_posix_shared::Errno> {
+        ) -> Result<Option<(u64, u32, usize)>, kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_clock_gettime(&mut self, _: u32) -> Result<(i64, i64), wasm_posix_shared::Errno> {
+        fn host_clock_gettime(&mut self, _: u32) -> Result<(i64, i64), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_ftruncate(&mut self, _: i64, _: i64) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_ftruncate(&mut self, _: i64, _: i64) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_fsync(&mut self, _: i64) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_fsync(&mut self, _: i64) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, wasm_posix_shared::Errno> {
+        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, kandelo_shared::Errno> {
             unimplemented!()
         }
         fn bind_framebuffer(&mut self, _: i32, _: usize, _: usize, _: u32, _: u32, _: u32, _: u32) {
@@ -351,26 +351,26 @@ mod tests {
         fn fb_write(&mut self, _: i32, _: usize, _: &[u8]) {
             unimplemented!()
         }
-        fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, kandelo_shared::Errno> {
             buf.fill(self.random_fill);
             Ok(buf.len())
         }
-        fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16, _: crate::socket::PeerCred) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16, _: crate::socket::PeerCred) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_connect_status(&mut self, _: i32) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_net_connect_status(&mut self, _: i32) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_send(&mut self, _: i32, _: &[u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_net_send(&mut self, _: i32, _: &[u8]) -> Result<usize, kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_recv(&mut self, _: i32, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_net_recv(&mut self, _: i32, _: &mut [u8]) -> Result<usize, kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), kandelo_shared::Errno> {
             unimplemented!()
         }
-        fn host_getaddrinfo(&mut self, _: &[u8], _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_getaddrinfo(&mut self, _: &[u8], _: &mut [u8]) -> Result<usize, kandelo_shared::Errno> {
             unimplemented!()
         }
         fn host_network_interface(&mut self) -> Option<InterfaceConfig> {

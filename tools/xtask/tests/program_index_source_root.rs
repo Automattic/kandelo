@@ -189,7 +189,7 @@ fn run_index(tool: &Path, root: &Path, output: &Path, explicit_root: bool) -> Ou
         .arg(output)
         .current_dir(root.join("host"))
         .env(
-            "WASM_POSIX_DEPS_REGISTRY",
+            "KANDELO_DEPS_REGISTRY",
             if explicit_root {
                 Path::new("packages/registry")
             } else {
@@ -220,7 +220,7 @@ fn check(tool: &Path, root: &Path, name: &str) {
         .arg(&registry)
         .arg(registry.join(name))
         .current_dir(root)
-        .env("WASM_POSIX_DEPS_REGISTRY", &registry)
+        .env("KANDELO_DEPS_REGISTRY", &registry)
         .output()
         .expect("run relocated xtask program-index-check");
     assert!(
@@ -242,7 +242,7 @@ fn assert_relocated_without_root_is_rejected(
         .arg(subcommand)
         .args(arguments)
         .current_dir(root)
-        .env("WASM_POSIX_DEPS_REGISTRY", &registry)
+        .env("KANDELO_DEPS_REGISTRY", &registry)
         .output()
         .expect("run relocated xtask without source authority");
     assert!(!result.status.success());
@@ -297,7 +297,7 @@ fn relocated_xtask_requires_and_obeys_one_explicit_source_checkout() {
         .arg(&external_registry)
         .arg(&external_output)
         .current_dir(first.root.join("host"))
-        .env("WASM_POSIX_DEPS_REGISTRY", &external_registry)
+        .env("KANDELO_DEPS_REGISTRY", &external_registry)
         .output()
         .expect("generate an external registry with first-party authority");
     assert!(

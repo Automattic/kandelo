@@ -95,7 +95,7 @@ index 5b5d4f0..8cc9200 100644
 +// upstream does. Space starts it sooner with whoever is present.
  //
  // I_Sleep(1) yields once per spin: this is a cooperatively-scheduled
--// wait, not a busy loop. The wasm-posix-kernel's syscall pressure
+-// wait, not a busy loop. Kandelo's syscall pressure
 -// would already throttle a tight spin, but the explicit sleep keeps
 -// the worker thread polite.
 +// wait, not a busy loop.

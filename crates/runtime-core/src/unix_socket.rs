@@ -7,7 +7,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use crate::io_buffer::{IoBuffer, IO_MEMORY};
 use crate::metadata_budget::MetadataBytes;
 use crate::prepared_map::{PreparedEntry, PreparedMap};

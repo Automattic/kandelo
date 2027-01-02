@@ -15,9 +15,9 @@ use anyhow::{Context, Result, bail, ensure};
 use fork_resume::Site;
 use process_runtime::{Error, Frame, Kind, Module as ProgramModule, Operation, OutOfBounds, Phase, Step, Width};
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::abi::{self, extended_syscalls::SYS_EXIT_GROUP, host_intercepted::{SYS_FORK, SYS_VFORK}};
-use wasm_posix_shared::program_extensions::{fork_functions_v1, fork_resume_v1};
-use wasm_posix_shared::{Errno, Syscall, fork_contract, mmap};
+use kandelo_shared::abi::{self, extended_syscalls::SYS_EXIT_GROUP, host_intercepted::{SYS_FORK, SYS_VFORK}};
+use kandelo_shared::program_extensions::{fork_functions_v1, fork_resume_v1};
+use kandelo_shared::{Errno, Syscall, fork_contract, mmap};
 use wasm_artifact::read_custom_section;
 use wasmtime::{
     AsContext, AsContextMut, Caller, Extern, Func, FuncType, Global, GlobalType, Instance, Linker, Module,

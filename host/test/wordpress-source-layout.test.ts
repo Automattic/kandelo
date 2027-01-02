@@ -99,7 +99,7 @@ describe("WordPress product source layout", () => {
       const script = fileURLToPath(new URL("../../images/vfs/scripts/stage-wordpress-build.ts", import.meta.url));
       const result = spawnSync(process.execPath, ["--import", "tsx", script, "sources", stage, tables], {
         encoding: "utf8",
-        env: { ...process.env, WASM_POSIX_DEP_SOURCE_DIR: source },
+        env: { ...process.env, KANDELO_DEP_SOURCE_DIR: source },
       });
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(join(stage, "bootstrap-sql"), "utf8")).toBe([

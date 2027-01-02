@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build mtdev (libmtdev.a) for wasm32-posix-kernel through upstream's
-# autotools build and the SDK's wasm32posix-configure wrapper, which
+# Build mtdev (libmtdev.a) for Kandelo through upstream's
+# autotools build and the SDK's wasm32-kandelo-configure wrapper, which
 # auto-loads sdk/config.site. configure.ac probes no library functions,
 # so no cache variable needs a seed.
 #
@@ -19,28 +19,28 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/mtdev-src"
 INSTALL_DIR="${KANDELO_PACKAGE_OUT_DIR:-$WORK_DIR/mtdev-install}"
 
-MTDEV_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+MTDEV_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-if ! command -v wasm32posix-configure &>/dev/null; then
-    echo "ERROR: wasm32posix-configure not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-configure &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-configure not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified mtdev $MTDEV_VERSION source..."
     kandelo_package_stage_verified_source mtdev "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
 fi
 
 cd "$SRC_DIR"
 
 if [ ! -f Makefile ]; then
     echo "==> Configuring mtdev for wasm32..."
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --prefix="$INSTALL_DIR" \
         --disable-shared \
         --enable-static \

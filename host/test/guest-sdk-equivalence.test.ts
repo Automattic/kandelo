@@ -50,8 +50,8 @@ import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-ar
 import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const hostCc = join(repoRoot, "sdk/bin/wasm32posix-cc");
-const hostAr = join(repoRoot, "sdk/bin/wasm32posix-ar");
+const hostCc = join(repoRoot, "sdk/bin/wasm32-kandelo-cc");
+const hostAr = join(repoRoot, "sdk/bin/wasm32-kandelo-ar");
 
 const utilityNames = ["coreutils", "grep", "sed"];
 const utilitySpecs = utilityNames.map((name) =>
@@ -63,7 +63,7 @@ const artifactNames = [
   sdkSpec.resolverPath,
   ...utilitySpecs.map((spec) => spec.resolverPath),
 ];
-const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
+const sourceOnly = process.env.KANDELO_RESOLUTION_POLICY === "source-only-v1";
 const artifacts = sourceOnly
   ? createSourceOnlyBinarySnapshotSession().snapshots(artifactNames, 512 * 1024 * 1024)
     .map((snapshot) => snapshot?.bytes ?? null)
@@ -311,7 +311,7 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-/** Extract the zip's lib/kandelo/wasm32posix/ tree (sysroot, glue, config.site). */
+/** Extract the zip's lib/kandelo/wasm32-kandelo/ tree (sysroot, glue, config.site). */
 function extractSdkData(zip: Uint8Array, destination: string): void {
   for (const entry of parseZipCentralDirectory(zip)) {
     // The sysroot (include, and lib apart from other programs' trees) and
@@ -320,7 +320,7 @@ function extractSdkData(zip: Uint8Array, destination: string): void {
     const name = entry.fileName;
     const sysroot = name.startsWith("include/")
       || (name.startsWith("lib/") && !name.startsWith("lib/llvm/") && !name.startsWith("lib/kandelo/"));
-    if (!sysroot && !name.startsWith("lib/kandelo/wasm32posix/")) continue;
+    if (!sysroot && !name.startsWith("lib/kandelo/wasm32-kandelo/")) continue;
     const path = join(destination, entry.fileName);
     if (entry.isDirectory) {
       mkdirSync(path, { recursive: true });
@@ -334,13 +334,13 @@ function extractSdkData(zip: Uint8Array, destination: string): void {
 }
 
 function hostStep(step: Step, cwd: string, env: NodeJS.ProcessEnv): void {
-  const program = step.tool === "cc" ? hostCc : step.tool === "ar" ? hostAr : join(repoRoot, `sdk/bin/wasm32posix-${step.tool}`);
+  const program = step.tool === "cc" ? hostCc : step.tool === "ar" ? hostAr : join(repoRoot, `sdk/bin/wasm32-kandelo-${step.tool}`);
   const stdout = execFileSync(program, step.args, { cwd, env, stdio: "pipe" });
   if (step.stdout !== undefined) writeFileSync(join(cwd, step.stdout), stdout);
 }
 
 function guestCommand(step: Step): string {
-  const command = [`wasm32posix-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
+  const command = [`wasm32-kandelo-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
   return step.stdout === undefined ? command : `${command} > '${step.stdout}'`;
 }
 
@@ -363,8 +363,8 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       extractSdkData(sdk!, sdkData);
       const env = {
         ...process.env,
-        WASM_POSIX_SYSROOT: sdkData,
-        WASM_POSIX_GLUE_DIR: join(sdkData, "lib/kandelo/wasm32posix/glue"),
+        KANDELO_SYSROOT: sdkData,
+        KANDELO_GLUE_DIR: join(sdkData, "lib/kandelo/wasm32-kandelo/glue"),
       };
       const hostOutputs = new Map<string, string>();
       for (const sample of cases) {
@@ -447,7 +447,7 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         const preparedHostLibrary = join(work, "prepared-host-lib.so");
         instrumentWasm(hostLibrary, preparedHostLibrary);
         await host.writeFileToVfs(`${sharedDir}/host-lib.so`, readFileSync(preparedHostLibrary));
-        const loader = await run(`cd ${sharedDir} && wasm32posix-cc -O2 load.c -ldl -o load.wasm`);
+        const loader = await run(`cd ${sharedDir} && wasm32-kandelo-cc -O2 load.c -ldl -o load.wasm`);
         expect(loader.exitCode, loader.stderr).toBe(0);
         for (const library of ["lib.so", "host-lib.so"]) {
           const bytes = await host.readFileFromVfs(`${sharedDir}/${library}`);

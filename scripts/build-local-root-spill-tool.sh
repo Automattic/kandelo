@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOST_TARGET="${HOST_TARGET:-$(rustc -vV | awk '/^host/ {print $2}')}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
-OUT_DIR="${WASM_POSIX_LOCAL_ROOT_SPILL_OUT_DIR:-$REPO_ROOT/tools/bin}"
+OUT_DIR="${KANDELO_LOCAL_ROOT_SPILL_OUT_DIR:-$REPO_ROOT/tools/bin}"
 BIN="$OUT_DIR/wasm-local-root-spill"
 
 echo "==> Building wasm-local-root-spill for $HOST_TARGET..."

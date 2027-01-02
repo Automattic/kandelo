@@ -10,8 +10,8 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_STOPPED, STORAGE_ENOUGH, STORAGE_LOW};
+use kandelo_shared::Errno;
+use kandelo_shared::disk_contract::{DONE_MOUNTED, DONE_STOPPED, STORAGE_ENOUGH, STORAGE_LOW};
 use wasmtime::{Caller, Instance, Linker, Store};
 
 use crate::{KernelHost, check, read, write};

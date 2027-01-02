@@ -87,7 +87,7 @@ export class NodeLazyAssetResolver {
       };
       this.pending.add(fail);
       try {
-        const repoRoot = findRepoRoot(process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT);
+        const repoRoot = findRepoRoot(process.env.KANDELO_BINARY_RESOLVER_REPO_ROOT);
         worker = this.adapter.createWorker({ repoRoot, urls });
         worker.on("message", onMessage);
         worker.on("error", fail);

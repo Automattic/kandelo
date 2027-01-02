@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
-use wasm_posix_shared::ABI_VERSION;
+use kandelo_shared::ABI_VERSION;
 
 pub(super) const STANDARD_CAPACITY: u64 = 768 << 20;
 pub(super) const IO_BUDGET: usize = 48 << 20;

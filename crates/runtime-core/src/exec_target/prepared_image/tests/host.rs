@@ -71,7 +71,7 @@ impl HostIO for MutableHost {
             st_dev: 99,
             st_ino: handle as u64,
             st_size: size as u64,
-            st_mode: wasm_posix_shared::mode::S_IFREG
+            st_mode: kandelo_shared::mode::S_IFREG
                 | self.program_metadata.map_or(if handle == SOURCE { 0o755 } else { 0o600 }, |metadata| metadata.0),
             st_uid: 0,
             st_gid: 0,
@@ -220,7 +220,7 @@ fn source_digest_is_exact_retained_source_and_is_checked_again_after_image_reads
         .fd_table
         .alloc(
             OpenFileDescRef(source),
-            wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            kandelo_shared::fd_flags::FD_CLOEXEC,
         )
         .unwrap();
     let image = proc.ofd_table.create(

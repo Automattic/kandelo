@@ -20,8 +20,8 @@ source "$repo/sdk/activate.sh"
 # The resolver's prepared xtask is preferred; a standalone recipe builds it
 # through the ordinary host Cargo path. Pass the snapshot explicitly so a
 # relocated tool never supplies another checkout's ABI identity.
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-  digest=$("$WASM_POSIX_XTASK_BIN" abi-program-digest "$repo/abi/snapshot.json")
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+  digest=$("$KANDELO_XTASK_BIN" abi-program-digest "$repo/abi/snapshot.json")
 else
   host=$(rustc -vV | sed -n 's/^host: //p')
   digest=$(cd "$repo" && cargo run --locked --release --quiet -p xtask --target "$host" -- abi-program-digest "$repo/abi/snapshot.json")
@@ -94,7 +94,7 @@ done < "$package_files"
 test -s "$ports/libc/Cargo.toml"
 cp "$repo"/sdk/rust/crate-patches/*.patch "$ports/patches/"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$work/crate-ports" "$work/rust-crate-ports.zip"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary kandelo-rustc "$work/target/wasm32-unknown-kandelo-std/release/kandelo-rustc.wasm" kandelo-rustc.wasm
 install_local_runtime_file kandelo-rustc "$work/rust-crate-ports.zip" rust-crate-ports.zip

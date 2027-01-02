@@ -93,7 +93,7 @@ computers until slice 7, is expected to fail too; that has not been
 observed yet, and the desktop checks are marked expected failures.
 
 The helper seeds the private sysroot from this checkout's `sysroot/`.
-Before slice 6 the recipe seeded it from an inherited `WASM_POSIX_SYSROOT`
+Before slice 6 the recipe seeded it from an inherited `KANDELO_SYSROOT`
 when one was set, as `kandelo_package_prepare_private_sysroot`'s shared
 contract allows; a harness can no longer inject a seed that way. The
 resolver never sets that variable for this recipe, and the checkout's

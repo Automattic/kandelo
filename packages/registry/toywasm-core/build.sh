@@ -7,10 +7,10 @@ source "$root/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$recipe"
 source "$root/sdk/activate.sh"
 
-test "${WASM_POSIX_DEP_NAME:?build through the package resolver}" = toywasm-core
-test "${WASM_POSIX_DEP_TARGET_ARCH:?}" = wasm32
+test "${KANDELO_DEP_NAME:?build through the package resolver}" = toywasm-core
+test "${KANDELO_DEP_TARGET_ARCH:?}" = wasm32
 work=$(kandelo_package_make_work_dir toywasm-core)
-out=${WASM_POSIX_DEP_OUT_DIR:?}
+out=${KANDELO_DEP_OUT_DIR:?}
 src="$work/source"
 build="$work/build"
 kandelo_package_stage_primary_source toywasm-core "$src" "$work"
@@ -21,13 +21,13 @@ export GIT_CEILING_DIRECTORIES="$work"
 cmake -S "$src" -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Kandelo \
     -DCMAKE_MODULE_PATH="$root/sdk/cmake" -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-    -DCMAKE_C_COMPILER="$(command -v wasm32posix-cc)" \
-    -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-    -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
+    -DCMAKE_C_COMPILER="$(command -v wasm32-kandelo-cc)" \
+    -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+    -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
     -DTOYWASM_ENABLE_WASM_THREADS=ON -DTOYWASM_USE_USER_SCHED=OFF \
     -DTOYWASM_ENABLE_WASI=OFF -DTOYWASM_USE_TAILCALL=OFF \
     -DTOYWASM_SORT_EXPORTS=OFF -DTOYWASM_BUILD_UNITTEST=OFF -DBUILD_TESTING=OFF
-cmake --build "$build" --target toywasm-lib-core --parallel "${WASM_POSIX_BUILD_JOBS:-2}"
+cmake --build "$build" --target toywasm-lib-core --parallel "${KANDELO_BUILD_JOBS:-2}"
 cmake --install "$build/lib" --prefix "$out"
 
 install -d "$out/lib/pkgconfig" "$out/share/licenses/toywasm-core"
@@ -39,7 +39,7 @@ includedir=\${prefix}/include/toywasm
 
 Name: toywasm-core
 Description: Portable WebAssembly interpreter core
-Version: $WASM_POSIX_DEP_VERSION
+Version: $KANDELO_DEP_VERSION
 Libs: -L\${libdir} -ltoywasm-core -pthread
 Cflags: -I\${includedir} -pthread -fshort-enums
 PCEOF

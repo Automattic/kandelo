@@ -37,14 +37,14 @@ export CARGO_NET_OFFLINE=true
 # does not carry it. rustcpp/build.rs reads the same variable the resolver
 # gives package builds.
 HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-if [ -z "${WASM_POSIX_DEP_LIBCXX_DIR:-}" ]; then
+if [ -z "${KANDELO_DEP_LIBCXX_DIR:-}" ]; then
     (cd "$REPO_ROOT" && cargo run -q -p xtask --target "$HOST_TARGET" -- \
         build-deps resolve libcxx >/dev/null)
-    WASM_POSIX_DEP_LIBCXX_DIR="$(cd "$REPO_ROOT" && cargo run -q -p xtask \
+    KANDELO_DEP_LIBCXX_DIR="$(cd "$REPO_ROOT" && cargo run -q -p xtask \
         --target "$HOST_TARGET" -- build-deps path libcxx)"
 fi
-export WASM_POSIX_DEP_LIBCXX_DIR
-LIBCXX="$WASM_POSIX_DEP_LIBCXX_DIR"
+export KANDELO_DEP_LIBCXX_DIR
+LIBCXX="$KANDELO_DEP_LIBCXX_DIR"
 
 # cargo does not track the sysroot's std, so a target directory from an
 # earlier sysroot would keep linking the old one; always start clean.
@@ -60,11 +60,11 @@ cargo cinstall --release \
     --prefix "$PREFIX" --libdir "$PREFIX/lib"
 cp "$PREFIX/lib/pkgconfig/kandelo_interop.pc" "$OUT/"
 
-wasm32posix-cc -O2 -I"$HERE" "$HERE/main.c" \
+wasm32-kandelo-cc -O2 -I"$HERE" "$HERE/main.c" \
     -L"$PREFIX/lib" -lkandelo_interop \
     -o "$OUT/c-calls-rust.wasm"
 # -fwasm-exceptions: main.cpp throws and catches a C++ exception.
-wasm32posix-c++ -O2 -fwasm-exceptions -I"$HERE" "$HERE/main.cpp" \
+wasm32-kandelo-c++ -O2 -fwasm-exceptions -I"$HERE" "$HERE/main.cpp" \
     -nostdinc++ -isystem "$LIBCXX/include/c++/v1" -L"$LIBCXX/lib" \
     -L"$PREFIX/lib" -lkandelo_interop -lc++ -lc++abi \
     -o "$OUT/cpp-calls-rust.wasm"

@@ -1,9 +1,9 @@
 //! What crosses the boundary to the owner of the computer: the entries of an
-//! offer, and the events ([`wasm_posix_shared::computer_request_wire::exchange`]).
+//! offer, and the events ([`kandelo_shared::computer_request_wire::exchange`]).
 
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::computer_request_wire::exchange as wire;
+use kandelo_shared::Errno;
+use kandelo_shared::computer_request_wire::exchange as wire;
 
 use super::activation::{ConsumerState, Failure, Mode};
 use super::batches::{EntryKind, MAX_DEPTH, MAX_METADATA_BYTES, NAME_MAX, Notification, Outcome, StagedEntry};

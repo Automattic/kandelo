@@ -9,7 +9,7 @@ extern crate alloc;
 use crate::lock::OfdId;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
-use wasm_posix_shared::{Errno, dri_owned::Packet};
+use kandelo_shared::{Errno, dri_owned::Packet};
 
 // Only logical BO capabilities own public-name custody. Pending work holds
 // storage separately: it must survive deletion without keeping the name live.
@@ -189,7 +189,7 @@ impl State {
 
 use crate::lock::AdvisoryLockManager;
 use crate::process::{HostIO, Process};
-use wasm_posix_shared::dri_owned as W;
+use kandelo_shared::dri_owned as W;
 
 fn read_packet(bytes: &[u8]) -> Result<Packet, Errno> {
     if bytes.len() != core::mem::size_of::<Packet>() {
@@ -290,7 +290,7 @@ fn validate_new(packet: &Packet) -> Result<(), Errno> {
                 && packet.request == 0
                 && packet.length == 0
                 && packet.flags
-                    & !(W::REUSE_EXACT | W::BORROW_ALIAS | wasm_posix_shared::flags::O_CLOEXEC)
+                    & !(W::REUSE_EXACT | W::BORROW_ALIAS | kandelo_shared::flags::O_CLOEXEC)
                     == 0 => {}
         _ => return Err(Errno::EINVAL),
     }
@@ -1030,7 +1030,7 @@ pub(crate) fn has_pending_mapping(proc: &Process) -> bool {
 }
 
 pub(crate) fn grouped_mapping_description(proc: &Process,
-    receipt: wasm_posix_shared::memory_group::ReceiptRecord, token: u32, transaction: u64,
+    receipt: kandelo_shared::memory_group::ReceiptRecord, token: u32, transaction: u64,
 ) -> Result<crate::group_memory_change::Description, Errno> {
     let index = proc.owned_resources.index(token, proc.pid, proc.exec_generation)?;
     let pending = proc.owned_resources.resources[index].receipt.as_ref().ok_or(Errno::ENOENT)?;
@@ -1042,7 +1042,7 @@ pub(crate) fn grouped_mapping_description(proc: &Process,
 }
 
 pub(crate) fn prepare_grouped_mapping_backing(proc: &mut Process,
-    receipt: wasm_posix_shared::memory_group::ReceiptRecord, token: u32, transaction: u64,
+    receipt: kandelo_shared::memory_group::ReceiptRecord, token: u32, transaction: u64,
 ) -> Result<(), Errno> {
     let index = proc.owned_resources.index(token, proc.pid, proc.exec_generation)?;
     let pending = proc.owned_resources.resources[index].receipt.as_mut().ok_or(Errno::ENOENT)?;

@@ -41,13 +41,13 @@ LLVM_BIN="$(find_llvm_bin)"
 # adopted it). An example is the first thing a reader copies, so it must show
 # the supported way to build, not a private one.
 #
-# Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+# Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves through
 # PATH and can pick up a different worktree's SDK.
 #
 # Deliberately NOT named CC. That name is already exported in the dev shell,
 # and bash keeps the export attribute when you assign to an exported name, so
 # the value would reach every child process this script starts.
-WASM32_CC="$REPO_ROOT/sdk/bin/wasm32posix-cc"
+WASM32_CC="$REPO_ROOT/sdk/bin/wasm32-kandelo-cc"
 
 if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     echo "Error: sysroot not found. Run scripts/build-musl.sh first." >&2

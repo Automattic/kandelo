@@ -4,7 +4,7 @@
 mod support;
 use fork_resume::{Program, Site};
 use support::{Fork, capture, engine, every_fork_position, fork_inside_generated_code, instrument};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmtime::{Error, Module, Result, bail, ensure, error::Context};
 
 /// A loop whose body forks from either arm of an `if`, through a callee with

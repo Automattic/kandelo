@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Kandelo's compact POSIX utility set for wasm32-posix-kernel.
+# Build Kandelo's compact POSIX utility set for Kandelo.
 # Output: packages/registry/posix-utils-lite/bin/<utility>.wasm
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -30,8 +30,8 @@ UTILITIES=(
   strings strip uncompress uudecode uuencode what xgettext
 )
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -40,19 +40,19 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 mkdir -p "$BIN_DIR"
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-  export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-  export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+  export KANDELO_INSTALL_LOCAL_MIRROR=0
+  export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 echo "==> Building posix-utils-lite multicall binary..."
-wasm32posix-cc \
+wasm32-kandelo-cc \
     -std=c11 \
     -D_POSIX_C_SOURCE=200809L \
     -O2 \

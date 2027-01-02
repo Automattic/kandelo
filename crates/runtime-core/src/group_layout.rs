@@ -1,6 +1,6 @@
 //! Kernel interpretation of the normal SDK grouped executable layout.
 use crate::thread_slots::TlsLayout;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 #[derive(Clone, Copy)]
 pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, tls: TlsLayout, pub(crate) psync: bool }
 impl Artifact {
@@ -10,7 +10,7 @@ impl Artifact {
             .and_then(|facts| facts.tls)
             .unwrap_or((0, 1));
         Ok(Self { minimum: declared.initial_pages, maximum: declared.maximum_pages,
-            heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(wasm_posix_shared::process_memory::FALLBACK_BRK_BASE)),
+            heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(kandelo_shared::process_memory::FALLBACK_BRK_BASE)),
             slots: wasm_artifact::read_thread_slot_declaration(bytes),
             tls: TlsLayout::new(length, alignment).map_err(|_| Errno::ENOEXEC)?,
             psync: wasm_artifact::program_extensions::declares_psync(bytes) })
@@ -23,7 +23,7 @@ const PAGE: u64 = 65536;
 pub(crate) struct Layout(pub(crate) [u64; 14], pub(crate) TlsLayout);
 impl Layout {
     pub(crate) fn configured(artifact: Artifact, ceiling: u32, default_slots: u32) -> Result<Self, Errno> {
-        use wasm_posix_shared::process_memory as M;
+        use kandelo_shared::process_memory as M;
         let maximum = artifact.maximum.min(ceiling).min(crate::process_layout::MOST_PAGES);
         let minimum = artifact.minimum.max(M::DEFAULT_INITIAL_PAGES);
         let crate::process_layout::ControlArea { first_page: base, channel_page, end_page: end } =
@@ -54,7 +54,7 @@ impl Layout {
 #[cfg(test)]
 impl Layout {
     pub(crate) fn artifact(bytes: &[u8], ceiling: u32) -> Result<Self, Errno> {
-        Self::configured(Artifact::read(bytes)?, ceiling, wasm_posix_shared::process_memory::DEFAULT_THREAD_SLOTS)
+        Self::configured(Artifact::read(bytes)?, ceiling, kandelo_shared::process_memory::DEFAULT_THREAD_SLOTS)
     }
 }
 

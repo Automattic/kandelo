@@ -6,7 +6,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 
 const root = join(__dirname, "../..");
-const wasm64 = process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64posix";
+const wasm64 = process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64-kandelo";
 const fixtureDir = join(root, ".scratch", wasm64 ? "dynsym-wasm64" : "");
 
 

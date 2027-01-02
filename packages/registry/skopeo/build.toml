@@ -8,7 +8,7 @@ inputs = [
   "scripts/install-local-binary.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
-  "sdk/bin/wasm32posix-go",
+  "sdk/bin/wasm32-kandelo-go",
   "sdk/go/generated",
   "sdk/go/patches",
   "sdk/go/x-sys",

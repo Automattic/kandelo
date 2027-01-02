@@ -11,8 +11,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi::{self, HostEnvImportKind};
-use wasm_posix_program_abi::program_extensions::memory_group_v3 as memory_group;
+use kandelo_program_abi::abi::{self, HostEnvImportKind};
+use kandelo_program_abi::program_extensions::memory_group_v3 as memory_group;
 
 use crate::facts::{ArtifactFacts, DescriptorKind};
 

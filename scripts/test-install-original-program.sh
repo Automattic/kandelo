@@ -7,19 +7,19 @@ trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/sources" "$work/output" "$work/store"
 
 bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" --help >/dev/null
-export WASM_POSIX_FORK_INSTRUMENT="$REPO_ROOT/tools/bin/wasm-fork-instrument"
+export KANDELO_FORK_INSTRUMENT="$REPO_ROOT/tools/bin/wasm-fork-instrument"
 for tool in rustc cargo; do
     printf '#!/usr/bin/env bash\nprintf "unexpected tool lookup\\n" >>"$ORIGINAL_TOOL_PROBE"\nexit 97\n' >"$work/bin/$tool"
     chmod +x "$work/bin/$tool"
 done
 export ORIGINAL_TOOL_PROBE="$work/tool-probe"
 export PATH="$work/bin:$PATH"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
-export WASM_POSIX_DEP_OUT_DIR="$work/output"
-export WASM_POSIX_BUILD_ORIGINAL_STORE="$work/store"
-export WASM_POSIX_DEP_TARGET_ARCH=wasm32
-export WASM_POSIX_DEP_NAME=fixture
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_DEP_OUT_DIR="$work/output"
+export KANDELO_BUILD_ORIGINAL_STORE="$work/store"
+export KANDELO_DEP_TARGET_ARCH=wasm32
+export KANDELO_DEP_NAME=fixture
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 
 fail() {
@@ -28,7 +28,7 @@ fail() {
 }
 
 declare_output() {
-    export WASM_POSIX_INSTALL_OUTPUT_METADATA="[{\"source_artifact\":\"$1.wasm\",\"mirror_path\":\"$1.wasm\",\"fork_instrumentation\":\"auto\",\"original_wasm\":\"originals/$1.wasm\"}]"
+    export KANDELO_INSTALL_OUTPUT_METADATA="[{\"source_artifact\":\"$1.wasm\",\"mirror_path\":\"$1.wasm\",\"fork_instrumentation\":\"auto\",\"original_wasm\":\"originals/$1.wasm\"}]"
 }
 
 cat >"$work/fork.wat" <<'WAT'
@@ -50,7 +50,7 @@ cmp "$work/expected-original" "$work/output/originals/app.wasm"
     --verify-original "$work/output/originals/app.wasm"
 [ ! -x "$work/output/originals/app.wasm" ] || fail "raw companion is executable"
 
-export WASM_POSIX_INSTALL_OUTPUT_METADATA='[
+export KANDELO_INSTALL_OUTPUT_METADATA='[
   {"source_artifact":"profiled.wasm","mirror_path":"profiled.wasm","fork_instrumentation":"auto","fork_pre_optimize":"Oz","original_wasm":"originals/profiled.wasm"},
   {"source_artifact":"strict.wasm","mirror_path":"strict.wasm","fork_instrumentation":"auto","fork_require_facts":true}
 ]'
@@ -117,7 +117,7 @@ grep -a -q 'kandelo\.kept' "$work/output/debug.wasm" || fail "dropped a section 
 declare_output missing
 mkdir "$work/empty-store"
 printf 'keep previous executable\n' >"$work/output/missing.wasm"
-if WASM_POSIX_BUILD_ORIGINAL_STORE="$work/empty-store" \
+if KANDELO_BUILD_ORIGINAL_STORE="$work/empty-store" \
     install_local_binary fixture "$work/sources/renamed" missing.wasm; then
     fail "installed prepared program with no original"
 fi
@@ -129,7 +129,7 @@ reference="$("$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/sources/ren
 IFS=$'\t' read -r length digest <<<"$reference"
 mkdir -p "$work/corrupt-store/originals"
 printf 'corrupt original\n' >"$work/corrupt-store/originals/$digest.wasm"
-if WASM_POSIX_BUILD_ORIGINAL_STORE="$work/corrupt-store" \
+if KANDELO_BUILD_ORIGINAL_STORE="$work/corrupt-store" \
     install_local_binary fixture "$work/sources/renamed" corrupt.wasm; then
     fail "accepted corrupt original"
 fi
@@ -148,7 +148,7 @@ chmod 0444 "$work/store/originals/$digest.wasm"
 declare_output escape
 mkdir "$work/symlink-output" "$work/outside"
 ln -s "$work/outside" "$work/symlink-output/originals"
-if WASM_POSIX_DEP_OUT_DIR="$work/symlink-output" \
+if KANDELO_DEP_OUT_DIR="$work/symlink-output" \
     install_local_binary fixture "$work/sources/renamed" escape.wasm; then
     fail "followed companion destination symlink"
 fi
@@ -156,17 +156,17 @@ fi
 [ ! -e "$work/symlink-output/escape.wasm" ] || fail "published after companion refusal"
 
 declare_output wrong-package
-if WASM_POSIX_DEP_NAME=other install_local_binary fixture "$work/sources/renamed" wrong-package.wasm; then
+if KANDELO_DEP_NAME=other install_local_binary fixture "$work/sources/renamed" wrong-package.wasm; then
     fail "accepted metadata from a different package"
 fi
 [ ! -e "$work/output/wrong-package.wasm" ] || fail "published from wrong-package metadata"
 
-export WASM_POSIX_INSTALL_OUTPUT_METADATA='[{"source_artifact":"dash.wasm","mirror_path":"dash.wasm","fork_instrumentation":"auto","original_wasm":"-"}]'
+export KANDELO_INSTALL_OUTPUT_METADATA='[{"source_artifact":"dash.wasm","mirror_path":"dash.wasm","fork_instrumentation":"auto","original_wasm":"-"}]'
 install_local_binary fixture "$work/sources/renamed" dash.wasm
 cmp "$work/expected-original" "$work/output/-"
 
 declare_output ambiguous
-export WASM_POSIX_INSTALL_OUTPUT_METADATA='[{"source_artifact":"one/app.wasm"},{"source_artifact":"two/app.wasm"}]'
+export KANDELO_INSTALL_OUTPUT_METADATA='[{"source_artifact":"one/app.wasm"},{"source_artifact":"two/app.wasm"}]'
 if install_local_binary fixture "$work/sources/renamed" app.wasm; then
     fail "accepted ambiguous output declaration"
 fi

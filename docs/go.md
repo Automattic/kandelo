@@ -25,7 +25,7 @@ git submodule update --init --recursive
 scripts/dev-shell.sh scripts/setup-kandelo-go.sh "$PWD/.scratch/go-sdk"
 scripts/dev-shell.sh bash
 export KANDELO_GO_ROOT="$PWD/.scratch/go-sdk/go"
-wasm32posix-go version
+wasm32-kandelo-go version
 ```
 
 The setup command expects a new directory. Use its printed
@@ -37,7 +37,7 @@ In the same shell, save the repository path and create a module:
 repo="$PWD"
 mkdir -p "$repo/.scratch/go-example"
 cd "$repo/.scratch/go-example"
-wasm32posix-go mod init example.com/hello
+wasm32-kandelo-go mod init example.com/hello
 cat > main.go <<'GO'
 package main
 
@@ -45,7 +45,7 @@ import "fmt"
 
 func main() { fmt.Println("Hello, Kandelo") }
 GO
-wasm32posix-go build -trimpath -o hello.wasm .
+wasm32-kandelo-go build -trimpath -o hello.wasm .
 cd "$repo"
 ```
 
@@ -241,10 +241,10 @@ and run the same executable on all four hosts:
 
 ```sh
 ./run.sh prepare-browser
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
 export KANDELO_GO_SDK_PROBE="$PWD/.scratch/go-sdk-probe.wasm"
-(cd tests/go/sdk-probe && wasm32posix-go build -trimpath -o "$KANDELO_GO_SDK_PROBE" .)
+(cd tests/go/sdk-probe && wasm32-kandelo-go build -trimpath -o "$KANDELO_GO_SDK_PROBE" .)
 (cd host && npx vitest run test/go-sdk.test.ts)
 (cd apps/browser-demos && npx playwright test test/go-sdk.spec.ts \
     --project=chromium --project=firefox --project=webkit --workers=1)

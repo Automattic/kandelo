@@ -50,5 +50,5 @@ fn a_file_that_has_just_changed_has_no_version_yet() {
 #[test]
 fn only_a_regular_file_the_host_identifies_has_a_version() {
     assert_eq!(version(file(0, 60)), None);
-    assert_eq!(version(WasmStat { st_mode: wasm_posix_shared::mode::S_IFDIR, ..file(4, 60) }), None);
+    assert_eq!(version(WasmStat { st_mode: kandelo_shared::mode::S_IFDIR, ..file(4, 60) }), None);
 }

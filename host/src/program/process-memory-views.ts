@@ -56,7 +56,7 @@ export function fillProcessBytes(memory: ProcessMemorySource, address: number, l
   fillMemoryBytes(memory, address, length, value, buffer);
 }
 /** Prepare a thread's channel before the thread uses it: clear it, and store
- * its address in its retirement word (`wasm_posix_shared::retirement`). On
+ * its address in its retirement word (`kandelo_shared::retirement`). On
  * JavaScriptCore a program traps at its first loop without the address.
  *
  * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only the address is for

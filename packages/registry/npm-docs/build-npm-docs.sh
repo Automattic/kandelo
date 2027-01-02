@@ -17,9 +17,9 @@ source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
-SRC="${WASM_POSIX_DEP_SOURCE_DIR:?}/deps/npm"
+SRC="${KANDELO_DEP_SOURCE_DIR:?}/deps/npm"
 actual_version="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SRC/package.json")"
-[ "$actual_version" = "${WASM_POSIX_DEP_VERSION:?}" ] || { echo "build-npm-docs: version differs from bundled npm" >&2; exit 1; }
+[ "$actual_version" = "${KANDELO_DEP_VERSION:?}" ] || { echo "build-npm-docs: version differs from bundled npm" >&2; exit 1; }
 
 man_dir="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["directories"]["man"])' "$SRC/package.json")"
 [ "$man_dir" = "./man" ] || { echo "build-npm-docs: npm's man directory is now $man_dir" >&2; exit 1; }

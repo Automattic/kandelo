@@ -81,7 +81,7 @@ fn a_loss_waits_for_the_readbacks_before_it() {
 
 #[test]
 fn a_readback_that_fits_no_submission_stops_the_worker() {
-    use wasm_posix_shared::device_notice_wire::{GPU_WORKER_STOP, KIND_GPU_WORKER};
+    use kandelo_shared::device_notice_wire::{GPU_WORKER_STOP, KIND_GPU_WORKER};
     let bad: [fn(u32, u64) -> Readback; 9] = [
         |c, s| readback(0, c, s, 0, PAGE + 1),
         |c, s| readback(0, c, s, PAGE - 4, 5),

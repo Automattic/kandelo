@@ -22,8 +22,8 @@ pub mod process_layout;
 
 // The program ABI is owned separately so host-only edits do not rebuild
 // fork-instrumented programs. Keep the Rust API stable for existing callers.
-pub use wasm_posix_program_abi::ABI_VERSION;
-pub use wasm_posix_program_abi::program_extensions;
+pub use kandelo_program_abi::ABI_VERSION;
+pub use kandelo_program_abi::program_extensions;
 
 /// Byte width of Kandelo's Linux-compatible kernel CPU-affinity mask.
 ///
@@ -3308,8 +3308,8 @@ pub mod process_memory {
 
     /// Export name of the process-wasm constant-return function that declares
     /// the requested concurrent pthread limit.
-    pub const THREAD_SLOT_DECL_EXPORT: &str = wasm_posix_program_abi::abi::THREAD_SLOT_DECL_EXPORT;
-    pub const THREAD_START_EXPORT: &str = wasm_posix_program_abi::abi::THREAD_START_EXPORT;
+    pub const THREAD_SLOT_DECL_EXPORT: &str = kandelo_program_abi::abi::THREAD_SLOT_DECL_EXPORT;
+    pub const THREAD_START_EXPORT: &str = kandelo_program_abi::abi::THREAD_START_EXPORT;
 
     /// Legacy kernel MemoryManager::MMAP_BASE. Compact hosts override this
     /// per process but still expose the legacy boundary for compatibility.
@@ -3367,7 +3367,7 @@ pub mod process_memory {
 /// Any addition, removal, or value change in this module is, by definition,
 /// an ABI change and requires bumping [`ABI_VERSION`].
 pub mod abi {
-    pub use wasm_posix_program_abi::abi::*;
+    pub use kandelo_program_abi::abi::*;
 
     /// Engine observations with enough information to describe a failed indirect call.
     /// A zero trap on `kernel_mark_process_failed` carries only the cause.
@@ -5278,7 +5278,7 @@ pub mod abi {
 /// Linux fbdev ABI constants and marshalled structs.
 ///
 /// These mirror what musl exposes via `<linux/fb.h>` to programs built with
-/// `wasm32posix-cc`. Field order, sizes, and offsets must match the Linux
+/// `wasm32-kandelo-cc`. Field order, sizes, and offsets must match the Linux
 /// ABI exactly: any change here is a binary-level break and requires
 /// bumping [`ABI_VERSION`] (see crate root) and updating
 /// `abi/snapshot.json` in the same commit.
@@ -5352,7 +5352,7 @@ pub mod fbdev {
     /// and `mmio_start`. fbDOOM only reads `id`, `smem_len`, `line_length`,
     /// `type`, and `visual` — we report 0 for the address-shaped fields,
     /// keeping the struct 32-bit-flavoured to match what musl's
-    /// `<linux/fb.h>` exposes to user-space programs built with `wasm32posix-cc`.
+    /// `<linux/fb.h>` exposes to user-space programs built with `wasm32-kandelo-cc`.
     /// The trailing `_pad_to_80` aligns this to the 80-byte size that musl
     /// programs (and the kernel ABI snapshot) expect.
     #[derive(Debug, Clone, Copy, Default)]

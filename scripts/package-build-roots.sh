@@ -8,7 +8,7 @@
 kandelo_package_load_source_metadata() {
     local recipe_dir="$1" metadata value variable index
     local -a fields
-    metadata="$(mktemp "${WASM_POSIX_DEP_WORK_DIR:-${TMPDIR:-/tmp}}/kandelo-source-metadata.XXXXXX")" || return
+    metadata="$(mktemp "${KANDELO_DEP_WORK_DIR:-${TMPDIR:-/tmp}}/kandelo-source-metadata.XXXXXX")" || return
     if ! python3 "$(dirname "${BASH_SOURCE[0]}")/package-source-metadata.py" \
         "$recipe_dir/package.toml" > "$metadata"; then
         rm -f "$metadata"
@@ -18,7 +18,7 @@ kandelo_package_load_source_metadata() {
     rm -f "$metadata"
     [ "${#fields[@]}" -eq 3 ] || return 2
     index=0
-    for variable in WASM_POSIX_DEP_VERSION WASM_POSIX_DEP_SOURCE_URL WASM_POSIX_DEP_SOURCE_SHA256; do
+    for variable in KANDELO_DEP_VERSION KANDELO_DEP_SOURCE_URL KANDELO_DEP_SOURCE_SHA256; do
         value="${fields[$index]}"
         if [ -n "${!variable:-}" ] && [ "${!variable}" != "$value" ]; then
             echo "ERROR: $variable disagrees with $recipe_dir/package.toml" >&2
@@ -26,15 +26,15 @@ kandelo_package_load_source_metadata() {
         fi
         index=$((index + 1))
     done
-    WASM_POSIX_DEP_VERSION="${fields[0]}"
-    WASM_POSIX_DEP_SOURCE_URL="${fields[1]}"
-    WASM_POSIX_DEP_SOURCE_SHA256="${fields[2]}"
+    KANDELO_DEP_VERSION="${fields[0]}"
+    KANDELO_DEP_SOURCE_URL="${fields[1]}"
+    KANDELO_DEP_SOURCE_SHA256="${fields[2]}"
 }
 
 # Allocate disposable scratch beneath the caller root, never an unrelated /tmp
 # root. Recipes may remove this child on exit without removing caller inputs.
 kandelo_package_make_work_dir() {
-    local label="$1" root="${WASM_POSIX_DEP_WORK_DIR:-${TMPDIR:-/tmp}}"
+    local label="$1" root="${KANDELO_DEP_WORK_DIR:-${TMPDIR:-/tmp}}"
     root="$(kandelo_package_require_existing_real_dir work "$root")" || return
     mktemp -d "$root/kandelo-$label.XXXXXX"
 }
@@ -44,40 +44,40 @@ kandelo_package_make_work_dir() {
 # verified inputs simply because it already exists.
 kandelo_package_stage_primary_source() {
     local label="$1" dest="$2" root="$3" source_root
-    root="${WASM_POSIX_DEP_WORK_DIR:-$root}"
+    root="${KANDELO_DEP_WORK_DIR:-$root}"
     root="$(kandelo_package_require_existing_real_dir work "$root")" || return
     dest="$(kandelo_package_require_real_dir destination "$dest")" || return
     case "$dest/" in
         "$root/"?*) ;;
         *) echo "ERROR: primary source must be below work root: $dest" >&2; return 2 ;;
     esac
-    if [ -n "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
-        source_root="$(kandelo_package_require_existing_real_dir source "$WASM_POSIX_DEP_SOURCE_DIR")" || return
+    if [ -n "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
+        source_root="$(kandelo_package_require_existing_real_dir source "$KANDELO_DEP_SOURCE_DIR")" || return
         kandelo_package_require_disjoint_paths source "$source_root" destination "$dest" || return
     fi
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        kandelo_package_require_disjoint_paths output "$WASM_POSIX_DEP_OUT_DIR" destination "$dest" || return
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        kandelo_package_require_disjoint_paths output "$KANDELO_DEP_OUT_DIR" destination "$dest" || return
     fi
     if [ -d "$dest" ]; then
         echo "==> Replacing private source tree: $dest" >&2
         kandelo_package_remove_private_tree "$dest" || return
     fi
     kandelo_package_stage_verified_source "$label" "$dest" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-        "$WASM_POSIX_DEP_SOURCE_SHA256" "$root"
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+        "$KANDELO_DEP_SOURCE_SHA256" "$root"
 }
 
 # Auxiliary sources are normal direct source-kind dependencies, not network
 # downloads hidden inside compilation. Standalone recipes ask the same resolver.
 kandelo_package_stage_source_dependency() {
     local package="$1" dest="$2" work="$3" source_root host_target
-    work="$(kandelo_package_require_existing_real_dir work "${WASM_POSIX_DEP_WORK_DIR:-$work}")" || return
+    work="$(kandelo_package_require_existing_real_dir work "${KANDELO_DEP_WORK_DIR:-$work}")" || return
     dest="$(kandelo_package_require_real_dir destination "$dest")" || return
     case "$dest/" in
         "$work/"?*) ;;
         *) echo "ERROR: source dependency must be below work root: $dest" >&2; return 2 ;;
     esac
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = source-only-v1 ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = source-only-v1 ]; then
         source_root="$(kandelo_package_source_dependency_dir "$package")" || return
     else
         source_root="$(kandelo_package_source_dependency_dir "$package" 2>/dev/null || true)"
@@ -87,8 +87,8 @@ kandelo_package_stage_source_dependency() {
         fi
     fi
     kandelo_package_require_disjoint_paths source "$source_root" destination "$dest" || return
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        kandelo_package_require_disjoint_paths output "$WASM_POSIX_DEP_OUT_DIR" destination "$dest" || return
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        kandelo_package_require_disjoint_paths output "$KANDELO_DEP_OUT_DIR" destination "$dest" || return
     fi
     if [ -d "$dest" ]; then
         kandelo_package_remove_private_tree "$dest" || return
@@ -96,7 +96,7 @@ kandelo_package_stage_source_dependency() {
     # Do not pass the primary source-only identity to an auxiliary-source copy.
     # The resolver already verified and sealed this direct dependency separately.
     (
-        unset WASM_POSIX_RESOLUTION_POLICY
+        unset KANDELO_RESOLUTION_POLICY
         kandelo_package_stage_verified_source "$package" "$dest" "$source_root" "" "" "$work"
     )
 }
@@ -166,7 +166,7 @@ kandelo_package_source_dependency_dir() {
         return 2
     fi
 
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
         dependency_key="K_$(
             LC_ALL=C printf '%s' "$package_name" |
                 od -An -v -tx1 |
@@ -180,7 +180,7 @@ kandelo_package_source_dependency_dir() {
                 tr '[:lower:]' '[:upper:]'
         )"
     fi
-    variable="WASM_POSIX_DEP_${dependency_key}_SRC_DIR"
+    variable="KANDELO_DEP_${dependency_key}_SRC_DIR"
 
     value="$(printenv "$variable" 2>/dev/null || true)"
     if [ -z "$value" ]; then
@@ -274,11 +274,11 @@ kandelo_package_prepare_private_sysroot() {
 
     kandelo_package_require_stable_projection_id \
         "private sysroot label" "$label" || return
-    work_candidate="${WASM_POSIX_DEP_WORK_DIR:-}"
+    work_candidate="${KANDELO_DEP_WORK_DIR:-}"
     work_root="$(kandelo_package_require_existing_real_dir \
-        WASM_POSIX_DEP_WORK_DIR "$work_candidate")" || return
+        KANDELO_DEP_WORK_DIR "$work_candidate")" || return
     if [ "$work_root" != "$work_candidate" ]; then
-        echo "ERROR: WASM_POSIX_DEP_WORK_DIR must use its canonical path: $work_candidate" >&2
+        echo "ERROR: KANDELO_DEP_WORK_DIR must use its canonical path: $work_candidate" >&2
         return 2
     fi
     sdk_root="$(kandelo_package_require_existing_real_dir \
@@ -291,42 +291,42 @@ kandelo_package_prepare_private_sysroot() {
         "private sysroot SDK seed" "$sdk_root" || return
     kandelo_package_require_disjoint_paths \
         "private sysroot SDK seed" "$sdk_root" \
-        WASM_POSIX_DEP_WORK_DIR "$work_root" || return
+        KANDELO_DEP_WORK_DIR "$work_root" || return
 
     source_root=""
-    if [ -n "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
+    if [ -n "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
         source_root="$(kandelo_package_require_existing_real_dir \
-            WASM_POSIX_DEP_SOURCE_DIR "$WASM_POSIX_DEP_SOURCE_DIR")" || return
-        if [ "$source_root" != "$WASM_POSIX_DEP_SOURCE_DIR" ]; then
-            echo "ERROR: WASM_POSIX_DEP_SOURCE_DIR must use its canonical path: $WASM_POSIX_DEP_SOURCE_DIR" >&2
+            KANDELO_DEP_SOURCE_DIR "$KANDELO_DEP_SOURCE_DIR")" || return
+        if [ "$source_root" != "$KANDELO_DEP_SOURCE_DIR" ]; then
+            echo "ERROR: KANDELO_DEP_SOURCE_DIR must use its canonical path: $KANDELO_DEP_SOURCE_DIR" >&2
             return 2
         fi
         kandelo_package_require_disjoint_paths \
-            WASM_POSIX_DEP_WORK_DIR "$work_root" \
-            WASM_POSIX_DEP_SOURCE_DIR "$source_root" || return
+            KANDELO_DEP_WORK_DIR "$work_root" \
+            KANDELO_DEP_SOURCE_DIR "$source_root" || return
         kandelo_package_require_disjoint_paths \
             "private sysroot SDK seed" "$sdk_root" \
-            WASM_POSIX_DEP_SOURCE_DIR "$source_root" || return
+            KANDELO_DEP_SOURCE_DIR "$source_root" || return
     fi
     output_root=""
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
         output_root="$(kandelo_package_require_existing_real_dir \
-            WASM_POSIX_DEP_OUT_DIR "$WASM_POSIX_DEP_OUT_DIR")" || return
-        if [ "$output_root" != "$WASM_POSIX_DEP_OUT_DIR" ]; then
-            echo "ERROR: WASM_POSIX_DEP_OUT_DIR must use its canonical path: $WASM_POSIX_DEP_OUT_DIR" >&2
+            KANDELO_DEP_OUT_DIR "$KANDELO_DEP_OUT_DIR")" || return
+        if [ "$output_root" != "$KANDELO_DEP_OUT_DIR" ]; then
+            echo "ERROR: KANDELO_DEP_OUT_DIR must use its canonical path: $KANDELO_DEP_OUT_DIR" >&2
             return 2
         fi
         kandelo_package_require_disjoint_paths \
-            WASM_POSIX_DEP_WORK_DIR "$work_root" \
-            WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+            KANDELO_DEP_WORK_DIR "$work_root" \
+            KANDELO_DEP_OUT_DIR "$output_root" || return
         if [ -n "$source_root" ]; then
             kandelo_package_require_disjoint_paths \
-                WASM_POSIX_DEP_SOURCE_DIR "$source_root" \
-                WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+                KANDELO_DEP_SOURCE_DIR "$source_root" \
+                KANDELO_DEP_OUT_DIR "$output_root" || return
         fi
         kandelo_package_require_disjoint_paths \
             "private sysroot SDK seed" "$sdk_root" \
-            WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+            KANDELO_DEP_OUT_DIR "$output_root" || return
     fi
 
     for dependency_name in "$@"; do
@@ -342,7 +342,7 @@ kandelo_package_prepare_private_sysroot() {
             LC_ALL=C printf '%s' "$dependency_key" |
                 tr '[:lower:]' '[:upper:]'
         )"
-        dependency_variable="WASM_POSIX_DEP_${dependency_key}_DIR"
+        dependency_variable="KANDELO_DEP_${dependency_key}_DIR"
         dependency_root="$(printenv "$dependency_variable" 2>/dev/null || true)"
         if [ -z "$dependency_root" ]; then
             echo "ERROR: private sysroot dependency variable $dependency_variable is empty or unset" >&2
@@ -358,19 +358,19 @@ kandelo_package_prepare_private_sysroot() {
             "private sysroot dependency $dependency_name" "$dependency_root" || return
         kandelo_package_require_disjoint_paths \
             "private sysroot dependency $dependency_name" "$dependency_root" \
-            WASM_POSIX_DEP_WORK_DIR "$work_root" || return
+            KANDELO_DEP_WORK_DIR "$work_root" || return
         kandelo_package_require_disjoint_paths \
             "private sysroot dependency $dependency_name" "$dependency_root" \
             "private sysroot SDK seed" "$sdk_root" || return
         if [ -n "$source_root" ]; then
             kandelo_package_require_disjoint_paths \
                 "private sysroot dependency $dependency_name" "$dependency_root" \
-                WASM_POSIX_DEP_SOURCE_DIR "$source_root" || return
+                KANDELO_DEP_SOURCE_DIR "$source_root" || return
         fi
         if [ -n "$output_root" ]; then
             kandelo_package_require_disjoint_paths \
                 "private sysroot dependency $dependency_name" "$dependency_root" \
-                WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+                KANDELO_DEP_OUT_DIR "$output_root" || return
         fi
         for previous_root in "${dependency_roots[@]}"; do
             kandelo_package_require_disjoint_paths \
@@ -422,8 +422,8 @@ kandelo_package_vfs_projection_requested() {
     kandelo_package_require_stable_projection_id \
         "VFS product package" "${KANDELO_VFS_PRODUCT_PACKAGE:-}" || return
     kandelo_package_require_stable_projection_id \
-        "resolver package" "${WASM_POSIX_DEP_NAME:-}" || return
-    if [ "$KANDELO_VFS_PRODUCT_PACKAGE" != "$WASM_POSIX_DEP_NAME" ]; then
+        "resolver package" "${KANDELO_DEP_NAME:-}" || return
+    if [ "$KANDELO_VFS_PRODUCT_PACKAGE" != "$KANDELO_DEP_NAME" ]; then
         return 1
     fi
     if [ "${#selected}" -gt 8192 ] || \
@@ -591,15 +591,15 @@ kandelo_package_project_requested_vfs_source_role() {
 
 kandelo_package_require_source_disjoint_from_build_roots() {
     local source_root="$1" work_root output_root
-    if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-        work_root="$(kandelo_package_require_existing_real_dir work "$WASM_POSIX_DEP_WORK_DIR")" || return
-        kandelo_package_require_disjoint_paths WASM_POSIX_DEP_SOURCE_DIR "$source_root" \
-            WASM_POSIX_DEP_WORK_DIR "$work_root" || return
+    if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+        work_root="$(kandelo_package_require_existing_real_dir work "$KANDELO_DEP_WORK_DIR")" || return
+        kandelo_package_require_disjoint_paths KANDELO_DEP_SOURCE_DIR "$source_root" \
+            KANDELO_DEP_WORK_DIR "$work_root" || return
     fi
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        output_root="$(kandelo_package_require_existing_real_dir output "$WASM_POSIX_DEP_OUT_DIR")" || return
-        kandelo_package_require_disjoint_paths WASM_POSIX_DEP_SOURCE_DIR "$source_root" \
-            WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        output_root="$(kandelo_package_require_existing_real_dir output "$KANDELO_DEP_OUT_DIR")" || return
+        kandelo_package_require_disjoint_paths KANDELO_DEP_SOURCE_DIR "$source_root" \
+            KANDELO_DEP_OUT_DIR "$output_root" || return
     fi
 }
 
@@ -607,15 +607,15 @@ kandelo_package_require_source_disjoint_from_build_roots() {
 #
 # Select the caller-owned work and output roots and the target architecture.
 # The recipe lists every architecture it builds (wasm32, wasm64); the
-# resolver's WASM_POSIX_DEP_TARGET_ARCH picks one, and a standalone run takes
+# resolver's KANDELO_DEP_TARGET_ARCH picks one, and a standalone run takes
 # the first listed. Everything arch-specific is derived from that one value
 # so a recipe does not hard-code wasm32 tool names, cross files, or sysroots:
 #
 #   KANDELO_PACKAGE_TARGET_ARCH       wasm32 | wasm64
-#   KANDELO_PACKAGE_SDK_TARGET        wasm32posix | wasm64posix (SDK tool
+#   KANDELO_PACKAGE_SDK_TARGET        wasm32-kandelo | wasm64-kandelo (SDK tool
 #                                     prefix: "$KANDELO_PACKAGE_SDK_TARGET-cc")
 #   KANDELO_PACKAGE_MESON_CROSS_FILE  sdk/meson/<sdk-target>.ini
-#   KANDELO_PACKAGE_SYSROOT           WASM_POSIX_SYSROOT when set, else this
+#   KANDELO_PACKAGE_SYSROOT           KANDELO_SYSROOT when set, else this
 #                                     checkout's sysroot or sysroot64 (the
 #                                     same choice the SDK driver makes)
 #
@@ -639,9 +639,9 @@ kandelo_package_prepare_build_roots() {
                 ;;
         esac
     done
-    local target_arch="${WASM_POSIX_DEP_TARGET_ARCH:-${supported_arches[0]}}"
-    local work_candidate="${WASM_POSIX_DEP_WORK_DIR:-$direct_work_dir}"
-    local out_candidate="${WASM_POSIX_DEP_OUT_DIR:-}"
+    local target_arch="${KANDELO_DEP_TARGET_ARCH:-${supported_arches[0]}}"
+    local work_candidate="${KANDELO_DEP_WORK_DIR:-$direct_work_dir}"
+    local out_candidate="${KANDELO_DEP_OUT_DIR:-}"
 
     unset KANDELO_PACKAGE_TARGET_ARCH KANDELO_PACKAGE_SDK_TARGET \
         KANDELO_PACKAGE_MESON_CROSS_FILE KANDELO_PACKAGE_SYSROOT
@@ -659,69 +659,69 @@ kandelo_package_prepare_build_roots() {
     fi
 
     local caller_source_root=""
-    if [ -n "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
+    if [ -n "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
         caller_source_root="$(kandelo_package_require_existing_real_dir \
-            WASM_POSIX_DEP_SOURCE_DIR "$WASM_POSIX_DEP_SOURCE_DIR")" || return
+            KANDELO_DEP_SOURCE_DIR "$KANDELO_DEP_SOURCE_DIR")" || return
     fi
 
     KANDELO_PACKAGE_WORK_DIR="$(
-        kandelo_package_require_real_dir WASM_POSIX_DEP_WORK_DIR "$work_candidate"
+        kandelo_package_require_real_dir KANDELO_DEP_WORK_DIR "$work_candidate"
     )" || return
     if [ -n "$caller_source_root" ]; then
-        kandelo_package_require_disjoint_paths WASM_POSIX_DEP_SOURCE_DIR \
-            "$caller_source_root" WASM_POSIX_DEP_WORK_DIR \
+        kandelo_package_require_disjoint_paths KANDELO_DEP_SOURCE_DIR \
+            "$caller_source_root" KANDELO_DEP_WORK_DIR \
             "$KANDELO_PACKAGE_WORK_DIR" || return
     fi
     mkdir -p "$KANDELO_PACKAGE_WORK_DIR"
-    if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-        WASM_POSIX_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
-        export WASM_POSIX_DEP_WORK_DIR
+    if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+        KANDELO_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
+        export KANDELO_DEP_WORK_DIR
     fi
     KANDELO_PACKAGE_OUT_DIR=""
     if [ -n "$out_candidate" ]; then
         KANDELO_PACKAGE_OUT_DIR="$(
-            kandelo_package_require_real_dir WASM_POSIX_DEP_OUT_DIR "$out_candidate"
+            kandelo_package_require_real_dir KANDELO_DEP_OUT_DIR "$out_candidate"
         )" || return
         if [ -n "$caller_source_root" ]; then
-            kandelo_package_require_disjoint_paths WASM_POSIX_DEP_SOURCE_DIR \
-                "$caller_source_root" WASM_POSIX_DEP_OUT_DIR \
+            kandelo_package_require_disjoint_paths KANDELO_DEP_SOURCE_DIR \
+                "$caller_source_root" KANDELO_DEP_OUT_DIR \
                 "$KANDELO_PACKAGE_OUT_DIR" || return
         fi
         # Work products must not be swept into the package output, and output
         # installation must not mutate work state. Isolated build callers use
         # sibling roots beneath a shared buildpath.
-        if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-            kandelo_package_require_disjoint_paths WASM_POSIX_DEP_WORK_DIR \
-                "$KANDELO_PACKAGE_WORK_DIR" WASM_POSIX_DEP_OUT_DIR \
+        if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+            kandelo_package_require_disjoint_paths KANDELO_DEP_WORK_DIR \
+                "$KANDELO_PACKAGE_WORK_DIR" KANDELO_DEP_OUT_DIR \
                 "$KANDELO_PACKAGE_OUT_DIR" || return
         fi
         mkdir -p "$KANDELO_PACKAGE_OUT_DIR"
-        WASM_POSIX_DEP_OUT_DIR="$KANDELO_PACKAGE_OUT_DIR"
-        export WASM_POSIX_DEP_OUT_DIR
+        KANDELO_DEP_OUT_DIR="$KANDELO_PACKAGE_OUT_DIR"
+        export KANDELO_DEP_OUT_DIR
     fi
 
     local repo_root sysroot_name
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || return
     KANDELO_PACKAGE_TARGET_ARCH="$selected"
     case "$selected" in
-        wasm32) KANDELO_PACKAGE_SDK_TARGET=wasm32posix sysroot_name=sysroot ;;
-        wasm64) KANDELO_PACKAGE_SDK_TARGET=wasm64posix sysroot_name=sysroot64 ;;
+        wasm32) KANDELO_PACKAGE_SDK_TARGET=wasm32-kandelo sysroot_name=sysroot ;;
+        wasm64) KANDELO_PACKAGE_SDK_TARGET=wasm64-kandelo sysroot_name=sysroot64 ;;
     esac
     KANDELO_PACKAGE_MESON_CROSS_FILE="$repo_root/sdk/meson/${KANDELO_PACKAGE_SDK_TARGET}.ini"
-    KANDELO_PACKAGE_SYSROOT="${WASM_POSIX_SYSROOT:-$repo_root/$sysroot_name}"
+    KANDELO_PACKAGE_SYSROOT="${KANDELO_SYSROOT:-$repo_root/$sysroot_name}"
 }
 
 kandelo_package_select_source_root() {
     local direct_source_root="$1"
-    local source_candidate="${WASM_POSIX_DEP_SOURCE_DIR:-$direct_source_root}"
+    local source_candidate="${KANDELO_DEP_SOURCE_DIR:-$direct_source_root}"
 
     KANDELO_PACKAGE_SOURCE_ROOT="$(kandelo_package_require_existing_real_dir \
-        WASM_POSIX_DEP_SOURCE_DIR "$source_candidate")" || return
-    if [ -n "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
+        KANDELO_DEP_SOURCE_DIR "$source_candidate")" || return
+    if [ -n "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
         kandelo_package_require_source_disjoint_from_build_roots \
             "$KANDELO_PACKAGE_SOURCE_ROOT" || return
-        WASM_POSIX_DEP_SOURCE_DIR="$KANDELO_PACKAGE_SOURCE_ROOT"
-        export WASM_POSIX_DEP_SOURCE_DIR
+        KANDELO_DEP_SOURCE_DIR="$KANDELO_PACKAGE_SOURCE_ROOT"
+        export KANDELO_DEP_SOURCE_DIR
     fi
 }
 
@@ -820,44 +820,44 @@ kandelo_package_copy_verified_source() {
     local resolver_archive resolver_source work_root output_root positional_source dest_path
     local -a zip_entries
 
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
-        if [ -z "${WASM_POSIX_DEP_SOURCE_ARCHIVE:-}" ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+        if [ -z "${KANDELO_DEP_SOURCE_ARCHIVE:-}" ]; then
             echo "ERROR: $label source-only resolver archive is empty" >&2
             return 2
         fi
-        if [ -z "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
+        if [ -z "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
             echo "ERROR: $label source-only resolver source directory is empty" >&2
             return 2
         fi
         resolver_archive="$(kandelo_package_require_existing_regular_file \
-            "source-only $label archive" "$WASM_POSIX_DEP_SOURCE_ARCHIVE")" || return
+            "source-only $label archive" "$KANDELO_DEP_SOURCE_ARCHIVE")" || return
         resolver_source="$(kandelo_package_require_existing_real_dir \
-            "source-only $label source" "$WASM_POSIX_DEP_SOURCE_DIR")" || return
-        if [ "$resolver_source" != "$WASM_POSIX_DEP_SOURCE_DIR" ]; then
+            "source-only $label source" "$KANDELO_DEP_SOURCE_DIR")" || return
+        if [ "$resolver_source" != "$KANDELO_DEP_SOURCE_DIR" ]; then
             echo "ERROR: source-only $label source must use its canonical path" >&2
             return 2
         fi
         work_root="$(kandelo_package_require_existing_real_dir \
             "source-only $label work root" "$work_dir")" || return
-        if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+        if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
             local environment_work_root
             environment_work_root="$(kandelo_package_require_existing_real_dir \
-                WASM_POSIX_DEP_WORK_DIR "$WASM_POSIX_DEP_WORK_DIR")" || return
+                KANDELO_DEP_WORK_DIR "$KANDELO_DEP_WORK_DIR")" || return
             if [ "$environment_work_root" != "$work_root" ]; then
-                echo "ERROR: source-only $label work root does not match WASM_POSIX_DEP_WORK_DIR" >&2
+                echo "ERROR: source-only $label work root does not match KANDELO_DEP_WORK_DIR" >&2
                 return 2
             fi
         fi
         kandelo_package_require_disjoint_paths "source-only $label source" \
             "$resolver_source" "source-only $label work root" "$work_root" || return
         output_root=""
-        if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+        if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
             output_root="$(kandelo_package_require_existing_real_dir \
-                WASM_POSIX_DEP_OUT_DIR "$WASM_POSIX_DEP_OUT_DIR")" || return
+                KANDELO_DEP_OUT_DIR "$KANDELO_DEP_OUT_DIR")" || return
             kandelo_package_require_disjoint_paths "source-only $label source" \
-                "$resolver_source" WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+                "$resolver_source" KANDELO_DEP_OUT_DIR "$output_root" || return
             kandelo_package_require_disjoint_paths "source-only $label work root" \
-                "$work_root" WASM_POSIX_DEP_OUT_DIR "$output_root" || return
+                "$work_root" KANDELO_DEP_OUT_DIR "$output_root" || return
         fi
         positional_source="$resolver_source"
         if [ -n "$verified_dir" ]; then

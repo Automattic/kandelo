@@ -3,7 +3,7 @@ use crate::lock::AdvisoryLockManager;
 use crate::process::test_host::NoopHost;
 use crate::syscalls::*;
 use alloc::vec;
-use wasm_posix_shared::flags::*;
+use kandelo_shared::flags::*;
 
 mod host;
 use host::{IMAGE_HANDLE, PairHost, SOURCE_HANDLE};

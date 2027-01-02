@@ -310,7 +310,7 @@ fn run_build_twice(args: Vec<String>) -> Result<(), String> {
         .map_err(|error| format!("create scratch {}: {error}", flags.scratch.display()))?;
     // Canonicalize the scratch root before deriving any per-variation path.
     // Under source-only, the host resolver requires
-    // `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT` to already be in its canonical
+    // `KANDELO_SOURCE_ONLY_BINARY_ROOT` to already be in its canonical
     // spelling: both lexically normalized (no `//`, no trailing `/`) and free
     // of symlinks. A raw scratch derived from `$TMPDIR` fails this on macOS,
     // where `$TMPDIR` ends in `/` (→ `//` after the join) and lives under
@@ -376,7 +376,7 @@ fn run_build_twice(args: Vec<String>) -> Result<(), String> {
             // plain `local-build run` does NOT set this variable; only the
             // runtime path (`./run.sh run`) does. It is set here so the two
             // varied builds stay fully isolated from each other.
-            .env("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", &out_root)
+            .env("KANDELO_SOURCE_ONLY_BINARY_ROOT", &out_root)
             .env("TMPDIR", &tmp_dir)
             .env("HOSTNAME", variation.hostname);
 

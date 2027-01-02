@@ -13,23 +13,23 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK_DIR/attr-src"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 rm -rf "$SRC"
 echo "==> Staging pinned attr source..."
 kandelo_package_stage_verified_source attr "$SRC" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-    "$WASM_POSIX_DEP_SOURCE_SHA256" "$WORK_DIR"
+    "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+    "$KANDELO_DEP_SOURCE_SHA256" "$WORK_DIR"
 
 cd "$SRC"
 echo "==> Configuring attr..."
-wasm32posix-configure --enable-static --disable-shared --disable-nls 2>&1 | tail -20
+wasm32-kandelo-configure --enable-static --disable-shared --disable-nls 2>&1 | tail -20
 
 # The tools call libc's <sys/xattr.h> functions and attr's small libmisc
 # helpers. libattr itself is not built: its syscalls.c only re-exports the
@@ -38,7 +38,7 @@ wasm32posix-configure --enable-static --disable-shared --disable-nls 2>&1 | tail
 echo "==> Building libmisc, getfattr and setfattr..."
 make libmisc.la 2>&1 | tail -10
 for tool in getfattr setfattr; do
-    wasm32posix-cc -O2 -DHAVE_CONFIG_H -I"$SRC" -I"$SRC/include" \
+    wasm32-kandelo-cc -O2 -DHAVE_CONFIG_H -I"$SRC" -I"$SRC/include" \
         "$SRC/tools/$tool.c" "$SRC"/.libs/libmisc.a \
         -o "$WORK_DIR/$tool.wasm"
 done

@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:?WASM_POSIX_DEP_WORK_DIR is required}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:?KANDELO_DEP_WORK_DIR is required}"
 
 staging="$WORK_DIR/staging"
 rm -rf "$staging"
@@ -17,8 +17,8 @@ ln -s clang++ "$staging/bin/g++"
 archive="$WORK_DIR/gcc-aliases.zip"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$staging" "$archive"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary gcc-aliases "$archive" gcc-aliases.zip

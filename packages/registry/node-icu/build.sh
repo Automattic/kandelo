@@ -7,7 +7,7 @@ source "$root/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 out="$KANDELO_PACKAGE_OUT_DIR"
-: "${WASM_POSIX_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
+: "${KANDELO_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
 source "$root/sdk/activate.sh"
 source "$root/packages/registry/spidermonkey-node/node-provider-build.sh"
 
@@ -25,7 +25,7 @@ done
 # ICU is C++; use the declared libc++ headers, as spidermonkey-node does.
 # OpenSSL is a separate package, so this configure leaves out Node's
 # OpenSSL targets and their global defines, which ICU never reads.
-export CXXFLAGS="${CXXFLAGS:-} -nostdinc++ -isystem $WASM_POSIX_DEP_LIBCXX_DIR/include/c++/v1"
+export CXXFLAGS="${CXXFLAGS:-} -nostdinc++ -isystem $KANDELO_DEP_LIBCXX_DIR/include/c++/v1"
 kandelo_node_provider_make "$node" --with-intl=full-icu --without-ssl -- icui18n icuucx icudata
 
 release="$node/out/Release/obj.target/tools/icu"

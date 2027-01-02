@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build GNU Netcat 0.7.1 for wasm32-posix-kernel.
+# Build GNU Netcat 0.7.1 for Kandelo.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-NETCAT_VERSION="$WASM_POSIX_DEP_VERSION"
+NETCAT_VERSION="$KANDELO_DEP_VERSION"
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"
 SRC_DIR="$WORK_DIR/netcat-src"
 BIN_DIR="$WORK_DIR/bin"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # shellcheck source=/dev/null
 
@@ -28,8 +28,8 @@ if [ "$TARGET_ARCH" != "wasm32" ]; then
     exit 2
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
@@ -43,8 +43,8 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
-export WASM_POSIX_GLUE_DIR="$REPO_ROOT/libc/glue"
+export KANDELO_SYSROOT="$SYSROOT"
+export KANDELO_GLUE_DIR="$REPO_ROOT/libc/glue"
 
 SOURCE_MARKER="$SRC_DIR/.kandelo-netcat-source"
 expected_source_marker="$(printf '%s\n%s\n%s' "$NETCAT_VERSION" "$SOURCE_URL" "$SOURCE_SHA256")"
@@ -54,7 +54,7 @@ if [ -d "$SRC_DIR" ] && [ "$(cat "$SOURCE_MARKER" 2>/dev/null || true)" != "$exp
 fi
 
 # Under the resolver the verified, unpacked source arrives in
-# WASM_POSIX_DEP_SOURCE_DIR (from the resolver's source-archive cache, so a
+# KANDELO_DEP_SOURCE_DIR (from the resolver's source-archive cache, so a
 # rebuild does not depend on the upstream mirror being up); a direct run
 # downloads the archive and checks its sha256.
 kandelo_package_stage_primary_source netcat "$SRC_DIR" "$WORK_DIR"
@@ -151,7 +151,7 @@ if [ ! -f Makefile ]; then
     export ac_cv_lib_resolv_main=no
     export gl_cv_func_gettimeofday_clobber=no
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         --without-included-gettext \
         2>&1 | tail -40
@@ -170,7 +170,7 @@ fi
 mkdir -p "$BIN_DIR"
 cp "$NETCAT_BIN" "$BIN_DIR/nc.wasm"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     # Resolver builds must publish only into the resolver-owned output
     # directory. Apply the same artifact guards as install_local_binary without
     # writing a local-binaries override into the source worktree.
@@ -182,9 +182,9 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     fi
     wasm_require_no_legacy_asyncify "$BIN_DIR/nc.wasm"
     wasm_require_fork_instrumentation_if_needed "$BIN_DIR/nc.wasm"
-    mkdir -p "$WASM_POSIX_DEP_OUT_DIR"
-    cp "$BIN_DIR/nc.wasm" "$WASM_POSIX_DEP_OUT_DIR/nc.wasm"
-    echo "  installed $WASM_POSIX_DEP_OUT_DIR/nc.wasm (resolver scratch)"
+    mkdir -p "$KANDELO_DEP_OUT_DIR"
+    cp "$BIN_DIR/nc.wasm" "$KANDELO_DEP_OUT_DIR/nc.wasm"
+    echo "  installed $KANDELO_DEP_OUT_DIR/nc.wasm (resolver scratch)"
 else
     # Direct developer builds retain the normal local resolver override.
     # shellcheck source=/dev/null
@@ -195,8 +195,8 @@ fi
 ls -lh "$BIN_DIR/nc.wasm"
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 install_local_runtime_file netcat "$SCRIPT_DIR/sessions.json" sessions.json
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 install_local_runtime_file netcat "$SCRIPT_DIR/sessions.json" sessions.json
 else
     install_local_runtime_file netcat "$SCRIPT_DIR/sessions.json" sessions.json
 fi

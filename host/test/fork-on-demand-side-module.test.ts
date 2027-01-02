@@ -3,7 +3,7 @@
  * module whose continuations span the instances, so a library frame calls
  * the next frame in the main program directly, and the reverse.
  * The grouped cases run the program and library as their shared-memory
- * translations (wasm32posix-shared-memory), as a memory group launches them.
+ * translations (wasm32-kandelo-shared-memory), as a memory group launches them.
  * See docs/plans/2026-12-18-on-demand-fork-resume-design.md (Side modules).
  */
 import { execFileSync } from "node:child_process";
@@ -27,7 +27,7 @@ import {
 
 const scratch = makeHostScratchTempRoot("kandelo-fork-on-demand-side-");
 const TIMEOUT_MS = 150_000;
-const translator = join(import.meta.dirname, "../../sdk/bin/wasm32posix-shared-memory");
+const translator = join(import.meta.dirname, "../../sdk/bin/wasm32-kandelo-shared-memory");
 const GUEST_PROGRAM = "/usr/bin/fork-side";
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 

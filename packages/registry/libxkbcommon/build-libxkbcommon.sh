@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# Build libxkbcommon.a for wasm32-posix-kernel.
+# Build libxkbcommon.a for Kandelo.
 #
 # The port builds through upstream's meson build with the SDK cross file
-# (sdk/meson/wasm32posix.ini). Only the libxkbcommon library target is
+# (sdk/meson/wasm32-kandelo.ini). Only the libxkbcommon library target is
 # compiled: upstream always defines its test executables, and they are
 # not part of this package.
 #
 # Honors the dep-resolver build-script contract (docs/package-management.md):
 # when invoked via `cargo xtask build-deps resolve libxkbcommon` the resolver
-# sets WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL / _SOURCE_SHA256.
+# sets KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL / _SOURCE_SHA256.
 
 set -euo pipefail
 
@@ -23,19 +23,19 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/xkbcommon-src"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$WORK_DIR/.kandelo-libxkbcommon-source"
 
-XKB_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libxkbcommon-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+XKB_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libxkbcommon-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$WORK_DIR/xkbcommon-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
 # --- Toolchain ----------------------------------------------------------
-for tool in wasm32posix-cc meson ninja bison; do
+for tool in wasm32-kandelo-cc meson ninja bison; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh (provides the" >&2
         echo "       wasm toolchain, meson, ninja and bison from flake.nix)." >&2
@@ -62,7 +62,7 @@ fi
 # Fresh build dir each run — meson bakes --prefix into the build tree.
 rm -rf "$BUILD_DIR"
 # Empty the output prefix rather than replacing it: the resolver owns
-# WASM_POSIX_DEP_OUT_DIR and records its inode identity, so an rm -rf +
+# KANDELO_DEP_OUT_DIR and records its inode identity, so an rm -rf +
 # mkdir of the directory ITSELF makes the publish step reject the build
 # ("build stage changed identity and was preserved").
 mkdir -p "$INSTALL_DIR"

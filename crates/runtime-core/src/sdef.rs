@@ -3,7 +3,7 @@
 //! A deferred file is one the image describes but does not contain. The image
 //! records how big it is, where its bytes are and what they must hash to, and
 //! the kernel fetches them on demand. `kifs_v3::deferred` has the records.
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// A fetch description. Far past any real one, and there so that a corrupt
 /// length cannot make the kernel allocate. The next two are for that as well.

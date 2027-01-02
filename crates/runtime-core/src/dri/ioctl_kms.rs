@@ -3,10 +3,10 @@
 //! DRM master. Moved out of `syscalls.rs`; the shared render-node ioctls
 //! (`handle_dri_ioctl`) and the open/close plumbing stay there.
 
-use wasm_posix_shared::ProcessMemoryAccess;
+use kandelo_shared::ProcessMemoryAccess;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::dri::atomic::{self, Commit, CommitContext, CommitKind, CursorRequest};
 use crate::dri::kms;
@@ -148,7 +148,7 @@ pub(crate) const DRM_IOCTL_MASTER: u8 = 1 << 1;
 /// The DRM ioctl table: every `'d'` request this driver implements, with
 /// Linux's permission flags. `None` is an ioctl the device does not have.
 pub(crate) fn drm_ioctl_flags(request: u32) -> Option<u8> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     const R: u8 = DRM_IOCTL_RENDER_ALLOW;
     const M: u8 = DRM_IOCTL_MASTER;
     Some(match request {
@@ -218,7 +218,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
     proc:&mut Process,host:&mut dyn HostIO,fd:i32,ofd_idx:usize,request:u32,buf:&mut[u8],
     owned:Option<&crate::syscalls::OwnedDriOperands>,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     let pid = proc.pid as i32;
     match request {
         DRM_IOCTL_SET_MASTER => {
@@ -1123,7 +1123,7 @@ pub(crate) const KMS_MAX_FB_DIMENSION: u32 = 16384;
 /// (`drm_gem_fb_init_with_funcs`). Returns the new fb id.
 ///
 /// `framebuffer_check` runs over every plane of the format
-/// (`wasm_posix_shared::dri::drm_format_info`, including multi-plane YUV)
+/// (`kandelo_shared::dri::drm_format_info`, including multi-plane YUV)
 /// before the driver sees the request, so a missing handle or short pitch
 /// of any plane is EINVAL and a plane extent beyond 32 bits is ERANGE, as on
 /// Linux. The driver then accepts only formats one of its planes scans out
@@ -1136,10 +1136,10 @@ pub(crate) const KMS_MAX_FB_DIMENSION: u32 = 16384;
 /// exactly as on a driver without modifier support. `offsets[0]` is where
 /// a CPU scanout reads the plane (the display record's `offset`).
 fn kms_add_framebuffer_target(
-    proc:&mut Process,ofd_idx:usize,req:&wasm_posix_shared::dri::KandeloDrmModeFbCmd2,
+    proc:&mut Process,ofd_idx:usize,req:&kandelo_shared::dri::KandeloDrmModeFbCmd2,
     owned:Option<&crate::syscalls::OwnedDriOperands>,
 ) -> Result<u32, Errno> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     if req.flags & !(DRM_MODE_FB_INTERLACED | DRM_MODE_FB_MODIFIERS) != 0
         || req.flags & DRM_MODE_FB_MODIFIERS != 0
         || !(1..=KMS_MAX_FB_DIMENSION).contains(&req.width)
@@ -1227,7 +1227,7 @@ fn kms_add_framebuffer_target(
 /// connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
 pub(crate) fn validate_kms_mode(
-    mode: &wasm_posix_shared::dri::KandeloDrmModeModeinfo,
+    mode: &kandelo_shared::dri::KandeloDrmModeModeinfo,
 ) -> Result<(), Errno> {
     atomic::umode_valid(mode)?;
     atomic::connector_mode_valid(mode)
@@ -1250,7 +1250,7 @@ fn set_property_legacy(
     if !props.contains(&prop_id) {
         return Err(Errno::EINVAL);
     }
-    use wasm_posix_shared::dri::{DRM_MODE_DPMS_OFF, DRM_MODE_DPMS_ON, DRM_MODE_OBJECT_CONNECTOR};
+    use kandelo_shared::dri::{DRM_MODE_DPMS_OFF, DRM_MODE_DPMS_ON, DRM_MODE_OBJECT_CONNECTOR};
     let prop = kms::property(prop_id).ok_or(Errno::EINVAL)?;
     if !prop.accepts(value) {
         return Err(Errno::EINVAL);
@@ -1301,7 +1301,7 @@ fn set_property_legacy(
 pub(crate) fn kms_set_primary_plane(
     proc: &mut Process,
     host: &mut dyn HostIO,
-    req: wasm_posix_shared::dri::KandeloDrmModeSetPlane,
+    req: kandelo_shared::dri::KandeloDrmModeSetPlane,
 ) -> Result<(), Errno> {
     if req.fb_id == 0 {
         return Err(Errno::EINVAL);
@@ -1360,7 +1360,7 @@ pub(crate) fn kms_set_primary_plane(
 /// `drm_crtc_check_viewport`: the mode's active area placed at `(x, y)` must
 /// lie inside the framebuffer, otherwise ENOSPC.
 pub(crate) fn check_crtc_viewport(
-    mode: &wasm_posix_shared::dri::KandeloDrmModeModeinfo,
+    mode: &kandelo_shared::dri::KandeloDrmModeModeinfo,
     x: u32,
     y: u32,
     fb: &crate::ofd::KmsFb,
@@ -1390,7 +1390,7 @@ pub(crate) fn handle_drm_wait_vblank(
     wide: bool,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     let size = if wide { 24 } else { 16 };
     if buf.len() < size {
         return Err(Errno::EINVAL);
@@ -1424,7 +1424,7 @@ pub(crate) fn handle_drm_wait_vblank(
 
     let pid = proc.pid;
     let tid = current_tid_for_process(proc);
-    let (now_sec, now_nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
+    let (now_sec, now_nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC)?;
     let now_ns = now_sec.saturating_mul(1_000_000_000).saturating_add(now_nsec);
     let alive = |tid: u32| tid == proc.pid || proc.get_thread(tid).is_some();
     let live: alloc::vec::Vec<u32> = kms_state(proc, ofd_idx)?
@@ -1544,8 +1544,8 @@ pub(crate) fn write_dri_struct<T: Copy>(buf: &mut [u8], value: T) {
     unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut T, value) };
 }
 
-pub(crate) fn dri_property_name(name: &str) -> [u8; wasm_posix_shared::dri::DRM_PROP_NAME_LEN] {
-    let mut out = [0u8; wasm_posix_shared::dri::DRM_PROP_NAME_LEN];
+pub(crate) fn dri_property_name(name: &str) -> [u8; kandelo_shared::dri::DRM_PROP_NAME_LEN] {
+    let mut out = [0u8; kandelo_shared::dri::DRM_PROP_NAME_LEN];
     out[..name.len()].copy_from_slice(name.as_bytes());
     out
 }

@@ -13,15 +13,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-for var in WASM_POSIX_DEP_OUT_DIR WASM_POSIX_DEP_WORK_DIR WASM_POSIX_XTASK_BIN \
+for var in KANDELO_DEP_OUT_DIR KANDELO_DEP_WORK_DIR KANDELO_XTASK_BIN \
     SOURCE_DATE_EPOCH; do
     if [ -z "${!var:-}" ]; then
         echo "ERROR: $var is required; build with ./run.sh build kandelo-build-image" >&2
         exit 2
     fi
 done
-OUT_DIR="$(cd "$WASM_POSIX_DEP_OUT_DIR" && pwd -P)"
-WORK_DIR="$(cd "$WASM_POSIX_DEP_WORK_DIR" && pwd -P)"
+OUT_DIR="$(cd "$KANDELO_DEP_OUT_DIR" && pwd -P)"
+WORK_DIR="$(cd "$KANDELO_DEP_WORK_DIR" && pwd -P)"
 cd "$REPO_ROOT"
 
 EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
@@ -38,8 +38,8 @@ EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
 [ -f "$EAGER_ROOTFS" ] || { echo "ERROR: eager rootfs not produced" >&2; exit 1; }
 
 VFS="$OUT_DIR/kandelo-build-image.kandelo-disk"
-"$WASM_POSIX_XTASK_BIN" vfs-image build \
+"$KANDELO_XTASK_BIN" vfs-image build \
     'images/vfs/manifests/build-image.kandelo-manifest#*' images/rootfs \
     --base "$EAGER_ROOTFS" --eager-overlay --created-by build-kandelo-build-image \
     --resolver-artifacts --compress -o "$VFS"
-"$WASM_POSIX_XTASK_BIN" vfs-image check-layout --general-purpose "$VFS"
+"$KANDELO_XTASK_BIN" vfs-image check-layout --general-purpose "$VFS"

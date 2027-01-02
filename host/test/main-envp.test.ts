@@ -14,9 +14,9 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 // Before it did, such a program linked with a signature-mismatch warning
 // and trapped when it started.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-// Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+// Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
-const sdkCc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+const sdkCc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
 const forkInstrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 
 const printEnvironment = `

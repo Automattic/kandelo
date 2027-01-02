@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::ipc::{PinnedMsgQueue, PinnedSemSet};
 use crate::lock::OfdId;
@@ -49,7 +49,7 @@ impl BlockingRetryOperation {
     /// retained request is distinguished by the target, not the operation:
     /// see [`BlockingRetryTarget::Vector`].
     pub fn from_syscall(syscall: u32) -> Result<Self, Errno> {
-        use wasm_posix_shared::abi::extended_syscalls;
+        use kandelo_shared::abi::extended_syscalls;
 
         match syscall {
             3 | 82 => Ok(Self::Read),
@@ -118,8 +118,8 @@ impl BlockingRetryOperation {
 /// parked operation must either retain its exact Rust target or be added to
 /// this reviewed list; otherwise the token query fails closed.
 fn is_explicit_host_only_snapshot_syscall(syscall: u32) -> bool {
-    use wasm_posix_shared::Syscall;
-    use wasm_posix_shared::abi::extended_syscalls;
+    use kandelo_shared::Syscall;
+    use kandelo_shared::abi::extended_syscalls;
 
     syscall == Syscall::Open as u32
         || syscall == Syscall::Openat as u32
@@ -522,7 +522,7 @@ impl BlockingRetryState {
         self.begin_dispatch(tid)?;
         let result = match token {
             0 => {
-                if syscall != wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL
+                if syscall != kandelo_shared::abi::extended_syscalls::SYS_THREAD_CANCEL
                     && self.has_binding_for_tid(tid)
                 {
                     Err(Errno::EBUSY)
@@ -832,8 +832,8 @@ mod tests {
 
     #[test]
     fn rust_is_the_single_authority_for_whether_a_retry_needs_a_token() {
-        use wasm_posix_shared::Syscall;
-        use wasm_posix_shared::abi::extended_syscalls;
+        use kandelo_shared::Syscall;
+        use kandelo_shared::abi::extended_syscalls;
 
         let mut state = BlockingRetryState::new();
         for syscall in [
@@ -866,10 +866,10 @@ mod tests {
         use crate::wait_park::Resume;
         use crate::wait_queue::{WaitKind, WakeSource};
         use crate::wait_retry::RetryOp;
-        use wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
+        use kandelo_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
 
         let mut state = BlockingRetryState::new();
-        let (pid, tid, syscall) = (100, 101, wasm_posix_shared::Syscall::Read as u32);
+        let (pid, tid, syscall) = (100, 101, kandelo_shared::Syscall::Read as u32);
         assert_eq!(state.begin_host_dispatch(pid, tid, syscall, 0), Ok(()));
         state.clear_dispatch();
         let token = insert(&mut state, tid, BlockingRetryOperation::Read, ofd_target(3, 4, 5));

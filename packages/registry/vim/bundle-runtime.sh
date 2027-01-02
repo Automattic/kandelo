@@ -33,7 +33,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 # WHY: derive the same work root build-vim.sh used (it inherits
-# WASM_POSIX_DEP_WORK_DIR), so a concurrent build cannot delete or replace
+# KANDELO_DEP_WORK_DIR), so a concurrent build cannot delete or replace
 # this build's runtime/ while build-vim.sh copies it into the output.
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/vim-src"

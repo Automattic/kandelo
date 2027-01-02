@@ -1,7 +1,7 @@
 //! Names of computers, as `getaddrinfo` asks for them: which are an address, and
 //! which nobody can have. The rest goes to whoever can look them up.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const LONGEST_LABEL: usize = 63;
 /// With the length before each label and the empty one at the end.

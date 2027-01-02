@@ -7,7 +7,7 @@
 //! which mode the connector advertises (`preferred_mode_size`).
 
 use alloc::vec::Vec;
-use wasm_posix_shared::dri::KandeloDrmModeModeinfo;
+use kandelo_shared::dri::KandeloDrmModeModeinfo;
 
 /// The smallest mode the virtual connector advertises.
 pub const MIN_MODE: (u32, u32) = (640, 480);

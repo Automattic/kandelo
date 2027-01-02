@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 // configure checks tell the truth and programs cannot ship calls to
 // functions Kandelo lacks.
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const cc = join(repo, 'sdk/bin/wasm32posix-cc');
+const cc = join(repo, 'sdk/bin/wasm32-kandelo-cc');
 
 function link(source: string, extra: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'honest-link-'));

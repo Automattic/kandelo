@@ -11,7 +11,7 @@
 //! scratch lease must independently prove allocator ownership, capacity,
 //! current-memory bounds, pointer width, lifetime, and reentrancy.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 fn checked_complete_copy_length(
     source_length: usize,

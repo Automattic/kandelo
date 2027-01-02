@@ -30,8 +30,8 @@
 //! requires the restart. Linux and FreeBSD return EINTR instead. The client
 //! resubmits ppoll with the time remaining.
 
-use wasm_posix_shared::Syscall;
-use wasm_posix_shared::abi::extended_syscalls as ext;
+use kandelo_shared::Syscall;
+use kandelo_shared::abi::extended_syscalls as ext;
 
 /// The facts about an interrupted call that the table needs, as the client
 /// reports them to rt_sigreturn.
@@ -54,9 +54,9 @@ const FUTEX_CMD_MASK: i64 = 0x7f;
 /// Whether `call`, interrupted with no progress by a caught handler whose
 /// action has SA_RESTART, runs again when the handler returns.
 pub fn restartable_after_handler(call: InterruptedCall) -> bool {
-    use wasm_posix_shared::fcntl_cmd::{F_OFD_SETLKW, F_SETLKW};
-    use wasm_posix_shared::flock_op::LOCK_NB;
-    use wasm_posix_shared::program_extensions::psync_v1::{SEM_TIMEDWAIT, SEM_WAIT};
+    use kandelo_shared::fcntl_cmd::{F_OFD_SETLKW, F_SETLKW};
+    use kandelo_shared::flock_op::LOCK_NB;
+    use kandelo_shared::program_extensions::psync_v1::{SEM_TIMEDWAIT, SEM_WAIT};
 
     match Syscall::from_u32(call.nr) {
         Some(
@@ -78,7 +78,7 @@ pub fn restartable_after_handler(call: InterruptedCall) -> bool {
             | Syscall::Recvmsg,
         ) => true,
         // OSS output drain is a zero-progress slow-device wait.
-        Some(Syscall::Ioctl) => call.a2 as u32 == wasm_posix_shared::oss::SNDCTL_DSP_SYNC,
+        Some(Syscall::Ioctl) => call.a2 as u32 == kandelo_shared::oss::SNDCTL_DSP_SYNC,
         Some(Syscall::Fcntl) => {
             call.a2 == i64::from(F_SETLKW) || call.a2 == i64::from(F_OFD_SETLKW)
         }
@@ -98,7 +98,7 @@ pub fn restartable_after_handler(call: InterruptedCall) -> bool {
                 let command = call.a2 & FUTEX_CMD_MASK;
                 !call.a4_nonzero && (command == FUTEX_WAIT || command == FUTEX_WAIT_BITSET)
             }
-            wasm_posix_shared::extension_requests::PSYNC_V1 => {
+            kandelo_shared::extension_requests::PSYNC_V1 => {
                 call.a1 == i64::from(SEM_WAIT) || call.a1 == i64::from(SEM_TIMEDWAIT)
             }
             _ => false,
@@ -148,9 +148,9 @@ mod tests {
 
     #[test]
     fn argument_dependent_calls_follow_their_operation() {
-        use wasm_posix_shared::fcntl_cmd::{F_GETFL, F_OFD_SETLKW, F_SETLK, F_SETLKW};
-        use wasm_posix_shared::flock_op::{LOCK_EX, LOCK_NB};
-        use wasm_posix_shared::program_extensions::psync_v1::{SEM_POST, SEM_TIMEDWAIT, SEM_WAIT};
+        use kandelo_shared::fcntl_cmd::{F_GETFL, F_OFD_SETLKW, F_SETLK, F_SETLKW};
+        use kandelo_shared::flock_op::{LOCK_EX, LOCK_NB};
+        use kandelo_shared::program_extensions::psync_v1::{SEM_POST, SEM_TIMEDWAIT, SEM_WAIT};
         let fcntl = Syscall::Fcntl as u32;
         assert!(restartable_after_handler(call(fcntl, 3, F_SETLKW.into(), false)));
         assert!(restartable_after_handler(call(fcntl, 3, F_OFD_SETLKW.into(), false)));
@@ -161,7 +161,7 @@ mod tests {
         assert!(!restartable_after_handler(call(ext::SYS_FLOCK, 3, (LOCK_EX | LOCK_NB).into(), false)));
 
         let ioctl = Syscall::Ioctl as u32;
-        let drain = i64::from(wasm_posix_shared::oss::SNDCTL_DSP_SYNC);
+        let drain = i64::from(kandelo_shared::oss::SNDCTL_DSP_SYNC);
         assert!(restartable_after_handler(call(ioctl, 3, drain, false)));
         assert!(!restartable_after_handler(call(ioctl, 3, drain + 1, false)));
 
@@ -172,7 +172,7 @@ mod tests {
         assert!(!restartable_after_handler(call(ext::SYS_FUTEX, 0, 128, true)));
         assert!(!restartable_after_handler(call(ext::SYS_FUTEX, 0, 1, false)));
 
-        let psync = wasm_posix_shared::extension_requests::PSYNC_V1;
+        let psync = kandelo_shared::extension_requests::PSYNC_V1;
         assert!(restartable_after_handler(call(psync, SEM_WAIT.into(), 0, false)));
         assert!(restartable_after_handler(call(psync, SEM_TIMEDWAIT.into(), 0, false)));
         assert!(!restartable_after_handler(call(psync, SEM_POST.into(), 0, false)));

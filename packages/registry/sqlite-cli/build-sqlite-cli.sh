@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build the sqlite3 command-line client for wasm32-posix-kernel by
+# Build the sqlite3 command-line client for Kandelo by
 # linking the shell.c frontend against the sqlite library package's
 # prebuilt libsqlite3.a. The amalgamation source is staged ONLY for
 # shell.c; the engine comes from the resolved sqlite dependency.
@@ -13,7 +13,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 # shellcheck source=/dev/null
 
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: sqlite-cli is packaged for wasm32 only, got $TARGET_ARCH" >&2
     exit 2
@@ -30,7 +30,7 @@ if ! command -v "$CC" &>/dev/null; then
 fi
 
 # --- sqlite library dependency (depends_on = ["sqlite@3.49.1"]) ---
-SQLITE_DIR="${WASM_POSIX_DEP_SQLITE_DIR:?resolver did not provide the sqlite dependency}"
+SQLITE_DIR="${KANDELO_DEP_SQLITE_DIR:?resolver did not provide the sqlite dependency}"
 if [ ! -f "$SQLITE_DIR/lib/libsqlite3.a" ]; then
     echo "ERROR: libsqlite3.a missing in $SQLITE_DIR/lib" >&2
     exit 1
@@ -38,8 +38,8 @@ fi
 
 # GNU readline gives the CLI real line editing (history, arrows, and its own
 # Ctrl-D handling). readline links against ncurses' libtinfow terminfo backend.
-READLINE_DIR="${WASM_POSIX_DEP_READLINE_DIR:?resolver did not provide the readline dependency}"
-NCURSES_DIR="${WASM_POSIX_DEP_NCURSES_DIR:?resolver did not provide the ncurses dependency}"
+READLINE_DIR="${KANDELO_DEP_READLINE_DIR:?resolver did not provide the readline dependency}"
+NCURSES_DIR="${KANDELO_DEP_NCURSES_DIR:?resolver did not provide the ncurses dependency}"
 if [ ! -f "$READLINE_DIR/lib/libreadline.a" ]; then
     echo "ERROR: libreadline.a missing in $READLINE_DIR/lib" >&2
     exit 1
@@ -50,14 +50,14 @@ if [ ! -f "$NCURSES_DIR/lib/libtinfow.a" ]; then
 fi
 
 # --- Stage OUR source purely for shell.c (matches lib version 3.49.1). ---
-SQLITE_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SQLITE_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/source"
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified SQLite $SQLITE_VERSION source (for shell.c)..."
     kandelo_package_stage_verified_source sqlite-cli "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 [ -s "$SRC_DIR/shell.c" ] || { echo "ERROR: shell.c missing from staged source" >&2; exit 1; }
@@ -103,7 +103,7 @@ echo "==> Applying fork instrumentation (.shell/.system/.import fork)..."
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$OUT" -o "$OUT.instr"
 mv "$OUT.instr" "$OUT"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
     if ! wasm_is_binary "$OUT"; then
@@ -112,9 +112,9 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     fi
     wasm_require_no_legacy_asyncify "$OUT"
     wasm_require_fork_instrumentation_if_needed "$OUT"
-    mkdir -p "$WASM_POSIX_DEP_OUT_DIR"
-    cp "$OUT" "$WASM_POSIX_DEP_OUT_DIR/sqlite3.wasm"
-    echo "  installed $WASM_POSIX_DEP_OUT_DIR/sqlite3.wasm (resolver scratch)"
+    mkdir -p "$KANDELO_DEP_OUT_DIR"
+    cp "$OUT" "$KANDELO_DEP_OUT_DIR/sqlite3.wasm"
+    echo "  installed $KANDELO_DEP_OUT_DIR/sqlite3.wasm (resolver scratch)"
 else
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/install-local-binary.sh"

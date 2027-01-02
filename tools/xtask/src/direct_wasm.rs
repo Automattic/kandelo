@@ -53,7 +53,7 @@ mod tests {
     /// with literals.
     #[test]
     fn the_grouped_bridge_uses_the_access_values_as_page_rights() {
-        use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno, ProcessMemoryAccess};
+        use kandelo_shared::{program_extensions::memory_group_v3 as layout, Errno, ProcessMemoryAccess};
         assert_eq!((ProcessMemoryAccess::Read as u32, ProcessMemoryAccess::Write as u32), (1, 2));
         assert_eq!((Errno::EFAULT as u32, Errno::EINVAL as u32), (14, 22));
         assert_eq!(layout::PAGE_BYTES, 65536);
@@ -62,7 +62,7 @@ mod tests {
     /// groupsubmit.wat reads the syscall number and answers with literals.
     #[test]
     fn the_grouped_submit_uses_the_channel_layout_and_direct_answers() {
-        use wasm_posix_shared::{channel, direct_entry};
+        use kandelo_shared::{channel, direct_entry};
         assert_eq!(channel::SYSCALL_OFFSET, 4);
         assert_eq!((direct_entry::DONE, direct_entry::FALLBACK, direct_entry::EXITED), (0, 1, 2));
     }

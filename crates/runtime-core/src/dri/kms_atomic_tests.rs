@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::dri::kms;
-use wasm_posix_shared::dri::*;
+use kandelo_shared::dri::*;
 
 // include/uapi/drm/drm_mode.h and drm.h, spelled out as IGT spells them.
 const IOCTL_MODE_ATOMIC: u32 = 0xc038_64bc;
@@ -169,9 +169,9 @@ impl Igt {
     }
 
     fn fence_signaled(&mut self, fd: i32) -> bool {
-        let mut fds = [WasmPollFd { fd, events: wasm_posix_shared::poll::POLLIN, revents: 0 }];
+        let mut fds = [WasmPollFd { fd, events: kandelo_shared::poll::POLLIN, revents: 0 }];
         sys_poll(&mut self.proc, &mut self.host, &mut fds, 0).unwrap();
-        fds[0].revents & wasm_posix_shared::poll::POLLIN != 0
+        fds[0].revents & kandelo_shared::poll::POLLIN != 0
     }
 
     fn blob(&mut self, bytes: &[u8]) -> u32 {
@@ -426,7 +426,7 @@ fn kms_atomic_crtc_invalid_params_fence() {
     let fd = le_u32(&igt.host.proc_memory, OUT_FENCE as usize) as i32;
     assert!(fd >= 0);
     let entry = igt.proc.fd_table.get(fd).unwrap();
-    assert_ne!(entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC, 0);
+    assert_ne!(entry.fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC, 0);
     assert!(!igt.fence_signaled(fd));
     igt.vblank();
     assert!(igt.fence_signaled(fd));
@@ -783,7 +783,7 @@ fn kms_atomic_blocking_commit_waits_for_its_flip_once() {
 /// Whether the host heard since the last look that the display changed.
 fn display_status_noted() -> bool {
     crate::device_notice::take(usize::MAX).iter()
-        .any(|notice| notice.kind == wasm_posix_shared::device_notice_wire::KIND_DISPLAY_STATUS)
+        .any(|notice| notice.kind == kandelo_shared::device_notice_wire::KIND_DISPLAY_STATUS)
 }
 
 /// The CRTC turning off sends a requested event at once; ACTIVE off scans

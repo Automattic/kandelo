@@ -11,9 +11,9 @@
 //! The host only makes a memory of the size it is told.
 
 use wasm_artifact::launch_facts::{LaunchFacts, read_launch_facts};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
-use wasm_posix_shared::process_memory::{
+use kandelo_shared::Errno;
+use kandelo_shared::channel::MIN_CHANNEL_SIZE;
+use kandelo_shared::process_memory::{
     DEFAULT_INITIAL_PAGES, FALLBACK_BRK_BASE, MAIN_CHANNEL_PRIMARY_PAGE,
     THREAD_SLOTS_USE_HOST_DEFAULT, WASM_PAGE_SIZE,
 };

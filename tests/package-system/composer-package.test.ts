@@ -24,13 +24,13 @@ function fixture() {
   }
   const env = {
     ...process.env,
-    WASM_POSIX_RESOLUTION_POLICY: "source-only-v1",
-    WASM_POSIX_DEP_TARGET_ARCH: "wasm32",
-    WASM_POSIX_DEP_OUT_DIR: join(root, "out"),
-    WASM_POSIX_DEP_WORK_DIR: join(root, "work"),
-    WASM_POSIX_DEP_SOURCE_DIR: join(root, "source"),
-    WASM_POSIX_DEP_SOURCE_ARCHIVE: join(root, "source.archive"),
-    WASM_POSIX_DEP_PHP_DIR: join(root, "php"),
+    KANDELO_RESOLUTION_POLICY: "source-only-v1",
+    KANDELO_DEP_TARGET_ARCH: "wasm32",
+    KANDELO_DEP_OUT_DIR: join(root, "out"),
+    KANDELO_DEP_WORK_DIR: join(root, "work"),
+    KANDELO_DEP_SOURCE_DIR: join(root, "source"),
+    KANDELO_DEP_SOURCE_ARCHIVE: join(root, "source.archive"),
+    KANDELO_DEP_PHP_DIR: join(root, "php"),
   };
   return { root, phar, env };
 }

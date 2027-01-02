@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Build libdisplay-info (libdisplay-info.a) for wasm32-posix-kernel.
+# Build libdisplay-info (libdisplay-info.a) for Kandelo.
 #
 # libdisplay-info is meson-only, so the port builds through upstream's
-# meson build with the SDK cross file (sdk/meson/wasm32posix.ini). Its
+# meson build with the SDK cross file (sdk/meson/wasm32-kandelo.ini). Its
 # PNP vendor-name table is generated at build time from the build
 # machine's hwdata (flake.nix), found by a native dependency('hwdata').
 #
@@ -12,10 +12,10 @@
 # `cargo xtask build-deps resolve libdisplay-info`, env vars are set by
 # the resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -27,14 +27,14 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/libdisplay-info-src"
 
-DI_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libdisplay-info-install}"
+DI_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libdisplay-info-install}"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libdisplay-info-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -58,7 +58,7 @@ kandelo_package_stage_primary_source libdisplay-info "$SRC_DIR" "$KANDELO_PACKAG
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: libdisplay-info resolver output directory must start empty" >&2
         exit 1

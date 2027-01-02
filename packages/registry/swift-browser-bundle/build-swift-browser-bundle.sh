@@ -20,11 +20,11 @@ require_real_directory() {
     [ -d "$path" ] && [ ! -L "$path" ] || fail "$label must be a real directory: $path"
 }
 
-[ "${WASM_POSIX_DEP_TARGET_ARCH:-}" = wasm32 ] || fail "bundle supports only wasm32"
-require_real_directory WASM_POSIX_DEP_OUT_DIR "${WASM_POSIX_DEP_OUT_DIR:-}"
-require_real_directory WASM_POSIX_DEP_WORK_DIR "${WASM_POSIX_DEP_WORK_DIR:-}"
-require_real_directory WASM_POSIX_DEP_SWIFT_DIR "${WASM_POSIX_DEP_SWIFT_DIR:-}"
-swift_dir="$WASM_POSIX_DEP_SWIFT_DIR"
+[ "${KANDELO_DEP_TARGET_ARCH:-}" = wasm32 ] || fail "bundle supports only wasm32"
+require_real_directory KANDELO_DEP_OUT_DIR "${KANDELO_DEP_OUT_DIR:-}"
+require_real_directory KANDELO_DEP_WORK_DIR "${KANDELO_DEP_WORK_DIR:-}"
+require_real_directory KANDELO_DEP_SWIFT_DIR "${KANDELO_DEP_SWIFT_DIR:-}"
+swift_dir="$KANDELO_DEP_SWIFT_DIR"
 for member in swift-frontend.wasm share/swift/swiftc-target.args \
     share/licenses/swift/LICENSE.txt share/licenses/swift/LLVM-LICENSE.TXT \
     share/licenses/cmark/COPYING; do
@@ -34,7 +34,7 @@ for tree in lib/swift lib/swift_static; do
     require_real_directory "swift $tree" "$swift_dir/$tree"
 done
 
-stage="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/swift-stage.XXXXXX")"
+stage="$(mktemp -d "$KANDELO_DEP_WORK_DIR/swift-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/lib" "$stage/share"
 cp "$swift_dir/swift-frontend.wasm" "$stage/bin/swift-frontend"
@@ -52,9 +52,9 @@ current_abi="$(wasm_current_abi_version "$repo")"
 [ "$abi" = "$current_abi" ] || fail "bin/swift-frontend has ABI '$abi', expected $current_abi"
 chmod 0755 "$frontend"
 
-archive="$WASM_POSIX_DEP_WORK_DIR/swift.zip"
+archive="$KANDELO_DEP_WORK_DIR/swift.zip"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$stage" "$archive"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary swift-browser-bundle "$archive" swift.zip

@@ -295,7 +295,7 @@ fn unused_address_globals(
 /// module's frames calls, which includes helpers and imports.
 fn export_lookup(scan: &Scan<'_>, components: &mut Components<'_>, budget: usize) -> Result<()> {
     use wasm_encoder::{FuncType, ValType};
-    use wasm_posix_program_abi::program_extensions::fork_functions_v1 as v1;
+    use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
     let imports = components.runtime.imports_plan();
     let mut next = Cursor::new(scan, imports);
     next.advance(&components.declarations)?;
@@ -326,7 +326,7 @@ fn export_resume_entities(
     components: &mut Components<'_>,
     budget: usize,
 ) -> Result<()> {
-    use wasm_posix_program_abi::abi;
+    use kandelo_program_abi::abi;
     let unused = unused_address_globals(scan, components)?;
     let imports = components.runtime.imports_plan();
     let module = &components.module;
@@ -380,17 +380,17 @@ impl ForkComponents {
                 self.exception.descriptor()?,
             ),
             (
-                wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
+                kandelo_program_abi::abi::KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
                 self.state.roots.imported_globals_descriptor().to_vec(),
             ),
             (
-                wasm_posix_program_abi::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
+                kandelo_program_abi::abi::KANDELO_FORK_IMPORTED_TABLES_SECTION,
                 self.state.tables.imported_tables_descriptor().to_vec(),
             ),
         ];
         if let Some(data) = &self.sinks {
             descriptors.push((
-                wasm_posix_program_abi::abi::KANDELO_FORK_BOUNDARIES_SECTION,
+                kandelo_program_abi::abi::KANDELO_FORK_BOUNDARIES_SECTION,
                 data.clone(),
             ));
         }

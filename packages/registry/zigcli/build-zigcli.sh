@@ -15,17 +15,17 @@ export ZIG_GLOBAL_CACHE_DIR="$work/zig-global-cache"
 export ZIG_LOCAL_CACHE_DIR="$work/zig-local-cache"
 
 cd "$source_dir"
-archive_name="${WASM_POSIX_DEP_SOURCE_URL##*/}"
+archive_name="${KANDELO_DEP_SOURCE_URL##*/}"
 zig build install-tree install-loc install-hexdump \
     -Dtarget=wasm32-kandelo-musl -Doptimize=ReleaseSafe \
-    -Dversion="$WASM_POSIX_DEP_VERSION" \
+    -Dversion="$KANDELO_DEP_VERSION" \
     -Dgit_commit="${archive_name%.tar.gz}" \
     -Dbuild_date=2026-10-09 \
     --prefix "$work/install"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$repo/scripts/install-local-binary.sh"
 for program in tree loc hexdump; do

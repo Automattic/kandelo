@@ -6,7 +6,7 @@ from pathlib import Path
 import shlex
 import sys
 
-root = Path(os.environ["WASM_POSIX_DEP_RUST_LLVM_DIR"])
+root = Path(os.environ["KANDELO_DEP_RUST_LLVM_DIR"])
 facts = json.loads((root / "share/kandelo/llvm-config.json").read_text())
 args = sys.argv[1:]
 if args == ["--help"]:

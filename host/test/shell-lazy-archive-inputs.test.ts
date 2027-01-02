@@ -51,8 +51,8 @@ function tempDir(): string {
 interface ResolverBundleFixture {
   bundlePackage: "vim-browser-bundle" | "nethack-browser-bundle";
   dependencyDirectoryVariable:
-    | "WASM_POSIX_DEP_VIM_DIR"
-    | "WASM_POSIX_DEP_NETHACK_DIR";
+    | "KANDELO_DEP_VIM_DIR"
+    | "KANDELO_DEP_NETHACK_DIR";
   executable: "vim.wasm" | "nethack.wasm";
   helper: "build-vim-zip.sh" | "build-nethack-zip.sh";
   runtimeFiles: Record<string, string>;
@@ -116,9 +116,9 @@ function runResolverBundleFixture(fixture: ResolverBundleFixture): void {
     env: {
       ...process.env,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-      WASM_POSIX_DEP_OUT_DIR: outputRoot,
-      WASM_POSIX_DEP_TARGET_ARCH: "wasm32",
-      WASM_POSIX_DEP_WORK_DIR: workRoot,
+      KANDELO_DEP_OUT_DIR: outputRoot,
+      KANDELO_DEP_TARGET_ARCH: "wasm32",
+      KANDELO_DEP_WORK_DIR: workRoot,
       [fixture.dependencyDirectoryVariable]: dependencyRoot,
     },
   });
@@ -680,7 +680,7 @@ describe("declared shell lazy-archive inputs", () => {
 
   it("treats an announced direct dependency with no output as a hard failure", () => {
     const dependencyDir = tempDir();
-    const key = "WASM_POSIX_DEP_VIM_BROWSER_BUNDLE_DIR";
+    const key = "KANDELO_DEP_VIM_BROWSER_BUNDLE_DIR";
     const prior = process.env[key];
     process.env[key] = dependencyDir;
     try {
@@ -699,7 +699,7 @@ describe("declared shell lazy-archive inputs", () => {
   it("builds resolver lazy bundles only from their declared dependency and private roots", () => {
     runResolverBundleFixture({
       bundlePackage: "vim-browser-bundle",
-      dependencyDirectoryVariable: "WASM_POSIX_DEP_VIM_DIR",
+      dependencyDirectoryVariable: "KANDELO_DEP_VIM_DIR",
       executable: "vim.wasm",
       helper: "build-vim-zip.sh",
       runtimeFiles: {
@@ -709,7 +709,7 @@ describe("declared shell lazy-archive inputs", () => {
     });
     runResolverBundleFixture({
       bundlePackage: "nethack-browser-bundle",
-      dependencyDirectoryVariable: "WASM_POSIX_DEP_NETHACK_DIR",
+      dependencyDirectoryVariable: "KANDELO_DEP_NETHACK_DIR",
       executable: "nethack.wasm",
       helper: "build-nethack-zip.sh",
       runtimeFiles: {

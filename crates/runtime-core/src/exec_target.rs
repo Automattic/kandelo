@@ -5,10 +5,10 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use wasm_posix_shared::flags::{AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW};
-use wasm_posix_shared::mode::{S_ISGID, S_ISUID};
-use wasm_posix_shared::statfs_flags::ST_NOSUID;
-use wasm_posix_shared::{Errno, WasmStat, WasmStatfs, platform_limits};
+use kandelo_shared::flags::{AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW};
+use kandelo_shared::mode::{S_ISGID, S_ISUID};
+use kandelo_shared::statfs_flags::ST_NOSUID;
+use kandelo_shared::{Errno, WasmStat, WasmStatfs, platform_limits};
 
 use crate::fd::OpenFileDescRef;
 use crate::lock::{AdvisoryLockManager, FileId, OfdId};
@@ -674,7 +674,7 @@ pub(crate) fn prepare_host_image(
         crate::syscalls::check_prepared_exec_stat(proc, &stat)?;
         let file_id = (stat.st_ino != 0).then_some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino });
         let deleted = [name, crate::procfs::EXE_DELETED_SUFFIX].concat();
-        let mut prepared = proc.ofd_table.prepare(FileType::Regular, wasm_posix_shared::flags::O_RDONLY, &deleted)?;
+        let mut prepared = proc.ofd_table.prepare(FileType::Regular, kandelo_shared::flags::O_RDONLY, &deleted)?;
         prepared.value_mut().file_id = file_id;
         let ofd_ref = OpenFileDescRef(proc.ofd_table.publish(prepared, handle));
         let ofd = proc.ofd_table.get(ofd_ref.0).ok_or(Errno::EBADF)?;
@@ -1143,7 +1143,7 @@ fn admit_profile(
         return Ok(Admission::Refused(alloc::vec![malformed.clone()]));
     }
     // The only ABI version the kernel launches programs of.
-    let version = if expected_abi == wasm_posix_shared::ABI_VERSION {
+    let version = if expected_abi == kandelo_shared::ABI_VERSION {
         snapshot_version(proc.prepared_exec_targets.get(token)?)
     } else {
         None
@@ -1221,7 +1221,7 @@ fn probe_one(
     renew: bool,
 ) -> Result<Option<alloc::string::String>, Errno> {
     let opened =
-        crate::syscalls::open_prepared_exec_target(proc, host, wasm_posix_shared::flags::AT_FDCWD, path, 0, renew)?;
+        crate::syscalls::open_prepared_exec_target(proc, host, kandelo_shared::flags::AT_FDCWD, path, 0, renew)?;
     let header = match proc.ofd_table.get(opened.ofd_ref.0) {
         Some(ofd) => {
             let handle = ofd.host_handle;
@@ -1701,7 +1701,7 @@ pub fn attach_exe_path(
     let opened = crate::syscalls::open_prepared_exec_target(
         proc,
         host,
-        wasm_posix_shared::flags::AT_FDCWD,
+        kandelo_shared::flags::AT_FDCWD,
         path,
         0,
         false,
@@ -1749,7 +1749,7 @@ pub fn attach_exe_host_handle(
         Ok(stat) => stat,
         Err(error) => return refuse(host, error),
     };
-    if stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG {
+    if stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG {
         return refuse(host, Errno::EINVAL);
     }
     let path_length = name.len().checked_add(crate::procfs::EXE_DELETED_SUFFIX.len()).ok_or(Errno::ENOMEM);
@@ -1761,7 +1761,7 @@ pub fn attach_exe_host_handle(
     path.extend_from_slice(crate::procfs::EXE_DELETED_SUFFIX);
     let mut prepared = match proc.ofd_table.prepare(
         FileType::Regular,
-        wasm_posix_shared::flags::O_RDONLY,
+        kandelo_shared::flags::O_RDONLY,
         &path,
     ) {
         Ok(prepared) => prepared,
@@ -1931,7 +1931,7 @@ mod tests {
     };
     use crate::fd::OpenFileDescRef;
     use crate::lock::{FileId, OfdId};
-    use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
+    use kandelo_shared::{Errno, WasmStat, WasmStatfs};
     /// Flatten a decoded shebang into borrowed fields for terse assertions.
     fn decode(bytes: &[u8]) -> Option<(alloc::string::String, Option<alloc::string::String>)> {
         parse_shebang(bytes).map(|shebang| (shebang.interpreter, shebang.argument))
@@ -2023,7 +2023,7 @@ mod tests {
         WasmStat {
             st_dev: 7,
             st_ino: 11,
-            st_mode: wasm_posix_shared::mode::S_IFREG | 0o755,
+            st_mode: kandelo_shared::mode::S_IFREG | 0o755,
             st_nlink: 1,
             st_uid: 1000,
             st_gid: 1000,
@@ -2053,7 +2053,7 @@ mod tests {
             f_fsid: 19,
             f_namelen: 255,
             f_frsize: 4096,
-            f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+            f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
             _pad: 0,
         }
     }
@@ -2096,7 +2096,7 @@ mod tests {
         let original = include_bytes!("../../../abi/program-fixtures/v57/raw-fork.wasm");
         let mut metadata = stat();
         metadata.st_size = original.len() as u64;
-        metadata.st_mode |= wasm_posix_shared::mode::S_ISUID;
+        metadata.st_mode |= kandelo_shared::mode::S_ISUID;
         let mut process = crate::process::Process::new(41);
         let owner = PreparedExecOwner::Process { pid: 41, caller_tid: 43, generation: 0 };
         let target = PreparedExecTarget::new(owner, OpenFileDescRef(0), OfdId(101),
@@ -2104,7 +2104,7 @@ mod tests {
         let token = process.prepared_exec_targets.insert(target).unwrap();
         let profile = PreparationProfile { preparer_sha256: [1; 32], optimizer_sha256: None, options_sha256: [2; 32],
             dependency_closure_sha256: [3; 32], program_contract_sha256: wasm_artifact::facts::read_custom_section(
-                original, wasm_artifact::ABI_CONTRACT_SECTION).unwrap().try_into().unwrap(), program_abi: wasm_posix_shared::ABI_VERSION };
+                original, wasm_artifact::ABI_CONTRACT_SECTION).unwrap().try_into().unwrap(), program_abi: kandelo_shared::ABI_VERSION };
         let limits = PreparationLimits { source_bytes: 1024 * 1024, original_bytes: 1024 * 1024,
             output_bytes: 4 * 1024 * 1024, metadata_bytes: 1024 * 1024, metadata_work_items: 1_000_000 };
         assert_eq!(super::preparation_plan(&process, 41, token, profile, limits), Err(Errno::EINVAL));

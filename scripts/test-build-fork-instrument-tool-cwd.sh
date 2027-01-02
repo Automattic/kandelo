@@ -14,8 +14,8 @@ trap 'rm -rf "$SCRATCH"' EXIT
 # A fresh target directory forces cc-rs dependencies to compile. Reproduce the
 # guest-recipe environment that previously passed Wasm flags to native SQLite.
 export CARGO_TARGET_DIR="$SCRATCH/target"
-export CC=wasm32posix-cc CXX=wasm32posix-c++
-export AR=wasm32posix-ar RANLIB=wasm32posix-ranlib
+export CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++
+export AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib
 export CFLAGS=-matomics CXXFLAGS=-matomics CPPFLAGS=-D__kandelo__=1 LDFLAGS=-Wl,--shared-memory
 
 (

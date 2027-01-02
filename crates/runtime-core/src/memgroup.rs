@@ -18,8 +18,8 @@
 use crate::memory_group::{GroupHold, MemoryGroupAttributes, MemoryGroupId};
 use crate::process::{HostIO, Process};
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::memgroup::*;
-use wasm_posix_shared::Errno;
+use kandelo_shared::memgroup::*;
+use kandelo_shared::Errno;
 
 /// What an open group descriptor carries. The owner and mode are copied at
 /// open: a group's attributes never change, and `fstat` needs no ledger.
@@ -106,10 +106,10 @@ pub(crate) fn process_may_use_gpu(proc: &Process) -> bool {
 
 fn install_fd(proc: &mut Process, descriptor: Descriptor, cloexec: bool) -> Result<i32, Errno> {
     let path = crate::IoBuffer::formatted(format_args!("anon_inode:memgroup:{}", descriptor.raw_group()))?;
-    let flags = if cloexec { wasm_posix_shared::fd_flags::FD_CLOEXEC } else { 0 };
+    let flags = if cloexec { kandelo_shared::fd_flags::FD_CLOEXEC } else { 0 };
     proc.open_descriptor(
         crate::ofd::FileType::CharDevice,
-        wasm_posix_shared::flags::O_RDONLY,
+        kandelo_shared::flags::O_RDONLY,
         &path,
         flags,
         move |_, description| {
@@ -403,7 +403,7 @@ impl ProcessTable {
     ) -> Result<(), Errno> {
         self.memory_groups().seal(group)?;
         let sender_uid = self.get(sender).map_or(0, Process::real_uid);
-        let signal = wasm_posix_shared::signal::SIGKILL;
+        let signal = kandelo_shared::signal::SIGKILL;
         let mut cursor = 0;
         let mut kill_sender = false;
         loop {
@@ -624,7 +624,7 @@ impl ProcessTable {
             let receipt = self.memory_group_task(pid, caller_tid)?.ok_or(Errno::ESRCH)?;
             self.memory_group_running_admission(receipt)?;
         } else if !matches!(
-            self.admit_exec_target(pid, target, wasm_posix_shared::ABI_VERSION)?,
+            self.admit_exec_target(pid, target, kandelo_shared::ABI_VERSION)?,
             crate::exec_target::Admission::Program
         ) {
             return Err(Errno::ENOEXEC);
@@ -1034,7 +1034,7 @@ mod tests {
         );
         let stat = sys_fstat(proc, &mut NoopHost, fd).unwrap();
         assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode), (1000, 100, 0o710));
-        assert!(proc.fd_table.get(fd).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC != 0);
+        assert!(proc.fd_table.get(fd).unwrap().fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC != 0);
     }
 
     fn group_of(f: &mut Fixture, pid: u32, fd: i32) -> MemoryGroupId {
@@ -1152,7 +1152,7 @@ mod tests {
     fn set_id_target(f: &mut Fixture, bytes: &[u8]) -> u32 {
         use crate::exec_target::{self, PreparedExecOwner};
         use crate::syscalls::{sys_fchmod, sys_open, sys_write};
-        use wasm_posix_shared::flags::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDWR, O_TRUNC};
+        use kandelo_shared::flags::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDWR, O_TRUNC};
         // On the root filesystem: `/tmp` is mounted `nosuid`.
         const PATH: &[u8] = b"/memgroup-set-id";
         let pid = f.pid;
@@ -1289,7 +1289,7 @@ mod tests {
     #[test]
     fn kill_seals_the_group_and_signals_every_member() {
         use crate::process::ProcessState;
-        use wasm_posix_shared::signal::SIGKILL;
+        use kandelo_shared::signal::SIGKILL;
         let mut f = fixture();
         let pid = f.pid;
         let fd = create(&mut f, pid, b"g", 0o700);

@@ -14,7 +14,7 @@ use built_image::Memory;
 #[path = "support/disk_store.rs"]
 mod disk_store;
 use disk_store::{Bytes, Fault, Kept, Store, Told};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// The rootfs is one per process.
 static ROOTFS: Mutex<()> = Mutex::new(());

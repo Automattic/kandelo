@@ -17,24 +17,24 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-CURL_VERSION="$WASM_POSIX_DEP_VERSION"
+CURL_VERSION="$KANDELO_DEP_VERSION"
 
 # Use the SDK from this checkout rather than whichever npm link happens to be
 # globally active.
 # shellcheck source=/dev/null
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-PACKAGE_NAME="${WASM_POSIX_DEP_NAME:-legacy}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+PACKAGE_NAME="${KANDELO_DEP_NAME:-legacy}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: curl currently supports only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
-CC="$(command -v wasm32posix-cc || true)"
-AR="$(command -v wasm32posix-ar || true)"
-NM="$(command -v wasm32posix-nm || true)"
+CC="$(command -v wasm32-kandelo-cc || true)"
+AR="$(command -v wasm32-kandelo-ar || true)"
+NM="$(command -v wasm32-kandelo-nm || true)"
 for tool in "$CC" "$AR" "$NM"; do
     if [ -z "$tool" ] || ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required libcurl SDK tool is unavailable: ${tool:-<empty>}" >&2
@@ -50,7 +50,7 @@ done
 
 WORK_DIR="$(kandelo_package_make_work_dir libcurl)"
 cleanup() {
-    if [ "${WASM_POSIX_KEEP_BUILD_DIR:-0}" = "1" ]; then
+    if [ "${KANDELO_KEEP_BUILD_DIR:-0}" = "1" ]; then
         echo "==> Preserving curl build directory: $WORK_DIR" >&2
     else
         rm -rf "$WORK_DIR"
@@ -59,10 +59,10 @@ cleanup() {
 trap cleanup EXIT
 
 RESOLVER_MODE=0
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     RESOLVER_MODE=1
     SRC_DIR="$WORK_DIR/source"
-    INSTALL_DIR="$WASM_POSIX_DEP_OUT_DIR"
+    INSTALL_DIR="$KANDELO_DEP_OUT_DIR"
     STAGE_DIR="$WORK_DIR/stage"
 else
     SRC_DIR="$SCRIPT_DIR/curl-src"
@@ -70,15 +70,15 @@ else
     STAGE_DIR=""
 fi
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     echo "ERROR: sysroot not found at $SYSROOT; build musl first" >&2
     exit 1
 fi
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ "$RESOLVER_MODE" = "0" ]; then
     [ -n "$ZLIB_PREFIX" ] || ZLIB_PREFIX="$SYSROOT"
     [ -n "$OPENSSL_PREFIX" ] || OPENSSL_PREFIX="$SYSROOT"
@@ -190,7 +190,7 @@ echo "==> Configuring curl for wasm32..."
 PKG_CONFIG_PATH="$ZLIB_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig" \
 CPPFLAGS="-I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
 LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --enable-option-checking=fatal \
     --prefix=/usr \
     --disable-dependency-tracking \

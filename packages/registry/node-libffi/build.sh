@@ -6,7 +6,7 @@ source "$root/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 out="$KANDELO_PACKAGE_OUT_DIR"
-: "${WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR:?declare typed adapter dependency}"
+: "${KANDELO_DEP_KANDELO_FFI_ADAPTER_DIR:?declare typed adapter dependency}"
 source "$root/sdk/activate.sh"
 node="$work/node-source"
 kandelo_package_stage_source_dependency node-core-source "$node" "$work"
@@ -20,17 +20,17 @@ python3 "$ffi/generate-headers.py" --output-dir "$work/include" --os kandelo --t
 objects=()
 for unit in types prep_cif raw_api java_raw_api debug; do
   object="$work/objects/$unit.o"
-  wasm32posix-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" -c "$ffi/src/$unit.c" -o "$object"
+  wasm32-kandelo-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" -c "$ffi/src/$unit.c" -o "$object"
   objects+=("$object")
 done
 # The SDK maps the staged upstream sources under $work. Give the checked-in
 # Kandelo target a stable path as well, including its call-type metadata.
 source_path=/usr/src/kandelo/packages/registry/node-libffi
-wasm32posix-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" \
+wasm32-kandelo-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" \
   "-ffile-prefix-map=$here=$source_path" \
   "-fdebug-prefix-map=$here=$source_path" \
   "-fmacro-prefix-map=$here=$source_path" \
-  -I "$WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR/include" -c "$here/src/ffi.c" -o "$work/objects/kandelo.o"
+  -I "$KANDELO_DEP_KANDELO_FFI_ADAPTER_DIR/include" -c "$here/src/ffi.c" -o "$work/objects/kandelo.o"
 objects+=("$work/objects/kandelo.o")
 mkdir -p "$out/include" "$out/lib/pkgconfig" "$out/share/licenses/node-libffi"
 llvm-ar crs "$out/lib/libffi.a" "${objects[@]}"

@@ -1,7 +1,7 @@
 //! WebGL 2's enumerants this renderer names, with the specification's values,
 //! and its errnos.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub const ENODEV: i32 = -(Errno::ENODEV as i32);
 pub const EIO: i32 = -(Errno::EIO as i32);

@@ -6,7 +6,7 @@
 //! fails with `ENOSPC` as on any full disk.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use wasm_posix_shared::{Errno, WasmStatfs};
+use kandelo_shared::{Errno, WasmStatfs};
 
 /// Bytes that no file can have: what lies below the heap, and the live
 /// allocations.
@@ -28,7 +28,7 @@ fn limit() -> u64 {
     if TEST_ROOM.with(|room| room.get()).is_some() {
         return 1 << 20;
     }
-    crate::computer_start::kernel_pages() as u64 * u64::from(wasm_posix_shared::process_memory::WASM_PAGE_SIZE)
+    crate::computer_start::kernel_pages() as u64 * u64::from(kandelo_shared::process_memory::WASM_PAGE_SIZE)
 }
 
 /// How many more bytes files may take. `None` when there is no limit.

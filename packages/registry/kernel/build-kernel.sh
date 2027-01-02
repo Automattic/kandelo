@@ -7,8 +7,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # out of $OUT below runs after cargo releases it, so a concurrent resolve
 # could swap the file mid-copy. A resolver build gets a private target dir
 # under its work root; a standalone run keeps the checkout's target/.
-if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    CARGO_TARGET_DIR="$WASM_POSIX_DEP_WORK_DIR/target"
+if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    CARGO_TARGET_DIR="$KANDELO_DEP_WORK_DIR/target"
 fi
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 export CARGO_TARGET_DIR
@@ -41,13 +41,13 @@ wasm_require_kernel_host_exports "$OUT" "$REPO_ROOT/abi/snapshot.json"
 
 wasm_require_target_aware_exec_authority "$OUT"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     # WHY: a resolver build owns only its sealed output directory. Writing a
     # checkout-wide resolver mirror here would leak an untracked side effect
     # across package transactions and destroy the caller's candidate identity.
-    mkdir -p "$WASM_POSIX_DEP_OUT_DIR"
-    cp "$OUT" "$WASM_POSIX_DEP_OUT_DIR/kandelo-kernel.wasm"
-    echo "build-kernel: installed $WASM_POSIX_DEP_OUT_DIR/kandelo-kernel.wasm"
+    mkdir -p "$KANDELO_DEP_OUT_DIR"
+    cp "$OUT" "$KANDELO_DEP_OUT_DIR/kandelo-kernel.wasm"
+    echo "build-kernel: installed $KANDELO_DEP_OUT_DIR/kandelo-kernel.wasm"
     exit 0
 fi
 

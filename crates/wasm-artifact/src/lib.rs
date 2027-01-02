@@ -91,6 +91,6 @@ pub fn read_abi_version(bytes: &[u8]) -> Option<i32> {
 pub fn read_thread_slot_declaration(bytes: &[u8]) -> Option<i32> {
     facts::read_i32_const_export(
         bytes,
-        wasm_posix_program_abi::abi::THREAD_SLOT_DECL_EXPORT,
+        kandelo_program_abi::abi::THREAD_SLOT_DECL_EXPORT,
     )
 }

@@ -31,7 +31,7 @@ test.beforeAll(async () => {
             const fixture = compileSdkFixture(new URL(`../../../host/test/fixtures/${name === 'dri-mapping-fork' ? 'dri-mapping-fork.c' : `grouped-sdk-${name}.c`}`, import.meta.url), [], { forkInstrument: true });
             fixtures.push(fixture);
             const grouped = fixture.programPath + '.grouped.wasm';
-            execFileSync(join(root, 'sdk/bin/wasm32posix-shared-memory'), [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
+            execFileSync(join(root, 'sdk/bin/wasm32-kandelo-shared-memory'), [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
             for (const [arm, path] of [['ordinary', fixture.programPath], ['grouped', grouped]]) {
                 const bytes = readFileSync(path);
                 image.writeFile(`/bin/${name}-${arm}`, bytes, 0o755);

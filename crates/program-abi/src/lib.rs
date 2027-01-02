@@ -240,7 +240,7 @@ pub mod abi {
     /// `(function: P, argument: P, stack: P, tls: P, thread_pointer: P) -> i32`,
     /// P being the program's pointer type. The host calls it in a new instance
     /// of the program to run a thread
-    /// (`libc/musl-overlay/src/thread/wasm32posix/__kandelo_thread_start.S`).
+    /// (`libc/musl-overlay/src/thread/wasm32-kandelo/__kandelo_thread_start.S`).
     pub const THREAD_START_EXPORT: &str = "__kandelo_thread_start";
     /// Name of the wasm global exported by the kernel that carries its
     /// [`crate::ABI_VERSION`] at load time (i32, immutable).

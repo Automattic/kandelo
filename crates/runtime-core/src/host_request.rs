@@ -7,7 +7,7 @@
 //! ([`crate::session`]), writes the request, and reads the response as the
 //! server sends it ([`kandelo_net::http`]). The host hands over the request in
 //! pieces and takes the response in pieces, so the kernel never holds more of
-//! either than a pipe does. Layouts: [`wasm_posix_shared::host_request_wire`].
+//! either than a pipe does. Layouts: [`kandelo_shared::host_request_wire`].
 //!
 //! The kernel raises a [`KIND_HOST_REQUEST`] notice when the server has taken
 //! or sent something, so the host has nothing to poll. The host only measures
@@ -17,9 +17,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use kandelo_net::http::{self, Response, ResponseHead};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_HOST_REQUEST;
-use wasm_posix_shared::host_request_wire as wire;
+use kandelo_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_HOST_REQUEST;
+use kandelo_shared::host_request_wire as wire;
 
 use crate::net_stream::{self, Outcome};
 use crate::outside_pipes;
@@ -421,7 +421,7 @@ mod tests {
     use super::*;
     use crate::process::test_host::NoopHost;
     use crate::process_table::ProcessTable;
-    use wasm_posix_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
+    use kandelo_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
     use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_listen, sys_read, sys_setsockopt_linger, sys_socket, sys_write};
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

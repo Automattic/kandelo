@@ -21,8 +21,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::dri_sync::*;
+use kandelo_shared::Errno;
+use kandelo_shared::dri_sync::*;
 
 use super::fence::{Fence, Status};
 use crate::process::{HostIO, Process};
@@ -145,11 +145,11 @@ pub(crate) fn copy_c_string(dst: &mut [u8], src: &[u8]) {
 /// .., 0)` + `fd_install`): read-only, close-on-exec when asked.
 pub fn install_fd(proc: &mut Process, file: SyncFile, cloexec: bool) -> Result<i32, Errno> {
     let path = crate::IoBuffer::formatted(format_args!("anon_inode:sync_file:{}", file.id()))?;
-    let flags = if cloexec { wasm_posix_shared::fd_flags::FD_CLOEXEC } else { 0 };
+    let flags = if cloexec { kandelo_shared::fd_flags::FD_CLOEXEC } else { 0 };
     // The prepared FD/OFD owns no published reference until its admitted
     // sidecar exists; open_descriptor cancels both slots on ENOMEM.
     proc.open_descriptor(crate::ofd::FileType::CharDevice,
-        wasm_posix_shared::flags::O_RDONLY, &path, flags, move |_, description| {
+        kandelo_shared::flags::O_RDONLY, &path, flags, move |_, description| {
             description.dri_state = Some(crate::IoBox::try_new(crate::ofd::DriOfdState::SyncFile(file))?);
             Ok(crate::ofd::SYNC_FILE_FD_HOST_HANDLE)
         })
@@ -166,7 +166,7 @@ pub fn from_fd(proc: &Process, fd: i32) -> Option<SyncFile> {
 }
 
 fn now_ns(host: &mut dyn HostIO) -> Result<i64, Errno> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
+    let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC)?;
     Ok(sec.saturating_mul(1_000_000_000).saturating_add(nsec))
 }
 
@@ -237,7 +237,7 @@ pub fn ioctl(proc: &mut Process, host: &mut dyn HostIO, file: SyncFile, request:
                 info.status = status;
                 let pid = proc.pid as i32;
                 let pointer = crate::syscalls::probe_dri_process_pointer(host, pid,
-                    info.sync_fence_info, bytes.len(), wasm_posix_shared::ProcessMemoryAccess::Write)?;
+                    info.sync_fence_info, bytes.len(), kandelo_shared::ProcessMemoryAccess::Write)?;
                 crate::syscalls::write_dri_bytes(host, pid, pointer, &bytes)?;
             }
             info.name = file.name();

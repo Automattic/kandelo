@@ -7,7 +7,7 @@
 )]
 
 extern crate alloc;
-extern crate wasm_posix_shared;
+extern crate kandelo_shared;
 
 // This crate is the Wasm FFI shell over the engine-agnostic runtime-core.
 // Re-export the runtime so `wasm_api.rs` and downstream keep flat
@@ -261,7 +261,7 @@ mod wasm_api_source_guards {
     #[test]
     fn kgpu_requests_reach_the_tested_device_entry() {
         let source = include_str!("wasm_api.rs");
-        let arm = "wasm_posix_shared::extension_requests::KGPU_V2 => {\n            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)\n        }";
+        let arm = "kandelo_shared::extension_requests::KGPU_V2 => {\n            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)\n        }";
         assert_eq!(source.matches(arm).count(), 1, "the KGPU_V2 arm changed");
         let start = source.find("fn channel_kgpu(").expect("channel_kgpu");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
@@ -303,9 +303,9 @@ mod wasm_api_source_guards {
         let start = source.find("fn dispatch_request<").expect("dispatch boundary");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let take = body.find("crate::wait_park::take_eagain_final()").expect("the boundary takes the decision");
-        let parked = body.find("if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO").expect("park check");
+        let parked = body.find("if outcome.channel_errno == kandelo_shared::wait_completion_wire::PARKED_ERRNO").expect("park check");
         assert!(take < parked);
-        assert!(body.contains("outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;"));
+        assert!(body.contains("outcome.channel_errno = kandelo_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;"));
     }
 
     /// A blocking atomic commit parks its caller, so the dispatch must

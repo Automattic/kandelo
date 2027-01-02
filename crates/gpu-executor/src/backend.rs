@@ -24,8 +24,8 @@ use kgpu_stream::{
     ImageCreate, InvalidateFramebuffer, RenderbufferStorageMultisample, TexCopySub, TexImage, TexStorage,
     TexSubImage, TexSubImageFromBuffer, TextureCopy, TextureCopySub, TextureImage, TextureKeep, TextureSubImage,
 };
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::Errno;
+use kandelo_shared::kgpu::Extent;
 
 pub use crate::scanout::ScanoutDecode;
 

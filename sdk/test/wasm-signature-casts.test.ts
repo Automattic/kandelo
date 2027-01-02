@@ -61,7 +61,7 @@ async function warnings(name: string, source: string, flags: string[] = []): Pro
   const file = join(root, `${name}.c`);
   writeFileSync(file, source);
   const { stderr } = await promisify(execFile)(
-    'wasm32posix-cc', [...flags, '-c', file, '-o', join(root, `${name}.o`)],
+    'wasm32-kandelo-cc', [...flags, '-c', file, '-o', join(root, `${name}.o`)],
   );
   return stderr.split('\n').filter(line => line.includes('warning: '));
 }

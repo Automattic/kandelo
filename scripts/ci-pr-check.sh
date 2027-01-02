@@ -38,7 +38,7 @@ case "$check" in
         # development shell, whose linker takes 20 minutes to build in CI.
         target="$(rustc -vV | awk '/^host: / { print $2 }')"
         cargo build --locked --release --package xtask --target "$target"
-        export WASM_POSIX_XTASK_BIN="$PWD/target/$target/release/xtask"
+        export KANDELO_XTASK_BIN="$PWD/target/$target/release/xtask"
         # shellcheck source=check-vitest-evidence-classes.sh
         source scripts/check-vitest-evidence-classes.sh
         lists="${RUNNER_TEMP:-$PWD/.scratch}/vitest-classes"
@@ -179,14 +179,14 @@ case "$check" in
         scripts/dev-shell.sh --shell ci-base-build bash -c '
             set -euo pipefail
             export PATH="$PWD/scripts/bin:$PWD/sdk/bin:$PATH$1"
-            export WASM_POSIX_BINARY_CACHE_ROOT="$2/packages" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            export KANDELO_BINARY_CACHE_ROOT="$2/packages" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
             npm ci --no-audit --no-fund
             npm --prefix host ci --no-audit --no-fund
-            WASM_POSIX_XTASK_BIN="$(bash scripts/prepare-xtask.sh)"
-            export WASM_POSIX_XTASK_BIN
+            KANDELO_XTASK_BIN="$(bash scripts/prepare-xtask.sh)"
+            export KANDELO_XTASK_BIN
             bash scripts/build-musl.sh --ensure --core-only
-            for target in kernel fork-instrument; do "$WASM_POSIX_XTASK_BIN" bootstrap "$target"; done
-            built="$("$WASM_POSIX_XTASK_BIN" build-deps --arch wasm32 resolve libc-shared | tail -1)"
+            for target in kernel fork-instrument; do "$KANDELO_XTASK_BIN" bootstrap "$target"; done
+            built="$("$KANDELO_XTASK_BIN" build-deps --arch wasm32 resolve libc-shared | tail -1)"
             cd host
             KANDELO_TEST_LIBC_SHARED="$built/libc-shared.so" KANDELO_TEST_SETUP=none \
                 npx vitest run test/libc-shared.test.ts' _ "$tools" "$work"

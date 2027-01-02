@@ -19,7 +19,7 @@
 //! Objects of garbage-collected languages are not saved
 //! (docs/future-improvements.md, "Let programs with Wasm GC objects fork").
 
-use wasm_posix_shared::{Errno, abi};
+use kandelo_shared::{Errno, abi};
 
 use crate::records::{Kind, Records};
 use crate::{Error, PAGE, Program, Width, copy, end, ensure, fault, map, round_up, u32_at, u64_at, unmap};

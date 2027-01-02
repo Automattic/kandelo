@@ -53,7 +53,7 @@ import { readLibrary } from "./support/wasm-reader";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const forkInstrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 
-function hasCompiler(compiler = "wasm32posix-cc"): boolean {
+function hasCompiler(compiler = "wasm32-kandelo-cc"): boolean {
   try {
     execFileSync(compiler, ["--version"], { stdio: "ignore" });
     return true;
@@ -71,7 +71,7 @@ function hasCompiler(compiler = "wasm32posix-cc"): boolean {
 function buildSharedLib(
   source: string,
   name: string,
-  compiler = "wasm32posix-cc",
+  compiler = "wasm32-kandelo-cc",
 ): Uint8Array {
   const dir = join(tmpdir(), "wasm-dylink-test");
   mkdirSync(dir, { recursive: true });
@@ -1006,7 +1006,7 @@ describe("side modules loaded while another thread grows the memory", () => {
       int next(void) { return ++counter + tick(); }
       int thread_value(void) { return ++per_thread; }
     `);
-    execFileSync("wasm32posix-cc", ["-shared", "-fPIC", "-O2", source, "-o", out], { stdio: "pipe" });
+    execFileSync("wasm32-kandelo-cc", ["-shared", "-fPIC", "-O2", source, "-o", out], { stdio: "pipe" });
     const { library, options, resolved, pages } = await load(new Uint8Array(readFileSync(out)), PAGES - 1);
     expect(resolved).toBeGreaterThan(PAGES - 1);
     expect(pages).toBe(PAGES);

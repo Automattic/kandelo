@@ -22,8 +22,8 @@ use alloc::collections::BTreeMap;
 use core::alloc::Layout;
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::Errno;
+use kandelo_shared::kgpu::{
     COMPLETION_SIZE, EXTENT_SIZE, Extent, KGPU_MAX_EXTENTS, KGPU_PROTOCOL_VERSION, encode_completion,
 };
 

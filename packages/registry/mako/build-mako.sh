@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build mako (mako.wasm + makoctl.wasm) for wasm32-posix-kernel.
+# Build mako (mako.wasm + makoctl.wasm) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). mako is meson-only upstream, so we bypass
@@ -28,53 +28,53 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/mako-src"
 
-MAKO_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/mako-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+MAKO_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/mako-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/mako-build"
 
-for tool in wasm32posix-cc wayland-scanner; do
+for tool in wasm32-kandelo-cc wayland-scanner; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
 
-BASU_PREFIX="${WASM_POSIX_DEP_BASU_DIR:?WASM_POSIX_DEP_BASU_DIR not set (must be invoked via cargo xtask build-deps resolve mako)}"
-CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
-PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set}"
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set}"
-PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:?WASM_POSIX_DEP_PCRE2_DIR not set}"
-HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-FRIBIDI_PREFIX="${WASM_POSIX_DEP_FRIBIDI_DIR:?WASM_POSIX_DEP_FRIBIDI_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set}"
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-PROTOCOLS_XML="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
+BASU_PREFIX="${KANDELO_DEP_BASU_DIR:?KANDELO_DEP_BASU_DIR not set (must be invoked via cargo xtask build-deps resolve mako)}"
+CAIRO_PREFIX="${KANDELO_DEP_CAIRO_DIR:?KANDELO_DEP_CAIRO_DIR not set}"
+PANGO_PREFIX="${KANDELO_DEP_PANGO_DIR:?KANDELO_DEP_PANGO_DIR not set}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set}"
+PCRE2_PREFIX="${KANDELO_DEP_PCRE2_DIR:?KANDELO_DEP_PCRE2_DIR not set}"
+HARFBUZZ_PREFIX="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set}"
+FRIBIDI_PREFIX="${KANDELO_DEP_FRIBIDI_DIR:?KANDELO_DEP_FRIBIDI_DIR not set}"
+PIXMAN_PREFIX="${KANDELO_DEP_PIXMAN_DIR:?KANDELO_DEP_PIXMAN_DIR not set}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set}"
+LIBICONV_PREFIX="${KANDELO_DEP_LIBICONV_DIR:?KANDELO_DEP_LIBICONV_DIR not set}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+PROTOCOLS_XML="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
 
 # mako links libc++ because it pulls in harfbuzz. Project a private sysroot
 # with the resolved libcxx overlaid: the worktree SDK seed is an input tree
 # for every package build and must hold no symlink (mariadb pattern — see
 # scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot mako "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source + patch ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified mako $MAKO_VERSION source..."
     kandelo_package_stage_verified_source mako "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     echo "==> Applying patches..."
     for p in "$SCRIPT_DIR"/patches/*.patch; do
@@ -85,7 +85,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: mako resolver output directory must start empty" >&2
         exit 1
@@ -149,13 +149,13 @@ echo "==> Compiling mako for wasm32..."
 OBJS=()
 for tu in "${TUS[@]}"; do
     obj="$BUILD_DIR/$(echo "${tu%.c}" | tr / -).o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for xml in "${PROTOCOLS[@]}"; do
     base="$(basename "$xml" .xml)"
     obj="$BUILD_DIR/proto-$base.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
     OBJS+=("$obj")
 done
 
@@ -194,10 +194,10 @@ MAKO_LIBS=(
 )
 
 echo "==> Linking mako.wasm..."
-wasm32posix-cc "${OBJS[@]}" "${MAKO_LIBS[@]}" -o "$BUILD_DIR/mako.wasm"
+wasm32-kandelo-cc "${OBJS[@]}" "${MAKO_LIBS[@]}" -o "$BUILD_DIR/mako.wasm"
 
 echo "==> Compiling makoctl..."
-wasm32posix-cc "${CFLAGS[@]}" "$SRC_DIR/makoctl.c" \
+wasm32-kandelo-cc "${CFLAGS[@]}" "$SRC_DIR/makoctl.c" \
     "$BASU_PREFIX/lib/libbasu.a" \
     -o "$BUILD_DIR/makoctl.wasm"
 
@@ -210,9 +210,9 @@ done
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 for out in mako makoctl; do

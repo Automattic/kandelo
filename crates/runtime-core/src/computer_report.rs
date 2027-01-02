@@ -1,8 +1,8 @@
 //! What the owner of a computer can learn of its processes, and the signals it
 //! can send them. The forms are those of `computer_request_wire`.
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::signal::NSIG;
+use kandelo_shared::Errno;
+use kandelo_shared::signal::NSIG;
 
 use crate::IoBuffer;
 use crate::computer_request::append_blob;

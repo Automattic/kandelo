@@ -239,7 +239,7 @@ fn a_large_volume_opens_without_loading_its_namespace() {
         nanoseconds: 0,
     };
     let root = InodeRecord {
-        mode: wasm_posix_shared::mode::S_IFDIR | 0o755,
+        mode: kandelo_shared::mode::S_IFDIR | 0o755,
         uid: 0,
         gid: 0,
         links: 2,
@@ -255,7 +255,7 @@ fn a_large_volume_opens_without_loading_its_namespace() {
         .push_metadata(Key::Inode(ROOT_INODE), &root.encode().unwrap())
         .unwrap();
     let file = InodeRecord {
-        mode: wasm_posix_shared::mode::S_IFREG | 0o644,
+        mode: kandelo_shared::mode::S_IFREG | 0o644,
         links: 1,
         size: 0,
         parent: 0,
@@ -736,7 +736,7 @@ fn mounted_write_uses_direct_io_when_the_optional_window_is_refused() {
 
 #[test]
 fn staged_metadata_and_direct_bulk_payload_skip_optional_window_admission() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
 
     let time = Timestamp { seconds: 4, nanoseconds: 0 };
     let file = InodeRecord::new(S_IFREG | 0o640, 17, 29, time);
@@ -780,7 +780,7 @@ fn staged_metadata_and_direct_bulk_payload_skip_optional_window_admission() {
 
 #[test]
 fn direct_block_run_checks_saved_and_pending_conflicts_before_writing() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
 
     let time = Timestamp { seconds: 4, nanoseconds: 0 };
     let mut ns =
@@ -934,7 +934,7 @@ fn grouped_writeback_bounds_progress_and_retries_a_refused_data_flush() {
 
 #[test]
 fn larger_coalescing_epoch_preserves_synced_data_and_retries_quota() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
 
     let time = Timestamp { seconds: 1, nanoseconds: 0 };
     let create = InodeRecord::new(S_IFREG | 0o640, 31, 62, time);
@@ -1011,7 +1011,7 @@ fn replacing_a_damaged_replica_preserves_the_only_authoritative_root() {
 
 #[test]
 fn namespace_operations_persist_typed_metadata_and_sparse_content() {
-    use wasm_posix_shared::mode::{S_IFLNK, S_IFREG};
+    use kandelo_shared::mode::{S_IFLNK, S_IFREG};
     let time = Timestamp {
         seconds: 123,
         nanoseconds: 45,
@@ -1141,7 +1141,7 @@ fn reclaim_releases_a_multi_page_extent_range_without_copying_deleted_pages() {
 
 #[test]
 fn directory_rename_changes_parent_atomically_and_rejects_cycles() {
-    use wasm_posix_shared::mode::S_IFDIR;
+    use kandelo_shared::mode::S_IFDIR;
     let time = Timestamp {
         seconds: 123,
         nanoseconds: 45,
@@ -1250,7 +1250,7 @@ fn deferred_descriptor_spans_pages_and_refuses_missing_payload() {
 }
 #[test]
 fn adjacent_block_updates_split_preserve_holes_and_abort_atomically() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
 
     let time = Timestamp { seconds: 4, nanoseconds: 2 };
     let mut mount = KifsNamespace::format(Storage::default(), 256, ID, time).unwrap();
@@ -1362,7 +1362,7 @@ fn same_format_coalescing_quota_retry_and_crash() {
     };
     let mut ns =
         KifsNamespace::format(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID, time).unwrap();
-    let file = InodeRecord::new(wasm_posix_shared::mode::S_IFREG | 0o640, 51, 77, time);
+    let file = InodeRecord::new(kandelo_shared::mode::S_IFREG | 0o640, 51, 77, time);
     let saved = ns.create(1, b"saved", file, None).unwrap();
     ns.write_file(saved, 0, b"before", time).unwrap();
     ns.enable_group_commit();
@@ -1484,7 +1484,7 @@ fn coalescing_unlinks_a_file_larger_than_the_epoch_budget() {
         seconds: 109,
         nanoseconds: 0,
     };
-    let file = InodeRecord::new(wasm_posix_shared::mode::S_IFREG | 0o644, 1, 1, time);
+    let file = InodeRecord::new(kandelo_shared::mode::S_IFREG | 0o644, 1, 1, time);
     let mut ns =
         KifsNamespace::format(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID, time).unwrap();
     ns.enable_group_commit();
@@ -1557,7 +1557,7 @@ fn coalescing_memory_refusal_keeps_both_views_retryable() {
 
 #[test]
 fn staged_metadata_without_storage_growth_retries_sync_and_preserves_identity() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
 
     let time = Timestamp { seconds: 19, nanoseconds: 5 };
     let file = InodeRecord::new(S_IFREG | 0o640, 18, 29, time);
@@ -1649,7 +1649,7 @@ fn metadata_only_epoch_publishes_at_the_operation_limit() {
 
 #[test]
 fn coalesced_range_removal_accounts_from_the_live_scan() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
     let time = Timestamp { seconds: 19, nanoseconds: 0 };
     let record = InodeRecord::new(S_IFREG | 0o640, 18, 29, time);
     let mut ns = KifsNamespace::format(Storage::default(), 256, ID, time).unwrap();
@@ -1680,7 +1680,7 @@ fn coalesced_range_removal_accounts_from_the_live_scan() {
 
 #[test]
 fn partial_append_keeps_existing_prefix_and_initializes_new_blocks() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
     let time = Timestamp { seconds: 21, nanoseconds: 0 };
     let record = InodeRecord::new(S_IFREG | 0o640, 18, 29, time);
     for grouped in [false, true] {
@@ -1712,7 +1712,7 @@ fn partial_append_keeps_existing_prefix_and_initializes_new_blocks() {
 
 #[test]
 fn partial_append_rejects_a_live_block_beyond_inode_eof() {
-    use wasm_posix_shared::mode::S_IFREG;
+    use kandelo_shared::mode::S_IFREG;
     let time = Timestamp { seconds: 21, nanoseconds: 0 };
     let record = InodeRecord::new(S_IFREG | 0o640, 18, 29, time);
     for grouped in [false, true] {
@@ -1772,7 +1772,7 @@ fn appends_read_no_more_than_the_block_they_change() {
 /// What `statfs` says about room for files is what a program can make.
 #[test]
 fn the_room_for_files_is_exact_until_the_disk_is_full() {
-    use wasm_posix_shared::mode::{S_IFDIR, S_IFREG};
+    use kandelo_shared::mode::{S_IFDIR, S_IFREG};
 
     let time = Timestamp { seconds: 4, nanoseconds: 0 };
     let file = InodeRecord::new(S_IFREG | 0o644, 0, 0, time);
@@ -1811,7 +1811,7 @@ fn the_room_for_files_is_exact_until_the_disk_is_full() {
 #[test]
 fn listing_files_in_any_order_again_searches_for_few_of_them() {
     use core::sync::atomic::Ordering::Relaxed;
-    use wasm_posix_shared::mode::{S_IFDIR, S_IFREG};
+    use kandelo_shared::mode::{S_IFDIR, S_IFREG};
 
     const FILES: usize = 3000;
     let _normal = crate::io_buffer::test_budget(crate::page_cache::FULL_IO_LIMIT);

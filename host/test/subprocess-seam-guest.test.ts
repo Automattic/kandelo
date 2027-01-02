@@ -30,7 +30,7 @@ const script = `
 `;
 
 describe("spidermonkey-node native subprocesses", () => {
-  const override = process.env.WASM_POSIX_ESM_PROBE_NODE;
+  const override = process.env.KANDELO_ESM_PROBE_NODE;
   const nodeWasm = override ?? tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   const shWasm = tryResolveBinary("programs/sh.wasm");
 

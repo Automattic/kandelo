@@ -26,7 +26,7 @@ use alloc::sync::Arc;
 use core::future::Future;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::computer_start::Image;
 use crate::overlay_activation::{ActivationRecord, Checksum};

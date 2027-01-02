@@ -2,7 +2,7 @@
 #
 # Build kandelo-sdk.kandelo-disk. packages/registry/kandelo-sdk/build-kandelo-sdk.sh
 # is the supported caller; it sets every input this builder requires:
-#   WASM_POSIX_SYSROOT      a sysroot staged by stage-sdk-sysroot.sh (the
+#   KANDELO_SYSROOT      a sysroot staged by stage-sdk-sysroot.sh (the
 #                           checkout's shared sysroot/ is refused)
 #   KANDELO_SDK_LIBCXX_DIR  the libcxx package output
 #   KANDELO_SDK_DRIVER      kandelo-cc.wasm
@@ -23,14 +23,14 @@ require_input() {
   [ -e "$1" ] || fail "required SDK $2 missing: $1"
 }
 
-: "${WASM_POSIX_SYSROOT:?WASM_POSIX_SYSROOT is required (use stage-sdk-sysroot.sh)}"
+: "${KANDELO_SYSROOT:?KANDELO_SYSROOT is required (use stage-sdk-sysroot.sh)}"
 : "${KANDELO_SDK_LIBCXX_DIR:?KANDELO_SDK_LIBCXX_DIR is required}"
 : "${KANDELO_SDK_DRIVER:?KANDELO_SDK_DRIVER is required}"
 : "${KANDELO_SDK_RUSTC_WRAPPER:?KANDELO_SDK_RUSTC_WRAPPER is required}"
 : "${KANDELO_SDK_WASM_OPT:?KANDELO_SDK_WASM_OPT is required}"
-sysroot="$WASM_POSIX_SYSROOT"
+sysroot="$KANDELO_SYSROOT"
 libcxx="$KANDELO_SDK_LIBCXX_DIR"
-glue="${WASM_POSIX_GLUE_DIR:-$REPO_ROOT/libc/glue}"
+glue="${KANDELO_GLUE_DIR:-$REPO_ROOT/libc/glue}"
 require_input "$sysroot/lib/libc.a" "sysroot libc"
 if [ -e "$sysroot/.kandelo-musl.outputs.json" ]; then
   fail "SDK sysroot $sysroot still holds the musl output receipt; stage it with images/vfs/scripts/stage-sdk-sysroot.sh"
@@ -81,8 +81,8 @@ trap 'chmod -R u+w -- "$stage"; rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/resources"
 cp -LR -- "$resource" "$stage/resources/${guest_clang%%.*}"
 
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-  xtask=("$WASM_POSIX_XTASK_BIN")
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+  xtask=("$KANDELO_XTASK_BIN")
 else
   host_target="$(rustc -vV | awk '/^host: / {print $2}')"
   [ -n "$host_target" ] || fail "rustc did not report its host target"

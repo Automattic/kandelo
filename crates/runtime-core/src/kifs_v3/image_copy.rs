@@ -11,7 +11,7 @@ use super::{
 use crate::IoBuffer;
 use crate::positioned_storage::PositionedStorage;
 use crate::rootfs::{ExportLazyUrlResolver, UsedArchives};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// How an image differs from the disk it is copied from.
 #[derive(Default)]

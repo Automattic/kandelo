@@ -30,8 +30,8 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 // `crates/program-abi/src/lib.rs::ABI_VERSION`.
 function readKernelAbiVersion(): number {
   const header = readFileSync(join(findRepoRoot(), "libc/glue/abi_constants.h"), "utf-8");
-  const m = header.match(/#define\s+WASM_POSIX_ABI_VERSION\s+(\d+)u?/);
-  if (!m) throw new Error("could not parse libc/glue/abi_constants.h for WASM_POSIX_ABI_VERSION");
+  const m = header.match(/#define\s+KANDELO_ABI_VERSION\s+(\d+)u?/);
+  if (!m) throw new Error("could not parse libc/glue/abi_constants.h for KANDELO_ABI_VERSION");
   return parseInt(m[1], 10);
 }
 const ABI_VERSION_EXPECTED = readKernelAbiVersion();
@@ -101,7 +101,7 @@ const MARIADB_ARGS =
 
 // What looked like a "spin loop" was a cascade of two wasm-port bugs:
 //
-//   1. libc/musl-overlay/arch/wasm32posix/atomic_arch.h didn't override
+//   1. libc/musl-overlay/arch/wasm32-kandelo/atomic_arch.h didn't override
 //      `a_crash`, so the generic `*(volatile char *)0 = 0` fallback was
 //      used. On Linux x86 address 0 is unmapped → SIGSEGV (clean abort);
 //      on wasm32 address 0 is the start of valid linear memory, so the

@@ -20,8 +20,8 @@ export default {
     cwd: resolve(root, "apps/browser-demos"),
     env: {
       ...server.env,
-      WASM_POSIX_RESOLUTION_POLICY: "source-only-v1",
-      WASM_POSIX_SOURCE_ONLY_BINARY_ROOT: resolve(binaryRoot, "source-only-v1"),
+      KANDELO_RESOLUTION_POLICY: "source-only-v1",
+      KANDELO_SOURCE_ONLY_BINARY_ROOT: resolve(binaryRoot, "source-only-v1"),
     },
   },
 };

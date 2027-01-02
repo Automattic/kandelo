@@ -19,9 +19,9 @@ SRC="$WORK_DIR/ffmpeg-src"
 # Fork instrumentation follows each output's declared policy (`auto`):
 # install_local_binary instruments exactly the programs that import
 # kernel_fork. ffplay does, through SDL2; ffmpeg and ffprobe do not.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # shellcheck source=/dev/null
@@ -29,16 +29,16 @@ source "$REPO_ROOT/sdk/activate.sh"
 # The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
 # (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
 # -lEGL -lGLESv2 link reaches only it. The build links against this
-# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# checkout's sysroot, never an inherited KANDELO_SYSROOT, which the
 # cache key does not cover.
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # Direct builds ask the resolver for each declared dependency.
 dep_dir() {
-    local var="WASM_POSIX_DEP_$1_DIR"
+    local var="KANDELO_DEP_$1_DIR"
     if [ -n "${!var:-}" ]; then
         printf '%s\n' "${!var}"
     else
@@ -60,7 +60,7 @@ export LIBWAYLAND_PREFIX LIBXKBCOMMON_PREFIX LIBFFI_PREFIX
 
 rm -rf "$SRC"
 echo "==> Staging verified FFmpeg source"
-kandelo_package_stage_verified_source ffmpeg "$SRC" "${WASM_POSIX_DEP_SOURCE_DIR:-}" \
+kandelo_package_stage_verified_source ffmpeg "$SRC" "${KANDELO_DEP_SOURCE_DIR:-}" \
     "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
 
 # shellcheck source=/dev/null
@@ -74,11 +74,11 @@ if ! ./configure "${FFMPEG_CONFIGURE_FLAGS[@]}"; then
     tail -40 ffbuild/config.log >&2
     exit 1
 fi
-bash "$HERE/audit-configure.sh" config "$SRC" "$WASM_POSIX_SYSROOT"
+bash "$HERE/audit-configure.sh" config "$SRC" "$KANDELO_SYSROOT"
 ffmpeg_normalize_configuration "$SRC/config.h" "$HOME" "$REPO_ROOT" "$WORK_DIR"
 
 echo "==> Building ffmpeg, ffprobe, ffplay"
-make -j"${WASM_POSIX_BUILD_JOBS:-8}" ffmpeg ffprobe ffplay
+make -j"${KANDELO_BUILD_JOBS:-8}" ffmpeg ffprobe ffplay
 
 OUT_STAGE="$WORK_DIR/ffmpeg-dist"
 rm -rf "$OUT_STAGE"; mkdir -p "$OUT_STAGE"

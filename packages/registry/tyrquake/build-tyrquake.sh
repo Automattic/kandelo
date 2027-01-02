@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-compile TyrQuake (software renderer, tyr-quake) for Kandelo using
-# wasm32posix-cc. Added vid_fbdev/in_fbdev backends write BGRA32 to the
+# wasm32-kandelo-cc. Added vid_fbdev/in_fbdev backends write BGRA32 to the
 # /dev/fb0 mmap and read MEDIUMRAW keyboard + /dev/input/mice.
 # The snd_kandelo backend writes PCM to /dev/dsp.
 #
@@ -23,15 +23,15 @@ OUT_BIN="$WORK_DIR/quake.wasm"
 # Upstream publishes tags, not release tarballs. Pin the exact commit archive
 # the v0.71 tag dereferences to; the sha256 makes it byte-verifiable.
 TYRQUAKE_COMMIT="52c707768f7e9b118b1517476c65a7c87a929602"
-TYRQUAKE_SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-TYRQUAKE_SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TYRQUAKE_VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+TYRQUAKE_SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+TYRQUAKE_SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TYRQUAKE_VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 if compgen -G "$HERE/patches/*.patch" > /dev/null; then
@@ -75,7 +75,7 @@ apply_patches
 
 # Use this worktree's SDK and sysroot rather than a global npm link.
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 cd "$SRC"
 echo "==> Cleaning previous build..."
@@ -85,13 +85,13 @@ echo "==> Cross-compiling tyr-quake (wasm32, software renderer)..."
 # The build host is macOS; force the Linux UNIX profile so the engine uses
 # fbdev/OSS conventions instead of the darwin (framework) path. USE_X86_ASM=N
 # selects the C rasterizer fallbacks (the .S files are x86-only). LIBS="-lm"
-# only: wasm32posix-cc auto-injects channel_syscall.c + musl libc.a, so passing
+# only: wasm32-kandelo-cc auto-injects channel_syscall.c + musl libc.a, so passing
 # -lc would duplicate __syscall_cp; libm is not auto-linked.
 QUAKE_VID_TARGET="${QUAKE_VID_TARGET:-fbdev}"
 QUAKE_IN_TARGET="${QUAKE_IN_TARGET:-fbdev}"
 QUAKE_SND_TARGET="${QUAKE_SND_TARGET:-kandelo}"
-make CC=wasm32posix-cc \
-     LD=wasm32posix-cc \
+make CC=wasm32-kandelo-cc \
+     LD=wasm32-kandelo-cc \
      TARGET_OS=UNIX TARGET_UNIX=linux \
      USE_X86_ASM=N USE_SDL=N \
      VID_TARGET="$QUAKE_VID_TARGET" \

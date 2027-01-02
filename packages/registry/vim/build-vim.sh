@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Vim 9.1 for wasm32-posix-kernel.
+# Build Vim 9.1 for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # Resolves ncurses via `cargo xtask build-deps resolve ncurses` — the
 # shared library cache (or builds it on miss). See
 # docs/package-management.md.
@@ -20,7 +20,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-VIM_VERSION="$WASM_POSIX_DEP_VERSION"
+VIM_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -32,26 +32,26 @@ SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/vim-src"
 BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
 RUNTIME_DIR="$KANDELO_PACKAGE_WORK_DIR/runtime"
 # Explicit env wins; else the in-tree sysroot. Keeps neighbour-worktree
-# invocations viable (WASM_POSIX_SYSROOT=<other>/sysroot). Same shape as
+# invocations viable (KANDELO_SYSROOT=<other>/sysroot). Same shape as
 # build-curl.sh:49.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # Pin the glue to this repo's copy — otherwise the globally-linked SDK
 # resolves glue from its own (potentially stale) checkout, which can
 # quietly produce binaries missing the __abi_version marker. Matches
 # packages/registry/dash/build-dash.sh and packages/registry/git/build-git.sh.
-export WASM_POSIX_GLUE_DIR="$REPO_ROOT/libc/glue"
+export KANDELO_GLUE_DIR="$REPO_ROOT/libc/glue"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -63,17 +63,17 @@ fi
 # ncurses is resolved via cargo xtask build-deps below — no
 # pre-flight check needed (the resolve step builds-on-miss if absent).
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve ncurses via the dep cache ---
-# `WASM_POSIX_DEP_NCURSES_DIR` is the normal path: ncurses is a declared
+# `KANDELO_DEP_NCURSES_DIR` is the normal path: ncurses is a declared
 # dependency (package.toml), so the build engine builds it first and hands
 # the prefix over. The fallback below is for a standalone invocation with no
 # engine around it. It must stay a fallback -- when the engine IS running,
 # resolving ncurses here races the engine's own ncurses node for the same
 # content-addressed entry, and the loser fails with "concurrent cache winner
 # differs from staged build".
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
     echo "==> Resolving ncurses via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -187,9 +187,9 @@ if [ ! -f src/auto/config.mk ]; then
     export LDFLAGS="-L$NCURSES_PREFIX/lib"
     export LIBS="-lncursesw -ltinfow"
 
-    WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
-    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
-    wasm32posix-configure \
+    KANDELO_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-kandelo" \
+    wasm32-kandelo-configure \
         --with-features=normal \
         --with-tlib=tinfow \
         --disable-gui \
@@ -209,7 +209,7 @@ if [ ! -f src/auto/config.mk ]; then
         --disable-xsmp \
         --disable-xsmp-interact \
         --disable-darwin \
-        --with-compiledby="wasm32-posix-kernel" \
+        --with-compiledby="Kandelo" \
         --with-vim-name=vim \
         --with-modified-by="" \
         2>&1 | tail -30
@@ -254,7 +254,7 @@ fi
 echo "==> Building vim..."
 # Drop the link target so `make` always relinks. The glue
 # (channel_syscall.c, which carries __abi_version) is compiled by
-# wasm32posix-cc at link time and is not a make dependency, so an ABI
+# wasm32-kandelo-cc at link time and is not a make dependency, so an ABI
 # bump leaves an up-to-date src/vim holding the previous ABI marker.
 # Matches build-netcat.sh:171.
 rm -f "$SRC_DIR/src/vim"
@@ -276,7 +276,7 @@ echo "Binary: $BIN_DIR/vim.wasm"
 
 # Bundle the minimal runtime (~7MB of syntax/ftplugin/etc.) and ship
 # it alongside vim.wasm in the release archive. archive_stage packs
-# every file under WASM_POSIX_DEP_OUT_DIR, so writing runtime/ into
+# every file under KANDELO_DEP_OUT_DIR, so writing runtime/ into
 # the resolver scratch is enough — the resulting tar.zst contains
 # vim.wasm + runtime/* and is self-sufficient (consumers don't need
 # to re-fetch upstream source to assemble vim.zip).
@@ -288,11 +288,11 @@ install_local_binary vim "$BIN_DIR/vim.wasm"
 
 # Stage the runtime tree into the resolver scratch so it lands in
 # the cache canonical path (and from there, the archive). Outside
-# the resolver, $WASM_POSIX_DEP_OUT_DIR is unset and this is a
+# the resolver, $KANDELO_DEP_OUT_DIR is unset and this is a
 # no-op — direct invocations of build-vim.sh just leave runtime/
 # beside this script.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ] && [ -d "$RUNTIME_DIR" ]; then
-    rm -rf "$WASM_POSIX_DEP_OUT_DIR/runtime"
-    cp -R "$RUNTIME_DIR" "$WASM_POSIX_DEP_OUT_DIR/runtime"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ] && [ -d "$RUNTIME_DIR" ]; then
+    rm -rf "$KANDELO_DEP_OUT_DIR/runtime"
+    cp -R "$RUNTIME_DIR" "$KANDELO_DEP_OUT_DIR/runtime"
     echo "  staged runtime tree into resolver scratch"
 fi

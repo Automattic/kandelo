@@ -167,10 +167,10 @@ fn cli_recipe_original_store_is_used_only_for_transformation_and_explicit_store_
     for mode in ["--original-reference", "--discover-only", "--sink-report", "--fork-support",
         "--artifact-identity", "--reserved-env-imports", "--streaming-scan", "--legacy-asyncify-exports"] {
         let expected = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
-            .env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE")
+            .env_remove("KANDELO_BUILD_ORIGINAL_STORE")
             .arg(&input).arg(mode).output().unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
-            .env("WASM_POSIX_BUILD_ORIGINAL_STORE", &ambient_store)
+            .env("KANDELO_BUILD_ORIGINAL_STORE", &ambient_store)
             .arg(&input).arg(mode).output().unwrap();
         assert_eq!(result.status.code(), expected.status.code(), "{mode}");
         assert_eq!(result.stdout, expected.stdout, "{mode}");
@@ -178,14 +178,14 @@ fn cli_recipe_original_store_is_used_only_for_transformation_and_explicit_store_
         assert!(!ambient_store.exists(), "{mode}");
     }
     let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
-        .env("WASM_POSIX_BUILD_ORIGINAL_STORE", &ambient_store)
+        .env("KANDELO_BUILD_ORIGINAL_STORE", &ambient_store)
         .arg(&input).arg("-o").arg(&output)
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let reference = original_reference(&fs::read(&output).unwrap()).unwrap().unwrap();
     assert_eq!(fs::read(reference.path(&ambient_store)).unwrap(), original());
     let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
-        .env("WASM_POSIX_BUILD_ORIGINAL_STORE", directory.path().join("must-not-exist"))
+        .env("KANDELO_BUILD_ORIGINAL_STORE", directory.path().join("must-not-exist"))
         .arg(&input).arg("-o").arg(&output).arg("--original-store").arg(&explicit_store)
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));

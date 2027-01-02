@@ -2,7 +2,7 @@
 //! node wakes its owner; only that returning waiter may recycle the node.
 
 use super::physical::PhysicalMemory;
-use wasm_posix_shared::{program_extensions::memory_group_v3 as L, Errno};
+use kandelo_shared::{program_extensions::memory_group_v3 as L, Errno};
 
 const Q: u32 = L::WAIT_HEADER;
 const FIRST: u32 = L::WAIT_NODES;

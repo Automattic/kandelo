@@ -53,12 +53,12 @@ Most readers want one of these. Detailed sections follow further down.
 | Resolve one package on demand                 | `cargo xtask build-deps resolve <name>` — source-builds if needed, populates the local cache.                                                                                                                                                                      |
 | Build every local VFS product                 | [Local DAG build](#local-dag-build) — one parallel, resumable command for all seven products and their package dependencies.                                                                                                                                       |
 | Find where an output lands                    | `cargo xtask build-deps output-path <name> <declared-artifact>` — single source of truth for the layout convention (flat for a one-member output/runtime closure, nested under `<pkg>/` for two or more members). A basename is accepted only when unique.         |
-| Migrate a build script to consume cached deps | [Migrating a consumer to the cache](#migrating-a-consumer-to-the-cache) — the `WASM_POSIX_DEP_*_DIR` contract + CPPFLAGS/LDFLAGS pattern.                                                                                                                          |
+| Migrate a build script to consume cached deps | [Migrating a consumer to the cache](#migrating-a-consumer-to-the-cache) — the `KANDELO_DEP_*_DIR` contract + CPPFLAGS/LDFLAGS pattern.                                                                                                                          |
 | Override an artifact locally                   | Drop the file at `local-binaries/programs/<arch>/<rel>` or `local-libs/<pkg>/build/`. The resolver prefers these over the cache.                                                                                                                                   |
 | Bump a package's revision number              | Edit `revision = N` in its `build.toml` (NOT `package.toml` — `revision` lives in the project-view file). Invalidates the local cache for that package. Only bump when output bytes legitimately change.                                                            |
 | Isolate a worktree's build cache              | Set `KANDELO_SOURCE_CACHE_ROOT=<absolute path>` before `./run.sh local-build` / `setup` / `bootstrap`. The SourceOnly cache is shared across every worktree on the machine by default (content-addressed, so identical inputs build once and are reused everywhere — this is what keeps a fresh worktree fast); the override gives this worktree its own cache. Useful when an in-progress change alters cached artifact bytes and you don't want it churning the shared cache. Leave unset to share.                     |
 | Reclaim disk from the build cache             | `./run.sh cache-gc` (dry run) then `./run.sh cache-gc --apply` — see [Cache garbage collection](#cache-garbage-collection). A successful local build also collects automatically, at most once a day; `KANDELO_CACHE_GC_AUTO=0` disables that. |
-| Publish package recipes from another repository | [docs/package-sources.md](package-sources.md) — package-source layout for source-built recipes consumed via `WASM_POSIX_DEPS_REGISTRY`.                                                                                                                          |
+| Publish package recipes from another repository | [docs/package-sources.md](package-sources.md) — package-source layout for source-built recipes consumed via `KANDELO_DEPS_REGISTRY`.                                                                                                                          |
 | Trace an ABI mismatch                         | [docs/abi-versioning.md](abi-versioning.md).                                                                                                                                                                                                                       |
 | See what's missing                            | [docs/package-management-future-work.md](package-management-future-work.md).                                                                                                                                                                                       |
 
@@ -278,7 +278,7 @@ counted this way.
 
 The defaults match `./run.sh setup`: the default source cache root, this
 checkout's `local-binaries/source-only-v1`, every product, and the job count
-from `--jobs`, then `WASM_POSIX_LOCAL_BUILD_JOBS`, then the CPU count.
+from `--jobs`, then `KANDELO_LOCAL_BUILD_JOBS`, then the CPU count.
 `./run.sh local-build` uses 16 jobs, so pass `--jobs 16` to estimate that
 command. `--source-cache-root`, `--output-root`, and `--product` work as they
 do for `run`.
@@ -390,7 +390,7 @@ final manifest imports with their guest permissions and ownership.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
-`WASM_POSIX_BINARY_RESOLVER_REPO_ROOT` keeps resolution in that repository;
+`KANDELO_BINARY_RESOLVER_REPO_ROOT` keeps resolution in that repository;
 the current checkout's published tree must not override it. Explicit
 binary directories and resolved output maps likewise retain their inputs.
 
@@ -1018,7 +1018,7 @@ fork_instrumentation = "disabled"
 ```
 
 The recipe produces `probe.wasm`. Before publication, the normal resolver invokes
-`wasm32posix-shared-memory` and creates a deterministic ZIP containing executable
+`wasm32-kandelo-shared-memory` and creates a deterministic ZIP containing executable
 `program.wasm`. The derived output must disable ordinary fork instrumentation
 because translation consumes the already instrumented source. A source that
 resumes forks on demand, as the default does, is translated with its fork
@@ -1034,7 +1034,7 @@ Fresh builds, cache admission and complete local receipts validate the archive,
 source digest, shared-memory layout and current program ABI contract. Standalone
 local installation derives the output when collecting the complete generation.
 
-For image recipes the resolver supplies `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS`, a
+For image recipes the resolver supplies `KANDELO_DEP_SHARED_MEMORY_OUTPUTS`, a
 readonly bounded JSON handoff in the private work directory. It identifies the
 consumer and the reachable declared producer outputs with source SHA-256,
 verified archive path, normal resolver URI, byte length and SHA-256. The shell
@@ -1053,7 +1053,7 @@ grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
   ZIP output beside the source (`lib/scummvm/libsky.so` →
   `lib/scummvm/libsky-shared.zip`, output name `libsky-shared`), so it is
   receipted, mirrored and validated like any output and reaches image
-  recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
+  recipes through the same `KANDELO_DEP_SHARED_MEMORY_OUTPUTS` handoff,
   keyed by the SHA-256 of the installed library;
 - a library derives one for each `.so` in `[outputs].libs`, as a declared
   output beside it (`lib/libfoo.so` → `lib/libfoo-shared.wasm`). Fresh
@@ -1088,7 +1088,7 @@ Each `runtime_libraries` entry must also be in `depends_on`, and must name a
 library with `[[side_modules]]`, which in turn needs its grouped variants.
 For an image recipe, the resolver walks the image's dependency closure and
 hands it every side module that a package in the closure lists, through
-`WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
+`KANDELO_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
 private work directory: the library's guest path, and the library file and
 its variant from the library's validated cache entry, each with its size,
 SHA-256 and program-mirror path. The shell composer installs both as lazy
@@ -1168,8 +1168,8 @@ only the libc members it calls, so it must be linked with
   validation refuse a list that differs from the module.
 - **The flags.** The resolver hands every package whose dependency closure
   lists a library in `runtime_libraries` the union of those lists in
-  `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
-  directory, beside `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`). The package that
+  `KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
+  directory, beside `KANDELO_DEP_RUNTIME_SIDE_MODULES`). The package that
   loads the library puts the flags where its consumers link from: sdl2 appends
   them to `sdl2.pc`'s `Libs`, so FFmpeg, Freeciv and the SDL_mixer, SDL_image
   and SDL_ttf consumers get them through pkg-config. A recipe that links the
@@ -1184,7 +1184,7 @@ only the libc members it calls, so it must be linked with
 
 The resolver stamps each side module's ABI contract first (idempotently), so
 the installed bytes are the ones the variant names, then runs
-`wasm32posix-shared-memory --side-module` and validates a single
+`wasm32-kandelo-shared-memory --side-module` and validates a single
 `program.wasm` whose layout records that digest. A derived output name or
 path never shadows a declared one. A program without a grouped output derives
 none. To opt out, declare why:
@@ -1214,7 +1214,7 @@ and do not require adding demo profiles.
 
 Build scripts install declared artifacts through
 `scripts/install-local-binary.sh`. When
-`WASM_POSIX_INSTALL_LOCAL_MIRROR=0` and `WASM_POSIX_DEP_OUT_DIR` are set,
+`KANDELO_INSTALL_LOCAL_MIRROR=0` and `KANDELO_DEP_OUT_DIR` are set,
 both executable outputs and runtime files are copied only into that
 caller-owned output root. The root is a single-writer scratch contract for the
 duration of each install: the current user must own it and every destination
@@ -1241,7 +1241,7 @@ closure, resolution fails loudly.
 
 The repo-side bridge incrementally builds the current release `xtask` once and
 then executes that prepared binary for metadata queries. CI and other direct
-callers may provide `WASM_POSIX_XTASK_BIN`; as with program-index checking,
+callers may provide `KANDELO_XTASK_BIN`; as with program-index checking,
 that override attests that the regular file was prepared from the current
 source. The bridge does not rebuild or silently substitute an explicitly
 provided tool.
@@ -1316,7 +1316,7 @@ only when the current checkout is the same canonical checkout in which xtask
 was compiled; otherwise it fails before reading package identity.
 
 The root passed to `program-index` or `program-index-check` must be the
-highest-priority existing root in `WASM_POSIX_DEPS_REGISTRY`. Generate a lower
+highest-priority existing root in `KANDELO_DEPS_REGISTRY`. Generate a lower
 root's committed fallback with the registry suffix beginning at that root.
 `build-deps check` verifies every present index against its own suffix context.
 Several processes regenerate the index: vitest global setup,
@@ -1350,7 +1350,7 @@ in that order. Rust tools call it as a library. Everything else uses one of:
   resolve.
 
 All of them run the xtask that `scripts/prepare-xtask.sh` builds from the
-checkout, or the one named by `WASM_POSIX_XTASK_BIN`. A caller that sets the
+checkout, or the one named by `KANDELO_XTASK_BIN`. A caller that sets the
 variable vouches that the program was built from the current source.
 
 A lookup reads the package manifests, not the generated index, so it always
@@ -1487,8 +1487,8 @@ terminal, where a plain `mv` would stop and ask before replacing a read-only
 file.
 
 A sealed publisher instead sets
-`WASM_POSIX_INSTALL_LOCAL_MIRROR=0`, provides
-`WASM_POSIX_DEP_OUT_DIR`, and supplies the reviewed fork-instrumentation policy
+`KANDELO_INSTALL_LOCAL_MIRROR=0`, provides
+`KANDELO_DEP_OUT_DIR`, and supplies the reviewed fork-instrumentation policy
 for executable outputs. In that mode the helpers copy the exact declared
 artifacts only into caller-owned resolver scratch; they do not write into the
 checkout or probe `rustc`, Cargo, or `xtask` merely to discover a local mirror
@@ -1580,8 +1580,8 @@ without symlinked path components, while all ordinary tracked files remain
 required. A declaration named
 `vendor_recipes` is exposed as:
 
-- `WASM_POSIX_BUILD_GIT_VENDOR_RECIPES_DIR`
-- `WASM_POSIX_BUILD_GIT_VENDOR_RECIPES_COMMIT`
+- `KANDELO_BUILD_GIT_VENDOR_RECIPES_DIR`
+- `KANDELO_BUILD_GIT_VENDOR_RECIPES_COMMIT`
 
 The ordered declarations are part of the package cache key, so a changed
 Git input invalidates the cached build and triggers a source rebuild.
@@ -1775,7 +1775,7 @@ cargo xtask build-deps resolve zlib   # → build-if-needed, then print the path
 ```
 
 `sha` and `path` use the active resolution policy. With
-`WASM_POSIX_RESOLUTION_POLICY=source-only-v1`, they report the source-only
+`KANDELO_RESOLUTION_POLICY=source-only-v1`, they report the source-only
 key and compiled-cache location used by `resolve`, rather than the default
 binary cache. Both are read-only: `path` can name an artifact that has not
 been built yet and does not create cache directories.
@@ -1815,12 +1815,12 @@ in turn, it checks:
 There is no remote-fetch tier: a cache miss always falls through to a
 local source build.
 
-`cache_root` is `WASM_POSIX_BINARY_CACHE_ROOT` when set, otherwise
+`cache_root` is `KANDELO_BINARY_CACHE_ROOT` when set, otherwise
 `$XDG_CACHE_HOME/kandelo` or `$HOME/.cache/kandelo`. Rust and Vite share this
 override. Absolute values are used directly; relative values are anchored at
 the Kandelo repository root so different process working directories cannot
 silently select different caches. The resolver also exports the exact selected root to every
-source-build child as `WASM_POSIX_BINARY_CACHE_ROOT`. This value comes from
+source-build child as `KANDELO_BINARY_CACHE_ROOT`. This value comes from
 that invocation's `ResolveOpts`, not from ambient child state, so nested
 resolver calls share the direct dependencies' cache identity.
 
@@ -1831,12 +1831,12 @@ cache roots. An explicit cache root used for source builds must preserve that
 namespace when its declared dependencies provide `.pc` metadata. A source
 build that uses a private cache root (for example under `$RUNNER_TEMP/kandelo/`
 in CI) therefore keeps the `kandelo/` namespace; the resolver still constructs
-`WASM_POSIX_DEP_PKG_CONFIG_PATH` only from the selected dependency graph.
+`KANDELO_DEP_PKG_CONFIG_PATH` only from the selected dependency graph.
 
 This pathname test is a target-versus-host contamination guard, not package
 authentication. A future SDK change should instead canonicalize each candidate
-path against the resolver-selected `WASM_POSIX_BINARY_CACHE_ROOT` and declared
-`WASM_POSIX_DEP_<UPPER>_DIR` roots. Because `sdk/src` is a global package
+path against the resolver-selected `KANDELO_BINARY_CACHE_ROOT` and declared
+`KANDELO_DEP_<UPPER>_DIR` roots. Because `sdk/src` is a global package
 toolchain input, that migration must be coordinated with a full package cache
 identity rotation rather than folded into an isolated publication repair.
 
@@ -1859,25 +1859,25 @@ that doesn't respect them cannot be cached safely.
 
 | Variable                             | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `WASM_POSIX_DEP_OUT_DIR`             | Caller-owned, single-writer temp dir the script must install into. The current user owns it and each destination directory traversed within it; none is group/other-writable. Layout matches `outputs.libs` / `outputs.headers` / `outputs.pkgconfig` / `outputs.files` relative paths.                                                          |
-| `WASM_POSIX_DEP_NAME`                | `name` from package.toml.                                                                                                                                                                                                                                                                                                                        |
-| `WASM_POSIX_DEP_VERSION`             | `version` from package.toml.                                                                                                                                                                                                                                                                                                                     |
-| `WASM_POSIX_DEP_REVISION`            | Effective package revision after `build.toml` is overlaid.                                                                                                                                                                                                                                                                                       |
-| `WASM_POSIX_DEP_SOURCE_ARCHIVE`      | SourceOnlyV1 Archive providers only: canonical regular-file path to the resolver's immutable, digest-verified archive payload. It is absent for Repository and DevShell providers and from Default resolver builds.                                                                                                                                 |
-| `WASM_POSIX_DEP_SOURCE_DIR`          | SourceOnlyV1 Archive providers only: fresh sealed extraction below a resolver-owned source-input root disjoint from this invocation's work and output roots. It is distinct from the immutable archive and is removed on every return path. Recipes must copy it below `WASM_POSIX_DEP_WORK_DIR` before modifying it.                              |
-| `WASM_POSIX_DEP_SOURCE_URL`          | Archive acquisition metadata (`source.url` from package.toml). SourceOnlyV1 and Default Archive builds receive it; Repository and DevShell builds do not. It is not permission for a SourceOnlyV1 recipe to fetch.                                                                                                                                   |
-| `WASM_POSIX_DEP_SOURCE_SHA256`       | Lowercase expected SHA-256 acquisition metadata for an Archive provider. SourceOnlyV1 receives it after resolver verification; Default recipes that download remain responsible for verification. Repository and DevShell builds do not receive it.                                                                                                |
-| `WASM_POSIX_DEP_TARGET_ARCH`         | Requested package architecture (`wasm32` or `wasm64`). A package that supports only one must reject the other before invoking its toolchain.                                                                                                                                                                                                     |
-| `WASM_POSIX_BINARY_CACHE_ROOT`       | Canonical absolute cache root selected by the current resolver invocation. It overrides inherited ambient state and keeps nested resolvers aligned with direct dependency paths.                                                                                                             |
-| `WASM_POSIX_SOURCE_ONLY_CACHE_ROOT`  | SourceOnlyV1 only: canonical cache base that owns the exact `source-only-v1/compiled` binary-cache child and immutable verified archive payloads. It is absent under Default resolution.                                                                                                                                                           |
-| `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT` | SourceOnlyV1 non-Rust consumers only: normalized canonical absolute directory containing regular-file materializations and `.kandelo/source-only-program-projection-v1.json`. The TypeScript/shell resolver accepts this one aggregate-owned tier and never searches Default mirrors, the ordinary compiled cache, or an installed package. Each authority member is limited to 512 MiB; Vite also limits its complete pinned snapshot batch to 512 MiB. |
-| `WASM_POSIX_DEP_WORK_DIR`            | Caller-owned, single-writer scratch root disjoint from `OUT_DIR`. The resolver creates a fresh private directory for every source build and removes it on success or failure. Every source tree, build tree, download, and scratch file the recipe writes belongs here; see "Recipes build only in their work root" below. Direct ad-hoc script invocation may retain a package-local default. |
-| `WASM_POSIX_DEP_<UPPER>_DIR`         | For each _direct_ dep, the resolved path to that dep's build output. `<UPPER>` is the dep name upper-cased, with `-` → `_` (e.g. `zlib-ng` → `ZLIB_NG`). Transitive deps are not surfaced — scripts that need them should declare them in `depends_on`.                                                                                          |
-| `WASM_POSIX_DEP_<KEY>_SRC_DIR`       | SourceOnlyV1 direct source dependencies only: a fresh sealed per-consumer extraction below the same resolver-owned source-input root, disjoint from recipe work and output. `<KEY>` is exactly `K_` followed by the uppercase hexadecimal encoding of the package name's UTF-8 bytes (`foo-bar` → `K_666F6F2D626172`). Default source-kind dependencies retain the legacy uppercased-name spelling. |
-| `WASM_POSIX_BUILD_GIT_<NAME>_DIR`    | Read-only detached checkout for a `build.toml` `[[git_inputs]]` declaration. `<NAME>` is the injective uppercase form of the validated lowercase name.                                                                                                                                                                                           |
-| `WASM_POSIX_BUILD_GIT_<NAME>_COMMIT` | Exact declared commit corresponding to that checkout.                                                                                                                                                                                                                                                                                            |
+| `KANDELO_DEP_OUT_DIR`             | Caller-owned, single-writer temp dir the script must install into. The current user owns it and each destination directory traversed within it; none is group/other-writable. Layout matches `outputs.libs` / `outputs.headers` / `outputs.pkgconfig` / `outputs.files` relative paths.                                                          |
+| `KANDELO_DEP_NAME`                | `name` from package.toml.                                                                                                                                                                                                                                                                                                                        |
+| `KANDELO_DEP_VERSION`             | `version` from package.toml.                                                                                                                                                                                                                                                                                                                     |
+| `KANDELO_DEP_REVISION`            | Effective package revision after `build.toml` is overlaid.                                                                                                                                                                                                                                                                                       |
+| `KANDELO_DEP_SOURCE_ARCHIVE`      | SourceOnlyV1 Archive providers only: canonical regular-file path to the resolver's immutable, digest-verified archive payload. It is absent for Repository and DevShell providers and from Default resolver builds.                                                                                                                                 |
+| `KANDELO_DEP_SOURCE_DIR`          | SourceOnlyV1 Archive providers only: fresh sealed extraction below a resolver-owned source-input root disjoint from this invocation's work and output roots. It is distinct from the immutable archive and is removed on every return path. Recipes must copy it below `KANDELO_DEP_WORK_DIR` before modifying it.                              |
+| `KANDELO_DEP_SOURCE_URL`          | Archive acquisition metadata (`source.url` from package.toml). SourceOnlyV1 and Default Archive builds receive it; Repository and DevShell builds do not. It is not permission for a SourceOnlyV1 recipe to fetch.                                                                                                                                   |
+| `KANDELO_DEP_SOURCE_SHA256`       | Lowercase expected SHA-256 acquisition metadata for an Archive provider. SourceOnlyV1 receives it after resolver verification; Default recipes that download remain responsible for verification. Repository and DevShell builds do not receive it.                                                                                                |
+| `KANDELO_DEP_TARGET_ARCH`         | Requested package architecture (`wasm32` or `wasm64`). A package that supports only one must reject the other before invoking its toolchain.                                                                                                                                                                                                     |
+| `KANDELO_BINARY_CACHE_ROOT`       | Canonical absolute cache root selected by the current resolver invocation. It overrides inherited ambient state and keeps nested resolvers aligned with direct dependency paths.                                                                                                             |
+| `KANDELO_SOURCE_ONLY_CACHE_ROOT`  | SourceOnlyV1 only: canonical cache base that owns the exact `source-only-v1/compiled` binary-cache child and immutable verified archive payloads. It is absent under Default resolution.                                                                                                                                                           |
+| `KANDELO_SOURCE_ONLY_BINARY_ROOT` | SourceOnlyV1 non-Rust consumers only: normalized canonical absolute directory containing regular-file materializations and `.kandelo/source-only-program-projection-v1.json`. The TypeScript/shell resolver accepts this one aggregate-owned tier and never searches Default mirrors, the ordinary compiled cache, or an installed package. Each authority member is limited to 512 MiB; Vite also limits its complete pinned snapshot batch to 512 MiB. |
+| `KANDELO_DEP_WORK_DIR`            | Caller-owned, single-writer scratch root disjoint from `OUT_DIR`. The resolver creates a fresh private directory for every source build and removes it on success or failure. Every source tree, build tree, download, and scratch file the recipe writes belongs here; see "Recipes build only in their work root" below. Direct ad-hoc script invocation may retain a package-local default. |
+| `KANDELO_DEP_<UPPER>_DIR`         | For each _direct_ dep, the resolved path to that dep's build output. `<UPPER>` is the dep name upper-cased, with `-` → `_` (e.g. `zlib-ng` → `ZLIB_NG`). Transitive deps are not surfaced — scripts that need them should declare them in `depends_on`.                                                                                          |
+| `KANDELO_DEP_<KEY>_SRC_DIR`       | SourceOnlyV1 direct source dependencies only: a fresh sealed per-consumer extraction below the same resolver-owned source-input root, disjoint from recipe work and output. `<KEY>` is exactly `K_` followed by the uppercase hexadecimal encoding of the package name's UTF-8 bytes (`foo-bar` → `K_666F6F2D626172`). Default source-kind dependencies retain the legacy uppercased-name spelling. |
+| `KANDELO_BUILD_GIT_<NAME>_DIR`    | Read-only detached checkout for a `build.toml` `[[git_inputs]]` declaration. `<NAME>` is the injective uppercase form of the validated lowercase name.                                                                                                                                                                                           |
+| `KANDELO_BUILD_GIT_<NAME>_COMMIT` | Exact declared commit corresponding to that checkout.                                                                                                                                                                                                                                                                                            |
 
-`local-build` passes its current executable as `WASM_POSIX_XTASK_BIN` to
+`local-build` passes its current executable as `KANDELO_XTASK_BIN` to
 recipes. Output and runtime-file metadata queries reuse that source-built driver rather
 than compiling another xtask inside every recipe's private Cargo roots.
 The sysroot check that runs before each package build computes the GL
@@ -1889,15 +1889,15 @@ Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
 Recipes that declare `cargo:host-native` in their build inputs receive
-`WASM_POSIX_NATIVE_HELP_RUNNER`. The resolver builds that native executable
+`KANDELO_NATIVE_HELP_RUNNER`. The resolver builds that native executable
 in a checkout-local Cargo target directory before starting the recipe, so
 manual-page packages share the tool while keeping their guest captures and
 output files in their own work directories.
 
-`WASM_POSIX_LOCAL_BUILD_JOBS` controls how many graph nodes the scheduler can
-run at once. Set `WASM_POSIX_BUILD_JOBS` inside the dev shell to limit
+`KANDELO_LOCAL_BUILD_JOBS` controls how many graph nodes the scheduler can
+run at once. Set `KANDELO_BUILD_JOBS` inside the dev shell to limit
 parallel work within recipes that accept it, for example by running
-`scripts/dev-shell.sh env WASM_POSIX_BUILD_JOBS=2 <command>`. The FFmpeg
+`scripts/dev-shell.sh env KANDELO_BUILD_JOBS=2 <command>`. The FFmpeg
 package, native reference build, and FATE build use eight jobs by default.
 
 For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
@@ -1907,7 +1907,7 @@ canonical `source-only-v1/compiled` directory. The two destinations must
 remain disjoint. This also supports `./run.sh partial shell` with an
 isolated cache in the checkout.
 
-The resolver also supplies `WASM_POSIX_INSTALL_OUTPUT_METADATA`, a JSON array
+The resolver also supplies `KANDELO_INSTALL_OUTPUT_METADATA`, a JSON array
 of Rust-selected program output declarations for this exact package. Sealed
 `install_local_binary` calls use it without Cargo, verify the package name and
 refuse ambiguous output lookup or a conflicting explicit fork policy. Ordinary
@@ -1915,7 +1915,7 @@ mirrored installs query the manifest instead of trusting ambient metadata.
 Recipes must not manufacture this metadata or pass another package's array.
 
 When selected direct dependencies declare originals, the resolver supplies
-`WASM_POSIX_DEP_ORIGINAL_INPUTS`: a readonly, version-1 JSON file in the private
+`KANDELO_DEP_ORIGINAL_INPUTS`: a readonly, version-1 JSON file in the private
 recipe work directory. Its kind is `kandelo-dependency-original-inputs`; it
 binds the consumer package and each original to the selected executable,
 architecture, cache key, native paths, permissions, lengths and SHA-256 hashes.
@@ -1929,7 +1929,7 @@ recipes; it is not guest execution or package-upgrade authority.
 
 The optional producer-side `[[outputs]].original_wasm` declaration associates
 a raw original with an output without changing executable layout. When used,
-the resolver supplies `WASM_POSIX_BUILD_ORIGINAL_STORE` below the private work
+the resolver supplies `KANDELO_BUILD_ORIGINAL_STORE` below the private work
 root so transformation can retain the exact input before recipes overwrite it.
 Inspection modes do not touch that store. The installer verifies and copies the
 original before publishing its output; canonical admission checks content and
@@ -2079,22 +2079,22 @@ without encoding the current package release as an expected test result.
 
 The libcxx package is intentionally stricter than ordinary source-fetching
 packages. It builds the C++ standard library from the exact LLVM source
-derivations exported by `flake.nix` (`WASM_POSIX_LLVM_LIBCXX_SOURCE` and
-`WASM_POSIX_LLVM_LIBUNWIND_SOURCE`) and hard-fails if `LLVM_VERSION`,
+derivations exported by `flake.nix` (`KANDELO_LLVM_LIBCXX_SOURCE` and
+`KANDELO_LLVM_LIBUNWIND_SOURCE`) and hard-fails if `LLVM_VERSION`,
 `clang --version`, and `packages/registry/libcxx/package.toml` disagree.
 That Nix-only restriction applies to rebuilding the repo's libcxx package
 from source; it does not restrict normal SDK users compiling against a
 published sysroot/libc++ artifact.
 
 After the script exits 0, the resolver verifies every path in
-`outputs.{libs,headers,pkgconfig,files}` exists under `$WASM_POSIX_DEP_OUT_DIR`.
+`outputs.{libs,headers,pkgconfig,files}` exists under `$KANDELO_DEP_OUT_DIR`.
 A missing output fails the build (and the temp dir is cleaned up,
 so a retry starts clean).
 
 ### Recipes build only in their work root
 
 A recipe configures, fetches, patches, generates, and compiles only under
-`WASM_POSIX_DEP_WORK_DIR`, and installs only into `WASM_POSIX_DEP_OUT_DIR`.
+`KANDELO_DEP_WORK_DIR`, and installs only into `KANDELO_DEP_OUT_DIR`.
 It does not write its package directory, other checkout paths such as
 `sysroot/`, `local-binaries/`, or `apps/`, or a fixed path such as
 `/tmp/<name>-<version>.tar.xz`.
@@ -2117,19 +2117,19 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32   # standalone default
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/<name>-src"
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/<name>-build"
 kandelo_package_stage_primary_source <name> "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0          # before install_local_binary
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0          # before install_local_binary
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 ```
 
 A standalone run (no resolver variables) keeps its trees beside the script,
-as before. `"${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"` is the equivalent
+as before. `"${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"` is the equivalent
 one-line form for recipes that do not use the helper.
 
 The arguments after the work root list every architecture the recipe builds,
 matching the manifest's `arches`. The helper takes the resolver's
-`WASM_POSIX_DEP_TARGET_ARCH` (a standalone run takes the first listed
+`KANDELO_DEP_TARGET_ARCH` (a standalone run takes the first listed
 architecture) and fails before creating any root when the request is not in
 the list, so a recipe never builds one architecture under the other's name.
 From that one value it sets:
@@ -2137,9 +2137,14 @@ From that one value it sets:
 | Variable | wasm32 | wasm64 |
 |---|---|---|
 | `KANDELO_PACKAGE_TARGET_ARCH` | `wasm32` | `wasm64` |
-| `KANDELO_PACKAGE_SDK_TARGET` | `wasm32posix` | `wasm64posix` |
-| `KANDELO_PACKAGE_MESON_CROSS_FILE` | `<checkout>/sdk/meson/wasm32posix.ini` | `<checkout>/sdk/meson/wasm64posix.ini` |
-| `KANDELO_PACKAGE_SYSROOT` | `$WASM_POSIX_SYSROOT`, else `<checkout>/sysroot` | `$WASM_POSIX_SYSROOT`, else `<checkout>/sysroot64` |
+| `KANDELO_PACKAGE_SDK_TARGET` | `wasm32-kandelo` | `wasm64-kandelo` |
+| `KANDELO_PACKAGE_MESON_CROSS_FILE` | `<checkout>/sdk/meson/wasm32-kandelo.ini` | `<checkout>/sdk/meson/wasm64-kandelo.ini` |
+| `KANDELO_PACKAGE_SYSROOT` | `$KANDELO_SYSROOT`, else `<checkout>/sysroot` | `$KANDELO_SYSROOT`, else `<checkout>/sysroot64` |
+
+The resolver refuses to build a recipe whose script or declared inputs still
+use the names from before the project was called Kandelo. It gives the file,
+the line and the new name. It also refuses to start with a variable of an old
+name in its environment, because it would not follow it.
 
 A recipe that builds both uses these instead of spelling `wasm32` itself:
 
@@ -2152,13 +2157,13 @@ meson setup --cross-file "$KANDELO_PACKAGE_MESON_CROSS_FILE" "$BUILD_DIR" "$SRC_
 The sysroot choice is the one the SDK driver makes, so a recipe that passes
 `$KANDELO_PACKAGE_SYSROOT` on to a build system names the same libc the
 wrappers link. A Meson recipe lists every cross file it can select in
-`build.toml` `inputs` (`sdk/meson/wasm32posix.ini` and
-`sdk/meson/wasm64posix.ini`), because the cross file is part of its build
+`build.toml` `inputs` (`sdk/meson/wasm32-kandelo.ini` and
+`sdk/meson/wasm64-kandelo.ini`), because the cross file is part of its build
 closure. A single-architecture recipe keeps the one-argument form
 (`kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32`); its roots and
 its rejection of the other architecture are unchanged.
 
-The SDK compiler driver maps `WASM_POSIX_DEP_WORK_DIR` to
+The SDK compiler driver maps `KANDELO_DEP_WORK_DIR` to
 `/usr/src/kandelo-build/<name>` in `-ffile-prefix-map`, so a work root whose
 name carries the builder's PID does not reach compiled output. A recipe that
 compiles with raw `clang` or `rustc` must add the equivalent map itself.
@@ -2190,7 +2195,7 @@ The SDK PATH rules below apply to the default `build.toolchain = "sdk"`.
 Toolchain-free recipes remove SDK paths as described in the
 [recipe contract](#schema-packagetoml-recipe--buildtoml-project-view).
 
-The SDK CLI tools (`wasm{32,64}posix-{cc,c++,ar,ranlib,nm,strip,
+The SDK CLI tools (`wasm{32,64}-kandelo-{cc,c++,ar,ranlib,nm,strip,
 pkg-config,configure}`) are small wrapper scripts under `sdk/bin/`.
 Each names the tool it is and runs this worktree's SDK driver
 (`crates/kandelo-cc`, built on first use into
@@ -2222,7 +2227,7 @@ Some APIs are part of the Kandelo sysroot rather than the package graph.
 `libgbm.a` and the Rust GL driver, installed as `libEGL.a` and
 `libGLESv2.a` (wasm32 only) by `scripts/build-gl-driver.sh`, are built when
 `scripts/build-musl.sh` provisions a sysroot and exposed through
-`wasm32posix-pkg-config`; they are not outputs of the
+`wasm32-kandelo-pkg-config`; they are not outputs of the
 `kernel` package and should not be modeled as standalone package
 dependencies. `libdrm.a` sits beside them in the sysroot and is reached the
 same way, but it *is* a package — `scripts/build-dri-stubs.sh` resolves
@@ -2246,9 +2251,9 @@ layer alone and re-keys only the packages that declare the driver.
 
 A package that depends on those libraries should:
 
-1. Source `sdk/activate.sh` and set `WASM_POSIX_SYSROOT` to the active worktree
+1. Source `sdk/activate.sh` and set `KANDELO_SYSROOT` to the active worktree
    sysroot, as other package build scripts do.
-2. Link with `wasm32posix-pkg-config --cflags/--libs` for `libdrm`, `gbm`,
+2. Link with `wasm32-kandelo-pkg-config --cflags/--libs` for `libdrm`, `gbm`,
    `egl`, and/or `glesv2`.
 3. Declare only the consumer artifact in `[[outputs]]`.
 4. Add the relevant DRI inputs (`libc/glue/libgbm_stub.c`,
@@ -2275,13 +2280,13 @@ included, inside a Kandelo computer through the guest toolchain, as
 
 ```bash
 source "$REPO_ROOT/scripts/guest-build.sh"
-WS="$WASM_POSIX_DEP_WORK_DIR/ws"
+WS="$KANDELO_DEP_WORK_DIR/ws"
 cp -R "$SRC" "$WS"
 kandelo_guest_build --workspace "$WS" \
-    --input /deps/ncurses="$WASM_POSIX_DEP_NCURSES_DIR" \
+    --input /deps/ncurses="$KANDELO_DEP_NCURSES_DIR" \
     --env CC=cc \
     -- /bin/sh -c 'make -j2'
-install -m 0755 "$WS/prog.wasm" "$WASM_POSIX_DEP_OUT_DIR/prog.wasm"
+install -m 0755 "$WS/prog.wasm" "$KANDELO_DEP_OUT_DIR/prog.wasm"
 ```
 
 The contract:
@@ -2289,7 +2294,7 @@ The contract:
 - `package.toml` lists `kernel@0.1.0` and `kandelo-build-image@0.1.0` in
   `depends_on`. The computer boots exactly those artifacts. The build image is
   the canonical rootfs with every tool resident, plus `kandelo-sdk.zip`
-  expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
+  expanded under `/usr` (`cc`, `c++`, `wasm32-kandelo-ar`, `wasm32-kandelo-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
   `images/vfs/manifests/shell/shell.kandelo-manifest`). The native image
@@ -2308,7 +2313,7 @@ The contract:
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
   host runtime are part of the output's identity.
 - The workspace is mounted read-write at `/build` and must be a copy under
-  `WASM_POSIX_DEP_WORK_DIR`, never the checkout. Nothing on the host may
+  `KANDELO_DEP_WORK_DIR`, never the checkout. Nothing on the host may
   write it while the command runs: the runner declares the mount
   exclusively owned, which is what lets the host filesystem perform
   O_APPEND writes (`>>`, build logs, m4's `--debugfile`) with exact
@@ -2334,7 +2339,7 @@ The contract:
   `SOURCE_DATE_EPOCH`; prove it by building twice.
 - The command fails the build with its own exit status, or 124 after its
   timeout (one hour unless `--timeout-ms` says otherwise). Output streams to
-  stderr and to `$WASM_POSIX_DEP_WORK_DIR/guest-build.log`.
+  stderr and to `$KANDELO_DEP_WORK_DIR/guest-build.log`.
 - The in-guest compiler runs the build machine's compile, link and
   `wasm-opt` jobs, but it does not yet fork-instrument or stamp the ABI
   digest (see [the SDK guide](sdk-guide.md#compile-inside-the-base-shell)).
@@ -2376,8 +2381,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # Worktree-local SDK on PATH (see "Toolchain on PATH" above).
 source "$REPO_ROOT/sdk/activate.sh"
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 resolve_dep() {
@@ -2385,7 +2390,7 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_PREFIX="$(resolve_dep zlib)"
@@ -2399,7 +2404,7 @@ fi
 The pieces:
 
 - **`source "$REPO_ROOT/sdk/activate.sh"`** — prepends
-  `<worktree>/sdk/bin/` to `PATH`, so `wasm32posix-cc` and
+  `<worktree>/sdk/bin/` to `PATH`, so `wasm32-kandelo-cc` and
   friends route through this worktree's SDK source. Replaces
   the old `cd sdk && npm link` step (PR #358).
 - **`resolve_dep` helper** — pinned to the host target so cargo
@@ -2407,7 +2412,7 @@ The pieces:
   in the tree sets a wasm default. Stdout is the resolved path;
   stderr carries log output (PR #355 redirected child build
   scripts to stderr — see caveat 1 below).
-- **`WASM_POSIX_DEP_<NAME>_DIR` short-circuit** — when the outer
+- **`KANDELO_DEP_<NAME>_DIR` short-circuit** — when the outer
   caller (an aggregator script, or the parent resolver running a
   consumer that itself appears in the dep graph) already knows
   the dep's path, it sets the env var and the script skips the
@@ -2455,7 +2460,7 @@ autoconf-style configure:
 PKG_CONFIG_PATH="$ZLIB_PREFIX/lib/pkgconfig" \
 CPPFLAGS="-I$ZLIB_PREFIX/include" \
 LDFLAGS="-L$ZLIB_PREFIX/lib" \
-wasm32posix-configure …
+wasm32-kandelo-configure …
 ```
 
 Concrete bug from PR #352 (D.1 cpython): an early draft set only
@@ -2476,7 +2481,7 @@ DEP_LDFLAGS="-L$ZLIB_PREFIX/lib -L$SQLITE_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$LI
 PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" \
 CPPFLAGS="$DEP_CPPFLAGS" \
 LDFLAGS="$DEP_LDFLAGS" \
-wasm32posix-configure …
+wasm32-kandelo-configure …
 ```
 
 This pattern is used verbatim in `build-php.sh` (PR #354 / D.3).
@@ -2526,7 +2531,7 @@ abridged):
 
 ```bash
 # Source-kind direct deps export under _SRC_DIR (note the suffix).
-PCRE2_SOURCE_DIR="${WASM_POSIX_DEP_PCRE2_SOURCE_SRC_DIR:-}"
+PCRE2_SOURCE_DIR="${KANDELO_DEP_PCRE2_SOURCE_SRC_DIR:-}"
 if [ -z "$PCRE2_SOURCE_DIR" ]; then
     PCRE2_SOURCE_DIR="$(resolve_dep pcre2-source)"
 fi
@@ -2550,7 +2555,7 @@ cp "$PCRE2_SOURCE_DIR/src/pcre2posix.h" "$SYSROOT/include/"
 Key contracts illustrated:
 
 - **`_SRC_DIR` suffix, not `_DIR`.** A source-kind dep exports
-  `WASM_POSIX_DEP_<NAME>_SRC_DIR` so the consumer immediately
+  `KANDELO_DEP_<NAME>_SRC_DIR` so the consumer immediately
   knows it received an unpacked source tree, not a built-artifact
   prefix. See decision 12 in
   `docs/plans/2026-04-22-deps-management-v2-design.md`.
@@ -2589,7 +2594,7 @@ Real issues encountered during D.1–D.5 and how to avoid them.
    forgot `-I<prefix>/include` on `CPPFLAGS`.
 3. **SDK invocation crossing worktrees.** Pre-D.6, the SDK was
    installed by `npm link`, which created a single global
-   `wasm32posix-cc` symlink. Two worktrees taking turns to
+   `wasm32-kandelo-cc` symlink. Two worktrees taking turns to
    `npm link` would silently swap which source tree handled
    compilation — a build started in worktree A could be served
    by worktree B's SDK if the user `npm link`-ed B more
@@ -2930,7 +2935,7 @@ show is unused. It normally scans the SourceOnly compiled cache at
 `~/.cache/kandelo/source-only/source-only-v1/compiled`. With `--below-abi N`
 or `--above-abi N`, it also scans the ordinary resolver cache
 (`~/.cache/kandelo/libs` and `programs`, or the root selected by
-`WASM_POSIX_BINARY_CACHE_ROOT` / `XDG_CACHE_HOME`). The report gives totals
+`KANDELO_BINARY_CACHE_ROOT` / `XDG_CACHE_HOME`). The report gives totals
 for each cache and a combined total; the ordinary cache was previously
 omitted entirely.
 
@@ -3065,7 +3070,7 @@ an upstream mirror moves. They stay until removed by hand.
 By default the resolver looks in `<repo>/packages/registry/`. Override:
 
 ```bash
-WASM_POSIX_DEPS_REGISTRY="./packages/registry:~/my-wasm-packages" \
+KANDELO_DEPS_REGISTRY="./packages/registry:~/my-wasm-packages" \
     cargo xtask build-deps sha vim
 ```
 
@@ -3159,8 +3164,8 @@ directory. Multi-top-level archives are kept as-is.
 When the default extract is not enough (patches, code generation,
 in-tree configure), declare a script. The contract is the same as
 library and program builds: the script reads the same
-`WASM_POSIX_DEP_*` environment variables, installs into
-`$WASM_POSIX_DEP_OUT_DIR`, and the resolver fails the build if
+`KANDELO_DEP_*` environment variables, installs into
+`$KANDELO_DEP_OUT_DIR`, and the resolver fails the build if
 `OUT_DIR` is empty after the script returns.
 
 **Cache layout**
@@ -3177,7 +3182,7 @@ cache trees.
 **Direct-dep env var: `_SRC_DIR`**
 
 A consumer (lib, program, or another source) listing a source-kind
-manifest in `depends_on` gets `WASM_POSIX_DEP_<NAME>_SRC_DIR`
+manifest in `depends_on` gets `KANDELO_DEP_<NAME>_SRC_DIR`
 exported into its build script. The `_SRC_DIR` suffix (vs `_DIR`
 for library/program deps) is the contract: scripts pointing at a
 source dep know they receive an unpacked source tree, not a
@@ -3332,7 +3337,7 @@ config = { prot_none = "accept-unenforced", prot_none_max = 65536 }
 Outside a package build, select a fiction by hand with the same syntax:
 
 ```sh
-wasm32posix-cc app.c -o app.wasm \
+wasm32-kandelo-cc app.c -o app.wasm \
     --kandelo-fiction=mprotect:prot_none=accept-unenforced,prot_none_max=65536
 KANDELO_FICTIONS='mprotect:read_only=accept-unenforced' make
 ```
@@ -3457,7 +3462,7 @@ from what the sysroot actually provides, and a source list copied from
 release adds.
 
 Follow-up: build these packages with upstream meson and the SDK cross file
-(`sdk/meson/wasm32posix.ini`), as `libxkbcommon`, `libevdev`, `libinput`,
+(`sdk/meson/wasm32-kandelo.ini`), as `libxkbcommon`, `libevdev`, `libinput`,
 `pixman`, `wayland-protocols` and the wlroots stack are, so their feature
 probes run against the real target. Probes that still misreport are SDK or
 libc defects to fix, not answers to hard-code.
@@ -3533,13 +3538,13 @@ kept in
 | `json-c` | `patches/0001-free-containers-outside-assert.patch`: evaluate final container deletion outside `assert`. | json-c 0.19 release builds define `NDEBUG`, removing a required freeing call. A native reproduction retains 200 objects after 100 nested releases; the patch retains zero. | Upstream the correction; remove it when the packaged release includes it. See `packages/registry/json-c/README.md`. |
 | `vim` | `patches/0001-clamp-expired-input-check.patch`: clamp an expired calculated input timeout to zero before the first availability check. | Upstream `inchar_loop()` subtracts elapsed time from a zero/finite timeout, then passes a negative result to a helper that means "wait indefinitely". Slow or preempted execution stalls startup and insert-mode redraw until another key arrives. Clock and POSIX select behavior are correct; this is an upstream timing defect. | Send upstream; drop the patch when the pinned release includes the correction. |
 | `sdl2` | `patches/0001-recognize-kandelo-as-unix.patch`: `configure` accepts `wasm32-*-none` as a Unix target. `patches/0002-kmsdrm-display-dpi-from-connector.patch`: the KMSDRM backend answers `SDL_GetDisplayDPI` from the connector's physical size. | SDL's `configure` has a fixed list of host triples. SDL2's KMSDRM backend has no DPI query, unlike its X11 and Wayland backends, so a fullscreen client that scales by DPI (ScummVM) stayed at 1x. | Both are upstreamable: generic-Unix detection, and a missing backend feature that is not Kandelo-specific. |
-| `scummvm` | `patches/0001-kandelo-host-triple.patch`: `configure` maps the `wasm32posix` host to its generic POSIX/SDL backend (every `wasm32-*` triple otherwise selects the Emscripten port). `patches/0002-kandelo-opengl-default-graphics-manager.patch`: default to the OpenGL graphics manager. | ScummVM's hand-written `configure` keys on the triple. Kandelo's SDL2 is built without `SDL_Render`, so the OpenGL manager is the only presentation path. | The first is upstreamable. The second goes away if SDL2 is built with a renderer. |
+| `scummvm` | `patches/0001-kandelo-host-triple.patch`: `configure` maps the `wasm32-kandelo` host to its generic POSIX/SDL backend (every `wasm32-*` triple otherwise selects the Emscripten port). `patches/0002-kandelo-opengl-default-graphics-manager.patch`: default to the OpenGL graphics manager. | ScummVM's hand-written `configure` keys on the triple. Kandelo's SDL2 is built without `SDL_Render`, so the OpenGL manager is the only presentation path. | The first is upstreamable. The second goes away if SDL2 is built with a renderer. |
 | `glib` | `src/wasm-credentials.patch`: declare Linux `ucred` credentials for wasm32. `src/giomodule-no-dbus-builtins.patch`: guard the D-Bus built-in GIO modules behind a build flag. `src/gtype-unused-parent-class.patch`: mark the `parent_class` static that `G_DEFINE_TYPE` and its relatives (in `gtype.h`) and `G_DEFINE_DYNAMIC_TYPE_EXTENDED` (in `gtypemodule.h`) generate `G_GNUC_UNUSED`. | `gcredentialsprivate.h` has a fixed list of platforms; the kernel provides `SO_PEERCRED`. The second follows from the hand-rolled build, which leaves out the D-Bus-backed GIO sources those registrations point at. For the third, Clang 23's `-Wunused-but-set-global` fires on that static in every type that never chains up, which breaks consumers built with `-Werror=unused-but-set-variable` such as pango; it backports GLib commits `1567250294e9` (2.90.0) and `e1e24568cb56` (main). | The first needs a generic upstream path for a non-Linux `SO_PEERCRED` platform. The second goes away with an upstream meson build. Drop the third when the pinned GLib release contains both commits. |
 | `libinput` | `patches/0003-meson-build-libinput-as-a-library.patch`: build the library with `library()` instead of `shared_library()`. | Upstream hard-codes a shared library, which ignores `default_library=static`; Kandelo links statically. | Upstreamable: honour `default_library`. |
 | `gtk3` | `src/gtklabel-queue-resize-widget.patch`: pass the `GtkWidget` pointer, not the `GtkLabel` one, to `gtk_widget_queue_resize()` in `gtk_label_style_updated()`. | Upstream type defect. Clang 23 makes `-Wincompatible-pointer-types` an error by default, so `gtklabel.c` stopped compiling. Backport of GTK commit `a3e82f20a1a1` (3.24.36). | Drop when the pinned GTK 3 release is 3.24.36 or later. |
 | `glibmm`, `fmt` | `glibmm/src/libcxx-contenttype-string.patch`, `fmt/src/include-cstdlib.patch`. | Upstream defects against current libc++ (a removed `char_traits<unsigned char>`, a missing `<cstdlib>` include). | Drop when the pinned upstream versions carry the fixes. |
 | `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with 64-bit `time_t`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. These stay package-local because librsvg's environment script does not apply the SDK ports in `sdk/rust/crate-patches/`. |
-| Every Rust package built through `scripts/package-rust-build-env.sh` | `sdk/rust/crate-patches/psm-0.1.21.patch`, `psm-0.1.26.patch`, `psm-0.1.32.patch`: assemble a Kandelo `wasm32` stack switch that moves `__stack_limit` and `__stack_base` with `__stack_pointer`, and restores the caller's window on return. | Upstream `psm` moves only `__stack_pointer`, so Kandelo's stack-window check raises `SIGSEGV` on the first `stacker` segment switch. `stacker` cannot read Kandelo's stack limit, so its outermost `maybe_grow` always switches. Affects `rustc`; the helper rejects a lockfile that selects an unported `psm` version. `wasm32posix-cargo` and the in-guest `cargo` apply the same ports to user projects. | Upstream `target_os = "kandelo"` support in `psm` with the same window protocol. See [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports). |
+| Every Rust package built through `scripts/package-rust-build-env.sh` | `sdk/rust/crate-patches/psm-0.1.21.patch`, `psm-0.1.26.patch`, `psm-0.1.32.patch`: assemble a Kandelo `wasm32` stack switch that moves `__stack_limit` and `__stack_base` with `__stack_pointer`, and restores the caller's window on return. | Upstream `psm` moves only `__stack_pointer`, so Kandelo's stack-window check raises `SIGSEGV` on the first `stacker` segment switch. `stacker` cannot read Kandelo's stack limit, so its outermost `maybe_grow` always switches. Affects `rustc`; the helper rejects a lockfile that selects an unported `psm` version. `wasm32-kandelo-cargo` and the in-guest `cargo` apply the same ports to user projects. | Upstream `target_os = "kandelo"` support in `psm` with the same window protocol. See [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports). |
 
 ## Out of scope
 

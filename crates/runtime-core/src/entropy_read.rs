@@ -2,7 +2,7 @@
 //!
 //! The fd is resolved once. Continuations retain only an authenticated task,
 //! image generation and copied destination metadata, never a payload or borrow.
-use wasm_posix_shared::{Errno, Syscall, flags::*, platform_limits, abi::extended_syscalls::SYS_GETRANDOM};
+use kandelo_shared::{Errno, Syscall, flags::*, platform_limits, abi::extended_syscalls::SYS_GETRANDOM};
 use crate::{IoBuffer, PreparedMap, msghdr::NativeIovec, process::{HostIO, Process}};
 use crate::prepared_map::{MapMemory, PreparedEntry};
 
@@ -71,7 +71,7 @@ impl EntropyRead {
     pub fn from_entries(proc: &Process, host: &mut dyn HostIO, tid: u32,
         entries: IoBuffer<NativeIovec>) -> Result<Self, Errno> {
         for entry in &*entries {
-            if entry.len != 0 && host.proc_validate_range(proc.pid as i32, entry.base, entry.len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
+            if entry.len != 0 && host.proc_validate_range(proc.pid as i32, entry.base, entry.len, kandelo_shared::ProcessMemoryAccess::Write) < 0 {
                 return Err(Errno::EFAULT);
             }
         }
@@ -99,7 +99,7 @@ impl EntropyRead {
             let length = entry.len - skipped;
             if length == 0 { continue; }
             let Some(address) = entry.base.checked_add(skipped as u64) else { return self.finish(Errno::EFAULT); };
-            if host.proc_validate_range(proc.pid as i32, address, length, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
+            if host.proc_validate_range(proc.pid as i32, address, length, kandelo_shared::ProcessMemoryAccess::Write) < 0 {
                 return self.finish(Errno::EFAULT);
             }
         }

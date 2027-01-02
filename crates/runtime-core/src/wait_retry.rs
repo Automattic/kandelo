@@ -29,7 +29,7 @@
 
 extern crate alloc;
 
-use wasm_posix_shared::{Errno, WasmFlock};
+use kandelo_shared::{Errno, WasmFlock};
 
 use crate::blocked_retry::BlockingRetryOperation;
 use crate::lock::AdvisoryLockManager;
@@ -91,14 +91,14 @@ impl RetryOp {
 
 /// Whether an `fcntl` lock command blocks on a conflict.
 pub fn fcntl_lock_blocks(cmd: u32) -> bool {
-    use wasm_posix_shared::fcntl_cmd::F_OFD_SETLKW;
+    use kandelo_shared::fcntl_cmd::F_OFD_SETLKW;
     // 7 = F_SETLKW, 14 = F_SETLKW64 (ILP32 numbering).
     cmd == 7 || cmd == 14 || cmd == F_OFD_SETLKW
 }
 
 /// Whether a `flock` operation blocks on a conflict.
 pub fn flock_blocks(operation: u32) -> bool {
-    use wasm_posix_shared::flock_op::{LOCK_NB, LOCK_UN};
+    use kandelo_shared::flock_op::{LOCK_NB, LOCK_UN};
     operation & LOCK_NB == 0 && operation & !LOCK_NB != LOCK_UN
 }
 
@@ -120,10 +120,10 @@ mod tests {
     fn only_the_blocking_forms_park() {
         assert!(fcntl_lock_blocks(7));
         assert!(fcntl_lock_blocks(14));
-        assert!(fcntl_lock_blocks(wasm_posix_shared::fcntl_cmd::F_OFD_SETLKW));
+        assert!(fcntl_lock_blocks(kandelo_shared::fcntl_cmd::F_OFD_SETLKW));
         assert!(!fcntl_lock_blocks(6));
         assert!(!fcntl_lock_blocks(13));
-        use wasm_posix_shared::flock_op::{LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
+        use kandelo_shared::flock_op::{LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
         assert!(flock_blocks(LOCK_EX));
         assert!(flock_blocks(LOCK_SH));
         assert!(!flock_blocks(LOCK_EX | LOCK_NB));
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn a_parked_lock_is_offered_for_re_execution_only_after_lock_state_changes() {
         let mut parks = Parks::new();
-        let op = RetryOp::Flock { fd: 3, operation: wasm_posix_shared::flock_op::LOCK_EX, token: 9 };
+        let op = RetryOp::Flock { fd: 3, operation: kandelo_shared::flock_op::LOCK_EX, token: 9 };
         let generation = parks
             .park(4, 4, WaitKind::AdvisoryLock, vec![WakeSource::AdvisoryLock], None, Resume::Retry(op))
             .unwrap();
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn every_completion_of_a_parked_call_releases_its_binding() {
-        use wasm_posix_shared::flock_op::LOCK_EX;
+        use kandelo_shared::flock_op::LOCK_EX;
         // Cancellation and signal interruption end the park without a
         // re-execution; the pin must not outlive them.
         let mut parks = Parks::new();

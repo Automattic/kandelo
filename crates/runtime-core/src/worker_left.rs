@@ -13,7 +13,7 @@
 
 use crate::process::ProcessState;
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::abi::{HostProcessFailure, worker_left};
+use kandelo_shared::abi::{HostProcessFailure, worker_left};
 
 /// How a thread left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,7 +2,7 @@ use super::{EXECUTABLES, RawRegular, index};
 use crate::process::HostIO;
 use sha2::{Digest, Sha256};
 use core::num::NonZeroU64;
-use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
+use kandelo_shared::{Errno, WasmStat, WasmStatfs};
 
 /// SHA-256 digests of recently bound source file versions. A kernel file
 /// version names one content state: every write or truncate clears it, and
@@ -116,7 +116,7 @@ impl SourceBinding {
         if stat.st_dev != self.device
             || stat.st_ino != self.inode
             || stat.st_size != self.length
-            || stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG
+            || stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG
         {
             return Err(Errno::ETXTBSY);
         }

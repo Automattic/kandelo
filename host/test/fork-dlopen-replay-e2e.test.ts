@@ -29,9 +29,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
 const SYSROOT = process.env.KANDELO_TEST_SYSROOT ?? join(REPO_ROOT, "sysroot");
 const GLUE_DIR = join(REPO_ROOT, "libc", "glue");
-const SDK_CC = join(REPO_ROOT, "sdk", "bin", "wasm32posix-cc");
-const SDK_CXX = join(REPO_ROOT, "sdk", "bin", "wasm32posix-c++");
-const sdkEnv = { ...process.env, WASM_POSIX_SYSROOT: SYSROOT };
+const SDK_CC = join(REPO_ROOT, "sdk", "bin", "wasm32-kandelo-cc");
+const SDK_CXX = join(REPO_ROOT, "sdk", "bin", "wasm32-kandelo-c++");
+const sdkEnv = { ...process.env, KANDELO_SYSROOT: SYSROOT };
 const FORK_INSTRUMENT = join(REPO_ROOT, "scripts", "run-wasm-fork-instrument.sh");
 
 const hasSysroot = existsSync(join(SYSROOT, "lib", "libc.a"));
@@ -96,7 +96,7 @@ function buildSharedLib(source: string, name: string): string {
   writeFileSync(srcPath, `${source}
     #include "abi_constants.h"
     __attribute__((export_name("__abi_version")))
-    unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+    unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }
   `);
 
   execFileSync(SDK_CC, [
@@ -115,7 +115,7 @@ function buildCppSharedLib(source: string, name: string): string {
   writeFileSync(srcPath, `${source}
     #include "abi_constants.h"
     extern "C" __attribute__((export_name("__abi_version")))
-    unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+    unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }
   `);
   execFileSync(SDK_CXX, [
     "-shared", "-fPIC", "-O2",

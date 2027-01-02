@@ -29,7 +29,7 @@
 # instrumenter and the SDK do.
 #
 # Inputs are the modules wasm-opt sees in a real build: raw wasm-ld links
-# (link with `wasm32posix-cc ... --no-wasm-opt`), and installed binaries that
+# (link with `wasm32-kandelo-cc ... --no-wasm-opt`), and installed binaries that
 # cannot fork under local-binaries/ or a package's output directory (output of
 # wasm-fork-instrument must not pass through wasm-opt).
 #

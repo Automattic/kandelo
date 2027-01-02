@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::ops::Deref;
-use wasm_posix_shared::{Errno, KernelRusage, WasmStat, WasmStatfs};
+use kandelo_shared::{Errno, KernelRusage, WasmStat, WasmStatfs};
 
 use crate::credentials::Credentials;
 use crate::exec_target::PreparedExecLedger;
@@ -321,7 +321,7 @@ pub trait HostIO {
     /// `CLOCK_MONOTONIC` in nanoseconds: what the kernel reads for itself, some
     /// of it for every call.
     fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
-        let (sec, nsec) = self.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
+        let (sec, nsec) = self.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC)?;
         sec.checked_mul(1_000_000_000).and_then(|ns| ns.checked_add(nsec)).ok_or(Errno::EOVERFLOW)
     }
     /// The memory and load of the host system, now. `None` if
@@ -542,7 +542,7 @@ pub trait HostIO {
     /// guest access without copying bytes or allocating payload storage. Does
     /// not grant future access: transfers and resumed input must revalidate.
     #[allow(unused_variables)]
-    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: kandelo_shared::ProcessMemoryAccess) -> i32 {
         -(Errno::ENOSYS as i32)
     }
 
@@ -715,7 +715,7 @@ pub struct ThreadState {
     /// `TASK_COMM_LEN`. A new thread starts with its creator's name, as
     /// Linux's clone copies the task's comm. The leader's name is
     /// [`Process::thread_name`].
-    pub name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
+    pub name: [u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// Per-thread signal state: directed-pending set + blocked mask + RT queue.
     /// Handlers remain process-wide and live on [`Process::signals`].
     pub signals: PerThreadSignalState,
@@ -757,7 +757,7 @@ impl ThreadInfo {
                     tidptr: 0,
                     slot: None,
                     parent_tid_ptr: 0,
-                    name: [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
+                    name: [0; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
                     signals: PerThreadSignalState::new(),
                 },
             },
@@ -1122,7 +1122,7 @@ pub struct Process {
     /// `/proc/<pid>/stat` report: what the leader set with `PR_SET_NAME`, or
     /// the exec'd file's basename. Every other thread's name is its own
     /// ([`ThreadState::name`]); see [`Process::task_name`].
-    pub thread_name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
+    pub thread_name: [u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// True while this process borrows its vfork parent's address space.
     ///
     /// This is kernel-internal lifecycle state, not guest-visible fork replay
@@ -1273,7 +1273,7 @@ impl ProcessStrings {
         if needed > room {
             // Twice as much, so that many short strings are not copied for each
             // of them, but no more than a program can get.
-            let room = needed.max((2 * room).min(wasm_posix_shared::platform_limits::ARG_MAX_BYTES));
+            let room = needed.max((2 * room).min(kandelo_shared::platform_limits::ARG_MAX_BYTES));
             self.bytes.try_reserve_exact(room - held)?;
         }
         self.bytes.extend_from_slice(entry);
@@ -1308,7 +1308,7 @@ impl ProcessStrings {
 mod process_strings_tests {
     use super::ProcessStrings;
     use crate::io_buffer::IO_MEMORY;
-    use wasm_posix_shared::Errno;
+    use kandelo_shared::Errno;
 
     #[test]
     fn strings_come_out_as_they_went_in() {
@@ -1451,7 +1451,7 @@ impl Process {
     }
 
     fn try_new_inner(pid: u32, stdio: StdioConfig) -> Result<Self, Errno> {
-        use wasm_posix_shared::flags::{O_RDONLY, O_WRONLY};
+        use kandelo_shared::flags::{O_RDONLY, O_WRONLY};
         let mut process = Self::new_inner(pid);
         for (fd, path, flags) in [(0, b"/dev/stdin".as_slice(), O_RDONLY),
             (1, b"/dev/stdout", O_WRONLY), (2, b"/dev/stderr", O_WRONLY)] {
@@ -1521,7 +1521,7 @@ impl Process {
             rlimits,
             real_timer: Default::default(),
             interrupt: Default::default(),
-            thread_name: [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
+            thread_name: [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
             vfork_child: false,
             mask_waits: Vec::new(),
             caught_handler_depth: 0,
@@ -1666,7 +1666,7 @@ impl Process {
         // An exit reports the process's own and reaped children's CPU time,
         // all folded by exit cleanup (`crate::cpu_time`). A stop or continue
         // report carries no resource usage.
-        let rusage = if event_mask == wasm_posix_shared::wait::EVENT_EXITED {
+        let rusage = if event_mask == kandelo_shared::wait::EVENT_EXITED {
             self.cpu.gone.saturating_add(self.cpu.children).to_rusage()
         } else {
             KernelRusage::default()
@@ -1689,15 +1689,15 @@ impl Process {
         }
         self.state = ProcessState::Stopped;
         self.set_wait_event(
-            wasm_posix_shared::wait::EVENT_STOPPED,
+            kandelo_shared::wait::EVENT_STOPPED,
             ((signum as i32) << 8) | 0x7f,
-            wasm_posix_shared::wait::CLD_STOPPED,
+            kandelo_shared::wait::CLD_STOPPED,
             signum as i32,
         );
         crate::wakeup::push_completions();
         crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
             pid: self.pid,
-            code: wasm_posix_shared::wait::CLD_STOPPED,
+            code: kandelo_shared::wait::CLD_STOPPED,
             status: signum as i32,
         });
         true
@@ -1716,16 +1716,16 @@ impl Process {
         #[cfg(feature = "direct-entry")]
         crate::sleepq::wake_process(self.pid);
         self.set_wait_event(
-            wasm_posix_shared::wait::EVENT_CONTINUED,
+            kandelo_shared::wait::EVENT_CONTINUED,
             0xffff,
-            wasm_posix_shared::wait::CLD_CONTINUED,
-            wasm_posix_shared::signal::SIGCONT as i32,
+            kandelo_shared::wait::CLD_CONTINUED,
+            kandelo_shared::signal::SIGCONT as i32,
         );
         crate::wakeup::push_completions();
         crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
             pid: self.pid,
-            code: wasm_posix_shared::wait::CLD_CONTINUED,
-            status: wasm_posix_shared::signal::SIGCONT as i32,
+            code: kandelo_shared::wait::CLD_CONTINUED,
+            status: kandelo_shared::signal::SIGCONT as i32,
         });
         true
     }
@@ -1745,9 +1745,9 @@ impl Process {
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
-            wasm_posix_shared::wait::EVENT_EXITED,
+            kandelo_shared::wait::EVENT_EXITED,
             status << 8,
-            wasm_posix_shared::wait::CLD_EXITED,
+            kandelo_shared::wait::CLD_EXITED,
             status,
         );
         crate::process_table::queue_process_exit(self.pid);
@@ -1770,9 +1770,9 @@ impl Process {
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(
-            wasm_posix_shared::wait::EVENT_EXITED,
+            kandelo_shared::wait::EVENT_EXITED,
             signum as i32,
-            wasm_posix_shared::wait::CLD_KILLED,
+            kandelo_shared::wait::CLD_KILLED,
             signum as i32,
         );
         crate::process_table::queue_process_exit(self.pid);
@@ -1789,7 +1789,7 @@ impl Process {
     /// Apply process-control effects when a signal is generated, before the
     /// signal is queued or tested against a mask/disposition.
     fn prepare_signal_generation(&mut self, signum: u32) {
-        use wasm_posix_shared::signal::{NSIG, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
+        use kandelo_shared::signal::{NSIG, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
 
         if signum == 0 || signum >= NSIG {
             return;
@@ -2147,7 +2147,7 @@ impl Process {
     /// True iff `sig` is pending somewhere visible to TID (directed at TID
     /// or sitting in the shared process-level pending set).
     pub fn signal_pending_for(&self, tid: u32, sig: u32) -> bool {
-        if sig == 0 || sig >= wasm_posix_shared::signal::NSIG {
+        if sig == 0 || sig >= kandelo_shared::signal::NSIG {
             return false;
         }
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
@@ -2170,7 +2170,7 @@ impl Process {
     /// thread queue. SIGKILL uses this while stopped because it terminates the
     /// whole process regardless of which thread was targeted.
     pub fn signal_pending_anywhere(&self, sig: u32) -> bool {
-        if sig == 0 || sig >= wasm_posix_shared::signal::NSIG {
+        if sig == 0 || sig >= kandelo_shared::signal::NSIG {
             return false;
         }
         let bit = crate::signal::sig_bit(sig);
@@ -2190,7 +2190,7 @@ impl Process {
     pub fn pick_thread_for_shared_signal(&self, sig: u32) -> Option<u32> {
         if !self.is_live_explicit_tid(self.pid)
             || sig == 0
-            || sig >= wasm_posix_shared::signal::NSIG
+            || sig >= kandelo_shared::signal::NSIG
         {
             return None;
         }
@@ -2222,7 +2222,7 @@ impl Process {
             return None;
         }
         if self.state == ProcessState::Stopped {
-            let sigkill = wasm_posix_shared::signal::SIGKILL;
+            let sigkill = kandelo_shared::signal::SIGKILL;
             return self.signal_pending_anywhere(sigkill).then_some(sigkill);
         }
 
@@ -2231,7 +2231,7 @@ impl Process {
             return None;
         }
         let signum = deliverable.trailing_zeros() + 1;
-        (signum < wasm_posix_shared::signal::NSIG).then_some(signum)
+        (signum < kandelo_shared::signal::NSIG).then_some(signum)
     }
 
     /// Whether the lowest-numbered signal deliverable to `tid` carries
@@ -2242,16 +2242,16 @@ impl Process {
             return false;
         }
         let signum = deliverable.trailing_zeros() + 1;
-        if signum >= wasm_posix_shared::signal::NSIG {
+        if signum >= kandelo_shared::signal::NSIG {
             return false;
         }
-        self.signals.get_action(signum).flags & wasm_posix_shared::signal::SA_RESTART != 0
+        self.signals.get_action(signum).flags & kandelo_shared::signal::SA_RESTART != 0
     }
 
     /// Queue a signal for one exact thread. Main-thread-directed signals have
     /// their own queue because `SignalState::pending` is process-shared.
     pub fn raise_for_thread(&mut self, tid: u32, signum: u32) -> bool {
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
+        if signum == 0 || signum >= kandelo_shared::signal::NSIG {
             return false;
         }
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
@@ -2278,7 +2278,7 @@ impl Process {
         signum: u32,
         si_value_bits: u64,
     ) -> bool {
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
+        if signum == 0 || signum >= kandelo_shared::signal::NSIG {
             return false;
         }
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
@@ -2309,7 +2309,7 @@ impl Process {
         sender_pid: u32,
         sender_uid: u32,
     ) -> bool {
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
+        if signum == 0 || signum >= kandelo_shared::signal::NSIG {
             return false;
         }
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
@@ -2349,7 +2349,7 @@ impl Process {
     /// has something to decide. Raising into `self.signals` directly would
     /// leave the signal pending and every park asleep.
     pub fn raise_process_timer(&mut self, signum: u32, si_value_bits: u64, timer_id: u32) -> bool {
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
+        if signum == 0 || signum >= kandelo_shared::signal::NSIG {
             return false;
         }
         self.prepare_signal_generation(signum);
@@ -2365,7 +2365,7 @@ impl Process {
         si_value_bits: u64,
         timer_id: u32,
     ) -> bool {
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
+        if signum == 0 || signum >= kandelo_shared::signal::NSIG {
             return false;
         }
         if !self.is_main_thread(tid) && self.get_thread(tid).is_none() {
@@ -2523,7 +2523,7 @@ impl Process {
     pub fn task_name(
         &self,
         tid: u32,
-    ) -> Option<&[u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+    ) -> Option<&[u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
         if self.is_main_thread(tid) {
             Some(&self.thread_name)
         } else {
@@ -2534,7 +2534,7 @@ impl Process {
     pub fn task_name_mut(
         &mut self,
         tid: u32,
-    ) -> Option<&mut [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+    ) -> Option<&mut [u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
         if self.is_main_thread(tid) {
             Some(&mut self.thread_name)
         } else {
@@ -2832,7 +2832,7 @@ impl Process {
     /// shared signal arrives.
     pub fn tids_accepting(&self, sig: u32) -> Vec<u32> {
         let mut out = Vec::new();
-        if sig == 0 || sig >= wasm_posix_shared::signal::NSIG {
+        if sig == 0 || sig >= kandelo_shared::signal::NSIG {
             return out;
         }
         let bit = crate::signal::sig_bit(sig);
@@ -2856,8 +2856,8 @@ impl Process {
 #[cfg(test)]
 pub mod test_host {
     use super::HostIO;
-    use wasm_posix_shared::Errno;
-    use wasm_posix_shared::WasmStat;
+    use kandelo_shared::Errno;
+    use kandelo_shared::WasmStat;
 
     pub struct NoopHost;
 
@@ -3057,8 +3057,8 @@ pub mod test_host {
             self.memory.copy_within(from, to.start);
             0
         }
-        fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
-            if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
+        fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: kandelo_shared::ProcessMemoryAccess) -> i32 {
+            if self.range(addr, len).is_some() && !(len != 0 && access == kandelo_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
         }
         fn proc_read_bytes(&mut self, _pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
             match self.range(addr, dst.len()) {
@@ -3169,7 +3169,7 @@ mod tests {
         let socket_index = proc.sockets.alloc(socket);
         let ofd_index = proc.ofd_table.create(
             FileType::Socket,
-            wasm_posix_shared::flags::O_RDWR,
+            kandelo_shared::flags::O_RDWR,
             -((socket_index as i64) + 1),
             b"/dev/socket".to_vec(),
         );
@@ -3183,7 +3183,7 @@ mod tests {
     fn temporary_wait_mask_forms_handler_mask_and_cancel_restores_once() {
         use crate::signal::{HandlerEnding, SignalMaskWaitKind, sig_bit};
         use crate::syscalls::cancel_host_owned_wait_for_tid;
-        use wasm_posix_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
+        use kandelo_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
 
         let mut proc = Process::new(740);
         let worker_tid = 741;
@@ -3222,7 +3222,7 @@ mod tests {
     #[test]
     fn ordinary_handler_return_uses_the_current_mask() {
         use crate::signal::sig_bit;
-        use wasm_posix_shared::signal::{SIGALRM, SIGUSR1, SIGUSR2};
+        use kandelo_shared::signal::{SIGALRM, SIGUSR1, SIGUSR2};
 
         let mut proc = Process::new(742);
         let original = sig_bit(SIGUSR2);
@@ -3244,7 +3244,7 @@ mod tests {
     #[test]
     fn epoll_pwait_handler_return_restores_the_pre_wait_mask() {
         use crate::signal::{SignalMaskWaitKind, sig_bit};
-        use wasm_posix_shared::signal::{SIGCHLD, SIGUSR1};
+        use kandelo_shared::signal::{SIGCHLD, SIGUSR1};
 
         // foot's reaper: SIGCHLD blocked everywhere, open only in the wait.
         let mut proc = Process::new(744);
@@ -3274,7 +3274,7 @@ mod tests {
     #[test]
     fn nested_mask_waits_restore_lifo_and_nonlocal_unwind_discards_each_frame() {
         use crate::signal::{HandlerEnding, HandlerFrame, SignalMaskWaitKind, sig_bit};
-        use wasm_posix_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
+        use kandelo_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
 
         let mut proc = Process::new(743);
         let tid = proc.pid;
@@ -3303,7 +3303,7 @@ mod tests {
 
         proc.push_handler_frame_for(tid, HandlerFrame { depth: 1, restore_mask: outer_handler, restart: true });
         let ppoll = crate::syscall_restart::InterruptedCall {
-            nr: wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL, a1: 0, a2: 0, a4_nonzero: false,
+            nr: kandelo_shared::abi::extended_syscalls::SYS_PPOLL, a1: 0, a2: 0, a4_nonzero: false,
         };
         assert!(proc.end_caught_handler_for(tid, HandlerEnding::Returned(Some(ppoll))));
         assert_eq!(proc.blocked_for(tid), outer_handler);
@@ -3332,8 +3332,8 @@ mod tests {
 
     #[test]
     fn child_status_record_is_replaced_by_each_new_transition() {
-        use wasm_posix_shared::signal::{SIGCONT, SIGTERM, SIGTSTP};
-        use wasm_posix_shared::wait::{
+        use kandelo_shared::signal::{SIGCONT, SIGTERM, SIGTSTP};
+        use kandelo_shared::wait::{
             CLD_CONTINUED, CLD_KILLED, CLD_STOPPED, EVENT_CONTINUED, EVENT_EXITED, EVENT_STOPPED,
         };
 
@@ -3362,8 +3362,8 @@ mod tests {
     #[test]
     fn sigcont_resumes_immediately_for_blocked_caught_and_ignored_dispositions() {
         use crate::signal::{SignalHandler, sig_bit};
-        use wasm_posix_shared::signal::{SIGCONT, SIGSTOP};
-        use wasm_posix_shared::wait::EVENT_CONTINUED;
+        use kandelo_shared::signal::{SIGCONT, SIGSTOP};
+        use kandelo_shared::wait::EVENT_CONTINUED;
 
         for (handler, blocked, expect_pending) in [
             (SignalHandler::Default, true, true),
@@ -3393,7 +3393,7 @@ mod tests {
     #[test]
     fn job_control_generation_cancels_opposing_pending_signals_everywhere() {
         use crate::signal::sig_bit;
-        use wasm_posix_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
+        use kandelo_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
 
         let mut proc = Process::new(43);
         proc.add_thread(ThreadInfo::new(99, 0, 0, 0));
@@ -4121,7 +4121,7 @@ mod tests {
         parent.ofd_table = OfdTable::new();
         let ofd_idx = parent.ofd_table.create(
             FileType::Regular,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             HANDLE,
             b"/tmp/forced-exit-file".to_vec(),
         );
@@ -4158,7 +4158,7 @@ mod tests {
         process.ofd_table = OfdTable::new();
         let ofd_idx = process.ofd_table.create(
             FileType::Directory,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             92,
             b"/tmp".to_vec(),
         );
@@ -4196,7 +4196,7 @@ mod tests {
         let parent = table.processes.get_mut(&parent_pid).unwrap();
         let ofd_idx = parent.ofd_table.create(
             crate::ofd::FileType::Regular,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             42, // host_handle (positive). bump_inherited_resource_refcounts
             // will register it; close_ref returns false → no host_close.
             b"/tmp/foo".to_vec(),
@@ -4246,7 +4246,7 @@ mod tests {
         let parent = table.processes.get_mut(&parent_pid).unwrap();
         let ofd_idx = parent.ofd_table.create(
             crate::ofd::FileType::Regular,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             43,
             b"/tmp/bar".to_vec(),
         );
@@ -4302,7 +4302,7 @@ mod tests {
         // must fail with EBADF and leave the parent's process table unchanged.
         use crate::process_table::ProcessTable;
         use crate::spawn::{FileAction, SpawnAttrs};
-        use wasm_posix_shared::Errno;
+        use kandelo_shared::Errno;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -4519,7 +4519,7 @@ mod tests {
         use crate::process_table::ProcessTable;
         use crate::signal::SignalHandler;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::signal::{SIGUSR1, SIGUSR2};
+        use kandelo_shared::signal::{SIGUSR1, SIGUSR2};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -4565,7 +4565,7 @@ mod tests {
         use crate::process_table::ProcessTable;
         use crate::signal::SignalHandler;
         use crate::spawn::{SpawnAttrs, attr_flags};
-        use wasm_posix_shared::signal::{SIGUSR1, SIGUSR2};
+        use kandelo_shared::signal::{SIGUSR1, SIGUSR2};
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
@@ -4697,7 +4697,7 @@ mod tests {
 
     #[test]
     fn process_signal_metadata_distinguishes_kill_from_sigqueue() {
-        use wasm_posix_shared::signal::SIGUSR1;
+        use kandelo_shared::signal::SIGUSR1;
 
         let mut proc = Process::new(100);
         proc.raise_signal_with_metadata(SIGUSR1, 0, 0, 41, 42);

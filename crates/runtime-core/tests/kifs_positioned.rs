@@ -4,7 +4,7 @@ use runtime_core::kifs_v3::{
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs;
 use std::sync::{Arc, Mutex};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const ID: [u8; 32] = [71; 32];
 const SAVED: &[u8] = b"/saved";
@@ -338,7 +338,7 @@ fn ordered_automatic_publications_recover_across_two_groups() {
 
 #[test]
 fn repeated_writes_observe_metadata_changes_through_another_handle() {
-    use wasm_posix_shared::flags::O_RDWR;
+    use kandelo_shared::flags::O_RDWR;
 
     let _mount = MOUNT.lock().unwrap();
     let storage = seed();

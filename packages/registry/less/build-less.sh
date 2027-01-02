@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build less for wasm32-posix-kernel.
+# Build less for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # Output: bin/less.wasm under the resolver work root (beside this script
 # when run standalone).
 #
@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-LESS_VERSION="$WASM_POSIX_DEP_VERSION"
+LESS_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -37,14 +37,14 @@ SYSROOT="$REPO_ROOT/sysroot"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -53,14 +53,14 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve ncurses via the dep cache ---
 # An env-var short-circuit lets a caller (e.g. another resolver run,
 # or a wrapper script) pass the prefix in directly and skip the cargo
 # invocation. Otherwise we ask the resolver to build-or-hit the cache.
 # Matches packages/registry/vim/build-vim.sh:57-71.
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
     echo "==> Resolving ncurses via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -133,7 +133,7 @@ if [ ! -f Makefile ]; then
     export CPPFLAGS="$NCURSES_CPPFLAGS"
     export LDFLAGS="-L$NCURSES_PREFIX/lib -ltinfow"
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --with-regex=posix \
         2>&1 | tail -30
 

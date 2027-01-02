@@ -19,7 +19,7 @@ source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 kandelo_man_pages_stage_source "$HERE"
 SRC="$KANDELO_MAN_PAGES_SOURCE"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
-VERSION="$WASM_POSIX_DEP_VERSION"
+VERSION="$KANDELO_DEP_VERSION"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 1.14.10=2023-09-01)"
 
 # The page states these directories; fail if dbus stops being configured

@@ -32,7 +32,7 @@ for path in "$host_llvm/lib/cmake/llvm" "$host_swift/bin/swiftc" \
         exit 1
     fi
 done
-for tool in wasm32posix-cc wasm32posix-c++ wasm32posix-ar wasm32posix-ranlib \
+for tool in wasm32-kandelo-cc wasm32-kandelo-c++ wasm32-kandelo-ar wasm32-kandelo-ranlib \
     cmake ninja; do
     command -v "$tool" >/dev/null || {
         echo "build-stdlib.sh: $tool is not on PATH; run from scripts/dev-shell.sh" >&2

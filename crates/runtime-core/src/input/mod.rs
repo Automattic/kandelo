@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
 
-use wasm_posix_shared::input::*;
+use kandelo_shared::input::*;
 
 /// Take a list of `host_input_wire` records. Nothing is taken from a malformed
 /// one on, and it returns `EINVAL`.
@@ -25,8 +25,8 @@ pub fn report(
     mut bytes: &[u8],
     tv_sec: i64,
     tv_usec: i32,
-) -> Result<(), wasm_posix_shared::Errno> {
-    use wasm_posix_shared::{host_input_wire as wire, Errno};
+) -> Result<(), kandelo_shared::Errno> {
+    use kandelo_shared::{host_input_wire as wire, Errno};
     while !bytes.is_empty() {
         let record;
         (record, bytes) = wire::Record::decode(bytes).ok_or(Errno::EINVAL)?;

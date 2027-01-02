@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
+use kandelo_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
 #[derive(Deserialize)]
 pub(super) struct Selection {
@@ -108,10 +108,10 @@ fn validate_metadata(bytes: &[u8], label: &str) -> Result<AbiMetadata, String> {
     }
     let abi: AbiMetadata = serde_json::from_slice(bytes)
         .map_err(|error| format!("{label}: invalid ABI metadata: {error}"))?;
-    if abi.kernel_abi != Some(wasm_posix_shared::ABI_VERSION) {
+    if abi.kernel_abi != Some(kandelo_shared::ABI_VERSION) {
         return Err(format!(
             "{label}: output metadata must declare kernel ABI {}",
-            wasm_posix_shared::ABI_VERSION
+            kandelo_shared::ABI_VERSION
         ));
     }
     if let Some(snapshot) = &abi.abi_snapshot_sha256 {
@@ -148,7 +148,7 @@ fn export_metadata(
             label = "product overlay".into();
             serde_json::to_vec(&super::Metadata {
                 version: 1,
-                kernel_abi: wasm_posix_shared::ABI_VERSION,
+                kernel_abi: kandelo_shared::ABI_VERSION,
                 abi_snapshot_sha256: None,
                 created_by: super::PRODUCT_IMAGE_CREATOR,
             })
@@ -162,7 +162,7 @@ fn export_metadata(
             label = "eager product overlay".into();
             serde_json::to_vec(&super::Metadata {
                 version: 1,
-                kernel_abi: wasm_posix_shared::ABI_VERSION,
+                kernel_abi: kandelo_shared::ABI_VERSION,
                 abi_snapshot_sha256: None,
                 created_by,
             })
@@ -1055,7 +1055,7 @@ mod tests {
     use crate::vfs_image_describe::describe_container;
     use sha2::{Digest, Sha256};
     use std::io::Write;
-    use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+    use kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
 
     /// The image's bytes: most checks here look for some.
     fn run(
@@ -1260,7 +1260,7 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
-        let abi = wasm_posix_shared::ABI_VERSION;
+        let abi = kandelo_shared::ABI_VERSION;
         let hash = format!("{:x}", Sha256::digest(b"fixture ABI snapshot"));
         let base_metadata = format!(r#"{{"kernelAbi":{abi},"abiSnapshotSha256":"{hash}"}}"#);
         let source = build(
@@ -1351,7 +1351,7 @@ mod tests {
         )
         .unwrap();
         let base = repo.join("base.kandelo-disk");
-        let metadata = format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION);
+        let metadata = format!(r#"{{"kernelAbi":{}}}"#, kandelo_shared::ABI_VERSION);
         let base_image = build(
             &read_manifest(&[base_manifest.to_str().unwrap()]).unwrap(),
             repo,
@@ -1853,7 +1853,7 @@ mod tests {
         );
         assert_eq!(
             rootfs::lstat(b"/added").unwrap().st_mtime_sec,
-            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64,
+            kandelo_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64,
         );
         rootfs::reset();
     }
@@ -1894,7 +1894,7 @@ mod tests {
         .unwrap();
         fs::write(
             &metadata,
-            format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION),
+            format!(r#"{{"kernelAbi":{}}}"#, kandelo_shared::ABI_VERSION),
         )
         .unwrap();
         let apply = |base_content: &str, capacity| {

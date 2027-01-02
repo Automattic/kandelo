@@ -27,10 +27,10 @@ function output(name: string, file: string): Uint8Array {
 
 function build(name: string, source: string, ...flags: string[]): string {
   const linked = join(directory, `${name}.linked`), built = join(directory, name);
-  let compiler = "wasm32posix-cc";
+  let compiler = "wasm32-kandelo-cc";
   if (source.endsWith(".cpp")) {
     const libcxx = resolvePackagePrefix("libcxx");
-    compiler = "wasm32posix-c++";
+    compiler = "wasm32-kandelo-c++";
     flags.push("-nostdinc++", "-isystem", join(libcxx, "include/c++/v1"), `-L${join(libcxx, "lib")}`);
   }
   execFileSync(join(root, "sdk/bin", compiler),

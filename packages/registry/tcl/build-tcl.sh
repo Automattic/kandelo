@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build TCL 8.6.16 for wasm32-posix-kernel.
+# Build TCL 8.6.16 for Kandelo.
 #
 # Output:
 #   tcl-install/lib/libtcl8.6.a   — static library
@@ -16,10 +16,10 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/tcl-work" wasm32
 
-TCL_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+TCL_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/source"
     BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/build"
     INSTALL_DIR="$KANDELO_PACKAGE_WORK_DIR/install"
@@ -28,11 +28,11 @@ else
     BUILD_DIR="$SCRIPT_DIR/tcl-build"
     INSTALL_DIR="$SCRIPT_DIR/tcl-install"
 fi
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -41,13 +41,13 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified TCL source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified TCL $TCL_VERSION source..."
     kandelo_package_stage_verified_source tcl "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     echo "==> Source extracted to $SRC_DIR"
 fi
@@ -59,13 +59,13 @@ cd "$BUILD_DIR"
 if [ ! -f Makefile ]; then
     echo "==> Configuring TCL for wasm32..."
 
-    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
-    CC=wasm32posix-cc \
-    AR=wasm32posix-ar \
-    RANLIB=wasm32posix-ranlib \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-kandelo" \
+    CC=wasm32-kandelo-cc \
+    AR=wasm32-kandelo-ar \
+    RANLIB=wasm32-kandelo-ranlib \
     CFLAGS="-O2" \
     "$SRC_DIR/unix/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
         --prefix=/usr \
         --disable-threads \
@@ -181,7 +181,7 @@ if [ -f "$TCLSH" ]; then
 
     # Preserve the direct-build compatibility path. Resolver builds publish
     # through install_local_binary below and never mutate the checkout.
-    if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+    if [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
         mkdir -p "$SCRIPT_DIR/bin"
         cp "$TCLSH" "$SCRIPT_DIR/bin/tclsh.wasm"
     fi
@@ -205,9 +205,9 @@ fi
 # Install into local-binaries/ so the resolver picks the freshly-built
 # binary over the fetched release.
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary tcl "$TCLSH" tclsh.wasm
     kandelo_package_project_requested_vfs_directory_output development-files \
         "$INSTALL_DIR"
@@ -218,5 +218,5 @@ else
 fi
 
 # Manifest declares `wasm = "tclsh.wasm"` (not tcl.wasm), so the
-# resolver's $WASM_POSIX_DEP_OUT_DIR scratch needs the file under that
+# resolver's $KANDELO_DEP_OUT_DIR scratch needs the file under that
 # exact name. The helper's default-fallback uses <program>.<ext>.

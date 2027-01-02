@@ -2,7 +2,7 @@
 
 use crate::process::{HostIO, test_host::NoopHost};
 use alloc::{vec, vec::Vec};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::{Errno, WasmStat};
 
 const PAGE: u64 = 65536;
 
@@ -36,7 +36,7 @@ impl Host {
     /// Where the bytes of process `pid` from `address` on are, page by page, if
     /// it may do to all of them what `right` stands for in a table entry.
     fn translate(&self, pid: i32, address: u64, length: usize, right: u32) -> Option<Vec<(usize, usize)>> {
-        use wasm_posix_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES;
+        use kandelo_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES;
         let &(_, root) = self.programs.iter().rev().find(|(program, _)| *program == pid as u32)?;
         let (mut at, end, mut parts) = (address, address + length as u64, Vec::new());
         while at < end {
@@ -91,9 +91,9 @@ impl HostIO for Host {
         KGPU_KICKS.with(|kicks| kicks.set(kicks.get() + 1));
     }
     fn proc_validate_range(
-        &mut self, pid: i32, address: u64, length: usize, access: wasm_posix_shared::ProcessMemoryAccess,
+        &mut self, pid: i32, address: u64, length: usize, access: kandelo_shared::ProcessMemoryAccess,
     ) -> i32 {
-        let right = if access == wasm_posix_shared::ProcessMemoryAccess::Write { 2 } else { 1 };
+        let right = if access == kandelo_shared::ProcessMemoryAccess::Write { 2 } else { 1 };
         if self.translate(pid, address, length, right).is_some() { 0 } else { -(Errno::EFAULT as i32) }
     }
     fn proc_read_bytes(&mut self, pid: i32, address: u64, output: &mut [u8]) -> i32 {

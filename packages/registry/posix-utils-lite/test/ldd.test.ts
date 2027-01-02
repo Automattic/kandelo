@@ -17,7 +17,7 @@ describe.skipIf(!ldd)("posix-utils-lite ldd", () => {
     const out = makeHostScratchTempRoot("ldd-");
     const compile = (name: string, source: string, ...args: string[]) => {
       writeFileSync(join(out, `${name}.c`), source);
-      execFileSync("wasm32posix-cc", [join(out, `${name}.c`), "-L", out, ...args], { stdio: "pipe" });
+      execFileSync("wasm32-kandelo-cc", [join(out, `${name}.c`), "-L", out, ...args], { stdio: "pipe" });
       return args[args.length - 1];
     };
     const library = (name: string, source: string, ...args: string[]) =>

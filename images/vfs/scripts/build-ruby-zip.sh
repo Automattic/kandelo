@@ -30,9 +30,9 @@ find_output() {
 RUBY_WASM="$(find_output ruby.wasm)" || { echo "ruby.wasm not found under $RUBY_DIR" >&2; exit 1; }
 RUNTIME_ZIP="$(find_output ruby-runtime.zip)" || { echo "ruby-runtime.zip not found under $RUBY_DIR" >&2; exit 1; }
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    STAGING="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/ruby-zip.XXXXXX")"
-    EXTRACT="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/ruby-extract.XXXXXX")"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    STAGING="$(mktemp -d "$KANDELO_DEP_WORK_DIR/ruby-zip.XXXXXX")"
+    EXTRACT="$(mktemp -d "$KANDELO_DEP_WORK_DIR/ruby-extract.XXXXXX")"
 else
     STAGING="$(mktemp -d)"; EXTRACT="$(mktemp -d)"
 fi

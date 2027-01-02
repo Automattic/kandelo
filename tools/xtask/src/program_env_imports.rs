@@ -133,7 +133,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::abi;
+    use kandelo_shared::abi;
 
     fn leb(mut value: usize, out: &mut Vec<u8>) {
         loop {

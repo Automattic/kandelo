@@ -377,7 +377,7 @@ has_dlopen()        { [ -f "$REPO_ROOT/examples/dlopen/hello-lib.so" ] && \
 # Building the release binary once and invoking it directly removes that
 # repeated cost; the dev shell still has to be (re-)entered per call so the
 # invoked xtask process — and the package build scripts it shells out to —
-# see LLVM_BIN/wasm{32,64}posix-cc/etc. on PATH.
+# see LLVM_BIN/wasm{32,64}-kandelo-cc/etc. on PATH.
 bootstrap_target() {
     local target="$1"; shift
     local xtask
@@ -425,7 +425,7 @@ need_sysroot64() {
 
 need_sdk() {
     # `xtask bootstrap sdk` ensures the sysroot first, then still errors if
-    # sdk/bin/wasm32posix-cc isn't a working symlink after that — the SDK
+    # sdk/bin/wasm32-kandelo-cc isn't a working symlink after that — the SDK
     # wrappers being missing or broken isn't something a rebuild can fix.
     bootstrap_target sdk
 }
@@ -567,7 +567,7 @@ build_dash() {
     # NOTE: not routed through `bootstrap_target` — the post-build copy
     # below reads packages/registry/dash/bin/dash.wasm, the path
     # build-dash.sh only writes to when run standalone (unset
-    # WASM_POSIX_DEP_OUT_DIR/WASM_POSIX_DEP_WORK_DIR); under the engine it
+    # KANDELO_DEP_OUT_DIR/KANDELO_DEP_WORK_DIR); under the engine it
     # writes into a resolver-owned work directory instead, so this copy
     # would silently stop populating host/wasm/sh.wasm if this called
     # `bootstrap_target dash` directly.
@@ -723,7 +723,7 @@ build_shell_vfs() {
 build_erlang() {
     # NOTE: not routed through `bootstrap_target` — the bin/beam.wasm copy
     # below reads a path build-erlang.sh only writes to when run standalone
-    # (unset WASM_POSIX_DEP_OUT_DIR); under the engine, output goes to a
+    # (unset KANDELO_DEP_OUT_DIR); under the engine, output goes to a
     # resolver-owned directory instead, so this copy would silently stop
     # populating bin/beam.wasm if this called `bootstrap_target erlang`
     # directly (see build_dash's identical note above).
@@ -1754,7 +1754,7 @@ cmd_local_build() {
     # xtask binary because the debug build `cargo run` produces takes 6-15 s
     # to plan, against about 1 s here; see docs/package-management.md.
     local selection=demanded bootstrap_selection=()
-    local jobs="${WASM_POSIX_LOCAL_BUILD_JOBS:-16}"
+    local jobs="${KANDELO_LOCAL_BUILD_JOBS:-16}"
     local arg plain_args=() optional_args=()
     take_optional_package_flags "$@"
     optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
@@ -2056,8 +2056,8 @@ cmd_prepare_browser() {
         exit 2
     fi
     cmd_local_build ${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"}
-    export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-    export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
+    export KANDELO_RESOLUTION_POLICY=source-only-v1
+    export KANDELO_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
     # The authenticated group is a production-output contract. The Vite dev
     # server reads the same verified projection directly and must not inherit
     # an unrelated production map from the caller's environment.
@@ -2157,8 +2157,8 @@ cmd_build_browser() {
     bash "$REPO_ROOT/scripts/dev-shell.sh" "${deployment_env[@]}" bash -c '
         set -euo pipefail
         cd "$1"
-        export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-        export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+        export KANDELO_RESOLUTION_POLICY=source-only-v1
+        export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
         export KANDELO_PAGES_PRODUCT_MAP="$PWD/local-binaries/pages-vfs-products.private.json"
         export KANDELO_PAGES_VFS_ASSET_GROUP_DIR="$PWD/local-binaries/vfs-group"
         if [ ! -d apps/browser-demos/node_modules ] ||
@@ -2218,8 +2218,8 @@ cmd_browser() {
             err "No partial image is built. Run: ./run.sh partial <image> [package...]"
             exit 1
         fi
-        export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-        export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
+        export KANDELO_RESOLUTION_POLICY=source-only-v1
+        export KANDELO_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
         unset KANDELO_PAGES_PRODUCT_MAP KANDELO_PAGES_VFS_ASSET_GROUP_DIR
         info "Serving this worktree's partial image (no full local-build)"
     else
@@ -2443,7 +2443,7 @@ cmd_list() {
     echo "  kernel      Rust kernel + userspace Wasm         $(has_resolvable kernel.wasm && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  sysroot     musl libc sysroot (wasm32)           $([ -f "$REPO_ROOT/sysroot/lib/libc.a" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  sysroot64   musl libc sysroot (wasm64)           $([ -f "$REPO_ROOT/sysroot64/lib/libc.a" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  sdk         SDK cross-compilation tools           $(command -v wasm32posix-cc &>/dev/null && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
+    echo "  sdk         SDK cross-compilation tools           $(command -v wasm32-kandelo-cc &>/dev/null && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  host        TypeScript host (tsup)                $([ -d "$REPO_ROOT/host/dist" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  rootfs      Canonical host rootfs.kandelo-disk         $([ -f "$REPO_ROOT/host/wasm/rootfs.kandelo-disk" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  programs    Simple C programs (sh, cat, ls, ...)  $(has_programs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"

@@ -38,7 +38,7 @@ const fixtureDir = mkdtempSync(join(tmpdir(), "kandelo-browser-sudo-lite-"));
 const execArgvWasm = join(fixtureDir, "exec-argv.wasm");
 
 test.beforeAll(() => {
-  execFileSync("wasm32posix-cc", [execArgvSource, "-o", execArgvWasm], {
+  execFileSync("wasm32-kandelo-cc", [execArgvSource, "-o", execArgvWasm], {
     cwd: repoRoot,
     stdio: "pipe",
   });

@@ -14,10 +14,10 @@ const read = (path: string) => readFileSync(join(repoRoot, path), "utf8");
 
 describe("generated headers and host constants", () => {
   const roots: string[] = [];
-  const givenXtask = process.env.WASM_POSIX_XTASK_BIN;
+  const givenXtask = process.env.KANDELO_XTASK_BIN;
   afterEach(() => {
-    if (givenXtask === undefined) delete process.env.WASM_POSIX_XTASK_BIN;
-    else process.env.WASM_POSIX_XTASK_BIN = givenXtask;
+    if (givenXtask === undefined) delete process.env.KANDELO_XTASK_BIN;
+    else process.env.KANDELO_XTASK_BIN = givenXtask;
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
@@ -39,7 +39,7 @@ set -e
 echo run >> runs
 for output in ${OUTPUTS.join(" ")}; do cp crates/shared/src/lib.rs "$output"; echo "$output"; done
 `, { mode: 0o755 });
-    process.env.WASM_POSIX_XTASK_BIN = "xtask";
+    process.env.KANDELO_XTASK_BIN = "xtask";
     return root;
   }
 
@@ -73,15 +73,15 @@ for output in ${OUTPUTS.join(" ")}; do cp crates/shared/src/lib.rs "$output"; ec
   it("watches every crate the generator reads", () => {
     // Crate names as Rust paths spell them, from the generator's own source.
     const directories: Record<string, string> = {
-      wasm_posix_shared: "crates/shared/src",
-      wasm_posix_program_abi: "crates/program-abi/src",
+      kandelo_shared: "crates/shared/src",
+      kandelo_program_abi: "crates/program-abi/src",
       runtime_core: "crates/runtime-core/src",
       kgpu_stream: "crates/kgpu-stream/src",
     };
     const manifest = read("tools/xtask/Cargo.toml");
     const workspaceCrates = [...manifest.matchAll(/^([\w-]+) = \{ path = "\.\.\/\.\.\/crates\//gm)]
       .map(match => match[1]!.replaceAll("-", "_"));
-    expect(workspaceCrates).toContain("wasm_posix_shared");
+    expect(workspaceCrates).toContain("kandelo_shared");
     for (const file of ["dump_abi", "program_extensions", "bindings"]) {
       const code = read(`tools/xtask/src/${file}.rs`).replace(/\/\/.*$/gm, "");
       for (const crate of workspaceCrates.filter(name => new RegExp(`\\b${name}(::|\\b as )`).test(code))) {

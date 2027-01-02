@@ -1,7 +1,7 @@
 //! Pending syscall outcomes retain the exact task's controls independently of
 //! native wait pins. A settled engine wait is not permission to publish.
 use super::*;
-use wasm_posix_shared::channel as C;
+use kandelo_shared::channel as C;
 
 #[derive(Debug)]
 pub(crate) enum PublicationFailure {
@@ -145,10 +145,10 @@ impl Storage {
             bits as u32,
             (bits >> 32) as u32,
             errno,
-            wasm_posix_shared::signal::SIGKILL,
+            kandelo_shared::signal::SIGKILL,
             0,
             unwind.unwrap_or(0),
-            wasm_posix_shared::ChannelStatus::Complete as u32,
+            kandelo_shared::ChannelStatus::Complete as u32,
         ];
         crate::memory_group::wait_queue::publish(memory, targets[6], |memory| {
             for index in 0..targets.len() {

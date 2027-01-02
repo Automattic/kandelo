@@ -6,7 +6,7 @@ depends_on = []
 
 # pkgconf, installed as pkgconf and pkg-config. It searches /usr/local, /usr
 # and the guest SDK's sysroot, where the guest's cc finds libraries. The SDK's
-# wasm32posix-pkg-config runs the pkg-config on PATH, so inside Kandelo it
+# wasm32-kandelo-pkg-config runs the pkg-config on PATH, so inside Kandelo it
 # needs this package too. pkgconf-data.zip carries pkg.m4, the
 # PKG_CHECK_MODULES macros autoreconf needs.
 [source]

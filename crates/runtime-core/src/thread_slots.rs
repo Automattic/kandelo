@@ -25,10 +25,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wasm_posix_shared::{Errno, thread_slot_contract as contract};
-use wasm_posix_shared::memory_group::ReceiptRecord;
-use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
-use wasm_posix_shared::retirement::WORD_OFFSET;
+use kandelo_shared::{Errno, thread_slot_contract as contract};
+use kandelo_shared::memory_group::ReceiptRecord;
+use kandelo_shared::process_memory::{PAGES_PER_THREAD_SLOT, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
+use kandelo_shared::retirement::WORD_OFFSET;
 
 use crate::group_place::Gone;
 use crate::memory::MemoryManager;
@@ -146,7 +146,7 @@ pub fn channel_of(address: usize) -> u64 {
 
 /// Hand out a slot of `proc` ([`ThreadSlots::take`]) and make its memory
 /// ready: it exists, nothing of its last owner is left there, and the channel
-/// has its own address in its retirement word (`wasm_posix_shared::retirement`).
+/// has its own address in its retirement word (`kandelo_shared::retirement`).
 /// `ENOMEM` when the memory cannot grow over it.
 pub fn take_ready(
     proc: &mut Process, host: &mut dyn HostIO, slot_use: SlotUse, threads: usize,
@@ -293,7 +293,7 @@ fn region(free: &mut Vec<usize>, memory: &mut MemoryManager, length: usize) -> R
         return Ok(address);
     }
     match memory.reserve_host_region(length) {
-        wasm_posix_shared::mmap::MAP_FAILED => Err(Errno::ENOMEM),
+        kandelo_shared::mmap::MAP_FAILED => Err(Errno::ENOMEM),
         address => Ok(address),
     }
 }

@@ -33,7 +33,7 @@ ASSERT_OFFSET(struct sched_param, sched_ss_low_priority, 40);
 
 #if __SIZEOF_POINTER__ == 4
 
-#include "../../libc/musl-overlay/arch/wasm32posix/kstat.h"
+#include "../../libc/musl-overlay/arch/wasm32-kandelo/kstat.h"
 
 _Static_assert(sizeof(siginfo_t) == KANDELO_PROCESS_SIGINFO_WASM32_SIZE,
 	       "generated wasm32 siginfo_t size");
@@ -47,7 +47,7 @@ ASSERT_OFFSET(siginfo_t, si_value,
 
 #elif __SIZEOF_POINTER__ == 8
 
-#include "../../libc/musl-overlay/arch/wasm64posix/kstat.h"
+#include "../../libc/musl-overlay/arch/wasm64-kandelo/kstat.h"
 
 _Static_assert(sizeof(siginfo_t) == KANDELO_PROCESS_SIGINFO_WASM64_SIZE,
 	       "generated wasm64 siginfo_t size");

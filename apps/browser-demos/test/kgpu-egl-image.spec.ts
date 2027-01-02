@@ -30,7 +30,7 @@ test.beforeAll(async () => {
     mkdirSync(join(root, '.scratch'), { recursive: true });
     out = mkdtempSync(join(root, '.scratch/kgpu-egl-image-'));
     const grouped = join(out, 'kgpu-egl-image.grouped.wasm');
-    execFileSync(join(root, 'sdk/bin/wasm32posix-shared-memory'), [program, '-o', grouped], { stdio: 'pipe' });
+    execFileSync(join(root, 'sdk/bin/wasm32-kandelo-shared-memory'), [program, '-o', grouped], { stdio: 'pipe' });
     const image = KandeloImageFs.create(readFileSync(resolveBinary('kandelo_image_module32.wasm')));
     try {
         image.mkdir('/tmp', 0o1777);

@@ -30,7 +30,7 @@ Kandelo's libc.a provides mprotect() by default.
          ../3rdparty/masm/wtf/OSAllocatorPosix.cpp
  )
 +
-+# Kandelo (wasm32posix): ../3rdparty/masm/wtf/OSAllocatorPosix.cpp commits JS
++# Kandelo (wasm32-kandelo): ../3rdparty/masm/wtf/OSAllocatorPosix.cpp commits JS
 +# heap pages with mprotect(PROT_READ | PROT_WRITE), and Kandelo's libc.a
 +# leaves mprotect() out. The SDK's -lkandelo-mprotect carries out such
 +# requests; a private library of a static Qt6Qml lands in its exported link

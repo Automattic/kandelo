@@ -9,7 +9,7 @@ int main(string[] args)
     {
         // The SDK driver links the program and prepares it for fork. This
         // entry point only adds the ABI digest the D archives were built for.
-        args[0] = "wasm32posix-cc";
+        args[0] = "wasm32-kandelo-cc";
         args ~= "/usr/lib/d/kandelo-abi.o";
         return wait(spawnProcess(args));
     }

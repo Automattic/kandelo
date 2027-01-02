@@ -38,7 +38,7 @@ const INCONSOLATA = join(
 
 function hasToolchain(): boolean {
   try {
-    execFileSync("wasm32posix-c++", ["--version"], { stdio: "ignore" });
+    execFileSync("wasm32-kandelo-c++", ["--version"], { stdio: "ignore" });
     return true;
   } catch {
     return false;

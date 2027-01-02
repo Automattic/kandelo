@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build SQLite static library (libsqlite3.a) — and, in legacy mode,
-# the sqlite3 CLI binary too — for wasm32-posix-kernel.
+# the sqlite3 CLI binary too — for Kandelo.
 #
 # The dependency resolver builds the library. A test image may request the
 # private CLI explicitly. A direct build also writes that CLI under
@@ -15,7 +15,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 # shellcheck source=/dev/null
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 case "$TARGET_ARCH" in
     wasm32|wasm64) ;;
     *) echo "ERROR: unsupported SQLite architecture: $TARGET_ARCH" >&2; exit 2 ;;
@@ -23,13 +23,13 @@ esac
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/sqlite-work" "$TARGET_ARCH"
 
 # --- Resolver contract (with legacy fallbacks) ---
-SQLITE_VERSION="$WASM_POSIX_DEP_VERSION"
+SQLITE_VERSION="$KANDELO_DEP_VERSION"
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/source"
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/build"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/sqlite-install}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/sqlite-install}"
 # Legacy default URL uses the packed version form (3.49.1 → 3490100).
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 SQLITE_MAX_COMPOUND_SELECT="${SQLITE_MAX_COMPOUND_SELECT:-50}"
 SQLITE_MAX_EXPR_DEPTH="${SQLITE_MAX_EXPR_DEPTH:-100}"
 SQLITE_JSON_MAX_DEPTH="${SQLITE_JSON_MAX_DEPTH:-100}"
@@ -39,7 +39,7 @@ SQLITE_MAX_TRIGGER_DEPTH="${SQLITE_MAX_TRIGGER_DEPTH:-50}"
 # the resolver — it would waste cache space and the consumer-side
 # tooling will build it independently.
 BUILD_CLI=1
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     BUILD_CLI=0
     requested_status=0
     kandelo_package_vfs_output_requested sqlite3 || requested_status=$?
@@ -61,7 +61,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified SQLite $SQLITE_VERSION source..."
     kandelo_package_stage_verified_source sqlite "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 for required_source in sqlite3.c sqlite3.h sqlite3ext.h shell.c; do

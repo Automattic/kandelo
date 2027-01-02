@@ -14,22 +14,22 @@ provider = "archive"
 url = "https://example.invalid/source.tar.gz"
 sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 TOML
-unset WASM_POSIX_DEP_VERSION WASM_POSIX_DEP_SOURCE_URL WASM_POSIX_DEP_SOURCE_SHA256
+unset KANDELO_DEP_VERSION KANDELO_DEP_SOURCE_URL KANDELO_DEP_SOURCE_SHA256
 kandelo_package_load_source_metadata "$test_root/recipe"
-[ "$WASM_POSIX_DEP_VERSION" = release-one ] || fail 'standalone version did not come from metadata'
-if printenv WASM_POSIX_DEP_VERSION >/dev/null; then fail 'standalone metadata leaked into child recipes'; fi
-WASM_POSIX_DEP_VERSION=wrong-release
+[ "$KANDELO_DEP_VERSION" = release-one ] || fail 'standalone version did not come from metadata'
+if printenv KANDELO_DEP_VERSION >/dev/null; then fail 'standalone metadata leaked into child recipes'; fi
+KANDELO_DEP_VERSION=wrong-release
 if kandelo_package_load_source_metadata "$test_root/recipe" 2>/dev/null; then fail 'accepted a conflicting resolver release'; fi
-unset WASM_POSIX_DEP_VERSION
+unset KANDELO_DEP_VERSION
 kandelo_package_load_source_metadata "$test_root/recipe"
 printf 'verified\n' > "$test_root/source/marker"
 chmod -R a-w "$test_root/source"
 printf 'archive evidence\n' > "$test_root/archive"
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_DEP_SOURCE_DIR="$test_root/source"
-export WASM_POSIX_DEP_SOURCE_ARCHIVE="$test_root/archive"
-export WASM_POSIX_DEP_WORK_DIR="$test_root/work"
-export WASM_POSIX_DEP_OUT_DIR="$test_root/out"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_DEP_SOURCE_DIR="$test_root/source"
+export KANDELO_DEP_SOURCE_ARCHIVE="$test_root/archive"
+export KANDELO_DEP_WORK_DIR="$test_root/work"
+export KANDELO_DEP_OUT_DIR="$test_root/out"
 mkdir "$test_root/work/source"
 printf 'old release\n' > "$test_root/work/source/marker"
 kandelo_package_stage_primary_source fixture "$test_root/work/source" "$test_root/work"
@@ -38,7 +38,7 @@ kandelo_package_stage_primary_source fixture "$test_root/work/source" "$test_roo
 [ ! -w "$test_root/source/marker" ] || fail 'made verified input writable'
 if kandelo_package_stage_primary_source fixture "$test_root/source" "$test_root/work" 2>/dev/null; then fail 'accepted source/work overlap'; fi
 [ "$(cat "$test_root/source/marker")" = verified ] || fail 'modified verified input'
-export WASM_POSIX_DEP_K_617578_SRC_DIR="$test_root/source"
+export KANDELO_DEP_K_617578_SRC_DIR="$test_root/source"
 mkdir "$test_root/work/aux"
 printf 'stale auxiliary input\n' > "$test_root/work/aux/marker"
 kandelo_package_stage_source_dependency aux "$test_root/work/aux" "$test_root/work"
@@ -54,7 +54,7 @@ import re
 import sys
 import tomllib
 
-metadata_read = re.compile(r"\$\{?WASM_POSIX_DEP_(?:VERSION|SOURCE_URL|SOURCE_SHA256)\b")
+metadata_read = re.compile(r"\$\{?KANDELO_DEP_(?:VERSION|SOURCE_URL|SOURCE_SHA256)\b")
 
 
 def loads_metadata(text, helper, loader):
@@ -84,7 +84,7 @@ for manifest in sorted((root / "packages/registry").glob("*/package.toml")):
     if not script:
         continue
     text = (root / script).read_text()
-    assert not re.search(r"\$\{WASM_POSIX_DEP_(?:VERSION|SOURCE_URL|SOURCE_SHA256):-", text), \
+    assert not re.search(r"\$\{KANDELO_DEP_(?:VERSION|SOURCE_URL|SOURCE_SHA256):-", text), \
         f"{script}: source metadata must come from package.toml"
     if metadata_read.search(text):
         assert loads_metadata(

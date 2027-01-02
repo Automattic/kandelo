@@ -16,7 +16,7 @@
   "generate-arange-section": false,
   "has-thread-local": true,
   "is-like-wasm": true,
-  "linker": "wasm32posix-cc",
+  "linker": "wasm32-kandelo-cc",
   "linker-flavor": "wasm-lld-cc",
   "linker-is-gnu": false,
   "lld-flavor": "wasm",

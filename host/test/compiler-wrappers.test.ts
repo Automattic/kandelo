@@ -90,7 +90,7 @@ describe.skipIf(wrapper === null)("kandelo-rustc-wrapper", () => {
   const out = makeHostScratchTempRoot("rustc-wrapper-");
   let computer: SharedLibraryComputer | undefined;
   beforeAll(() => {
-    const cc = (...args: string[]) => execFileSync("wasm32posix-cc", ["-O2", ...args], { stdio: "pipe" });
+    const cc = (...args: string[]) => execFileSync("wasm32-kandelo-cc", ["-O2", ...args], { stdio: "pipe" });
     cc("-fPIC", "-shared", join(fixtures, "macros.c"), "-o", join(out, "libmacros.linked"));
     // The link does this itself in the guest, where macro libraries are made.
     execFileSync(join(__dirname, "../../scripts/run-wasm-fork-instrument.sh"),
@@ -172,7 +172,7 @@ describe.skipIf(driver === null)("kandelo-go-tool", () => {
   const tool = "/go/pkg/tool/kandelo_wasm32/compile";
   let computer: SharedLibraryComputer | undefined;
   beforeAll(() => {
-    execFileSync("wasm32posix-cc", ["-O2", join(fixtures, "report.c"), "-o", join(out, "report.wasm")], { stdio: "pipe" });
+    execFileSync("wasm32-kandelo-cc", ["-O2", join(fixtures, "report.c"), "-o", join(out, "report.wasm")], { stdio: "pipe" });
   }, 120_000);
   afterEach(() => computer?.destroy());
 

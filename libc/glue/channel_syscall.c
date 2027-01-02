@@ -6,7 +6,7 @@
  * worker, and blocks until the result is ready.
  *
  * The exact channel status values, layout, and signal-delivery slots come
- * from wasm_posix_shared through the generated abi_constants.h header.
+ * from kandelo_shared through the generated abi_constants.h header.
  *
  * Each thread has its own channel region within the process's shared
  * WebAssembly.Memory. The base address is stored in __channel_base,
@@ -56,24 +56,24 @@ extern "C" {
  * which the host calls at instantiation time to verify the program
  * was built against a compatible kernel. The value comes from the
  * generated `abi_constants.h` header, which mirrors
- * wasm_posix_shared::ABI_VERSION — bump ABI_VERSION and regenerate
+ * kandelo_shared::ABI_VERSION — bump ABI_VERSION and regenerate
  * the header (`bash scripts/check-abi-version.sh update`) together.
  */
 __attribute__((used))
 __attribute__((retain))
 __attribute__((export_name("__abi_version")))
 unsigned int __kandelo_user_abi_version(void) {
-    return WASM_POSIX_ABI_VERSION;
+    return KANDELO_ABI_VERSION;
 }
 
-#ifndef WASM_POSIX_THREAD_SLOT_DECL
-#define WASM_POSIX_THREAD_SLOT_DECL WASM_POSIX_THREAD_SLOT_DECL_DEFAULT
+#ifndef KANDELO_THREAD_SLOT_DECL
+#define KANDELO_THREAD_SLOT_DECL KANDELO_THREAD_SLOT_DECL_DEFAULT
 #endif
 
 /*
  * Exported process-memory declaration.
  *
- * The SDK sets WASM_POSIX_THREAD_SLOT_DECL when it can make an explicit
+ * The SDK sets KANDELO_THREAD_SLOT_DECL when it can make an explicit
  * statement about the pthread concurrency limit. -1 means "use host
  * default", 0 means "allow no pthreads", and positive values request
  * exactly that many concurrent pthreads.
@@ -82,7 +82,7 @@ __attribute__((used))
 __attribute__((retain))
 __attribute__((export_name("__kandelo_thread_slots")))
 int __kandelo_thread_slots(void) {
-    return WASM_POSIX_THREAD_SLOT_DECL;
+    return KANDELO_THREAD_SLOT_DECL;
 }
 
 /* musl's errno is a macro expanding to (*__errno_location()). We only
@@ -92,60 +92,60 @@ int *__errno_location(void);
 #define errno (*__errno_location())
 
 /* Short aliases retain the glue's readable field names without owning values. */
-#define CH_IDLE        WASM_POSIX_CHANNEL_STATUS_IDLE
-#define CH_PENDING     WASM_POSIX_CHANNEL_STATUS_PENDING
-#define CH_TEARDOWN    WASM_POSIX_CHANNEL_STATUS_TEARDOWN
-#define CH_STATUS      WASM_POSIX_CHANNEL_STATUS_OFFSET
-#define CH_SYSCALL     WASM_POSIX_CHANNEL_SYSCALL_OFFSET
-#define CH_ARGS        WASM_POSIX_CHANNEL_ARGS_OFFSET
-#define CH_ARG_SIZE    WASM_POSIX_CHANNEL_ARG_SIZE
-#define CH_RETURN      WASM_POSIX_CHANNEL_RETURN_OFFSET
-#define CH_ERRNO       WASM_POSIX_CHANNEL_ERRNO_OFFSET
-#define CH_DATA        WASM_POSIX_CHANNEL_DATA_OFFSET
-#define CH_DATA_SIZE   WASM_POSIX_CHANNEL_DATA_SIZE
-#define CH_REQUEST_FLAGS WASM_POSIX_CHANNEL_REQUEST_FLAGS_OFFSET
+#define CH_IDLE        KANDELO_CHANNEL_STATUS_IDLE
+#define CH_PENDING     KANDELO_CHANNEL_STATUS_PENDING
+#define CH_TEARDOWN    KANDELO_CHANNEL_STATUS_TEARDOWN
+#define CH_STATUS      KANDELO_CHANNEL_STATUS_OFFSET
+#define CH_SYSCALL     KANDELO_CHANNEL_SYSCALL_OFFSET
+#define CH_ARGS        KANDELO_CHANNEL_ARGS_OFFSET
+#define CH_ARG_SIZE    KANDELO_CHANNEL_ARG_SIZE
+#define CH_RETURN      KANDELO_CHANNEL_RETURN_OFFSET
+#define CH_ERRNO       KANDELO_CHANNEL_ERRNO_OFFSET
+#define CH_DATA        KANDELO_CHANNEL_DATA_OFFSET
+#define CH_DATA_SIZE   KANDELO_CHANNEL_DATA_SIZE
+#define CH_REQUEST_FLAGS KANDELO_CHANNEL_REQUEST_FLAGS_OFFSET
 #define CH_REQUEST_FLAG_CANCELLATION_POINT \
-    WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT
+    KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT
 #define CH_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED \
-    WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
+    KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
 #define CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY \
-    WASM_POSIX_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY
+    KANDELO_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY
 #define CH_REQUEST_FLAG_OPAQUE_RECORD \
-    WASM_POSIX_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD
-#define CH_SIG_SIGNUM  WASM_POSIX_CHANNEL_SIG_SIGNUM_OFFSET
-#define CH_SIG_HANDLER WASM_POSIX_CHANNEL_SIG_HANDLER_OFFSET
-#define CH_SIG_FLAGS   WASM_POSIX_CHANNEL_SIG_FLAGS_OFFSET
-#define CH_SIG_SI_VALUE WASM_POSIX_CHANNEL_SIG_SI_VALUE_OFFSET
-#define CH_SIG_SI_CODE WASM_POSIX_CHANNEL_SIG_SI_CODE_OFFSET
-#define CH_SIGINFO_WORD_1 WASM_POSIX_CHANNEL_SIGINFO_WORD_1_OFFSET
-#define CH_SIGINFO_WORD_2 WASM_POSIX_CHANNEL_SIGINFO_WORD_2_OFFSET
-#define CH_SIG_ALT_SP  WASM_POSIX_CHANNEL_SIG_ALT_SP_OFFSET
-#define CH_SIG_ALT_SIZE WASM_POSIX_CHANNEL_SIG_ALT_SIZE_OFFSET
+    KANDELO_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD
+#define CH_SIG_SIGNUM  KANDELO_CHANNEL_SIG_SIGNUM_OFFSET
+#define CH_SIG_HANDLER KANDELO_CHANNEL_SIG_HANDLER_OFFSET
+#define CH_SIG_FLAGS   KANDELO_CHANNEL_SIG_FLAGS_OFFSET
+#define CH_SIG_SI_VALUE KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET
+#define CH_SIG_SI_CODE KANDELO_CHANNEL_SIG_SI_CODE_OFFSET
+#define CH_SIGINFO_WORD_1 KANDELO_CHANNEL_SIGINFO_WORD_1_OFFSET
+#define CH_SIGINFO_WORD_2 KANDELO_CHANNEL_SIGINFO_WORD_2_OFFSET
+#define CH_SIG_ALT_SP  KANDELO_CHANNEL_SIG_ALT_SP_OFFSET
+#define CH_SIG_ALT_SIZE KANDELO_CHANNEL_SIG_ALT_SIZE_OFFSET
 
-_Static_assert(WASM_POSIX_CHANNEL_ARGS_COUNT == 6u,
+_Static_assert(KANDELO_CHANNEL_ARGS_COUNT == 6u,
                "channel syscall glue requires six argument slots");
-_Static_assert(WASM_POSIX_CHANNEL_REQUEST_FLAGS_SIZE == sizeof(uint32_t),
+_Static_assert(KANDELO_CHANNEL_REQUEST_FLAGS_SIZE == sizeof(uint32_t),
                "channel request flags must remain one u32");
 _Static_assert(
-    WASM_POSIX_CHANNEL_REQUEST_FLAGS_KNOWN_MASK
-        == (WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT
-            | WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
-            | WASM_POSIX_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY
-            | WASM_POSIX_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD),
+    KANDELO_CHANNEL_REQUEST_FLAGS_KNOWN_MASK
+        == (KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT
+            | KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
+            | KANDELO_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY
+            | KANDELO_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD),
     "channel request flag mask drift"
 );
-_Static_assert(WASM_POSIX_CHANNEL_SIG_DELIVERY_SIZE
-                   <= WASM_POSIX_CHANNEL_SIG_AREA_SIZE,
+_Static_assert(KANDELO_CHANNEL_SIG_DELIVERY_SIZE
+                   <= KANDELO_CHANNEL_SIG_AREA_SIZE,
                "signal delivery wire must fit its reserved channel area");
-_Static_assert(sizeof(uint32_t) == WASM_POSIX_CHANNEL_SIG_WORD_BYTES,
+_Static_assert(sizeof(uint32_t) == KANDELO_CHANNEL_SIG_WORD_BYTES,
                "signal delivery word width must match generated ABI");
-_Static_assert(sizeof(uint64_t) == WASM_POSIX_CHANNEL_SIG_SI_VALUE_BYTES,
+_Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_SI_VALUE_BYTES,
                "signal delivery sigval width must match generated ABI");
-_Static_assert(sizeof(uint64_t) == WASM_POSIX_CHANNEL_SIG_OLD_MASK_BYTES,
+_Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_OLD_MASK_BYTES,
                "signal delivery mask width must match generated ABI");
-_Static_assert(sizeof(uint64_t) == WASM_POSIX_CHANNEL_SIG_ALT_SP_BYTES,
+_Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_ALT_SP_BYTES,
                "signal delivery alt-stack pointer width must match generated ABI");
-_Static_assert(sizeof(uint64_t) == WASM_POSIX_CHANNEL_SIG_ALT_SIZE_BYTES,
+_Static_assert(sizeof(uint64_t) == KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES,
                "signal delivery alt-stack size width must match generated ABI");
 
 #define EFAULT 14
@@ -557,7 +557,7 @@ void __kandelo_signal_checkpoint(void)
  * fork callers, not every function that makes any syscall. */
 
 /* libc's own (musl's src/signal/block.c, thread/__lock.c, exit/abort_lock.c and
- * libc/musl-overlay/src/process/wasm32posix). */
+ * libc/musl-overlay/src/process/wasm32-kandelo). */
 void __block_all_sigs(void *set);
 void __restore_sigs(void *set);
 void __lock(volatile int *lock);
@@ -611,7 +611,7 @@ int _Fork(void)
     sigset_t set;
     __block_all_sigs(&set);
     __lock(__abort_lock);
-    int ret = kernel_fork(WASM_POSIX_FORK_MODE_FORK);
+    int ret = kernel_fork(KANDELO_FORK_MODE_FORK);
     __post_Fork(ret);
     __restore_sigs(&set);
     if (ret < 0) {
@@ -635,7 +635,7 @@ int vfork(void)
     /* vfork neither runs pthread_atfork handlers nor rewrites the borrowed
      * caller state before exec/_exit. */
     return __kandelo_finish_vfork(
-        (long)kernel_fork(WASM_POSIX_FORK_MODE_VFORK));
+        (long)kernel_fork(KANDELO_FORK_MODE_VFORK));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1017,7 +1017,7 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
 /* flip to the record path is Task 6. Per-syscall pointer knowledge     */
 /* comes entirely from the generated bits/kandelo_syscall_marshal.h     */
 /* table, whose single source of truth is                              */
-/* wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS.               */
+/* kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS.               */
 /*                                                                     */
 /* Returns the encoded record byte length on success, or a negative    */
 /* value when the syscall cannot be faithfully marshalled inline (the   */
@@ -1085,7 +1085,7 @@ kandelo_marshal_lookup(uint32_t syscall_number) {
 
 /* Look up an ioctl request in the generated request->size/direction contract
  * (bits/kandelo_syscall_marshal.h, projected from
- * wasm_posix_shared::ioctl_contract). The table is sorted by request; a linear
+ * kandelo_shared::ioctl_contract). The table is sorted by request; a linear
  * scan keeps the dormant encoder simple. Returns NULL for an unknown request. */
 static const struct kandelo_ioctl_contract *
 kandelo_ioctl_lookup(uint32_t request) {
@@ -1164,7 +1164,7 @@ static long kandelo_marshal_arg_len(const struct kandelo_marshal_arg *arg,
 #define KANDELO_MARSHAL_NOT_SPECIAL (-2)
 
 /* Kandelo/Linux syscall numbers for the special families. These match the
- * wasm_posix_shared::Syscall / abi::extended_syscalls values the guest issues
+ * kandelo_shared::Syscall / abi::extended_syscalls values the guest issues
  * and the kernel dispatch (crates/kernel/src/wasm_api.rs) branches on. */
 #define KANDELO_SYS_IOCTL       72
 #define KANDELO_SYS_SELECT      103
@@ -1179,7 +1179,7 @@ static long kandelo_marshal_arg_len(const struct kandelo_marshal_arg *arg,
  * come from the guest's own (caller-width) musl headers, which are the same
  * ABI the kernel's wasm32/wasm64 wire sizes describe; static_asserts below
  * pin the wasm32 sizes so any drift is a loud compile failure. The PRCTL name
- * size mirrors wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES. */
+ * size mirrors kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES. */
 #define KANDELO_MARSHAL_PRCTL_NAME_BYTES 16u
 
 #if defined(__wasm32__)
@@ -1391,7 +1391,7 @@ static long kandelo_marshal_special(long n, const long long *args_in,
     case KANDELO_SYS_IOCTL: {
         /* ioctl(fd, request, arg): the request number selects arg's size and
          * direction. The generated kandelo_ioctl_contracts table (projected
-         * from wasm_posix_shared::ioctl_contract) is the guest's source of
+         * from kandelo_shared::ioctl_contract) is the guest's source of
          * truth, since legacy request encodings (TIOCGWINSZ 0x5413, etc.) do
          * not embed their size. */
         uint32_t request = (uint32_t)sargs[1];
@@ -1639,7 +1639,7 @@ static int kandelo_marshal_record_body(long n, long long a1, long long a2,
 /* True when `n` keeps raw args in Phase 2 (never a record). The generated
  * kandelo_raw_syscalls table is sorted ascending; the set is tiny, so a linear
  * scan is fine on this pre-dispatch path. Single source of truth:
- * wasm_posix_shared::host_raw_syscalls (mirrored in host abi.ts). */
+ * kandelo_shared::host_raw_syscalls (mirrored in host abi.ts). */
 static int kandelo_syscall_is_raw(long n) {
     uint32_t needle = (uint32_t)n;
     for (uint32_t i = 0; i < KANDELO_RAW_SYSCALL_COUNT; i++) {
@@ -2025,7 +2025,7 @@ long __syscall6(long n, long long a1, long long a2, long long a3, long long a4, 
  * __syscall_cp_asm, an arch-specific trampoline that the SIGCANCEL
  * handler can interrupt and re-direct to __cp_cancel.  Wasm has no
  * equivalent, so we implement deferred cancellation on the guest side:
- * libc/musl-overlay/src/thread/wasm32posix/pthread_cancel.c provides
+ * libc/musl-overlay/src/thread/wasm32-kandelo/pthread_cancel.c provides
  * __syscall_cp_cancel_preflight and __syscall_cp_check (the
  * one-function moral equivalent of stock __syscall_cp_asm +
  * __syscall_cp_c).  We invoke them here around the blocking dispatch.

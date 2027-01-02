@@ -7,8 +7,8 @@
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use crate::outside_pipes::{self, Owner};
 use crate::pipe::global_pipe_table;

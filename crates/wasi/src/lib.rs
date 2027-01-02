@@ -4,12 +4,12 @@
 //! (`wasi_snapshot_preview1.witx`). WASI has no memory64 programs.
 #![no_std]
 
-use wasm_posix_shared::flags::{
+use kandelo_shared::flags::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_DSYNC, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR,
     O_TRUNC, O_WRONLY,
 };
-use wasm_posix_shared::mode::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
-use wasm_posix_shared::Errno;
+use kandelo_shared::mode::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use kandelo_shared::Errno;
 
 pub const SUCCESS: u32 = 0;
 pub const BADF: u32 = 8;
@@ -139,7 +139,7 @@ pub mod right {
 /// terminal.
 pub fn rights(flags: u32, terminal: bool) -> u64 {
     let mut rights = right::ALL;
-    match flags & wasm_posix_shared::flags::O_ACCMODE {
+    match flags & kandelo_shared::flags::O_ACCMODE {
         O_RDONLY => rights &= !right::WRITES,
         O_WRONLY => rights &= !right::READS,
         _ => {}
@@ -243,7 +243,7 @@ pub fn signal(signal: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::signal::{SIGCHLD, SIGCONT, SIGTERM};
+    use kandelo_shared::signal::{SIGCHLD, SIGCONT, SIGTERM};
 
     #[test]
     fn errors_keep_their_names() {

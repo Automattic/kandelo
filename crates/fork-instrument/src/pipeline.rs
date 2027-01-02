@@ -34,7 +34,7 @@ pub fn default_wasm_opt() -> OsString {
 /// Prepare a linked executable as `wasm-fork-instrument <input> -o <output>`
 /// does with its default options.
 ///
-/// The CLI's only other input is `$WASM_POSIX_BUILD_ORIGINAL_STORE`, which
+/// The CLI's only other input is `$KANDELO_BUILD_ORIGINAL_STORE`, which
 /// this never reads: it retains no original program. A module that does not
 /// participate in fork comes back unchanged.
 pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {

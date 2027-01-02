@@ -11,8 +11,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use wasm_posix_shared::WasmStat;
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG, S_ISGID, S_ISUID};
+use kandelo_shared::WasmStat;
+use kandelo_shared::mode::{S_IFMT, S_IFREG, S_ISGID, S_ISUID};
 
 const PERMISSION_BITS: u32 = 0o7777;
 const SET_ID_BITS: u32 = S_ISUID | S_ISGID;

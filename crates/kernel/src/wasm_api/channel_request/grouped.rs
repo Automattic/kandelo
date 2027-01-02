@@ -4,7 +4,7 @@
 
 use super::*;
 use runtime_core::group_completion::{Left, Taken};
-use wasm_posix_shared::memory_group::ReceiptRecord;
+use kandelo_shared::memory_group::ReceiptRecord;
 
 fn table() -> &'static mut crate::process_table::ProcessTable {
     unsafe { &mut *PROCESS_TABLE.0.get() }
@@ -110,7 +110,7 @@ fn said(receipt: ReceiptRecord, left: Left) -> u32 {
 /// page of its channel, for which there may be no room while the group's memory
 /// changes.
 pub(super) fn deliver(receipt: ReceiptRecord, value: i32, errno: u32, flags: u32) -> bool {
-    use wasm_posix_shared::wait_completion_wire::{FLAG_CONTINUED, FLAG_SUPPRESS_RESTART};
+    use kandelo_shared::wait_completion_wire::{FLAG_CONTINUED, FLAG_SUPPRESS_RESTART};
     let _gkl = GklGuard::acquire();
     let ReceiptRecord { pid, tid, .. } = receipt;
     let went = match table().taken_group_request(receipt) {

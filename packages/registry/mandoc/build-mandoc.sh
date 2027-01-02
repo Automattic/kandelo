@@ -26,22 +26,22 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/mandoc-src"
 SYSROOT="$REPO_ROOT/sysroot"
-MANDOC_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+MANDOC_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-mandoc-source"
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run through scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run through scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -50,13 +50,13 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve zlib (mandoc unconditionally links -lz for mandoc.db reading) ---
 # Env-var short-circuit lets an outer resolver run (which already resolved
 # our declared `depends_on = ["zlib@1.3.1"]`) pass the prefix through
 # without re-invoking cargo. Direct/dev builds fall back to resolving it.
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -106,8 +106,8 @@ if [ ! -f Makefile.local ]; then
     # - musl implements nanosleep() directly (no librt needed), so
     #   HAVE_NANOSLEEP=1 is accurate too.
     cat > configure.local <<EOF
-CC="wasm32posix-cc"
-AR="wasm32posix-ar"
+CC="wasm32-kandelo-cc"
+AR="wasm32-kandelo-ar"
 CFLAGS="-O2 -I$ZLIB_PREFIX/include"
 LDFLAGS="-L$ZLIB_PREFIX/lib"
 PREFIX="/usr"
@@ -152,6 +152,6 @@ install_local_binary mandoc "$WORK_DIR/mandoc.wasm"
 # Stage the full install tree (mandoc/man/demandoc/soelim + man pages) for
 # the browser-bundle reshaper (Task 2). This is scratch data alongside the
 # declared mandoc.wasm output, not itself a declared package output.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    cp -R "$STAGE/usr" "$WASM_POSIX_DEP_OUT_DIR/usr"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    cp -R "$STAGE/usr" "$KANDELO_DEP_OUT_DIR/usr"
 fi

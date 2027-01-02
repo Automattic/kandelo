@@ -17,7 +17,7 @@ import {
 // fork instrumentation. The browser twin is
 // apps/browser-demos/test/rust-std-spawn.spec.ts.
 function hasToolchain(): boolean {
-  for (const tool of ["cargo", "wasm32posix-cc"]) {
+  for (const tool of ["cargo", "wasm32-kandelo-cc"]) {
     try {
       execFileSync(tool, ["--version"], { stdio: "ignore" });
     } catch {

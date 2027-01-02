@@ -14,9 +14,9 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
-OWNER="${WASM_POSIX_DEP_SWAY_DIR:?sway dependency dir required}"
+OWNER="${KANDELO_DEP_SWAY_DIR:?sway dependency dir required}"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 EPOCH="$(kandelo_man_pages_date_epoch "$(kandelo_man_pages_release_date "$VERSION" 1.12=2026-05-25)")"
 
 SPEC="$WORK/help-capture.json"

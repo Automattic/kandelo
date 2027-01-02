@@ -19,7 +19,7 @@ path = "src/lib.rs"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo"))'] }
 
 [dependencies]
-wasm-posix-program-abi = { path = "../program-abi" }
+kandelo-program-abi = { path = "../program-abi" }
 wasm-artifact = { path = "../wasm-artifact" }
 wasm-debug-info = { path = "../wasm-debug-info" }
 # The resume map format and the functions-table narrowing, shared with the

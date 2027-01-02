@@ -6,18 +6,18 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use wasm_posix_shared::{Errno, platform_limits, spawn_contract};
+use kandelo_shared::{Errno, platform_limits, spawn_contract};
 
 use crate::process::{HostIO, ProcessStrings};
 
 /// Implemented bits from `posix_spawnattr_t::__flags`.
 ///
 /// `posix_spawn.c` transports every musl flag bit unmodified, and the complete
-/// numeric contract lives in `wasm_posix_shared::spawn_contract`. Reexport only
+/// numeric contract lives in `kandelo_shared::spawn_contract`. Reexport only
 /// the subset the process table actually interprets so a transport constant
 /// cannot be mistaken for implemented POSIX behavior.
 pub mod attr_flags {
-    pub use wasm_posix_shared::spawn_contract::{
+    pub use kandelo_shared::spawn_contract::{
         ATTR_RESETIDS as RESETIDS, ATTR_SETPGROUP as SETPGROUP, ATTR_SETSID as SETSID,
         ATTR_SETSIGDEF as SETSIGDEF, ATTR_SETSIGMASK as SETSIGMASK,
     };
@@ -98,7 +98,7 @@ pub enum FileAction {
 
 /// File-action `op` codes shared with `libc/glue/posix_spawn.c`.
 pub mod fdop {
-    pub use wasm_posix_shared::spawn_contract::{
+    pub use kandelo_shared::spawn_contract::{
         WIRE_OP_CHDIR as CHDIR, WIRE_OP_CLOSE as CLOSE, WIRE_OP_DUP2 as DUP2,
         WIRE_OP_FCHDIR as FCHDIR, WIRE_OP_OPEN as OPEN,
     };

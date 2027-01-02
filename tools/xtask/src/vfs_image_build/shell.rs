@@ -11,7 +11,7 @@ use super::{
 use runtime_core::image_reader::ImageReader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
+use kandelo_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 const USAGE: &str = "usage: xtask vfs-image build-shell -o <output> \
      [--selection <json> | --optional-packages <name,...>]";

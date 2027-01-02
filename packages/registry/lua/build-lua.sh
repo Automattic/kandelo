@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build Lua as an embeddable static library for wasm32posix.
+# Build Lua as an embeddable static library for wasm32-kandelo.
 
 set -euo pipefail
 
@@ -11,8 +11,8 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/lua-src"
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/build"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?missing resolver output directory}"
-LUA_VERSION="$WASM_POSIX_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?missing resolver output directory}"
+LUA_VERSION="$KANDELO_DEP_VERSION"
 source "$REPO_ROOT/sdk/activate.sh"
 kandelo_package_stage_primary_source lua "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
 mkdir -p "$BUILD_DIR" "$INSTALL_DIR/lib" "$INSTALL_DIR/include" "$INSTALL_DIR/lib/pkgconfig"
@@ -28,13 +28,13 @@ mapfile -t LUA_SOURCES < <(
 OBJS=()
 for src in "${LUA_SOURCES[@]}"; do
     obj="$BUILD_DIR/${src%.c}.o"
-    wasm32posix-cc -O2 -DLUA_COMPAT_ALL -I"$SRC_DIR/src" -c "$SRC_DIR/src/$src" -o "$obj"
+    wasm32-kandelo-cc -O2 -DLUA_COMPAT_ALL -I"$SRC_DIR/src" -c "$SRC_DIR/src/$src" -o "$obj"
     OBJS+=("$obj")
 done
 
 echo "==> Creating liblua.a..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/liblua.a" "${OBJS[@]}"
-wasm32posix-ranlib "$INSTALL_DIR/lib/liblua.a"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/liblua.a" "${OBJS[@]}"
+wasm32-kandelo-ranlib "$INSTALL_DIR/lib/liblua.a"
 
 cp "$SRC_DIR/src/lua.h" \
    "$SRC_DIR/src/luaconf.h" \

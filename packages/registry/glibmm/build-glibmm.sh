@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build glibmm 2.62.0 (libglibmm-2.4.a + libgiomm-2.4.a) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # 2.62.0 is the last autotools release of the glibmm-2.4 ABI series
 # (2.64 moved to meson-only), so the port rides the standard configure
@@ -14,13 +14,13 @@
 # `cargo xtask build-deps resolve glibmm`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_GLIB_DIR         # resolved glib prefix
-#     WASM_POSIX_DEP_LIBSIGCXX_DIR    # resolved libsigc++ prefix
-#     WASM_POSIX_DEP_LIBCXX_DIR       # resolved libc++/libc++abi prefix
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_GLIB_DIR         # resolved glib prefix
+#     KANDELO_DEP_LIBSIGCXX_DIR    # resolved libsigc++ prefix
+#     KANDELO_DEP_LIBCXX_DIR       # resolved libc++/libc++abi prefix
 
 set -euo pipefail
 
@@ -36,35 +36,35 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/glibmm-src"
 
-GLIBMM_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/glibmm-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+GLIBMM_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/glibmm-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/glibmm-build"
 
-if ! command -v wasm32posix-c++ &>/dev/null; then
-    echo "ERROR: wasm32posix-c++ not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-c++ &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-c++ not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve glibmm)}"
-LIBSIGCXX_PREFIX="${WASM_POSIX_DEP_LIBSIGCXX_DIR:?WASM_POSIX_DEP_LIBSIGCXX_DIR not set}"
-# wasm32posix-c++ resolves libc++ headers through the sysroot. Project a
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve glibmm)}"
+LIBSIGCXX_PREFIX="${KANDELO_DEP_LIBSIGCXX_DIR:?KANDELO_DEP_LIBSIGCXX_DIR not set}"
+# wasm32-kandelo-c++ resolves libc++ headers through the sysroot. Project a
 # private sysroot with the resolved libcxx overlaid: the worktree SDK seed
 # is an input tree for every package build and must hold no symlink
 # (mariadb pattern — see scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot glibmm "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified glibmm $GLIBMM_VERSION source..."
     kandelo_package_stage_verified_source glibmm "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/libcxx-contenttype-string.patch"
     # Keep the upstream interface test consistent with GLib's explicit
@@ -76,7 +76,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: glibmm resolver output directory must start empty" >&2
         exit 1
@@ -95,15 +95,15 @@ echo "==> Configuring glibmm for wasm32..."
     CXXFLAGS="-O2 -fwasm-exceptions" \
     PKG_CONFIG_PATH="$PC_PATH" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
         --disable-documentation \
-        CC=wasm32posix-cc \
-        CXX=wasm32posix-c++ \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        CXX=wasm32-kandelo-c++ \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building glibmm..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C glib/glibmm

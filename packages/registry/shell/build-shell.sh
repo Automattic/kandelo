@@ -39,12 +39,12 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-}"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-}"
-ROOTFS_DIR="${WASM_POSIX_DEP_ROOTFS_DIR:-}"
-BASH_DIR="${WASM_POSIX_DEP_BASH_DIR:-}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-}"
-XTASK_BIN="${WASM_POSIX_XTASK_BIN:-}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-}"
+ROOTFS_DIR="${KANDELO_DEP_ROOTFS_DIR:-}"
+BASH_DIR="${KANDELO_DEP_BASH_DIR:-}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-}"
+XTASK_BIN="${KANDELO_XTASK_BIN:-}"
 DECLARED_TOOL_PATH="${KANDELO_DEV_SHELL_TOOL_PATH:-}"
 DEPENDENCY_CONTRACT_READER="$SCRIPT_DIR/source-rootfs-shell-dependency-contract.mjs"
 
@@ -77,13 +77,13 @@ require_regular_file() {
     fi
 }
 
-[ -n "$OUT_DIR" ] || fail "WASM_POSIX_DEP_OUT_DIR is required"
-[ -n "$WORK_DIR" ] || fail "WASM_POSIX_DEP_WORK_DIR is required"
-[ -n "$ROOTFS_DIR" ] || fail "WASM_POSIX_DEP_ROOTFS_DIR is required"
-[ -n "$BASH_DIR" ] || fail "WASM_POSIX_DEP_BASH_DIR is required"
+[ -n "$OUT_DIR" ] || fail "KANDELO_DEP_OUT_DIR is required"
+[ -n "$WORK_DIR" ] || fail "KANDELO_DEP_WORK_DIR is required"
+[ -n "$ROOTFS_DIR" ] || fail "KANDELO_DEP_ROOTFS_DIR is required"
+[ -n "$BASH_DIR" ] || fail "KANDELO_DEP_BASH_DIR is required"
 [ "$TARGET_ARCH" = "wasm32" ] ||
     fail "source-rootfs shell composition supports only wasm32"
-[ -n "$XTASK_BIN" ] || fail "WASM_POSIX_XTASK_BIN is required"
+[ -n "$XTASK_BIN" ] || fail "KANDELO_XTASK_BIN is required"
 [ -n "$DECLARED_TOOL_PATH" ] ||
     fail "KANDELO_DEV_SHELL_TOOL_PATH is required; run through scripts/dev-shell.sh"
 
@@ -133,21 +133,21 @@ selected() {
     printf '%s\n' "$SELECTED_PACKAGES" | grep -qx -- "$1"
 }
 
-require_real_directory WASM_POSIX_DEP_OUT_DIR "$OUT_DIR"
-require_real_directory WASM_POSIX_DEP_WORK_DIR "$WORK_DIR"
-require_real_directory WASM_POSIX_DEP_ROOTFS_DIR "$ROOTFS_DIR"
-require_real_directory WASM_POSIX_DEP_BASH_DIR "$BASH_DIR"
+require_real_directory KANDELO_DEP_OUT_DIR "$OUT_DIR"
+require_real_directory KANDELO_DEP_WORK_DIR "$WORK_DIR"
+require_real_directory KANDELO_DEP_ROOTFS_DIR "$ROOTFS_DIR"
+require_real_directory KANDELO_DEP_BASH_DIR "$BASH_DIR"
 for dependency in "${EXTENDED_DEPENDENCIES[@]}" ${OPTIONAL_PACKAGES[@]+"${OPTIONAL_PACKAGES[@]}"}; do
     selected "$dependency" || continue
     dependency_key="$(printf '%s' "$dependency" | tr '[:lower:]-' '[:upper:]_')"
-    env_key="WASM_POSIX_DEP_${dependency_key}_DIR"
+    env_key="KANDELO_DEP_${dependency_key}_DIR"
     dependency_dir="${!env_key:-}"
     [ -n "$dependency_dir" ] || fail "$env_key is required"
     require_real_directory "$env_key" "$dependency_dir"
 done
 
 ROOTFS="$ROOTFS_DIR/rootfs.kandelo-disk"
-CA_BUNDLE="$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip"
+CA_BUNDLE="$KANDELO_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip"
 require_regular_file "CA bundle dependency output" "$CA_BUNDLE"
 BASH="$BASH_DIR/bash.wasm"
 SELECTED_INPUTS=()

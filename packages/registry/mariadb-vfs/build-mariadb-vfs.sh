@@ -2,7 +2,7 @@
 # package-system build wrapper. A standalone run has the browser-side
 # builder write apps/browser-demos/public/mariadb.kandelo-disk (wasm32) or
 # apps/browser-demos/public/mariadb-64.kandelo-disk (wasm64) — legacy filenames.
-# A resolver run writes those names under WASM_POSIX_DEP_WORK_DIR instead,
+# A resolver run writes those names under KANDELO_DEP_WORK_DIR instead,
 # so the checkout stays untouched. We install under the manifest's program
 # name (mariadb-vfs.kandelo-disk) so the resolver scratch + local-binaries
 # layout match the resolver's mirror output
@@ -11,16 +11,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-# Honor WASM_POSIX_DEP_TARGET_ARCH (set by the resolver). Outside the
+# Honor KANDELO_DEP_TARGET_ARCH (set by the resolver). Outside the
 # resolver, fall back to wasm32 — matches `install_local_binary`'s
 # default and run.sh's build_mariadb_vfs target.
-arch="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+arch="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 VFS_DIR="$REPO_ROOT/apps/browser-demos/public"
 STAGE_DIR="$SCRIPT_DIR"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
-    VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
-    STAGE_DIR="$WASM_POSIX_DEP_WORK_DIR"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    : "${KANDELO_DEP_WORK_DIR:?resolver VFS builds require KANDELO_DEP_WORK_DIR}"
+    VFS_DIR="$KANDELO_DEP_WORK_DIR"
+    STAGE_DIR="$KANDELO_DEP_WORK_DIR"
 fi
 case "$arch" in
     wasm32)
@@ -32,7 +32,7 @@ case "$arch" in
         bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-vfs-image.sh" --wasm64 "$VFS"
         ;;
     *)
-        echo "ERROR: unsupported WASM_POSIX_DEP_TARGET_ARCH=$arch" >&2
+        echo "ERROR: unsupported KANDELO_DEP_TARGET_ARCH=$arch" >&2
         exit 2
         ;;
 esac
@@ -45,9 +45,9 @@ cp "$VFS" "$STAGE"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary mariadb-vfs "$STAGE"

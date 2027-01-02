@@ -50,7 +50,7 @@ try {
       await copy(join(lib, name), `/zig-tools/lib/zig/${name}`);
     }
   }
-  if (sdkDriver) await copy(sdkDriver, "/zig-tools/bin/wasm32posix-cc", 0o755);
+  if (sdkDriver) await copy(sdkDriver, "/zig-tools/bin/wasm32-kandelo-cc", 0o755);
   await copyTree(join(import.meta.dirname, "smoke"), "/guest-zig-smoke");
   await writeFile(output, await fs.saveImage());
 } finally {

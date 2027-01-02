@@ -13,12 +13,12 @@
 //! modeset, flip, plane, cursor, DPMS and gamma ioctls all stage a copy of
 //! this state, check it once, and then replace it.
 
-use wasm_posix_shared::device_notice_wire::KIND_DISPLAY_SIZE;
+use kandelo_shared::device_notice_wire::KIND_DISPLAY_SIZE;
 use core::cell::UnsafeCell;
 use alloc::collections::BTreeMap;
 
-use wasm_posix_shared::dri::*;
-use wasm_posix_shared::Errno;
+use kandelo_shared::dri::*;
+use kandelo_shared::Errno;
 
 pub const CRTC_ID: u32 = 1;
 pub const ENCODER_ID: u32 = 2;

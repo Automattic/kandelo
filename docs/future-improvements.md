@@ -1768,7 +1768,7 @@ been measured again with it:
 **Re-measurement procedure.** In the dev shell:
 
 1. Collect the inputs `wasm-opt` sees in real builds: raw links of programs
-   that do not fork (`wasm32posix-cc ... --no-wasm-opt`), and installed
+   that do not fork (`wasm32-kandelo-cc ... --no-wasm-opt`), and installed
    binaries that cannot fork. Use at least the programs above.
 2. Run `scripts/measure-wasm-opt-pass.sh --runs 3 --out DIR INPUT...`. It
    alternates `wasm-opt -Os` with and without the pass and prints size,
@@ -1857,9 +1857,9 @@ The DRI resize and SDL2 evdev tests each build a small SDL2 program through the 
 ## Kernel — regressions
 
 ### wasm64 musl: missing `__NR_pselect6_time64` alias forces select() through SYS_select
-`libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The kernel handles SYS_SELECT with its timeout, so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
+`libc/musl-overlay/arch/wasm32-kandelo/bits/syscall.h.in` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The kernel handles SYS_SELECT with its timeout, so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
 
-**Files:** `libc/musl-overlay/arch/wasm64posix/bits/syscall.h.in`
+**Files:** `libc/musl-overlay/arch/wasm64-kandelo/bits/syscall.h.in`
 
 ## Host runtime
 

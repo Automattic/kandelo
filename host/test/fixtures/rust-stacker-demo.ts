@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * programs/rust/stacker-demo built with wasm32posix-cargo. Its committed
+ * programs/rust/stacker-demo built with wasm32-kandelo-cargo. Its committed
  * Cargo.lock selects registry libc 0.2.192 and psm 0.1.32; the SDK builds
  * them as its Kandelo ports from a private lockfile. Shared by the Node
  * test and the browser spec so both hosts run the same bytes.
@@ -15,11 +15,11 @@ export interface RustStackerDemo {
   /** The project's Cargo.lock before and after the build. */
   readonly lockBefore: string;
   readonly lockAfter: string;
-  /** What wasm32posix-cargo printed on stderr while building. */
+  /** What wasm32-kandelo-cargo printed on stderr while building. */
   readonly buildLog: string;
   /** The build's record of the ports it used. */
   readonly record: string;
-  /** Runs wasm32posix-cargo with these arguments in the project. */
+  /** Runs wasm32-kandelo-cargo with these arguments in the project. */
   cargo(args: string[]): { stdout: string; stderr: string };
   cleanup(): void;
 }
@@ -37,14 +37,14 @@ export function buildRustStackerDemo(): RustStackerDemo {
     const lock = join(PROJECT, "Cargo.lock");
     const lockBefore = readFileSync(lock, "utf8");
     const cargo = (args: string[]) => {
-      const run = spawnSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32posix-cargo"), ...args], {
+      const run = spawnSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32-kandelo-cargo"), ...args], {
         cwd: PROJECT,
         env: { ...process.env, CARGO_TARGET_DIR: buildRoot },
         encoding: "utf8",
         maxBuffer: 64 * 1024 * 1024,
       });
       if (run.status !== 0) {
-        throw new Error(`wasm32posix-cargo ${args.join(" ")} exited ${run.status}\n${run.stderr}`);
+        throw new Error(`wasm32-kandelo-cargo ${args.join(" ")} exited ${run.status}\n${run.stderr}`);
       }
       return { stdout: run.stdout, stderr: run.stderr };
     };

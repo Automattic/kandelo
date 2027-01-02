@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use wasm_artifact::original_program::{OriginalProgramReference, original_reference};
-use wasm_posix_shared::{Errno, platform_limits};
+use kandelo_shared::{Errno, platform_limits};
 
 pub const PREPARATION_RECEIPT_VERSION: u32 = 1;
 pub const PREPARATION_RECEIPT_BYTES: usize = 216;
@@ -236,7 +236,7 @@ mod tests {
         PreparationProfile { preparer_sha256: [1; 32], optimizer_sha256: None, options_sha256: [2; 32],
             dependency_closure_sha256: [3; 32], program_contract_sha256: wasm_artifact::facts::read_custom_section(
                 ORIGINAL, wasm_artifact::ABI_CONTRACT_SECTION).unwrap().try_into().unwrap(),
-            program_abi: wasm_posix_shared::ABI_VERSION }
+            program_abi: kandelo_shared::ABI_VERSION }
     }
 
     fn limits() -> PreparationLimits {
@@ -279,7 +279,7 @@ mod tests {
             (3, alloc::vec![1, 0]),
             (5, alloc::vec![1, if memory64 { 4 } else { 0 }, 1]),
             (7, exports),
-            (10, alloc::vec![1, 4, 0, 0x41, wasm_posix_shared::ABI_VERSION as u8, 0x0b]),
+            (10, alloc::vec![1, 4, 0, 0x41, kandelo_shared::ABI_VERSION as u8, 0x0b]),
         ] {
             module.push(section_id);
             length(&mut module, contents.len());
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn raw_fork_surface_without_an_original_reference_is_not_reinstrumented() {
-        let instrumented = append_section(ORIGINAL, wasm_posix_shared::abi::KANDELO_FORK_CAPABILITIES_SECTION, &[1, 2]);
+        let instrumented = append_section(ORIGINAL, kandelo_shared::abi::KANDELO_FORK_CAPABILITIES_SECTION, &[1, 2]);
         assert_eq!(PreparationPlan::from_source(&instrumented, profile(), limits()), Err(Errno::ENOEXEC));
     }
 

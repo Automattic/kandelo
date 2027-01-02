@@ -4,7 +4,7 @@
 //! offered. A guest agent (kclipd on the Omarchy desktop) reads each offer
 //! and turns it into the desktop's Wayland selection, then writes an
 //! acknowledgement the host reads back. The record layout and constants
-//! live in [`wasm_posix_shared::clipboard`].
+//! live in [`kandelo_shared::clipboard`].
 //!
 //! ## Semantics
 //!
@@ -47,12 +47,12 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use wasm_posix_shared::clipboard::{
+use kandelo_shared::clipboard::{
     ACK_NO_AGENT, ACK_SIZE, ACK_SUPERSEDED, DEFAULT_WAIT_MS, KIND_GUEST_TEXT, KIND_OFFER_TEXT, MAX_TEXT_BYTES,
     RECORD_HEADER_SIZE, RECORD_VERSION,
 };
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
-use wasm_posix_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::Errno;
 
 use crate::process::HostIO;
 use crate::wait_queue::MonotonicNs;

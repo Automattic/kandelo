@@ -74,9 +74,9 @@ export function buildContinuationLibraryFixture(
   const buildDir = mkdtempSync(join(outputRoot, "continuation-library-"));
   const cleanup = (): void => rmSync(buildDir, { recursive: true, force: true });
   try {
-    // Absolute path, never a bare `wasm32posix-c++`: a bare name resolves
+    // Absolute path, never a bare `wasm32-kandelo-c++`: a bare name resolves
     // through PATH and can pick up a different worktree's SDK.
-    const cxx = join(repoRoot, "sdk", "bin", "wasm32posix-c++");
+    const cxx = join(repoRoot, "sdk", "bin", "wasm32-kandelo-c++");
     const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
     const build = (source: string, name: string, flags: readonly string[]): string => {
       const path = join(buildDir, name);

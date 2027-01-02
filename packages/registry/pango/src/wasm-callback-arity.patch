@@ -4,7 +4,7 @@
   *   which should be freed with [method@Pango.AttrList.unref].
   *   Returns %NULL if @list was %NULL.
   */
-+/* wasm32-posix-kernel: GCopyFunc adapter. pango_attribute_copy takes one
++/* Kandelo: GCopyFunc adapter. pango_attribute_copy takes one
 + * argument; calling it through a two-argument GCopyFunc traps on wasm's
 + * typed call_indirect. */
 +static gpointer
@@ -31,7 +31,7 @@
  #include "pango-script-private.h"
  #include "pango-emoji-private.h"
  
-+/* wasm32-posix-kernel: GFunc adapter. pango_item_free takes one argument;
++/* Kandelo: GFunc adapter. pango_item_free takes one argument;
 + * calling it through a two-argument GFunc traps on wasm's typed
 + * call_indirect. */
 +static void
@@ -58,7 +58,7 @@
  #include "pango-item-private.h"
  #include "pango-impl-utils.h"
  
-+/* wasm32-posix-kernel: GFunc adapter. pango_attribute_destroy takes one
++/* Kandelo: GFunc adapter. pango_attribute_destroy takes one
 + * argument; calling it through a two-argument GFunc traps on wasm's
 + * typed call_indirect. */
 +static void
@@ -85,7 +85,7 @@
  #include "pango-impl-utils.h"
  #include "pango-utils-internal.h"
  
-+/* wasm32-posix-kernel: GFunc adapter. pango_attribute_destroy takes one
++/* Kandelo: GFunc adapter. pango_attribute_destroy takes one
 + * argument; calling it through a two-argument GFunc traps on wasm's
 + * typed call_indirect. */
 +static void

@@ -101,7 +101,7 @@ network adversaries. The threat it does not cover:
 
 - **Recipe tampering by a compromised package source.** A consumer who
   adds a third-party package source (an extra registry root on
-  `WASM_POSIX_DEPS_REGISTRY`) trusts the recipes it ships. If that source
+  `KANDELO_DEPS_REGISTRY`) trusts the recipes it ships. If that source
   is compromised, an attacker could change a recipe to pin a different
   upstream URL with a matching (attacker-chosen) sha. Signing the recipes
   and their provenance would let consumers verify authorship.

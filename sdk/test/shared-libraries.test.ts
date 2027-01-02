@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const bin = resolve(import.meta.dirname, '../bin');
 let dir: string;
 const cc = (args: string[]) =>
-  spawnSync(join(bin, 'wasm32posix-cc'), ['-O2', ...args], { cwd: dir, encoding: 'utf-8' });
+  spawnSync(join(bin, 'wasm32-kandelo-cc'), ['-O2', ...args], { cwd: dir, encoding: 'utf-8' });
 const must = (args: string[]) => {
   const { status, stderr } = cc(args);
   expect(status, stderr).toBe(0);
@@ -29,7 +29,7 @@ beforeAll(() => {
   const library = (name: string, ...options: string[]) => {
     writeFileSync(join(dir, `${name}.c`), `int ${name}(void) { return 1; }\n`);
     must(['-c', `${name}.c`, '-o', `${name}.o`]);
-    execFileSync(join(bin, 'wasm32posix-ar'), ['rcs', `lib${name}.a`, `${name}.o`], { cwd: dir });
+    execFileSync(join(bin, 'wasm32-kandelo-ar'), ['rcs', `lib${name}.a`, `${name}.o`], { cwd: dir });
     must(['-shared', '-fPIC', ...options, `${name}.c`, `-Wl,-soname,lib${name}.so.1`, '-o', `lib${name}.so`]);
   };
   library('big', '-fkandelo-shared-libraries');

@@ -2,8 +2,8 @@
 #
 # Purpose: a compiler built without LLVM emits LLVM bitcode for a Kandelo
 # target (Compilation/Config.zig, codegen/llvm.zig, Zcu.zig), asks the guest's
-# wasm32posix-cc to lower it to Wasm objects, and archives and links with
-# wasm32posix-ar and wasm32posix-cc (Compilation.zig, link/Lld.zig). The SDK
+# wasm32-kandelo-cc to lower it to Wasm objects, and archives and links with
+# wasm32-kandelo-ar and wasm32-kandelo-cc (Compilation.zig, link/Lld.zig). The SDK
 # identity is part of Zig's cache key, so a new SDK invalidates old objects.
 #
 # Reason: the guest compiler does not bundle LLVM, and without it upstream
@@ -34,7 +34,7 @@ index ca3c70b3..9a343773 100644
 +            (is_exe_or_dyn_lib or options.c_source_files.len != 0 or sdk_emits_binary))
          sdk: {
              const result = std.process.run(arena, io, .{
-                 .argv = &.{ "wasm32posix-cc", "--print-kandelo-sdk" },
+                 .argv = &.{ "wasm32-kandelo-cc", "--print-kandelo-sdk" },
 diff --git a/src/Compilation/Config.zig b/src/Compilation/Config.zig
 index f67324b2..486af5e9 100644
 --- a/src/Compilation/Config.zig
@@ -111,7 +111,7 @@ index 69fc2e30..c39be93e 100644
 +        .safe, .fast => "-O3",
 +        .small => "-Oz",
 +    };
-+    const argv = &.{ "wasm32posix-cc", "-c", "-x", "ir", optimize,
++    const argv = &.{ "wasm32-kandelo-cc", "-c", "-x", "ir", optimize,
 +        "-Wno-override-module", "-Wno-unused-command-line-argument", input, "-o", output };
 +    const result = std.process.run(gpa, io, .{ .argv = argv }) catch |err| switch (err) {
 +        error.OutOfMemory, error.Canceled => |e| return e,
@@ -170,7 +170,7 @@ index f53228b7..ac8ff799 100644
 +            else => return comp.link_diags.fail("could not replace the Kandelo archive: {t}", .{err}),
 +        };
 +        var argv: std.ArrayList([]const u8) = .empty;
-+        try argv.appendSlice(arena, &.{ "wasm32posix-ar", "rcs", full_out_path });
++        try argv.appendSlice(arena, &.{ "wasm32-kandelo-ar", "rcs", full_out_path });
 +        for (object_files.items) |path| try argv.append(arena, std.mem.span(path));
 +        return runKandeloTool(comp, arena, argv.items);
 +    }
@@ -188,7 +188,7 @@ index f53228b7..ac8ff799 100644
 -    const io = comp.io;
      const wasm = &lld.ofmt.wasm;
      var argv: std.ArrayList([]const u8) = .empty;
-     try argv.appendSlice(arena, &.{ "wasm32posix-cc", "-o", full_out_path });
+     try argv.appendSlice(arena, &.{ "wasm32-kandelo-cc", "-o", full_out_path });
 @@ -1682,14 +1695,21 @@ fn kandeloLink(
          if (path) |p| try argv.append(arena, try p.toString(arena));
      }
@@ -205,12 +205,12 @@ index f53228b7..ac8ff799 100644
 +    if (comp.verbose_link) try Compilation.dumpArgv(io, argv);
 +    const result = std.process.run(arena, io, .{ .argv = argv }) catch |err| switch (err) {
          error.OutOfMemory, error.Canceled => |e| return e,
--        else => return comp.link_diags.fail("could not run wasm32posix-cc: {t}", .{err}),
+-        else => return comp.link_diags.fail("could not run wasm32-kandelo-cc: {t}", .{err}),
 +        else => return comp.link_diags.fail("could not run {s}: {t}", .{ argv[0], err }),
      };
      if (result.term != .exited or result.term.exited != 0)
--        return comp.link_diags.fail("wasm32posix-cc failed:\n{s}", .{result.stderr});
--    if (result.stderr.len != 0) log.warn("wasm32posix-cc:\n{s}", .{result.stderr});
+-        return comp.link_diags.fail("wasm32-kandelo-cc failed:\n{s}", .{result.stderr});
+-    if (result.stderr.len != 0) log.warn("wasm32-kandelo-cc:\n{s}", .{result.stderr});
 +        return comp.link_diags.fail("{s} failed:\n{s}", .{ argv[0], result.stderr });
 +    if (result.stderr.len != 0) log.warn("{s}:\n{s}", .{ argv[0], result.stderr });
  }

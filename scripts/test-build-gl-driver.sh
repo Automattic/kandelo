@@ -59,7 +59,7 @@ chmod +x "$fake_bin/cargo" "$fake_bin/rustc"
 
 # The ambient environment must not choose the xtask: a case that wants a
 # prepared one names it.
-unset WASM_POSIX_XTASK_BIN
+unset KANDELO_XTASK_BIN
 run() { env PATH="$fake_bin:$PATH" bash "$repo/scripts/build-gl-driver.sh" "$@"; }
 builds() { if [ -f "$repo/builds" ]; then wc -l < "$repo/builds" | tr -d ' '; else echo 0; fi; }
 expect_builds() { [ "$(builds)" = "$1" ] || fail "$2: expected $1 builds, saw $(builds)"; }
@@ -134,19 +134,19 @@ cat closure
 EOF
 chmod +x "$test_root/prepared-xtask"
 rm "$repo/cargo-runs"
-RUSTFLAGS=-Cfixture WASM_POSIX_XTASK_BIN="$test_root/prepared-xtask" run | grep -q 'up to date' ||
+RUSTFLAGS=-Cfixture KANDELO_XTASK_BIN="$test_root/prepared-xtask" run | grep -q 'up to date' ||
     fail 'a prepared xtask computed a different key'
 printf 'closure four\n' > "$repo/closure"
-WASM_POSIX_XTASK_BIN="$test_root/prepared-xtask" run >/dev/null
+KANDELO_XTASK_BIN="$test_root/prepared-xtask" run >/dev/null
 expect_builds "$((before + 1))" 'a changed closure with a prepared xtask'
 [ ! -e "$repo/cargo-runs" ] || fail 'the key step ran Cargo although an xtask was prepared'
-if WASM_POSIX_XTASK_BIN="$test_root/absent" run >"$test_root/absent.log" 2>&1; then
+if KANDELO_XTASK_BIN="$test_root/absent" run >"$test_root/absent.log" 2>&1; then
     fail 'a missing prepared xtask was ignored'
 fi
 grep -q 'exit status 127' "$test_root/absent.log" || fail 'a missing prepared xtask was not reported'
 [ ! -e "$repo/cargo-runs" ] || fail 'a missing prepared xtask fell back to Cargo'
 
 # The driver is wasm32 only.
-run --arch wasm64posix
+run --arch wasm64-kandelo
 [ ! -e "$repo/sysroot64" ] || fail 'wasm64 got a GL layer'
 echo 'test-build-gl-driver: ok'

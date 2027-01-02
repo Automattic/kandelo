@@ -1,8 +1,8 @@
 //! Builds ../cpplib/cppside.cpp into a static library with the Kandelo
-//! SDK (wasm32posix-c++, wasm32posix-ar) and links it with the C++
-//! runtime. rustc links through wasm32posix-cc, a C driver, so libc++ and
+//! SDK (wasm32-kandelo-c++, wasm32-kandelo-ar) and links it with the C++
+//! runtime. rustc links through wasm32-kandelo-cc, a C driver, so libc++ and
 //! libc++abi are named here. They come from the resolved libcxx package
-//! (`WASM_POSIX_DEP_LIBCXX_DIR`, set by ../build.sh): the shared worktree
+//! (`KANDELO_DEP_LIBCXX_DIR`, set by ../build.sh): the shared worktree
 //! sysroot does not carry libc++.
 
 use std::path::PathBuf;
@@ -20,12 +20,12 @@ fn main() {
     let obj = out.join("cppside.o");
     let lib = out.join("libcppside.a");
     let libcxx = PathBuf::from(
-        std::env::var("WASM_POSIX_DEP_LIBCXX_DIR")
-            .expect("WASM_POSIX_DEP_LIBCXX_DIR names the resolved libcxx package"),
+        std::env::var("KANDELO_DEP_LIBCXX_DIR")
+            .expect("KANDELO_DEP_LIBCXX_DIR names the resolved libcxx package"),
     );
 
     // -fwasm-exceptions: the library throws and catches C++ exceptions.
-    run(Command::new("wasm32posix-c++")
+    run(Command::new("wasm32-kandelo-c++")
         .args(["-O2", "-fwasm-exceptions", "-nostdinc++", "-isystem"])
         .arg(libcxx.join("include/c++/v1"))
         .arg("-c")
@@ -33,7 +33,7 @@ fn main() {
         .arg("-o")
         .arg(&obj));
     let _ = std::fs::remove_file(&lib);
-    run(Command::new("wasm32posix-ar").arg("rcs").arg(&lib).arg(&obj));
+    run(Command::new("wasm32-kandelo-ar").arg("rcs").arg(&lib).arg(&obj));
 
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={}", libcxx.join("lib").display());
@@ -41,5 +41,5 @@ fn main() {
     println!("cargo:rustc-link-lib=c++");
     println!("cargo:rustc-link-lib=c++abi");
     println!("cargo:rerun-if-changed={}", src.display());
-    println!("cargo:rerun-if-env-changed=WASM_POSIX_DEP_LIBCXX_DIR");
+    println!("cargo:rerun-if-env-changed=KANDELO_DEP_LIBCXX_DIR");
 }

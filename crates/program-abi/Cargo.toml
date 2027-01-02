@@ -1,5 +1,5 @@
 [package]
-name = "wasm-posix-program-abi"
+name = "kandelo-program-abi"
 version.workspace = true
 edition.workspace = true
 # Part of programs, so not under the platform's GPL; see /LICENSE.

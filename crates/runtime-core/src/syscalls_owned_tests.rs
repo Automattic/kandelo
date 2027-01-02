@@ -1,7 +1,7 @@
 // These controls use the actual runtime OFD/GEM tables and syscall dispatch,
 // rather than a receiver double that can accidentally assume fd stability.
 use super::*;
-use wasm_posix_shared::{dri::*, dri_owned as W};
+use kandelo_shared::{dri::*, dri_owned as W};
 
 fn call(proc: &mut Process, host: &mut MockHostIO, packet: W::Packet) -> W::Packet {
     let mut bytes = [0; 320];
@@ -176,8 +176,8 @@ fn owned_resource_bo_proof_survives_external_gem_close_and_ordinary_map_is_refus
     };
     map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
     map.body[16..24].copy_from_slice(&(u64::from(bo) << 12).to_le_bytes());
-    map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
-    map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
+    map.body[24..28].copy_from_slice(&kandelo_shared::mmap::PROT_READ.to_le_bytes());
+    map.body[28..32].copy_from_slice(&kandelo_shared::mmap::MAP_SHARED.to_le_bytes());
     // The proof admits the BO, but an ordinary process has no storage to
     // map it into (`dri::kgpu::refuse_ordinary_dumb`), with no host bind.
     assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EOPNOTSUPP as i32));
@@ -636,7 +636,7 @@ fn owned_resource_poll_uses_exact_file_and_frozen_monotonic_deadline() {
         length: 16,
         ..Default::default()
     };
-    poll.body[..4].copy_from_slice(&(wasm_posix_shared::poll::POLLIN as u32).to_le_bytes());
+    poll.body[..4].copy_from_slice(&(kandelo_shared::poll::POLLIN as u32).to_le_bytes());
     poll.body[8..12].copy_from_slice(&10i32.to_le_bytes());
     assert_eq!(try_packet(&mut proc, &mut host, poll).0, Err(Errno::EAGAIN));
     assert!(fence.signaling_enabled());
@@ -653,7 +653,7 @@ fn owned_resource_poll_uses_exact_file_and_frozen_monotonic_deadline() {
     fence.signal(0, 100_012_000_000);
     let ready = call(&mut proc, &mut host, poll);
     assert_eq!(ready.result, 1);
-    assert_eq!(word(&ready, 4), wasm_posix_shared::poll::POLLIN as u32);
+    assert_eq!(word(&ready, 4), kandelo_shared::poll::POLLIN as u32);
     release(&mut proc, &mut host, token, 3, false);
     assert!(proc.fd_table.get(fd).is_ok());
     sys_close(&mut proc, &mut host, fd).unwrap();
@@ -731,7 +731,7 @@ fn owned_resource_cancel_poll_is_once_only_and_late_retry_cannot_restart_it() {
         length: 16,
         ..Default::default()
     };
-    poll.body[..4].copy_from_slice(&(wasm_posix_shared::poll::POLLIN as u32).to_le_bytes());
+    poll.body[..4].copy_from_slice(&(kandelo_shared::poll::POLLIN as u32).to_le_bytes());
     poll.body[8..12].copy_from_slice(&(-1i32).to_le_bytes());
     let (status, late_retry) = try_packet(&mut proc, &mut host, poll);
     assert_eq!(status, Err(Errno::EAGAIN));
@@ -801,7 +801,7 @@ fn owned_resource_poll_recovery_refreshes_remaining_without_restarting_deadline(
         length: 16,
         ..Default::default()
     };
-    poll.body[..4].copy_from_slice(&(wasm_posix_shared::poll::POLLIN as u32).to_le_bytes());
+    poll.body[..4].copy_from_slice(&(kandelo_shared::poll::POLLIN as u32).to_le_bytes());
     poll.body[8..12].copy_from_slice(&10i32.to_le_bytes());
     let (status, pending) = try_packet(&mut proc, &mut host, poll);
     assert_eq!(status, Err(Errno::EAGAIN));
@@ -882,7 +882,7 @@ fn owned_resource_actual_tid_authority_and_thread_exit_terminalize_poll() {
         length: 16,
         ..Default::default()
     };
-    poll.body[..4].copy_from_slice(&(wasm_posix_shared::poll::POLLIN as u32).to_le_bytes());
+    poll.body[..4].copy_from_slice(&(kandelo_shared::poll::POLLIN as u32).to_le_bytes());
     poll.body[8..12].copy_from_slice(&(-1i32).to_le_bytes());
     let mut bytes = [0; 320];
     unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), poll) };
@@ -1267,7 +1267,7 @@ fn grouped_cpu_setup() -> (crate::process_table::ProcessTable, u32, u32, i32, u3
 
 #[test]
 fn grouped_cpu_mmap_uses_one_object_across_alias_fork_close_and_fixed_retirement() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, group, fd, bo, mut host) = grouped_cpu_setup();
     let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
     let first = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
@@ -1300,7 +1300,7 @@ fn grouped_cpu_mmap_uses_one_object_across_alias_fork_close_and_fixed_retirement
 
 #[test]
 fn grouped_cpu_owned_mapping_retains_exact_unmap_identity_and_shared_object() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     let token = acquire(table.get_mut(pid).unwrap(), &mut host, fd, 1);
     let mut map = W::Packet { action: W::MMAP_EXACT, token, transaction: 1, length: 40, ..Default::default() };
@@ -1328,7 +1328,7 @@ fn grouped_cpu_owned_mapping_retains_exact_unmap_identity_and_shared_object() {
 
 #[test]
 fn grouped_cpu_fixed_bo_mapping_reserves_its_slot_in_the_replacement_table() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
     let first = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
@@ -1344,7 +1344,7 @@ fn grouped_cpu_fixed_bo_mapping_reserves_its_slot_in_the_replacement_table() {
 
 #[test]
 fn grouped_cpu_cancel_after_descriptor_close_destroys_the_last_native_storage_once() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
     let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
@@ -1358,7 +1358,7 @@ fn grouped_cpu_cancel_after_descriptor_close_destroys_the_last_native_storage_on
 
 #[test]
 fn grouped_cpu_exit_during_unpublished_mapping_releases_pending_native_custody() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
     let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
@@ -1372,13 +1372,13 @@ fn grouped_cpu_exit_during_unpublished_mapping_releases_pending_native_custody()
 
 #[test]
 fn grouped_cpu_prefix_maps_encode_the_full_descriptor_object_without_population() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().size = 3 * 65536);
     let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
     let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
     assert_eq!((plan.population_length, plan.shared_length), (0, 3 * 65536));
-    let mut bytes = [0; wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES];
+    let mut bytes = [0; kandelo_shared::group_memory_change::DESCRIPTION_BYTES];
     plan.record().encode(&mut bytes).unwrap();
     table.cancel_group_memory_change(pid, pid, plan.token).unwrap();
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
@@ -1429,8 +1429,8 @@ fn kgpu_bo_owned_map_refused() {
     };
     map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
     map.body[16..24].copy_from_slice(&(u64::from(bo) << 12).to_le_bytes());
-    map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
-    map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
+    map.body[24..28].copy_from_slice(&kandelo_shared::mmap::PROT_READ.to_le_bytes());
+    map.body[28..32].copy_from_slice(&kandelo_shared::mmap::MAP_SHARED.to_le_bytes());
     assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EINVAL as i32));
     end_owned_kgpu_bo(proc, host, fd, token, captured, bo, 1, 3);
 }
@@ -1464,7 +1464,7 @@ fn grouped_extent(table: &crate::process_table::ProcessTable, pid: u32) -> u32 {
 /// One three-page exact BO mapping: (token, exact identity, address).
 fn grouped_exact_bo_map(table: &mut crate::process_table::ProcessTable, pid: u32, fd: i32, bo: u32,
     host: &mut MockHostIO) -> (u32, u64, usize) {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().size = (3 * GP) as _);
     let token = acquire(table.get_mut(pid).unwrap(), host, fd, 1);
     let mut map = W::Packet { action: W::MMAP_EXACT, token, transaction: 1, length: 40, ..Default::default() };
@@ -1511,7 +1511,7 @@ fn binding_spans(table: &crate::process_table::ProcessTable, pid: u32) -> Vec<(u
 }
 fn unmap_args(addr: usize, len: usize) -> [u64; 6] { [addr as u64, len as u64, 0, 0, 0, 0] }
 fn fixed_anonymous_args(addr: usize) -> [u64; 6] {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     [addr as u64, GP as u64, 3, (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS) as u64, u64::MAX, 0]
 }
 
@@ -1563,7 +1563,7 @@ fn grouped_exact_unmap_keeps_a_fixed_anonymous_replacement_of_the_middle() {
 
 #[test]
 fn grouped_exact_unmap_keeps_a_fixed_mapping_of_the_same_bo_at_the_same_address() {
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
     let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
     let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
     let fixed = [(base + GP) as u64, GP as u64, 3, (MAP_SHARED | MAP_FIXED) as u64, fd as u64, bo as u64];

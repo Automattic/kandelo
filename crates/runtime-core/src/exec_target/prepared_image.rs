@@ -1,7 +1,7 @@
 use super::*;
 use crate::program_preparation::{PreparationPlan, PreparationReceipt};
-use wasm_posix_shared::flags::{O_ACCMODE, O_RDONLY, O_WRONLY};
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
+use kandelo_shared::flags::{O_ACCMODE, O_RDONLY, O_WRONLY};
+use kandelo_shared::mode::{S_IFMT, S_IFREG};
 
 pub(crate) fn bind_prepared_image(
     proc: &mut Process,
@@ -34,8 +34,8 @@ pub(crate) fn bind_memory_group_image(
     let source = proc.prepared_exec_targets.get(token)?;
     let image = proc.prepared_exec_targets.get(image_token)?;
     if source.owner() != image.owner() { return Err(Errno::ESRCH); }
-    if !matches!(admit(proc, owner_pid, token, wasm_posix_shared::ABI_VERSION)?, Admission::Program)
-        || !matches!(admit_grouped(proc, owner_pid, image_token, wasm_posix_shared::ABI_VERSION)?, Admission::Program) {
+    if !matches!(admit(proc, owner_pid, token, kandelo_shared::ABI_VERSION)?, Admission::Program)
+        || !matches!(admit_grouped(proc, owner_pid, image_token, kandelo_shared::ABI_VERSION)?, Admission::Program) {
         return Err(Errno::ENOEXEC);
     }
     if wasm_artifact::detect_pointer_width(source.observed_bytes()?) != 4 {

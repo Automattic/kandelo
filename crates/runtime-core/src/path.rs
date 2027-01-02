@@ -1,6 +1,6 @@
 extern crate alloc;
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Make a pathname absolute without interpreting any of its components.
 ///

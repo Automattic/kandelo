@@ -30,7 +30,7 @@ const INCONSOLATA = join(REPO_ROOT, "third_party/Inconsolata-Regular.ttf");
 
 // Building needs the dev shell (SDK, cargo, cargo-c for the package).
 function hasToolchain(): boolean {
-  for (const tool of ["wasm32posix-cc", "cargo-cbuild"]) {
+  for (const tool of ["wasm32-kandelo-cc", "cargo-cbuild"]) {
     try {
       execFileSync(tool, ["--version"], { stdio: "ignore" });
     } catch {

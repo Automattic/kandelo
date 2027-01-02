@@ -32,21 +32,21 @@ OUT="$WORK/out"
 # The resolver owns the declared work and output roots; keep the checkout
 # read-only and suppress the developer-only local mirror. Nothing here
 # forks: the gallery starts examples with posix_spawn.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
-SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?resolve raylib through cargo xtask build-deps (missing sdl2)}"
-WAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
-XKB_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
-FFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}"
+SDL2_PREFIX="${KANDELO_DEP_SDL2_DIR:?resolve raylib through cargo xtask build-deps (missing sdl2)}"
+WAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
+XKB_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
+FFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?missing libffi dependency}"
 # SDL opens libudev.so.1 at run time, and a side module takes its libc
 # from the program that loads it, so every program here exports what the
 # resolver's list names (docs/package-management.md, "Run-time side
 # modules"). The list is checked in this shell: a failure inside the
 # process substitution would not stop the build.
-RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
+RUNTIME_LIBRARY_IMPORTS="${KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
 if [ ! -r "$RUNTIME_LIBRARY_IMPORTS" ]; then
     echo "cannot read the run-time library import list $RUNTIME_LIBRARY_IMPORTS" >&2
     exit 1
@@ -60,19 +60,19 @@ source "$REPO_ROOT/sdk/activate.sh"
 # although raylib and its examples are C. That needs libc++, which the
 # SDK sysroot does not carry: overlay the libcxx package onto this
 # build's private copy of the sysroot, as espeak-ng does. The seed is
-# this checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which
+# this checkout's sysroot, never an inherited KANDELO_SYSROOT, which
 # the cache key does not cover. Its libEGL.a and libGLESv2.a are the Rust
 # GL driver, so every GL and EGL symbol can only come from it.
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot raylib "$REPO_ROOT/sysroot" libcxx)"
-export WASM_POSIX_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot raylib "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT
 for lib in libdrm.a libgbm.a libEGL.a libGLESv2.a; do
-    if [ ! -f "$WASM_POSIX_SYSROOT/lib/$lib" ]; then
-        echo "ERROR: sysroot library is missing: $WASM_POSIX_SYSROOT/lib/$lib" >&2
+    if [ ! -f "$KANDELO_SYSROOT/lib/$lib" ]; then
+        echo "ERROR: sysroot library is missing: $KANDELO_SYSROOT/lib/$lib" >&2
         echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
         exit 1
     fi
 done
-if [ ! -f "$WASM_POSIX_SYSROOT/include/GLES3/gl3.h" ]; then
+if [ ! -f "$KANDELO_SYSROOT/include/GLES3/gl3.h" ]; then
     echo "ERROR: the sysroot has no GLES3/gl3.h, which rlgl's ES 3.0 path includes" >&2
     exit 1
 fi
@@ -107,7 +107,7 @@ rm -rf "$LIB_BUILD"
 echo "==> Configuring raylib (PLATFORM=SDL, OPENGL_VERSION=ES 3.0)..."
 cmake -S "$SRC" -B "$LIB_BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \
-    -DCMAKE_CXX_FLAGS="-isystem $WASM_POSIX_SYSROOT/include/c++/v1" \
+    -DCMAKE_CXX_FLAGS="-isystem $KANDELO_SYSROOT/include/c++/v1" \
     -DCMAKE_CXX_STANDARD_LIBRARIES="-lc++ -lc++abi" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
@@ -131,7 +131,7 @@ LIBRAYLIB="$LIB_BUILD/raylib/libraylib.a"
 [ -f "$LIBRAYLIB" ] || { echo "ERROR: $LIBRAYLIB was not built" >&2; exit 1; }
 
 # --- The programs --------------------------------------------------------
-PKG_LIBS="$(wasm32posix-pkg-config --libs gbm libdrm egl glesv2)"
+PKG_LIBS="$(wasm32-kandelo-pkg-config --libs gbm libdrm egl glesv2)"
 LINK_LIBS=(
     "$LIBRAYLIB"
     -L"$SDL2_PREFIX/lib" -lSDL2
@@ -193,7 +193,7 @@ for entry in "${EXAMPLES[@]}"; do
     category="${name%%_*}"
     source_dir="$SRC/examples/$category"
     echo "  CC  examples/$category/$name.c"
-    wasm32posix-cc -std=gnu99 -O2 -D_DEFAULT_SOURCE \
+    wasm32-kandelo-cc -std=gnu99 -O2 -D_DEFAULT_SOURCE \
         -I"$SRC/src" -I"$source_dir" \
         "$source_dir/$name.c" \
         "${LINK_LIBS[@]}" \
@@ -218,7 +218,7 @@ mkdir -p "$ARCHIVE_ROOT/share/raylib"
 cp "$SRC/LICENSE" "$ARCHIVE_ROOT/share/raylib/LICENSE"
 
 echo "  CC  raylib-gallery.c"
-wasm32posix-cc -std=gnu99 -O2 -D_DEFAULT_SOURCE -Wall -Wextra \
+wasm32-kandelo-cc -std=gnu99 -O2 -D_DEFAULT_SOURCE -Wall -Wextra \
     -I"$SRC/src" \
     "$HERE/raylib-gallery.c" \
     "${LINK_LIBS[@]}" \

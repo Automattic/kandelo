@@ -41,13 +41,13 @@ packages/
 `packages.txt` lists the source's packages in dependency order, one per
 line. Blank lines and `#` comments are ignored.
 
-If the source is used directly through `WASM_POSIX_DEPS_REGISTRY`, generate
+If the source is used directly through `KANDELO_DEPS_REGISTRY`, generate
 `packages/program-packages.json` with Kandelo's authoritative parser and the
 same ordered registry roots that consumers will use:
 
 ```bash
 KANDELO_ROOT=/absolute/path/to/kandelo
-WASM_POSIX_DEPS_REGISTRY="$PWD/packages:$KANDELO_ROOT/packages/registry" \
+KANDELO_DEPS_REGISTRY="$PWD/packages:$KANDELO_ROOT/packages/registry" \
   cargo xtask build-deps program-index \
     --source-repo-root "$KANDELO_ROOT" \
     packages packages/program-packages.json
@@ -56,7 +56,7 @@ WASM_POSIX_DEPS_REGISTRY="$PWD/packages:$KANDELO_ROOT/packages/registry" \
 Validate all existing roots exactly as a source consumer will see them:
 
 ```bash
-WASM_POSIX_DEPS_REGISTRY="$PWD/packages:$KANDELO_ROOT/packages/registry" \
+KANDELO_DEPS_REGISTRY="$PWD/packages:$KANDELO_ROOT/packages/registry" \
   cargo xtask build-deps program-index-context-check \
     --source-repo-root "$KANDELO_ROOT"
 ```
@@ -165,13 +165,13 @@ bash scripts/sync-package-source.sh \
 ```
 
 Then prepend the source's `packages/` directory to
-`WASM_POSIX_DEPS_REGISTRY` so the resolver selects its recipes first, and
+`KANDELO_DEPS_REGISTRY` so the resolver selects its recipes first, and
 build from source through the normal path:
 
 ```bash
 cd /path/to/kandelo
 KANDELO_ROOT="$(pwd -P)"
-WASM_POSIX_DEPS_REGISTRY="/path/to/package-source/packages:$KANDELO_ROOT/packages/registry" \
+KANDELO_DEPS_REGISTRY="/path/to/package-source/packages:$KANDELO_ROOT/packages/registry" \
   bash scripts/dev-shell.sh cargo xtask build-deps resolve <name>
 ```
 

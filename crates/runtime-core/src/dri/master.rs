@@ -1,7 +1,7 @@
 use core::cell::UnsafeCell;
 
 use crate::lock::OfdId;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MasterHolder {
@@ -109,7 +109,7 @@ mod tests {
     }
     #[test]
     fn the_shown_owner_ends_with_its_process_and_the_grant_with_its_file() {
-        use wasm_posix_shared::device_notice_wire::KIND_DISPLAY_STATUS;
+        use kandelo_shared::device_notice_wire::KIND_DISPLAY_STATUS;
         let _guard = lock_for_test();
         // How often the host heard of a change since the last look.
         let notices = || crate::device_notice::take(usize::MAX).iter()

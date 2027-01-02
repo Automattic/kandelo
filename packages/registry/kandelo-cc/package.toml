@@ -1,6 +1,6 @@
 kind = "program"
 
-# The Kandelo SDK driver (wasm32posix-cc, -c++, -ar, -configure, ...) as a
+# The Kandelo SDK driver (wasm32-kandelo-cc, -c++, -ar, -configure, ...) as a
 # Kandelo program, so a build inside Kandelo runs exactly the compiler and
 # linker jobs the build machine's SDK runs. Built from this repository's
 # crates/kandelo-cc, the same source as the build machine's driver, for

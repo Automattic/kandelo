@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build XZ Utils 5.6.4 for wasm32-posix-kernel.
+# Build XZ Utils 5.6.4 for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # --disable-threads is critical (no pthreads support).
 # Output: bin/xz.wasm under the resolver work root (beside this
 # script when run standalone).
@@ -14,7 +14,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-XZ_VERSION="$WASM_POSIX_DEP_VERSION"
+XZ_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -27,14 +27,14 @@ SYSROOT="$REPO_ROOT/sysroot"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -43,7 +43,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Download xz source ---
 kandelo_package_stage_primary_source xz "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
@@ -71,7 +71,7 @@ if [ ! -f Makefile ]; then
     export ac_cv_sizeof_int=4
     export ac_cv_sizeof_size_t=4
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         --disable-threads \
         --disable-shared \
@@ -103,7 +103,7 @@ else
 fi
 
 # --- Install library to sysroot for direct developer builds ---
-if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
     echo "==> Installing liblzma.a and headers to sysroot..."
     if [ -f "$SRC_DIR/src/liblzma/.libs/liblzma.a" ]; then
         cp "$SRC_DIR/src/liblzma/.libs/liblzma.a" "$SYSROOT/lib/"

@@ -18,8 +18,8 @@
 //! there in bounded time.
 
 use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::program_control::{Record, effect, fact};
+use kandelo_shared::Errno;
+use kandelo_shared::program_control::{Record, effect, fact};
 
 /// How long an ended memory counts, and how many may count before new ones
 /// wait.

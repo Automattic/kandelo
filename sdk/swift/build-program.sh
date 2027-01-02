@@ -37,7 +37,7 @@ trap 'rm -rf -- "$temporary"' EXIT
     -Xfrontend -disable-implicit-concurrency-module-import \
     -Xfrontend -disable-implicit-string-processing-module-import \
     "$@"
-wasm32posix-cc -pthread -o "$temporary/program.wasm" "$temporary/program.o" \
+wasm32-kandelo-cc -pthread -o "$temporary/program.wasm" "$temporary/program.o" \
     "$static_dir/wasm32/swiftrt.o" \
     -L"$static_dir" -L"$libcxx/lib" @"$static_dir/static-executable-args.lnk"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$temporary/program.wasm" -o "$temporary/guest.wasm"

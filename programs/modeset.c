@@ -1,7 +1,7 @@
 /* modeset — Pavel's WebGL fluid sim with bloom + sunrays + shading.
  *
  * Full port of github.com/PavelDoGreat/WebGL-Fluid-Simulation/script.js
- * to GLES2 + EGL on wasm-posix-kernel. All shader sources, default
+ * to GLES2 + EGL on Kandelo. All shader sources, default
  * config values, and pass ordering match Pavel's repo exactly; the
  * only deliberate omissions are (a) the dithering noise PNG (would
  * add an asset dep for negligible visual gain — banding is well below

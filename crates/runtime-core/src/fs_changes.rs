@@ -8,10 +8,10 @@ use alloc::vec::Vec;
 #[cfg(not(test))]
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
-use wasm_posix_shared::computer_request_wire::{CHANGED, REMOVED};
-use wasm_posix_shared::platform_limits::PATH_MAX_BYTES;
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::computer_request_wire::{CHANGED, REMOVED};
+use kandelo_shared::platform_limits::PATH_MAX_BYTES;
+use kandelo_shared::{Errno, WasmStat};
 
 const MAX_WATCHES: usize = 16;
 const MAX_EVENTS: usize = 256;

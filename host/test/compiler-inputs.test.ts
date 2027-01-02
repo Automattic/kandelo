@@ -18,7 +18,7 @@ const source = "int main(void) { return 42; }\n";
 describe("inputs of one command that makes a program", () => {
   let dir: string;
   const run = (tool: string, args: string[], input = "") =>
-    execFileSync(join(sdkBin, `wasm32posix-${tool}`), args, { cwd: dir, stdio: "pipe", input });
+    execFileSync(join(sdkBin, `wasm32-kandelo-${tool}`), args, { cwd: dir, stdio: "pipe", input });
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "kandelo-compiler-inputs-"));

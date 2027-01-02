@@ -20,7 +20,7 @@
 //! record, with the library file and its grouped variant
 //! (`lib/libfoo-shared.wasm`, shared_memory_side_modules.rs) from the
 //! library's validated cache entry. The handoff is
-//! `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly JSON file in the
+//! `KANDELO_DEP_RUNTIME_SIDE_MODULES`, a readonly JSON file in the
 //! recipe's private work directory; the shell composer installs each record
 //! (vfs_image_build/resolver_inputs.rs).
 //!
@@ -391,10 +391,10 @@ pub(super) fn records(library: &DepsManifest, arch: TargetArch, root: &Path) -> 
 
 /// What the resolver hands a build whose closure loads libraries at run time.
 pub(super) struct DependencyInputs {
-    /// `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`: the side modules an image
+    /// `KANDELO_DEP_RUNTIME_SIDE_MODULES`: the side modules an image
     /// installs, one JSON record each.
     pub side_modules: PathBuf,
-    /// `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`: the union of their import
+    /// `KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS`: the union of their import
     /// lists, one symbol per line, for programs that link without a
     /// pkg-config file that carries the export flags.
     pub imports: PathBuf,
@@ -504,7 +504,7 @@ pub(super) fn check_program_exports(
     Err(format!(
         "{}: a program that loads {} at run time must export every symbol it imports \
          (link with -Wl,-u,<symbol> -Wl,--export=<symbol> for each line of \
-         $WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS, or through the pkg-config file of the \
+         $KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS, or through the pkg-config file of the \
          package that loads it): {}",
         target.spec(),
         libraries.join(", "),

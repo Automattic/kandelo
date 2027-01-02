@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     require_resolver_root() {
         local env_name="$1" value="$2"
         case "$value" in
@@ -21,18 +21,18 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
         fi
     }
 
-    require_resolver_root WASM_POSIX_DEP_OUT_DIR "$WASM_POSIX_DEP_OUT_DIR"
+    require_resolver_root KANDELO_DEP_OUT_DIR "$KANDELO_DEP_OUT_DIR"
     require_resolver_root \
-        WASM_POSIX_DEP_WORK_DIR \
-        "${WASM_POSIX_DEP_WORK_DIR:-}"
+        KANDELO_DEP_WORK_DIR \
+        "${KANDELO_DEP_WORK_DIR:-}"
 
     repo_real="$(cd "$REPO_ROOT" && pwd -P)"
-    out_real="$(cd "$WASM_POSIX_DEP_OUT_DIR" && pwd -P)"
-    work_real="$(cd "$WASM_POSIX_DEP_WORK_DIR" && pwd -P)"
+    out_real="$(cd "$KANDELO_DEP_OUT_DIR" && pwd -P)"
+    work_real="$(cd "$KANDELO_DEP_WORK_DIR" && pwd -P)"
     validate_checkout_root() {
         local label="$1" root="$2"
-        local cache_base="${WASM_POSIX_SOURCE_ONLY_CACHE_ROOT:-}"
-        local compiled_cache="${WASM_POSIX_BINARY_CACHE_ROOT:-}"
+        local cache_base="${KANDELO_SOURCE_ONLY_CACHE_ROOT:-}"
+        local compiled_cache="${KANDELO_BINARY_CACHE_ROOT:-}"
         case "$root/" in
             "$repo_real/"*) ;;
             *) return 0 ;;
@@ -42,7 +42,7 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
         # inputs stay read-only and the resolver can build without a shared cache.
         case "$cache_base/" in
             "$repo_real/.scratch/"?*)
-                if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
+                if [ "${KANDELO_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
                    [ "$compiled_cache" = "$cache_base/source-only-v1/compiled" ] &&
                    [ -d "$compiled_cache" ] &&
                    [ "$(cd "$compiled_cache" && pwd -P)" = "$compiled_cache" ] &&

@@ -1,6 +1,6 @@
 //! What an operation is asked for, and what it needs before it can go on.
 use crate::{memory_group::ReplicaDescriptor, thread_create::ThreadLaunch};
-use wasm_posix_shared::memory_group::ReceiptRecord;
+use kandelo_shared::memory_group::ReceiptRecord;
 
 /// The bytes of an owned resource's `ioctl` argument.
 pub const PAYLOAD_BYTES: usize = 320;

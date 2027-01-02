@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::block_source::BlockSource;
 use crate::kifs_v3::{
@@ -234,7 +234,7 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
 
     pub fn read_link(&self, inode: u64) -> Result<Vec<u8>, Errno> {
         let size = self.stat(inode)?.size;
-        if size > wasm_posix_shared::platform_limits::PATH_MAX_BYTES as u64 {
+        if size > kandelo_shared::platform_limits::PATH_MAX_BYTES as u64 {
             return Err(Errno::EIO);
         }
         let mut target = alloc::vec![0; size as usize];

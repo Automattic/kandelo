@@ -74,7 +74,7 @@ Two parts of the target contract live in Kandelo instead of the patches:
 
 Apply `swift-driver-6.4.2-kandelo.patch` to upstream Swift Driver
 `swift-6.4.2-RELEASE` (`174567a5681a9a949bcd52f821deb8fa65105434`). The
-driver sends executable links to `wasm32posix-cc` and uses Swift's Kandelo
+driver sends executable links to `wasm32-kandelo-cc` and uses Swift's Kandelo
 startup object and static library paths. Check target selection and link
 planning in the patched driver checkout with
 `swift test --filter 'TripleTests|LinkJobTests/linkKandeloExecutable'`.
@@ -118,7 +118,7 @@ scripts/dev-shell.sh sdk/swift/build-stdlib.sh "$checkout/swift" \
 ## Build and run a program
 
 `build-program.sh` compiles with the patched `swiftc`, links through
-`wasm32posix-cc` with the Swift runtime and libc++, then applies fork
+`wasm32-kandelo-cc` with the Swift runtime and libc++, then applies fork
 instrumentation and the program ABI stamp.
 
 ```sh
@@ -168,7 +168,7 @@ The guest compiler is the first 32-bit Swift compiler host in this tree:
 `wasm-fork-instrument` as a lazy file. `test/guest-swift.ts` (Node.js) and
 `apps/browser-demos/test/swift-in-guest.spec.ts` (Chromium, Firefox and
 WebKit) compile `test/posix.swift` with the guest `swift-frontend`, link it
-with the guest `wasm32posix-cc` and run it.
+with the guest `wasm32-kandelo-cc` and run it.
 
 ```sh
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/swift/test/guest-swift.ts \

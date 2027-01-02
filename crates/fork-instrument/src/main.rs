@@ -264,7 +264,7 @@ fn main() -> Result<()> {
         None
     } else {
         cli.original_store.or_else(|| {
-            std::env::var_os("WASM_POSIX_BUILD_ORIGINAL_STORE").map(std::path::PathBuf::from)
+            std::env::var_os("KANDELO_BUILD_ORIGINAL_STORE").map(std::path::PathBuf::from)
         })
     };
     let original = if cli.bind_original {

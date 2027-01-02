@@ -1,6 +1,6 @@
 //! The Kandelo SDK compiler driver.
 //!
-//! `wasm32posix-cc` and `wasm32posix-c++` (and their wasm64 forms) turn an
+//! `wasm32-kandelo-cc` and `wasm32-kandelo-c++` (and their wasm64 forms) turn an
 //! ordinary `cc` command into the clang and wasm-ld jobs that build a
 //! Kandelo program: Kandelo's target flags, its libc glue compiled the same
 //! way for every program, the link layout the kernel expects, the compiler

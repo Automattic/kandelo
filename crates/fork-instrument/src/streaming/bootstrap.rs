@@ -5,7 +5,7 @@
 //! Active segments of plain functions stay as they are (`fills_table`).
 use super::{FrozenDeclarations, FrozenImports, ModuleDeclarationBuilder, Scan};
 use anyhow::{Context, Result, ensure};
-use wasm_posix_program_abi::abi::{INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT};
+use kandelo_program_abi::abi::{INIT_ADDRESSES_EXPORT, INIT_MEMORY_EXPORT};
 use wasm_encoder::{
     ConstExpr, ExportKind, FuncType, Function, GlobalType, ValType, reencode::Reencode,
 };
@@ -232,13 +232,13 @@ impl<'a> ModuleBootstrapPlan<'a> {
                 first_function,
             ),
             (
-                wasm_posix_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
+                kandelo_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
                 first_function + 1,
             ),
             // A fork child needs a module's table slots before it maps the
             // side modules that bind its functions through them.
             (
-                wasm_posix_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE,
+                kandelo_program_abi::abi::KANDELO_FORK_EXPORT_MODULE_TABLE_BASELINE,
                 first_function + 2,
             ),
         ] {

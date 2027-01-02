@@ -49,7 +49,7 @@ describe("browser binary dependencies", () => {
       const scriptPath = firstTomlString(readFileSync(buildPath, "utf8"), "script_path");
       if (!scriptPath) continue;
       const script = readFileSync(join(repoRoot, scriptPath), "utf8");
-      if (!/^\s*export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled\s*$/m.test(script)) continue;
+      if (!/^\s*export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled\s*$/m.test(script)) continue;
       const packageName = firstTomlString(
         readFileSync(join(packageDir, "package.toml"), "utf8"), "name",
       )!;
@@ -93,7 +93,7 @@ describe("browser binary dependencies", () => {
         firstTomlString(readFileSync(join(packageDir, "build.toml"), "utf8"), "script_path"))
       .filter((scriptPath): scriptPath is string => scriptPath !== undefined && scriptPath !== null)
       .filter((scriptPath) =>
-        /^\s*export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled\s*$/m.test(
+        /^\s*export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled\s*$/m.test(
           readFileSync(join(repoRoot, scriptPath), "utf8"),
         ));
     const installers = [...new Set(imageBuildScripts)]

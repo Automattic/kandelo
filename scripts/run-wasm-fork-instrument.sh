@@ -3,15 +3,15 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-if [ -n "${WASM_POSIX_FORK_INSTRUMENT:-}" ]; then
-    TOOL="$WASM_POSIX_FORK_INSTRUMENT"
+if [ -n "${KANDELO_FORK_INSTRUMENT:-}" ]; then
+    TOOL="$KANDELO_FORK_INSTRUMENT"
 else
     TOOL="$REPO_ROOT/tools/bin/wasm-fork-instrument"
 fi
 
-if [ -n "${WASM_POSIX_FORK_INSTRUMENT:-}" ]; then
+if [ -n "${KANDELO_FORK_INSTRUMENT:-}" ]; then
     if [ ! -x "$TOOL" ]; then
-        echo "ERROR: WASM_POSIX_FORK_INSTRUMENT is not executable: $TOOL" >&2
+        echo "ERROR: KANDELO_FORK_INSTRUMENT is not executable: $TOOL" >&2
         exit 1
     fi
 else
@@ -32,7 +32,7 @@ else
     if [ ! -x "$TOOL" ] || [ "$INSTALLED_INPUT_HASH" != "$EXPECTED_INPUT_HASH" ]; then
         if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
             echo "ERROR: current wasm-fork-instrument is unavailable, and cargo/rustc are not on PATH." >&2
-            echo "       Run inside scripts/dev-shell.sh or set WASM_POSIX_FORK_INSTRUMENT." >&2
+            echo "       Run inside scripts/dev-shell.sh or set KANDELO_FORK_INSTRUMENT." >&2
             exit 1
         fi
         # Rebuild progress goes to stderr: callers read this script's stdout
@@ -46,7 +46,7 @@ else
     fi
     if [ ! -x "$TOOL" ] || [ "$INSTALLED_INPUT_HASH" != "$EXPECTED_INPUT_HASH" ]; then
         echo "ERROR: failed to install wasm-fork-instrument for the current repository sources." >&2
-        echo "       Run inside scripts/dev-shell.sh, run scripts/build-fork-instrument-tool.sh, or set WASM_POSIX_FORK_INSTRUMENT." >&2
+        echo "       Run inside scripts/dev-shell.sh, run scripts/build-fork-instrument-tool.sh, or set KANDELO_FORK_INSTRUMENT." >&2
         exit 1
     fi
 fi

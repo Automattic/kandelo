@@ -54,9 +54,9 @@ export function buildVforkSideModuleFixture(
     // the SDK's 8 MiB, so the fixture ran under a process memory layout no
     // real Kandelo program runs under.
     //
-    // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves
+    // Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves
     // through PATH and can pick up a different worktree's SDK.
-    const cc = options.ccDriver ?? join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+    const cc = options.ccDriver ?? join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
     const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 
     // `-shared -fPIC` selects the SDK's side-module link: -nostdlib,

@@ -26,9 +26,9 @@
 +my %targets = (
 +    "kandelo-wasm32" => {
 +        inherit_from     => [ "BASE_unix" ],
-+        CC               => "wasm32posix-cc",
-+        AR               => "wasm32posix-ar",
-+        RANLIB           => "wasm32posix-ranlib",
++        CC               => "wasm32-kandelo-cc",
++        AR               => "wasm32-kandelo-ar",
++        RANLIB           => "wasm32-kandelo-ranlib",
 +        CFLAGS           => picker(debug => "-O0 -g", release => "-O3"),
 +        cppflags         => "-D__kandelo__=1",
 +        cflags           => add("-pthread"),

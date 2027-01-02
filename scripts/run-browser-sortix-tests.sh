@@ -120,7 +120,7 @@ LLVM_BIN="$(find_llvm_bin)"
 #
 # Identical to scripts/run-sortix-tests.sh, the Node.js runner for this same
 # suite. Conformance binaries must be built the way user software is built.
-# `crates/kandelo-cc/src/flags.rs` is the single authority for the wasm32posix target
+# `crates/kandelo-cc/src/flags.rs` is the single authority for the wasm32-kandelo target
 # triple, the guest syscall glue, crt1/libc ordering, the pinned wasm-ld, the
 # host-imports allowance file that bounds what may stay undefined, and the
 # process memory layout (8 MiB main-thread shadow stack, `--global-base`,
@@ -131,12 +131,12 @@ LLVM_BIN="$(find_llvm_bin)"
 #
 # Deliberately NOT named CC. That name is already exported in the dev shell,
 # and bash keeps the export attribute when you assign to an exported name, so
-# `CC=.../wasm32posix-cc` would reach every child process this script starts,
+# `CC=.../wasm32-kandelo-cc` would reach every child process this script starts,
 # including any `cargo build -p xtask`, whose cc-rs build scripts would then
 # compile host objects with a wasm cross-compiler. The parallel include
 # build below needs the compiler across a `bash -c` boundary, so it is
 # exported under this safe name instead.
-WASM32_CC="$REPO_ROOT/sdk/bin/wasm32posix-cc"
+WASM32_CC="$REPO_ROOT/sdk/bin/wasm32-kandelo-cc"
 
 # Only test-specific flags belong here. The SDK supplies the target,
 # sysroot, `-nostdlib`, atomics/bulk-memory/exception-handling, the SjLj
@@ -698,8 +698,8 @@ for suite in "${SUITES[@]}"; do
 done
 abi_contract_stamp_prepare || exit 1
 if [ "$mode" = runtime ]; then
-    WASM_POSIX_XTASK_BIN="${WASM_POSIX_XTASK_BIN:-$KANDELO_ABI_STAMP_XTASK}" conformance_check_browser_artifacts || exit 1
-    export WASM_POSIX_XTASK_BIN="${WASM_POSIX_XTASK_BIN:-$KANDELO_ABI_STAMP_XTASK}"
+    KANDELO_XTASK_BIN="${KANDELO_XTASK_BIN:-$KANDELO_ABI_STAMP_XTASK}" conformance_check_browser_artifacts || exit 1
+    export KANDELO_XTASK_BIN="${KANDELO_XTASK_BIN:-$KANDELO_ABI_STAMP_XTASK}"
 fi
 
 SETUP_ERROR_COUNT=0

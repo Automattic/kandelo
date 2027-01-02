@@ -30,7 +30,7 @@ export function swiftCompileArgv(source: string, object: string, moduleName: str
 /** Link Swift objects into a Kandelo executable with the guest C driver. */
 export function swiftLinkArgv(objects: string[], output: string): string[] {
   return [
-    "wasm32posix-cc", "-pthread", "-o", output, ...objects,
+    "wasm32-kandelo-cc", "-pthread", "-o", output, ...objects,
     `${swiftStaticDir}/wasm32/swiftrt.o`, `-L${swiftStaticDir}`,
     `@${swiftStaticDir}/static-executable-args.lnk`,
   ];

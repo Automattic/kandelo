@@ -1,7 +1,7 @@
 //! Requests of whoever owns the computer: the page that shows it, or the program
 //! that embeds it.
 //!
-//! A request is one record ([`wasm_posix_shared::computer_request_wire`]). The
+//! A request is one record ([`kandelo_shared::computer_request_wire`]). The
 //! host passes it on unread and takes the answer in pieces, so the kernel never
 //! holds a whole file for it. What is to be written comes in pieces too. A
 //! request that has to wait, for a file that is fetched first, for a change or
@@ -17,10 +17,10 @@
 
 use alloc::collections::BTreeMap;
 
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
-use wasm_posix_shared::computer_request_wire as wire;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFMT, S_IFREG};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::computer_request_wire as wire;
+use kandelo_shared::mode::{S_IFDIR, S_IFMT, S_IFREG};
+use kandelo_shared::{Errno, WasmStat};
 
 use crate::IoBuffer;
 use crate::dri::modes::DisplayReport;
@@ -34,7 +34,7 @@ use crate::{audio, clipboard, fs_changes, host_input, input, computer_report, ow
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
 /// The longest path, without the zero byte that a program would add.
-const MAX_NAME: usize = wasm_posix_shared::platform_limits::PATH_MAX_BYTES - 1;
+const MAX_NAME: usize = kandelo_shared::platform_limits::PATH_MAX_BYTES - 1;
 /// How many bytes describe a file. An answer has at least this much room.
 pub const DESCRIPTION: usize = size_of::<WasmStat>();
 
@@ -271,7 +271,7 @@ impl Request {
                 Kind::ReportDisplay { crtc, report }
             }
             wire::KIND_OFFER_TEXT if unused(2) => {
-                if values[0] > wasm_posix_shared::clipboard::MAX_TEXT_BYTES.into() {
+                if values[0] > kandelo_shared::clipboard::MAX_TEXT_BYTES.into() {
                     return Err(Errno::EMSGSIZE);
                 }
                 Kind::OfferText { length: values[0], timeout_ms: number(values[1])? }
@@ -414,7 +414,7 @@ impl Request {
                 // What came before a damaged record counts.
                 owe_settle();
                 let (seconds, nanoseconds) =
-                    host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC).unwrap_or((0, 0));
+                    host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC).unwrap_or((0, 0));
                 input::report(table, &held, seconds, (nanoseconds / 1000) as i32)?;
             }
             Kind::OfferText { timeout_ms, .. } => {
@@ -1597,7 +1597,7 @@ mod tests {
 
     #[test]
     fn events_at_the_keyboard_come_in_pieces_of_any_size() {
-        use wasm_posix_shared::host_input_wire::Record;
+        use kandelo_shared::host_input_wire::Record;
         let mut computer = Computer::new();
         let mut events = [0; 256];
         // The end of a key press that never began changes nothing.

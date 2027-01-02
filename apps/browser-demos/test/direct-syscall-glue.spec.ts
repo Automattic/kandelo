@@ -283,7 +283,7 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
     page.on("pageerror", error => errors.push(error.message));
     try {
       const path = `${compiled.programPath}.grouped.wasm`;
-      execFileSync(fileURLToPath(new URL("../../../sdk/bin/wasm32posix-shared-memory", import.meta.url)),
+      execFileSync(fileURLToPath(new URL("../../../sdk/bin/wasm32-kandelo-shared-memory", import.meta.url)),
         [compiled.programPath, "-o", path], { stdio: "pipe" });
       const image = KandeloImageFs.create();
       image.mkdir("/bin", 0o755);

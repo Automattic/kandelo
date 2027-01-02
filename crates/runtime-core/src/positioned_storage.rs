@@ -1,6 +1,6 @@
 //! Byte storage and bounded page caching shared by persistent filesystem formats.
 use alloc::boxed::Box;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Takes the bytes of an index page up to its free space, those after it, and
 /// whether an earlier look found that the page has its checksum. Returns whether

@@ -17,8 +17,8 @@ kandelo_package_build_ffi_adapter() {
     local digest host
     # Use the same canonical digest producer as the installed Rust SDK.
     # Pass this checkout's snapshot explicitly to a relocated xtask.
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        digest=$("$WASM_POSIX_XTASK_BIN" abi-program-digest "$root/abi/snapshot.json")
+    if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+        digest=$("$KANDELO_XTASK_BIN" abi-program-digest "$root/abi/snapshot.json")
     else
         host=$(rustc -vV | sed -n 's/^host: //p')
         digest=$(cd "$root" && CC=clang CXX=clang++ cargo run --locked --quiet \
@@ -35,7 +35,7 @@ kandelo_package_build_ffi_adapter() {
         kandelo_package_rust_build_env "$root" "$src" "$work" \
             "$root/packages/registry/wasm-fork-instrument/patches"
         export CARGO_PROFILE_RELEASE_LTO=false
-        export CC_wasm32_unknown_kandelo_std=wasm32posix-cc
+        export CC_wasm32_unknown_kandelo_std=wasm32-kandelo-cc
         export AR_wasm32_unknown_kandelo_std=llvm-ar
         cd "$src"
         cargo build --locked --release -p "$crate" --lib \

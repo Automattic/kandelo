@@ -3,7 +3,7 @@
 use super::launching::LaunchKernel;
 use super::next;
 use alloc::vec::Vec;
-use wasm_posix_shared::program_control::{
+use kandelo_shared::program_control::{
     Record, detach, detached, effect, fence, outcome, reason,
 };
 

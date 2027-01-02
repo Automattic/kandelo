@@ -1,5 +1,5 @@
 /*
- * Minimal Khronos platform types for wasm32-posix-kernel.
+ * Minimal Khronos platform types for Kandelo.
  *
  * The typedef list and underlying types mirror what libepoxy's
  * gen_dispatch.py emits into epoxy/gl_generated.h (which defines

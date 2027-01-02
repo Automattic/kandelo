@@ -21,7 +21,7 @@
 //! real item, including items since removed: provenance references history,
 //! not live objects.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// One exchange ID, 16 bytes.
 pub type ExchangeId = [u8; 16];

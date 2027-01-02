@@ -1,7 +1,7 @@
 //! KIFS v3 checks its superblocks, records, pages, file blocks and redo
 //! journal with CRC32C. The check catches accidental corruption and torn
 //! writes; it is not an authenticity check.
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::BLOCK_BYTES;
 

@@ -36,9 +36,9 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::mode::S_IFIFO;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::mode::S_IFIFO;
+use kandelo_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use super::batches::{self, Notification};
 use super::ids::ExchangeId;

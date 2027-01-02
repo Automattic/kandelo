@@ -29,9 +29,9 @@ function resolveBinary(...args: string[]) {
     encoding: "utf8",
     env: {
       ...process.env,
-      WASM_POSIX_BINARY_RESOLVER_REPO_ROOT: repo,
-      WASM_POSIX_RESOLUTION_POLICY: "",
-      WASM_POSIX_DEPS_REGISTRY: "",
+      KANDELO_BINARY_RESOLVER_REPO_ROOT: repo,
+      KANDELO_RESOLUTION_POLICY: "",
+      KANDELO_DEPS_REGISTRY: "",
     },
   });
 }
@@ -86,5 +86,5 @@ echo compiling
   const xtask = join(repo, "target/program-index-checker/test-host/release/xtask");
   expect(prepare({})).toMatchObject({ status: 0, stdout: `${xtask}\n` });
   expect(prepare({ KANDELO_DEV_SHELL_TOOL_PATH: "1" }).stdout).toBe(`${xtask}\n`);
-  expect(prepare({ WASM_POSIX_XTASK_BIN: "tools/cargo" }).stdout).toBe(`${join(repo, "tools/cargo")}\n`);
+  expect(prepare({ KANDELO_XTASK_BIN: "tools/cargo" }).stdout).toBe(`${join(repo, "tools/cargo")}\n`);
 });

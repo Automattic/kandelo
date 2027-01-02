@@ -99,7 +99,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
     const commands: Array<[string, string[]]> = [
       ["/usr/bin/swift-frontend", ["swift-frontend", "--version"]],
       ["/usr/bin/swift-frontend", swiftCompileArgv("posix.swift", "posix.o", "posix")],
-      ["/usr/bin/wasm32posix-cc", swiftLinkArgv(["posix.o"], "posix.wasm")],
+      ["/usr/bin/wasm32-kandelo-cc", swiftLinkArgv(["posix.o"], "posix.wasm")],
       ["/home/maker/posix.wasm", ["posix"]],
     ];
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, commands, env, persistent }) => {

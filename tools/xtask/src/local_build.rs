@@ -351,11 +351,11 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     let environment_jobs = if explicit_jobs {
         None
     } else {
-        std::env::var_os("WASM_POSIX_LOCAL_BUILD_JOBS")
+        std::env::var_os("KANDELO_LOCAL_BUILD_JOBS")
             .map(|value| {
                 value
                     .into_string()
-                    .map_err(|_| "WASM_POSIX_LOCAL_BUILD_JOBS must be valid UTF-8".to_string())
+                    .map_err(|_| "KANDELO_LOCAL_BUILD_JOBS must be valid UTF-8".to_string())
             })
             .transpose()?
     };
@@ -400,7 +400,7 @@ pub(crate) struct BootstrapStep {
 /// `engine` (the `msmtpd` package node consumes the built
 /// `wasm-fork-instrument` CLI); `sysroot`/`sysroot64`/`sdk` must precede
 /// `engine` (every package build script in the local-supported set reads the
-/// ambient `sysroot`/`sysroot64` musl toolchain and the `wasm{32,64}posix-cc`
+/// ambient `sysroot`/`sysroot64` musl toolchain and the `wasm{32,64}-kandelo-cc`
 /// wrappers directly — this is not a graph edge the engine's own dependency
 /// resolution models, so nothing rebuilds it as a side effect of building a
 /// package node; `sdk` itself only checks that `sysroot`'s toolchain wrappers
@@ -683,11 +683,11 @@ fn declared_product_ids(set: &LocalSupportedSetV1) -> BTreeSet<String> {
 
 /// Absolute path to the worktree-local SDK's compiler wrapper. Its presence
 /// (as an executable file) is the same signal
-/// `has_sdk`/`command -v wasm32posix-cc` checked in `run.sh`, checked
+/// `has_sdk`/`command -v wasm32-kandelo-cc` checked in `run.sh`, checked
 /// directly instead of through PATH so this does not depend on the caller
 /// having sourced `sdk/activate.sh`.
 fn sdk_cc_path(repo: &Path) -> PathBuf {
-    repo.join("sdk/bin/wasm32posix-cc")
+    repo.join("sdk/bin/wasm32-kandelo-cc")
 }
 
 #[cfg(unix)]
@@ -715,8 +715,8 @@ pub(crate) fn ensure_package_sysroot(
     arch: crate::pkg_manifest::TargetArch,
 ) -> Result<(), String> {
     let target = match arch {
-        crate::pkg_manifest::TargetArch::Wasm32 => "wasm32posix",
-        crate::pkg_manifest::TargetArch::Wasm64 => "wasm64posix",
+        crate::pkg_manifest::TargetArch::Wasm32 => "wasm32-kandelo",
+        crate::pkg_manifest::TargetArch::Wasm64 => "wasm64-kandelo",
     };
     // Core-only avoids recursively resolving graphics packages just to build a
     // package. Full bootstrap refreshes those independently stamped libraries.
@@ -795,7 +795,7 @@ fn verify_sysroot_abi_headers(repo: &Path, sysroot_path: &Path, arch: &str) -> R
     if !stale.is_empty() {
         detail.push_str(&format!("\n  stale (differ from overlay): {}", stale.join(", ")));
     }
-    let arch_flag = if arch == "wasm32posix" {
+    let arch_flag = if arch == "wasm32-kandelo" {
         String::new()
     } else {
         format!(" --arch {arch}")
@@ -919,10 +919,10 @@ fn run_bootstrap_step_with(
                 if rebuild { "1" } else { "0" },
             )],
         ),
-        "sysroot" => bootstrap_sysroot_step(repo, "sysroot", "wasm32posix"),
-        "sysroot64" => bootstrap_sysroot_step(repo, "sysroot64", "wasm64posix"),
+        "sysroot" => bootstrap_sysroot_step(repo, "sysroot", "wasm32-kandelo"),
+        "sysroot64" => bootstrap_sysroot_step(repo, "sysroot64", "wasm64-kandelo"),
         "sdk" => {
-            bootstrap_sysroot_step(repo, "sysroot", "wasm32posix")?;
+            bootstrap_sysroot_step(repo, "sysroot", "wasm32-kandelo")?;
             if !is_executable_file(&sdk_cc_path(repo)) {
                 return Err(format!(
                     "bootstrap sdk: SDK tools not found. Expected {} to be an executable wrapper.",
@@ -973,7 +973,7 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
     )?;
     let jobs = select_job_count(
         flags.values.remove("--jobs").as_deref(),
-        std::env::var("WASM_POSIX_LOCAL_BUILD_JOBS").ok().as_deref(),
+        std::env::var("KANDELO_LOCAL_BUILD_JOBS").ok().as_deref(),
         std::thread::available_parallelism().ok(),
     )?;
     let rebuild = flags.switches.contains("--rebuild");
@@ -1071,7 +1071,7 @@ pub(crate) fn verify_fresh_report(repo: &Path) -> Result<(), String> {
             return Err(format!("read {}: {error}", kernel_path.display()));
         }
     };
-    let expected = wasm_posix_shared::ABI_VERSION;
+    let expected = kandelo_shared::ABI_VERSION;
     let declared = wasm_declared_abi_version(&bytes).map_err(|detail| {
         format!("{}: {detail}", kernel_path.display())
     })?
@@ -1503,7 +1503,7 @@ pub(crate) fn expected_source_only_cache_key(
         &manifest,
         &registry,
         TargetArch::Wasm32,
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )?;
     crate::util::hex_to_32(&sha)
 }
@@ -1760,7 +1760,7 @@ pub(crate) fn run_clean(args: Vec<String>) -> Result<(), String> {
                     &registry.load(name)?,
                     &registry,
                     arch,
-                    wasm_posix_shared::ABI_VERSION,
+                    kandelo_shared::ABI_VERSION,
                 )?;
                 removed_paths.extend(clean_package_node_outputs(
                     &registry,
@@ -2506,7 +2506,7 @@ fn carry_forward_published_nodes(
                             &manifest,
                             registry,
                             arch,
-                            wasm_posix_shared::ABI_VERSION,
+                            kandelo_shared::ABI_VERSION,
                             cache_roots,
                             output_root,
                             &mut memo,
@@ -2653,7 +2653,7 @@ fn skip_entry_for_node(
                 &manifest,
                 registry,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 cache_roots,
                 output_root,
                 memo,
@@ -2675,7 +2675,7 @@ fn skip_entry_for_node(
                 &manifest,
                 registry,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 cache_roots,
                 output_root,
                 memo,
@@ -3536,7 +3536,7 @@ fn execute_admitted_node(
                 &manifest,
                 &registry,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 &roots,
                 &repo,
                 &output_root,
@@ -3622,7 +3622,7 @@ fn execute_admitted_node(
                 &manifest,
                 &registry,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 &roots,
                 &repo,
                 &output_root,
@@ -3754,7 +3754,7 @@ pub(crate) const CORESIDENT_SIDE_MODULES: &[CoresidentSideModule] = &[Coresident
     // memory, never in a guest's address space.
     node_name: "kandelo-gpu-executor",
     script: "crates/gpu-executor/build-wasm.sh",
-    closure_crates: &["kandelo-gpu-executor", "kgpu-stream", "wasm-posix-shared"],
+    closure_crates: &["kandelo-gpu-executor", "kgpu-stream", "kandelo-shared"],
     artifacts: &[("kandelo_gpu_executor32.wasm", "wasm32", true)],
     closure_description: "crates/gpu-executor, crates/kgpu-stream, crates/shared and their \
                           workspace dependencies",
@@ -4113,7 +4113,7 @@ fn refreshed_source_only_program_projection(
         &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )?;
     let root_mirror_nodes = selected
         .keys()
@@ -4211,7 +4211,7 @@ fn finalize_source_only_program_projection(
                 registry,
                 cache_roots,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 verify_cache,
                 receipt,
                 &mut dependency_keys,
@@ -4220,7 +4220,7 @@ fn finalize_source_only_program_projection(
         }
         authority.recheck_package_keys(
             registry,
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
             checked.iter().map(|(manifest, arch, receipt)| (manifest, *arch, *receipt)),
         )?;
 
@@ -4351,7 +4351,7 @@ fn finalize_partial_source_only_program_projection(
         &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )?;
     let root_mirror_nodes = publishable
         .iter()
@@ -4403,7 +4403,7 @@ fn finalize_partial_source_only_program_projection(
                 registry,
                 cache_roots,
                 arch,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
                 verify_cache,
                 receipt,
                 &mut dependency_keys,
@@ -4412,7 +4412,7 @@ fn finalize_partial_source_only_program_projection(
         }
         authority.recheck_package_keys(
             registry,
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
             checked.iter().map(|(manifest, arch, receipt)| (manifest, *arch, *receipt)),
         )?;
         for (_module, projection) in &coresident {
@@ -4601,7 +4601,7 @@ fn run_child_process(
     // Recipes have private Cargo roots; rebuilding metadata tooling there
     // would compile xtask and download its dependencies for every recipe.
     // Override any inherited path so a stale outer binary cannot win.
-    command.env("WASM_POSIX_XTASK_BIN", &executable);
+    command.env("KANDELO_XTASK_BIN", &executable);
     command
         .arg("local-build")
         .arg("run-node")
@@ -4620,8 +4620,8 @@ fn run_child_process(
         .arg("--result-json")
         .arg(result_json)
         .args(optional_args)
-        .env("WASM_POSIX_DEPS_REGISTRY", repo.join("packages/registry"))
-        .env("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", repo);
+        .env("KANDELO_DEPS_REGISTRY", repo.join("packages/registry"))
+        .env("KANDELO_BINARY_RESOLVER_REPO_ROOT", repo);
     match node {
         PlanNodeV1::Package { name, target_arch } => {
             command
@@ -7082,7 +7082,7 @@ pub(crate) fn select_job_count(
         return parse_positive_job_count(value, "--jobs");
     }
     if let Some(value) = environment {
-        return parse_positive_job_count(value, "WASM_POSIX_LOCAL_BUILD_JOBS");
+        return parse_positive_job_count(value, "KANDELO_LOCAL_BUILD_JOBS");
     }
     Ok(available.map(std::num::NonZeroUsize::get).unwrap_or(1))
 }
@@ -7142,8 +7142,8 @@ mod tests {
     #[test]
     fn bootstrap_sysroot_always_checks_freshness_even_when_complete() {
         for (sysroot_dir, arch, expected_args) in [
-            ("sysroot", "wasm32posix", "--ensure --arch wasm32posix"),
-            ("sysroot64", "wasm64posix", "--ensure --arch wasm64posix"),
+            ("sysroot", "wasm32-kandelo", "--ensure --arch wasm32-kandelo"),
+            ("sysroot64", "wasm64-kandelo", "--ensure --arch wasm64-kandelo"),
         ] {
             let temp = tempfile::TempDir::new().unwrap();
             let repo = temp.path();
@@ -7201,7 +7201,7 @@ mod tests {
             &sysroot_bits.join("kandelo_channel_scalars.h"),
             "#define KANDELO_CHANNEL 2\n",
         );
-        verify_sysroot_abi_headers(&repo, &sysroot, "wasm32posix")
+        verify_sysroot_abi_headers(&repo, &sysroot, "wasm32-kandelo")
             .expect("complete, current sysroot headers must pass");
 
         // Stale copy (content drifted from the overlay) -> loud failure.
@@ -7209,7 +7209,7 @@ mod tests {
             &sysroot_bits.join("kandelo_channel_scalars.h"),
             "#define KANDELO_CHANNEL 999\n",
         );
-        let stale = verify_sysroot_abi_headers(&repo, &sysroot, "wasm32posix")
+        let stale = verify_sysroot_abi_headers(&repo, &sysroot, "wasm32-kandelo")
             .expect_err("a stale ABI header must fail loud");
         assert!(stale.contains("kandelo_channel_scalars.h"), "{stale}");
         assert!(stale.contains("stale"), "{stale}");
@@ -7217,11 +7217,11 @@ mod tests {
         // Missing header -> loud failure naming it, with rebuild guidance and
         // the wasm64 arch flag threaded through.
         fs::remove_file(sysroot_bits.join("kandelo_channel_scalars.h")).unwrap();
-        let missing = verify_sysroot_abi_headers(&repo, &sysroot, "wasm64posix")
+        let missing = verify_sysroot_abi_headers(&repo, &sysroot, "wasm64-kandelo")
             .expect_err("a missing ABI header must fail loud");
         assert!(missing.contains("kandelo_channel_scalars.h"), "{missing}");
         assert!(missing.contains("missing"), "{missing}");
-        assert!(missing.contains("build-musl.sh --arch wasm64posix"), "{missing}");
+        assert!(missing.contains("build-musl.sh --arch wasm64-kandelo"), "{missing}");
     }
 
     #[test]
@@ -8727,7 +8727,7 @@ materialization = "lazy"
         ] {
             let error = select_job_count(None, Some(value), None).unwrap_err();
             assert!(
-                error.contains("WASM_POSIX_LOCAL_BUILD_JOBS"),
+                error.contains("KANDELO_LOCAL_BUILD_JOBS"),
                 "{value:?}: {error}"
             );
         }
@@ -8750,7 +8750,7 @@ materialization = "lazy"
             ],
             "fork-instrument must precede the engine (msmtpd needs it); sysroot/ \
              sysroot64/sdk must precede the engine (every package build script reads \
-             the ambient musl sysroot and wasm{{32,64}}posix-cc directly, which the \
+             the ambient musl sysroot and wasm{{32,64}}-kandelo-cc directly, which the \
              engine's own dependency graph does not model as an edge) and sdk must \
              follow sysroot (sdk only checks sysroot's toolchain wrappers resolve); \
              rootfs must follow the engine (build-rootfs.sh consumes the packages the \
@@ -9148,7 +9148,7 @@ materialization = "lazy"
 
     #[test]
     fn verify_fresh_flags_a_stale_abi_kernel() {
-        let repo = temp_repo_with_kernel(wasm_posix_shared::ABI_VERSION - 1);
+        let repo = temp_repo_with_kernel(kandelo_shared::ABI_VERSION - 1);
         let err = verify_fresh_report(repo.path()).unwrap_err();
         assert!(
             err.contains("kernel.wasm") && err.contains("ABI"),
@@ -9165,7 +9165,7 @@ materialization = "lazy"
     /// in `build_deps`, which needs that module's materialize fixtures.)
     #[test]
     fn verify_fresh_flags_a_current_abi_kernel_with_no_build_key_stamp() {
-        let repo = temp_repo_with_kernel(wasm_posix_shared::ABI_VERSION);
+        let repo = temp_repo_with_kernel(kandelo_shared::ABI_VERSION);
         let err = verify_fresh_report(repo.path()).unwrap_err();
         assert!(
             err.contains("no build key stamp"),
@@ -9288,7 +9288,7 @@ materialization = "lazy"
         assert_eq!(CORESIDENT_SIDE_MODULES.len(), 2);
         let executor = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-gpu-executor").unwrap();
         assert_eq!(executor.script, "crates/gpu-executor/build-wasm.sh");
-        assert_eq!(executor.closure_crates, &["kandelo-gpu-executor", "kgpu-stream", "wasm-posix-shared"]);
+        assert_eq!(executor.closure_crates, &["kandelo-gpu-executor", "kgpu-stream", "kandelo-shared"]);
         assert_eq!(executor.artifacts, &[("kandelo_gpu_executor32.wasm", "wasm32", true)]);
         let module = image_module();
         assert_eq!(module.script, "crates/kandelo-image-module/build-wasm.sh");

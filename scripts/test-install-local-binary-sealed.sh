@@ -78,10 +78,10 @@ chmod -R a-w "$fake_repo" "$source_dir"
     source "$fake_repo/scripts/install-local-binary.sh"
     export PATH="$fake_bin:$PATH"
     export SEALED_PROBE_MARKER="$probe_marker"
-    export WASM_POSIX_DEP_OUT_DIR="$out_dir"
-    export WASM_POSIX_DEP_TARGET_ARCH=wasm32
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+    export KANDELO_DEP_OUT_DIR="$out_dir"
+    export KANDELO_DEP_TARGET_ARCH=wasm32
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 
     install_local_binary cpython "$source_dir/python.wasm"
     install_local_binary cpython "$source_dir/magic.lite"
@@ -106,8 +106,8 @@ cmp "$source_dir/python-runtime.zip" "$out_dir/runtime/python-runtime.zip"
 
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$out_dir" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$out_dir" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_runtime_file cpython "$source_dir/python-runtime.zip" ../escape.zip
 ) >/dev/null 2>&1; then
     echo "test-install-local-binary-sealed.sh: accepted an escaping runtime artifact" >&2
@@ -123,8 +123,8 @@ printf 'outside-sentinel\n' >"$outside/sentinel"
 ln -s "$outside" "$attack_out/share"
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$attack_out" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$attack_out" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_runtime_file \
             cpython "$source_dir/python-runtime.zip" share/runtime.zip
 ) >/dev/null 2>&1; then
@@ -139,8 +139,8 @@ linked_out="$work/linked-output"
 ln -s "$outside" "$linked_out"
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$linked_out" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$linked_out" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_runtime_file \
             cpython "$source_dir/python-runtime.zip" runtime.zip
 ) >/dev/null 2>&1; then
@@ -158,8 +158,8 @@ chmod 0777 "$shared_out"
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
     PATH="$fake_bin:$PATH" \
-    WASM_POSIX_DEP_OUT_DIR="$shared_out" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$shared_out" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_runtime_file \
             cpython "$source_dir/python-runtime.zip" runtime.zip
 ) >/dev/null 2>&1; then
@@ -180,8 +180,8 @@ if (
     source "$fake_repo/scripts/install-local-binary.sh"
     export PATH="$fake_bin:$PATH"
     export SEALED_LN_ATTACK=fail
-    export WASM_POSIX_DEP_OUT_DIR="$rollback_out"
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_DEP_OUT_DIR="$rollback_out"
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
     install_local_runtime_file \
         cpython "$source_dir/python-runtime.zip" runtime.zip
 ) >/dev/null 2>&1; then
@@ -202,8 +202,8 @@ if (
     source "$fake_repo/scripts/install-local-binary.sh"
     export PATH="$fake_bin:$PATH"
     export SEALED_LN_ATTACK=replace-stage
-    export WASM_POSIX_DEP_OUT_DIR="$stage_attack_out"
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_DEP_OUT_DIR="$stage_attack_out"
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
     install_local_runtime_file \
         cpython "$source_dir/python-runtime.zip" runtime.zip
 ) >/dev/null 2>&1; then
@@ -224,8 +224,8 @@ if (
     source "$fake_repo/scripts/install-local-binary.sh"
     export PATH="$fake_bin:$PATH"
     export SEALED_LN_ATTACK=modify-backup
-    export WASM_POSIX_DEP_OUT_DIR="$backup_attack_out"
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_DEP_OUT_DIR="$backup_attack_out"
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
     install_local_runtime_file \
         cpython "$source_dir/python-runtime.zip" runtime.zip
 ) >/dev/null 2>&1; then
@@ -240,8 +240,8 @@ cmp "$source_dir/python-runtime.zip" "$backup_attack_out/runtime.zip"
 # Sealed executable installs require an explicit reviewed policy.
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$out_dir" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$out_dir" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_binary cpython "$source_dir/python.wasm"
 ) >/dev/null 2>&1; then
     echo "test-install-local-binary-sealed.sh: accepted an implicit sealed fork policy" >&2
@@ -256,9 +256,9 @@ mkdir "$stale_out"
 stale_error="$work/stale-sysroot.error"
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$stale_out" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_DEP_OUT_DIR="$stale_out" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary cpython "$source_dir/stale-sysroot.wasm"
 ) 2>"$stale_error"; then
     echo "test-install-local-binary-sealed.sh: cached a stale-sysroot import" >&2
@@ -276,9 +276,9 @@ linked_source="$work/linked-source.wasm"
 ln -s "$source_dir/python.wasm" "$linked_source"
 if (
     source "$fake_repo/scripts/install-local-binary.sh"
-    WASM_POSIX_DEP_OUT_DIR="$out_dir" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_DEP_OUT_DIR="$out_dir" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary cpython "$linked_source"
 ) >/dev/null 2>&1; then
     echo "test-install-local-binary-sealed.sh: accepted a symlink source" >&2

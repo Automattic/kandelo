@@ -18,7 +18,7 @@
 #
 # Honors the dep-resolver build-script contract (docs/package-management.md):
 # when invoked via `cargo xtask build-deps resolve xkeyboard-config` the
-# resolver sets WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
+# resolver sets KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
 # _SOURCE_SHA256.
 
 set -euo pipefail
@@ -35,8 +35,8 @@ SRC_DIR="$WORK_DIR/xkeyboard-config-src"
 BUILD_DIR="$WORK_DIR/xkeyboard-config-build"
 STAGE_DIR="$WORK_DIR/xkeyboard-config-stage"
 
-XKC_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/xkeyboard-config-install}"
+XKC_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/xkeyboard-config-install}"
 
 for tool in meson ninja python3 perl; do
     if ! command -v "$tool" &>/dev/null; then

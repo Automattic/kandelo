@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Run from the repository root in scripts/dev-shell.sh.
-arch="${1:-wasm32posix}"
+arch="${1:-wasm32-kandelo}"
 case "$arch" in
-    wasm32posix) out="$PWD/.scratch" ;;
-    wasm64posix) out="$PWD/.scratch/dynsym-wasm64" ;;
-    *) echo "usage: $0 [wasm32posix|wasm64posix]" >&2; exit 2 ;;
+    wasm32-kandelo) out="$PWD/.scratch" ;;
+    wasm64-kandelo) out="$PWD/.scratch/dynsym-wasm64" ;;
+    *) echo "usage: $0 [wasm32-kandelo|wasm64-kandelo]" >&2; exit 2 ;;
 esac
 cc="sdk/bin/$arch-cc"
 mkdir -p "$out/dynsym-needed"
@@ -16,7 +16,7 @@ if [[ -n "${KANDELO_PROTOTYPE_WASM_LD:-}" ]]; then
         ln -sfn "$LLVM_BIN/$name" "$tool_dir/$name"
     done
     ln -sfn "$KANDELO_PROTOTYPE_WASM_LD" "$tool_dir/wasm-ld"
-    export WASM_POSIX_LLVM_DIR="$tool_dir"
+    export KANDELO_LLVM_DIR="$tool_dir"
 fi
 "$cc" -O2 -rdynamic -DPROCESS_DYNSYM_LOOKUP_ONLY host/test/fixtures/process-dynsym.c -o "$out/process-dynsym.linked.wasm"
 "$cc" -O2 -fPIC -shared -Ilibc/glue host/test/fixtures/process-dynsym-side.c -o "$out/process-dynsym-side.linked.so"

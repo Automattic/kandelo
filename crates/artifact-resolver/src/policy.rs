@@ -2,8 +2,8 @@
 
 use wasm_artifact::ForkContractCheck;
 use wasm_artifact::policy::{ArtifactPolicy, describe_artifact_policy_failures};
-use wasm_posix_shared::ABI_VERSION;
-use wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
+use kandelo_shared::ABI_VERSION;
+use kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
 
 use crate::index::ForkInstrumentation;
 

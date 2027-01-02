@@ -41,7 +41,7 @@ beforeAll(async () => {
   const plain = compileSdkFixture(source, ['-DNO_GROUPED_BUILD=1'], { forkInstrument: true });
   cleanups.push(member.cleanup, plain.cleanup);
   const groupedMember = `${member.programPath}.grouped.wasm`;
-  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
     [member.programPath, '-o', groupedMember], { stdio: 'pipe' });
   const archive = new Uint8Array(readFileSync(utilitySharedPath!));
   const entries = parseZipCentralDirectory(archive);

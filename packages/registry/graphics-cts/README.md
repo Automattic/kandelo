@@ -90,7 +90,7 @@ disabled). wasm32 only, like the driver (slice 2 ruling S3).
 `deqp-gles2-shared.zip`, `deqp-gles3-shared.zip` and `deqp-egl-shared.zip` (Rust GPU slice 6
 ruling H8) are the executables' memory-group programs: `shared_memory_from`
 outputs, which the normal resolver derives from the instrumented
-executables with the SDK translator (`wasm32posix-shared-memory`), each a
+executables with the SDK translator (`wasm32-kandelo-shared-memory`), each a
 ZIP holding `program.wasm`. The driver reaches the GPU only through
 `kandelo.kgpu.v2`, which answers only a group member, so these are the
 programs the conformance runner launches.

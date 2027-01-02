@@ -25,6 +25,6 @@ link against musl → syscall channel → kernel).
   and runs them.
 
 `host/test/rust-std.test.ts` builds the std fixtures with
-`wasm32posix-cargo` and runs them. Build/run: see `sdk/rust/README.md`. Run with
+`wasm32-kandelo-cargo` and runs them. Build/run: see `sdk/rust/README.md`. Run with
 `npx tsx examples/run-wasm.ts <fixture>/<name>.wasm` (a self-contained
 runner that skips builtin-program discovery).

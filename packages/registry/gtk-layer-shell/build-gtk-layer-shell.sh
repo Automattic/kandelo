@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build gtk-layer-shell 0.9.2 (libgtk-layer-shell.a) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # gtk-layer-shell is meson-only upstream, so this bypasses meson like
 # mako/atk: wayland-scanner generates the protocol glue meson would
@@ -22,19 +22,19 @@
 # `cargo xtask build-deps resolve gtk-layer-shell`, env vars are set
 # by the resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR                    # install prefix
-#     WASM_POSIX_DEP_VERSION                    # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL                 # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256              # expected sha256
-#     WASM_POSIX_DEP_GTK3_DIR                   # resolved gtk3 prefix
-#     WASM_POSIX_DEP_GLIB_DIR                   # resolved glib prefix
-#     WASM_POSIX_DEP_ATK_DIR                    # resolved atk prefix
-#     WASM_POSIX_DEP_PANGO_DIR                  # resolved pango prefix
-#     WASM_POSIX_DEP_HARFBUZZ_DIR               # resolved harfbuzz prefix (pango headers include hb.h)
-#     WASM_POSIX_DEP_CAIRO_DIR                  # resolved cairo prefix
-#     WASM_POSIX_DEP_GDK_PIXBUF_DIR             # resolved gdk-pixbuf prefix
-#     WASM_POSIX_DEP_LIBWAYLAND_DIR             # resolved libwayland prefix
-#     WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR  # resolved wayland-protocols prefix
+#     KANDELO_DEP_OUT_DIR                    # install prefix
+#     KANDELO_DEP_VERSION                    # upstream version
+#     KANDELO_DEP_SOURCE_URL                 # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256              # expected sha256
+#     KANDELO_DEP_GTK3_DIR                   # resolved gtk3 prefix
+#     KANDELO_DEP_GLIB_DIR                   # resolved glib prefix
+#     KANDELO_DEP_ATK_DIR                    # resolved atk prefix
+#     KANDELO_DEP_PANGO_DIR                  # resolved pango prefix
+#     KANDELO_DEP_HARFBUZZ_DIR               # resolved harfbuzz prefix (pango headers include hb.h)
+#     KANDELO_DEP_CAIRO_DIR                  # resolved cairo prefix
+#     KANDELO_DEP_GDK_PIXBUF_DIR             # resolved gdk-pixbuf prefix
+#     KANDELO_DEP_LIBWAYLAND_DIR             # resolved libwayland prefix
+#     KANDELO_DEP_WAYLAND_PROTOCOLS_DIR  # resolved wayland-protocols prefix
 
 set -euo pipefail
 
@@ -50,42 +50,42 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/gtk-layer-shell-src"
 
-GTK_LAYER_SHELL_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/gtk-layer-shell-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+GTK_LAYER_SHELL_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/gtk-layer-shell-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/gtk-layer-shell-build"
 
-for tool in wasm32posix-cc wayland-scanner; do
+for tool in wasm32-kandelo-cc wayland-scanner; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
 
-GTK3_PREFIX="${WASM_POSIX_DEP_GTK3_DIR:?WASM_POSIX_DEP_GTK3_DIR not set (must be invoked via cargo xtask build-deps resolve gtk-layer-shell)}"
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set}"
-ATK_PREFIX="${WASM_POSIX_DEP_ATK_DIR:?WASM_POSIX_DEP_ATK_DIR not set}"
-PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set}"
-HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
-GDK_PIXBUF_PREFIX="${WASM_POSIX_DEP_GDK_PIXBUF_DIR:?WASM_POSIX_DEP_GDK_PIXBUF_DIR not set}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-PROTOCOLS_XML="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
+GTK3_PREFIX="${KANDELO_DEP_GTK3_DIR:?KANDELO_DEP_GTK3_DIR not set (must be invoked via cargo xtask build-deps resolve gtk-layer-shell)}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set}"
+ATK_PREFIX="${KANDELO_DEP_ATK_DIR:?KANDELO_DEP_ATK_DIR not set}"
+PANGO_PREFIX="${KANDELO_DEP_PANGO_DIR:?KANDELO_DEP_PANGO_DIR not set}"
+HARFBUZZ_PREFIX="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set}"
+CAIRO_PREFIX="${KANDELO_DEP_CAIRO_DIR:?KANDELO_DEP_CAIRO_DIR not set}"
+GDK_PIXBUF_PREFIX="${KANDELO_DEP_GDK_PIXBUF_DIR:?KANDELO_DEP_GDK_PIXBUF_DIR not set}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+PROTOCOLS_XML="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified gtk-layer-shell $GTK_LAYER_SHELL_VERSION source..."
     kandelo_package_stage_verified_source gtk-layer-shell "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: gtk-layer-shell resolver output directory must start empty" >&2
         exit 1
@@ -145,19 +145,19 @@ OBJS=()
 for tu in "${TUS[@]}"; do
     echo "    src/$tu"
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for xml in "${PROTOCOLS[@]}"; do
     base="$(basename "$xml" .xml)"
     echo "    gen/$base.c"
     obj="$BUILD_DIR/proto-$base.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
     OBJS+=("$obj")
 done
 
 echo "==> Archiving..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libgtk-layer-shell.a" "${OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libgtk-layer-shell.a" "${OBJS[@]}"
 
 echo "==> Installing headers..."
 INC="$INSTALL_DIR/include/gtk-layer-shell"

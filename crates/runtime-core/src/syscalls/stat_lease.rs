@@ -4,7 +4,7 @@ use crate::{
     process::{Process, ProcessState},
 };
 use spin::Mutex;
-use wasm_posix_shared::{Errno, Syscall, WasmStat, stat_cache_wire::*};
+use kandelo_shared::{Errno, Syscall, WasmStat, stat_cache_wire::*};
 
 const GROUPS: usize = 16;
 

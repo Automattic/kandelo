@@ -24,7 +24,7 @@ No Rust panic may unwind through a C++ callback.
 Node loads `/usr/lib/libnode-amaro.so` on the first actual transform, using
 ordinary guest `dlopen`/`dlsym`. A grouped process cannot instantiate that
 ordinary module against the group's physical memory. The package resolver
-derives the library's grouped variant (`wasm32posix-shared-memory
+derives the library's grouped variant (`wasm32-kandelo-shared-memory
 --side-module`, after stamping it) as the declared output
 `lib/libnode-amaro-shared.wasm`, and the node archive publishes it at
 `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`. A grouped `dlopen`

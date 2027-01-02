@@ -1,4 +1,4 @@
-use wasm_posix_shared::{
+use kandelo_shared::{
     Errno,
     signal::NSIG,
 };
@@ -121,7 +121,7 @@ pub enum DefaultAction {
 
 /// Get the POSIX default action for a signal number.
 pub fn default_action(signum: u32) -> DefaultAction {
-    use wasm_posix_shared::signal::*;
+    use kandelo_shared::signal::*;
     match signum {
         SIGHUP | SIGINT | SIGQUIT | SIGILL | SIGTRAP | SIGABRT | SIGBUS | SIGFPE | SIGKILL
         | SIGUSR1 | SIGUSR2 | SIGPIPE | SIGALRM | SIGTERM => DefaultAction::Terminate,
@@ -142,10 +142,10 @@ pub fn default_action(signum: u32) -> DefaultAction {
 ///
 /// `SIGABRT` is not here: a program that calls `abort` chose to die.
 ///
-/// `SIGSEGV` and `SIGSYS` have no constants in `wasm_posix_shared::signal`,
+/// `SIGSEGV` and `SIGSYS` have no constants in `kandelo_shared::signal`,
 /// so they are spelled as their numbers, which are the ones musl uses.
 pub fn is_fault_signal(signum: u32) -> bool {
-    use wasm_posix_shared::signal::{SIGBUS, SIGFPE, SIGILL, SIGTRAP};
+    use kandelo_shared::signal::{SIGBUS, SIGFPE, SIGILL, SIGTRAP};
     const SIGSEGV: u32 = 11;
     const SIGSYS: u32 = 31;
     matches!(signum, SIGILL | SIGTRAP | SIGBUS | SIGFPE | SIGSEGV | SIGSYS)
@@ -377,7 +377,7 @@ pub fn dequeue_signal_for(proc: &mut Process, tid: u32, signum: u32) -> (u32, u6
             || !proc.prepared_exec_targets.has_retiring(),
         "terminating signal dequeue requires exec target containment"
     );
-    if proc.state == ProcessState::Stopped && signum == wasm_posix_shared::signal::SIGKILL {
+    if proc.state == ProcessState::Stopped && signum == kandelo_shared::signal::SIGKILL {
         proc.clear_signal_everywhere(signum);
         return (signum, 0, 0, proc.pid as i32, proc.real_uid() as i32);
     }
@@ -408,7 +408,7 @@ fn prepare_caught_signal(
     proc.push_handler_frame_for(tid, HandlerFrame {
         depth,
         restore_mask: record.old_mask,
-        restart: action.flags & wasm_posix_shared::signal::SA_RESTART != 0,
+        restart: action.flags & kandelo_shared::signal::SA_RESTART != 0,
     });
     (record.alt_sp, record.alt_size) = proc
         .thread_signals_mut(tid)
@@ -429,7 +429,7 @@ pub fn request_stack_fault(
     addr: u64,
     may_catch: bool,
 ) {
-    use wasm_posix_shared::signal::SIGSEGV;
+    use kandelo_shared::signal::SIGSEGV;
 
     let action = proc.signals.get_action(SIGSEGV);
     if let SignalHandler::Handler(handler) = action.handler {
@@ -1014,7 +1014,7 @@ impl SignalState {
         signum: u32,
         handler: SignalHandler,
     ) -> Result<SignalHandler, ()> {
-        use wasm_posix_shared::signal::*;
+        use kandelo_shared::signal::*;
         if signum == 0 || signum >= 65 {
             return Err(());
         }
@@ -1042,7 +1042,7 @@ impl SignalState {
     /// Per POSIX: setting SIG_IGN discards pending signals; setting SIG_DFL
     /// for signals whose default action is "ignore" also discards pending signals.
     pub fn set_action(&mut self, signum: u32, action: SignalAction) -> Result<SignalAction, ()> {
-        use wasm_posix_shared::signal::*;
+        use kandelo_shared::signal::*;
         if signum == 0 || signum >= 65 {
             return Err(());
         }
@@ -1300,7 +1300,7 @@ impl SignalState {
 
     /// Check if the next deliverable signal has SA_RESTART set.
     pub fn should_restart(&self) -> bool {
-        use wasm_posix_shared::signal::SA_RESTART;
+        use kandelo_shared::signal::SA_RESTART;
         let deliverable = self.pending & !self.blocked;
         if deliverable == 0 {
             return false;
@@ -1385,7 +1385,7 @@ impl SignalState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::signal::*;
+    use kandelo_shared::signal::*;
 
     #[test]
     fn test_new_signal_state_all_default() {
@@ -1456,7 +1456,7 @@ mod tests {
     #[test]
     fn stopped_process_retains_non_kill_signals_pending() {
         use crate::process::{Process, ProcessState, test_host::NoopHost};
-        use wasm_posix_shared::wait::EVENT_STOPPED;
+        use kandelo_shared::wait::EVENT_STOPPED;
 
         let mut proc = Process::new(51);
         let mut host = NoopHost;
@@ -1520,7 +1520,7 @@ mod tests {
         use crate::lock::AdvisoryLockManager;
         use crate::process::{Process, ProcessState};
         use crate::test_fixtures::ClockHost;
-        use wasm_posix_shared::abi::HostProcessFailure;
+        use kandelo_shared::abi::HostProcessFailure;
 
         let mut host = ClockHost::at(7, 250_000_000);
         let mut locks = AdvisoryLockManager::new();
@@ -1638,7 +1638,7 @@ mod tests {
         use crate::test_fixtures::ClockHost;
 
         crate::kmsg::reset_test_ring();
-        let mut host = ClockHost { monotonic: Err(wasm_posix_shared::Errno::EIO), realtime: None, clock_reads: 0, memory: Vec::new() };
+        let mut host = ClockHost { monotonic: Err(kandelo_shared::Errno::EIO), realtime: None, clock_reads: 0, memory: Vec::new() };
         let mut proc = Process::new(57);
         terminate_process_by_signal(&mut proc, &mut host, SIGKILL);
         assert_eq!(proc.state, ProcessState::Exited);
@@ -1649,7 +1649,7 @@ mod tests {
     #[test]
     fn sigkill_terminates_a_stopped_process() {
         use crate::process::{Process, ProcessState, ThreadInfo, test_host::NoopHost};
-        use wasm_posix_shared::wait::{CLD_KILLED, EVENT_EXITED};
+        use kandelo_shared::wait::{CLD_KILLED, EVENT_EXITED};
 
         let mut proc = Process::new(52);
         let mut host = NoopHost;
@@ -1764,7 +1764,7 @@ mod tests {
         let mut state = SignalState::new();
         let action = SignalAction {
             handler: SignalHandler::Handler(42),
-            flags: wasm_posix_shared::signal::SA_RESTART,
+            flags: kandelo_shared::signal::SA_RESTART,
             mask: 0x04,
         };
         let old = state.set_action(SIGINT, action).unwrap();
@@ -1772,7 +1772,7 @@ mod tests {
         assert_eq!(old.flags, 0);
 
         let current = state.get_action(SIGINT);
-        assert_eq!(current.flags, wasm_posix_shared::signal::SA_RESTART);
+        assert_eq!(current.flags, kandelo_shared::signal::SA_RESTART);
         assert_eq!(current.mask, 0x04);
     }
 
@@ -1784,7 +1784,7 @@ mod tests {
                 SIGINT,
                 SignalAction {
                     handler: SignalHandler::Handler(42),
-                    flags: wasm_posix_shared::signal::SA_RESTART,
+                    flags: kandelo_shared::signal::SA_RESTART,
                     mask: 0x04,
                 },
             )
@@ -1794,14 +1794,14 @@ mod tests {
                 SIGTERM,
                 SignalAction {
                     handler: SignalHandler::Ignore,
-                    flags: wasm_posix_shared::signal::SA_RESTART,
+                    flags: kandelo_shared::signal::SA_RESTART,
                     mask: 0x08,
                 },
             )
             .unwrap();
-        state.actions[wasm_posix_shared::signal::SIGCHLD as usize] = SignalAction {
+        state.actions[kandelo_shared::signal::SIGCHLD as usize] = SignalAction {
             handler: SignalHandler::Default,
-            flags: wasm_posix_shared::signal::SA_NOCLDWAIT,
+            flags: kandelo_shared::signal::SA_NOCLDWAIT,
             mask: 0x10,
         };
 
@@ -1817,7 +1817,7 @@ mod tests {
         assert_eq!(ignored.flags, 0);
         assert_eq!(ignored.mask, 0);
 
-        let defaulted = state.get_action(wasm_posix_shared::signal::SIGCHLD);
+        let defaulted = state.get_action(kandelo_shared::signal::SIGCHLD);
         assert!(matches!(defaulted.handler, SignalHandler::Default));
         assert_eq!(defaulted.flags, 0);
         assert_eq!(defaulted.mask, 0);
@@ -1839,7 +1839,7 @@ mod tests {
         let mut state = SignalState::new();
         let action = SignalAction {
             handler: SignalHandler::Handler(10),
-            flags: wasm_posix_shared::signal::SA_RESTART,
+            flags: kandelo_shared::signal::SA_RESTART,
             mask: 0,
         };
         state.set_action(SIGINT, action).unwrap();
@@ -2098,8 +2098,8 @@ mod tests {
         }))
     }
 
-    const READ: u32 = wasm_posix_shared::Syscall::Read as u32;
-    const CONNECT: u32 = wasm_posix_shared::Syscall::Connect as u32;
+    const READ: u32 = kandelo_shared::Syscall::Read as u32;
+    const CONNECT: u32 = kandelo_shared::Syscall::Connect as u32;
 
     #[test]
     fn a_returning_handler_restores_its_mask_and_restarts_only_what_sa_restart_covers() {
@@ -2164,7 +2164,7 @@ mod tests {
 
     #[test]
     fn an_interrupted_mask_wait_ends_unless_it_restarts() {
-        use wasm_posix_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
+        use kandelo_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
         let wait_mask = sig_bit(SIGINT) | sig_bit(SIGTERM);
         let start = |pid: u32, kind: SignalMaskWaitKind| {
             let mut proc = Process::new(pid);

@@ -17,14 +17,14 @@ REPO="$(cd "$SRC/../../../.." && pwd)"
 OUT="$1" DRIVER="$2"
 mkdir -p "$OUT/shared" "$OUT/static" "$OUT/mixed" "$OUT/plugin" "$OUT/link"
 # Not named CC: the dev shell exports that, and cargo below would use it.
-COMPILE="wasm32posix-cc -O2"
+COMPILE="wasm32-kandelo-cc -O2"
 finish() { # linked file, output, instrumenter and translator options...
     local linked=$1 out=$2; shift 2
     local side= entry=
     [ "${1:-}" = library ] && { side=--side-module; entry="--entry env.fork"; }
     "$REPO/scripts/run-wasm-fork-instrument.sh" $entry "$linked" -o "$out"
     (cd "$REPO" && cargo xtask stamp-abi-contract "$out")
-    wasm32posix-shared-memory $side "$out" -o "$out.grouped" >/dev/null
+    wasm32-kandelo-shared-memory $side "$out" -o "$out.grouped" >/dev/null
 }
 
 $COMPILE -fkandelo-shared-libraries -fkandelo-link-default=shared -shared "$SRC/scene.c" \

@@ -22,13 +22,13 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 4.0.10=2026-11-19)"
 
 TREE="$WORK/ruby-tree"
 rm -rf "$TREE"
 mkdir -p "$TREE"
-python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_RUBY_BROWSER_BUNDLE_DIR:?}/ruby.zip" "$TREE"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${KANDELO_DEP_RUBY_BROWSER_BUNDLE_DIR:?}/ruby.zip" "$TREE"
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<EOF
 {

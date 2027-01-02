@@ -49,7 +49,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub use check::{Arrival, STEP_BYTES};
 use check::{Check, Checker, Stored};

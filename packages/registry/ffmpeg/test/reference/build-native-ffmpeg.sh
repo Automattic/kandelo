@@ -38,6 +38,6 @@ cd "$WORK"
 ./configure --prefix="$PREFIX" --cc="${CC:-cc}" \
     --disable-doc --disable-autodetect --enable-pthreads --disable-asm \
     --extra-cflags="-ffp-contract=off"
-make -j"${WASM_POSIX_BUILD_JOBS:-8}"
+make -j"${KANDELO_BUILD_JOBS:-8}"
 make install
 "$PREFIX/bin/ffmpeg" -version | head -1

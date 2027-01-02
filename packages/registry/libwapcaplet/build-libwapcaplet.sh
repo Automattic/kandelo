@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libwapcaplet (libwapcaplet.a) for wasm32-posix-kernel with the NetSurf
+# Build libwapcaplet (libwapcaplet.a) for Kandelo with the NetSurf
 # build system. See scripts/netsurf-library-build.sh for how and why.
 
 set -euo pipefail

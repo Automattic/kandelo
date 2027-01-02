@@ -1,6 +1,6 @@
 //! In a process of its own: the budget counts what the whole kernel holds.
 use runtime_core::rootfs;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[path = "support/built_image.rs"]
 mod built_image;

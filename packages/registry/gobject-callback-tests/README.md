@@ -5,8 +5,8 @@ Prepare the normal SourceOnly test-support projection in the dev shell:
 ```sh
 scripts/dev-shell.sh ./run.sh local-build --all
 scripts/dev-shell.sh bash -c '
-  export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-  export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+  export KANDELO_RESOLUTION_POLICY=source-only-v1
+  export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
   cd host
   npx vitest run test/gobject-callback-contract.test.ts
 '

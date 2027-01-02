@@ -6,7 +6,7 @@ use crate::kifs_v3::BLOCK_BYTES;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ops::Range;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const BLOCK_PAGES: u64 = (BLOCK_BYTES / PAGE_BYTES) as u64;
 /// A list of items for 16 pages, and a list of such lists for 4 MiB. Each edit

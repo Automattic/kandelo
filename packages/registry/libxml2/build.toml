@@ -1,5 +1,5 @@
 script_path = "packages/registry/libxml2/build-libxml2.sh"
-inputs = ["packages/registry/libxml2/config.site-wasm32-posix"]
+inputs = ["packages/registry/libxml2/config.site-wasm32-kandelo"]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
 revision    = 6

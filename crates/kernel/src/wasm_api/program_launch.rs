@@ -9,8 +9,8 @@ use crate::program_control::{Backend, Found, LaunchKernel, NotOpen, Order, Place
 use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;
 use runtime_core::fork_start::{self, ForkLaunch};
-use wasm_posix_shared::fork_contract::Mode;
-use wasm_posix_shared::process_memory::WASM_PAGE_SIZE;
+use kandelo_shared::fork_contract::Mode;
+use kandelo_shared::process_memory::WASM_PAGE_SIZE;
 use runtime_core::memgroup::{Backend as GroupBackend, LaunchTarget};
 
 /// What a program was asked for with. Its order names it.
@@ -158,7 +158,7 @@ impl LaunchKernel for Launches {
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno> {
         fence_all_mapped_files()?;
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        let abi = wasm_posix_shared::ABI_VERSION;
+        let abi = kandelo_shared::ABI_VERSION;
         let target = table.resolve_exec_request(&mut WasmHostIO, order.pid, order.request, abi)?;
         let backend = match table.launch_memory_group(order.pid)? {
             LaunchTarget::None => Backend::Own,
@@ -288,7 +288,7 @@ impl LaunchKernel for Launches {
 }
 
 /// Take in what the host saw of its programs and answer with what it does
-/// now (`wasm_posix_shared::program_control`, `runtime_core::program_control`).
+/// now (`kandelo_shared::program_control`, `runtime_core::program_control`).
 ///
 /// Both extents hold whole records. Returns the bytes written to `out_ptr`,
 /// or a negative errno, in which case nothing was learned. When the result
@@ -431,7 +431,7 @@ pub extern "C" fn kernel_launch_fork(
 /// which is operation `token` (`runtime_core::group_operation`). Its wait goes
 /// on as that of the launch.
 pub(super) fn launch_group_fork(
-    caller: wasm_posix_shared::memory_group::ReceiptRecord, token: u64, launch: ForkLaunch,
+    caller: kandelo_shared::memory_group::ReceiptRecord, token: u64, launch: ForkLaunch,
 ) -> Result<(), Errno> {
     let asked = Asked::Fork { mode: Mode::Fork, scratch: 0, launch: Some(launch) };
     begin_with(Place::Fork, caller.pid, caller.tid, asked, |id| {
@@ -443,7 +443,7 @@ pub(super) fn launch_group_fork(
 /// (`fork_launch_contract`). `-ESRCH` when that launch is over.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u32) -> i32 {
-    const BYTES: usize = wasm_posix_shared::fork_launch_contract::RECORD_BYTES as usize;
+    const BYTES: usize = kandelo_shared::fork_launch_contract::RECORD_BYTES as usize;
     if out_ptr.is_null() || (out_len as usize) < BYTES {
         return -(Errno::EFAULT as i32);
     }
@@ -472,7 +472,7 @@ pub extern "C" fn kernel_program_take_memory(
     pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
 ) -> i32 {
     use runtime_core::program_start::{Taken, take_memory};
-    use wasm_posix_shared::program_start_contract as contract;
+    use kandelo_shared::program_start_contract as contract;
     if out_ptr.is_null() || out_len < contract::RECORD_BYTES {
         return -(Errno::EFAULT as i32);
     }

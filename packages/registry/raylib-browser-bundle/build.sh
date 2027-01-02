@@ -2,4 +2,4 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec bash "$here/../../../scripts/build-lazy-wasm-bundle.sh" "${WASM_POSIX_DEP_RAYLIB_DIR:?resolver must provide raylib}"
+exec bash "$here/../../../scripts/build-lazy-wasm-bundle.sh" "${KANDELO_DEP_RAYLIB_DIR:?resolver must provide raylib}"

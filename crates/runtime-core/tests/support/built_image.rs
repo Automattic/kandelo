@@ -3,7 +3,7 @@
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs::{self, ByteReq};
 use std::sync::{Arc, Mutex};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// A file.
 #[derive(Clone, Default)]

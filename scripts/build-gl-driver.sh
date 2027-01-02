@@ -7,7 +7,7 @@ set -euo pipefail
 # package dependency.
 #
 # Usage (inside scripts/dev-shell.sh):
-#   scripts/build-gl-driver.sh [--arch wasm32posix|wasm64posix]
+#   scripts/build-gl-driver.sh [--arch wasm32-kandelo|wasm64-kandelo]
 #
 # scripts/build-musl.sh runs this after the musl core is current, with or
 # without --core-only, so every path that provisions a sysroot installs the
@@ -21,7 +21,7 @@ set -euo pipefail
 # fails to link (docs/architecture.md, Known gaps).
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ARCH="wasm32posix"
+ARCH="wasm32-kandelo"
 while [ $# -gt 0 ]; do
     case "$1" in
         --arch)
@@ -31,9 +31,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$ARCH" in
-    wasm32posix) SYSROOT="$REPO_ROOT/sysroot" ;;
-    wasm64posix) exit 0 ;;
-    *) echo "Error: unsupported arch '$ARCH'. Use wasm32posix or wasm64posix." >&2; exit 1 ;;
+    wasm32-kandelo) SYSROOT="$REPO_ROOT/sysroot" ;;
+    wasm64-kandelo) exit 0 ;;
+    *) echo "Error: unsupported arch '$ARCH'. Use wasm32-kandelo or wasm64-kandelo." >&2; exit 1 ;;
 esac
 
 # shellcheck source=build-step-input-hash.sh
@@ -59,7 +59,7 @@ fi
 # key this computes, or fail it, so xtask runs in a clean Cargo environment.
 #
 # WHY a prepared xtask is preferred: local-build runs this script for many
-# packages at once and names its own xtask in WASM_POSIX_XTASK_BIN. A
+# packages at once and names its own xtask in KANDELO_XTASK_BIN. A
 # `cargo run` that rebuilds the shared target/<host>/debug/xtask replaces it
 # after taking Cargo's lock, while earlier callers that released the lock may
 # still be starting that file. macOS can then kill the starting process with
@@ -68,8 +68,8 @@ fi
 gl_input_hash() {
     local host closure ended status=0
     local -a xtask
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        xtask=("$WASM_POSIX_XTASK_BIN")
+    if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+        xtask=("$KANDELO_XTASK_BIN")
     else
         host="$(rustc -vV | sed -n 's/^host: //p')" || return
         xtask=(cargo run -q --locked -p xtask --target "$host" --)

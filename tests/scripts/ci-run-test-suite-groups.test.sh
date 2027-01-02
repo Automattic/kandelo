@@ -172,8 +172,8 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$FIXTURE/bin/npm"
 cat > "$FIXTURE/bin/npx" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = playwright ]; then
-    [ -z "${WASM_POSIX_RESOLUTION_POLICY+x}" ] &&
-        [ -z "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT+x}" ]
+    [ -z "${KANDELO_RESOLUTION_POLICY+x}" ] &&
+        [ -z "${KANDELO_SOURCE_ONLY_BINARY_ROOT+x}" ]
     exit $?
 fi
 select_vitest_files() {
@@ -283,8 +283,8 @@ done
 
 cat > "$FIXTURE/scripts/ci-check-browser-assets.sh" <<'EOF'
 #!/usr/bin/env bash
-[ "${WASM_POSIX_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
-    [ "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT:-}" = "$PWD/local-binaries/source-only-v1" ]
+[ "${KANDELO_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
+    [ "${KANDELO_SOURCE_ONLY_BINARY_ROOT:-}" = "$PWD/local-binaries/source-only-v1" ]
 EOF
 
 cat > "$FIXTURE/scripts/resolve-binary.sh" <<'EOF'
@@ -303,7 +303,7 @@ for runner in run-libc-tests.sh run-sortix-tests.sh; do
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$TEST_CAPTURE"
 if [ -n "${XTASK_CAPTURE:-}" ]; then
-    printf '%s\n' "${WASM_POSIX_XTASK_BIN:-}" > "$XTASK_CAPTURE"
+    printf '%s\n' "${KANDELO_XTASK_BIN:-}" > "$XTASK_CAPTURE"
 fi
 EOF
     chmod +x "$FIXTURE/scripts/$runner"
@@ -710,8 +710,8 @@ runner_temp="$TMP_DIR/runner"
 mkdir "$runner_temp"
 PATH="$FIXTURE/bin:$PATH" \
     RUNNER_TEMP="$runner_temp" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$TMP_DIR/inherited-source-only" \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_SOURCE_ONLY_BINARY_ROOT="$TMP_DIR/inherited-source-only" \
     bash "$FIXTURE/scripts/ci-run-test-suite.sh" browser
 
 if ! awk '
@@ -765,7 +765,7 @@ cp "$prepared_xtask" "$caller_xtask"
 PATH="$FIXTURE/bin:$PATH" \
     TEST_CAPTURE="$TMP_DIR/local-prepared-tool.args" \
     XTASK_CAPTURE="$TMP_DIR/local-prepared-tool.xtask" \
-    WASM_POSIX_XTASK_BIN="$caller_xtask" \
+    KANDELO_XTASK_BIN="$caller_xtask" \
     bash "$FIXTURE/scripts/ci-run-test-suite.sh" libc all
 grep -Fxq "$caller_xtask" "$TMP_DIR/local-prepared-tool.xtask"
 [ ! -s "$CARGO_CAPTURE" ]

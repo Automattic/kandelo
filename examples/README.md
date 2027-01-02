@@ -12,7 +12,7 @@ live under `packages/registry/<name>/test/`. Browser-facing demos live under
 
 ```bash
 # Compile any example
-wasm32posix-cc examples/hello.c -o hello.wasm
+wasm32-kandelo-cc examples/hello.c -o hello.wasm
 
 # Run it
 npx tsx examples/run-example.ts hello

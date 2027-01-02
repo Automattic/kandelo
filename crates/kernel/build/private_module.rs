@@ -25,7 +25,7 @@
 //! exports.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wasm_posix_shared::{abi, net_gateway as gateway, retirement::module as rewriter, wasm_reader as reader};
+use kandelo_shared::{abi, net_gateway as gateway, retirement::module as rewriter, wasm_reader as reader};
 use wasmparser::{CompositeInnerType, ExternalKind, FuncType, Parser, Payload, TypeRef, ValType};
 
 /// A module to build, and its declared interface. All functions take and

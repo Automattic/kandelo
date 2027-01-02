@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libdom (libdom.a) for wasm32-posix-kernel with the NetSurf build
+# Build libdom (libdom.a) for Kandelo with the NetSurf build
 # system. See scripts/netsurf-library-build.sh for how and why.
 
 set -euo pipefail

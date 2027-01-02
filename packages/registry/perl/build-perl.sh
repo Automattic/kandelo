@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Perl 5.40.3 for wasm32-posix-kernel.
+# Build Perl 5.40.3 for Kandelo.
 #
 # Uses perl-cross (https://github.com/arsv/perl-cross) for cross-compilation.
 # perl-cross replaces Perl's Configure with a proper configure script that
@@ -18,15 +18,15 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-PERL_VERSION="$WASM_POSIX_DEP_VERSION"
+PERL_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/perl-work" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/source"
     BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
 else
@@ -34,25 +34,25 @@ else
     BIN_DIR="$SCRIPT_DIR/bin"
 fi
 PERL_CROSS_COMMIT=0cc3a1c5432cab8f121f7a629f61893713e7d27a
-if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
-    if [ -z "${WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR:-}" ] || \
-       [ "${WASM_POSIX_BUILD_GIT_PERL_CROSS_COMMIT:-}" != "$PERL_CROSS_COMMIT" ]; then
+if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    if [ -z "${KANDELO_BUILD_GIT_PERL_CROSS_DIR:-}" ] || \
+       [ "${KANDELO_BUILD_GIT_PERL_CROSS_COMMIT:-}" != "$PERL_CROSS_COMMIT" ]; then
         echo "ERROR: Perl SourceOnly requires the exact perl_cross Git input (DIR and COMMIT $PERL_CROSS_COMMIT)" >&2
         exit 2
     fi
-    WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR="$(
+    KANDELO_BUILD_GIT_PERL_CROSS_DIR="$(
         kandelo_package_require_existing_real_dir \
-            "Perl perl_cross Git input" "$WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR"
+            "Perl perl_cross Git input" "$KANDELO_BUILD_GIT_PERL_CROSS_DIR"
     )"
-    export WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR
+    export KANDELO_BUILD_GIT_PERL_CROSS_DIR
 fi
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 CONFIGURE_LOG="$KANDELO_PACKAGE_WORK_DIR/configure.log"
 BUILD_LOG="$KANDELO_PACKAGE_WORK_DIR/build.log"
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -61,7 +61,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # perl-cross's configure scripts require GNU tools (sed -r, readelf, objdump).
 # scripts/dev-shell.sh provides those tools in the pure build environment.
@@ -87,14 +87,14 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified Perl $PERL_VERSION source..."
     kandelo_package_stage_verified_source perl "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 
     echo "==> Staging perl-cross $PERL_CROSS_VERSION overlay..."
-    if [ -n "${WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR:-}" ]; then
-        tar --exclude=.git -cf - -C "$WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR" . |
+    if [ -n "${KANDELO_BUILD_GIT_PERL_CROSS_DIR:-}" ]; then
+        tar --exclude=.git -cf - -C "$KANDELO_BUILD_GIT_PERL_CROSS_DIR" . |
             tar xf - -C "$SRC_DIR"
-    elif [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    elif [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
         echo "ERROR: Perl SourceOnly requires the exact perl_cross Git input" >&2
         exit 2
     else
@@ -366,7 +366,7 @@ PYEOF2
         "$SRC_DIR/cnf/configure_tool.sh"
 fi
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     # Capture the exact patched source before configure/build adds generated
     # files or symlinks. The product builder applies its own reviewed filter.
     kandelo_package_project_requested_vfs_source_role standard-library \
@@ -454,16 +454,16 @@ if [ ! -f config.sh ]; then
     fi
     ./configure \
         "${HOST_LOCALE_ARGS[@]}" \
-        --target="$(wasm32posix-configure --print-host)" \
+        --target="$(wasm32-kandelo-configure --print-host)" \
         --disable-mod=re \
         --prefix=/usr \
         --host-cc=clang \
         -Dosname=linux \
-        -Dcc=wasm32posix-cc \
-        -Dld=wasm32posix-cc \
-        -Dar=wasm32posix-ar \
-        -Dranlib=wasm32posix-ranlib \
-        -Dnm=wasm32posix-nm \
+        -Dcc=wasm32-kandelo-cc \
+        -Dld=wasm32-kandelo-cc \
+        -Dar=wasm32-kandelo-ar \
+        -Dranlib=wasm32-kandelo-ranlib \
+        -Dnm=wasm32-kandelo-nm \
         -Doptimize="-O2 -fno-strict-aliasing" \
         -Dccflags="-D_GNU_SOURCE -D__kandelo__=1 -DNO_ENV_ARRAY_IN_MAIN -fvisibility=default" \
         -Dldflags="" \
@@ -723,7 +723,7 @@ echo "==> Building Perl (this takes a while)..."
 # `all` (not just `perl`) so the non-XS extension trees are assembled and their
 # generated modules (XSLoader.pm etc.) exist for the stdlib install below; the
 # `perl` target alone links the interpreter but leaves those ungenerated.
-if ! make -j"${WASM_POSIX_BUILD_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}" all > "$BUILD_LOG" 2>&1; then
+if ! make -j"${KANDELO_BUILD_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}" all > "$BUILD_LOG" 2>&1; then
     echo "==> 'make all' FAILED; last 160 lines:"
     tail -160 "$BUILD_LOG"
     exit 1
@@ -751,12 +751,12 @@ echo "Binary: $BIN_DIR/perl.wasm"
 # Install into local-binaries/ so the resolver picks the freshly-built
 # binary over the fetched release.
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary perl "$BIN_DIR/perl.wasm"
 else
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary perl "$SCRIPT_DIR/bin/perl.wasm"
 fi
 
@@ -823,9 +823,9 @@ bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
     "$RUNTIME_STAGE" "$PERL_RUNTIME_ZIP"
 echo "==> perl-runtime.zip: $(find "$RUNTIME_STAGE" -type f | wc -l | tr -d ' ') files"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    cp "$PERL_RUNTIME_ZIP" "$WASM_POSIX_DEP_OUT_DIR/perl-runtime.zip"
-    echo "  installed $WASM_POSIX_DEP_OUT_DIR/perl-runtime.zip (resolver scratch)"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    cp "$PERL_RUNTIME_ZIP" "$KANDELO_DEP_OUT_DIR/perl-runtime.zip"
+    echo "  installed $KANDELO_DEP_OUT_DIR/perl-runtime.zip (resolver scratch)"
 else
     install_local_runtime_file perl "$PERL_RUNTIME_ZIP"
 fi

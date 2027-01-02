@@ -1,7 +1,7 @@
 //! The reader as a Wasm module, for hosts that cannot link the crate.
 //!
 //! The kernel builds and embeds it (`crates/kernel/build/private_module.rs`);
-//! the names and limits are `wasm_posix_shared::wasm_reader`. It imports:
+//! the names and limits are `kandelo_shared::wasm_reader`. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.wr_read(offset, length, destination) -> i32`: copy bytes of the
@@ -53,7 +53,7 @@ mod module {
     use alloc::vec::Vec;
     use wasm_artifact::{FactsError, condense::{Source, condense}, host_facts, library};
     use wasm_debug_info::{Capture, DebugInfo, Limits, capture};
-    use wasm_posix_shared::{Errno, wasm_reader as abi};
+    use kandelo_shared::{Errno, wasm_reader as abi};
 
     // The name must equal `abi::IMPORT_READ`; the kernel build checks it.
     #[link(wasm_import_module = "env")]

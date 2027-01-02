@@ -21,7 +21,7 @@
 //! before it, size of the frame, size of the node) and the frame, which begins
 //! with the number of its function and that of the call it stopped at.
 
-use wasm_posix_shared::abi;
+use kandelo_shared::abi;
 
 use crate::{ALIGNMENT, Error, PAGE, Program, Width, end, ensure, map, round_up, u16_at, u32_at, unmap};
 

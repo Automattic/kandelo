@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build basu (libbasu.a — standalone sd-bus) for wasm32-posix-kernel.
+# Build basu (libbasu.a — standalone sd-bus) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). basu is meson-only upstream, so we bypass
@@ -23,14 +23,14 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/basu-src"
 
-BASU_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/basu-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+BASU_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/basu-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/basu-build"
 
-for tool in wasm32posix-cc gperf python3 awk; do
+for tool in wasm32-kandelo-cc gperf python3 awk; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
@@ -41,14 +41,14 @@ done
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified basu $BASU_VERSION source..."
     kandelo_package_stage_verified_source basu "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: basu resolver output directory must start empty" >&2
         exit 1
@@ -62,7 +62,7 @@ mkdir -p "$GEN" "$INSTALL_DIR/lib/pkgconfig" "$INSTALL_DIR/include/basu"
 cp "$SCRIPT_DIR/src/config.h" "$GEN/config.h"
 
 echo "==> Generating errno lookup tables..."
-sh "$SRC_DIR/src/basic/generate-errno-list.sh" "wasm32posix-cc -E" \
+sh "$SRC_DIR/src/basic/generate-errno-list.sh" "wasm32-kandelo-cc -E" \
     > "$GEN/errno-list.txt"
 python3 "$SRC_DIR/src/basic/generate-gperfs.py" errno '' "$GEN/errno-list.txt" \
     > "$GEN/errno-from-name.gperf"
@@ -113,22 +113,22 @@ echo "==> Compiling basu for wasm32..."
 OBJS=()
 for tu in "${BASIC_TUS[@]}"; do
     obj="$BUILD_DIR/basic-${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/basic/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/basic/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for tu in "${SDBUS_TUS[@]}"; do
     obj="$BUILD_DIR/sd-bus-${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/libsystemd/sd-bus/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/libsystemd/sd-bus/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for tu in sd-id128/id128-util.c sd-id128/sd-id128.c sd-daemon/sd-daemon.c; do
     base="$(basename "$tu" .c)"
     obj="$BUILD_DIR/$base.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/libsystemd/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/src/libsystemd/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libbasu.a" "${OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libbasu.a" "${OBJS[@]}"
 
 for h in sd-bus.h sd-bus-protocol.h sd-bus-vtable.h sd-id128.h _sd-common.h; do
     cp "$SRC_DIR/src/systemd/$h" "$INSTALL_DIR/include/basu/$h"

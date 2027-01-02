@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build ICU4C (libicuuc.a, libicui18n.a, libicudata.a stub + icu.dat) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # ICU requires a TWO-STAGE build:
 #
@@ -22,11 +22,11 @@
 #
 # Honors the dep-resolver build-script contract (see docs/package-management.md).
 # When invoked via `cargo xtask build-deps resolve icu`, the resolver sets:
-#     WASM_POSIX_DEP_OUT_DIR        # where to install
-#     WASM_POSIX_DEP_VERSION        # upstream version (e.g. "74.2")
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
-#     WASM_POSIX_DEP_LIBCXX_DIR     # resolved libcxx prefix (direct dep)
+#     KANDELO_DEP_OUT_DIR        # where to install
+#     KANDELO_DEP_VERSION        # upstream version (e.g. "74.2")
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_LIBCXX_DIR     # resolved libcxx prefix (direct dep)
 
 set -euo pipefail
 
@@ -35,11 +35,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-ICU_VERSION="$WASM_POSIX_DEP_VERSION"
+ICU_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
@@ -47,17 +47,17 @@ fi
 
 ICU_VER_UNDERSCORE="${ICU_VERSION//./_}"          # 74.2 -> 74_2
 ICU_MAJOR="${ICU_VERSION%%.*}"                     # 74.2 -> 74
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/icu-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/icu-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 
 RESOLVER_BUILD=0
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] || \
-   [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] || \
+   [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     RESOLVER_BUILD=1
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/package-build-roots.sh"
@@ -79,7 +79,7 @@ fi
 cleanup() {
     status=$?
     trap - EXIT
-    if [ "${WASM_POSIX_KEEP_BUILD_DIR:-0}" = "1" ]; then
+    if [ "${KANDELO_KEEP_BUILD_DIR:-0}" = "1" ]; then
         echo "==> Preserving ICU build directory: $WORK_DIR" >&2
     elif [ "$OWNS_WORK_DIR" -eq 1 ]; then
         rm -rf "$WORK_DIR"
@@ -97,7 +97,7 @@ HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps --arch "$TARGET_ARCH" resolve "$1")
 }
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:-}"
 if [ -z "$LIBCXX_PREFIX" ]; then
     echo "==> Resolving libcxx via cargo xtask build-deps..."
     LIBCXX_PREFIX="$(resolve_dep libcxx)"
@@ -107,12 +107,12 @@ fi
 [ -d "$LIBCXX_PREFIX/include/c++/v1" ]   || { echo "ERROR: libcxx resolve missing include/c++/v1 at $LIBCXX_PREFIX" >&2; exit 1; }
 
 if [ "$RESOLVER_BUILD" -eq 1 ]; then
-    export WASM_POSIX_DEP_WORK_DIR="$WORK_DIR"
-    export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
+    export KANDELO_DEP_WORK_DIR="$WORK_DIR"
+    export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
     SYSROOT="$(
         kandelo_package_prepare_private_sysroot icu "$SYSROOT" libcxx
     )"
-    export WASM_POSIX_SYSROOT="$SYSROOT"
+    export KANDELO_SYSROOT="$SYSROOT"
 fi
 
 echo "==> Linking libcxx into sysroot ($LIBCXX_PREFIX)..."
@@ -200,7 +200,7 @@ fi
 # Stage 2 — CROSS build (wasm32 static libs)
 # ============================================================
 echo "==> Stage 2: cross-configuring ICU for wasm32..."
-# In-tree cross build (wasm32posix-configure runs ./configure in CWD).
+# In-tree cross build (wasm32-kandelo-configure runs ./configure in CWD).
 # Scrub any prior cross-build state in the source tree.
 cd "$ICU_SRC"
 make distclean 2>/dev/null || true
@@ -227,7 +227,7 @@ cp "$ICU_SRC/config/mh-linux" "$ICU_SRC/config/mh-unknown"
 CXXFLAGS="-O2 -std=c++17 -fPIC" \
 CFLAGS="-O2 -fPIC" \
 LDFLAGS="-lc++ -lc++abi" \
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --with-cross-build="$HOST_BUILD" \
     --enable-static --disable-shared \
     --disable-tools --disable-tests --disable-samples --disable-extras \

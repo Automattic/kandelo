@@ -63,12 +63,12 @@ cat >"$work/asyncify-export.wat" <<'WAT'
   (func (export "asyncify_start_unwind")))
 WAT
 wat2wasm "$work/asyncify-export.wat" -o "$work/asyncify-export.wasm"
-if ! (unset WASM_POSIX_FORK_INSTRUMENT; \
+if ! (unset KANDELO_FORK_INSTRUMENT; \
       wasm_require_no_legacy_asyncify "$work/asyncify-text.wasm"); then
     echo "ERROR: a module containing only the text asyncify_ was refused" >&2
     exit 1
 fi
-if (unset WASM_POSIX_FORK_INSTRUMENT; \
+if (unset KANDELO_FORK_INSTRUMENT; \
     wasm_require_no_legacy_asyncify "$work/asyncify-export.wasm") \
     2>"$work/asyncify-export.error"; then
     echo "ERROR: a module exporting asyncify_start_unwind was accepted" >&2
@@ -116,7 +116,7 @@ assert_extracts_abi() {
         exit 1
     }
     actual="$(
-        WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+        KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
             PATH="$work/bin:$PATH" REAL_WASM_OBJDUMP="$real_objdump" \
             FAIL_WASM_OBJDUMP_PATH="$path" wasm_extract_abi_version "$path"
     )"
@@ -134,7 +134,7 @@ assert_rejects_abi() {
         echo "ERROR: primary ABI extraction accepted $description" >&2
         exit 1
     fi
-    if WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+    if KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
         PATH="$work/bin:$PATH" REAL_WASM_OBJDUMP="$real_objdump" \
         FAIL_WASM_OBJDUMP_PATH="$path" \
         wasm_extract_abi_version "$path" >/dev/null 2>&1; then
@@ -159,7 +159,7 @@ assert_classifies_unsafe_abi() {
     fi
 
     extract_status=0
-    WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+    KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
         PATH="$work/bin:$PATH" REAL_WASM_OBJDUMP="$real_objdump" \
         FAIL_WASM_OBJDUMP_PATH="$path" \
         wasm_extract_abi_version "$path" >/dev/null 2>&1 || extract_status=$?
@@ -167,7 +167,7 @@ assert_classifies_unsafe_abi() {
         echo "ERROR: fallback ABI extraction classified $description as absent (status $extract_status)" >&2
         exit 1
     }
-    if ! WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+    if ! KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
         PATH="$work/bin:$PATH" REAL_WASM_OBJDUMP="$real_objdump" \
         FAIL_WASM_OBJDUMP_PATH="$path" wasm_has_stale_abi "$path" 18; then
         echo "ERROR: stale-ABI predicate accepted $description after the primary decoder failed" >&2
@@ -240,7 +240,7 @@ wat2wasm --enable-annotations "$work/structural-side.wat" \
 side_identity=$'0\t1\t0\tmissing\t-\t0\t0\t0\t1\t1\t1\t0'
 role_status=0
 role="$(
-    WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+    KANDELO_FORK_INSTRUMENT="$structural_path" \
         MOCK_IDENTITY_RECORD="$side_identity" \
         PATH="$work/no-objdump-bin:$PATH" \
         wasm_artifact_role "$work/structural-side.wasm"
@@ -251,7 +251,7 @@ role="$(
 }
 arch_status=0
 arch="$(
-    WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+    KANDELO_FORK_INSTRUMENT="$structural_path" \
         MOCK_IDENTITY_RECORD="$side_identity" \
         PATH="$work/no-objdump-bin:$PATH" \
         wasm_validate_side_module_imports "$work/structural-side.wasm"
@@ -262,7 +262,7 @@ arch="$(
 }
 
 role_status=0
-WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+KANDELO_FORK_INSTRUMENT="$structural_path" \
     MOCK_IDENTITY_RECORD=malformed \
     wasm_artifact_role "$work/structural-side.wasm" >/dev/null 2>&1 || \
     role_status=$?
@@ -271,7 +271,7 @@ WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
     exit 1
 }
 arch_status=0
-WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+KANDELO_FORK_INSTRUMENT="$structural_path" \
     MOCK_IDENTITY_RECORD=malformed \
     wasm_validate_side_module_imports "$work/structural-side.wasm" \
         >/dev/null 2>&1 || arch_status=$?
@@ -281,7 +281,7 @@ WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
 }
 
 role_status=0
-WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_artifact_role "$work/structural-side.wasm" >/dev/null 2>&1 || \
     role_status=$?
@@ -290,7 +290,7 @@ WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
     exit 1
 }
 arch_status=0
-WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_validate_side_module_imports "$work/structural-side.wasm" \
         >/dev/null 2>&1 || arch_status=$?
@@ -300,26 +300,26 @@ WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
 }
 
 actual="$(
-    WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+    KANDELO_FORK_INSTRUMENT="$structural_path" \
         PATH="$work/no-objdump-bin:$PATH" wasm_extract_abi_version "$work/abi.wasm"
 )"
 [ "$actual" = 18 ] || {
     echo "ERROR: structural ABI extraction returned $actual" >&2
     exit 1
 }
-if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+if ! KANDELO_FORK_INSTRUMENT="$structural_path" \
     PATH="$work/no-objdump-bin:$PATH" wasm_imports_kernel_fork "$work/abi.wasm"; then
     echo "ERROR: structural identity lost the kernel_fork import" >&2
     exit 1
 fi
-if WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_IMPORTS_FORK=0 \
+if KANDELO_FORK_INSTRUMENT="$structural_path" MOCK_IMPORTS_FORK=0 \
     PATH="$work/no-objdump-bin:$PATH" wasm_imports_kernel_fork "$work/abi.wasm"; then
     echo "ERROR: structural identity invented a kernel_fork import" >&2
     exit 1
 fi
 
 structural_status=0
-WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=missing \
+KANDELO_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=missing \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_extract_abi_version "$work/abi.wasm" >/dev/null 2>&1 || structural_status=$?
 [ "$structural_status" -eq 1 ] || {
@@ -327,7 +327,7 @@ WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=missing \
     exit 1
 }
 structural_status=0
-WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=invalid \
+KANDELO_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=invalid \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_extract_abi_version "$work/abi.wasm" >/dev/null 2>&1 || structural_status=$?
 [ "$structural_status" -gt 1 ] || {
@@ -335,7 +335,7 @@ WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_ABI_STATE=invalid \
     exit 1
 }
 structural_status=0
-WASM_POSIX_FORK_INSTRUMENT="$structural_path" MOCK_IDENTITY_RECORD=malformed \
+KANDELO_FORK_INSTRUMENT="$structural_path" MOCK_IDENTITY_RECORD=malformed \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_extract_abi_version "$work/abi.wasm" >/dev/null 2>&1 || structural_status=$?
 [ "$structural_status" -eq 2 ] || {
@@ -515,7 +515,7 @@ WAT
 wat2wasm "$work/unapproved-reserved-import.wat" \
     -o "$work/unapproved-reserved-import.wasm"
 reserved_import_error="$work/unapproved-reserved-import.error"
-if WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+if KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     wasm_require_approved_reserved_env_imports \
     "$work/unapproved-reserved-import.wasm" 2>"$reserved_import_error"; then
     echo "ERROR: unapproved reserved env import was accepted" >&2
@@ -545,13 +545,13 @@ example_imports="$work/example-imports.txt"
 { cat "$REPO_ROOT/libc/glue/kandelo-host-imports.txt"; echo gbm_example; } >"$example_imports"
 for tool in "$missing_structural_tool" ""; do
     if ! KANDELO_HOST_IMPORTS_FILE="$example_imports" \
-        WASM_POSIX_FORK_INSTRUMENT="$tool" \
+        KANDELO_FORK_INSTRUMENT="$tool" \
         wasm_require_approved_reserved_env_imports \
         "$work/approved-reserved-import.wasm"; then
         echo "ERROR: reserved import refused though the host-import allowance has it (tool='$tool')" >&2
         exit 1
     fi
-    if WASM_POSIX_FORK_INSTRUMENT="$tool" \
+    if KANDELO_FORK_INSTRUMENT="$tool" \
         wasm_require_approved_reserved_env_imports \
         "$work/approved-reserved-import.wasm" 2>/dev/null; then
         echo "ERROR: reserved import approved without an entry in the host-import allowance (tool='$tool')" >&2
@@ -571,7 +571,7 @@ cat >"$work/nonreserved-import.wat" <<'WAT'
   (func (export "_start")))
 WAT
 wat2wasm "$work/nonreserved-import.wat" -o "$work/nonreserved-import.wasm"
-WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     wasm_require_approved_reserved_env_imports "$work/nonreserved-import.wasm"
 
 # Entry points of the sysroot platform libraries. The host implements none of
@@ -588,7 +588,7 @@ WAT
 wat2wasm "$work/platform-library-import.wat" \
     -o "$work/platform-library-import.wasm"
 platform_import_error="$work/platform-library-import.error"
-if WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+if KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     wasm_require_approved_reserved_env_imports \
     "$work/platform-library-import.wasm" 2>"$platform_import_error"; then
     echo "ERROR: unresolved sysroot platform-library import was accepted" >&2
@@ -615,14 +615,14 @@ cat >"$work/platform-lookalike-import.wat" <<'WAT'
 WAT
 wat2wasm "$work/platform-lookalike-import.wat" \
     -o "$work/platform-lookalike-import.wasm"
-WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     wasm_require_approved_reserved_env_imports \
     "$work/platform-lookalike-import.wasm"
 
 # Modern ABI 43 modules use the wasmparser-backed structural decoder. An
 # unusable WABT fallback proves this check does not reinterpret a decoder
 # limitation as either approval or rejection.
-if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+if ! KANDELO_FORK_INSTRUMENT="$structural_path" \
     KANDELO_HOST_IMPORTS_FILE="$example_imports" \
     MOCK_RESERVED_IMPORTS=$'func\tenv.gbm_example' \
     PATH="$work/no-objdump-bin:$PATH" \
@@ -631,7 +631,7 @@ if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
     exit 1
 fi
 structural_reserved_error="$work/structural-reserved-import.error"
-if WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+if KANDELO_FORK_INSTRUMENT="$structural_path" \
     MOCK_RESERVED_IMPORTS=$'func\tenv.__kandelo_after_fork_child' \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_require_approved_reserved_env_imports \
@@ -645,7 +645,7 @@ grep -Fqx '       env.__kandelo_after_fork_child' \
     cat "$structural_reserved_error" >&2
     exit 1
 }
-if WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
+if KANDELO_FORK_INSTRUMENT="$structural_path" \
     MOCK_RESERVED_IMPORT_STATUS=1 PATH="$work/no-objdump-bin:$PATH" \
     wasm_require_approved_reserved_env_imports \
         "$work/unapproved-reserved-import.wasm" >/dev/null 2>&1; then
@@ -704,7 +704,7 @@ environment["PATH"] = f"{inflated_bin}:{environment['PATH']}"
 environment["REAL_WASM_OBJDUMP"] = real_objdump
 # Exercise the bounded source-only decoder under the file-size limit instead
 # of letting the installed structural decoder make this fallback test vacuous.
-environment["WASM_POSIX_FORK_INSTRUMENT"] = os.path.join(
+environment["KANDELO_FORK_INSTRUMENT"] = os.path.join(
     os.path.dirname(inflated_bin), "missing-wasm-fork-instrument"
 )
 
@@ -833,9 +833,9 @@ grep -Fqx '       incomplete wasm-fork-instrument exports; missing kandelo_fork_
 
 # Without an answer each function takes the unsafe side, also for a file that
 # would pass, and says why.
-WASM_POSIX_FORK_INSTRUMENT="$work/not-installed/wasm-fork-instrument" \
+KANDELO_FORK_INSTRUMENT="$work/not-installed/wasm-fork-instrument" \
     assert_fork_answers fork-names.wasm 2011
-grep -F 'WASM_POSIX_FORK_INSTRUMENT is not executable' "$work/fork-answer.error" >/dev/null || {
+grep -F 'KANDELO_FORK_INSTRUMENT is not executable' "$work/fork-answer.error" >/dev/null || {
     echo "ERROR: a fork guard without its tool did not say what is missing" >&2
     cat "$work/fork-answer.error" >&2
     exit 1
@@ -851,7 +851,7 @@ SH
 chmod +x "$work/failing-bin/wasm-objdump"
 
 decoder_path="$work/failing-bin:$PATH"
-if ! WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
+if ! KANDELO_FORK_INSTRUMENT="$missing_structural_tool" \
     PATH="$decoder_path" wasm_has_stale_abi "$work/abi.wasm" 18; then
     echo "ERROR: stale-ABI predicate accepted an artifact after decoder failure" >&2
     exit 1

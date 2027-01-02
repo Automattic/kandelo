@@ -49,7 +49,7 @@ kandelo_package_load_source_metadata "$RECIPE_DIR"
 kandelo_package_prepare_build_roots "$RECIPE_DIR" wasm32
 # Per-run scratch (tarball, install DESTDIR, sdl2-config shim): inside the
 # resolver work root when there is one, else a unique TMPDIR directory.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     WORK_DIR="$(mktemp -d "$KANDELO_PACKAGE_WORK_DIR/kandelo-scummvm.XXXXXX")"
 else
     WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-scummvm.XXXXXX")"
@@ -59,34 +59,34 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-SCUMMVM_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?resolver did not provide the direct sdl2 dependency}"
-LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?resolver did not provide the direct libdrm dependency}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?resolver did not provide the direct libwayland dependency}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?resolver did not provide the direct libffi dependency}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?resolver did not provide the direct libxkbcommon dependency}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?resolver did not provide the direct zlib dependency}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?resolver did not provide the direct libpng dependency}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?resolver did not provide the direct freetype dependency}"
-LIBMAD_PREFIX="${WASM_POSIX_DEP_LIBMAD_DIR:?resolver did not provide the direct libmad dependency}"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?resolver did not provide the direct libcxx dependency}"
+SCUMMVM_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+SDL2_PREFIX="${KANDELO_DEP_SDL2_DIR:?resolver did not provide the direct sdl2 dependency}"
+LIBDRM_PREFIX="${KANDELO_DEP_LIBDRM_DIR:?resolver did not provide the direct libdrm dependency}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?resolver did not provide the direct libwayland dependency}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?resolver did not provide the direct libffi dependency}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?resolver did not provide the direct libxkbcommon dependency}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?resolver did not provide the direct zlib dependency}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?resolver did not provide the direct libpng dependency}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?resolver did not provide the direct freetype dependency}"
+LIBMAD_PREFIX="${KANDELO_DEP_LIBMAD_DIR:?resolver did not provide the direct libmad dependency}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:?resolver did not provide the direct libcxx dependency}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: scummvm currently supports only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-SYSROOT="$WASM_POSIX_SYSROOT"
-CC=wasm32posix-cc
-CXX=wasm32posix-c++
-AR=wasm32posix-ar
-RANLIB=wasm32posix-ranlib
-STRIP=wasm32posix-strip
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="$KANDELO_SYSROOT"
+CC=wasm32-kandelo-cc
+CXX=wasm32-kandelo-c++
+AR=wasm32-kandelo-ar
+RANLIB=wasm32-kandelo-ranlib
+STRIP=wasm32-kandelo-strip
 for tool in "$CC" "$CXX" "$AR" "$RANLIB" "$STRIP" \
     make patch curl tar shasum; do
     command -v "$tool" >/dev/null || {
@@ -116,11 +116,11 @@ test -f "$LIBCXX_PREFIX/lib/libc++.a"
 # every package build and must hold no symlink (same pattern as
 # build-mariadb.sh). A direct invocation has no resolver work dir and
 # indexes the artifacts into the worktree sysroot instead.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     SYSROOT="$(
         kandelo_package_prepare_private_sysroot scummvm "$SYSROOT" libcxx
     )"
-    export WASM_POSIX_SYSROOT="$SYSROOT"
+    export KANDELO_SYSROOT="$SYSROOT"
 fi
 
 mkdir -p "$SYSROOT/lib" "$SYSROOT/include/c++"
@@ -239,7 +239,7 @@ echo "==> Configuring ScummVM (engine plugins, GLES2, SDL2 backend)..."
     PKG_CONFIG_PATH= \
     PKG_CONFIG_LIBDIR="$FREETYPE_PREFIX/lib/pkgconfig:$LIBPNG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
     ./configure \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --backend=sdl \
         --with-sdl-prefix="$SDL_SHIM_PREFIX" \
         --disable-all-engines \
@@ -283,7 +283,7 @@ scummvm_make() {
 # the resolver's list names (docs/package-management.md, "Run-time side
 # modules"). The sdl2-config shim above does not carry sdl2.pc's flags.
 RUNTIME_LIBRARY_EXPORTS="$(awk '{ printf "-Wl,-u,%s -Wl,--export=%s ", $0, $0 }' \
-    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")"
+    "${KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")"
 
 echo "==> Compiling ScummVM..."
 EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
@@ -303,7 +303,7 @@ scummvm_make
 # resolver's xtask: building one here would compile its host C
 # dependencies with this recipe's Wasm compiler settings.
 missing_plugin_imports() {
-    "${WASM_POSIX_XTASK_BIN:?the resolver did not provide its xtask}" \
+    "${KANDELO_XTASK_BIN:?the resolver did not provide its xtask}" \
         side-module-imports --missing "$SRC_DIR/scummvm" "$SRC_DIR"/plugins/*.so
 }
 MISSING="$(missing_plugin_imports)"

@@ -3,8 +3,8 @@
 use wasm_artifact::fork_contract::describe_facts_fork_contract_failures;
 use wasm_artifact::loading::{CONTRACT_SECTION, Contract, Role, boundaries, contract, refusals, refuses_libraries, role};
 use wasm_artifact::{ArtifactFacts, read_artifact_facts};
-use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
+use kandelo_program_abi::abi;
+use kandelo_program_abi::program_extensions::fork_resume_v1 as fork_resume;
 
 fn facts(body: &str) -> ArtifactFacts {
     read_artifact_facts(&wat::parse_str(format!("(module {body})")).unwrap()).unwrap()
@@ -142,7 +142,7 @@ fn a_wrong_claim_of_capabilities_is_refused() {
 fn an_instrumented_library_must_be_whole_and_current() {
     let stubs: String = abi::KANDELO_FORK_REQUIRED_EXPORTS.iter()
         .map(|required| format!(r#"(func (export "{}"))"#, required.name)).collect();
-    let host = wasm_posix_program_abi::ABI_VERSION;
+    let host = kandelo_program_abi::ABI_VERSION;
     let frames = format!(r#"(import "{}" "{}" (func (param i32))) {stubs}"#, fork_resume::MODULE, fork_resume::FRAME_COMMIT);
     let safe = claims(abi::KANDELO_FORK_CAP_REQUIRED_FLAGS, &frames);
     for (body, declared, why) in [

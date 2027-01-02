@@ -45,7 +45,7 @@ fn frozen_plan_repeats_and_does_not_claim_production_certification() {
     }
     assert_eq!(
         output
-            .custom_data(wasm_posix_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
+            .custom_data(kandelo_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
             .count(),
         0
     );

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build msmtpd, the minimal SMTP server shipped with msmtp, for wasm32-posix.
+# Build msmtpd, the minimal SMTP server shipped with msmtp, for wasm32-kandelo.
 # The WordPress demo runs it as a local SMTP capture service and supplies a
 # shell delivery command that writes each accepted message into the VFS.
 set -euo pipefail
@@ -9,9 +9,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -24,9 +24,9 @@ OUT="$BIN_DIR/msmtpd.wasm"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # There used to be a standalone-only reuse guard here: if "$OUT" existed,
@@ -45,8 +45,8 @@ fi
 # build closure. A package script deciding for itself that its own output is
 # still good cannot see that a tool upstream of it changed.
 
-if ! command -v wasm32posix-cc >/dev/null 2>&1; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc >/dev/null 2>&1; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -75,7 +75,7 @@ EOF
 
 echo "==> Building msmtpd..."
 mkdir -p "$BIN_DIR"
-wasm32posix-cc \
+wasm32-kandelo-cc \
     -O2 \
     -DHAVE_CONFIG_H \
     -I. \

@@ -537,7 +537,7 @@ describe("fork_instrument_coverage / F-* boundaries and Wasm-GC", () => {
     ["F-02", "programs/f_02_ucontext_makeswap.c", /undefined symbol: (makecontext|swapcontext|getcontext)/],
   ])("%s ucontext boundary: the program does not link", (_id, rel, symbol) => {
     const out = join(mkdtempSync(join(tmpdir(), "ucontext-boundary-")), "t.wasm");
-    const r = spawnSync(join(repoRoot, "sdk/bin/wasm32posix-cc"),
+    const r = spawnSync(join(repoRoot, "sdk/bin/wasm32-kandelo-cc"),
       [join(repoRoot, rel), "-o", out], { encoding: "utf8" });
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(symbol);
@@ -549,7 +549,7 @@ describe("fork_instrument_coverage / F-* boundaries and Wasm-GC", () => {
   // with a diagnostic and SIGABRT rather than running on.
   it("F-02 ucontext opt-in: links, then aborts at the first ucontext call", async () => {
     const out = join(mkdtempSync(join(tmpdir(), "ucontext-optin-")), "t.wasm");
-    const link = spawnSync(join(repoRoot, "sdk/bin/wasm32posix-cc"),
+    const link = spawnSync(join(repoRoot, "sdk/bin/wasm32-kandelo-cc"),
       [join(repoRoot, "programs/f_02_ucontext_makeswap.c"), "-o", out,
         "-lkandelo-ucontext-unsupported"], { encoding: "utf8" });
     expect(link.stderr).toBe("");

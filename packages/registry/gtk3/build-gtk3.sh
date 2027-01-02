@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build GTK 3.24.34 (libgdk-3.a + libgtk-3.a) for wasm32-posix-kernel.
+# Build GTK 3.24.34 (libgdk-3.a + libgtk-3.a) for Kandelo.
 #
 # 3.24.34 is the last autotools release (3.24.35 moved to meson), so
 # the port rides the standard configure cross-compile pattern. Wayland
@@ -18,25 +18,25 @@
 # `cargo xtask build-deps resolve gtk3`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR                    # install prefix
-#     WASM_POSIX_DEP_VERSION                    # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL                 # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256              # expected sha256
-#     WASM_POSIX_DEP_GLIB_DIR                   # resolved glib prefix
-#     WASM_POSIX_DEP_ATK_DIR                    # resolved atk prefix
-#     WASM_POSIX_DEP_PANGO_DIR                  # resolved pango prefix
-#     WASM_POSIX_DEP_CAIRO_DIR                  # resolved cairo prefix
-#     WASM_POSIX_DEP_GDK_PIXBUF_DIR             # resolved gdk-pixbuf prefix
-#     WASM_POSIX_DEP_LIBEPOXY_DIR               # resolved libepoxy prefix
-#     WASM_POSIX_DEP_FRIBIDI_DIR                # resolved fribidi prefix
-#     WASM_POSIX_DEP_HARFBUZZ_DIR               # resolved harfbuzz prefix
-#     WASM_POSIX_DEP_FONTCONFIG_DIR             # resolved fontconfig prefix
-#     WASM_POSIX_DEP_FREETYPE_DIR               # resolved freetype prefix
-#     WASM_POSIX_DEP_PIXMAN_DIR                 # resolved pixman prefix
-#     WASM_POSIX_DEP_LIBPNG_DIR                 # resolved libpng prefix
-#     WASM_POSIX_DEP_LIBWAYLAND_DIR             # resolved libwayland prefix
-#     WASM_POSIX_DEP_LIBXKBCOMMON_DIR           # resolved libxkbcommon prefix
-#     WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR  # resolved wayland-protocols prefix
+#     KANDELO_DEP_OUT_DIR                    # install prefix
+#     KANDELO_DEP_VERSION                    # upstream version
+#     KANDELO_DEP_SOURCE_URL                 # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256              # expected sha256
+#     KANDELO_DEP_GLIB_DIR                   # resolved glib prefix
+#     KANDELO_DEP_ATK_DIR                    # resolved atk prefix
+#     KANDELO_DEP_PANGO_DIR                  # resolved pango prefix
+#     KANDELO_DEP_CAIRO_DIR                  # resolved cairo prefix
+#     KANDELO_DEP_GDK_PIXBUF_DIR             # resolved gdk-pixbuf prefix
+#     KANDELO_DEP_LIBEPOXY_DIR               # resolved libepoxy prefix
+#     KANDELO_DEP_FRIBIDI_DIR                # resolved fribidi prefix
+#     KANDELO_DEP_HARFBUZZ_DIR               # resolved harfbuzz prefix
+#     KANDELO_DEP_FONTCONFIG_DIR             # resolved fontconfig prefix
+#     KANDELO_DEP_FREETYPE_DIR               # resolved freetype prefix
+#     KANDELO_DEP_PIXMAN_DIR                 # resolved pixman prefix
+#     KANDELO_DEP_LIBPNG_DIR                 # resolved libpng prefix
+#     KANDELO_DEP_LIBWAYLAND_DIR             # resolved libwayland prefix
+#     KANDELO_DEP_LIBXKBCOMMON_DIR           # resolved libxkbcommon prefix
+#     KANDELO_DEP_WAYLAND_PROTOCOLS_DIR  # resolved wayland-protocols prefix
 
 set -euo pipefail
 
@@ -52,43 +52,43 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/gtk3-src"
 
-GTK3_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/gtk3-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+GTK3_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/gtk3-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/gtk3-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve gtk3)}"
-ATK_PREFIX="${WASM_POSIX_DEP_ATK_DIR:?WASM_POSIX_DEP_ATK_DIR not set}"
-PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set}"
-CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
-GDK_PIXBUF_PREFIX="${WASM_POSIX_DEP_GDK_PIXBUF_DIR:?WASM_POSIX_DEP_GDK_PIXBUF_DIR not set}"
-LIBEPOXY_PREFIX="${WASM_POSIX_DEP_LIBEPOXY_DIR:?WASM_POSIX_DEP_LIBEPOXY_DIR not set}"
-FRIBIDI_PREFIX="${WASM_POSIX_DEP_FRIBIDI_DIR:?WASM_POSIX_DEP_FRIBIDI_DIR not set}"
-HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?WASM_POSIX_DEP_LIBCXX_DIR not set}"
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-WAYLAND_PROTOCOLS_PREFIX="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve gtk3)}"
+ATK_PREFIX="${KANDELO_DEP_ATK_DIR:?KANDELO_DEP_ATK_DIR not set}"
+PANGO_PREFIX="${KANDELO_DEP_PANGO_DIR:?KANDELO_DEP_PANGO_DIR not set}"
+CAIRO_PREFIX="${KANDELO_DEP_CAIRO_DIR:?KANDELO_DEP_CAIRO_DIR not set}"
+GDK_PIXBUF_PREFIX="${KANDELO_DEP_GDK_PIXBUF_DIR:?KANDELO_DEP_GDK_PIXBUF_DIR not set}"
+LIBEPOXY_PREFIX="${KANDELO_DEP_LIBEPOXY_DIR:?KANDELO_DEP_LIBEPOXY_DIR not set}"
+FRIBIDI_PREFIX="${KANDELO_DEP_FRIBIDI_DIR:?KANDELO_DEP_FRIBIDI_DIR not set}"
+HARFBUZZ_PREFIX="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+PIXMAN_PREFIX="${KANDELO_DEP_PIXMAN_DIR:?KANDELO_DEP_PIXMAN_DIR not set}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:?KANDELO_DEP_LIBCXX_DIR not set}"
+LIBICONV_PREFIX="${KANDELO_DEP_LIBICONV_DIR:?KANDELO_DEP_LIBICONV_DIR not set}"
+WAYLAND_PROTOCOLS_PREFIX="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set}"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified gtk+ $GTK3_VERSION source..."
     kandelo_package_stage_verified_source gtk3 "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # Signal handlers connected with fewer arguments than the signal
     # (default_display_notify_cb, display_opened_cb, display_closed_cb)
@@ -119,7 +119,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: gtk3 resolver output directory must start empty" >&2
         exit 1
@@ -145,7 +145,7 @@ prefix=/usr/share
 domains=iso_639-2 iso_3166-1
 
 Name: iso-codes
-Description: ISO code lists stub for wasm32-posix-kernel (no data)
+Description: ISO code lists stub for Kandelo (no data)
 Version: 4.16.0
 EOF
 
@@ -164,7 +164,7 @@ PC_PATH="$PC_PATH:$WAYLAND_PROTOCOLS_PREFIX/share/pkgconfig"
 # list every link dependency as a public Requires (zlib, pixman,
 # libxml2 via fontconfig, ...). pkg-config needs the whole closure,
 # which the resolver composes.
-PC_PATH="$PC_PATH:${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set}"
+PC_PATH="$PC_PATH:${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set}"
 
 echo "==> Configuring gtk+ for wasm32..."
 (
@@ -193,7 +193,7 @@ echo "==> Configuring gtk+ for wasm32..."
     PKG_CONFIG_PATH="$PC_PATH" \
     GLIB_COMPILE_RESOURCES="$(command -v glib-compile-resources)" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
@@ -211,9 +211,9 @@ echo "==> Configuring gtk+ for wasm32..."
         --disable-gtk-doc \
         --enable-man=no \
         --disable-nls \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building gdk..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C gdk

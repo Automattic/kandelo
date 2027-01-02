@@ -2,5 +2,5 @@
 #include "abi_constants.h"
 
 __attribute__((export_name("__abi_version"))) unsigned __abi_version(void) {
-    return WASM_POSIX_ABI_VERSION;
+    return KANDELO_ABI_VERSION;
 }

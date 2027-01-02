@@ -22,9 +22,9 @@ source sdk/d/lib.sh
 : "${KANDELO_D_LLVM_PREFIX:?Set this to the optional d-llvm flake package}"
 llvm_prefix="$(cd "$KANDELO_D_LLVM_PREFIX" && pwd)"
 kandelo_d_require_llvm "$llvm_prefix/bin/llvm-config"
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot guest-d "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_DEP_LIBCXX_DIR="$libcxx"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot guest-d "$REPO_ROOT/sysroot" libcxx)"
 
 # The resolver stages the pinned llvm-project source, as it does for the
 # ldc package.

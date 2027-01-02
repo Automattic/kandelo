@@ -1097,19 +1097,19 @@ async function withSourceOnlyRoot<T>(
   root: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const previousPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
-  const previousRoot = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
-  process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
-  process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = root;
+  const previousPolicy = process.env.KANDELO_RESOLUTION_POLICY;
+  const previousRoot = process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
+  process.env.KANDELO_RESOLUTION_POLICY = "source-only-v1";
+  process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = root;
   try {
     return await run();
   } finally {
     if (previousPolicy === undefined)
-      delete process.env.WASM_POSIX_RESOLUTION_POLICY;
-    else process.env.WASM_POSIX_RESOLUTION_POLICY = previousPolicy;
+      delete process.env.KANDELO_RESOLUTION_POLICY;
+    else process.env.KANDELO_RESOLUTION_POLICY = previousPolicy;
     if (previousRoot === undefined)
-      delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
-    else process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = previousRoot;
+      delete process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT;
+    else process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = previousRoot;
   }
 }
 

@@ -49,7 +49,7 @@ AssertionError: Stale package resolver literals:
  FAIL  ../tests/package-system/sdl-dsp-packages.test.ts > SDL_mixer playwave /dev/dsp integration fixture > pins the official SDL_mixer 2.8.2 source and SDL2 dependency
 AssertionError: expected 'kind = "program"\nname = "sdl2-mixer-…' to contain 'depends_on = ["sdl2@2.32.10", "libway…'
  FAIL  ../tests/package-system/sdl-dsp-packages.test.ts > SDL_mixer playwave /dev/dsp integration fixture > builds unmodified upstream playwave with only WAVE support
-AssertionError: expected '#!/usr/bin/env bash\n# Build the upst…' to contain 'WASM_POSIX_DEP_SDL2_DIR'
+AssertionError: expected '#!/usr/bin/env bash\n# Build the upst…' to contain 'KANDELO_DEP_SDL2_DIR'
  FAIL  ../web-libs/kandelo-session/test/demo-config.test.ts > tracked demo-config sources > declares every tracked source
 AssertionError: expected 10 to be 9 // Object.is equality
  FAIL  ../web-libs/kandelo-session/test/gallery-roster.test.ts > parseGalleryRoster > parses the tracked gallery-roster.json in its curated order

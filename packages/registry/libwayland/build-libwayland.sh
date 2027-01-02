@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build libwayland (libwayland-client.a + libwayland-server.a) for
-# wasm32-posix-kernel, pinned to wayland 1.26.0.
+# Kandelo, pinned to wayland 1.26.0.
 #
 # We bypass upstream's meson build: it runs host-side feature probes that
 # misreport against the wasm sysroot (e.g. it would detect macOS-only
@@ -21,12 +21,12 @@
 # When invoked via `cargo xtask build-deps resolve libwayland`, the resolver
 # builds the deps first and sets:
 #
-#     WASM_POSIX_DEP_OUT_DIR                     # install prefix (lib/ + include/)
-#     WASM_POSIX_DEP_VERSION                     # upstream version (1.26.0)
-#     WASM_POSIX_DEP_SOURCE_URL                  # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256               # expected sha256
-#     WASM_POSIX_DEP_LIBFFI_DIR                  # libffi shim prefix (ffi.h)
-#     WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR   # wayland-protocols prefix (linux-dmabuf XML)
+#     KANDELO_DEP_OUT_DIR                     # install prefix (lib/ + include/)
+#     KANDELO_DEP_VERSION                     # upstream version (1.26.0)
+#     KANDELO_DEP_SOURCE_URL                  # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256               # expected sha256
+#     KANDELO_DEP_LIBFFI_DIR                  # libffi shim prefix (ffi.h)
+#     KANDELO_DEP_WAYLAND_PROTOCOLS_DIR   # wayland-protocols prefix (linux-dmabuf XML)
 
 set -euo pipefail
 
@@ -40,16 +40,16 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/wayland-src"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$WORK_DIR/.kandelo-libwayland-source"
 
-WL_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libwayland-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+WL_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libwayland-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # --- Toolchain + deps ---------------------------------------------------
-for tool in wasm32posix-cc wasm32posix-ar wayland-scanner; do
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar wayland-scanner; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh (provides the" >&2
         echo "       wasm toolchain + wayland-scanner from flake.nix)." >&2
@@ -57,9 +57,9 @@ for tool in wasm32posix-cc wasm32posix-ar wayland-scanner; do
     fi
 done
 
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set (invoke via cargo xtask build-deps resolve libwayland)}"
-PROTO_SRC="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set (invoke via cargo xtask build-deps resolve libwayland)}"
-LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?resolver did not provide the direct libdrm dependency}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set (invoke via cargo xtask build-deps resolve libwayland)}"
+PROTO_SRC="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set (invoke via cargo xtask build-deps resolve libwayland)}"
+LIBDRM_PREFIX="${KANDELO_DEP_LIBDRM_DIR:?resolver did not provide the direct libdrm dependency}"
 test -f "$LIBDRM_PREFIX/include/drm/drm_fourcc.h"
 
 if [ ! -f "$LIBFFI_PREFIX/include/ffi.h" ]; then
@@ -88,7 +88,7 @@ fi
 BUILD_DIR="$WORK_DIR/wayland-build"
 rm -rf "$BUILD_DIR"
 # Empty the output prefix rather than replacing it: the resolver owns
-# WASM_POSIX_DEP_OUT_DIR and records its inode identity, so an rm -rf +
+# KANDELO_DEP_OUT_DIR and records its inode identity, so an rm -rf +
 # mkdir of the directory ITSELF makes the publish step reject the build
 # ("build stage changed identity and was preserved").
 mkdir -p "$INSTALL_DIR"
@@ -141,7 +141,7 @@ compile() {
     local obj="$BUILD_DIR/$(basename "$tu" .c).o"
     # Progress to stderr so command substitution captures only the obj path.
     echo "    $(basename "$tu")" >&2
-    wasm32posix-cc -c "${CFLAGS[@]}" "$WLSRC/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$WLSRC/$tu" -o "$obj"
     echo "$obj"
 }
 
@@ -156,7 +156,7 @@ cat > "$UTIL_WRAPPER" <<EOF
 #include "$REPO_ROOT/libc/glue/wayland-owned-log.inc"
 EOF
 UTIL_OBJ="$BUILD_DIR/wayland-util.o"
-wasm32posix-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$UTIL_WRAPPER" -o "$UTIL_OBJ"
+wasm32-kandelo-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$UTIL_WRAPPER" -o "$UTIL_OBJ"
 # The shared TU retains original server callbacks when no client context is
 # active; only actual client user-return sites use the owning continuation.
 CONNECTION_WRAPPER="$BUILD_DIR/wayland-connection-owned.c"
@@ -165,7 +165,7 @@ cat > "$CONNECTION_WRAPPER" <<EOF
 #include "$WLSRC/connection.c"
 EOF
 CONN_OBJ="$BUILD_DIR/connection.o"
-wasm32posix-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$CONNECTION_WRAPPER" -o "$CONN_OBJ"
+wasm32-kandelo-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$CONNECTION_WRAPPER" -o "$CONN_OBJ"
 OS_OBJ="$(compile wayland-os.c)"
 PROTO_OBJ="$(compile wayland-protocol.c)"
 SHARED_OBJS=("$UTIL_OBJ" "$CONN_OBJ" "$OS_OBJ" "$PROTO_OBJ")
@@ -190,7 +190,7 @@ cat > "$CLIENT_WRAPPER" <<EOF
 #include "$REPO_ROOT/libc/glue/wayland-client-raw-entry.inc"
 EOF
 CLIENT_OBJ="$BUILD_DIR/wayland-client.o"
-wasm32posix-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$CLIENT_WRAPPER" -o "$CLIENT_OBJ"
+wasm32-kandelo-cc -c "${CFLAGS[@]}" -I"$REPO_ROOT/libc/glue" "$CLIENT_WRAPPER" -o "$CLIENT_OBJ"
 
 echo "==> Compiling server TUs..."
 SERVER_MAIN_OBJ="$(compile wayland-server.c)"
@@ -198,9 +198,9 @@ SHM_OBJ="$(compile wayland-shm.c)"
 LOOP_OBJ="$(compile event-loop.c)"
 
 echo "==> Archiving libwayland-client.a + libwayland-server.a..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libwayland-client.a" \
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libwayland-client.a" \
     "${SHARED_OBJS[@]}" "$CLIENT_OBJ"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libwayland-server.a" \
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libwayland-server.a" \
     "${SHARED_OBJS[@]}" "$SERVER_MAIN_OBJ" "$SHM_OBJ" "$LOOP_OBJ"
 
 # --- libwayland-cursor.a (step 12b) -------------------------------------
@@ -228,10 +228,10 @@ CURSOR_OBJS=()
 for tu in wayland-cursor.c os-compatibility.c xcursor.c; do
     echo "    cursor/$tu" >&2
     obj="$BUILD_DIR/cursor-$(basename "$tu" .c).o"
-    wasm32posix-cc -c "${CURSOR_CFLAGS[@]}" "$CURSOR_SRC/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CURSOR_CFLAGS[@]}" "$CURSOR_SRC/$tu" -o "$obj"
     CURSOR_OBJS+=("$obj")
 done
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libwayland-cursor.a" "${CURSOR_OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libwayland-cursor.a" "${CURSOR_OBJS[@]}"
 
 # --- libwayland-egl.a ----------------------------------------------------
 # The wl_egl_window shim wayland-egl.pc advertises (libc/glue/
@@ -254,9 +254,9 @@ EGL_CFLAGS=(
     "-I$GLUE_DIR/wayland-egl-include"
     "-I$LIBDRM_PREFIX/include"
 )
-wasm32posix-cc -c "${EGL_CFLAGS[@]}" "$GLUE_DIR/libwayland-egl.c" -o "$BUILD_DIR/libwayland-egl.o"
-wasm32posix-cc -c "${EGL_CFLAGS[@]}" "$EGL_GEN/linux-dmabuf-v1-protocol.c" -o "$BUILD_DIR/linux-dmabuf-v1-protocol.o"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libwayland-egl.a" \
+wasm32-kandelo-cc -c "${EGL_CFLAGS[@]}" "$GLUE_DIR/libwayland-egl.c" -o "$BUILD_DIR/libwayland-egl.o"
+wasm32-kandelo-cc -c "${EGL_CFLAGS[@]}" "$EGL_GEN/linux-dmabuf-v1-protocol.c" -o "$BUILD_DIR/linux-dmabuf-v1-protocol.o"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libwayland-egl.a" \
     "$BUILD_DIR/libwayland-egl.o" "$BUILD_DIR/linux-dmabuf-v1-protocol.o"
 
 # --- Install public headers --------------------------------------------
@@ -293,7 +293,7 @@ cp "$WAYLAND_XML" "$INSTALL_DIR/share/wayland/wayland.xml"
 #               wayland-egl wayland-cursor egl 'xkbcommon >= 0.5.0'
 # (configure.ac CheckWayland ~line 1742). We ship the wayland-* modules
 # here; xkbcommon.pc comes from libxkbcommon and egl.pc from the sdl2
-# build (our libEGL stub). The wasm32posix-pkg-config wrapper reads these
+# build (our libEGL stub). The wasm32-kandelo-pkg-config wrapper reads these
 # via PKG_CONFIG_PATH (kandelo cache paths are kept; host .pc filtered).
 # wayland_scanner is a bare name so SDL's generated Makefile resolves it
 # off PATH in the dev shell (matching the host wayland-scanner we used).

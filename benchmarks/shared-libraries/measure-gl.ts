@@ -49,7 +49,7 @@ function memoryFiles(files: (variant: Variant) => Record<string, string>): Recor
       const ordinary = join(work, `${variant}-${n}.wasm`), grouped = `${ordinary}.grouped`;
       writeFileSync(ordinary, numbered(program, n));
       // The host accepts a grouped build only of the exact program.
-      execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [ordinary, "-o", grouped], { stdio: "pipe" });
+      execFileSync(join(root, "sdk/bin/wasm32-kandelo-shared-memory"), [ordinary, "-o", grouped], { stdio: "pipe" });
       all[`/bin/${variant}-${n}`] = ordinary;
       all[sharedMemoryProgramPath(createHash("sha256").update(readFileSync(ordinary)).digest("hex"))] = grouped;
     }

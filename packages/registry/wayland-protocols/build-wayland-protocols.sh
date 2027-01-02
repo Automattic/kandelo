@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
 # Install wayland-protocols (protocol XML, enum headers, .pc) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # wayland-protocols is meson-only and data-only: project() names no
 # language, so nothing is compiled for the target. The build still runs
-# through the SDK cross file (sdk/meson/wasm32posix.ini) like every meson
+# through the SDK cross file (sdk/meson/wasm32-kandelo.ini) like every meson
 # package. Upstream generates include/wayland-protocols/*-enum.h with the
 # build machine's wayland-scanner, found by a native
 # dependency('wayland-scanner').
@@ -15,10 +15,10 @@
 # `cargo xtask build-deps resolve wayland-protocols`, env vars are set by
 # the resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -29,13 +29,13 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/wayland-protocols-src"
 
-WP_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/wayland-protocols-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+WP_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/wayland-protocols-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/wayland-protocols-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
 # In a cross build meson resolves native dependencies with the build
 # machine's pkg-config and build.pkg_config_path, not PKG_CONFIG_PATH.
@@ -53,7 +53,7 @@ SCANNER_PC_DIR="$(pkg-config --variable=pcfiledir wayland-scanner)" || {
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified wayland-protocols $WP_VERSION source..."
     kandelo_package_stage_verified_source wayland-protocols "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -61,7 +61,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: wayland-protocols resolver output directory must start empty" >&2
         exit 1

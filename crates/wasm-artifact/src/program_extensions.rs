@@ -2,7 +2,7 @@
 use crate::facts::{ArtifactFacts, DescriptorKind, ValueType};
 use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
-use wasm_posix_program_abi::program_extensions::{
+use kandelo_program_abi::program_extensions::{
     clock_v1 as clock, extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v2 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
@@ -42,13 +42,13 @@ pub fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
 fn claims_on_demand_resume(facts: &ArtifactFacts) -> bool {
     facts.fork_capabilities.iter().any(|section| {
         section.get(1).is_some_and(|flags| {
-            flags & wasm_posix_program_abi::abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME != 0
+            flags & kandelo_program_abi::abi::KANDELO_FORK_CAP_ON_DEMAND_RESUME != 0
         })
     })
 }
 
 fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
-    use wasm_posix_program_abi::abi;
+    use kandelo_program_abi::abi;
     if !claims_on_demand_resume(facts) {
         failures.push(format!(
             "{} requires the {} capability bit 0x{:02x}",
@@ -117,7 +117,7 @@ fn describe_fork_functions_failures(facts: &ArtifactFacts, failures: &mut Vec<St
 
 /// What generated resume code needs of a program that declares `module`.
 fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &mut Vec<String>) {
-    use wasm_posix_program_abi::abi;
+    use kandelo_program_abi::abi;
     for section in [
         abi::KANDELO_FORK_RESUME_HEADER_SECTION,
         abi::KANDELO_FORK_RESUME_MAP_SECTION,
@@ -228,9 +228,9 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
         {
             continue;
         }
-        let group = wasm_posix_program_abi::program_extensions::memory_group_v3::MODULE;
+        let group = kandelo_program_abi::program_extensions::memory_group_v3::MODULE;
         if import.module == group && supported.contains(&group) {
-            if import.name != wasm_posix_program_abi::program_extensions::memory_group_v3::IMPORT
+            if import.name != kandelo_program_abi::program_extensions::memory_group_v3::IMPORT
                 || import.kind != DescriptorKind::Memory
                 || facts.memory_pointer_widths.as_slice() != [4]
             {
@@ -360,7 +360,7 @@ mod tests {
     fn extensions_are_explicit_and_do_not_change_base_admission() {
         let plain = read_artifact_facts(&wat::parse_str("(module)").unwrap()).unwrap();
         assert!(describe_failures(&plain, &[]).is_empty());
-        for ((module, name), wide) in wasm_posix_program_abi::program_extensions::EXTENSIONS
+        for ((module, name), wide) in kandelo_program_abi::program_extensions::EXTENSIONS
             .iter().copied()
             .flat_map(|extension| [(extension, false), (extension, true)])
         {
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn continuation_resume_needs_no_fork_surface() {
-        use wasm_posix_program_abi::abi;
+        use kandelo_program_abi::abi;
         let (module, name) = (continuation_resume::MODULE, continuation_resume::SITES);
         let import = format!(r#"(import "{module}" "{name}" (func (param i32 i32 i32) (result i32)))"#);
         let header = format!(r#"(@custom "{}" "\00")"#, abi::KANDELO_FORK_RESUME_HEADER_SECTION);
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn fork_resume_extension_is_declared_whole() {
-        use wasm_posix_program_abi::abi;
+        use kandelo_program_abi::abi;
         let module = fork_resume::MODULE;
         let imports = format!(
             r#"(import "{module}" "{}" (func (param i32) (result i32)))

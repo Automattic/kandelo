@@ -1,7 +1,7 @@
 //! Where the bytes of a file that is not in the image come from.
 use super::{DEFERRED_FILE, Key, KifsNamespace, MAX_VALUE_BYTES, PositionedStorage};
 use crate::{IoBuffer, sdef};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const HEADER_BYTES: usize = 48;
 

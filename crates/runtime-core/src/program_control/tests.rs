@@ -4,7 +4,7 @@ use super::launching_tests::NoLaunches;
 use super::*;
 use alloc::{vec, vec::Vec};
 use std::collections::{BTreeMap, HashSet};
-use wasm_posix_shared::program_control::{RECORD_BYTES, detach, drop, outcome};
+use kandelo_shared::program_control::{RECORD_BYTES, detach, drop, outcome};
 
 const PID: u32 = 7;
 const THREADS: [u32; 2] = [8, 9];

@@ -49,7 +49,7 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     writeGroupHolder(fs);

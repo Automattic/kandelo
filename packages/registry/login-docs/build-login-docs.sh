@@ -11,7 +11,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
-OWNER="${WASM_POSIX_DEP_LOGIN_DIR:?login dependency dir required}"
+OWNER="${KANDELO_DEP_LOGIN_DIR:?login dependency dir required}"
 
 kandelo_man_pages_own_commands --native login-docs login 0.1.0 \
     login.1="$OWNER/login.wasm"

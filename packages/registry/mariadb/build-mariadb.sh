@@ -17,19 +17,19 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-MARIADB_VERSION="$WASM_POSIX_DEP_VERSION"
+MARIADB_VERSION="$KANDELO_DEP_VERSION"
 # Worktree-local SDK on PATH (no global npm link required).
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-# Default to xtask resolver's WASM_POSIX_DEP_TARGET_ARCH (set per
+# Default to xtask resolver's KANDELO_DEP_TARGET_ARCH (set per
 # manifest arch at build-deps time); fall back to wasm32 outside the
 # resolver. CLI flags override — useful for direct manual invocation.
 # Without this, `cargo xtask build-deps` for the wasm64 mariadb target
 # silently rebuilt wasm32 (env var ignored, no --wasm64 in argv) and
 # left mariadb-install-64/ empty, breaking the downstream
 # build-mariadb-vfs.sh wasm64 step.
-WASM_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+WASM_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --wasm32) WASM_ARCH="wasm32"; shift ;;
@@ -41,10 +41,10 @@ done
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots \
     "$SCRIPT_DIR/mariadb-work-$WASM_ARCH" "$WASM_ARCH"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/source"
     HOST_BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/host-build"
     CROSS_BUILD_BASE="$KANDELO_PACKAGE_WORK_DIR/cross-build"
@@ -62,7 +62,7 @@ if [ "$WASM_ARCH" = "wasm64" ]; then
     CROSS_BUILD_DIR="${CROSS_BUILD_BASE}-64"
     INSTALL_DIR="${INSTALL_BASE}-64"
     TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-wasm64-toolchain.cmake"
-    SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot64}"
+    SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot64}"
     # [RUNTIME-WORKAROUND: LLVM-WASM64-O2-TABLE-SIGNEXT-MISCOMPILE]
     # Suspected, observed with LLVM 21 and not re-tested on LLVM 23: the
     # wasm64 backend miscompiled sign extension of i32 to i64 in table
@@ -72,11 +72,11 @@ else
     CROSS_BUILD_DIR="$CROSS_BUILD_BASE"
     INSTALL_DIR="$INSTALL_BASE"
     TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake"
-    SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+    SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 fi
-export WASM_POSIX_SYSROOT="$SDK_SYSROOT"
+export KANDELO_SYSROOT="$SDK_SYSROOT"
 
-NPROC="${WASM_POSIX_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
+NPROC="${KANDELO_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 HOST_CC_COMMAND="${HOST_CC:-}"
 HOST_CXX_COMMAND="${HOST_CXX:-}"
 if [ -n "${NIX_CC_FOR_BUILD:-}" ]; then
@@ -117,7 +117,7 @@ host_helpers_ready() {
 # --- Verify prerequisites ---
 if [ ! -f "$SDK_SYSROOT/lib/libc.a" ]; then
     if [ "$WASM_ARCH" = "wasm64" ]; then
-        echo "ERROR: sysroot64 not found at $SDK_SYSROOT. Run: bash scripts/build-musl.sh --arch wasm64posix" >&2
+        echo "ERROR: sysroot64 not found at $SDK_SYSROOT. Run: bash scripts/build-musl.sh --arch wasm64-kandelo" >&2
     else
         echo "ERROR: sysroot not found at $SDK_SYSROOT. Run: bash scripts/build-musl.sh" >&2
     fi
@@ -144,7 +144,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified MariaDB $MARIADB_VERSION source..."
     kandelo_package_stage_verified_source mariadb "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     echo "==> Source extracted to $SRC_DIR"
 fi
@@ -250,7 +250,7 @@ resolve_dep() {
 }
 
 # --- Resolve libcxx via the dep cache, then project a private sysroot ---
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:-}"
 if [ -z "$LIBCXX_PREFIX" ]; then
     echo "==> Resolving libcxx via cargo xtask build-deps..."
     LIBCXX_PREFIX="$(resolve_dep libcxx)"
@@ -269,7 +269,7 @@ fi
 }
 
 # Resolve OpenSSL for the guest so CMake cannot select a native library.
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$OPENSSL_PREFIX" ]; then
     echo "==> Resolving openssl via cargo xtask build-deps..."
     OPENSSL_PREFIX="$(resolve_dep openssl)"
@@ -284,12 +284,12 @@ done
 # The resolver normally provides these variables. Export the same authority for
 # direct invocation after resolving its fallback so the shared helper can build
 # one mutable projection without changing the worktree SDK sysroot or cache.
-export WASM_POSIX_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
-export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
+export KANDELO_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
+export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot mariadb "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 echo "==> libcxx resolved at $LIBCXX_PREFIX (projected into $SYSROOT)"
 
@@ -331,7 +331,7 @@ cp -R "$TERMINFO_PREFIX/include/." "$SYSROOT/include/"
 cp -R "$TERMINFO_PREFIX/include/ncursesw/." "$SYSROOT/include/"
 cp "$TERMINFO_PREFIX/lib/libtinfow.a" "$SYSROOT/lib/"
 
-PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:-}"
+PCRE2_PREFIX="${KANDELO_DEP_PCRE2_DIR:-}"
 if [ -n "$PCRE2_PREFIX" ]; then
     for path in \
         "$PCRE2_PREFIX/lib/libpcre2-8.a" \
@@ -349,15 +349,15 @@ if [ -n "$PCRE2_PREFIX" ]; then
     cp "$PCRE2_PREFIX/include/pcre2posix.h" "$SYSROOT/include/"
     echo "==> PCRE2 installed to sysroot from bottle prefix $PCRE2_PREFIX"
 else
-    if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+    if [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
         PCRE2_SOURCE_DIR="$(kandelo_package_source_dependency_dir pcre2-source)"
     else
         # Preserve the legacy direct-build dependency spelling outside
         # SourceOnly; only the resolver-owned SourceOnly path is injective.
-        PCRE2_SOURCE_DIR="${WASM_POSIX_DEP_PCRE2_SOURCE_SRC_DIR:-}"
+        PCRE2_SOURCE_DIR="${KANDELO_DEP_PCRE2_SOURCE_SRC_DIR:-}"
     fi
     if [ -z "$PCRE2_SOURCE_DIR" ] &&
-        [ "${WASM_POSIX_RESOLUTION_POLICY:-}" != "source-only-v1" ]; then
+        [ "${KANDELO_RESOLUTION_POLICY:-}" != "source-only-v1" ]; then
         echo "==> Resolving pcre2-source via cargo xtask build-deps..."
         PCRE2_SOURCE_DIR="$(resolve_dep pcre2-source)"
     fi
@@ -413,8 +413,8 @@ cd "$CROSS_BUILD_DIR"
 # Disable DTrace so CMake does not select the build machine's dtrace.
 SOURCE_PREFIX_MAP="-ffile-prefix-map=$BUILD_STATE_ROOT=/usr/src/kandelo-build/mariadb"
 CROSS_CONFIGURE_LOG="$CROSS_BUILD_DIR/configure.log"
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-    cross_xtask="$WASM_POSIX_XTASK_BIN"
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+    cross_xtask="$KANDELO_XTASK_BIN"
 else
     xtask_host="$(rustc -vV | sed -n 's/^host: //p')"
     test -n "$xtask_host"
@@ -688,7 +688,7 @@ else
     echo "WARNING: mysql-test directory not found in source tree" >&2
 fi
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "${KANDELO_VFS_PRODUCT_SOURCE_ROLES:-}" ]; then
         echo "ERROR: sealed MariaDB builds must select source roles through MARIADB_VFS_SOURCE_ROLES" >&2
         exit 2
@@ -717,64 +717,64 @@ fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 
 # Only the test image installs the upstream QA client authentication module.
-mariadb_install_mirror="${WASM_POSIX_INSTALL_LOCAL_MIRROR:-1}"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+mariadb_install_mirror="${KANDELO_INSTALL_LOCAL_MIRROR:-1}"
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     mariadb_install_mirror=0
 fi
-WASM_POSIX_INSTALL_LOCAL_MIRROR="$mariadb_install_mirror" \
-    WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+KANDELO_INSTALL_LOCAL_MIRROR="$mariadb_install_mirror" \
+    KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
     install_local_binary mariadb "$CROSS_BUILD_DIR/tests/qa_auth_client.so" qa_auth_client.so
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadbd.wasm" mariadbd.wasm
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb.wasm" mariadb.wasm
     [ -f "$INSTALL_DIR/bin/mysqltest.wasm" ] && \
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-            WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-            WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+            KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
+            KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
     for utility in "${utility_targets[@]}"; do
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-            WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-            WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+            KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
+            KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
     done
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
     for system_table_source in "${system_table_sources[@]}"; do
         system_table="${system_table_source##*/}"
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-            WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+            KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
                 "$INSTALL_DIR/share/mysql/$system_table" \
                 "share/mysql/$system_table"
     done
 else
-    WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadbd.wasm" mariadbd.wasm
-    WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb.wasm" mariadb.wasm
     [ -f "$INSTALL_DIR/bin/mysqltest.wasm" ] && \
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
     for utility in "${utility_targets[@]}"; do
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
     done
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
     for system_table_source in "${system_table_sources[@]}"; do
         system_table="${system_table_source##*/}"
-        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        KANDELO_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
                 "$INSTALL_DIR/share/mysql/$system_table" \
                 "share/mysql/$system_table"

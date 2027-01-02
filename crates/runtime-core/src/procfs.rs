@@ -9,8 +9,8 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
+use kandelo_shared::{Errno, WasmStat};
 
 use crate::lock::{FileId, KernelFileKind};
 use crate::process::Process;
@@ -626,19 +626,19 @@ pub fn generate_comm(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
 }
 
 /// Linux's `TASK_COMM_LEN` less its terminator.
-pub const COMM_MAX_BYTES: usize = wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1;
+pub const COMM_MAX_BYTES: usize = kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1;
 
 fn comm_bytes(name: &[u8]) -> &[u8] { &name[..name.len().min(COMM_MAX_BYTES)] }
 
 /// The comm a successful exec of `path` gives a process, as Linux sets it
 /// from the exec'd filename (`__set_task_comm(kbasename(filename))`): the
 /// final component, truncated to 15 bytes, NUL-padded to the prctl size.
-pub fn comm_for_exec_path(path: &[u8]) -> [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize] {
+pub fn comm_for_exec_path(path: &[u8]) -> [u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize] {
     let base = match path.iter().rposition(|&b| b == b'/') {
         Some(slash) => &path[slash + 1..],
         None => path,
     };
-    let mut name = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+    let mut name = [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     let base = comm_bytes(base);
     name[..base.len()].copy_from_slice(base);
     name
@@ -698,7 +698,7 @@ enum NameColumn<'a> {
 /// and the program image (Wasm code is not in linear memory, and the data
 /// segment below the initial break is not recorded as a region).
 pub fn format_maps(proc: &Process, sysv_key: impl Fn(i32) -> Option<i32>) -> Result<crate::IoBuffer<u8>, Errno> {
-    use wasm_posix_shared::mmap::MAP_SHARED;
+    use kandelo_shared::mmap::MAP_SHARED;
 
     let mut lines = crate::IoBuffer::try_with_capacity(proc.memory.mappings().len().checked_add(1).ok_or(Errno::ENOMEM)?)?;
     for region in proc.memory.mappings() {
@@ -755,7 +755,7 @@ pub fn format_maps(proc: &Process, sysv_key: impl Fn(i32) -> Option<i32>) -> Res
         lines.push(MapsLine {
             start: layout.initial_brk as u64,
             end: (brk as u64).saturating_add(0xFFFF) & !0xFFFF,
-            prot: wasm_posix_shared::mmap::PROT_READ | wasm_posix_shared::mmap::PROT_WRITE,
+            prot: kandelo_shared::mmap::PROT_READ | kandelo_shared::mmap::PROT_WRITE,
             shared: false,
             offset: 0,
             dev: 0,
@@ -777,7 +777,7 @@ pub fn format_maps(proc: &Process, sysv_key: impl Fn(i32) -> Option<i32>) -> Res
 
 fn write_maps_line(buf: &mut crate::IoBuffer<u8>, line: &MapsLine, name_column: usize) -> Result<(), Errno> {
     use alloc::format;
-    use wasm_posix_shared::mmap::{PROT_EXEC, PROT_READ, PROT_WRITE};
+    use kandelo_shared::mmap::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
     let line_start = buf.len();
     let r = if line.prot & PROT_READ != 0 { 'r' } else { '-' };
@@ -1006,8 +1006,8 @@ pub fn procfs_open(
     host: Option<&mut dyn crate::process::HostIO>,
 ) -> Result<i32, Errno> {
     use crate::ofd::FileType;
-    use wasm_posix_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
-    use wasm_posix_shared::flags::{
+    use kandelo_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
+    use kandelo_shared::flags::{
         O_CLOEXEC, O_CLOFORK, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDWR, O_TRUNC, O_WRONLY,
     };
 
@@ -1579,7 +1579,7 @@ fn process_name(proc: &Process) -> &str {
         .thread_name
         .iter()
         .position(|&b| b == 0)
-        .unwrap_or(wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize);
+        .unwrap_or(kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize);
     if name_len > 0 {
         if let Ok(s) = core::str::from_utf8(&proc.thread_name[..name_len]) {
             if !s.is_empty() {
@@ -1988,7 +1988,7 @@ mod tests {
     fn sys_prctl_name(proc: &mut Process, name: &[u8]) {
         let mut buf = [0u8; 16];
         buf[..name.len()].copy_from_slice(name);
-        crate::syscalls::sys_prctl(proc, wasm_posix_shared::prctl::PR_SET_NAME, 0, &mut buf).unwrap();
+        crate::syscalls::sys_prctl(proc, kandelo_shared::prctl::PR_SET_NAME, 0, &mut buf).unwrap();
     }
 
     #[test]
@@ -2647,7 +2647,7 @@ mod tests {
 
     #[test]
     fn maps_reports_shared_and_private_from_the_mapping_flags() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(7);
         let private = proc.memory.mmap_anonymous(
             0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
@@ -2665,7 +2665,7 @@ mod tests {
 
     #[test]
     fn maps_formats_a_file_mapping_like_linux() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(7);
         let addr = proc.memory.mmap_anonymous(
             0, 0x30000, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS);
@@ -2691,7 +2691,7 @@ mod tests {
 
     #[test]
     fn maps_pads_a_wasm64_process_to_the_64_bit_column() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(7);
         proc.pointer_width = 8;
         let addr = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
@@ -2708,7 +2708,7 @@ mod tests {
 
     #[test]
     fn maps_moves_the_file_offset_with_a_trimmed_or_split_mapping() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(7);
         let addr = proc.memory.mmap_anonymous(
             0, 0x40000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
@@ -2738,7 +2738,7 @@ mod tests {
 
     #[test]
     fn maps_reports_a_sysv_attachment_as_a_shared_segment() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(7);
         // The host reserves a SysV attachment as private anonymous memory and
         // supplies the sharing itself; the attachment table is the authority.
@@ -2769,7 +2769,7 @@ mod tests {
 
     #[test]
     fn maps_inherits_file_mappings_across_fork() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut parent = Process::new(7);
         let addr = parent.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
         let file = alloc::rc::Rc::new(crate::memory::MappingFile {

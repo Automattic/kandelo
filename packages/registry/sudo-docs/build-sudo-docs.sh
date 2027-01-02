@@ -22,8 +22,8 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
-SDK_ROOT="$(cd "$(dirname "$(command -v wasm32posix-configure)")/.." && pwd)"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
+SDK_ROOT="$(cd "$(dirname "$(command -v wasm32-kandelo-configure)")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/packages/registry/sudo/configure.sh"
 

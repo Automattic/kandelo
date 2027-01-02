@@ -1,6 +1,6 @@
 /**
  * Kandelo exchange, host side: what the page writes and reads of the kernel's
- * records (`wasm_posix_shared::computer_request_wire::exchange`), and the cache
+ * records (`kandelo_shared::computer_request_wire::exchange`), and the cache
  * that serves the bytes of offered files to the kernel.
  *
  * The kernel reads an input's bytes on demand through

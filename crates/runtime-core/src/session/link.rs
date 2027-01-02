@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::wire::{Datagram, Endpoint};
 use super::{Cast, FrameKind, SessionComputer, Session};

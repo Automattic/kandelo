@@ -3,7 +3,7 @@
  * .wat test fixtures, and ensures the Playwright chromium browser is
  * installed before tests run.
  *
- * Uses wasm32posix-cc from the SDK for C, and wat2wasm (wabt) for WAT
+ * Uses wasm32-kandelo-cc from the SDK for C, and wat2wasm (wabt) for WAT
  * fixtures. C outputs are rebuilt unless their embedded content digest covers
  * the exact source, compiler wrapper/version, installed sysroot, and (where
  * used) instrumenter binary. The chromium check is a no-op when the binary is
@@ -328,7 +328,7 @@ function compileCTestProgram(
   options: readonly string[] = [],
 ): void {
   if (!forkInstrument) {
-    execFileSync("wasm32posix-cc", [src, ...options, "-o", out], {
+    execFileSync("wasm32-kandelo-cc", [src, ...options, "-o", out], {
       cwd: repoRoot,
       stdio: "pipe",
     });
@@ -337,7 +337,7 @@ function compileCTestProgram(
 
   const linked = `${out}.linked`;
   try {
-    execFileSync("wasm32posix-cc", [src, ...options, "-o", linked], {
+    execFileSync("wasm32-kandelo-cc", [src, ...options, "-o", linked], {
       cwd: repoRoot,
       stdio: "pipe",
     });
@@ -368,7 +368,7 @@ function fixtureBuildContract(
   });
   const inputs = sdkProgramBuildInputs(repoRoot, arch);
   if (forkInstrumented) {
-    const configuredTool = process.env.WASM_POSIX_FORK_INSTRUMENT;
+    const configuredTool = process.env.KANDELO_FORK_INSTRUMENT;
     const instrumenter = configuredTool
       ? configuredTool
       : join(repoRoot, "tools/bin/wasm-fork-instrument");
@@ -408,11 +408,11 @@ export async function setup() {
   // prepares it itself, and after a change to its Rust inputs (runtime-core,
   // shared, xtask) that release build takes over a minute inside whichever
   // test resolves first, past that test's timeout.
-  if (process.env.WASM_POSIX_XTASK_BIN === undefined) {
+  if (process.env.KANDELO_XTASK_BIN === undefined) {
     console.log("[global-setup] Preparing xtask...");
-    process.env.WASM_POSIX_XTASK_BIN = prepareXtask(repoRoot);
+    process.env.KANDELO_XTASK_BIN = prepareXtask(repoRoot);
   }
-  const preparedXtask = process.env.WASM_POSIX_XTASK_BIN;
+  const preparedXtask = process.env.KANDELO_XTASK_BIN;
   const hostTarget = preparedXtask ? undefined : execFileSync("rustc", ["-vV"], { encoding: "utf8" })
     .split(/\r?\n/)
     .find((line) => line.startsWith("host: "))
@@ -492,7 +492,7 @@ export async function setup() {
     if (!programFixtureNeedsRebuild(src, out, wasm64Contract)) continue;
 
     console.log(`[global-setup] Compiling ${cFile} (wasm64)...`);
-    execFileSync("wasm64posix-cc", [src, "-o", out], {
+    execFileSync("wasm64-kandelo-cc", [src, "-o", out], {
       cwd: repoRoot,
       stdio: "pipe",
     });

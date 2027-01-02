@@ -11,10 +11,10 @@ HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 # This test is also invoked from package-build tests that intentionally export
 # caller-owned output variables. Its direct-local scenarios must not inherit
 # those sealed-build settings.
-unset WASM_POSIX_DEP_OUT_DIR
-unset WASM_POSIX_DEP_TARGET_ARCH
-unset WASM_POSIX_INSTALL_LOCAL_MIRROR
-unset WASM_POSIX_LOCAL_INSTALL_SESSION
+unset KANDELO_DEP_OUT_DIR
+unset KANDELO_DEP_TARGET_ARCH
+unset KANDELO_INSTALL_LOCAL_MIRROR
+unset KANDELO_LOCAL_INSTALL_SESSION
 
 work="$(mktemp -d)"
 cleanup() {
@@ -145,9 +145,9 @@ run_install() {
     local source="$2"
     (
         cd "$REPO_ROOT"
-        WASM_POSIX_DEPS_REGISTRY="$registry" \
-        WASM_POSIX_LOCAL_INSTALL_SOURCE="$source" \
-        WASM_POSIX_LOCAL_INSTALL_SESSION=direct-build-one \
+        KANDELO_DEPS_REGISTRY="$registry" \
+        KANDELO_LOCAL_INSTALL_SOURCE="$source" \
+        KANDELO_LOCAL_INSTALL_SESSION=direct-build-one \
             cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
                 build-deps --arch wasm32 --binaries-dir "$mirror" \
                 install-local-artifact local-python "$artifact"
@@ -156,7 +156,7 @@ run_install() {
 
 cache_key="$(
     cd "$REPO_ROOT"
-    WASM_POSIX_DEPS_REGISTRY="$registry" \
+    KANDELO_DEPS_REGISTRY="$registry" \
         cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
             build-deps --arch wasm32 sha local-python
 )"
@@ -233,8 +233,8 @@ legacy_source_before="$(shasum -a 256 "$legacy_source" | awk '{print $1}')"
 legacy_err="$work/legacy.err"
 if (
     PATH="$fake_bin:$PATH"
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
-    export PATH WASM_POSIX_INSTALL_FORK_INSTRUMENTATION
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
+    export PATH KANDELO_INSTALL_FORK_INSTRUMENTATION
     # shellcheck source=/dev/null
     source "$fake_repo/scripts/install-local-binary.sh"
     install_local_binary legacy-alias "$legacy_source"
@@ -259,8 +259,8 @@ ln -s "$legacy_canonical" "$registered_dest"
 registered_err="$work/registered.err"
 if (
     PATH="$fake_bin:$PATH"
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
-    export PATH WASM_POSIX_INSTALL_FORK_INSTRUMENTATION
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
+    export PATH KANDELO_INSTALL_FORK_INSTRUMENTATION
     # shellcheck source=/dev/null
     source "$fake_repo/scripts/install-local-binary.sh"
     install_local_binary registered "$legacy_source"
@@ -325,9 +325,9 @@ EOF
     cat >"$package_root/build-$package.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-mkdir -p "\$WASM_POSIX_DEP_OUT_DIR"
+mkdir -p "\$KANDELO_DEP_OUT_DIR"
 cp "\$(cd "\$(dirname "\$0")" && pwd)/fetched.wasm" \
-    "\$WASM_POSIX_DEP_OUT_DIR/$artifact"
+    "\$KANDELO_DEP_OUT_DIR/$artifact"
 EOF
     chmod +x "$package_root/build-$package.sh"
 }
@@ -377,8 +377,8 @@ real_xtask="$REPO_ROOT/target/$HOST_TARGET/debug/xtask"
 run_composed_xtask() {
     (
         cd "$REPO_ROOT"
-        WASM_POSIX_DEPS_REGISTRY="$composed_registry" \
-        WASM_POSIX_BINARY_CACHE_ROOT="$work/composed-cache" \
+        KANDELO_DEPS_REGISTRY="$composed_registry" \
+        KANDELO_BINARY_CACHE_ROOT="$work/composed-cache" \
             "$real_xtask" "$@"
     )
 }
@@ -387,8 +387,8 @@ install_composed_scalar() {
     local package="$1"
     local artifact="$2"
     local source="$3"
-    WASM_POSIX_LOCAL_INSTALL_SOURCE="$source" \
-    WASM_POSIX_LOCAL_INSTALL_SESSION="composed-$package" \
+    KANDELO_LOCAL_INSTALL_SOURCE="$source" \
+    KANDELO_LOCAL_INSTALL_SESSION="composed-$package" \
         run_composed_xtask \
             build-deps --arch wasm32 --binaries-dir "$composed_mirror" \
             install-local-artifact "$package" "$artifact"

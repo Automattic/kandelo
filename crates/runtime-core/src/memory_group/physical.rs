@@ -4,7 +4,7 @@
 //! capacity checks, allocation publication and rollback belong to the kernel.
 //! The bitmap is the kernel allocation record, never a mirrored host allocator.
 
-use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno};
+use kandelo_shared::{program_extensions::memory_group_v3 as layout, Errno};
 
 const PAGE: u32 = layout::PAGE_BYTES;
 const LOCK: u32 = layout::CONTROL;

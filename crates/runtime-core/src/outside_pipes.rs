@@ -9,7 +9,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_COMPUTER_REQUEST};
+use kandelo_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_COMPUTER_REQUEST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {

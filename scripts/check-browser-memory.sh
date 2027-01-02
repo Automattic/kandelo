@@ -21,8 +21,8 @@ echo "=== Browser memory ownership: source-only contracts ==="
 # reclamation check. The normal graph reuses verified inputs from its cache.
 echo "=== Prepare current browser products ==="
 ./run.sh prepare-browser
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
 
 echo "=== Browser memory ownership and teardown: host regressions ==="
 (

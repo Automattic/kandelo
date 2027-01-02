@@ -26,7 +26,7 @@ function run(commands: string, mode = "capture") {
   const result = spawnSync(process.execPath, ["--import", "tsx/esm", "scripts/debug-rust.ts", program,
     "--break", "programs/rust/backtrace/src/main.rs:5", "--commands", commands,
     "--image", image, "--kernel", kernel, "--", mode], {
-    cwd: repo, env: { ...process.env, RUST_BACKTRACE: "0", WASM_POSIX_XTASK_BIN: xtask }, encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 ** 2,
+    cwd: repo, env: { ...process.env, RUST_BACKTRACE: "0", KANDELO_XTASK_BIN: xtask }, encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 ** 2,
   });
   expect(result.error).toBeUndefined();
   expect(result.stderr).not.toMatch(/destroy drain timed out|force-terminating/);

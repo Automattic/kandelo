@@ -37,7 +37,7 @@ STAMP="$OUT.input-hash"
 # builds and callers selecting an explicit artifact map or resolver repository
 # keep their inputs.
 if [ -z "${ROOTFS_BINARIES_DIR:-}" ] &&
-   [ -z "${WASM_POSIX_BINARY_RESOLVER_REPO_ROOT:-}" ] &&
+   [ -z "${KANDELO_BINARY_RESOLVER_REPO_ROOT:-}" ] &&
    [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" != "1" ] &&
    [ -f "$REPO_ROOT/local-binaries/source-only-v1/.kandelo/source-only-program-projection-v1.json" ]; then
     ROOTFS_BINARIES_DIR="$REPO_ROOT/local-binaries/source-only-v1"

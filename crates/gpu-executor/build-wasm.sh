@@ -16,7 +16,7 @@ if [ "${1:-}" = --renderer-tests ]; then
     FEATURES=renderer-tests
     shift
 fi
-KEY="$(cargo run -q -p xtask --target "$HOST" -- workspace-closure-sha --crates kandelo-gpu-executor,kgpu-stream,wasm-posix-shared --recipe crates/gpu-executor/build-wasm.sh)"
+KEY="$(cargo run -q -p xtask --target "$HOST" -- workspace-closure-sha --crates kandelo-gpu-executor,kgpu-stream,kandelo-shared --recipe crates/gpu-executor/build-wasm.sh)"
 if [ "${1:-}" = --verify-fresh ]; then
     test -f "$ARTIFACT" && test -f "$ARTIFACT.build-key" && test "$(cat "$ARTIFACT.build-key")" = "$KEY"
     exit

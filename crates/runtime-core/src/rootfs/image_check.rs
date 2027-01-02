@@ -18,7 +18,7 @@ use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, INODE_BYTES, ImageNote, InodeRecord, Key, KifsVolume,
     KifsVolumeRoot, ROOT_INODE, SYMLINK_TARGET, Timestamp, deferred::AssembledDescriptor,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(super) const SETID: u32 = 0o6000;
 
@@ -326,7 +326,7 @@ impl<S: BlockSource> Check<'_, S> {
                 // this is what not rebuilding one looks like.
                 crate::image_policy::check_declared_abi(
                     Some(&bytes),
-                    wasm_posix_shared::ABI_VERSION,
+                    kandelo_shared::ABI_VERSION,
                 )
                 .map_err(|_| Errno::EPROTO)?;
                 found(Found::Metadata(&bytes))

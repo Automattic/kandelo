@@ -54,7 +54,7 @@ test.beforeAll(async () => {
   test.setTimeout(600_000);
   scratch = mkdtempSync(join(tmpdir(), "kandelo-churn-"));
   const library = join(scratch, "libchurn.so");
-  execFileSync(join(repository, "sdk/bin/wasm32posix-cc"), ["-shared", "-fPIC", "-O2", "-Wl,-soname,libchurn.so",
+  execFileSync(join(repository, "sdk/bin/wasm32-kandelo-cc"), ["-shared", "-fPIC", "-O2", "-Wl,-soname,libchurn.so",
     fileURLToPath(new URL("churn-library.c", source)), "-o", `${library}.linked`], { stdio: "pipe" });
   execFileSync("bash", [join(repository, "scripts/run-wasm-fork-instrument.sh"), `${library}.linked`,
     "--entry", "env.fork", "-o", library], { stdio: "pipe" });

@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 
 use crate::facts::ArtifactFacts;
 use crate::fork_contract::{claimed_capabilities, describe_facts_fork_contract_failures};

@@ -11,7 +11,7 @@
 //! nothing, as it does on Linux.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wasm_posix_shared::input::{KandeloInputEvent, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
+use kandelo_shared::input::{KandeloInputEvent, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
 
 use crate::ofd::INPUT_RING_MAX_BYTES;
 
@@ -122,8 +122,8 @@ mod tests {
     use crate::ofd::{FileType, InputFdState, INPUT_RING_MAX_RECORDS};
     use crate::process::Process;
     use crate::process_table::GLOBAL_PROCESS_TABLE as PROCESS_TABLE;
-    use wasm_posix_shared::flags::O_RDWR;
-    use wasm_posix_shared::input::{ABS_X, ABS_Y, BTN_LEFT, EV_REL, KEY_A, REL_X};
+    use kandelo_shared::flags::O_RDWR;
+    use kandelo_shared::input::{ABS_X, ABS_Y, BTN_LEFT, EV_REL, KEY_A, REL_X};
 
     // Tests mutate the global PROCESS_TABLE and only assert on their
     // own pids, so concurrent runs are independent.

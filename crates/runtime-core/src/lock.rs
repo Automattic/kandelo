@@ -10,7 +10,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Maximum number of normalized records retained by one computer.
 pub const MAX_ADVISORY_LOCK_RECORDS: usize = 4096;

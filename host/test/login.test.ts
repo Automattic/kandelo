@@ -255,16 +255,16 @@ beforeAll(() => {
 
   writeFileSync(identitySource, identityProgram);
   writeFileSync(ttyFailureSource, ttyFailureProgram);
-  execFileSync("wasm32posix-cc", [identitySource, "-o", identityWasm], {
+  execFileSync("wasm32-kandelo-cc", [identitySource, "-o", identityWasm], {
     cwd: repoRoot,
     stdio: "pipe",
   });
-  execFileSync("wasm32posix-cc", [execArgvSource, "-o", execArgvWasm], {
+  execFileSync("wasm32-kandelo-cc", [execArgvSource, "-o", execArgvWasm], {
     cwd: repoRoot,
     stdio: "pipe",
   });
   execFileSync(
-    "wasm32posix-cc",
+    "wasm32-kandelo-cc",
     [
       ttyFailureSource,
       "-Wl,--wrap=isatty",

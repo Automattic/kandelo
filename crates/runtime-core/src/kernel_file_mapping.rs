@@ -28,7 +28,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::descriptor_backing::with_memfds;
 use crate::ofd::FileType;
@@ -278,7 +278,7 @@ pub fn pwrite(handle: i64, offset: u64, src: &[u8], host: &mut dyn HostIO) -> Re
     }
     if matches!(object, Object::Executable(_)) { return Err(Errno::EPERM); }
     if !matches!(object, Object::MemFd(_)) {
-        let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+        let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME)?;
         let nsec = u32::try_from(nsec).map_err(|_| Errno::EINVAL)?;
         crate::tmpfs::set_now(sec, nsec);
         crate::rootfs::set_now(sec, nsec);
@@ -320,7 +320,7 @@ pub fn size_and_mode(handle: i64) -> Result<(u64, u32), Errno> {
             let backing = table.get(index).ok_or(Errno::EBADF)?;
             Ok((
                 backing.len() as u64,
-                wasm_posix_shared::mode::S_IFREG | 0o600,
+                kandelo_shared::mode::S_IFREG | 0o600,
             ))
         }),
     }
@@ -528,7 +528,7 @@ mod tests {
         let path = b"/tmp/kernel-file-mapping-pin";
         let fd = crate::tmpfs::open(
             path,
-            wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_RDWR,
+            kandelo_shared::flags::O_CREAT | kandelo_shared::flags::O_RDWR,
             0o600,
             0,
             0,

@@ -12,10 +12,10 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 bash "$SCRIPT_DIR/compile-objects.sh" "$WORK_DIR"
 cd "$WORK_DIR"
-xargs wasm32posix-cc -shared -O2 -o libc.so \
+xargs wasm32-kandelo-cc -shared -O2 -o libc.so \
     -Wl,-soname,libc.musl-wasm32.so.1 -Wl,--kandelo-libc < objects
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary libc-shared libc.so libc-shared.so

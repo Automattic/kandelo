@@ -14,8 +14,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
+use kandelo_shared::{Errno, WasmStat};
 
 use crate::lock::{FileId, KernelFileKind};
 use crate::ofd::FileType;
@@ -261,8 +261,8 @@ pub fn children(path: &[u8]) -> Option<Vec<(Vec<u8>, SysfsKind, u64)>> {
 /// Open a sysfs entry read-only. A directory gets a listing OFD; an
 /// attribute file gets a snapshot of its content, as procfs files do.
 pub fn open(proc: &mut Process, path: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
-    use wasm_posix_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
-    use wasm_posix_shared::flags::{
+    use kandelo_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
+    use kandelo_shared::flags::{
         O_CLOEXEC, O_CLOFORK, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDWR, O_TRUNC, O_WRONLY,
     };
 

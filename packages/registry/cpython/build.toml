@@ -1,7 +1,7 @@
 script_path = "packages/registry/cpython/build-cpython.sh"
 inputs = [
   "packages/registry/cpython/build-cpython.sh",
-  "packages/registry/cpython/config.site-wasm32-posix",
+  "packages/registry/cpython/config.site-wasm32-kandelo",
   "packages/registry/cpython/posix-subprocess.patch",
   "packages/registry/cpython/posix-libc-modules.patch",
 ]

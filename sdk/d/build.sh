@@ -27,12 +27,12 @@ source scripts/package-build-roots.sh
 source sdk/d/lib.sh
 kandelo_d_require_llvm "$llvm_prefix/bin/llvm-config"
 bash scripts/build-musl.sh --ensure --core-only
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # The LDC release, URL and checksum come from the package manifest.
 kandelo_package_load_source_metadata packages/registry/ldc
 kandelo_package_stage_verified_source ldc "$work/ldc-pristine" "" \
-    "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$work"
+    "$KANDELO_DEP_SOURCE_URL" "$KANDELO_DEP_SOURCE_SHA256" "$work"
 kandelo_d_prepare_ldc_source "$work/ldc-pristine" "$work/release-src"
 rm -rf "$work/ldc-pristine"
 kandelo_d_build_host_sdk "$work" "$bootstrap" "$llvm_prefix/bin/llvm-config"

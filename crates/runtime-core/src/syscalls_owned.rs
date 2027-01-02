@@ -2,7 +2,7 @@
 //! the same last-close transaction as public close/dup2/exit, including locks.
 use super::*;
 use crate::owned_resource::{Kind, Resource, Target};
-use wasm_posix_shared::dri_owned as W;
+use kandelo_shared::dri_owned as W;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoBinding {
@@ -152,7 +152,7 @@ pub(crate) fn owned_resource_release_kind(
 /// Only documented handle fields accept a BO capability. Arbitrary offsets
 /// must not turn a retained object into memory-write or namespace authority.
 fn bo_field(request: u32, offset: u32) -> bool {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     match request {
         DRM_IOCTL_MODE_MAP_DUMB
         | DRM_IOCTL_PRIME_HANDLE_TO_FD
@@ -168,7 +168,7 @@ pub(crate) fn owned_resource_operands(
     packet: &W::Packet,
 ) -> Result<([Option<BoBinding>; 4], usize), Errno> {
     let contract =
-        wasm_posix_shared::ioctl_contract::request_contract(packet.request).ok_or(Errno::ENOTTY)?;
+        kandelo_shared::ioctl_contract::request_contract(packet.request).ok_or(Errno::ENOTTY)?;
     let size = contract
         .size_for_pointer_width(proc.pointer_width)
         .ok_or(Errno::EINVAL)? as usize;
@@ -263,7 +263,7 @@ pub(crate) fn owned_dri_bo(
 }
 
 fn fd_result_offset(request: u32) -> Option<usize> {
-    use wasm_posix_shared::{dri::*, dri_sync::*};
+    use kandelo_shared::{dri::*, dri_sync::*};
     match request {
         DRM_IOCTL_PRIME_HANDLE_TO_FD
         | DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD => Some(8),
@@ -272,7 +272,7 @@ fn fd_result_offset(request: u32) -> Option<usize> {
     }
 }
 fn bo_result_offset(request: u32) -> Option<usize> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     match request {
         DRM_IOCTL_MODE_CREATE_DUMB => Some(core::mem::offset_of!(KandeloDrmModeCreateDumb, handle)),
         DRM_IOCTL_KANDELO_CREATE_GPU_BO => Some(8),
@@ -294,7 +294,7 @@ pub(crate) fn owned_resource_dispatch(
         return Err(Errno::EINVAL);
     };
     owned_resource_validate(proc, target)?;
-    let canonical = wasm_posix_shared::ioctl_contract::request_contract(packet.request)
+    let canonical = kandelo_shared::ioctl_contract::request_contract(packet.request)
         .and_then(|c| c.size_for_pointer_width(proc.pointer_width))
         .ok_or(Errno::EINVAL)? as usize;
     let source_target = match source {
@@ -306,7 +306,7 @@ pub(crate) fn owned_resource_dispatch(
         _ => return Err(Errno::EINVAL),
     };
     // Only PRIME_FD_TO_HANDLE names a second file, and it must.
-    if (packet.request == wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE)
+    if (packet.request == kandelo_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE)
         != source_target.is_some()
     {
         return Err(Errno::EINVAL);
@@ -341,7 +341,7 @@ pub(crate) fn owned_resource_dispatch(
     // Remember pre-existing names so a borrowed raw import is not silently
     // assigned ownership of somebody else's GEM_CLOSE obligation.
     let imported_bo =
-        if capture_bo && packet.request == wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE {
+        if capture_bo && packet.request == kandelo_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE {
             let idx = if let Some(source) = source_target {
                 source.index
             } else {
@@ -585,7 +585,7 @@ impl OwnedMappingPlan {
         flags: u32,
         bo: u32,
     ) -> Result<Self, Errno> {
-        if proc.memory.group_virtual_extent().is_some() && flags & wasm_posix_shared::mmap::MAP_SHARED == 0 {
+        if proc.memory.group_virtual_extent().is_some() && flags & kandelo_shared::mmap::MAP_SHARED == 0 {
             return Err(Errno::EOPNOTSUPP);
         }
         // A dumb buffer's pixels must live in memory-group storage, the only
@@ -623,7 +623,7 @@ impl OwnedMappingPlan {
         }
     }
     pub(crate) fn group_description(&self, proc: &Process,
-        receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<crate::group_memory_change::Description, Errno> {
+        receipt: kandelo_shared::memory_group::ReceiptRecord) -> Result<crate::group_memory_change::Description, Errno> {
         let plan = match self { Self::GroupUnmap(storage) => {
             let unmap = storage.as_ref().unwrap();
             owned_resource_validate(proc, unmap.target)?; &unmap.plan
@@ -716,7 +716,7 @@ impl GroupBoMap {
         let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
         let bo = if let Some(prime) = ofd.prime_bo() {
             if offset != 0 { return Err(Errno::EINVAL); }
-            if prot & wasm_posix_shared::mmap::PROT_WRITE != 0 && ofd.status_flags() & O_ACCMODE != O_RDWR {
+            if prot & kandelo_shared::mmap::PROT_WRITE != 0 && ofd.status_flags() & O_ACCMODE != O_RDWR {
                 return Err(Errno::EACCES);
             }
             prime.bo_id
@@ -727,7 +727,7 @@ impl GroupBoMap {
             bo
         } else { return Ok(None); };
         if ofd.is_path_only() { return Err(Errno::EBADF); }
-        if flags & wasm_posix_shared::mmap::MAP_SHARED == 0 { return Err(Errno::EOPNOTSUPP); }
+        if flags & kandelo_shared::mmap::MAP_SHARED == 0 { return Err(Errno::EOPNOTSUPP); }
         let valid = crate::dri::with_registry(|r| r.get(bo).is_some_and(|b|
             b.tier == crate::dri::BoTier::CpuShared && b.size.checked_add(65535).is_some_and(|size| len as u64 <= (size & !65535))));
         if !valid { return Err(Errno::EINVAL); }
@@ -770,7 +770,7 @@ pub(crate) fn prepare_group_device_retirement(proc: &Process, effect: crate::mem
     use crate::memory::change::MemoryChangeEffect as E;
     let range = match effect {
         E::Unmap { addr, len } => Some((addr, len)),
-        E::Map { addr, len, flags, .. } if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 => Some((addr, len)),
+        E::Map { addr, len, flags, .. } if flags & kandelo_shared::mmap::MAP_FIXED != 0 => Some((addr, len)),
         E::Remap { old_addr, old_len, new_addr, new_len, .. } if range_has_device_mapping(proc, old_addr, old_len) => {
             if old_addr != new_addr || new_len > old_len { return Err(Errno::EFAULT); }
             if new_len < old_len { Some((old_addr + new_len, old_len - new_len)) } else { None }
@@ -819,8 +819,8 @@ pub(crate) fn owned_resource_prepare_mmap(
         if offset != 0 {
             return Err(Errno::EINVAL);
         }
-        if flags & wasm_posix_shared::mmap::MAP_SHARED != 0
-            && prot & wasm_posix_shared::mmap::PROT_WRITE != 0
+        if flags & kandelo_shared::mmap::MAP_SHARED != 0
+            && prot & kandelo_shared::mmap::PROT_WRITE != 0
             && ofd.status_flags() & O_ACCMODE != O_RDWR
         {
             return Err(Errno::EACCES);
@@ -1036,7 +1036,7 @@ pub(crate) fn owned_resource_poll(
     deadline: Option<i64>,
     packet: &mut W::Packet,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::poll::{POLLIN, POLLRDNORM};
+    use kandelo_shared::poll::{POLLIN, POLLRDNORM};
     let Kind::File(target) = kind else {
         return Err(Errno::EINVAL);
     };

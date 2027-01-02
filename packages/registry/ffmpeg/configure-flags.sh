@@ -24,7 +24,7 @@
 #                         by name; without it ffplay is instrumented without
 #                         facts, which keeps far more functions instrumented.
 #                         --strip-debug removes only DWARF.
-#                         (wasm32posix-strip is a no-op that writes no -o
+#                         (wasm32-kandelo-strip is a no-op that writes no -o
 #                         output.)
 #   --host-cc=cc          configure builds a few helper tools for the build
 #                         machine and defaults their compiler to gcc; the
@@ -57,7 +57,7 @@ ffmpeg_configure_env() {
     for p in "$ZLIB_PREFIX" "$LIBICONV_PREFIX" "$LIBXML2_PREFIX" "$SDL2_PREFIX"; do
         path="${path:+$path:}$p/lib/pkgconfig"
     done
-    export PKG_CONFIG_PATH="$path${WASM_POSIX_DEP_PKG_CONFIG_PATH:+:$WASM_POSIX_DEP_PKG_CONFIG_PATH}"
+    export PKG_CONFIG_PATH="$path${KANDELO_DEP_PKG_CONFIG_PATH:+:$KANDELO_DEP_PKG_CONFIG_PATH}"
 }
 
 # Fill FFMPEG_CONFIGURE_FLAGS for mode `target` (the package) or `rung1`
@@ -67,10 +67,10 @@ ffmpeg_configure_flags() {
     FFMPEG_CONFIGURE_FLAGS=(
         --prefix=/usr
         --enable-cross-compile --arch=wasm --target-os=none
-        --cc=wasm32posix-cc --cxx=wasm32posix-c++ --ar=wasm32posix-ar
-        --nm=wasm32posix-nm --ranlib=wasm32posix-ranlib --host-cc=cc
+        --cc=wasm32-kandelo-cc --cxx=wasm32-kandelo-c++ --ar=wasm32-kandelo-ar
+        --nm=wasm32-kandelo-nm --ranlib=wasm32-kandelo-ranlib --host-cc=cc
         "--strip=llvm-strip --strip-debug"
-        --pkg-config=wasm32posix-pkg-config --pkg-config-flags=--static
+        --pkg-config=wasm32-kandelo-pkg-config --pkg-config-flags=--static
         "--extra-cflags=-msimd128 -O3 -I$ZLIB_PREFIX/include -I$LIBXML2_PREFIX/include"
         "--extra-ldflags=-L$ZLIB_PREFIX/lib -L$LIBWAYLAND_PREFIX/lib -L$LIBXKBCOMMON_PREFIX/lib -L$LIBFFI_PREFIX/lib"
         --enable-static --disable-shared --disable-doc

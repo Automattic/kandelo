@@ -13,7 +13,7 @@ const fixtureWasm = join(tmpdir(), `kandelo-dlopen-main-${process.pid}.wasm`);
 
 test.beforeAll(() => {
   execFileSync(
-    "wasm32posix-cc",
+    "wasm32-kandelo-cc",
     ["-O2", "-ldl", "-Wl,--export-dynamic", fixtureSource, "-o", fixtureWasm],
     { cwd: repoRoot, stdio: "pipe" },
   );

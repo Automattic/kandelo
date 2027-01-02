@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build glib 2.84.4 (libglib-2.0.a, libgmodule-2.0.a, libgobject-2.0.a,
-# libgio-2.0.a) for wasm32-posix-kernel.
+# libgio-2.0.a) for Kandelo.
 #
 # We bypass upstream's meson build: it runs host-side feature probes
 # that misreport against the wasm sysroot. We compile the upstream TU
@@ -16,9 +16,9 @@
 #
 # Honors the dep-resolver build-script contract (docs/package-management.md):
 # when invoked via `cargo xtask build-deps resolve glib` the resolver
-# sets WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL / _SOURCE_SHA256
-# and WASM_POSIX_DEP_LIBFFI_DIR / WASM_POSIX_DEP_ZLIB_DIR /
-# WASM_POSIX_DEP_PCRE2_DIR for deps.
+# sets KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL / _SOURCE_SHA256
+# and KANDELO_DEP_LIBFFI_DIR / KANDELO_DEP_ZLIB_DIR /
+# KANDELO_DEP_PCRE2_DIR for deps.
 
 set -euo pipefail
 
@@ -34,17 +34,17 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/glib-src"
 
-GLIB_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/glib-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+GLIB_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/glib-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set (must be invoked via cargo xtask build-deps resolve glib)}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:?WASM_POSIX_DEP_PCRE2_DIR not set}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set (must be invoked via cargo xtask build-deps resolve glib)}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+PCRE2_PREFIX="${KANDELO_DEP_PCRE2_DIR:?KANDELO_DEP_PCRE2_DIR not set}"
 
 # --- Toolchain ----------------------------------------------------------
-for tool in wasm32posix-cc wasm32posix-ar python3; do
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar python3; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh (provides the" >&2
         echo "       wasm toolchain + python3 from flake.nix)." >&2
@@ -56,7 +56,7 @@ done
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified glib $GLIB_VERSION source..."
     kandelo_package_stage_verified_source glib "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # Keep the dbus-backed built-in module registrations (notification
     # backends, portal monitors) out of gio init — their TUs are not
@@ -69,7 +69,7 @@ if [ ! -d "$SRC_DIR" ]; then
     # typed call_indirect traps on them.
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-callback-signatures.patch"
     # GCredentials backend selection keys off platform macros;
-    # wasm32-posix-kernel follows the Linux ucred contract.
+    # Kandelo follows the Linux ucred contract.
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wasm-credentials.patch"
     # Keep the public two-argument interface contract; known unary callbacks
     # opt into its explicit adapter instead of changing every consumer's arity.
@@ -94,7 +94,7 @@ BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/glib-build"
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: glib resolver output directory must start empty" >&2
         exit 1
@@ -223,7 +223,7 @@ compile() {
     local tu="$1"; shift
     local obj="$BUILD_DIR/$(echo "$tu" | sed 's#/#_#g; s#\.c$#.o#')"
     echo "    $tu" >&2
-    wasm32posix-cc -c "${CFLAGS[@]}" "$@" "$SRC_DIR/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$@" "$SRC_DIR/$tu" -o "$obj"
     echo "$obj"
 }
 
@@ -407,10 +407,10 @@ for tu in xdgmime/xdgmime.c xdgmime/xdgmimealias.c xdgmime/xdgmimecache.c \
 done
 
 echo "==> Archiving..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libglib-2.0.a" "${GLIB_OBJS[@]}"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libgmodule-2.0.a" "${GMODULE_OBJS[@]}"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libgobject-2.0.a" "${GOBJECT_OBJS[@]}"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libgio-2.0.a" "${GIO_OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libglib-2.0.a" "${GLIB_OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libgmodule-2.0.a" "${GMODULE_OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libgobject-2.0.a" "${GOBJECT_OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libgio-2.0.a" "${GIO_OBJS[@]}"
 
 # --- Install headers -----------------------------------------------------
 echo "==> Installing headers..."
@@ -475,7 +475,7 @@ glib_mkenums=\${prefix}/bin/glib-mkenums
 glib_genmarshal=\${prefix}/bin/glib-genmarshal
 
 Name: $lib
-Description: $lib for wasm32-posix-kernel (static)
+Description: $lib for Kandelo (static)
 Version: $GLIB_VERSION
 Libs: -L\${libdir} $libs
 Cflags: -I\${includedir}/glib-2.0

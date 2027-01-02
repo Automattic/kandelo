@@ -11,7 +11,7 @@ use alloc::string::String;
 #[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use crate::IoBuffer;
 use crate::prepared_map::{MapMemory, PreparedEntry, PreparedMap, PreparedMapSlot};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -353,7 +353,7 @@ impl MemoryManager {
     pub fn has_shared_mapping(&self) -> bool {
         self.mappings
             .iter()
-            .any(|m| m.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
+            .any(|m| m.flags & kandelo_shared::mmap::MAP_SHARED != 0)
     }
 
     /// Whether this process's mappings need the kernel Worker's coherence step
@@ -384,12 +384,12 @@ impl MemoryManager {
     pub fn shared_mappings_are_anonymous(&self) -> bool {
         self.mappings
             .iter()
-            .filter(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
-            .all(|mapping| mapping.file.is_none() && mapping.flags & wasm_posix_shared::mmap::MAP_ANONYMOUS != 0)
+            .filter(|mapping| mapping.flags & kandelo_shared::mmap::MAP_SHARED != 0)
+            .all(|mapping| mapping.file.is_none() && mapping.flags & kandelo_shared::mmap::MAP_ANONYMOUS != 0)
     }
 
     pub(crate) fn has_unsupported_group_shared_mapping(&self, group: u32) -> bool {
-        self.mappings.iter().any(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+        self.mappings.iter().any(|mapping| mapping.flags & kandelo_shared::mmap::MAP_SHARED != 0
             && !mapping.file.as_ref().and_then(|file| file.private_source.as_ref()).is_some_and(|source| source.is_immutable_shared())
             && !mapping.file.as_ref().and_then(|file| file.group_shared.as_ref())
                     .is_some_and(|object| object.0.group == group))
@@ -525,7 +525,7 @@ impl MemoryManager {
     /// If `hint` is non-zero and MAP_FIXED is set, maps at exactly that address
     /// (unmapping any overlapping regions first).
     pub fn mmap_anonymous(&mut self, hint: usize, len: usize, prot: u32, flags: u32) -> usize {
-        self.try_mmap_anonymous(hint, len, prot, flags).unwrap_or(wasm_posix_shared::mmap::MAP_FAILED)
+        self.try_mmap_anonymous(hint, len, prot, flags).unwrap_or(kandelo_shared::mmap::MAP_FAILED)
     }
 
     /// [`mmap_anonymous`](Self::mmap_anonymous) that names the reason for a
@@ -533,7 +533,7 @@ impl MemoryManager {
     /// and [`MmapRefusal::KernelMemoryExhausted`], are the ones a caller reports
     /// to the kernel log: the guest sees only `ENOMEM` either way.
     pub fn try_mmap_anonymous(&mut self, hint: usize, len: usize, prot: u32, flags: u32) -> Result<usize, MmapRefusal> {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED};
 
         if len == 0 {
             return Err(MmapRefusal::Invalid);
@@ -663,7 +663,7 @@ impl MemoryManager {
         let index = self.mappings.partition_point(|m| m.addr <= address);
         if let Some(mapping) = index.checked_sub(1).and_then(|i| self.mappings.get(i)) {
             let delta = address - mapping.addr;
-            if delta < mapping.len && mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0 {
+            if delta < mapping.len && mapping.flags & kandelo_shared::mmap::MAP_SHARED != 0 {
                 if let Some(backing) = &mapping.anonymous_backing {
                     return backing.lifetime.anonymous_key(backing.offset + delta as u64);
                 }
@@ -725,7 +725,7 @@ impl MemoryManager {
     /// Whether every mapping in the range is private anonymous memory, so
     /// that unmapping it releases no file, device or shared memory.
     pub fn unmaps_private_memory(&self, addr: usize, len: usize) -> bool {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
         let end = addr.saturating_add(len);
         self.mappings.iter().filter(|m| m.addr < end && m.addr.saturating_add(m.len) > addr).all(|m| {
             m.file.is_none()
@@ -1090,7 +1090,7 @@ impl MemoryManager {
         len: usize,
         out: &mut Vec<(usize, usize, AdviceTarget)>,
     ) -> Result<(), Errno> {
-        use wasm_posix_shared::mmap::MAP_SHARED;
+        use kandelo_shared::mmap::MAP_SHARED;
         let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
         let heap_end = Self::align_page_up(self.program_break);
         let mut cursor = addr;
@@ -1173,17 +1173,17 @@ impl MemoryManager {
 
     pub fn reserve_host_region(&mut self, len: usize) -> usize {
         if len == 0 {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         }
         let aligned_len = match len.checked_add(0xFFFF) {
             Some(v) => v & !0xFFFF,
-            None => return wasm_posix_shared::mmap::MAP_FAILED,
+            None => return kandelo_shared::mmap::MAP_FAILED,
         };
         let Some(addr) = self.find_gap(aligned_len) else {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         };
         if self.reserved_regions.try_reserve(1).is_err() {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         }
         let pos = self.reserved_regions.partition_point(|r| r.addr < addr);
         self.reserved_regions.insert(
@@ -1198,15 +1198,15 @@ impl MemoryManager {
 
     pub fn reserve_host_region_at(&mut self, addr: usize, len: usize) -> usize {
         if len == 0 || addr & 0xFFFF != 0 {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         }
         let aligned_len = match len.checked_add(0xFFFF) {
             Some(v) => v & !0xFFFF,
-            None => return wasm_posix_shared::mmap::MAP_FAILED,
+            None => return kandelo_shared::mmap::MAP_FAILED,
         };
         let end = match addr.checked_add(aligned_len) {
             Some(v) => v,
-            None => return wasm_posix_shared::mmap::MAP_FAILED,
+            None => return kandelo_shared::mmap::MAP_FAILED,
         };
         if end > self.max_addr
             || self.overlaps_reserved_prefix(addr, aligned_len)
@@ -1215,11 +1215,11 @@ impl MemoryManager {
             || self.overlaps_reserved_regions(addr, aligned_len)
             || (self.reserved_until != 0 && self.overlaps_brk_heap(addr, aligned_len))
         {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         }
 
         if self.reserved_regions.try_reserve(1).is_err() {
-            return wasm_posix_shared::mmap::MAP_FAILED;
+            return kandelo_shared::mmap::MAP_FAILED;
         }
         let pos = self.reserved_regions.partition_point(|r| r.addr < addr);
         self.reserved_regions.insert(
@@ -1307,7 +1307,7 @@ impl MemoryManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::mmap::*;
+    use kandelo_shared::mmap::*;
 
     fn mapped_region(addr: usize, len: usize) -> MappedRegion {
         MappedRegion::anonymous(addr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS)
@@ -1857,7 +1857,7 @@ mod tests {
         assert_eq!(below_control, limit - 0x10000);
 
         let in_control = mm.mmap_anonymous(limit + 0x10000, 0x10000, rw, fixed_anon);
-        assert_eq!(in_control, wasm_posix_shared::mmap::MAP_FAILED);
+        assert_eq!(in_control, kandelo_shared::mmap::MAP_FAILED);
 
         let mmap_region = mm.mmap_anonymous(MemoryManager::MMAP_BASE, 0x10000, rw, fixed_anon);
         assert_eq!(mmap_region, MemoryManager::MMAP_BASE);
@@ -3732,12 +3732,12 @@ pub enum DescriptorFence {
 /// Classify one channel syscall for the descriptor fence. See
 /// [`DescriptorFence`].
 pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
-    use wasm_posix_shared::Syscall as S;
-    use wasm_posix_shared::abi::extended_syscalls::{
+    use kandelo_shared::Syscall as S;
+    use kandelo_shared::abi::extended_syscalls::{
         SYS_COPY_FILE_RANGE, SYS_FALLOCATE, SYS_PREADV, SYS_PREADV2, SYS_PWRITEV, SYS_PWRITEV2,
         SYS_SENDFILE, SYS_SPLICE,
     };
-    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
+    use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
     const SYS_READ: u32 = S::Read as u32;
     const SYS_WRITE: u32 = S::Write as u32;
     const SYS_PREAD: u32 = S::Pread as u32;
@@ -3762,17 +3762,17 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         // splice / copy_file_range (fd_in, off_in, fd_out, off_out, ...).
         SYS_SPLICE | SYS_COPY_FILE_RANGE => DescriptorFence::Fds([fd(0), fd(2)]),
         // A version names the bytes that a reader would get now.
-        SYS_FCNTL if args[1] as u32 == wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION => {
+        SYS_FCNTL if args[1] as u32 == kandelo_shared::fcntl_cmd::F_KANDELO_FILE_VERSION => {
             DescriptorFence::Fds([fd(0), None])
         }
         SYS_FSYNC | SYS_FDATASYNC | SYS_TRUNCATE => DescriptorFence::InExport,
         // A private mapping is filled from its file. One that is shared pulls
         // the others when it joins them.
         SYS_MMAP if (args[3] as u32) & (MAP_SHARED | MAP_ANONYMOUS) == 0 => DescriptorFence::Fds([fd(4), None]),
-        SYS_OPEN if (args[1] as u32) & wasm_posix_shared::flags::O_TRUNC != 0 => {
+        SYS_OPEN if (args[1] as u32) & kandelo_shared::flags::O_TRUNC != 0 => {
             DescriptorFence::AllMappedFiles
         }
-        SYS_OPENAT if (args[2] as u32) & wasm_posix_shared::flags::O_TRUNC != 0 => {
+        SYS_OPENAT if (args[2] as u32) & kandelo_shared::flags::O_TRUNC != 0 => {
             DescriptorFence::AllMappedFiles
         }
         _ => DescriptorFence::None,
@@ -7273,7 +7273,7 @@ mod shared_mapping_tests {
                 let write = |handle, at: usize, bytes: &[u8]| {
                     assert_eq!(rootfs::write(handle, at as i64, bytes, |_, _| Err(Errno::EIO)), Ok(bytes.len()));
                 };
-                let flags = wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_RDWR;
+                let flags = kandelo_shared::flags::O_CREAT | kandelo_shared::flags::O_RDWR;
                 let handle = rootfs::open(b"/mapped", flags, 0o600, 0, 0).unwrap();
                 rootfs::truncate_handle(handle, len as i64, |_, _| Err(Errno::EIO)).unwrap();
                 let other = rootfs::open(b"/other", flags, 0o600, 0, 0).unwrap();
@@ -9260,7 +9260,7 @@ mod shared_mapping_tests {
 
     #[test]
     fn kernel_file_truncation_owners_retire_dirty_bytes_before_regrowth() {
-        use wasm_posix_shared::flags::{O_CREAT, O_RDWR, O_TRUNC};
+        use kandelo_shared::flags::{O_CREAT, O_RDWR, O_TRUNC};
         crate::rootfs::reset();
         for scratch in [false, true] {
             let path = if scratch { b"/tmp/mapping-truncate-notification".as_slice() }
@@ -9577,8 +9577,8 @@ mod shared_mapping_tests {
 
     #[test]
     fn the_descriptor_fence_names_the_files_each_syscall_touches() {
-        use wasm_posix_shared::abi::extended_syscalls as x;
-        use wasm_posix_shared::Syscall as S;
+        use kandelo_shared::abi::extended_syscalls as x;
+        use kandelo_shared::Syscall as S;
         let args = |a: i64, b: i64, c: i64| [a, b, c, 0, 0, 0];
         let one = |fd| DescriptorFence::Fds([Some(fd), None]);
         for nr in [
@@ -9610,20 +9610,20 @@ mod shared_mapping_tests {
         for nr in [S::Fsync as u32, S::Fdatasync as u32, S::Truncate as u32] {
             assert_eq!(descriptor_fence_for(nr, &args(3, 0, 0)), DescriptorFence::InExport);
         }
-        let trunc = wasm_posix_shared::flags::O_TRUNC as i64;
-        let rdwr = wasm_posix_shared::flags::O_RDWR as i64;
+        let trunc = kandelo_shared::flags::O_TRUNC as i64;
+        let rdwr = kandelo_shared::flags::O_RDWR as i64;
         assert_eq!(descriptor_fence_for(S::Open as u32, &args(0, trunc | rdwr, 0)), DescriptorFence::AllMappedFiles);
         assert_eq!(descriptor_fence_for(S::Open as u32, &args(0, rdwr, 0)), DescriptorFence::None);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, trunc)), DescriptorFence::AllMappedFiles);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, rdwr)), DescriptorFence::None);
-        let version = wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION;
+        let version = kandelo_shared::fcntl_cmd::F_KANDELO_FILE_VERSION;
         assert_eq!(descriptor_fence_for(S::Fcntl as u32, &args(3, version as i64, 0)), one(3));
         assert_eq!(descriptor_fence_for(S::Fcntl as u32, &args(3, 1, 0)), DescriptorFence::None);
         for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32] {
             assert_eq!(descriptor_fence_for(nr, &args(3, 0, 0)), DescriptorFence::None);
         }
         let map = |flags: u32| descriptor_fence_for(S::Mmap as u32, &[0, 4096, 1, flags as i64, 9, 0]);
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED};
         assert_eq!(map(MAP_PRIVATE), one(9));
         assert_eq!(map(MAP_SHARED), DescriptorFence::None);
         assert_eq!(map(MAP_PRIVATE | MAP_ANONYMOUS), DescriptorFence::None);
@@ -10423,7 +10423,7 @@ mod shared_mapping_tests {
 
     #[test]
     fn sysv_detach_unmaps_exact_fragments_without_touching_the_replacement_vma() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let page = 0x10000;
         let base = MemoryManager::MMAP_BASE;
         let mut io = MockIo::new().with_process(1, base + 3 * page);

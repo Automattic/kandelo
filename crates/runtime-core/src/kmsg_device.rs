@@ -91,7 +91,7 @@
 
 extern crate alloc;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::klogctl::syslog_pri;
 use crate::kmsg::{format_decimal, KmsgRecordRef, KmsgRing, KMSG_FLAG_TRUNCATED, U64_DECIMAL_DIGITS};
@@ -183,7 +183,7 @@ pub(crate) fn read_record(
 /// The cursor an `lseek` reaches. Only offset 0 with `SEEK_SET`, `SEEK_DATA`
 /// or `SEEK_END` is meaningful; see the module documentation.
 pub(crate) fn seek(ring: &KmsgRing, whence: u32, offset: i64) -> Result<u64, Errno> {
-    use wasm_posix_shared::seek::{SEEK_END, SEEK_SET};
+    use kandelo_shared::seek::{SEEK_END, SEEK_SET};
     if offset != 0 {
         return Err(Errno::EINVAL);
     }

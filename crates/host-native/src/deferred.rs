@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use runtime_core::resolved::{STEP_BYTES, STEP_MORE, STEP_QUIET, STEP_SETTLED};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use wasmtime::{Caller, Instance, Linker, Store};
 
 use crate::{KernelHost, read, write};

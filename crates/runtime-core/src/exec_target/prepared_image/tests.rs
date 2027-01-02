@@ -4,8 +4,8 @@ use crate::program_preparation::{PreparationLimits, PreparationProfile};
 use crate::syscalls::*;
 use alloc::{vec, vec::Vec};
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::flags::*;
-use wasm_posix_shared::mode::{S_ISGID, S_ISUID};
+use kandelo_shared::flags::*;
+use kandelo_shared::mode::{S_ISGID, S_ISUID};
 
 mod host;
 
@@ -23,7 +23,7 @@ fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
     sys_unlink(&mut proc, &mut NoopHost, b"/source").unwrap();
     install(&mut proc, b"/source", ORIGINAL);
     assert_eq!(observe(&mut proc, &mut NoopHost, token), source);
-    assert!(matches!(admit(&proc, 100, token, wasm_posix_shared::ABI_VERSION), Ok(Admission::Program)));
+    assert!(matches!(admit(&proc, 100, token, kandelo_shared::ABI_VERSION), Ok(Admission::Program)));
     proc.thread_name[..4].copy_from_slice(b"prev");
     commit_initial(&mut proc, &mut locks, &mut NoopHost, 100, token).unwrap();
     assert_eq!(proc.exec_generation, 1);
@@ -56,7 +56,7 @@ fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
         cancel(proc, &mut locks, &mut NoopHost, 100, token).unwrap();
         (version, passed_before, matches!(admission, Admission::Program), passed)
     };
-    let current = wasm_posix_shared::ABI_VERSION;
+    let current = kandelo_shared::ABI_VERSION;
     let descriptor = install(&mut proc, b"/source", PROGRAM);
     // Another ABI version is judged by itself and leaves nothing behind.
     let (first, ..) = launch(&mut proc, current + 1);
@@ -175,7 +175,7 @@ fn profile() -> PreparationProfile {
         optimizer_sha256: None,
         options_sha256: [2; 32],
         dependency_closure_sha256: [3; 32],
-        program_abi: wasm_posix_shared::ABI_VERSION,
+        program_abi: kandelo_shared::ABI_VERSION,
         program_contract_sha256: wasm_artifact::facts::read_custom_section(
             ORIGINAL,
             wasm_artifact::ABI_CONTRACT_SECTION,
@@ -830,7 +830,7 @@ fn a_received_and_fork_inherited_pair_can_exec_after_the_sender_exits() {
     let received = install_scm_rights_fds_with_flags(
         &mut receiver,
         vec![queued],
-        wasm_posix_shared::fd_flags::FD_CLOEXEC,
+        kandelo_shared::fd_flags::FD_CLOEXEC,
     );
     assert_eq!(received.len(), 1);
     let fd = received[0];

@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 360
     env:
       KANDELO_CACHE_GC_AUTO: '0'
-      WASM_POSIX_RESOLUTION_POLICY: source-only-v1
+      KANDELO_RESOLUTION_POLICY: source-only-v1
       KANDELO_TEST_REPORT_DIR: ${{ github.workspace }}/.context/rust-development-reports
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +37,7 @@ jobs:
           from pathlib import Path
           root = Path(os.environ['RUNNER_TEMP']) / f"kandelo-rust-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
           caches = {'KANDELO_SOURCE_CACHE_ROOT': root / 'source',
-                    'WASM_POSIX_BINARY_CACHE_ROOT': root / 'binaries'}
+                    'KANDELO_BINARY_CACHE_ROOT': root / 'binaries'}
           for path in caches.values():
               if path.exists() and any(path.iterdir()):
                   raise SystemExit(f'Clean-environment check found existing data: {path}')

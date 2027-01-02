@@ -55,7 +55,7 @@
 //! needs a channel that is the computer's rather than a process's, which is a
 //! host-contract change and is a separate decision.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::process::HostIO;
 

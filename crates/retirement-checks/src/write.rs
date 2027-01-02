@@ -4,7 +4,7 @@ use crate::plan::{Channel, Plan, Wait, What};
 use crate::read::{Source, Window};
 use alloc::vec::Vec;
 use anyhow::Result;
-use wasm_posix_shared::retirement::{WAIT_SLICE_NS, WORD_OFFSET};
+use kandelo_shared::retirement::{WAIT_SLICE_NS, WORD_OFFSET};
 
 /// Where the rewritten program goes, in order.
 pub trait Sink {

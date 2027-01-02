@@ -21,7 +21,7 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 
-#include "../../libc/musl-overlay/src/process/wasm32posix/spawn_contract.h"
+#include "../../libc/musl-overlay/src/process/wasm32-kandelo/spawn_contract.h"
 
 static long long now_us(void) {
     struct timeval tv;
@@ -78,8 +78,8 @@ enum {
     LARGE_ARG_COUNT = 1,
     LARGE_ARG_STRING_BYTES = sizeof("hello"),
     LARGE_WIRE_BYTES =
-        WASM_POSIX_SPAWN_HEADER_BYTES
-        + WASM_POSIX_SPAWN_STRING_OFFSET_BYTES
+        KANDELO_SPAWN_HEADER_BYTES
+        + KANDELO_SPAWN_STRING_OFFSET_BYTES
             * (LARGE_ARG_COUNT + LARGE_ENV_COUNT)
         + LARGE_ARG_STRING_BYTES
         + LARGE_ENV_COUNT * LARGE_ENV_ENTRY_BYTES,

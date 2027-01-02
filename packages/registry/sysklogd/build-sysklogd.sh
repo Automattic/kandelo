@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile sysklogd's syslogd for Kandelo with wasm32posix-cc.
+# Cross-compile sysklogd's syslogd for Kandelo with wasm32-kandelo-cc.
 #
 # syslogd is the reader of /dev/log and the writer of /var/log, so the syslog
 # facility is a real daemon rather than kernel-side special casing of a log
@@ -28,10 +28,10 @@ SRC="$WORK_DIR/sysklogd-src"
 OUT_BIN="$WORK_DIR/syslogd.wasm"
 SYSROOT="$REPO_ROOT/sysroot"
 
-SYSKLOGD_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+SYSKLOGD_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC/.kandelo-sysklogd-source"
 
 # A resolver/Formula caller owns the declared work and output roots, so
@@ -41,12 +41,12 @@ SOURCE_MARKER="$SRC/.kandelo-sysklogd-source"
 # non-forking package does would contradict the manifest, and the installer
 # refuses that disagreement rather than silently shipping an uninstrumented
 # binary that cannot fork.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 if compgen -G "$HERE/patches/*.patch" > /dev/null; then
     patch_set_sha256="$(shasum -a 256 "$HERE"/patches/*.patch | shasum -a 256 | awk '{print $1}')"
@@ -101,7 +101,7 @@ echo "==> Configuring sysklogd..."
 # locations the rest of the image uses: /etc for configuration, /run for
 # runtime state (the kernel serves /run, not /var/run), /var for the logs
 # themselves.
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --without-logger \
     --without-systemd \
     --sysconfdir=/etc \

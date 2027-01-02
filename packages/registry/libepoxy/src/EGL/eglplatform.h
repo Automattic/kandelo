@@ -1,5 +1,5 @@
 /*
- * Minimal EGL platform types for wasm32-posix-kernel.
+ * Minimal EGL platform types for Kandelo.
  *
  * There is no native EGL display on the kernel; the native handle
  * types are opaque pointers (the same shape the Khronos header uses

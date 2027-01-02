@@ -30,7 +30,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const TIMEOUT = 120_000;
 
 async function sdk(tool: string, ...args: string[]) {
-  const { stderr } = await run(join(root, "sdk/bin", `wasm32posix-${tool}`), args, { cwd: scratch });
+  const { stderr } = await run(join(root, "sdk/bin", `wasm32-kandelo-${tool}`), args, { cwd: scratch });
   return stderr;
 }
 

@@ -285,7 +285,7 @@ index 0000000..0bd4521
 @@ -0,0 +1,437 @@
 +//
 +// Copyright(C) 2005-2014 Simon Howard (chocolate-doom net_sdl.c — basis)
-+// Copyright(C) 2026 wasm-posix-kernel contributors (POSIX adaptation)
++// Copyright(C) 2026 Kandelo contributors (POSIX adaptation)
 +//
 +// This program is free software; you can redistribute it and/or
 +// modify it under the terms of the GNU General Public License
@@ -682,7 +682,7 @@ index 0000000..0bd4521
 +// The transport and game state remain authoritative.
 +//
 +// I_Sleep(1) yields once per spin: this is a cooperatively-scheduled
-+// wait, not a busy loop. The wasm-posix-kernel's syscall pressure
++// wait, not a busy loop. Kandelo's syscall pressure
 +// would already throttle a tight spin, but the explicit sleep keeps
 +// the worker thread polite.
 +

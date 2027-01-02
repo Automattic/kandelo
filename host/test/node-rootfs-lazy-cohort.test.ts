@@ -25,7 +25,7 @@ describe("Node native rootfs lazy cohort", () => {
     const wrapper = join(directory, "xtask");
     const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
     // Match the prepared checker the resolver actually uses under CI.
-    const checker = process.env.WASM_POSIX_XTASK_BIN
+    const checker = process.env.KANDELO_XTASK_BIN
       ?? resolve("../target/program-index-checker", hostTarget, "release/xtask");
     const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
     writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${quote(marker)}\nexec ${quote(checker)} "$@"\n`, { mode: 0o755 });
@@ -40,8 +40,8 @@ describe("Node native rootfs lazy cohort", () => {
     // cohort member. Duplicate URLs must not create duplicate checkpoints.
     fs.registerLazyFile("/bin/dash-alias", "binaries/programs/wasm32/dash.wasm", expected[0].length, 0o755);
     fs.registerLazyFile("/bin/unused", "binaries/programs/wasm32/no-such-cohort-program.wasm", 4, 0o755);
-    const previous = process.env.WASM_POSIX_XTASK_BIN;
-    process.env.WASM_POSIX_XTASK_BIN = wrapper;
+    const previous = process.env.KANDELO_XTASK_BIN;
+    process.env.KANDELO_XTASK_BIN = wrapper;
     const host = new NodeComputer();
     try {
       await host.start({ from: await fs.saveImage() });
@@ -58,8 +58,8 @@ describe("Node native rootfs lazy cohort", () => {
       await expect(host.readFileFromVfs("/bin/unused")).rejects.toThrow();
     } finally {
       await host.destroy();
-      if (previous === undefined) delete process.env.WASM_POSIX_XTASK_BIN;
-      else process.env.WASM_POSIX_XTASK_BIN = previous;
+      if (previous === undefined) delete process.env.KANDELO_XTASK_BIN;
+      else process.env.KANDELO_XTASK_BIN = previous;
       rmSync(directory, { recursive: true, force: true });
     }
   }, 60_000);
@@ -76,7 +76,7 @@ describe("Node native rootfs lazy cohort", () => {
       const slow = join(directory, "slow");
       const wrapper = join(directory, "xtask");
       const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
-      const checker = process.env.WASM_POSIX_XTASK_BIN
+      const checker = process.env.KANDELO_XTASK_BIN
         ?? resolve("../target/program-index-checker", hostTarget, "release/xtask");
       const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
       // Sleep only once the flag exists, so boot-time artifact admission is
@@ -93,8 +93,8 @@ describe("Node native rootfs lazy cohort", () => {
         fs.registerLazyFile(`/bin/${name}`, `binaries/${shellPaths[name]}`, bytes.length, 0o755,
           createHash("sha256").update(bytes).digest("hex"));
       }
-      const previous = process.env.WASM_POSIX_XTASK_BIN;
-      process.env.WASM_POSIX_XTASK_BIN = wrapper;
+      const previous = process.env.KANDELO_XTASK_BIN;
+      process.env.KANDELO_XTASK_BIN = wrapper;
       let stdout = "";
       let stderr = "";
       const host = new NodeComputer({
@@ -122,8 +122,8 @@ describe("Node native rootfs lazy cohort", () => {
         expect(performance.now() - started).toBeGreaterThan(30_000);
       } finally {
         await host.destroy();
-        if (previous === undefined) delete process.env.WASM_POSIX_XTASK_BIN;
-        else process.env.WASM_POSIX_XTASK_BIN = previous;
+        if (previous === undefined) delete process.env.KANDELO_XTASK_BIN;
+        else process.env.KANDELO_XTASK_BIN = previous;
         rmSync(directory, { recursive: true, force: true });
       }
     },

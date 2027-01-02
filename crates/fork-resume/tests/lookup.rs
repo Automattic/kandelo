@@ -5,7 +5,7 @@ use wasm_encoder::{
     CodeSection, ElementSection, Elements, ExportKind, ExportSection, Function, FunctionSection,
     ImportSection, Instruction as I, Module, TypeSection, ValType,
 };
-use wasm_posix_program_abi::program_extensions::fork_functions_v1 as v1;
+use kandelo_program_abi::program_extensions::fork_functions_v1 as v1;
 use wasmtime::{Engine, Func, Instance, Store, Val};
 
 /// `count` functions that return their number, then a lookup of the first

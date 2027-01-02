@@ -274,7 +274,7 @@ mod tests {
     fn translation() -> Translation {
         Translation::new([
             ("/h/ws".to_string(), "/build".to_string()),
-            ("/h/sdk/sysroot".to_string(), "/usr/lib/kandelo/wasm32posix/sysroot".to_string()),
+            ("/h/sdk/sysroot".to_string(), "/usr/lib/kandelo/wasm32-kandelo/sysroot".to_string()),
         ])
     }
 
@@ -282,7 +282,7 @@ mod tests {
     fn rewrites_roots_only_at_path_boundaries() {
         let t = translation();
         assert_eq!(t.paths(b"/h/ws/a.o: /h/ws/a.c \\\n /h/sdk/sysroot/include/stdio.h\n"),
-            b"/build/a.o: /build/a.c \\\n /usr/lib/kandelo/wasm32posix/sysroot/include/stdio.h\n");
+            b"/build/a.o: /build/a.c \\\n /usr/lib/kandelo/wasm32-kandelo/sysroot/include/stdio.h\n");
         assert_eq!(t.paths(b"/h/ws2/a.c /x/h/ws/a.c a/h/ws"), b"/h/ws2/a.c /x/h/ws/a.c a/h/ws");
         assert_eq!(t.paths(b"In file included from /h/ws/a.c:1:"), b"In file included from /build/a.c:1:");
         assert_eq!(t.paths(b"'/h/ws'"), b"'/build'");
@@ -298,7 +298,7 @@ mod tests {
     }
 
     /// Rules exactly as clang 23 writes them for these paths (`-MD -MP`).
-    const CLANG_RULE: &[u8] = b"sub.o: sub.c ../config.h \\\n  /usr/lib/kandelo/wasm32posix/sysroot/include/stdio.h \\\n  /usr/lib/kandelo/wasm32posix/sysroot/include/features.h \\\n  /usr/lib/kandelo/wasm32posix/sysroot/include/bits/alltypes.h sub.h\n../config.h:\n/usr/lib/kandelo/wasm32posix/sysroot/include/stdio.h:\n/usr/lib/kandelo/wasm32posix/sysroot/include/features.h:\n/usr/lib/kandelo/wasm32posix/sysroot/include/bits/alltypes.h:\nsub.h:\n";
+    const CLANG_RULE: &[u8] = b"sub.o: sub.c ../config.h \\\n  /usr/lib/kandelo/wasm32-kandelo/sysroot/include/stdio.h \\\n  /usr/lib/kandelo/wasm32-kandelo/sysroot/include/features.h \\\n  /usr/lib/kandelo/wasm32-kandelo/sysroot/include/bits/alltypes.h sub.h\n../config.h:\n/usr/lib/kandelo/wasm32-kandelo/sysroot/include/stdio.h:\n/usr/lib/kandelo/wasm32-kandelo/sysroot/include/features.h:\n/usr/lib/kandelo/wasm32-kandelo/sysroot/include/bits/alltypes.h:\nsub.h:\n";
 
     #[test]
     fn dependency_rules_keep_clangs_layout() {

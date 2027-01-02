@@ -53,13 +53,13 @@ pub const TCSAFLUSH: u32 = 2;
 
 // WHY: these values also select host scratch direction and capacity. Re-export
 // the shared contract instead of maintaining a kernel-only mirror.
-pub use wasm_posix_shared::ioctl_contract::{
+pub use kandelo_shared::ioctl_contract::{
     TCGETS, TCSETS, TCSETSF, TCSETSW, TCFLSH, TCSBRK, TIOCGPGRP, TIOCGPTN, TIOCGSID,
     TIOCGWINSZ, TIOCNOTTY, TIOCSPGRP, TIOCSPTLCK, TIOCSCTTY, TIOCSWINSZ, TCXONC,
 };
 
 /// musl struct termios size: 4 flags (16) + c_line (1) + c_cc (32) + pad (3) + speeds (8) = 60
-pub const TERMIOS_SIZE: usize = wasm_posix_shared::ioctl_contract::TERMIOS_SIZE as usize;
+pub const TERMIOS_SIZE: usize = kandelo_shared::ioctl_contract::TERMIOS_SIZE as usize;
 
 /// Whether ECHOCTL renders `byte` as a printable `^X` pair rather than echoing
 /// it raw.
@@ -249,7 +249,7 @@ impl TerminalState {
         // ISIG: check for signal-generating characters before line editing.
         // This works in both canonical and raw modes.
         if self.c_lflag & ISIG != 0 {
-            use wasm_posix_shared::signal;
+            use kandelo_shared::signal;
             let sig = if self.control_char_matches(VINTR, byte) {
                 Some(signal::SIGINT)
             } else if self.control_char_matches(VQUIT, byte) {
@@ -777,7 +777,7 @@ mod tests {
 
         // Ctrl-C should generate SIGINT and flush line buffer
         let (echo, sig) = ts.process_input_byte(0x03);
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
         assert_eq!(echo, b"^C\n"); // echo ^C + newline
         assert!(ts.line_buffer.is_empty()); // flushed
         assert!(ts.cooked_buffer.is_empty()); // flushed
@@ -788,7 +788,7 @@ mod tests {
         let mut ts = TerminalState::new();
 
         let (_, sig) = ts.process_input_byte(0x1C); // Ctrl-backslash
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGQUIT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGQUIT));
     }
 
     #[test]
@@ -796,7 +796,7 @@ mod tests {
         let mut ts = TerminalState::new();
 
         let (_, sig) = ts.process_input_byte(0x1A); // Ctrl-Z
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGTSTP));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGTSTP));
     }
 
     #[test]
@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(ts.line_buffer.len(), 5);
 
         let (_, sig) = ts.process_input_byte(0x03); // Ctrl-C
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
         // With NOFLSH, buffers are preserved
         assert_eq!(ts.line_buffer.len(), 5);
     }
@@ -838,7 +838,7 @@ mod tests {
 
         // Ctrl-C should flush both buffers
         let (_, sig) = ts.process_input_byte(0x03);
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
         assert!(!ts.has_cooked_data()); // cooked buffer flushed
     }
 
@@ -848,7 +848,7 @@ mod tests {
         ts.c_lflag &= !ICANON; // raw mode, but ISIG still set
 
         let (_, sig) = ts.process_input_byte(0x03);
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
     }
 
     #[test]
@@ -857,7 +857,7 @@ mod tests {
         ts.c_lflag &= !ECHO;
 
         let (echo, sig) = ts.process_input_byte(0x03);
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
         assert!(echo.is_empty()); // no echo when ECHO is off
     }
 }

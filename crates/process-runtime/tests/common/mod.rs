@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use process_runtime::{
     Error, Export, Forks, Kind, Make, Module, Operation, OutOfBounds, Program, Reference, References, Source, Step, Width,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub const PAGE: u64 = 65536;
 /// Where the program's own data ends and mappings begin.
 pub const MAPPINGS: u64 = 4 * PAGE;
 pub const CHANNEL: u64 = 2 * PAGE;
-pub const ANCHOR: u64 = CHANNEL - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE as u64;
+pub const ANCHOR: u64 = CHANNEL - kandelo_shared::process_memory::FORK_SAVE_BUFFER_SIZE as u64;
 
 /// The memory of a program. Mappings are never at an address that was used
 /// before.

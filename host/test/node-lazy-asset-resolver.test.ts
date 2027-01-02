@@ -20,12 +20,12 @@ describe("Node lazy asset resolver ownership", () => {
     // CI prepares its checker in the ordinary native release directory. The
     // fallback resolver only builds program-index-checker when no override
     // exists; wrapping a guessed path would then invoke a missing binary.
-    const checker = process.env.WASM_POSIX_XTASK_BIN
+    const checker = process.env.KANDELO_XTASK_BIN
       ?? resolve("../target/program-index-checker", hostTarget, "release/xtask");
     const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
     writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${quote(marker)}\nexec ${quote(checker)} "$@"\n`, { mode: 0o755 });
-    const previousChecker = process.env.WASM_POSIX_XTASK_BIN;
-    process.env.WASM_POSIX_XTASK_BIN = wrapper;
+    const previousChecker = process.env.KANDELO_XTASK_BIN;
+    process.env.KANDELO_XTASK_BIN = wrapper;
     const freshness = sourceFallback
       ? vi.spyOn(compiledEntry, "compiledWorkerEntryIsCurrent").mockReturnValue(false)
       : undefined;
@@ -36,8 +36,8 @@ describe("Node lazy asset resolver ownership", () => {
     } finally {
       await resolver.close();
       freshness?.mockRestore();
-      if (previousChecker === undefined) delete process.env.WASM_POSIX_XTASK_BIN;
-      else process.env.WASM_POSIX_XTASK_BIN = previousChecker;
+      if (previousChecker === undefined) delete process.env.KANDELO_XTASK_BIN;
+      else process.env.KANDELO_XTASK_BIN = previousChecker;
       rmSync(directory, { recursive: true, force: true });
     }
   }, 30_000);

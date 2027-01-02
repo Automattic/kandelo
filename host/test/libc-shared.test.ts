@@ -19,7 +19,7 @@ const directory = makeHostScratchTempRoot("libc-shared-");
 
 function build(name: string, source: string, ...flags: string[]): string {
   const linked = join(directory, `${name}.linked`), output = join(directory, name);
-  execFileSync(join(root, "sdk/bin/wasm32posix-cc"),
+  execFileSync(join(root, "sdk/bin/wasm32-kandelo-cc"),
     ["-O2", join(fixtures, source), ...flags, "-o", linked], { stdio: "pipe" });
   execFileSync("bash", [join(root, "scripts/run-wasm-fork-instrument.sh"), linked, "-o", output],
     { cwd: root, stdio: "pipe" });

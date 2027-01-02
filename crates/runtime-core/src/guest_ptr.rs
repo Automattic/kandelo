@@ -1,7 +1,7 @@
 //! Reading and writing a caller's memory for kernel-dereferenced arguments.
 //!
 //! Most syscall pointer arguments are described well enough by
-//! `wasm_posix_shared::host_abi::SyscallArgDesc` for the host to copy them into
+//! `kandelo_shared::host_abi::SyscallArgDesc` for the host to copy them into
 //! the kernel's scratch channel before dispatch. Some are not: `msgctl`'s
 //! buffer changes direction with `cmd`, `semctl`'s fourth argument is a
 //! `union semun`, a `struct msghdr` points at three more caller buffers, and a
@@ -54,7 +54,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::process::HostIO;
 

@@ -19,8 +19,8 @@ export function loadInputs(preparedPath: string, lazyAssetDirectory: string) {
   const preflightOnly = preparedPath === "--preflight";
   const binaryRoot = resolve(process.env.KANDELO_NODE_SURVEY_BINARY_ROOT ?? join(root, "local-binaries"));
   const partialRoot = join(binaryRoot, "partial");
-  process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
-  process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = join(binaryRoot, "source-only-v1");
+  process.env.KANDELO_RESOLUTION_POLICY = "source-only-v1";
+  process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT = join(binaryRoot, "source-only-v1");
   const manifest = JSON.parse(readFileSync(join(partialRoot, "partial.json"), "utf8"));
   if (manifest.image !== "shell" || basename(manifest.file) !== manifest.file ||
       !manifest.selection.includes("node-browser-bundle") ||

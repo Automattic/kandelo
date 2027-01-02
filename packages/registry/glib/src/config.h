@@ -1,4 +1,4 @@
-/* config.h — hand-curated for wasm32-posix-kernel (meson bypass).
+/* config.h — hand-curated for Kandelo (meson bypass).
  *
  * Every HAVE_* answers "does the wasm musl sysroot provide it AND does
  * the kandelo kernel back it at runtime". Verified against
