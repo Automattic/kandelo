@@ -485,10 +485,11 @@ describe("a `clone`", () => {
 it("sets the flags with which a program interrupts itself", async () => {
   const computer = await Computer.start(), WHY = 1_025, INTERRUPT = 1_027;
   computer.runProgram(0);
-  const start = (seconds: number) =>
-    computer.call("kernel_set_interrupt_timer", computer.pid, BigInt(WHY), BigInt(INTERRUPT), seconds);
+  [WHY, INTERRUPT, 3].forEach((argument, index) =>
+    computer.mailbox.setBigInt64(CH_ARGS + index * 8, BigInt(argument), true));
   const flags = () => [...new Uint8Array(computer.program.buffer, WHY - 1, 4)];
-  expect(start(3)).toBe(0);
+  computer.ask(ABI_SYSCALLS.InterruptAfter);
+  expect(computer.answer).toMatchObject({ value: 0, errno: 0 });
   expect(computer.call("kernel_wait_next_timeout_ns")).toBe(3_000_000_000n);
   computer.seconds = 2;
   computer.records();

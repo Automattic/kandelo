@@ -2193,21 +2193,12 @@ function buildImportObject(
   longjmpTag?: WebAssembly.Tag,
   cppExceptionTag?: WebAssembly.Tag,
   forkUnwindTag?: WebAssembly.Tag,
-  postVmInterruptTimer?: (
-    timedOutPtr: number,
-    vmInterruptPtr: number,
-    seconds: number,
-  ) => void,
   forkEnvImports?: Record<string, WebAssembly.ImportValue>,
   programExtensionImports?: WebAssembly.Imports,
 ): WebAssembly.Imports {
   assertSupportedKernelFunctionImports(module, kernelImports);
 
   const envImports: Record<string, WebAssembly.ExportValue> = { memory };
-  /** Convert wasm64 BigInt pointer to number (safe since addresses < 4GB) */
-  const n = (v: number | bigint): number =>
-    typeof v === "bigint" ? Number(v) : v;
-
   // Provide __channel_base as a mutable wasm global if the module imports it.
   // Each instance gets its own global, immune to cross-thread shared memory corruption.
   // On wasm64, __channel_base is i64 (BigInt); on wasm32 it's i32 (number).
@@ -2310,28 +2301,6 @@ function buildImportObject(
       forkUnwindTag,
       "process module",
     ) as unknown as WebAssembly.ExportValue;
-  }
-
-  if (
-    moduleImports.some(
-      (i) =>
-        i.module === "env" &&
-        i.name === "__wasm_posix_vm_interrupt_after" &&
-        i.kind === "function",
-    )
-  ) {
-    if (!postVmInterruptTimer) {
-      throw new Error(
-        "VM interrupt timer import requested without a host timer route",
-      );
-    }
-    envImports.__wasm_posix_vm_interrupt_after = (
-      timedOutPtr: number | bigint,
-      vmInterruptPtr: number | bigint,
-      seconds: number | bigint,
-    ): void => {
-      postVmInterruptTimer(n(timedOutPtr), n(vmInterruptPtr), n(seconds));
-    };
   }
 
   const importObject: WebAssembly.Imports = {
@@ -2973,15 +2942,6 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         processForkUnwindTag,
-        (timedOutPtr, vmInterruptPtr, seconds) => {
-          port.postMessage({
-            type: "vm_interrupt_timer",
-            pid,
-            timedOutPtr,
-            vmInterruptPtr,
-            seconds,
-          } satisfies WorkerToHostMessage);
-        },
         forkEnvImports,
         {
           ...dlopenSupport.extensionImports,
@@ -3189,15 +3149,6 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         processForkUnwindTag,
-        (timedOutPtr, vmInterruptPtr, seconds) => {
-          port.postMessage({
-            type: "vm_interrupt_timer",
-            pid,
-            timedOutPtr,
-            vmInterruptPtr,
-            seconds,
-          } satisfies WorkerToHostMessage);
-        },
         undefined,
         { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports, ...wasi?.imports },
       );
@@ -3717,15 +3668,6 @@ export async function centralizedThreadWorkerMain(
       threadLongjmpTag,
       threadCppExceptionTag,
       threadForkUnwindTag,
-      (timedOutPtr, vmInterruptPtr, seconds) => {
-        port.postMessage({
-          type: "vm_interrupt_timer",
-          pid,
-          timedOutPtr,
-          vmInterruptPtr,
-          seconds,
-        } satisfies WorkerToHostMessage);
-      },
       threadForkEnvImports,
       {
         ...threadDlopenSupport.extensionImports,

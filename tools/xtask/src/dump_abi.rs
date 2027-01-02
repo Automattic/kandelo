@@ -9567,12 +9567,7 @@ mod tests {
                 "{fake} is a library function, not a host service"
             );
         }
-        for real in [
-            "__channel_base",
-            "__wasm_posix_vm_interrupt_after",
-        ] {
-            assert!(lines.contains(&real), "{real} must be allowed at link time");
-        }
+        assert!(lines.contains(&"__channel_base"));
         assert!(
             !lines.iter().any(|l| l.starts_with("__wpk_fork_")),
             "fork imports are added by instrumentation after linking"

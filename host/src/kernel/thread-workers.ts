@@ -320,8 +320,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         if (message.pid === pid) host.observations.threadQuiescent(image, thread);
         thread.workerQuiescence.settle();
         void left(message.failure);
-      } else if (message.type === "vm_interrupt_timer") {
-        if (isCurrent() && message.pid === pid) kernel.setInterruptTimer(pid, addressSpaceOf(image), message);
       } else if (message.type === "fork_resume_connect") {
         kernel.connectForkResume(message);
       }

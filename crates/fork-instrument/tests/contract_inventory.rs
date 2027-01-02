@@ -116,8 +116,7 @@ fn inventories_reserved_env_imports_in_modern_modules() {
         (module
           (type $cell (struct (field (mut i32))))
           (import "env" "__wasm_posix_after_fork_child" (func))
-          (import "env" "__wasm_posix_vm_interrupt_after"
-            (func (param i32 i32 i32)))
+          (import "env" "__wasm_posix_example" (func (param i32 i32 i32)))
           (import "env" "__wasm_posix_private_memory" (memory 1))
           (import "env" "package_callback" (func))
           (func (result (ref null $cell))
@@ -134,7 +133,7 @@ fn inventories_reserved_env_imports_in_modern_modules() {
             .collect::<Vec<_>>(),
         vec![
             ("func", "env.__wasm_posix_after_fork_child"),
-            ("func", "env.__wasm_posix_vm_interrupt_after"),
+            ("func", "env.__wasm_posix_example"),
             ("memory", "env.__wasm_posix_private_memory"),
         ]
     );

@@ -4262,7 +4262,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_publish_names"),
         HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
-        HostAdapterKernelExport::required("kernel_set_interrupt_timer"),
         HostAdapterKernelExport::required("kernel_settle"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
@@ -4472,6 +4471,10 @@ pub mod abi {
         pub const SYS_ACCEPT4: u32 = 384;
         pub const SYS_EXIT_GROUP: u32 = 387;
         pub const SYS_THREAD_CANCEL: u32 = 415;
+        /// `(timed_out, vm_interrupt, seconds)`: write 1 to both bytes of the
+        /// program when `seconds` have passed, or never if that is not
+        /// positive. A process has one such timer.
+        pub const SYS_INTERRUPT_AFTER: u32 = 416;
 
         pub const SYSCALLS: &[AbiSyscallNumber] = &[
             AbiSyscallNumber {
@@ -4885,6 +4888,10 @@ pub mod abi {
             AbiSyscallNumber {
                 name: "ThreadCancel",
                 number: SYS_THREAD_CANCEL,
+            },
+            AbiSyscallNumber {
+                name: "InterruptAfter",
+                number: SYS_INTERRUPT_AFTER,
             },
         ];
     }

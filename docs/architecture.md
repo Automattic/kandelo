@@ -1033,30 +1033,22 @@ keeps it while the call waits: a later write of the program, or growth of its
 memory, does not change it. Only a successful `F_GETLK`, `F_GETLK64` or
 `F_OFD_GETLK` writes a result back.
 
-### Cooperative process-runtime interrupts
+### Interrupting a language runtime
 
-A process module may import
-`env.__wasm_posix_vm_interrupt_after(timed_out_ptr, vm_interrupt_ptr, seconds)`
-to request a cooperative runtime deadline. This import is intended for
-language runtimes that already poll an interrupt flag at VM safepoints; it is
-not a substitute for POSIX signal delivery or a general program-specific
-kernel hook.
+A signal reaches a program only when it makes a system call, so none ends a
+loop that makes no call. An interpreter that looks at a flag on every turn can
+still be stopped there. `__wasm_posix_vm_interrupt_after(timed_out,
+vm_interrupt, seconds)` in libc asks the kernel (`SYS_INTERRUPT_AFTER`) to write
+1 to those two bytes when the time is up. PHP uses it for
+`max_execution_time`. A process has one such timer, beside its other timers in
+`process_timers.rs`; zero seconds stop it, and so does `exec`. A forked child
+starts without one.
 
-The process worker forwards each request to the kernel worker, because a worker
-that executes a CPU-bound Wasm loop cannot service its own event loop. The kernel
-keeps the timer with the process's others (`runtime_core::process_timers`), and at
-the deadline sets the two flag bytes to 1, the one that the runtime polls last. The
-timer belongs to one program: `exec` and the end of the process stop it, and a
-`fork` child does not have it.
+### Host diagnostics
 
-The imported function and its pointer-width-specific signature are part of
-the guest/host ABI. A package that starts importing it must raise its kernel
-ABI floor in the same ABI reconciliation that versions and snapshots the new
-surface.
-
-Host-runtime failure diagnostics are kept separate from guest file descriptor
-2. Worker traps, protocol failures, failed process or thread transitions, and
-and GPU worker faults produce typed
+Host-runtime failure diagnostics are kept separate from guest file descriptor 2.
+Worker traps, protocol failures, failed process or thread transitions, and GPU
+worker faults produce typed
 `host_diagnostic` messages; `NodeComputer` and `BrowserComputer`
 expose them through `onHostDiagnostic`. An ordinary process exit, including a
 nonzero exit used as POSIX control flow, is reported only through its exit

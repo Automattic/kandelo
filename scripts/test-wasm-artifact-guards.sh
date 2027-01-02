@@ -531,25 +531,27 @@ grep -Fqx \
 
 cat >"$work/approved-reserved-import.wat" <<'WAT'
 (module
-  (import "env" "__wasm_posix_vm_interrupt_after"
-    (func (param i32 i32 i32)))
+  (import "env" "__wasm_posix_example" (func))
   (func (export "_start")))
 WAT
 wat2wasm "$work/approved-reserved-import.wat" \
     -o "$work/approved-reserved-import.wasm"
-WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
-    wasm_require_approved_reserved_env_imports \
-    "$work/approved-reserved-import.wasm"
 
 # The approval comes from the generated allowance
 # (libc/glue/kandelo-host-imports.txt, from HOST_ENV_IMPORTS), not from a list
-# in the guard: with an allowance that omits the name, the same import is
-# refused, on both inspection paths.
-grep -v '^__wasm_posix_vm_interrupt_after$' \
-    "$REPO_ROOT/libc/glue/kandelo-host-imports.txt" >"$work/no-vm-interrupt-imports.txt"
+# in the guard: a name counts as approved only when the allowance has it, on
+# both inspection paths.
+example_imports="$work/example-imports.txt"
+{ cat "$REPO_ROOT/libc/glue/kandelo-host-imports.txt"; echo __wasm_posix_example; } >"$example_imports"
 for tool in "$missing_structural_tool" ""; do
-    if KANDELO_HOST_IMPORTS_FILE="$work/no-vm-interrupt-imports.txt" \
+    if ! KANDELO_HOST_IMPORTS_FILE="$example_imports" \
         WASM_POSIX_FORK_INSTRUMENT="$tool" \
+        wasm_require_approved_reserved_env_imports \
+        "$work/approved-reserved-import.wasm"; then
+        echo "ERROR: reserved import refused though the host-import allowance has it (tool='$tool')" >&2
+        exit 1
+    fi
+    if WASM_POSIX_FORK_INSTRUMENT="$tool" \
         wasm_require_approved_reserved_env_imports \
         "$work/approved-reserved-import.wasm" 2>/dev/null; then
         echo "ERROR: reserved import approved without an entry in the host-import allowance (tool='$tool')" >&2
@@ -621,7 +623,8 @@ WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
 # unusable WABT fallback proves this check does not reinterpret a decoder
 # limitation as either approval or rejection.
 if ! WASM_POSIX_FORK_INSTRUMENT="$structural_path" \
-    MOCK_RESERVED_IMPORTS=$'func\tenv.__wasm_posix_vm_interrupt_after' \
+    KANDELO_HOST_IMPORTS_FILE="$example_imports" \
+    MOCK_RESERVED_IMPORTS=$'func\tenv.__wasm_posix_example' \
     PATH="$work/no-objdump-bin:$PATH" \
     wasm_require_approved_reserved_env_imports "$work/approved-reserved-import.wasm"; then
     echo "ERROR: structural reserved-import guard rejected its approved host API" >&2

@@ -20,14 +20,14 @@ function listenerControl(ptrWidth: 4 | 8) {
   observations.admit(PID, original); observations.admit(OTHER, other);
   const mainQuiescent = vi.spyOn(observations, "mainQuiescent");
   const unexpected = () => { throw Error("unexpected non-fence listener path"); };
-  const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
+  const finalizations = vi.fn(), diagnostics = vi.fn();
   const failIfHeldLock = vi.fn(() => false);
   // The rule is the kernel's (runtime_core::worker_left).
   const workerLeft = vi.fn<KernelDriver["workerLeft"]>(() => WORKER_LEFT.failed);
   const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
   const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
     kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected,
-      direct: { failIfHeldLock }, workerLeft, setInterruptTimer: timerDispatches }) as never,
+      direct: { failIfHeldLock }, workerLeft }) as never,
     current: pid => processes.get(pid),
     intentionallyTerminated,
     programs: {
@@ -38,7 +38,7 @@ function listenerControl(ptrWidth: 4 | 8) {
     reportDiagnostic: diagnostics,
   });
   events.listen(original.worker, PID); events.listen(other.worker, OTHER);
-  return { original, other, mainQuiescent, finalizations, failIfHeldLock, workerLeft, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
+  return { original, other, mainQuiescent, finalizations, failIfHeldLock, workerLeft, diagnostics, intentionallyTerminated, ended, events,
     replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next); events.listen(next.worker, PID); return next; },
   };
 }
@@ -112,31 +112,7 @@ for (const width of [4, 8] as const) {
 }
 
 for (const width of [4, 8] as const) {
-  describe(`main lifecycle payload identity (${width})`, () => {
-    {
-      const type="vm_interrupt_timer";
-      const body={type,seconds:1,timedOutPtr:32,vmInterruptPtr:64};
-      for (const [label,identity] of [["foreign PID",{pid:OTHER}],["missing PID",{}],["string PID",{pid:String(PID)}],["thread PID",{pid:THREAD}]] as const) {
-        it(`${type} rejects ${label} before lifecycle dispatch`,()=>{
-          const r=listenerControl(width);r.original.worker.simulateMessage({...body,...identity});
-          expect(r.finalizations).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
-          expect(r.timerDispatches).not.toHaveBeenCalled();
-          expect(r.original.workerQuiescence.settled).toBe(false);expect(r.other.workerQuiescence.settled).toBe(false);
-          r.original.worker.simulateMessage({...body,pid:PID});
-          expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original.memory,{...body,pid:PID});
-        });
-      }
-      it(`${type} authentic current realm payload remains accepted`,()=>{
-        const r=listenerControl(width);r.original.worker.simulateMessage({...body,pid:PID});
-        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original.memory,{...body,pid:PID});
-      });
-      it(`${type} old Worker cannot act on the same-PID replacement`,()=>{
-        const r=listenerControl(width),next=r.replace();r.original.worker.simulateMessage({...body,pid:PID});
-        expect(r.finalizations).not.toHaveBeenCalled();expect(r.timerDispatches).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
-        next.worker.simulateMessage({...body,pid:PID});
-        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,next.memory,{...body,pid:PID});
-      });
-    }
+  describe(`main Worker event identity (${width})`, () => {
     for (const kind of ["error","exit"] as const) {
       const emit=(worker:MockWorkerHandle)=>kind==="error"?worker.simulateError(new Error("native Worker event")):worker.simulateExit(7);
       it(`authentic Worker ${kind} EVENT requires no message PID`,()=>{
