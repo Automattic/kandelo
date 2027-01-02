@@ -196,10 +196,26 @@ struct PendingExits(core::cell::UnsafeCell<Vec<u32>>);
 
 unsafe impl Sync for PendingExits {}
 
-/// Leaders of sessions whose terminal is gone. They wait here for the same
-/// reason: the last master side is closed while only one process is at hand.
+/// What a terminal has for other processes. It waits here for the same reason:
+/// a program writes to the master side, or closes the last one, while only its
+/// own process is at hand.
+enum TerminalSignal {
+    /// The terminal is gone, and with it that of the session this process leads.
+    Hangup(u32),
+    /// Somebody typed a key such as Ctrl+C: a signal for a process group.
+    Key { group: u32, signal: u32 },
+}
+
 #[cfg(not(test))]
-static PENDING_HANGUPS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Vec::new()));
+struct PendingTerminalSignals(core::cell::UnsafeCell<Vec<TerminalSignal>>);
+
+// SAFETY: the kernel is entered by one caller at a time.
+#[cfg(not(test))]
+unsafe impl Sync for PendingTerminalSignals {}
+
+#[cfg(not(test))]
+static PENDING_TERMINAL_SIGNALS: PendingTerminalSignals =
+    PendingTerminalSignals(core::cell::UnsafeCell::new(Vec::new()));
 
 #[cfg(not(test))]
 static PENDING_EXITS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Vec::new()));
@@ -208,26 +224,36 @@ static PENDING_EXITS: PendingExits = PendingExits(core::cell::UnsafeCell::new(Ve
 std::thread_local! {
     static TEST_PENDING_EXITS: core::cell::RefCell<Vec<u32>> =
         const { core::cell::RefCell::new(Vec::new()) };
-    static TEST_PENDING_HANGUPS: core::cell::RefCell<Vec<u32>> =
+    static TEST_PENDING_TERMINAL_SIGNALS: core::cell::RefCell<Vec<TerminalSignal>> =
         const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// Queue the end of the terminal of the session that `leader` leads.
 pub(crate) fn queue_terminal_hangup(leader: u32) {
+    queue_terminal_signal(TerminalSignal::Hangup(leader));
+}
+
+/// Queue the signal of a key that a program typed into a terminal whose master
+/// side it has, for the foreground process group.
+pub(crate) fn queue_terminal_key(group: u32, signal: u32) {
+    queue_terminal_signal(TerminalSignal::Key { group, signal });
+}
+
+fn queue_terminal_signal(signal: TerminalSignal) {
     #[cfg(test)]
-    TEST_PENDING_HANGUPS.with(|hangups| hangups.borrow_mut().push(leader));
+    TEST_PENDING_TERMINAL_SIGNALS.with(|signals| signals.borrow_mut().push(signal));
     #[cfg(not(test))]
     unsafe {
-        (*PENDING_HANGUPS.0.get()).push(leader);
+        (*PENDING_TERMINAL_SIGNALS.0.get()).push(signal);
     }
 }
 
-fn take_pending_hangups() -> Vec<u32> {
+fn take_pending_terminal_signals() -> Vec<TerminalSignal> {
     #[cfg(test)]
-    return TEST_PENDING_HANGUPS.with(|hangups| core::mem::take(&mut *hangups.borrow_mut()));
+    return TEST_PENDING_TERMINAL_SIGNALS.with(|signals| core::mem::take(&mut *signals.borrow_mut()));
     #[cfg(not(test))]
     unsafe {
-        core::mem::take(&mut *PENDING_HANGUPS.0.get())
+        core::mem::take(&mut *PENDING_TERMINAL_SIGNALS.0.get())
     }
 }
 
@@ -241,15 +267,15 @@ pub(crate) fn queue_process_exit(pid: u32) {
     }
 }
 
-/// Whether any Exited transition or lost terminal still awaits
+/// Whether any Exited transition or signal of a terminal still awaits
 /// `apply_pending_exits`.
 pub fn has_pending_exits() -> bool {
     #[cfg(test)]
     return TEST_PENDING_EXITS.with(|exits| !exits.borrow().is_empty())
-        || TEST_PENDING_HANGUPS.with(|hangups| !hangups.borrow().is_empty());
+        || TEST_PENDING_TERMINAL_SIGNALS.with(|signals| !signals.borrow().is_empty());
     #[cfg(not(test))]
     unsafe {
-        !(*PENDING_EXITS.0.get()).is_empty() || !(*PENDING_HANGUPS.0.get()).is_empty()
+        !(*PENDING_EXITS.0.get()).is_empty() || !(*PENDING_TERMINAL_SIGNALS.0.get()).is_empty()
     }
 }
 
@@ -2679,14 +2705,19 @@ impl ProcessTable {
             signaled: Vec::new(),
         };
         loop {
-            let (exits, hangups) = (take_pending_exits(), take_pending_hangups());
-            if exits.is_empty() && hangups.is_empty() {
+            let (exits, signals) = (take_pending_exits(), take_pending_terminal_signals());
+            if exits.is_empty() && signals.is_empty() {
                 return application;
             }
-            for leader in hangups {
-                if self.get(leader).is_some_and(|process| process.sid == leader) {
-                    self.send_from_kernel(leader, kandelo_shared::signal::SIGHUP, host);
-                    self.send_from_kernel(leader, kandelo_shared::signal::SIGCONT, host);
+            for signal in signals {
+                match signal {
+                    TerminalSignal::Hangup(leader) => {
+                        if self.get(leader).is_some_and(|process| process.sid == leader) {
+                            self.send_from_kernel(leader, kandelo_shared::signal::SIGHUP, host);
+                            self.send_from_kernel(leader, kandelo_shared::signal::SIGCONT, host);
+                        }
+                    }
+                    TerminalSignal::Key { group, signal } => self.signal_pty_foreground_group(group, signal),
                 }
             }
             for pid in exits {
@@ -6740,7 +6771,7 @@ mod orphan_tests {
     use super::*;
     use crate::process::test_host::NoopHost;
     use crate::signal::SignalHandler;
-    use kandelo_shared::signal::{SIGCONT, SIGHUP, SIGTSTP};
+    use kandelo_shared::signal::{SIGINT, SIGCONT, SIGHUP, SIGTSTP};
     use kandelo_shared::wait::EVENT_EXITED;
 
     /// Create a live process with explicit lineage, group and session.
@@ -7097,6 +7128,32 @@ mod orphan_tests {
 
         exit(&mut table, shell);
         assert!(hung_up(&table, front) && !hung_up(&table, back));
+        crate::pty::free_pty(terminal);
+    }
+
+    /// A terminal program such as foot or tmux writes what a person types to
+    /// the master side.
+    #[test]
+    fn a_key_that_a_program_types_signals_the_foreground_group() {
+        let mut table = ProcessTable::new();
+        let (terminal, [shell, front, back]) = session_with_jobs(&mut table);
+        for pid in [shell, front, back] {
+            for signal in [SIGINT, SIGTSTP] {
+                table.get_mut(pid).unwrap().signals.set_handler(signal, SignalHandler::Handler(42)).unwrap();
+            }
+        }
+        let writer = process(&mut table, 0, 0, 0);
+        let writer = table.get_mut(writer).unwrap();
+        let ofd = writer.ofd_table.create(crate::ofd::FileType::PtyMaster, kandelo_shared::flags::O_RDWR, terminal as i64, Vec::new());
+        let fd = writer.fd_table.alloc(crate::fd::OpenFileDescRef(ofd), 0).unwrap();
+        assert_eq!(crate::syscalls::sys_write(writer, &mut NoopHost, fd, b"ls\x03\x1a"), Ok(4));
+        assert!(has_pending_exits());
+        table.apply_pending_exits(&mut NoopHost);
+        let got = |pid, signal| table.get(pid).unwrap().signals.is_pending(signal);
+        assert!(got(front, SIGINT) && got(front, SIGTSTP));
+        for pid in [shell, back] {
+            assert!(!got(pid, SIGINT) && !got(pid, SIGTSTP));
+        }
         crate::pty::free_pty(terminal);
     }
 

@@ -6404,7 +6404,10 @@ pub fn sys_write(
             }
             // Master write → line discipline → slave input
             for &byte in buf.iter() {
-                pty.process_master_input(byte);
+                let signal = pty.process_master_input(byte);
+                if let (Some(signal), Ok(group @ 1..)) = (signal, u32::try_from(pty.terminal.foreground_pgid)) {
+                    crate::process_table::queue_terminal_key(group, signal);
+                }
             }
             Ok(buf.len())
         }
