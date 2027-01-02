@@ -3413,8 +3413,6 @@ fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), 
         | crate::blocked_retry::BlockingRetryOperation::Pwrite
         | crate::blocked_retry::BlockingRetryOperation::Accept
         | crate::blocked_retry::BlockingRetryOperation::Connect
-        | crate::blocked_retry::BlockingRetryOperation::Send
-        | crate::blocked_retry::BlockingRetryOperation::Recv
         | crate::blocked_retry::BlockingRetryOperation::Sendto
         | crate::blocked_retry::BlockingRetryOperation::Recvfrom
         | crate::blocked_retry::BlockingRetryOperation::Recvmsg => {
@@ -4383,19 +4381,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             kernel_chdir(p, len)
         }
         127 => kernel_fchdir(a1), // SYS_FCHDIR
-        25 => {
-            // SYS_OPENDIR: (path)
-            let p = channel_const_ptr!(0, u8);
-            let len = channel_cstr_len!(p);
-            kernel_opendir(p, len)
-        }
-        26 => kernel_readdir(
-            a1,
-            channel_mut_ptr!(1, u8),
-            channel_mut_ptr!(2, u8),
-            process_size_u32!(3),
-        ), // SYS_READDIR
-        27 => kernel_closedir(a1), // SYS_CLOSEDIR
         122 => kernel_getdents64(a1, channel_mut_ptr!(1, u8), process_size_u32!(2)), // SYS_GETDENTS64
 
         // Process control
@@ -4456,13 +4441,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 0
             }
         }
-        73 => {
-            let handler = match channel_scalar::exact_u32_argument(73, args, 1) {
-                Some(handler) => handler,
-                None => return -(Errno::EINVAL as i32),
-            };
-            kernel_signal(a1 as u32, handler)
-        } // SYS_SIGNAL
         39 => kernel_alarm(a1 as u32), // SYS_ALARM
         110 => {
             // SYS_SIGSUSPEND: (mask_ptr, sigsetsize)
@@ -4526,17 +4504,14 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             };
             kernel_utimensat(a1, p, len, channel_const_ptr!(2, u8), a4 as u32)
         }
-        68 => channel_sleep(|host, task| syscalls::sys_usleep(host, task, a1 as u32)), // SYS_USLEEP
 
         // Memory
         47 => mapping_calls::munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP
         49 => mapping_calls::mprotect(process_address!(0), memory_length!(1), a3 as u32), // SYS_MPROTECT
         128 => kernel_madvise(process_address!(0), memory_length!(1), a3 as u32), // SYS_MADVISE
 
-        42 => kernel_isatty(a1), // SYS_ISATTY
         74 => kernel_umask(a1 as u32) as i32, // SYS_UMASK
         75 => kernel_uname(channel_mut_ptr!(0, u8), 390), // SYS_UNAME (musl passes 1 arg; struct utsname = 6x65 = 390)
-        76 => kernel_sysconf(a1) as i32,                  // SYS_SYSCONF
         // `kandelo.klog.v1` (klogctl(action, buf, len)), issued by the process
         // worker for a program that imports the extension. The buffer is
         // nullable: the size and clear actions pass none. Musl's own
@@ -4610,13 +4585,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             channel_const_ptr!(1, u8),
             channel_scalar::u32_argument(54, args, 2),
         ), // SYS_CONNECT
-        55 => kernel_send(
-            a1,
-            channel_const_ptr!(1, u8),
-            process_size_u32!(2),
-            a4 as u32,
-        ), // SYS_SEND
-        56 => kernel_recv(a1, channel_mut_ptr!(1, u8), process_size_u32!(2), a4 as u32), // SYS_RECV
         57 => kernel_shutdown(a1, a2 as u32),                 // SYS_SHUTDOWN
         58 => {
             let optval_pointer = channel_mut_ptr!(3, u8);
@@ -4742,17 +4710,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         } // SYS_SELECT
 
         // Terminal
-        70 => kernel_tcgetattr(
-            a1,
-            channel_mut_ptr!(1, u8),
-            kandelo_shared::ioctl_contract::TERMIOS_SIZE,
-        ), // SYS_TCGETATTR
-        71 => kernel_tcsetattr(
-            a1,
-            a2 as u32,
-            channel_const_ptr!(2, u8),
-            kandelo_shared::ioctl_contract::TERMIOS_SIZE,
-        ), // SYS_TCSETATTR
         72 => {
             let request = a2 as u32;
             let argument = match kandelo_shared::ioctl_contract::request_contract(request)
@@ -4952,8 +4909,6 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         }
         104 => kernel_setuid(a1 as u32),  // SYS_SETUID
         105 => kernel_setgid(a1 as u32),  // SYS_SETGID
-        106 => kernel_seteuid(a1 as u32), // SYS_SETEUID
-        107 => kernel_setegid(a1 as u32), // SYS_SETEGID
         108 => kernel_getrusage(
             a1,
             channel_mut_ptr!(1, u8),
@@ -7711,51 +7666,6 @@ pub fn kernel_getcwd(buf_ptr: *mut u8, buf_len: u32) -> i32 {
     result
 }
 
-/// Open a directory for reading. Returns dir handle (>= 0) or negative errno.
-pub fn kernel_opendir(path_ptr: *const u8, path_len: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
-    let mut host = WasmHostIO;
-    let result = match syscalls::sys_opendir(proc, &mut host, path) {
-        Ok(dh) => dh,
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Read next directory entry. Returns 1 if entry read, 0 if end, or negative errno.
-pub fn kernel_readdir(
-    dir_handle: i32,
-    dirent_ptr: *mut u8,
-    name_ptr: *mut u8,
-    name_len: u32,
-) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let dirent_buf =
-        unsafe { slice::from_raw_parts_mut(dirent_ptr, core::mem::size_of::<WasmDirent>()) };
-    let name_buf = unsafe { slice::from_raw_parts_mut(name_ptr, name_len as usize) };
-    let mut host = WasmHostIO;
-    let result = match syscalls::sys_readdir(proc, &mut host, dir_handle, dirent_buf, name_buf) {
-        Ok(n) => n,
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Close a directory stream. Returns 0 on success, or negative errno on error.
-pub fn kernel_closedir(dir_handle: i32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let result = match syscalls::sys_closedir(proc, &mut host, dir_handle) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
 /// Read directory entries in linux_dirent64 format. Returns bytes written or negative errno.
 pub fn kernel_getdents64(fd: i32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
@@ -8493,19 +8403,6 @@ pub fn kernel_sigaction(sig: u32, act_ptr: *const u8, oldact_ptr: *mut u8) -> i3
     result
 }
 
-/// signal() — set signal handler (legacy API). Returns old handler or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_signal(signum: u32, handler: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_signal(proc, signum, handler) {
-        Ok(old) => old,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
 /// Manipulate the signal mask. The 64-bit set is passed as two 32-bit halves.
 /// Returns old mask as i64 (>= 0) or negative errno.
 pub fn kernel_sigprocmask(how: u32, set_lo: u32, set_hi: u32) -> i64 {
@@ -9227,19 +9124,6 @@ pub fn kernel_recvmsg(
     result
 }
 
-/// Check if a file descriptor refers to a terminal.
-/// Returns 1 if terminal, or negative errno on error (ENOTTY if not a terminal).
-pub fn kernel_isatty(fd: i32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_isatty(proc, fd) {
-        Ok(v) => v,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
 /// getrandom — fill buffer with random bytes from the host.
 /// Returns number of bytes written, or negative errno on error.
 pub fn kernel_getrandom(buf_ptr: *mut u8, buf_len: u32, _flags: u32) -> i32 {
@@ -9581,41 +9465,6 @@ mod socket_wrapper_tests {
             Err(Errno::EFAULT),
         );
     }
-}
-
-/// Send data on a socket. Returns bytes sent or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_send(fd: i32, buf_ptr: *const u8, buf_len: u32, flags: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let buf = unsafe { slice::from_raw_parts(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_send(proc, &mut host, fd, buf, flags) {
-        Ok(n) => n as i32,
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Receive data from a socket. Returns bytes received or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_recv(fd: i32, buf_ptr: *mut u8, buf_len: u32, flags: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    // WHY: a zero-length receive has no destination bytes. Avoid imposing
-    // Rust's non-null raw-slice requirement on its semantically unused pointer.
-    let buf = if buf_len == 0 {
-        &mut []
-    } else {
-        unsafe { slice::from_raw_parts_mut(buf_ptr, buf_len as usize) }
-    };
-    let result = match syscalls::sys_recv(proc, &mut host, fd, buf, flags) {
-        Ok(n) => n as i32,
-        Err(e) => -(e as i32),
-    };
-    syscalls::finish_scm_rights_cleanup(advisory_locks, &mut host);
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
 }
 
 /// Shut down a socket. Returns 0 on success, negative errno on error.
@@ -10271,46 +10120,6 @@ pub fn kernel_renameat2(
 // Terminal / ioctl exports
 // ---------------------------------------------------------------------------
 
-/// Get terminal attributes. Returns 0 on success, or negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_tcgetattr(fd: i32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    if buf_len != kandelo_shared::ioctl_contract::TERMIOS_SIZE {
-        return -(Errno::EINVAL as i32);
-    }
-    if buf_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_tcgetattr(proc, fd, buf) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Set terminal attributes. Returns 0 on success, or negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_tcsetattr(fd: i32, action: u32, buf_ptr: *const u8, buf_len: u32) -> i32 {
-    if buf_len != kandelo_shared::ioctl_contract::TERMIOS_SIZE {
-        return -(Errno::EINVAL as i32);
-    }
-    if buf_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let buf = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_tcsetattr(proc, fd, action, buf) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
 /// Perform an ioctl operation. Returns 0 on success, or negative errno on error.
 ///
 /// `buf_len` is part of the request contract, not an allocation hint. The
@@ -10490,19 +10299,6 @@ fn channel_klogctl(args: &[i64; 6]) -> i32 {
     let result = checked_channel_pointer_bits(args[1], u32::from(proc.pointer_width) * 8)
         .and_then(|address| syscalls::sys_syslog(&mut host, proc.pid as i32, args[0] as i32, address, args[2] as i32, uid))
         .unwrap_or_else(|e| -(e as i32));
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// Get configurable system variables. Returns the value on success, or negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_sysconf(name: i32) -> i64 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_sysconf(name) {
-        Ok(val) => val,
-        Err(e) => -(e as i64),
-    };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -11082,32 +10878,6 @@ pub extern "C" fn kernel_setuid(uid: u32) -> i32 {
 pub extern "C" fn kernel_setgid(gid: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_setgid(proc, gid) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// seteuid — set effective user ID.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_seteuid(euid: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_seteuid(proc, euid) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// setegid — set effective group ID.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_setegid(egid: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_setegid(proc, egid) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };

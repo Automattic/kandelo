@@ -1062,9 +1062,6 @@ fn commit_exec_state_impl(
             None => sys_close_implicit(proc, host, fd),
         };
     }
-    for stream in proc.dir_streams.iter_mut().filter_map(Option::take) {
-        let _ = host.host_close(stream.host_handle);
-    }
 
     release_exec_image_state(proc, host);
     // SysV attachments describe the old address space, not the persistent
@@ -9227,8 +9224,7 @@ pub fn sys_flock(
     sys_fcntl_lock_with_owner(proc, locks, fd, cmd, &mut flock, host, true)
 }
 
-use crate::process::{DirStream, ProcessState};
-use kandelo_shared::WasmDirent;
+use crate::process::ProcessState;
 
 fn pty_slave_index(resolved: &[u8]) -> Option<usize> {
     resolved
@@ -10483,250 +10479,6 @@ pub fn sys_getcwd(proc: &Process, host: &mut dyn HostIO, buf: &mut [u8]) -> Resu
     Ok(needed)
 }
 
-/// Open a directory for reading. Returns a directory stream handle.
-pub fn sys_opendir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<i32, Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
-    let st = resolved.stat.ok_or(Errno::ENOENT)?;
-    if st.st_mode & S_IFMT != S_IFDIR {
-        return Err(Errno::ENOTDIR);
-    }
-    check_access(proc, &st, R_OK | X_OK)?;
-    if is_procfs_namespace_path(&resolved.path)
-        || crate::sysfs::is_namespace_path(&resolved.path)
-        || (is_devfs_namespace_path(&resolved.path) && !is_delegated_devfs_path(&resolved.path))
-    {
-        // Kernel-owned procfs/devfs/sysfs directory iteration is implemented by
-        // open(O_DIRECTORY)+getdents64. This legacy directory-stream API has
-        // no synthetic-stream sentinel, so fail truthfully instead of routing
-        // the name into a hidden host directory.
-        return Err(Errno::EOPNOTSUPP);
-    }
-    let index = proc.dir_streams.iter().position(Option::is_none).unwrap_or(proc.dir_streams.len());
-    let handle = i32::try_from(index).map_err(|_| Errno::EMFILE)?;
-    let path = crate::ofd::OfdPath::copy_from(&resolved.path)?;
-    if index == proc.dir_streams.len() { proc.dir_streams.try_reserve(1)?; }
-    let host_handle = crate::hostdir::opendir(host, &resolved.path)?;
-    let stream = DirStream {
-        host_handle,
-        path,
-        position: 0,
-        synth_dot_state: 0,
-    };
-
-    if index == proc.dir_streams.len() {
-        proc.dir_streams.push(Some(stream));
-    } else { proc.dir_streams[index] = Some(stream); }
-    Ok(handle)
-}
-
-/// Read the next directory entry. Returns:
-/// - 1 if an entry was written to dirent_buf and name_buf
-/// - 0 if end of directory
-/// - Err(errno) on error
-pub fn sys_readdir(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    dir_handle: i32,
-    dirent_buf: &mut [u8],
-    name_buf: &mut [u8],
-) -> Result<i32, Errno> {
-    let idx = dir_handle as usize;
-    let stream = proc
-        .dir_streams
-        .get(idx)
-        .and_then(|s| s.as_ref())
-        .ok_or(Errno::EBADF)?;
-    let host_handle = stream.host_handle;
-    let synth_state = stream.synth_dot_state;
-    let stream_path = stream.path.clone();
-    let dirent_size = core::mem::size_of::<WasmDirent>();
-    if dirent_buf.len() < dirent_size {
-        // WHY: consuming either a synthetic or host entry before proving the
-        // fixed result fits would make an ERANGE retry silently skip it.
-        return Err(Errno::ERANGE);
-    }
-
-    // Synthesize "." and ".." entries before host entries
-    if synth_state < 2 {
-        let (name, name_len) = if synth_state == 0 {
-            (b"." as &[u8], 1usize)
-        } else {
-            (b".." as &[u8], 2usize)
-        };
-        if name_buf.len() < name_len {
-            // Keep the synthetic cursor unchanged until both outputs can be
-            // replaced as one complete entry.
-            return Err(Errno::ERANGE);
-        }
-        let dirent = WasmDirent {
-            d_ino: dot_entry_inode(proc, host, &stream_path, name),
-            d_type: 4, // DT_DIR
-            d_namlen: name_len as u32,
-        };
-        let dirent_bytes = unsafe {
-            core::slice::from_raw_parts(&dirent as *const WasmDirent as *const u8, dirent_size)
-        };
-        dirent_buf[..dirent_size].copy_from_slice(dirent_bytes);
-        name_buf[..name_len].copy_from_slice(name);
-        if let Some(stream) = proc.dir_streams.get_mut(idx).and_then(|s| s.as_mut()) {
-            stream.synth_dot_state += 1;
-            stream.position += 1;
-        }
-        return Ok(1);
-    }
-
-    match host.host_readdir(host_handle, name_buf)? {
-        Some((d_ino, host_d_type, name_len)) => {
-            if name_len > name_buf.len() {
-                // HostIO must return ERANGE without consuming an entry when
-                // its complete name does not fit. A larger reported length is
-                // therefore a broken host contract, not a safe partial result.
-                return Err(Errno::EIO);
-            }
-            // Skip host "." and ".." entries (we already synthesized them)
-            if name_len == 1 && name_buf[0] == b'.' {
-                // Recurse to get the next entry
-                return sys_readdir(proc, host, dir_handle, dirent_buf, name_buf);
-            }
-            if name_len == 2 && name_buf[0] == b'.' && name_buf[1] == b'.' {
-                return sys_readdir(proc, host, dir_handle, dirent_buf, name_buf);
-            }
-
-            // Both output capacities are proven before exposing this entry.
-            let entry_path = directory_entry_path(&stream_path, &name_buf[..name_len]);
-            let d_type = if unsafe { crate::fifo::global_fifo_table() }
-                .lookup(&entry_path)
-                .is_some()
-            {
-                1 // DT_FIFO
-            } else {
-                host_d_type
-            };
-            let dirent = WasmDirent {
-                d_ino,
-                d_type,
-                d_namlen: name_len as u32,
-            };
-            let dirent_bytes = unsafe {
-                core::slice::from_raw_parts(
-                    &dirent as *const WasmDirent as *const u8,
-                    dirent_size,
-                )
-            };
-            dirent_buf[..dirent_size].copy_from_slice(dirent_bytes);
-            // Increment position
-            if let Some(stream) = proc.dir_streams.get_mut(idx).and_then(|s| s.as_mut()) {
-                stream.position += 1;
-            }
-            Ok(1)
-        }
-        None => Ok(0),
-    }
-}
-
-/// Close a directory stream.
-pub fn sys_closedir(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    dir_handle: i32,
-) -> Result<(), Errno> {
-    let idx = dir_handle as usize;
-    if idx >= proc.dir_streams.len() {
-        return Err(Errno::EBADF);
-    }
-    let stream = proc.dir_streams[idx].take().ok_or(Errno::EBADF)?;
-    host.host_close(stream.host_handle)
-}
-
-/// Rewind a directory stream to the beginning.
-pub fn sys_rewinddir(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    dir_handle: i32,
-) -> Result<(), Errno> {
-    let idx = dir_handle as usize;
-    let stream = proc
-        .dir_streams
-        .get(idx)
-        .and_then(|s| s.as_ref())
-        .ok_or(Errno::EBADF)?;
-    let path = stream.path.clone();
-    let old_handle = stream.host_handle;
-
-    // Construct the replacement before retiring the current iterator. A
-    // transient reopen failure must not leave the live DirStream pointing at
-    // a handle that we already closed.
-    let new_handle = crate::hostdir::opendir(host, &path)?;
-
-    if let Err(err) = host.host_close(old_handle) {
-        // The old iterator remains authoritative when its close fails. Do not
-        // leak the replacement that never became visible to the stream.
-        let _ = host.host_close(new_handle);
-        return Err(err);
-    }
-
-    let stream = proc
-        .dir_streams
-        .get_mut(idx)
-        .and_then(|s| s.as_mut())
-        .ok_or(Errno::EBADF)?;
-    stream.host_handle = new_handle;
-    stream.position = 0;
-    stream.synth_dot_state = 0;
-    Ok(())
-}
-
-/// Return the current position in a directory stream.
-pub fn sys_telldir(proc: &Process, dir_handle: i32) -> Result<u64, Errno> {
-    let idx = dir_handle as usize;
-    let stream = proc
-        .dir_streams
-        .get(idx)
-        .and_then(|s| s.as_ref())
-        .ok_or(Errno::EBADF)?;
-    Ok(stream.position)
-}
-
-/// Seek to a position in a directory stream.
-pub fn sys_seekdir(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    dir_handle: i32,
-    loc: u64,
-) -> Result<(), Errno> {
-    // Rewind to beginning, then skip `loc` entries
-    sys_rewinddir(proc, host, dir_handle)?;
-    let idx = dir_handle as usize;
-
-    // Skip entries: first 2 positions are synthetic "." and ".."
-    let synth_to_skip = loc.min(2);
-    let host_to_skip = loc.saturating_sub(2);
-
-    // Advance synth state
-    if let Some(stream) = proc.dir_streams.get_mut(idx).and_then(|s| s.as_mut()) {
-        stream.synth_dot_state = synth_to_skip as u8;
-    }
-
-    // Skip host entries
-    let mut name_buf = [0u8; 256];
-    for _ in 0..host_to_skip {
-        let stream = proc
-            .dir_streams
-            .get(idx)
-            .and_then(|s| s.as_ref())
-            .ok_or(Errno::EBADF)?;
-        let handle = stream.host_handle;
-        match host.host_readdir(handle, &mut name_buf)? {
-            Some(_) => {}
-            None => break,
-        }
-    }
-    if let Some(stream) = proc.dir_streams.get_mut(idx).and_then(|s| s.as_mut()) {
-        stream.position = loc;
-    }
-    Ok(())
-}
-
 /// getdents64 — read directory entries in linux_dirent64 format.
 /// This is called by musl's readdir() via SYS_getdents64.
 /// Takes an fd opened with O_DIRECTORY.
@@ -11537,40 +11289,6 @@ pub fn sys_sigaction(
     Ok((old_handler_val, old.flags, old.mask))
 }
 
-/// signal() — set signal handler (legacy API, wraps sigaction semantics)
-/// Returns previous handler value: SIG_DFL=0, SIG_IGN=1, or function pointer
-pub fn sys_signal(proc: &mut Process, signum: u32, handler_val: u32) -> Result<i32, Errno> {
-    if signum == 0 || signum >= NSIG || signum == SIGKILL || signum == SIGSTOP {
-        return Err(Errno::EINVAL);
-    }
-    let new_handler = match handler_val {
-        SIG_DFL => SignalHandler::Default,
-        SIG_IGN => SignalHandler::Ignore,
-        ptr => SignalHandler::Handler(ptr),
-    };
-
-    let discard_pending = crate::signal::should_discard_pending(signum, &new_handler);
-    if discard_pending {
-        proc.discard_pending_signal(signum);
-    }
-
-    let old = proc
-        .signals
-        .set_handler(signum, new_handler)
-        .map_err(|_| Errno::EINVAL)?;
-    if crate::signal::should_discard_pending(signum, &new_handler) {
-        proc.clear_directed_signal(signum);
-    }
-
-    let old_val = match old {
-        SignalHandler::Default => SIG_DFL as i32,
-        SignalHandler::Ignore => SIG_IGN as i32,
-        SignalHandler::Handler(ptr) => ptr as i32,
-    };
-
-    Ok(old_val)
-}
-
 /// Manipulate the signal mask of the *currently-servicing* thread.
 /// how: SIG_BLOCK, SIG_UNBLOCK, or SIG_SETMASK
 /// set: bitmask of signals to modify
@@ -11668,15 +11386,6 @@ fn cleanup_process_for_exit(
             Some(locks) => sys_close_implicit_with_locks(proc, locks, host, fd),
             None => sys_close_implicit(proc, host, fd),
         };
-    }
-
-    // Close all directory streams
-    let num_streams = proc.dir_streams.len();
-    for i in 0..num_streams {
-        if proc.dir_streams[i].is_some() {
-            let stream = proc.dir_streams[i].take().unwrap();
-            let _ = host.host_close(stream.host_handle);
-        }
     }
 
     crate::dri::master::process_ended(proc.pid);
@@ -12461,20 +12170,6 @@ pub fn sys_mremap(
         }
     }
     Ok(moved)
-}
-
-/// Check if a file descriptor refers to a terminal.
-/// Returns 1 if it is a host terminal or PTY, Err(ENOTTY) otherwise.
-pub fn sys_isatty(proc: &Process, fd: i32) -> Result<i32, Errno> {
-    let entry = proc.fd_table.get(fd)?;
-    let ofd_idx = entry.ofd_ref.0;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-
-    if ofd.is_terminal() {
-        Ok(1)
-    } else {
-        Err(Errno::ENOTTY)
-    }
 }
 
 /// mmap -- supports anonymous, file-backed MAP_PRIVATE and MAP_SHARED mappings.
@@ -18431,70 +18126,6 @@ pub fn sys_renameat2(
     Ok(())
 }
 
-/// tcgetattr -- get terminal attributes (custom syscall 70).
-///
-/// The custom syscall uses the same exact 60-byte musl layout as TCGETS.
-pub fn sys_tcgetattr(proc: &mut Process, fd: i32, buf: &mut [u8]) -> Result<(), Errno> {
-    let entry = proc.fd_table.get(fd)?;
-    let ofd_idx = entry.ofd_ref.0;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if !ofd.is_terminal() {
-        return Err(Errno::ENOTTY);
-    }
-    if buf.len() != crate::terminal::TERMIOS_SIZE {
-        return Err(Errno::EINVAL);
-    }
-    let ts = match ofd.file_type {
-        FileType::PtyMaster | FileType::PtySlave => {
-            let pty_idx = ofd.host_handle as usize;
-            let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::EIO)?;
-            &pty.terminal as *const crate::terminal::TerminalState
-        }
-        _ => &proc.terminal as *const crate::terminal::TerminalState,
-    };
-    // Safety: we hold &mut proc, and PTY table is kernel-global with single-threaded access
-    let ts = unsafe { &*ts };
-    ts.write_termios(buf);
-    Ok(())
-}
-
-/// tcsetattr -- set terminal attributes (custom syscall 71).
-///
-/// The custom syscall uses the same exact 60-byte musl layout as TCSETS.
-pub fn sys_tcsetattr(proc: &mut Process, fd: i32, action: u32, buf: &[u8]) -> Result<(), Errno> {
-    let entry = proc.fd_table.get(fd)?;
-    let ofd_idx = entry.ofd_ref.0;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if !ofd.is_terminal() {
-        return Err(Errno::ENOTTY);
-    }
-    if buf.len() != crate::terminal::TERMIOS_SIZE {
-        return Err(Errno::EINVAL);
-    }
-    if !matches!(
-        action,
-        crate::terminal::TCSANOW | crate::terminal::TCSADRAIN | crate::terminal::TCSAFLUSH
-    ) {
-        return Err(Errno::EINVAL);
-    }
-    let next_lflag = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
-    let discard_input = action == crate::terminal::TCSAFLUSH;
-    match ofd.file_type {
-        FileType::PtyMaster | FileType::PtySlave => {
-            let pty_idx = ofd.host_handle as usize;
-            let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::EIO)?;
-            pty.prepare_termios_change(next_lflag, discard_input);
-            pty.terminal.read_termios(buf);
-        }
-        _ => {
-            proc.terminal
-                .prepare_termios_change(next_lflag, discard_input);
-            proc.terminal.read_termios(buf);
-        }
-    }
-    Ok(())
-}
-
 fn is_terminal_ioctl_request(request: u32) -> bool {
     // Linux reserves ioctl type 'T' for tty/termios and 'K' for VT keyboard
     // controls. Classify the namespaces instead of duplicating today's
@@ -19493,18 +19124,9 @@ pub fn clock_nanosleep_request(
     Ok(SleepRequest { now, deadline: now.saturating_add(left.max(0)), remainder: None })
 }
 
-/// Kandelo's `usleep` syscall: a relative sleep with no remainder.
-/// See [`sys_nanosleep`].
-pub fn sys_usleep(host: &mut dyn HostIO, task: GuestTask, usec: u32) -> Result<ParkOutcome, Errno> {
-    let now = crate::wait_park::now_ns(host)?;
-    credit_image_build_sleep_ns(i64::from(usec) * 1_000);
-    let deadline = now.saturating_add(i64::from(usec) * 1_000);
-    park_sleep(task, SleepRequest { now, deadline, remainder: None })
-}
-
 
 /// What a waiting syscall did: answered now, or parked the caller in the
-/// kernel (`futex`, `nanosleep`, `clock_nanosleep`, `usleep`).
+/// kernel (`futex`, `nanosleep`, `clock_nanosleep`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParkOutcome {
     /// The syscall's result.
@@ -21337,21 +20959,6 @@ pub fn online_cpu_mask(count: u32) -> [u8; kandelo_shared::SCHED_AFFINITY_MASK_S
     bits.to_le_bytes()
 }
 
-/// sysconf — get configurable system variables
-pub fn sys_sysconf(name: i32) -> Result<i64, Errno> {
-    match name {
-        // _SC_ARG_MAX: host exec argv+env aggregate cap.
-        0 => Ok(kandelo_shared::platform_limits::ARG_MAX_BYTES as i64),
-        1 => Ok(0),      // _SC_CHILD_MAX (unspecified)
-        2 => Ok(100),    // _SC_CLK_TCK
-        4 => Ok(1024),   // _SC_OPEN_MAX
-        6 | 8 => Ok(online_cpus() as i64), // _SC_NPROCESSORS_ONLN, _CONF
-        11 => Ok(65536), // _SC_PAGESIZE (Wasm page = 64KB)
-        30 => Ok(65536), // _SC_PAGE_SIZE (alias)
-        _ => Err(Errno::EINVAL),
-    }
-}
-
 /// `klogctl`: read or discard kernel log records. The handler lives in
 /// [`crate::klogctl`]; this is the entry the syscall table calls. `address` is
 /// the buffer in the memory of process `pid`.
@@ -22261,8 +21868,8 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
         n if n == Syscall::Pwrite as u32 => VectorIoKind::Pwrite { offset },
         // The fourth argument is these calls' flags. Only the in-thread
         // kernel sends them here, with no address argument.
-        n if n == Syscall::Send as u32 || n == Syscall::Sendto as u32 => VectorIoKind::Send { flags: offset as u32 },
-        n if n == Syscall::Recv as u32 || n == Syscall::Recvfrom as u32 => VectorIoKind::Recv { flags: offset as u32 },
+        n if n == Syscall::Sendto as u32 => VectorIoKind::Send { flags: offset as u32 },
+        n if n == Syscall::Recvfrom as u32 => VectorIoKind::Recv { flags: offset as u32 },
         _ => return Err(Errno::EINVAL),
     };
     let index = require_io_fd_access(proc, fd, kind)?;
@@ -23070,16 +22677,6 @@ pub fn sys_setuid(proc: &mut Process, uid: u32) -> Result<(), Errno> {
 /// setgid -- update process-wide group credentials.
 pub fn sys_setgid(proc: &mut Process, gid: u32) -> Result<(), Errno> {
     proc.setgid(gid)
-}
-
-/// seteuid -- set effective user ID from the permitted real/saved set.
-pub fn sys_seteuid(proc: &mut Process, euid: u32) -> Result<(), Errno> {
-    proc.seteuid(euid)
-}
-
-/// setegid -- set effective group ID.
-pub fn sys_setegid(proc: &mut Process, egid: u32) -> Result<(), Errno> {
-    proc.setegid(egid)
 }
 
 /// POSIX permission test for `kill(pid, sig)`.
@@ -24143,7 +23740,6 @@ pub(crate) mod tests {
             Errno::ENOTDIR
         );
         assert_eq!(inspector.cwd, b"/");
-        assert!(inspector.dir_streams.is_empty());
         assert!(
             host.opendir_paths.is_empty(),
             "native directories must never reach the host"
@@ -24171,7 +23767,6 @@ pub(crate) mod tests {
         assert_eq!(inspect_namespace_read_file(inspector, &mut host, b"/proc", 0, &mut bytes).unwrap_err(), Errno::EISDIR);
         assert_eq!(inspect_namespace_read_file(inspector, &mut host, b"/proc/kandelo/absent", 0, &mut bytes).unwrap_err(), Errno::ENOENT);
         assert!(inspector.fd_table.get(0).is_err());
-        assert!(inspector.dir_streams.is_empty());
     }
 
     #[test]
@@ -24212,7 +23807,6 @@ pub(crate) mod tests {
                     .is_empty()
             );
         }
-        assert!(inspector.dir_streams.is_empty());
         assert!(
             host.opendir_paths
                 .iter()
@@ -25262,7 +24856,7 @@ pub(crate) mod tests {
 
         fn custom_attrs(&mut self, fd: i32) -> [u8; crate::terminal::TERMIOS_SIZE] {
             let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
-            sys_tcgetattr(&mut self.proc, fd, &mut attrs).unwrap();
+            tcgetattr(&mut self.proc, fd, &mut attrs).unwrap();
             attrs
         }
 
@@ -25293,7 +24887,7 @@ pub(crate) mod tests {
                 lflag &= !crate::terminal::ICANON;
             }
             attrs[12..16].copy_from_slice(&lflag.to_le_bytes());
-            sys_tcsetattr(&mut self.proc, fd, action, &attrs)
+            tcsetattr(&mut self.proc, fd, action, &attrs)
         }
 
         fn set_ioctl_canonical(
@@ -25821,7 +25415,6 @@ pub(crate) mod tests {
         dir_entry_count: usize, // total number of mock entries
         dir_entry_names: Option<Vec<Vec<u8>>>,
         dir_opendir_error: Option<Errno>,
-        dir_closedir_error_once: Option<Errno>,
         dir_readdir_error: Option<(usize, Errno)>,
         dir_readdir_reported_len: Option<usize>,
         sigsuspend_signal: u32,
@@ -25975,7 +25568,6 @@ pub(crate) mod tests {
                 dir_entry_count: 1,
                 dir_entry_names: None,
                 dir_opendir_error: None,
-                dir_closedir_error_once: None,
                 dir_readdir_error: None,
                 dir_readdir_reported_len: None,
                 sigsuspend_signal: 0,
@@ -26408,9 +26000,6 @@ pub(crate) mod tests {
             Ok(handle)
         }
         fn host_closedir(&mut self, handle: i64) -> Result<(), Errno> {
-            if let Some(err) = self.dir_closedir_error_once.take() {
-                return Err(err);
-            }
             self.dir_entry_indices.remove(&handle);
             self.closed_dir_handles.push(handle);
             Ok(())
@@ -26470,9 +26059,6 @@ pub(crate) mod tests {
             // by the directory handles the kernel's per-component walk opens
             // and releases on the way to it.
             if self.dir_entry_indices.contains_key(&handle) {
-                if let Some(err) = self.dir_closedir_error_once.take() {
-                    return Err(err);
-                }
                 self.dir_entry_indices.remove(&handle);
                 self.closed_dir_handles.push(handle);
                 return Ok(());
@@ -30037,24 +29623,6 @@ pub(crate) mod tests {
         let fifo = b"/tmp/test.txt";
         create_test_fifo(&mut proc, &mut host, fifo, 0o600);
 
-        let dir = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let mut dirent_buf = [0u8; core::mem::size_of::<WasmDirent>()];
-        let mut name_buf = [0u8; 256];
-        for _ in 0..2 {
-            assert_eq!(
-                sys_readdir(&mut proc, &mut host, dir, &mut dirent_buf, &mut name_buf),
-                Ok(1),
-            );
-        }
-        assert_eq!(
-            sys_readdir(&mut proc, &mut host, dir, &mut dirent_buf, &mut name_buf),
-            Ok(1),
-        );
-        assert_eq!(&name_buf[..8], b"test.txt");
-        assert_eq!(u32::from_le_bytes(dirent_buf[8..12].try_into().unwrap()), 1,);
-        sys_closedir(&mut proc, &mut host, dir).unwrap();
-
-        host.dir_entry_index = 0;
         let fd = sys_open(&mut proc, &mut host, b"/tmp", O_RDONLY | O_DIRECTORY, 0).unwrap();
         let mut entries = [0u8; 512];
         let len = sys_getdents64(&mut proc, &mut host, fd, &mut entries).unwrap();
@@ -30142,13 +29710,6 @@ pub(crate) mod tests {
         assert_ne!(directory, 1, "1 was the placeholder");
         assert_eq!((listed[0].0, listed[0].2.as_slice()), (directory, b".".as_slice()));
         assert_eq!((listed[1].0, listed[1].2.as_slice()), (parent, b"..".as_slice()));
-
-        let dir = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        for expected in [directory, parent] {
-            let (mut entry, mut name) = ([0u8; 16], [0u8; 256]);
-            assert_eq!(sys_readdir(&mut proc, &mut host, dir, &mut entry, &mut name), Ok(1));
-            assert_eq!(u64::from_le_bytes(entry[..8].try_into().unwrap()), expected);
-        }
     }
 
     #[test]
@@ -30314,6 +29875,22 @@ pub(crate) mod tests {
         assert_eq!(reopened_ofd.dir_synth_state, 0);
         assert!(reopened_ofd.dir_pending_entry.is_none());
         sys_close(&mut proc, &mut host, reopened).unwrap();
+    }
+
+    /// A host that says it wrote more than there was room for.
+    #[test]
+    fn getdents64_refuses_a_name_longer_than_its_buffer() {
+        let mut proc = Process::new(81_077);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        host.dir_entry_count = 2;
+        host.dir_readdir_reported_len = Some(kandelo_shared::platform_limits::NAME_MAX_BYTES + 1);
+        // The records for `.` and `..`, then the error.
+        assert_eq!(sys_getdents64(&mut proc, &mut host, fd, &mut [0; 512]), Ok(48));
+        assert_eq!(sys_getdents64(&mut proc, &mut host, fd, &mut [0; 512]), Err(Errno::EIO));
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+        assert_eq!(ofd.offset(), 2);
+        sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
     #[test]
@@ -31849,479 +31426,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_opendir_closedir_cycle() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        assert!(dh >= 0);
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-    }
-
-    #[test]
-    fn opendir_admission_prepares_path_and_arena_without_a_leaked_handle() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let path = crate::ofd::OfdPath::copy_from(b"/tmp").unwrap();
-        let path_bytes = crate::io_buffer::IO_MEMORY.usage().0 - baseline;
-        drop(path);
-        for allowance in [0, path_bytes] {
-            let _limit = crate::io_buffer::test_budget(baseline + allowance);
-            assert_eq!(sys_opendir(&mut proc, &mut host, b"/tmp"), Err(Errno::ENOMEM));
-            assert!(proc.dir_streams.is_empty());
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-            let mut issued = mock_all_issued_dir_handles();
-            let mut closed = host.closed_dir_handles.clone();
-            issued.sort_unstable();
-            closed.sort_unstable();
-            assert_eq!(closed, issued);
-        }
-        let directory = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let opened = crate::io_buffer::IO_MEMORY.usage().0;
-        sys_closedir(&mut proc, &mut host, directory).unwrap();
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 < opened);
-        assert!(proc.dir_streams.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn test_closedir_invalid_handle() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let result = sys_closedir(&mut proc, &mut host, 99);
-        assert_eq!(result, Err(Errno::EBADF));
-    }
-
-    #[test]
-    fn test_closedir_already_closed() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-        // Double close should fail
-        let result = sys_closedir(&mut proc, &mut host, dh);
-        assert_eq!(result, Err(Errno::EBADF));
-    }
-
-    #[test]
-    fn test_readdir_returns_entry_then_done() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-
-        let mut dirent_buf = [0u8; 16]; // WasmDirent is 16 bytes
-        let mut name_buf = [0u8; 256];
-
-        // First two calls return synthesized "." and ".."
-        let result = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(result, 1);
-        assert_eq!(&name_buf[..1], b".");
-
-        let result = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(result, 1);
-        assert_eq!(&name_buf[..2], b"..");
-
-        // Third call should return host entry
-        let result = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(result, 1);
-        assert_eq!(&name_buf[..8], b"test.txt");
-
-        // Fourth call should return end-of-directory
-        let result = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(result, 0);
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-    }
-
-    #[test]
-    fn test_readdir_synthetic_entry_retries_after_short_dirent_or_name_buffer() {
-        let dirent_size = core::mem::size_of::<WasmDirent>();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let mut short_dirent = vec![0xa5; dirent_size - 1];
-        let mut name_buf = [0xa5; 2];
-
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut short_dirent,
-                &mut name_buf,
-            ),
-            Err(Errno::ERANGE),
-        );
-        assert!(short_dirent.iter().all(|byte| *byte == 0xa5));
-        assert!(name_buf.iter().all(|byte| *byte == 0xa5));
-        assert_eq!(sys_telldir(&proc, dh), Ok(0));
-
-        let mut dirent_buf = vec![0xa5; dirent_size];
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf,
-            ),
-            Ok(1),
-        );
-        assert_eq!(&name_buf[..1], b".");
-        assert_eq!(sys_telldir(&proc, dh), Ok(1));
-
-        dirent_buf.fill(0xa5);
-        name_buf.fill(0xa5);
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf[..1],
-            ),
-            Err(Errno::ERANGE),
-        );
-        assert!(dirent_buf.iter().all(|byte| *byte == 0xa5));
-        assert!(name_buf.iter().all(|byte| *byte == 0xa5));
-        assert_eq!(sys_telldir(&proc, dh), Ok(1));
-
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf,
-            ),
-            Ok(1),
-        );
-        assert_eq!(&name_buf[..2], b"..");
-        assert_eq!(sys_telldir(&proc, dh), Ok(2));
-    }
-
-    #[test]
-    fn test_readdir_host_entry_retries_after_short_dirent_or_name_buffer() {
-        let dirent_size = core::mem::size_of::<WasmDirent>();
-        let maximum_name = vec![b'n'; kandelo_shared::platform_limits::NAME_MAX_BYTES - 1];
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_count = 2;
-        host.dir_entry_names = Some(vec![b"first".to_vec(), maximum_name.clone()]);
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let host_handle = proc.dir_streams[dh as usize].as_ref().unwrap().host_handle;
-        let mut dirent_buf = vec![0u8; dirent_size];
-        let mut name_buf = vec![0u8; maximum_name.len()];
-
-        for expected in [b".".as_slice(), b"..".as_slice()] {
-            assert_eq!(
-                sys_readdir(
-                    &mut proc,
-                    &mut host,
-                    dh,
-                    &mut dirent_buf,
-                    &mut name_buf,
-                ),
-                Ok(1),
-            );
-            assert_eq!(&name_buf[..expected.len()], expected);
-        }
-        assert_eq!(sys_telldir(&proc, dh), Ok(2));
-        assert_eq!(host.dir_entry_indices.get(&host_handle), Some(&0));
-
-        let mut short_dirent = vec![0xa5; dirent_size - 1];
-        name_buf.fill(0xa5);
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut short_dirent,
-                &mut name_buf,
-            ),
-            Err(Errno::ERANGE),
-        );
-        assert!(short_dirent.iter().all(|byte| *byte == 0xa5));
-        assert!(name_buf.iter().all(|byte| *byte == 0xa5));
-        assert_eq!(sys_telldir(&proc, dh), Ok(2));
-        assert_eq!(host.dir_entry_indices.get(&host_handle), Some(&0));
-
-        dirent_buf.fill(0xa5);
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf,
-            ),
-            Ok(1),
-        );
-        assert_eq!(&name_buf[..5], b"first");
-        assert_eq!(sys_telldir(&proc, dh), Ok(3));
-        assert_eq!(host.dir_entry_indices.get(&host_handle), Some(&1));
-
-        dirent_buf.fill(0xa5);
-        name_buf.fill(0xa5);
-        let short_name_len = maximum_name.len() - 1;
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf[..short_name_len],
-            ),
-            Err(Errno::ERANGE),
-        );
-        assert!(dirent_buf.iter().all(|byte| *byte == 0xa5));
-        assert!(name_buf.iter().all(|byte| *byte == 0xa5));
-        assert_eq!(sys_telldir(&proc, dh), Ok(3));
-        assert_eq!(host.dir_entry_indices.get(&host_handle), Some(&1));
-
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf,
-            ),
-            Ok(1),
-        );
-        assert_eq!(name_buf, maximum_name);
-        assert_eq!(sys_telldir(&proc, dh), Ok(4));
-        assert_eq!(host.dir_entry_indices.get(&host_handle), Some(&2));
-    }
-
-    #[test]
-    fn test_readdir_rejects_impossible_host_reported_name_length() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_names = Some(vec![b"x".to_vec()]);
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let mut dirent_buf = [0u8; core::mem::size_of::<WasmDirent>()];
-        let mut name_buf = [0u8; 4];
-
-        for _ in 0..2 {
-            assert_eq!(
-                sys_readdir(
-                    &mut proc,
-                    &mut host,
-                    dh,
-                    &mut dirent_buf,
-                    &mut name_buf,
-                ),
-                Ok(1),
-            );
-        }
-
-        dirent_buf.fill(0xa5);
-        name_buf.fill(0xa5);
-        host.dir_readdir_reported_len = Some(name_buf.len() + 1);
-        assert_eq!(
-            sys_readdir(
-                &mut proc,
-                &mut host,
-                dh,
-                &mut dirent_buf,
-                &mut name_buf,
-            ),
-            Err(Errno::EIO),
-        );
-        assert!(dirent_buf.iter().all(|byte| *byte == 0xa5));
-        assert_eq!(sys_telldir(&proc, dh), Ok(2));
-    }
-
-    #[test]
-    fn test_readdir_invalid_handle() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let mut dirent_buf = [0u8; 16];
-        let mut name_buf = [0u8; 256];
-        let result = sys_readdir(&mut proc, &mut host, 99, &mut dirent_buf, &mut name_buf);
-        assert_eq!(result, Err(Errno::EBADF));
-    }
-
-    #[test]
-    fn test_dir_stream_slot_reuse() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh0 = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        assert_eq!(dh0, 0);
-        sys_closedir(&mut proc, &mut host, dh0).unwrap();
-        // Reopen should reuse slot 0
-        let dh1 = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        assert_eq!(dh1, 0);
-        sys_closedir(&mut proc, &mut host, dh1).unwrap();
-    }
-
-    #[test]
-    fn test_rewinddir_resets_position() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_count = 2; // two entries: test.txt, foo.txt
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-
-        let mut dirent_buf = [0u8; 16];
-        let mut name_buf = [0u8; 256];
-
-        // Skip synth entries
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap(); // "."
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap(); // ".."
-
-        // Read first host entry
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..8], b"test.txt");
-
-        // Read second host entry
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..7], b"foo.txt");
-
-        // End of directory
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 0);
-
-        // Rewind
-        sys_rewinddir(&mut proc, &mut host, dh).unwrap();
-
-        // After rewind, should get "." again
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..1], b".");
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-    }
-
-    #[test]
-    fn rewinddir_reopen_failure_preserves_the_live_iterator() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let original = proc.dir_streams[dh as usize].as_mut().unwrap();
-        original.position = 7;
-        original.synth_dot_state = 2;
-        assert_eq!(original.host_handle, 200);
-
-        host.dir_opendir_error = Some(Errno::EACCES);
-        assert_eq!(
-            sys_rewinddir(&mut proc, &mut host, dh),
-            Err(Errno::EACCES),
-        );
-
-        let preserved = proc.dir_streams[dh as usize].as_ref().unwrap();
-        assert_eq!(preserved.host_handle, 200);
-        assert_eq!(preserved.position, 7);
-        assert_eq!(preserved.synth_dot_state, 2);
-        assert!(host.closed_dir_handles.is_empty());
-
-        host.dir_opendir_error = None;
-        sys_rewinddir(&mut proc, &mut host, dh).unwrap();
-        let rewound = proc.dir_streams[dh as usize].as_ref().unwrap();
-        assert_eq!(rewound.host_handle, 201);
-        assert_eq!(rewound.position, 0);
-        assert_eq!(rewound.synth_dot_state, 0);
-        assert_eq!(host.closed_dir_handles, [200]);
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-        assert_eq!(host.closed_dir_handles, [200, 201]);
-    }
-
-    #[test]
-    fn rewinddir_close_failure_discards_the_replacement() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-        let original = proc.dir_streams[dh as usize].as_mut().unwrap();
-        original.position = 7;
-        original.synth_dot_state = 2;
-
-        host.dir_closedir_error_once = Some(Errno::EIO);
-        assert_eq!(sys_rewinddir(&mut proc, &mut host, dh), Err(Errno::EIO));
-
-        let preserved = proc.dir_streams[dh as usize].as_ref().unwrap();
-        assert_eq!(preserved.host_handle, 200);
-        assert_eq!(preserved.position, 7);
-        assert_eq!(preserved.synth_dot_state, 2);
-        assert_eq!(host.closed_dir_handles, [201]);
-
-        sys_rewinddir(&mut proc, &mut host, dh).unwrap();
-        let rewound = proc.dir_streams[dh as usize].as_ref().unwrap();
-        assert_eq!(rewound.host_handle, 202);
-        assert_eq!(rewound.position, 0);
-        assert_eq!(rewound.synth_dot_state, 0);
-        assert_eq!(host.closed_dir_handles, [201, 200]);
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-        assert_eq!(host.closed_dir_handles, [201, 200, 202]);
-    }
-
-    #[test]
-    fn test_telldir_returns_position() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_count = 3;
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-
-        // Position starts at 0
-        assert_eq!(sys_telldir(&proc, dh).unwrap(), 0);
-
-        let mut dirent_buf = [0u8; 16];
-        let mut name_buf = [0u8; 256];
-
-        // Read one entry, position should be 1
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(sys_telldir(&proc, dh).unwrap(), 1);
-
-        // Read another, position should be 2
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(sys_telldir(&proc, dh).unwrap(), 2);
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-    }
-
-    #[test]
-    fn test_seekdir_skips_entries() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_count = 4; // test.txt, foo.txt, bar.txt, baz.txt
-
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-
-        let mut dirent_buf = [0u8; 16];
-        let mut name_buf = [0u8; 256];
-
-        // Read first 5 entries (. .. test.txt foo.txt bar.txt)
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(sys_telldir(&proc, dh).unwrap(), 5);
-
-        // Seek to position 1 (should be "..")
-        sys_seekdir(&mut proc, &mut host, dh, 1).unwrap();
-        assert_eq!(sys_telldir(&proc, dh).unwrap(), 1);
-
-        // Read should give entry at position 1 ("..")
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..2], b"..");
-
-        sys_closedir(&mut proc, &mut host, dh).unwrap();
-    }
-
-    #[test]
-    fn test_rewinddir_invalid_handle() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let result = sys_rewinddir(&mut proc, &mut host, 99);
-        assert_eq!(result, Err(Errno::EBADF));
-    }
-
-    #[test]
     fn test_getpid_returns_pid() {
         let proc = Process::new(42);
         assert_eq!(sys_getpid(&proc), 42);
@@ -32565,39 +31669,6 @@ pub(crate) mod tests {
     fn test_sigaction_cannot_change_sigkill() {
         let mut proc = Process::new(1);
         let result = sys_sigaction(&mut proc, 9, 1, 0, 0); // SIGKILL, SIG_IGN
-        assert_eq!(result, Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn test_signal_set_ignore() {
-        let mut proc = Process::new(1);
-        // signal(SIGUSR1, SIG_IGN) — returns old handler (SIG_DFL=0)
-        let result = sys_signal(&mut proc, 10, 1); // SIGUSR1=10, SIG_IGN=1
-        assert_eq!(result, Ok(0)); // Was SIG_DFL
-    }
-
-    #[test]
-    fn test_signal_set_handler() {
-        let mut proc = Process::new(1);
-        // Set handler to function pointer 42
-        let result = sys_signal(&mut proc, 10, 42); // SIGUSR1=10
-        assert_eq!(result, Ok(0)); // Was SIG_DFL
-                                   // Set back to default, should return 42
-        let result = sys_signal(&mut proc, 10, 0); // SIG_DFL
-        assert_eq!(result, Ok(42));
-    }
-
-    #[test]
-    fn test_signal_sigkill_immutable() {
-        let mut proc = Process::new(1);
-        let result = sys_signal(&mut proc, 9, 1); // SIGKILL, SIG_IGN
-        assert_eq!(result, Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn test_signal_sigstop_immutable() {
-        let mut proc = Process::new(1);
-        let result = sys_signal(&mut proc, 19, 1); // SIGSTOP=19, SIG_IGN
         assert_eq!(result, Err(Errno::EINVAL));
     }
 
@@ -36763,10 +35834,6 @@ pub(crate) mod tests {
             sys_nanosleep(&mut host, GuestTask::wasm32(1, 1), 0x200, 0),
             Ok(ParkOutcome::Done(0))
         );
-        assert_eq!(
-            sys_usleep(&mut host, GuestTask::wasm32(1, 1), 0),
-            Ok(ParkOutcome::Done(0))
-        );
         assert_eq!(crate::wait_park::with(|p| p.len()), 0);
     }
 
@@ -36834,40 +35901,37 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn usleep_parks_for_its_microseconds() {
-        let mut host = MockHostIO::new();
-        assert!(matches!(
-            sys_usleep(&mut host, GuestTask::wasm32(1, 1), 2_500),
-            Ok(ParkOutcome::Parked(_))
-        ));
-        assert_eq!(
-            crate::wait_park::with(|p| p.next_timeout_ns(MOCK_NOW_NS)),
-            Some(2_500_000)
-        );
-        crate::wait_park::retire_process(1);
+    // As musl asks for them.
+    fn isatty(proc: &mut Process, fd: i32) -> Result<(), Errno> {
+        sys_ioctl(proc, &mut MockHostIO::new(), fd, crate::terminal::TIOCGWINSZ, &mut [0; 8])
+    }
+    fn tcgetattr(proc: &mut Process, fd: i32, attributes: &mut [u8]) -> Result<(), Errno> {
+        sys_ioctl(proc, &mut MockHostIO::new(), fd, crate::terminal::TCGETS, attributes)
+    }
+    fn tcsetattr(proc: &mut Process, fd: i32, action: u32, attributes: &[u8]) -> Result<(), Errno> {
+        sys_ioctl(proc, &mut MockHostIO::new(), fd, crate::terminal::TCSETS + action, &mut attributes.to_vec())
     }
 
     #[test]
     fn test_isatty_distinguishes_host_terminal_from_captured_stdio() {
-        let terminal = terminal_process(1);
-        let captured = Process::new(2);
+        let mut terminal = terminal_process(1);
+        let mut captured = Process::new(2);
 
         for fd in 0..=2 {
-            assert_eq!(sys_isatty(&terminal, fd), Ok(1));
-            assert_eq!(sys_isatty(&captured, fd), Err(Errno::ENOTTY));
+            assert_eq!(isatty(&mut terminal, fd), Ok(()));
+            assert_eq!(isatty(&mut captured, fd), Err(Errno::ENOTTY));
         }
     }
 
     #[test]
     fn test_host_terminal_and_both_pty_endpoints_accept_terminal_operations() {
         fn assert_terminal_surface(proc: &mut Process, host: &mut MockHostIO, fd: i32) {
-            assert_eq!(sys_isatty(proc, fd), Ok(1));
+            assert_eq!(isatty(proc, fd), Ok(()));
 
             let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
-            assert_eq!(sys_tcgetattr(proc, fd, &mut attrs), Ok(()));
+            assert_eq!(tcgetattr(proc, fd, &mut attrs), Ok(()));
             assert_eq!(
-                sys_tcsetattr(proc, fd, crate::terminal::TCSANOW, &attrs),
+                tcsetattr(proc, fd, crate::terminal::TCSANOW, &attrs),
                 Ok(()),
             );
 
@@ -36918,11 +35982,11 @@ pub(crate) mod tests {
         let mut fixture = PtyFixture::new();
         let raw = {
             let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
-            sys_tcgetattr(&mut fixture.proc, fixture.slave_fd, &mut attrs).unwrap();
+            tcgetattr(&mut fixture.proc, fixture.slave_fd, &mut attrs).unwrap();
             attrs[12..16].fill(0);
             attrs
         };
-        sys_tcsetattr(&mut fixture.proc, fixture.slave_fd, crate::terminal::TCSANOW, &raw).unwrap();
+        tcsetattr(&mut fixture.proc, fixture.slave_fd, crate::terminal::TCSANOW, &raw).unwrap();
         for value in [2, 9, 1] {
             sys_write(&mut fixture.proc, &mut fixture.host, fixture.master_fd, b"q").unwrap();
             let changed = sys_ioctl(
@@ -36974,17 +36038,6 @@ pub(crate) mod tests {
                 .alloc(crate::fd::OpenFileDescRef(ofd_idx), 0)
                 .unwrap();
 
-            assert_eq!(sys_isatty(&proc, fd), Err(Errno::ENOTTY), "{path:?}");
-            assert_eq!(
-                sys_tcgetattr(&mut proc, fd, &mut [0; 48]),
-                Err(Errno::ENOTTY),
-                "{path:?}",
-            );
-            assert_eq!(
-                sys_tcsetattr(&mut proc, fd, crate::terminal::TCSANOW, &[0; 48]),
-                Err(Errno::ENOTTY),
-                "{path:?}",
-            );
             assert_eq!(
                 sys_ioctl(
                     &mut proc,
@@ -36996,10 +36049,7 @@ pub(crate) mod tests {
                 Err(Errno::ENOTTY),
                 "{path:?}",
             );
-            // WHY: musl implements isatty() with TIOCGWINSZ rather than
-            // Kandelo's legacy direct isatty syscall. Keep the public libc
-            // path in this matrix so a future ioctl refactor cannot restore
-            // false terminal identity for character devices.
+            // musl's isatty() asks this.
             assert_eq!(
                 sys_ioctl(
                     &mut proc,
@@ -37050,9 +36100,9 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let null_fd = sys_open(&mut proc, &mut host, b"/dev/null", O_WRONLY, 0).unwrap();
 
-        assert_eq!(sys_isatty(&proc, 1), Ok(1));
+        assert_eq!(isatty(&mut proc, 1), Ok(()));
         assert_eq!(sys_dup2(&mut proc, &mut host, null_fd, 1), Ok(1));
-        assert_eq!(sys_isatty(&proc, 1), Err(Errno::ENOTTY));
+        assert_eq!(isatty(&mut proc, 1), Err(Errno::ENOTTY));
     }
 
     #[test]
@@ -37060,13 +36110,13 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/tmp/test", O_RDONLY, 0o644).unwrap();
-        assert_eq!(sys_isatty(&proc, fd), Err(Errno::ENOTTY));
+        assert_eq!(isatty(&mut proc, fd), Err(Errno::ENOTTY));
     }
 
     #[test]
     fn test_isatty_invalid_fd() {
-        let proc = Process::new(1);
-        assert_eq!(sys_isatty(&proc, 99), Err(Errno::EBADF));
+        let mut proc = Process::new(1);
+        assert_eq!(isatty(&mut proc, 99), Err(Errno::EBADF));
     }
 
     #[test]
@@ -37849,9 +36899,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn exec_closes_dir_stream_but_keeps_raw_directory_fd_position() {
-        use crate::process::DirStream;
-
+    fn exec_keeps_the_position_of_a_directory_descriptor() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let ofd_idx = proc
@@ -37865,24 +36913,14 @@ pub(crate) mod tests {
             ofd.dir_pending_entry = Some(crate::ofd::PendingDirEntry::new(91, 8, b"pending.txt").unwrap());
         }
         let dir_fd = proc.fd_table.alloc(OpenFileDescRef(ofd_idx), 0).unwrap();
-        // Both fabricated handles must be ones this double believes it issued,
-        // or it cannot dispatch their closes: 88 is the live iterator, 77 the
-        // raw directory fd's own stream.
-        host.seed_dir_handle(88);
+        // The double dispatches only the closes of handles that it believes it
+        // issued.
         host.seed_dir_handle(77);
-        proc.dir_streams.try_reserve(1).unwrap();
-        proc.dir_streams.push(Some(DirStream {
-            host_handle: 88,
-            path: crate::ofd::OfdPath::copy_from(b"/tmp").unwrap(),
-            position: 4,
-            synth_dot_state: 2,
-        }));
 
         let pid = proc.pid;
         commit_exec_state(&mut proc, &mut host, pid).unwrap();
 
-        assert!(proc.dir_streams.iter().all(Option::is_none));
-        assert_eq!(host.closed_dir_handles, vec![88]);
+        assert!(host.closed_dir_handles.is_empty());
         let entry = proc.fd_table.get(dir_fd).unwrap();
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).unwrap();
         assert_eq!(ofd.dir_host_handle, 77);
@@ -37896,7 +36934,7 @@ pub(crate) mod tests {
         );
 
         sys_close(&mut proc, &mut host, dir_fd).unwrap();
-        assert_eq!(host.closed_dir_handles, vec![88, 77]);
+        assert_eq!(host.closed_dir_handles, vec![77]);
     }
 
     #[test]
@@ -40528,7 +39566,7 @@ pub(crate) mod tests {
     fn test_tcgetattr_returns_terminal_state() {
         let mut proc = terminal_process(1);
         let mut buf = [0u8; 60];
-        let result = sys_tcgetattr(&mut proc, 0, &mut buf);
+        let result = tcgetattr(&mut proc, 0, &mut buf);
         assert!(result.is_ok());
         // Verify c_lflag has ECHO set (in the 4th u32, bytes 12-15)
         let c_lflag = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
@@ -40541,7 +39579,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/tmp/test", O_RDONLY, 0).unwrap();
         let mut buf = [0u8; 60];
-        let result = sys_tcgetattr(&mut proc, fd, &mut buf);
+        let result = tcgetattr(&mut proc, fd, &mut buf);
         assert_eq!(result, Err(Errno::ENOTTY));
     }
 
@@ -40549,17 +39587,17 @@ pub(crate) mod tests {
     fn test_tcsetattr_modifies_terminal_state() {
         let mut proc = terminal_process(1);
         let mut buf = [0u8; 60];
-        sys_tcgetattr(&mut proc, 0, &mut buf).unwrap();
+        tcgetattr(&mut proc, 0, &mut buf).unwrap();
         // Clear ECHO in c_lflag (4th u32, bytes 12-15)
         let c_lflag = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
         let new_lflag = c_lflag & !0o0010; // Clear ECHO
         buf[12..16].copy_from_slice(&new_lflag.to_le_bytes());
         // Set attrs with TCSANOW=0
-        let result = sys_tcsetattr(&mut proc, 0, 0, &buf);
+        let result = tcsetattr(&mut proc, 0, 0, &buf);
         assert!(result.is_ok());
         // Read back
         let mut buf2 = [0u8; 60];
-        sys_tcgetattr(&mut proc, 0, &mut buf2).unwrap();
+        tcgetattr(&mut proc, 0, &mut buf2).unwrap();
         let c_lflag2 = u32::from_le_bytes([buf2[12], buf2[13], buf2[14], buf2[15]]);
         assert_eq!(c_lflag2 & 0o0010, 0); // ECHO cleared
     }
@@ -40579,9 +39617,9 @@ pub(crate) mod tests {
         attrs[52..56].copy_from_slice(&0x4142_4344u32.to_le_bytes());
         attrs[56..60].copy_from_slice(&0x5152_5354u32.to_le_bytes());
 
-        sys_tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
+        tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
         let mut observed = [0u8; crate::terminal::TERMIOS_SIZE];
-        sys_tcgetattr(&mut proc, 0, &mut observed).unwrap();
+        tcgetattr(&mut proc, 0, &mut observed).unwrap();
         assert_eq!(observed, attrs);
     }
 
@@ -40615,32 +39653,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_termios_entry_points_have_symmetric_buffer_fd_and_type_errors() {
+    fn terminal_requests_refuse_bad_buffers_descriptors_and_files() {
         let mut proc = terminal_process(1);
         let mut host = MockHostIO::new();
         let bad_fd = 99;
         let regular = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDWR, 0).unwrap();
-
-        // Both entry points require the complete native musl layout.
-        assert_eq!(
-            sys_tcgetattr(&mut proc, 0, &mut [0; crate::terminal::TERMIOS_SIZE - 1],),
-            Err(Errno::EINVAL),
-        );
-        for action in [
-            crate::terminal::TCSANOW,
-            crate::terminal::TCSADRAIN,
-            crate::terminal::TCSAFLUSH,
-        ] {
-            assert_eq!(
-                sys_tcsetattr(
-                    &mut proc,
-                    0,
-                    action,
-                    &[0; crate::terminal::TERMIOS_SIZE - 1],
-                ),
-                Err(Errno::EINVAL),
-            );
-        }
 
         // The ioctl API requires all 60 termios bytes, and TCFLSH requires
         // its four-byte scalar materialization.
@@ -40681,27 +39698,7 @@ pub(crate) mod tests {
             Err(Errno::EINVAL),
         );
 
-        // Bad descriptors are symmetric across custom get/set and ioctl
-        // get/set/flush.
-        assert_eq!(
-            sys_tcgetattr(&mut proc, bad_fd, &mut [0; crate::terminal::TERMIOS_SIZE],),
-            Err(Errno::EBADF),
-        );
-        for action in [
-            crate::terminal::TCSANOW,
-            crate::terminal::TCSADRAIN,
-            crate::terminal::TCSAFLUSH,
-        ] {
-            assert_eq!(
-                sys_tcsetattr(
-                    &mut proc,
-                    bad_fd,
-                    action,
-                    &[0; crate::terminal::TERMIOS_SIZE],
-                ),
-                Err(Errno::EBADF),
-            );
-        }
+        // No request takes a bad descriptor.
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -40740,25 +39737,6 @@ pub(crate) mod tests {
         );
 
         // A valid regular descriptor is consistently ENOTTY.
-        assert_eq!(
-            sys_tcgetattr(&mut proc, regular, &mut [0; crate::terminal::TERMIOS_SIZE],),
-            Err(Errno::ENOTTY),
-        );
-        for action in [
-            crate::terminal::TCSANOW,
-            crate::terminal::TCSADRAIN,
-            crate::terminal::TCSAFLUSH,
-        ] {
-            assert_eq!(
-                sys_tcsetattr(
-                    &mut proc,
-                    regular,
-                    action,
-                    &[0; crate::terminal::TERMIOS_SIZE],
-                ),
-                Err(Errno::ENOTTY),
-            );
-        }
         assert_eq!(
             sys_ioctl(
                 &mut proc,
@@ -40811,10 +39789,10 @@ pub(crate) mod tests {
             }
 
             let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
-            sys_tcgetattr(&mut proc, 0, &mut attrs).unwrap();
+            tcgetattr(&mut proc, 0, &mut attrs).unwrap();
             let lflag = u32::from_le_bytes(attrs[12..16].try_into().unwrap());
             attrs[12..16].copy_from_slice(&(lflag & !crate::terminal::ICANON).to_le_bytes());
-            sys_tcsetattr(&mut proc, 0, action, &attrs).unwrap();
+            tcsetattr(&mut proc, 0, action, &attrs).unwrap();
 
             if action == crate::terminal::TCSAFLUSH {
                 assert!(proc.terminal.cooked_buffer.is_empty());
@@ -40823,14 +39801,14 @@ pub(crate) mod tests {
                 // Exercise the destructive action in the reverse direction,
                 // with bytes accepted before raw mode and still unread there.
                 attrs[12..16].copy_from_slice(&(lflag | crate::terminal::ICANON).to_le_bytes());
-                sys_tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
+                tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
                 for &byte in b"raw" {
                     proc.terminal.process_input_byte(byte);
                 }
                 attrs[12..16].copy_from_slice(&(lflag & !crate::terminal::ICANON).to_le_bytes());
-                sys_tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
+                tcsetattr(&mut proc, 0, crate::terminal::TCSANOW, &attrs).unwrap();
                 attrs[12..16].copy_from_slice(&(lflag | crate::terminal::ICANON).to_le_bytes());
-                sys_tcsetattr(&mut proc, 0, action, &attrs).unwrap();
+                tcsetattr(&mut proc, 0, action, &attrs).unwrap();
                 assert!(proc.terminal.cooked_buffer.is_empty());
                 continue;
             }
@@ -40840,36 +39818,11 @@ pub(crate) mod tests {
             assert_eq!(&prefix, b"fi");
 
             attrs[12..16].copy_from_slice(&(lflag | crate::terminal::ICANON).to_le_bytes());
-            sys_tcsetattr(&mut proc, 0, action, &attrs).unwrap();
+            tcsetattr(&mut proc, 0, action, &attrs).unwrap();
             let mut remaining = [0; 16];
             let n = sys_read(&mut proc, &mut host, 0, &mut remaining).unwrap();
             assert_eq!(&remaining[..n], b"rst\nq");
         }
-    }
-
-    #[test]
-    fn test_char_device_invalid_tcsetattr_is_non_mutating() {
-        let mut proc = terminal_process(1);
-        for &byte in b"line\npartial" {
-            proc.terminal.process_input_byte(byte);
-        }
-        let cooked_before = proc.terminal.cooked_buffer.clone();
-        let line_before = proc.terminal.line_buffer.clone();
-        let mut attrs_before = [0; crate::terminal::TERMIOS_SIZE];
-        sys_tcgetattr(&mut proc, 0, &mut attrs_before).unwrap();
-        let mut changed = attrs_before;
-        let lflag = u32::from_le_bytes(changed[12..16].try_into().unwrap());
-        changed[12..16].copy_from_slice(&(lflag & !crate::terminal::ICANON).to_le_bytes());
-
-        assert_eq!(
-            sys_tcsetattr(&mut proc, 0, u32::MAX, &changed),
-            Err(Errno::EINVAL),
-        );
-        let mut attrs_after = [0; crate::terminal::TERMIOS_SIZE];
-        sys_tcgetattr(&mut proc, 0, &mut attrs_after).unwrap();
-        assert_eq!(attrs_after, attrs_before);
-        assert_eq!(proc.terminal.cooked_buffer, cooked_before);
-        assert_eq!(proc.terminal.line_buffer, line_before);
     }
 
     #[test]
@@ -41090,37 +40043,6 @@ pub(crate) mod tests {
         assert_eq!(pty.available(), 10);
         assert_ne!(pty.slave_revents() & POLLIN, 0);
         assert_eq!(pty.read_slave(32), Ok(b"rstsecond!".to_vec()));
-    }
-
-    #[test]
-    fn test_tcsetattr_invalid_action_is_non_mutating_on_both_pty_endpoints() {
-        for use_master in [false, true] {
-            let mut pty = PtyFixture::new();
-            let terminal_fd = pty.fd(use_master);
-            pty.write_input(b"line\nq");
-            pty.write_output(b"screen");
-
-            let before = pty.custom_attrs(terminal_fd);
-            let mut changed = before;
-            let lflag = u32::from_le_bytes(changed[12..16].try_into().unwrap());
-            changed[12..16].copy_from_slice(&(lflag & !crate::terminal::ICANON).to_le_bytes());
-
-            assert_eq!(
-                sys_tcsetattr(&mut pty.proc, terminal_fd, u32::MAX, &changed),
-                Err(Errno::EINVAL),
-            );
-            assert_eq!(pty.custom_attrs(pty.fd(!use_master)), before);
-            assert_eq!(pty.available(), 5);
-            assert_ne!(pty.slave_revents() & POLLIN, 0);
-            assert_eq!(pty.read_slave(16), Ok(b"line\n".to_vec()));
-            assert_eq!(pty.read_master(16), Ok(b"screen".to_vec()));
-
-            // The partial canonical line was not lost or made readable.
-            assert_eq!(pty.available(), 0);
-            pty.set_custom_canonical(terminal_fd, false, crate::terminal::TCSANOW)
-                .unwrap();
-            assert_eq!(pty.read_slave(8), Ok(b"q".to_vec()));
-        }
     }
 
     #[test]
@@ -42208,32 +41130,6 @@ pub(crate) mod tests {
     // ---- sysconf tests ----
 
     #[test]
-    fn test_sysconf_page_size() {
-        assert_eq!(sys_sysconf(30), Ok(65536)); // _SC_PAGE_SIZE
-        assert_eq!(sys_sysconf(11), Ok(65536)); // _SC_PAGESIZE
-    }
-
-    #[test]
-    fn test_sysconf_open_max() {
-        assert_eq!(sys_sysconf(4), Ok(1024)); // _SC_OPEN_MAX
-    }
-
-    #[test]
-    fn test_sysconf_arg_max_matches_exec_metadata_boundary() {
-        assert_eq!(
-            sys_sysconf(0),
-            Ok(kandelo_shared::platform_limits::ARG_MAX_BYTES as i64)
-        ); // _SC_ARG_MAX
-    }
-
-    #[test]
-    fn test_sysconf_nprocessors() {
-        let count = online_cpus() as i64;
-        assert_eq!(sys_sysconf(6), Ok(count)); // _SC_NPROCESSORS_ONLN
-        assert_eq!(sys_sysconf(8), Ok(count)); // _SC_NPROCESSORS_CONF
-    }
-
-    #[test]
     fn test_online_cpus_clamp_to_the_affinity_mask() {
         assert_eq!(clamp_online_cpus(0), 1);
         assert_eq!(clamp_online_cpus(1), 1);
@@ -42251,11 +41147,6 @@ pub(crate) mod tests {
         assert_eq!(online_cpu_mask(10), [0xff, 0x03, 0, 0]);
         assert_eq!(online_cpu_mask(32), [0xff; 4]);
         assert_eq!(online_cpu_mask(64), [0xff; 4]);
-    }
-
-    #[test]
-    fn test_sysconf_invalid() {
-        assert_eq!(sys_sysconf(9999), Err(Errno::EINVAL));
     }
 
     #[test]
@@ -43619,7 +42510,7 @@ pub(crate) mod tests {
             (Syscall::Write, 0, false),
             (Syscall::Writev, 0, false),
             (Syscall::Write, 0, true),
-            (Syscall::Send, MSG_NOSIGNAL, true),
+            (Syscall::Sendto, MSG_NOSIGNAL, true),
             (Syscall::Sendto, 0, true),
         ]
     }
@@ -43873,7 +42764,7 @@ pub(crate) mod tests {
             assert_eq!(write.written(), 0);
             write.end();
         }
-        let mut write = LongWrite::new(81_164, (Syscall::Send, MSG_DONTWAIT, true), 300_000);
+        let mut write = LongWrite::new(81_164, (Syscall::Sendto, MSG_DONTWAIT, true), 300_000);
         assert_eq!(write.step(), Ok(65_536));
         write.end();
         // A call that has begun to wait does not stop for a new flag.
@@ -44671,10 +43562,7 @@ pub(crate) mod tests {
         use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(81_156); let tid = proc.pid;
         let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
-        for (nr, operation) in [
-            (Syscall::Recv, BlockingRetryOperation::Recv),
-            (Syscall::Recvfrom, BlockingRetryOperation::Recvfrom),
-        ] {
+        for (nr, operation) in [(Syscall::Recvfrom, BlockingRetryOperation::Recvfrom)] {
             let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
             let (other, other_peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
             let address = IOV_BUFFERS_ADDR;
@@ -46183,7 +45071,7 @@ pub(crate) mod tests {
         sys_setuid(&mut proc, 7).unwrap(); // drop to uid=euid=7
                                            // Simulate regaining privilege partly: impossible without saved-set,
                                            // but setting euid back to real uid is always allowed.
-        sys_seteuid(&mut proc, 7).unwrap();
+        sys_setresuid(&mut proc, u32::MAX, 7, u32::MAX).unwrap();
         assert_eq!(proc.effective_uid(), 7);
     }
 
@@ -46215,7 +45103,7 @@ pub(crate) mod tests {
     #[test]
     fn test_seteuid_as_root_allows_any() {
         let mut proc = Process::new(1);
-        sys_seteuid(&mut proc, 500).unwrap();
+        sys_setresuid(&mut proc, u32::MAX, 500, u32::MAX).unwrap();
         assert_eq!(proc.real_uid(), 0); // real uid unchanged
         assert_eq!(proc.effective_uid(), 500);
     }
@@ -46224,7 +45112,7 @@ pub(crate) mod tests {
     fn test_seteuid_nonroot_back_to_ruid() {
         let mut proc = Process::new(1);
         sys_setuid(&mut proc, 7).unwrap();
-        sys_seteuid(&mut proc, 7).unwrap();
+        sys_setresuid(&mut proc, u32::MAX, 7, u32::MAX).unwrap();
         assert_eq!(proc.effective_uid(), 7);
     }
 
@@ -46232,13 +45120,13 @@ pub(crate) mod tests {
     fn test_seteuid_nonroot_to_other_fails() {
         let mut proc = Process::new(1);
         sys_setuid(&mut proc, 7).unwrap();
-        assert_eq!(sys_seteuid(&mut proc, 99), Err(Errno::EPERM));
+        assert_eq!(sys_setresuid(&mut proc, u32::MAX, 99, u32::MAX), Err(Errno::EPERM));
     }
 
     #[test]
     fn test_setegid_as_root_allows_any() {
         let mut proc = Process::new(1);
-        sys_setegid(&mut proc, 500).unwrap();
+        sys_setresgid(&mut proc, u32::MAX, 500, u32::MAX).unwrap();
         assert_eq!(proc.real_gid(), 0);
         assert_eq!(proc.effective_gid(), 500);
     }
@@ -54372,31 +53260,6 @@ impl HostIO for NetMock {
     }
 
     // ── Phase 5 tests ────────────────────────────────────────────────────
-
-    #[test]
-    fn test_readdir_synthesizes_dot_entries() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.dir_entry_count = 0; // no host entries
-        let dh = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
-
-        let mut dirent_buf = [0u8; 16];
-        let mut name_buf = [0u8; 256];
-
-        // Should get "." first
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..1], b".");
-
-        // Then ".."
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 1);
-        assert_eq!(&name_buf[..2], b"..");
-
-        // Then end of directory (no host entries)
-        let r = sys_readdir(&mut proc, &mut host, dh, &mut dirent_buf, &mut name_buf).unwrap();
-        assert_eq!(r, 0);
-    }
 
     #[test]
     fn test_pipe_buf_atomicity() {
@@ -63723,7 +62586,7 @@ impl HostIO for RelSymlinkMock {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (syscall, operation) in [
-            (56, BlockingRetryOperation::Recv),
+            (63, BlockingRetryOperation::Recvfrom),
             (138, BlockingRetryOperation::Recvmsg),
         ] {
             let mut proc = Process::new(100 + syscall);

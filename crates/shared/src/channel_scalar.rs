@@ -15,8 +15,6 @@ pub enum ChannelScalarKind {
     I32,
     /// A low unsigned 32-bit scalar.
     U32,
-    /// One unsigned scalar that must fit u32 without discarding high bits.
-    ExactU32,
     /// One unsigned, guest-pointer-width `size_t` scalar.
     ///
     /// The physical channel word remains i64. Consumers reinterpret its bits
@@ -41,7 +39,6 @@ impl ChannelScalarKind {
         match self {
             Self::I32 => "i32",
             Self::U32 => "u32",
-            Self::ExactU32 => "exact-u32",
             Self::ProcessSize => "process-size",
             Self::ProcessAddress => "process-address",
             Self::I64 => "i64",
@@ -401,10 +398,6 @@ const SENDFILE_ARGUMENTS: &[ChannelScalarArgument] = &[ChannelScalarArgument {
     index: 3,
     kind: ChannelScalarKind::ProcessSize,
 }];
-const SIGNAL_ARGUMENTS: &[ChannelScalarArgument] = &[ChannelScalarArgument {
-    index: 1,
-    kind: ChannelScalarKind::ExactU32,
-}];
 const GET_ROBUST_LIST_ARGUMENTS: &[ChannelScalarArgument] = &[
     ChannelScalarArgument {
         index: 1,
@@ -461,12 +454,6 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         result: ChannelResultKind::I32,
     },
     ChannelScalarSyscall {
-        syscall_number: Syscall::Readdir as u32,
-        musl_name: "readdir",
-        arguments: PROCESS_SIZE_ARGUMENT_3,
-        result: ChannelResultKind::I32,
-    },
-    ChannelScalarSyscall {
         syscall_number: Syscall::Nanosleep as u32,
         musl_name: "nanosleep",
         arguments: PROCESS_ADDRESS_ARGUMENTS_0_1,
@@ -506,18 +493,6 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         syscall_number: Syscall::Connect as u32,
         musl_name: "connect",
         arguments: U32_ARGUMENT_2,
-        result: ChannelResultKind::I32,
-    },
-    ChannelScalarSyscall {
-        syscall_number: Syscall::Send as u32,
-        musl_name: "send",
-        arguments: PROCESS_SIZE_ARGUMENT_2,
-        result: ChannelResultKind::I32,
-    },
-    ChannelScalarSyscall {
-        syscall_number: Syscall::Recv as u32,
-        musl_name: "recv",
-        arguments: PROCESS_SIZE_ARGUMENT_2,
         result: ChannelResultKind::I32,
     },
     ChannelScalarSyscall {
@@ -561,12 +536,6 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         musl_name: "time",
         arguments: &[],
         result: ChannelResultKind::I64,
-    },
-    ChannelScalarSyscall {
-        syscall_number: Syscall::Signal as u32,
-        musl_name: "signal",
-        arguments: SIGNAL_ARGUMENTS,
-        result: ChannelResultKind::I32,
     },
     ChannelScalarSyscall {
         syscall_number: Syscall::Ftruncate as u32,
@@ -1009,16 +978,6 @@ pub fn u32_argument(syscall_number: u32, args: &[i64; 6], index: usize) -> u32 {
     args[index] as u32
 }
 
-#[inline]
-pub fn exact_u32_argument(syscall_number: u32, args: &[i64; 6], index: usize) -> Option<u32> {
-    assert_eq!(
-        argument_kind(syscall_number, index),
-        ChannelScalarKind::ExactU32,
-        "undeclared exact-u32 channel scalar for syscall {syscall_number} slot {index}",
-    );
-    u32::try_from(args[index]).ok()
-}
-
 pub const fn process_size_for_pointer_bits(raw: u64, pointer_bits: u32) -> Option<u64> {
     match pointer_bits {
         32 => {
@@ -1165,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn native_width_and_exact_u32_scalars_never_alias_high_bits() {
+    fn native_width_scalars_never_alias_high_bits() {
         let four_gib_plus_page = 0x1_0000_1000u64;
         assert_eq!(process_size_for_pointer_bits(four_gib_plus_page, 32), None);
         assert_eq!(
@@ -1190,14 +1149,6 @@ mod tests {
         );
         assert_eq!(process_size_for_pointer_bits(u64::MAX, 64), Some(u64::MAX));
 
-        let mut args = [0i64; 6];
-        args[1] = 0x1_0000_0001;
-        assert_eq!(exact_u32_argument(Syscall::Signal as u32, &args, 1), None);
-        args[1] = u32::MAX as i64;
-        assert_eq!(
-            exact_u32_argument(Syscall::Signal as u32, &args, 1),
-            Some(u32::MAX)
-        );
         assert_eq!(
             reportable_transfer_count(MAX_REPORTABLE_TRANSFER_BYTES),
             MAX_REPORTABLE_TRANSFER_BYTES
@@ -1213,7 +1164,6 @@ mod tests {
         let args = [0; 6];
         assert!(std::panic::catch_unwind(|| i64_argument(28, &args, 0)).is_err());
         assert!(std::panic::catch_unwind(|| u32_argument(28, &args, 0)).is_err());
-        assert!(std::panic::catch_unwind(|| exact_u32_argument(28, &args, 0)).is_err());
         assert!(std::panic::catch_unwind(|| process_size_argument(28, &args, 0)).is_err());
         assert!(std::panic::catch_unwind(|| process_address_argument(28, &args, 0)).is_err());
         assert!(std::panic::catch_unwind(|| split_i64_low_argument(28, &args, 0)).is_err());

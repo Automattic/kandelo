@@ -35,10 +35,10 @@ pub enum Direction {
 /// The direction of a call that transfers data, or `None` for any other.
 pub fn transfer(nr: u32) -> Option<Direction> {
     match Syscall::from_u32(nr) {
-        Some(Syscall::Read | Syscall::Pread | Syscall::Readv | Syscall::Recv | Syscall::Recvfrom | Syscall::Recvmsg) => {
+        Some(Syscall::Read | Syscall::Pread | Syscall::Readv | Syscall::Recvfrom | Syscall::Recvmsg) => {
             Some(Direction::Receive)
         }
-        Some(Syscall::Write | Syscall::Pwrite | Syscall::Writev | Syscall::Send | Syscall::Sendto | Syscall::Sendmsg) => {
+        Some(Syscall::Write | Syscall::Pwrite | Syscall::Writev | Syscall::Sendto | Syscall::Sendmsg) => {
             Some(Direction::Send)
         }
         Some(_) => None,
@@ -123,7 +123,7 @@ impl Call {
     fn must_not_wait(&self) -> bool {
         let args = self.args();
         match Syscall::from_u32(self.nr) {
-            Some(Syscall::Send | Syscall::Recv | Syscall::Sendto | Syscall::Recvfrom) => {
+            Some(Syscall::Sendto | Syscall::Recvfrom) => {
                 args[3] as u32 & MSG_DONTWAIT != 0
             }
             Some(Syscall::Sendmsg | Syscall::Recvmsg) => args[2] as u32 & MSG_DONTWAIT != 0,
@@ -188,7 +188,7 @@ fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 
     let at = usize::from(nr != ext::SYS_GETRANDOM);
     // Not looked at if the buffer is empty.
     args[at] = if args[at + 1] == 0 { 0 } else { crate::guest_request::address(raw[at], pointer_width)? as i64 };
-    if matches!(Syscall::from_u32(nr), Some(Syscall::Recv | Syscall::Recvfrom)) {
+    if nr == Syscall::Recvfrom as u32 {
         // The size of a buffer is no request for so much.
         args[2] = (args[2] as u64).min(MAX_REPORTABLE_TRANSFER_BYTES as u64) as i64;
     }

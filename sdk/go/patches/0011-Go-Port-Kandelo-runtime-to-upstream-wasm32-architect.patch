@@ -10149,7 +10149,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..a324825a72a1d457ade1fe81031eebdd7dc6fd0b
 --- /dev/null
 +++ b/src/syscall/channel_kandelo.go
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,193 @@
 +// Copyright 2025 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -10199,7 +10199,6 @@ index 0000000000000000000000000000000000000000..a324825a72a1d457ade1fe81031eebdd
 +	kSysGetgid      int32 = 32
 +	kSysGetegid     int32 = 33
 +	kSysKill        int32 = 35
-+	kSysIsatty      int32 = 42
 +	kSysMmap        int32 = 46
 +	kSysMunmap      int32 = 47
 +	kSysSocket      int32 = 50
@@ -10207,15 +10206,13 @@ index 0000000000000000000000000000000000000000..a324825a72a1d457ade1fe81031eebdd
 +	kSysListen      int32 = 52
 +	kSysAccept      int32 = 53
 +	kSysConnect     int32 = 54
-+	kSysSend        int32 = 55
++	kSysSendto      int32 = 62
 +	kSysShutdown    int32 = 57
 +	kSysGetsockopt  int32 = 58
 +	kSysSetsockopt  int32 = 59
 +	kSysPread       int32 = 64
 +	kSysPwrite      int32 = 65
 +	kSysOpenat      int32 = 69
-+	kSysTcgetattr   int32 = 70
-+	kSysTcsetattr   int32 = 71
 +	kSysIoctl       int32 = 72
 +	kSysPipe2       int32 = 78
 +	kSysFtruncate   int32 = 79
@@ -11766,7 +11763,7 @@ index 0000000000000000000000000000000000000000..5374f4d56f55829ad6a1e84711ce7159
 +}
 +
 +func Write(fd int, b []byte) (int, error) {
-+	ret, errno := kandeloSyscall6(kSysSend, int64(fd), int64(uintptr(unsafe.Pointer(unsafe.SliceData(b)))), int64(len(b)), kMsgNoSignal, 0, 0)
++	ret, errno := kandeloSyscall6(kSysSendto, int64(fd), int64(uintptr(unsafe.Pointer(unsafe.SliceData(b)))), int64(len(b)), kMsgNoSignal, 0, 0)
 +	if kandeloErrno(errno) != ENOTSOCK {
 +		runtime.KeepAlive(b)
 +		return int(ret), errnoErr(kandeloErrno(errno))
@@ -13365,7 +13362,7 @@ index 0000000000000000000000000000000000000000..25be15faa6dfd5f3c7677bd8da590f12
 +
 +func GetTermios(fd int) (*Termios, error) {
 +	termios := new(Termios)
-+	_, errno := kandeloSyscall6(kSysTcgetattr, int64(fd), int64(uintptr(unsafe.Pointer(termios))), 0, 0, 0, 0)
++	_, errno := kandeloSyscall6(kSysIoctl, int64(fd), TCGETS, int64(uintptr(unsafe.Pointer(termios))), int64(unsafe.Sizeof(*termios)), 0, 0)
 +	runtime.KeepAlive(termios)
 +	if errno != 0 {
 +		return nil, kandeloErrno(errno)
@@ -13377,7 +13374,7 @@ index 0000000000000000000000000000000000000000..25be15faa6dfd5f3c7677bd8da590f12
 +	if termios == nil {
 +		return EINVAL
 +	}
-+	_, errno := kandeloSyscall6(kSysTcsetattr, int64(fd), 0, int64(uintptr(unsafe.Pointer(termios))), 0, 0, 0)
++	_, errno := kandeloSyscall6(kSysIoctl, int64(fd), TCSETS, int64(uintptr(unsafe.Pointer(termios))), int64(unsafe.Sizeof(*termios)), 0, 0)
 +	runtime.KeepAlive(termios)
 +	return errnoErr(kandeloErrno(errno))
 +}

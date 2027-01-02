@@ -6170,6 +6170,13 @@ way to do each of these:
   `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
   in a list in the thread's memory, and libc unmaps them when the thread
   ends. Before, the host kept them and unmapped them in the thread's exit call.
+- **System calls that no libc makes:** 25 to 27 and 116 to 118 (directory
+  streams), 42 (`isatty`), 55 and 56 (`send`, `recv`), 68 (`usleep`), 70 and 71
+  (`tcgetattr`, `tcsetattr`), 73 (`signal`), 76 (`sysconf`), 106 and 107
+  (`seteuid`, `setegid`) are gone. Kandelo's libc makes these functions out of
+  other calls (`getdents64`, `ioctl`, `sendto` and so on), as musl does
+  elsewhere. A program that calls such a number itself gets `ENOSYS`, and the
+  kernel's log names it. The numbers are never given to another call.
 - **Names:** Kandelo's own symbols have its name now, written out.
 
   | Before | Now |

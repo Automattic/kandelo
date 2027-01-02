@@ -20,7 +20,7 @@ use kandelo_shared::kernel_scratch_wire::{
     PRCTL_NAME_BYTES, SOCKADDR_STORAGE_BYTES, SOCKET_OPTION_INPUT_MAX_BYTES, SOCKET_OPTION_MAX_BYTES,
 };
 use kandelo_shared::platform_limits::{
-    MAX_REPORTABLE_TRANSFER_BYTES, NAME_MAX_BYTES, NGROUPS_MAX,
+    MAX_REPORTABLE_TRANSFER_BYTES, NGROUPS_MAX,
     XATTR_SIZE_MAX_BYTES,
 };
 use kandelo_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
@@ -79,7 +79,6 @@ pub fn scalar_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i
         *arg = match channel_scalar::argument_kind(nr, index) {
             ChannelScalarKind::I32 | ChannelScalarKind::SplitI64HighI32 => i64::from(*arg as i32),
             ChannelScalarKind::U32 | ChannelScalarKind::SplitI64LowU32 => i64::from(*arg as u32),
-            ChannelScalarKind::ExactU32 => i64::from(u32::try_from(*arg as u64).map_err(|_| Errno::EINVAL)?),
             ChannelScalarKind::ProcessSize => unsigned(*arg, pointer_width).ok_or(Errno::EINVAL)? as i64,
             ChannelScalarKind::ProcessAddress => address(*arg, pointer_width)? as i64,
             ChannelScalarKind::I64 => *arg,
@@ -106,7 +105,6 @@ fn largest_result(nr: u32, index: usize) -> Option<usize> {
 /// size. A program that offers more offers this much.
 fn largest_use(nr: u32, index: usize) -> Option<usize> {
     match (Syscall::from_u32(nr), nr, index) {
-        (Some(Syscall::Readdir), _, 2) => Some(NAME_MAX_BYTES),
         // May say less than it could: the program asks again.
         (Some(Syscall::Getdents64), _, 1) => Some(DATA_SIZE),
         (_, ext::SYS_GETXATTR | ext::SYS_LGETXATTR | ext::SYS_FGETXATTR, 2)
@@ -395,15 +393,12 @@ impl GuestRequest {
                 (SyscallArgDirection::Out, size, Some(result)) => {
                     let result = usize::try_from(result).unwrap_or(0);
                     copy.size.min(match (copy.desc.copy_out_length, size) {
-                        (Some(SyscallArgCopyOutLength::U32Field { arg_index, offset }), _) => {
-                            self.word_of(arg_index, offset)? as usize
-                        }
                         (Some(SyscallArgCopyOutLength::ReturnValue { multiplier, .. }), _) => {
                             result.saturating_mul(multiplier as usize)
                         }
                         // A datagram may be longer than the room for it.
                         (None, SyscallArgSize::Arg { .. }) => result,
-                        (None, SyscallArgSize::Deref { arg_index }) => self.word_of(arg_index, 0)? as usize,
+                        (None, SyscallArgSize::Deref { arg_index }) => self.word_of(arg_index)? as usize,
                         (None, _) => copy.size,
                     })
                 }
@@ -422,9 +417,8 @@ impl GuestRequest {
         self.bytes().get(copy.offset..copy.offset + copy.size)
     }
 
-    fn word_of(&self, index: u8, offset: u32) -> Result<u32, Errno> {
-        let offset = offset as usize;
-        let word = self.argument(index).and_then(|bytes| bytes.get(offset..offset + 4)).ok_or(Errno::EIO)?;
+    fn word_of(&self, index: u8) -> Result<u32, Errno> {
+        let word = self.argument(index).and_then(|bytes| bytes.get(..4)).ok_or(Errno::EIO)?;
         Ok(u32::from_le_bytes(word.try_into().map_err(|_| Errno::EIO)?))
     }
 }

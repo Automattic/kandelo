@@ -189,6 +189,9 @@ int main(void)
 		errno = 0;
 		if (syscall(n) != -1 || errno != ENOSYS) fail("an unknown syscall should be ENOSYS");
 	}
+	/* A call that program ABI 57 removed (isatty) is such a number, too. */
+	errno = 0;
+	if (syscall(42, 0) != -1 || errno != ENOSYS) fail("a removed syscall should be ENOSYS");
 	after_unknown = count("unknown syscall ");
 	if (after_unknown - before_unknown < 1
 	    || after_unknown - before_unknown > KMSG_RATE_BURST) {

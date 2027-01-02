@@ -352,7 +352,6 @@ pub fn describe(host: &mut dyn HostIO, pid: u32, tid: u32, nr: u32, a: &[i64; 6]
             write!(out, "faccessat({}, \"{path}\", {})", a[0], a[2])
         }
         n if n == Syscall::Chdir as u32 => write!(out, "chdir(\"{}\")", s(host, a[0])),
-        n if n == Syscall::Opendir as u32 => write!(out, "opendir(\"{}\")", s(host, a[0])),
         n if n == Syscall::Readlink as u32 => write!(out, "readlink(\"{}\", {})", s(host, a[0]), a[2]),
         n if n == Syscall::Readlinkat as u32 => {
             let path = s(host, a[1]);

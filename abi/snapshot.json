@@ -205,17 +205,6 @@
       {
         "arguments": [
           {
-            "index": 3,
-            "kind": "process-size"
-          }
-        ],
-        "musl_name": "readdir",
-        "number": 26,
-        "result": "i32"
-      },
-      {
-        "arguments": [
-          {
             "index": 0,
             "kind": "process-address"
           },
@@ -313,28 +302,6 @@
       {
         "arguments": [
           {
-            "index": 2,
-            "kind": "process-size"
-          }
-        ],
-        "musl_name": "send",
-        "number": 55,
-        "result": "i32"
-      },
-      {
-        "arguments": [
-          {
-            "index": 2,
-            "kind": "process-size"
-          }
-        ],
-        "musl_name": "recv",
-        "number": 56,
-        "result": "i32"
-      },
-      {
-        "arguments": [
-          {
             "index": 4,
             "kind": "u32"
           }
@@ -415,17 +382,6 @@
         "musl_name": "time",
         "number": 66,
         "result": "i64"
-      },
-      {
-        "arguments": [
-          {
-            "index": 1,
-            "kind": "exact-u32"
-          }
-        ],
-        "musl_name": "signal",
-        "number": 73,
-        "result": "i32"
       },
       {
         "arguments": [
@@ -4142,11 +4098,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_recv",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_remove_process",
       "signature": "(i32) -> (i32)"
     },
@@ -4232,11 +4183,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_send",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_session_attach",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -4277,16 +4223,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_setegid",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_seteuid",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_setgid",
       "signature": "(i32) -> (i32)"
     },
@@ -4318,11 +4254,6 @@
     {
       "kind": "func",
       "name": "kernel_shutdown",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_signal",
       "signature": "(i32,i32) -> (i32)"
     },
     {
@@ -4377,23 +4308,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_sysconf",
-      "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_take_device_notices",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_tcgetattr",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_tcsetattr",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -9010,18 +8926,6 @@
         }
       }
     ],
-    "25": [
-      {
-        "argIndex": 0,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "maxBytes": 4096,
-          "tooLongErrno": 36,
-          "type": "cstring"
-        }
-      }
-    ],
     "250": [
       {
         "argIndex": 2,
@@ -9063,31 +8967,6 @@
           "maxBytes": 250,
           "tooLongErrno": 22,
           "type": "cstring"
-        }
-      }
-    ],
-    "26": [
-      {
-        "argIndex": 1,
-        "direction": "out",
-        "required": true,
-        "size": {
-          "size": 16,
-          "type": "fixed"
-        }
-      },
-      {
-        "argIndex": 2,
-        "copyOutLength": {
-          "argIndex": 1,
-          "offset": 12,
-          "type": "u32-field"
-        },
-        "direction": "out",
-        "required": true,
-        "size": {
-          "argIndex": 3,
-          "type": "arg"
         }
       }
     ],
@@ -9967,28 +9846,6 @@
         }
       }
     ],
-    "55": [
-      {
-        "argIndex": 1,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "argIndex": 2,
-          "type": "arg"
-        }
-      }
-    ],
-    "56": [
-      {
-        "argIndex": 1,
-        "direction": "out",
-        "required": true,
-        "size": {
-          "argIndex": 2,
-          "type": "arg"
-        }
-      }
-    ],
     "58": [
       {
         "argIndex": 3,
@@ -10134,28 +9991,6 @@
           "maxBytes": 4096,
           "tooLongErrno": 36,
           "type": "cstring"
-        }
-      }
-    ],
-    "70": [
-      {
-        "argIndex": 1,
-        "direction": "out",
-        "required": true,
-        "size": {
-          "size": 60,
-          "type": "fixed"
-        }
-      }
-    ],
-    "71": [
-      {
-        "argIndex": 2,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "size": 60,
-          "type": "fixed"
         }
       }
     ],
@@ -10448,18 +10283,6 @@
       "number": 24
     },
     {
-      "name": "Opendir",
-      "number": 25
-    },
-    {
-      "name": "Readdir",
-      "number": 26
-    },
-    {
-      "name": "Closedir",
-      "number": 27
-    },
-    {
       "name": "Getpid",
       "number": 28
     },
@@ -10516,10 +10339,6 @@
       "number": 41
     },
     {
-      "name": "Isatty",
-      "number": 42
-    },
-    {
       "name": "Mmap",
       "number": 46
     },
@@ -10554,14 +10373,6 @@
     {
       "name": "Connect",
       "number": 54
-    },
-    {
-      "name": "Send",
-      "number": 55
-    },
-    {
-      "name": "Recv",
-      "number": 56
     },
     {
       "name": "Shutdown",
@@ -10608,28 +10419,12 @@
       "number": 67
     },
     {
-      "name": "Usleep",
-      "number": 68
-    },
-    {
       "name": "Openat",
       "number": 69
     },
     {
-      "name": "Tcgetattr",
-      "number": 70
-    },
-    {
-      "name": "Tcsetattr",
-      "number": 71
-    },
-    {
       "name": "Ioctl",
       "number": 72
-    },
-    {
-      "name": "Signal",
-      "number": 73
     },
     {
       "name": "Umask",
@@ -10638,10 +10433,6 @@
     {
       "name": "Uname",
       "number": 75
-    },
-    {
-      "name": "Sysconf",
-      "number": 76
     },
     {
       "name": "Dup3",
@@ -10760,14 +10551,6 @@
       "number": 105
     },
     {
-      "name": "Seteuid",
-      "number": 106
-    },
-    {
-      "name": "Setegid",
-      "number": 107
-    },
-    {
       "name": "Getrusage",
       "number": 108
     },
@@ -10798,18 +10581,6 @@
     {
       "name": "Getpeername",
       "number": 115
-    },
-    {
-      "name": "Rewinddir",
-      "number": 116
-    },
-    {
-      "name": "Telldir",
-      "number": 117
-    },
-    {
-      "name": "Seekdir",
-      "number": 118
     },
     {
       "name": "Llseek",
