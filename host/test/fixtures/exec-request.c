@@ -37,8 +37,10 @@ static void refused(const char *what, int result, int expected)
 static void check_refusals(void)
 {
     static char path[PATH_MAX + 1];
-    static char huge[64 * 1024 + 2];
-    static char *many[4098];
+    /* Together, arguments and environment may take 4 MiB. */
+    static char huge[4 * 1024 * 1024 + 1];
+    static char one_of_many[1024];
+    static char *many[4 * 1024 + 1];
     char *none[] = { NULL };
     /* Volatile, so that the compiler does not reason about a bad pointer. */
     char *volatile bad = (char *)0xfffffff0u;
@@ -48,8 +50,9 @@ static void check_refusals(void)
 
     memset(path, 'a', PATH_MAX);
     memset(huge, 'b', sizeof(huge) - 1);
-    for (int i = 0; i < 4097; i++)
-        many[i] = "";
+    memset(one_of_many, 'c', sizeof(one_of_many) - 1);
+    for (int i = 0; i < 4 * 1024; i++)
+        many[i] = one_of_many;
 
     refused("null path", execve((char *)NULL, none, none), EFAULT);
     refused("bad path", execve(bad, none, none), EFAULT);

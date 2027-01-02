@@ -3,8 +3,7 @@ use crate::process::test_host::GuestMemoryHost;
 use alloc::vec;
 use wasm_posix_shared::flags::{O_DIRECTORY, O_RDONLY};
 use wasm_posix_shared::platform_limits::{
-    ARG_MAX_BYTES, PATH_MAX_BYTES, PROCESS_METADATA_ENTRY_MAX_BYTES,
-    PROCESS_STARTUP_MAX_ARGV_COUNT, PROCESS_STARTUP_MAX_ENVP_COUNT,
+    ARG_MAX_BYTES, PATH_MAX_BYTES, TEXT_PIECE_BYTES,
 };
 
 const PAGE: u64 = 4096;
@@ -29,7 +28,7 @@ impl Caller {
         let mut proc = Process::new(7);
         proc.pointer_width = pointer_width;
         let mut caller =
-            Self { proc, guest: GuestMemoryHost::new(PAGE, 0x20_0000), next_string: STRINGS };
+            Self { proc, guest: GuestMemoryHost::new(PAGE, 0x100_0000), next_string: STRINGS };
         caller.guest.poke(PATH, b"/bin/next\0");
         caller
     }
@@ -144,31 +143,25 @@ fn a_path_is_limited_with_its_nul() {
 }
 
 #[test]
-fn an_entry_is_limited() {
-    let mut caller = Caller::new(4);
-    let longest = vec![b'a'; PROCESS_METADATA_ENTRY_MAX_BYTES];
-    let fits = caller.string(&longest);
-    let over = caller.string(&[&longest[..], b"b"].concat());
-    caller.list(ARGV, &[fits]);
-    assert_eq!(strings(&caller.read(ARGV, 0).unwrap().argv), [longest]);
-    caller.list(ARGV, &[over]);
-    assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::E2BIG));
-}
-
-#[test]
-fn the_number_of_entries_is_limited() {
+fn only_all_strings_together_are_limited() {
     for width in [4, 8] {
         let mut caller = Caller::new(width);
-        let empty = caller.string(b"");
-        caller.list(ARGV, &vec![empty; PROCESS_STARTUP_MAX_ARGV_COUNT]);
-        caller.list(ENVP, &vec![empty; PROCESS_STARTUP_MAX_ENVP_COUNT]);
-        let request = caller.read(ARGV, ENVP).unwrap();
-        assert_eq!(request.argv.len(), PROCESS_STARTUP_MAX_ARGV_COUNT);
-        assert_eq!(request.envp.len(), PROCESS_STARTUP_MAX_ENVP_COUNT);
-        caller.list(ENVP, &vec![empty; PROCESS_STARTUP_MAX_ENVP_COUNT + 1]);
-        assert_eq!(caller.read(ARGV, ENVP).err(), Some(Errno::E2BIG));
-        caller.list(ARGV, &vec![empty; PROCESS_STARTUP_MAX_ARGV_COUNT + 1]);
+        // One pointer and two null pointers, and the zero byte.
+        let longest = vec![b'a'; ARG_MAX_BYTES - 3 * usize::from(width) - 1];
+        let fits = caller.string(&longest);
+        let over = caller.string(&[&longest[..], b"b"].concat());
+        caller.list(ARGV, &[fits]);
+        assert_eq!(strings(&caller.read(ARGV, 0).unwrap().argv), [longest]);
+        caller.list(ARGV, &[over]);
         assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::E2BIG));
+
+        // Each one takes room in the kernel, too, so twice as many short ones
+        // get `ENOMEM`, although they would fit in `ARG_MAX`.
+        let empty = caller.string(b"");
+        caller.list(ARGV, &vec![empty; 100_000]);
+        assert_eq!(caller.read(ARGV, 0).unwrap().argv.len(), 100_000);
+        caller.list(ARGV, &vec![empty; 200_000]);
+        assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::ENOMEM));
     }
 }
 
@@ -178,12 +171,11 @@ fn both_lists_share_arg_max_and_count_pointers() {
     for (width, fits) in [(4, true), (8, false)] {
         let mut caller = Caller::new(width);
         let string = caller.string(&[b'x'; 1016]);
-        caller.list(ARGV, &vec![string; PROCESS_STARTUP_MAX_ARGV_COUNT]);
+        caller.list(ARGV, &vec![string; 4096]);
         assert_eq!(caller.read(ARGV, 0).is_ok(), fits, "{width}");
         // The environment counts against the same limit.
         let rest = ARG_MAX_BYTES - 8 - 4096 * (4 + 1017);
-        assert!(rest < 2 * PROCESS_METADATA_ENTRY_MAX_BYTES);
-        let more = caller.string(&vec![b'y'; rest.min(PROCESS_METADATA_ENTRY_MAX_BYTES)]);
+        let more = caller.string(&vec![b'y'; rest]);
         caller.list(ENVP, &[more]);
         assert_eq!(caller.read(ARGV, ENVP).err(), Some(Errno::E2BIG), "{width}");
     }
@@ -236,6 +228,6 @@ fn a_name_longer_than_one_transfer_comes_in_pieces() {
         .map_while(|index| request.entry(process_metadata_contract::KIND_EXEC_NAME, index).unwrap())
         .collect();
     assert_eq!(pieces.len(), 2);
-    assert!(pieces.iter().all(|piece| piece.len() <= PROCESS_METADATA_ENTRY_MAX_BYTES));
+    assert!(pieces.iter().all(|piece| piece.len() <= TEXT_PIECE_BYTES));
     assert_eq!(pieces.concat(), [&deep[..], b"/next"].concat());
 }

@@ -152,21 +152,15 @@ pub mod platform_limits {
     pub const XATTR_NAME_MAX_BYTES: usize = 256;
     /// Linux XATTR_SIZE_MAX: the largest value one xattr call accepts.
     pub const XATTR_SIZE_MAX_BYTES: usize = 65_536;
-    /// Largest one-entry argv/environment transport admitted by the host.
-    ///
-    /// This is not POSIX ARG_MAX; complete argv+env representation remains
-    /// governed independently by ARG_MAX_BYTES.
-    pub const PROCESS_METADATA_ENTRY_MAX_BYTES: usize = 65_536;
-    /// Maximum argv entries admitted through process creation and reconstructed
-    /// by the guest startup code.
-    ///
-    /// This is a defensive representation bound, not an additional POSIX
-    /// `ARG_MAX` promise. The complete pointer-plus-string representation must
-    /// still fit `ARG_MAX_BYTES`.
-    pub const PROCESS_STARTUP_MAX_ARGV_COUNT: usize = 4096;
-    /// Maximum environment entries admitted through process creation and
-    /// reconstructed by the guest startup code.
-    pub const PROCESS_STARTUP_MAX_ENVP_COUNT: usize = 4096;
+    /// The most bytes of a text that the kernel gives its host at once. A name
+    /// or a reason that is longer comes in pieces.
+    pub const TEXT_PIECE_BYTES: usize = 65_536;
+    /// More arguments than this take more than `ARG_MAX_BYTES`, however short
+    /// they are: each has a pointer and a zero byte, and each list ends with a
+    /// null pointer. The kernel can be out of room for fewer than that.
+    pub const PROCESS_STARTUP_MAX_ARGV_COUNT: usize = (ARG_MAX_BYTES - 2 * 4) / (4 + 1);
+    /// The same for variables.
+    pub const PROCESS_STARTUP_MAX_ENVP_COUNT: usize = PROCESS_STARTUP_MAX_ARGV_COUNT;
     pub const NGROUPS_MAX: usize = 32;
     pub const SYSV_MSG_MAX_BYTES: usize = 8192;
     /// Largest successful byte count representable by the signed-i32 channel

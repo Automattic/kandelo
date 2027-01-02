@@ -173,8 +173,8 @@ pub fn parse_blob(bytes: &[u8]) -> Result<ParsedBlob, Errno> {
     let sigdef = read_u64(bytes, spawn_contract::WIRE_HEADER_SIGDEF_OFFSET)?;
     let sigmask = read_u64(bytes, spawn_contract::WIRE_HEADER_SIGMASK_OFFSET)?;
 
-    // Cap counts to avoid pathological allocations on malformed input.
-    // Real callers would never approach these limits.
+    // More could not fit in `ARG_MAX`. Refuse them before anything is
+    // allocated for them.
     if argc > spawn_contract::MAX_ARGV_COUNT
         || envc > spawn_contract::MAX_ENVP_COUNT
         || n_actions > spawn_contract::MAX_ACTION_COUNT
@@ -343,8 +343,8 @@ fn decode_measured_strings(ranges: &[(usize, usize)], strings: &[u8]) -> Vec<Vec
 
 /// Read one SYS_SPAWN request (the target path and the request blob) out of
 /// the caller's memory and validate it the way process startup will consume
-/// it: the per-entry transport limit and `ARG_MAX` counted with the caller's
-/// pointer width. Nothing here touches process state.
+/// it: `ARG_MAX` counted with the caller's pointer width. Nothing here touches
+/// process state.
 pub fn read_request(
     host: &mut dyn HostIO,
     pid: u32,
@@ -689,15 +689,12 @@ mod parser_tests {
     }
 
     #[test]
-    fn parse_blob_accepts_all_exact_count_caps_together_and_rejects_a_truncated_tail() {
-        let exact = exact_count_blob(
-            spawn_contract::MAX_ARGV_COUNT,
-            spawn_contract::MAX_ENVP_COUNT,
-            spawn_contract::MAX_ACTION_COUNT,
-        );
-        let parsed = parse_blob(&exact).expect("all exact count caps");
-        assert_eq!(parsed.argv.len(), spawn_contract::MAX_ARGV_COUNT);
-        assert_eq!(parsed.envp.len(), spawn_contract::MAX_ENVP_COUNT);
+    fn parse_blob_accepts_actions_with_the_most_arguments_and_rejects_a_truncated_tail() {
+        // Two lists share the limit.
+        let half = spawn_contract::MAX_ARGV_COUNT / 2;
+        let exact = exact_count_blob(half, half, spawn_contract::MAX_ACTION_COUNT);
+        let parsed = parse_blob(&exact).unwrap();
+        assert_eq!((parsed.argv.len(), parsed.envp.len()), (half, half));
         assert_eq!(parsed.file_actions.len(), spawn_contract::MAX_ACTION_COUNT);
 
         let mut truncated = exact;

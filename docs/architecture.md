@@ -1937,9 +1937,11 @@ itself.
 1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
    `argv` and `envp` from the caller's memory once
    (`kernel_launch_exec`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
-   `E2BIG` for the 4 MiB total, the vector caps and the 64 KiB limit on each
-   string. The host copies the checked request out
-   and never reads the caller's memory for it. The request also has the
+   `E2BIG` if all of it together takes more than 4 MiB. `ENOMEM` can
+   come first for more than about 100,000 strings, because the kernel keeps each
+   one apart. The host never sees the strings: the
+   kernel writes them to the new program when that starts
+   (`crates/runtime-core/src/startup.rs`). The request also has the
    program's name: the pathname as given, or a full path when it was looked up
    through a descriptor. That name is for a script's interpreter and for
    messages; it does not authorize the executable, and neither does a host
@@ -2056,26 +2058,21 @@ caller now take.
    caller's memory once (`spawn::read_request`, `spawn::parse_blob`: the trust
    boundary, which answers `EINVAL` to any malformed offset). It validates
    argv + envp against the same 4 MiB `ARG_MAX` contract as `execve`, counted
-   at the caller's pointer width, plus the separate 64 KiB per-entry
-   process-metadata transport limit (an implementation ceiling, not
-   `ARG_MAX`). The explicit 8,417,320-byte whole-blob ceiling also bounds
-   file-action data that `ARG_MAX` does not count. The advertised 4 MiB
+   at the caller's pointer width. The explicit 8,417,320-byte whole-blob
+   ceiling also bounds file-action data that `ARG_MAX` does not count. The advertised 4 MiB
    `ARG_MAX`, 4,096-byte `PATH_MAX`, and 1,024-entry `IOV_MAX` live in
    `crates/shared/src/lib.rs::platform_limits` and generate the Rust,
-   TypeScript, and musl consumers. The same platform module owns the defensive
-   4,096-entry process-startup caps; the spawn parser aliases them rather than
-   repeating the values. The separate authoritative spawn wire
+   TypeScript, and musl consumers. The separate authoritative spawn wire
    contract generates the four-byte string-offset width; every offset in the
    40-byte header and 28-byte action record; the `OPEN`, `CLOSE`, `DUP2`,
    `CHDIR`, and `FCHDIR` opcodes; musl's complete transported spawn-attribute
-   byte; the shared argv and environment entry caps; 1,024 actions; and the
+   byte; the most entries that `ARG_MAX` has room for; 1,024 actions; and the
    complete ceiling. Transporting an attribute bit does not claim its
    behavior is implemented: the kernel currently interprets `RESETIDS`,
    `SETPGROUP`, `SETSIGDEF`, `SETSIGMASK`, and `SETSID`; `SETSCHEDPARAM`,
-   `SETSCHEDULER`, and `USEVFORK` remain unimplemented. The
-   argv/environment count caps defend the admitted process representation and
-   are not additional POSIX `ARG_MAX` promises. The action count remains a
-   spawn-parser limit.
+   `SETSCHEDULER`, and `USEVFORK` remain unimplemented. The entry counts let
+   the parser refuse a request before it allocates for it; they are no limit of
+   their own. The action count is one, of the spawn parser.
 3. The caller is parked, and the kernel launches the program
    (`runtime_core::program_control::launching`; the steps in the kernel are in
    `crates/kernel/src/wasm_api/program_launch.rs`). No signal interrupts the

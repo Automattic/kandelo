@@ -2014,32 +2014,6 @@ the function to exist. Check which packages refer to each, and what their builds
 without it. `pthread_create()` keeps the kernel's `clone` call, which only libc makes.
 All packages are rebuilt, so do it together with another change of libc, after ABI 57.
 
-### Limit a program's arguments only by their total size
-
-`execve()` and `posix_spawn()` fail with `E2BIG` when one argument or
-environment string is longer than 64 KiB, or when there are more than 4,096 of
-either, although all of them together may take 4 MiB (`ARG_MAX`). macOS and
-the BSDs limit only the total. Linux also limits one string, to 128 KiB. So on
-Kandelo `rm *` fails in a directory with 5,000 files, and ICU's build fails
-because it gives `sh -c` a 112 KB command.
-
-The limits are `PROCESS_METADATA_ENTRY_MAX_BYTES` and
-`PROCESS_STARTUP_MAX_{ARGV,ENVP}_COUNT` in `crates/shared/src/lib.rs`. Programs
-linked before 2026-12-27 also have them in their startup code
-(`libc/musl-overlay/crt/crt1.c`): a table with one length for every possible
-string, and a trap when a string or the count is over the limit. Startup code
-now accepts anything up to `ARG_MAX`, but the kernel can't tell which programs
-have it. ABI 57 needs every program linked again, so lift the limits then:
-
-- Raise the string limit to `ARG_MAX_BYTES`, and the counts to
-  `ARG_MAX_BYTES / 5`: each string takes at least a 4-byte pointer and a NUL.
-- Pass arguments between the kernel and both hosts in pieces of at most 64 KiB,
-  as `kernel_exec_request_read` already does for a program's name
-  (`entry()` and `piece()` in `exec_request.rs`). The host's scratch memory in
-  the kernel holds one 64 KiB transfer.
-- Change the tests that expect the separate limits, in `exec_request/tests.rs`,
-  `exec_request/resolve/tests.rs` and `spawn.rs`.
-
 ### Generate Node.js diagnostic reports
 
 Node on SpiderMonkey has no diagnostic reports. `process.report.getReport()`

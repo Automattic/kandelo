@@ -365,27 +365,15 @@ fn what_cannot_run_is_refused_and_leaves_no_file_open() {
 }
 
 #[test]
-fn a_script_cannot_push_the_arguments_over_a_limit() {
+fn a_script_cannot_push_the_arguments_over_the_limit() {
     let mut computer = Computer::new();
     computer.script("/bin/script", "/bin/program");
-    // One argument is replaced by two.
-    let most = vec!["x"; platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT];
-    let token = computer.ask("/bin/script", &most[1..]);
+    // `A=1`, and what the lists take. One argument is replaced by two.
+    let rest = platform_limits::ARG_MAX_BYTES - 8 - 8 - 2 * 5;
+    let long = "y".repeat(rest - "s".len());
+    let token = computer.ask("/bin/program", &["s", &long]);
     computer.resolve(token).unwrap();
-    let token = computer.ask("/bin/script", &most);
-    assert_eq!(computer.resolve(token), Err(Errno::E2BIG));
-
-    // Just under ARG_MAX, until the interpreter's name is added.
-    let long = "y".repeat(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES);
-    let full = platform_limits::ARG_MAX_BYTES / (long.len() + 5);
-    let mut argv = vec![long.as_str(); full];
-    let rest = platform_limits::ARG_MAX_BYTES - 8 - 8 - full * (long.len() + 5) - 5;
-    argv.push(&long[..rest]);
-    let token = computer.ask("/bin/program", &argv);
-    computer.resolve(token).unwrap();
-    argv[0] = "s";
-    argv.push(&long[..long.len() - 20]);
-    let token = computer.ask("/bin/script", &argv);
+    let token = computer.ask("/bin/script", &["s", &long]);
     assert_eq!(computer.resolve(token), Err(Errno::E2BIG));
 }
 
@@ -400,7 +388,7 @@ fn the_arguments_must_fit_with_the_pointers_of_the_program_itself() {
     .unwrap();
     computer.host.add_executable(b"/bin/program64", 0o755, &program);
     // `A=1`, the arguments, and what they take up at 4 bytes a pointer.
-    let count = platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT;
+    let count = 4096;
     let argument = "x".repeat((platform_limits::ARG_MAX_BYTES - 8 - 8) / count - 5);
     let argv = vec![argument.as_str(); count];
     let token = computer.ask("/bin/program", &argv);

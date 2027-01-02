@@ -2607,14 +2607,6 @@ describe("kernel scratch static contract", () => {
     expect(platformLimitsHeader).toContain(
       `#define KANDELO_POSIX_IOV_MAX ${POSIX_IOV_MAX}u`,
     );
-    expect(platformLimitsHeader).toContain(
-      `#define KANDELO_PROCESS_STARTUP_MAX_ARGV_COUNT ` +
-        `${PROCESS_STARTUP_MAX_ARGV_COUNT}u`,
-    );
-    expect(platformLimitsHeader).toContain(
-      `#define KANDELO_PROCESS_STARTUP_MAX_ENVP_COUNT ` +
-        `${PROCESS_STARTUP_MAX_ENVP_COUNT}u`,
-    );
 
     expect(publicLimitsHeader).toContain("#include <bits/kandelo_limits.h>");
     expect(publicLimitsHeader).toContain(

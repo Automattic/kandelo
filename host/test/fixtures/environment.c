@@ -18,7 +18,9 @@ static int is(const char *name, const char *expected)
 int main(int argc, char **argv)
 {
 	if (argc > 1) {
+		CHECK(argc == 20001 && !strcmp(argv[20000], "a-file") && !argv[argc]);
 		CHECK(is("SET", "child") && is("PUT", "in place") && is("HOME", NULL));
+		CHECK(getenv("LONG") && strlen(getenv("LONG")) == 1000000);
 		puts("ENVIRONMENT_PASS");
 		return 0;
 	}
@@ -43,11 +45,17 @@ int main(int argc, char **argv)
 	CHECK(value);
 	memset(value, 'x', LONG);
 	value[LONG] = 0;
-	CHECK(!setenv("LONG", value, 1) && is("LONG", value) && !unsetenv("LONG"));
-	free(value);
-
+	CHECK(!setenv("LONG", value, 1) && is("LONG", value));
 	CHECK(!setenv("SET", "child", 1));
-	execv("/bin/environment", (char *[]){ "environment", "again", NULL });
+
+	/* Exec limits only all of it together (ARG_MAX): not one string, and not
+	 * how many there are, as for `rm *` in a large directory. */
+	enum { MANY = 20000 };
+	char **many = calloc(MANY + 2, sizeof *many);
+	CHECK(many);
+	for (int i = 1; i <= MANY; i++) many[i] = "a-file";
+	many[0] = "environment";
+	execv("/bin/environment", many);
 	perror("execv");
 	return 1;
 }

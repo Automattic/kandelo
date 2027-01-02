@@ -82,7 +82,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
     await expect(run("/launch/not-executable", ["refused"])).rejects.toThrow(/errno 13/);
     await expect(run("/launch/missing", ["missing"])).rejects.toThrow(/errno 2/);
     await expect(run("/launch/invalid", ["invalid"])).rejects.toThrow(/errno 8/);
-    await expect(run("/launch/echo-no-read", ["echo", "x".repeat(65_537)])).rejects.toThrow(/errno 7/);
+    await expect(run("/launch/echo-no-read", ["echo", "x".repeat(4 * 1024 * 1024)])).rejects.toThrow(/errno 7/);
     expect(await run("../launch/echo-no-read", ["source-name", "INITIAL_EXECUTE_ONLY"]))
       .toMatchObject({ status: "completed", exitCode: 0, output: expect.stringContaining("INITIAL_EXECUTE_ONLY") });
     expect(await run("../launch/script", ["original-argv", "tail"]))
