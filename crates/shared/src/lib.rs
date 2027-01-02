@@ -3343,7 +3343,7 @@ pub mod process_memory {
     pub const FALLBACK_BRK_BASE: u32 = 0x0100_0000;
 
     /// Bytes kept below each fork save buffer for host-owned control metadata.
-    /// The current main-module dlopen slots use at most 40 bytes; one 4 KiB
+    /// The current main-module dlopen slots use at most 48 bytes; one 4 KiB
     /// prefix gives that private layout room to grow without moving the buffer.
     pub const FORK_SAVE_CONTROL_PREFIX_SIZE: u32 = 4 * 1024;
 
@@ -3354,14 +3354,12 @@ pub mod process_memory {
     /// The host dynamic loader's control words in the control prefix of a
     /// process main channel's fork save page, each named by its distance in
     /// bytes below the save buffer (`channel - FORK_SAVE_BUFFER_SIZE`):
-    /// the lock for the list of libraries, the staged load's owner (u32 each)
-    /// and the generation of that list (u64, `crate::libraries`). Fork's copy
-    /// carries them to the child. The host loader owns their meaning
+    /// the lock for the list of libraries (u32) and the generation of that list
+    /// (u64, `crate::libraries`). Fork's copy carries them to the child, which
+    /// frees the lock. The host loader owns their meaning
     /// (host/src/program/main.ts).
     pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
     pub const DLOPEN_LOCK_OFFSET_WASM64: u32 = 40;
-    pub const DLOPEN_OWNER_OFFSET_WASM32: u32 = 24;
-    pub const DLOPEN_OWNER_OFFSET_WASM64: u32 = 36;
     pub const DLOPEN_GENERATION_OFFSET_WASM32: u32 = 32;
     pub const DLOPEN_GENERATION_OFFSET_WASM64: u32 = 48;
 

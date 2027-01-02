@@ -278,49 +278,6 @@ const I32 = WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32;
 const I64 = WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64;
 
 describe("the globals and tables that a module imports", () => {
-  it("gives a child's host the value that a global had while the module's imports are read", () => {
-    const module = compileModule(
-      `(module
-        (import "GOT.func" "callback" (global (mut i32)))
-        (import "GOT.func" "callback" (global (mut i32)))
-        (import "GOT.func" "wide" (global (mut i64))))`,
-      importedGlobalsSection([
-        { module: "GOT.func", name: "callback", ownerId: 1, typeCode: I32, mutable: true },
-        { module: "GOT.func", name: "callback", ownerId: 2, typeCode: I32, mutable: true },
-        { module: "GOT.func", name: "wide", ownerId: 3, typeCode: I64, mutable: true },
-      ]),
-    );
-    for (const second of [7, 8]) {
-      const records = new ForkRecordList();
-      saveGlobal(records, 1, 1, integerGlobal(I32, 7));
-      saveGlobal(records, 1, 2, integerGlobal(I32, second));
-      saveGlobal(records, 1, 3, integerGlobal(I64, 9n));
-      const owner = child(records);
-      const found: Record<string, unknown> = {};
-      const cell = (name: string, value: "i32" | "i64") => {
-        const saved = found[name] = owner.savedValue("GOT.func", name);
-        return new WebAssembly.Global({ value, mutable: true }, saved);
-      };
-      const start = () => load(owner, 1, module, {
-        "GOT.func": {
-          get callback() { return cell("callback", "i32"); },
-          get wide() {
-            expect(owner.savedValue("GOT.func", "missing")).toBeUndefined();
-            return cell("wide", "i64");
-          },
-        },
-      });
-      if (second === 7) {
-        start();
-        expect(found).toEqual({ callback: 7, wide: 9n });
-        // Only then, and only in a child.
-        expect(owner.savedValue("GOT.func", "callback")).toBeUndefined();
-      } else {
-        expect(start).toThrow("imports of GOT.func.callback have conflicting saved values");
-      }
-    }
-  });
-
   it("gives a child's module functions, references, exceptions and numbers before it initializes its own globals", () => {
     const provider = compileModule(
       `(module

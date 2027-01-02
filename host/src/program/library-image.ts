@@ -148,9 +148,3 @@ export function digestOfModuleBytes(bytes: Readonly<Uint8Array>): Uint8Array {
   if (digest === undefined) digests.set(bytes.buffer, digest = computeForkModuleTemplateIdSync(bytes));
   return digest;
 }
-
-/** Module bytes the caller may keep. An image never changes, so only other
- * bytes are copied. */
-export function ownedModuleBytes(bytes: Readonly<Uint8Array>): Uint8Array {
-  return libraryImageOf(bytes) ? bytes as Uint8Array : bytes.slice();
-}

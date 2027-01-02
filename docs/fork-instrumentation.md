@@ -1465,96 +1465,29 @@ calls through shared-table function pointers and side-originated
 continuation; the journal supplies their exact leaf-to-root
 activation/function order.
 
-`dlopen()` separates host-owned instantiation from guest initialization
-([side module mapping](program-extensions.md#side-module-mapping)):
+One request opens a library ([architecture](architecture.md)): the host makes the
+instance, registers it for fork, and runs its bootstrap and its relocations. Both
+are generated code that cannot fork. Instrumentation has turned the native start
+section and the active segments into the bootstrap, so making the instance runs no
+code. Admission refuses an instrumented module that still has a start section.
+Constructors are the program's code. Libc runs them after the request, so one that
+calls `fork()` has an ordinary Wasm call chain, with no host function on it.
 
-1. Libc reads the library, or finds it by its file version, chooses a provider
-   for each of its imports and calls the loader's Map. The process worker
-   claims loader ownership and returns a token without entering guest Wasm.
-2. Each Advance compiles and instantiates as needed and records the module's
-   memory and table bases, its providers and what to undo after a failure.
-   Instrumentation has turned the native start section and the active segments
-   into an explicit bootstrap, so instantiation cannot enter guest code.
-   Advance puts at most one `() -> ()` bootstrap, relocation or constructor
-   entry in a table slot and returns its index.
-3. Libc calls that entry only after the import has returned. The initializer is
-   therefore an ordinary Wasm-to-Wasm activation and may call another side
-   module or `fork()`. The next Advance acknowledges it.
+A thread that forks takes the lock for the list of libraries first, so a child
+never gets a library that is half open.
 
-No host import calls back into Wasm before it returns. Admission refuses an
-instrumented module that still has a native start section, so stale or forged
-safety metadata cannot make instantiation enter guest code. The instrumenter
-refuses a program that imports `env.__wasm_dlopen` or its relatives, which
-loaded libraries before program ABI 57.
-
-The staged host can issue internal VFS and mapping channel requests while an
-import is active. Those completions set the ABI 43
-`REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` bit because process-worker JavaScript
-cannot run libc's signal trampoline. The kernel leaves a caught signal pending,
-and libc performs an ordinary `getpid` checkpoint after each staged import
-returns and before it calls a guest initializer. Fork and clone use the same
-ownership handoff. This preserves signal delivery without calling back into a
-suspended Wasm import frame and adds no continuation or activation-frame
-bytes.
-
-Moving preparation behind a kernel syscall would not eliminate the
-process-worker portion of loading. Core Wasm cannot compile arbitrary module
-bytes or manufacture the fresh Store-local function, exception-tag, and GC
-identities needed by the process table. Those JavaScript objects also cannot
-be structured-cloned from the kernel Worker. The kernel may own pathname
-authorization, process policy, and serialization, but the process Worker must
-still instantiate and register each side module. A syscall-based loader would
-therefore require a loader request/yield/resume protocol around the same
-process-local work. It could replace the named loader import with the generic
-syscall import, but it would not remove the host transition. Safety comes from
-returning to Wasm before any initializer is called, not from which import
-performs the process-local work. ABI 43 uses the smaller staged-import
-protocol.
-
-The main fork trampoline is captured before side exports enter the symbol
-table, so a later extension cannot interpose the coordinator's `fork` target.
-Failed loads may leave non-shrinkable null table gaps. The kernel's list of the
-process's libraries ([architecture](architecture.md)) has the exact parent memory/table bases, handle values,
-`RTLD_LOCAL`/`RTLD_GLOBAL` visibility, dependency/provider edges, and nested
-transaction rollback state. A fresh child recreates modules in dependency
-order, pads to and validates their exact bases, registers their function and
-exception catalogs, and only then applies the process table journal and
-activation replay.
-
-Mutable Dylink `GOT.func` imports are part of that saved module state.
-During fresh-child instantiation, the host (`host/src/program/fork-module-imports.ts`)
-reads the saved values of those globals and initializes each loader-owned GOT
-cell with the exact parent table index. It does not search the
-not-yet-restored main table and append a duplicate function. Duplicate
-imports of one GOT symbol must carry identical saved values, and later
-side-export publication must recreate the same index. A saved self-export
-index also identifies any table gap created before the parent's export
-publication; replay pads to that slot before installing the fresh export,
-then the normal sparse table restore replaces the temporary graph. Missing,
-wrong-width, or conflicting state fails before continuation replay. This is
-a host reconstruction correction within ABI 43: it does not change the KFMS
-wire format or require rebuilt guest artifacts.
-
-Only a fork child has that snapshot. A pthread Worker started after a
-`dlopen`, or any live Worker reconciling a peer's publication, shares the
-process and rebuilds each GOT cell the way the publishing Worker computed
-it: by the loader's own resolution, which reproduces the publisher's table
-index because replay places the same modules at the same archived table
-bases in the same order. The activation says which applies
-(`replayImportState`: `"saved"` for a fork child, `"resolved"` otherwise).
-Before this distinction a later pthread demanded a fork snapshot for any
-side module that took the address of a main-program function (in C++, every
-vtable with a pure virtual references `__cxa_pure_virtual`), so its rebuild
-failed. A failed replay also releases only its own Worker's index of the
-memory it adopted: that region is the process's live mapping (or a fork
-child's copy of it), and unmapping it would let the next `mmap` hand the
-same addresses out zero-filled under the library still using them.
+A failed load leaves null gaps in the function table, which cannot shrink. The
+kernel's list of the process's libraries ([architecture](architecture.md)) has the
+exact memory and table bases. A fresh child makes the instances in the order in
+which the parent loaded them, pads the table to their exact bases, registers
+their function and exception catalogs, and only then applies the process table
+journal and activation replay. The address cells of a library (`GOT.func`,
+`GOT.mem`) get the values that libc chose when it opened the library, from libc's
+record in the child's copy of the memory.
 
 Pthread workers have distinct Wasm instances, tables, tags, and Stores; no
 JavaScript reference is copied between them. Each pthread therefore owns a
-local dynamic-linker replica driven by the generation of the kernel's list. A
-host-private loader-owner lease serializes staged initialization
-across workers, while a shorter lock is held to change the list.
+local set of libraries driven by the generation of the kernel's list.
 Unchanged generations take a fast path. This supports `dlopen`/`dlsym` from a
 pthread and `fork()` after dynamic loading; the fork child recreates the
 calling thread's local replica and process module/table state.
@@ -1586,15 +1519,13 @@ its parent saved, nor clears the process launch anchor. If it fails midway, the
 suspended parent can still go on from the original stack.
 
 Dynamic-linker reconstruction has a matching fail-closed mode. It accepts
-only shared Memory, passive data segments, and a complete loader transaction.
+only shared Memory and passive data segments.
 For ordinary wasm-ld modules it suppresses only a start function exported as
 `__wasm_init_memory`; an arbitrary start or active data segment is rejected
-before instantiation. Complete replay does not invoke relocations or
+before instantiation. It does not invoke relocations or
 constructors because the borrowed address space already contains the parent's
 live initialized bytes. ABI 43 instrumented side modules already lower their
-start and active segments into the explicit staged bootstrap described above.
-An in-flight bootstrap, relocation, or constructor is rejected because guest
-code at that boundary may write arbitrary shared process memory.
+start and active segments into the explicit bootstrap described above.
 
 The ordinary mode remains copied fork replay and retains independent
 address-space ownership. ABI 43 now distinguishes `kernel_fork(FORK)` from

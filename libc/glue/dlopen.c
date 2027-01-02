@@ -677,8 +677,8 @@ static struct guest_module *existing_module(struct guest_module *module, const c
     return 0;
 }
 
-/* The host's reason for refusing an INSPECT, MAP or ADVANCE, which leads with
- * the boundary (a grouped process's missing variant, a variant naming other
+/* The host's reason for refusing an INSPECT or MAP, which leads with the
+ * boundary (a grouped process's missing variant, a variant naming other
  * bytes, a link on the variant's path). A grouped refusal ends with the
  * module's path; a reason that does not name it (an engine's link error)
  * gets ": <path>" appended, so dlerror always says which library failed.
@@ -899,8 +899,8 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     module->index_size = index_size;
     uintptr_t constructors = 0;
     uint32_t constructors_kind;
-    int defer = __kandelo_loader_find_symbol(module->index, index_size, "__wasm_call_ctors",
-                                             &constructors, &constructors_kind, 0) == 1;
+    int constructs = __kandelo_loader_find_symbol(module->index, index_size, "__wasm_call_ctors",
+                                                  &constructors, &constructors_kind, 0) == 1;
     if (module->binding_count) {
         module->bindings = calloc(module->binding_count, sizeof(*module->bindings));
         if (!module->bindings) goto allocation_failure;
@@ -918,34 +918,21 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     uintptr_t packet[] = {
         file.bytes ? (uintptr_t)file.bytes : (uintptr_t)file.version,
         file.bytes ? file.size : 0, (uintptr_t)module, table_high_water};
-    int transaction = __kandelo_map_module_v3(packet, sizeof(packet),
+    int refused = __kandelo_map_module_v3(packet, sizeof(packet),
         file.bytes ? KANDELO_LOADER_MAP : KANDELO_LOADER_MAP_VERSION);
-    if (transaction <= 0) {
+    if (packet[3] > table_high_water) table_high_water = packet[3];
+    __wasm_posix_signal_checkpoint();
+    if (refused) {
         set_refusal("side module mapping failed: ", path);
         goto fail;
     }
     close_library(&file);
-    for (;;) {
-        packet[0] = transaction;
-        /* Constructors that libc runs are ordinary code: the host has
-         * finished with the module, so they may start threads and fork. */
-        packet[1] = defer ? KANDELO_LOADER_DEFER_CONSTRUCTORS : 0;
-        int entry = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
-        if (packet[3] > table_high_water) table_high_water = packet[3];
-        __wasm_posix_signal_checkpoint();
-        if (entry < 0) {
-            set_refusal("side module activation failed: ", path);
-            goto fail;
-        }
-        if (entry == 0) break;
-        ((void (*)(void))(uintptr_t)entry)();
-    }
     module->table_base = packet[1];
     module->table_end = packet[3];
     module->memory_base = packet[2];
-    if (defer) {
-        module->constructors = (void (*)(void))(constructors + module->table_base);
-    }
+    /* Constructors are ordinary code: the host has finished with the module, so
+     * they may start threads, fork and open libraries. */
+    if (constructs) module->constructors = (void (*)(void))(constructors + module->table_base);
     /* Start-up libraries run theirs after all of them are bound. */
     if (!starting) construct(module);
     module->state = ACTIVE;

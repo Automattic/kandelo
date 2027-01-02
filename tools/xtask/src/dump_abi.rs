@@ -3750,14 +3750,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::process_memory::DLOPEN_LOCK_OFFSET_WASM64
     ));
     out.push_str(&format!(
-        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32 = {} as const;\n",
-        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM32
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64 = {} as const;\n",
-        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM64
-    ));
-    out.push_str(&format!(
         "export const PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32 = {} as const;\n",
         shared::process_memory::DLOPEN_GENERATION_OFFSET_WASM32
     ));
@@ -6455,15 +6447,12 @@ fn render_ts_libraries() -> String {
             out.push_str("} as const;\n");
         };
     }
-    constants!(op: READ PUT COMMIT CHANGE SAVE);
-    constants!(kind: LIBRARY OPENING CHANGE);
-    constants!(header: GENERATION NEXT_HANDLE TABLE TABLE_GENERATION RECORDS CHANGES BYTES);
+    constants!(op: READ ADD REMOVE CHANGE SAVE);
+    constants!(answer: GENERATION TABLE TABLE_CHANGED BYTES);
+    constants!(header: GENERATION TABLE TABLE_GENERATION NUMBERS LIBRARIES CHANGES BYTES);
     constants!(library:
-        NAME_BYTES PROVIDERS_BYTES MAPPINGS FLAGS ACTIVATION HANDLE REFERENCES OPENING STAGE ENTRY
-        MEMORY TABLE TLS STORED STORED_BYTES IMAGE BYTES FLAG_GLOBAL FLAG_GLOBAL_ROOT
-        FLAGS_KNOWN);
-    constants!(opening: NAME_BYTES TOKEN FLAGS STORED STORED_BYTES IMAGE BYTES);
-    constants!(change: GENERATION ACTIVATION OWNER START TABLE_LENGTH BYTES RUN_BYTES);
+        NUMBER RECORD RECORD_GENERATION MEMORY TABLE TLS MAPPING MAPPING_BYTES STORED STORED_BYTES IMAGE BYTES);
+    constants!(change: GENERATION LENGTH ACTIVATION OWNER START TABLE_LENGTH BYTES RUN_BYTES);
     out.push('\n');
     out
 }

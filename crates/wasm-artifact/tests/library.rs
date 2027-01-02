@@ -69,6 +69,16 @@ fn a_library_says_where_it_goes_and_what_it_needs() {
 }
 
 #[test]
+fn constructors_that_libc_cannot_find_are_refused() {
+    let refusals = |rest: &str| facts(&library(&dylink(), rest))["refusals"].clone();
+    let constructors = r#"(func (export "__wasm_call_ctors"))"#;
+    assert_eq!(refusals(&format!("{INDEX} {constructors}"))[0].as_str().map(|text| text.contains("rebuild it")), Some(true));
+    let named = r#"(@custom "kandelo.dynsym.v1" "KDS1\00__wasm_call_ctors\00")"#;
+    assert_eq!(refusals(&format!("{named} {constructors}")), refusals(INDEX));
+    assert_eq!(refusals(INDEX)[0], Value::Null);
+}
+
+#[test]
 fn libc_gets_a_record_with_a_row_for_each_import() {
     let module = library(&[2, 9, 1, 7, b'l', b'i', b'b', b'a', b'.', b's', b'o'], &format!(
         r#"(import "napi" "x" (func)) (import "env" "y" (func)) {INDEX}"#));

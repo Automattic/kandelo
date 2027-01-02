@@ -149,8 +149,14 @@ pub fn read(source: &(impl Source + ?Sized)) -> Result<Library, FactsError> {
         .chain([memory_group_v3::MODULE, memory_group_growth_v1::MODULE]).collect();
     out.push_str(",\"extensionFailures\":");
     list(&mut out, &program_extensions::describe_failures(&facts, &every), |out, failure| text(out, failure));
+    let mut refusals = crate::loading::refusals(&facts, abi);
+    // libc runs the constructors, and finds them by their row alone.
+    let constructs = exports.iter().any(|export| export.name == loader::CONSTRUCTORS);
+    if constructs && indexes.iter().any(|index| !names(index, loader::CONSTRUCTORS)) {
+        refusals = core::array::from_fn(|_| Some(UNNAMED_CONSTRUCTORS.into()));
+    }
     out.push_str(",\"refusals\":");
-    list(&mut out, &crate::loading::refusals(&facts, abi), |out, refusal| match refusal {
+    list(&mut out, &refusals, |out, refusal| match refusal {
         Some(refusal) => text(out, refusal),
         None => out.push_str("null"),
     });
@@ -164,6 +170,15 @@ pub fn read(source: &(impl Source + ?Sized)) -> Result<Library, FactsError> {
     }
     out.push('}');
     Ok(Library { facts: out, record })
+}
+
+const UNNAMED_CONSTRUCTORS: &str =
+    "its symbol index does not name its constructors, so they would not run; rebuild it with the current SDK";
+
+/// Whether a symbol index has a row for `name`. Its names stand after its rows,
+/// each with a zero after it.
+fn names(index: &[u8], name: &str) -> bool {
+    index.split(|byte| *byte == 0).any(|text| text == name.as_bytes())
 }
 
 /// What an executable was linked against.

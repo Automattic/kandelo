@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildDlopenImports, setLibraryReader } from "../src/program/main";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/program/process-memory-views";
 import {
-  LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_INSPECT_VERSION, LOADER_MAP, LOADER_MAP_VERSION, LOADER_MODULE,
+  LOADER_IMPORT, LOADER_INSPECT, LOADER_INSPECT_VERSION, LOADER_MAP, LOADER_MAP_VERSION, LOADER_MODULE,
   LOADER_REASON,
 } from "../src/generated/program-extensions";
 import { libraryListAnswers } from "./support/library-list";
@@ -196,9 +196,9 @@ describe("the host's part of the loader", () => {
     // The guest bound both rows to the executable (provider 0) at its
     // slots; the executable exports neither function.
     writeRecord([{ slot: 1, definition: "host_value" }, { slot: 2, definition: "napi_value" }]);
-    const token = call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
-    expect(token).toBeGreaterThan(0);
-    expect(call(LOADER_ADVANCE, [token, 0, 0, 0])).toBe(0);
+    // The table has four slots, and this library needs none.
+    expect(call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 6])).toBe(0);
+    expect([PACKET + 4, PACKET + 8, PACKET + 12].map((at) => view.getUint32(at, true))).toEqual([6, 0, 6]);
     expect([view.getInt32(1024, true), view.getInt32(1028, true)]).toEqual([7, 42]);
   });
 
@@ -207,8 +207,7 @@ describe("the host's part of the loader", () => {
     expect(call(LOADER_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBeGreaterThan(0);
     // Slot 3 is empty.
     writeRecord([{ slot: 3, definition: "host_value" }, { slot: 2, definition: "napi_value" }]);
-    const token = call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
-    expect(token > 0 ? call(LOADER_ADVANCE, [token, 0, 0, 0]) : token).toBeLessThan(0);
+    expect(call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0])).toBe(-22);
     expect(reason()).toContain("host_value has no callable provider");
     expect(reason()).toBe("");
   });

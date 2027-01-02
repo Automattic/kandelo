@@ -207,12 +207,10 @@
         "i32"
       ],
       "wire": {
-        "ADVANCE": 3,
         "BIND_DATA": 3,
         "BIND_DIRECT": 1,
         "BIND_FUNCTION_POINTER": 2,
         "BIND_WEAK": 128,
-        "DEFER_CONSTRUCTORS": 1,
         "INDEX_HEADER_BYTES": 16,
         "INDEX_MAGIC_V1": 827540555,
         "INDEX_MAGIC_V2": 844317771,

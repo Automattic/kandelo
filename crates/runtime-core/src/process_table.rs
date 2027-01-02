@@ -3500,20 +3500,22 @@ mod wait_tests {
 
     #[test]
     fn a_child_has_the_libraries_of_its_parent_and_a_spawned_program_none() {
-        use crate::libraries::tests::{library, read, tell};
+        use crate::libraries::tests::{library, read};
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
         use wasm_posix_shared::fork_contract::Mode;
         let mut table = ProcessTable::new();
         let parent = table.create_process().unwrap();
         let list = |table: &ProcessTable, pid| read(&table.get(pid).unwrap().libraries, 0, 512);
-        tell(&mut table.get_mut(parent).unwrap().libraries, &[library("a.so", 1), library("b.so", 2)]);
+        for record in [4096, 8192] {
+            table.get_mut(parent).unwrap().libraries.add(&library(record, 1)).unwrap();
+        }
         let before = list(&table, parent);
         for mode in [Mode::Fork, Mode::Vfork] {
             let child = table.fork_process_for_caller_with_mode(parent, parent, mode).unwrap();
             assert_eq!(list(&table, child), before);
             // The child closes one, and ends.
-            tell(&mut table.get_mut(child).unwrap().libraries, &[library("a.so", 1)]);
+            table.get_mut(child).unwrap().libraries.remove(2).unwrap();
             assert_eq!(list(&table, parent), before);
             assert!(table.get_mut(child).unwrap().record_normal_exit(0));
             assert_eq!(table.get(child).unwrap().libraries.generation(), 0);

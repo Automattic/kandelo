@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SIDE_MODULE_FORK_EXPORTS } from "../src/program/dylink";
 import {
   ABI_CUSTOM_SECTION,
   ABI_KERNEL_EXPORT,
@@ -412,8 +411,6 @@ describe("generated host ABI bindings", () => {
         requirement
       ),
     );
-    const generatedExportNames = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
-    expect(SIDE_MODULE_FORK_EXPORTS).toEqual(generatedExportNames);
   });
 
   it("match the ABI version and channel layout snapshot", () => {
